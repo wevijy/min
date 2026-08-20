@@ -631,7 +631,9 @@ impl ResourceReceiver {
             return Err(ReceiverError::NotComplete);
         }
         // stream = b"".join(self.parts)
-        let mut stream = Vec::new();
+        // with_capacity: без него сборка 1 МиБ ресурса давала ~20 реаллокаций
+        // с копированием всего накопленного на каждой.
+        let mut stream = Vec::with_capacity(self.parts.iter().flatten().map(Vec::len).sum());
         for p in &self.parts {
             match p {
                 Some(b) => stream.extend_from_slice(b),
@@ -676,6 +678,13 @@ impl ResourceReceiver {
             return Ok(AssembleOutcome::Corrupt);
         }
 
+        // prove: proof = full_hash(self.data + self.hash).
+        // Считается ДО разбора metadata, чтобы `self_data` можно было отдать
+        // движением ниже: иначе else-ветка клонировала весь payload целиком.
+        // Три ранних `return Corrupt` внутри разбора proof не используют —
+        // цена ошибки: один лишний SHA-256 на редком corrupt-пути.
+        let proof = expected_proof(&self_data, &self.hash);
+
         // metadata extract (`:696-706`): только seg 1 ∧ has_metadata.
         let (metadata, data) = if self.has_metadata && self.segment_index == 1 {
             if self_data.len() < 3 {
@@ -692,11 +701,9 @@ impl ResourceReceiver {
                 self_data[3 + msize..].to_vec(),
             )
         } else {
-            (None, self_data.clone())
+            (None, self_data)
         };
 
-        // prove: proof = full_hash(self.data + self.hash)
-        let proof = expected_proof(&self_data, &self.hash);
         let proof_payload = pack_resource_proof(&self.hash, &proof);
 
         Ok(AssembleOutcome::Complete(Assembled {

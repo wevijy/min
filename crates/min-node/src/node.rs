@@ -3562,4584 +3562,4584 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         };
 
         tokio::select! {
-                                            _ = announce_tick.tick() => {
-                                                let raw = crate::handlers::announce_wire_observed(
-                                                    &build_self_announce(&me, &announce_app_data, &my_lxmf_dest),
-                                                    "self-tick",
-                                                );
-                                                let bytes = raw.len() as u64;
-                                                let now = clock.now();
-                                                if !announce_limiter.can_send(now, bytes) {
-                                                    tracing::warn!(
-                                                        bytes_in_window = announce_limiter.bytes_in_window(now),
-                                                        "announce rate-cap hit, skipping self-announce"
-                                                    );
-                                                } else {
-                                                    let n = transport.broadcast(raw).await;
-                                                    if n > 0 {
-                                                        announce_limiter.record_sent(now, bytes);
-                                                        tracing::debug!(receivers = n, "self-announce broadcast");
-                                                    } else {
-                                                        tracing::trace!("self-announce: no peers connected");
-                                                    }
-                                                }
-                                                // 2b-3d: propagation-нода также анонсит свой `lxmf.propagation`
-                                                // dest — иначе клиенты не узнают её destination-hash для
-                                                // `node_dest_hex`. Тот же rate-cap (announce_limiter общий).
-                                                // `PKT-F10d` G6: `app_data` тут — визитка УЗЛА, а не профиль
-                                                // пользователя (цена штампа, флаг работы, имя).
-                                                if let Some(prop_dest) = &my_propagation_dest {
-                                                    let pn_app_data = propagation_app_data(
-                                                        &config.propagation, &identity_name, clock,
-                                                    );
-                                                    let praw =
-                                                        crate::handlers::announce_wire_observed(
-                                                            &build_self_announce(&me, &pn_app_data, prop_dest),
-                                                            "propagation-tick",
-                                                        );
-                                                    let pbytes = praw.len() as u64;
-                                                    let pnow = clock.now();
-                                                    if !announce_limiter.can_send(pnow, pbytes) {
-                                                        tracing::warn!(
-                                                            "announce rate-cap hit, skipping propagation self-announce"
-                                                        );
-                                                    } else {
-                                                        let pn = transport.broadcast(praw).await;
-                                                        if pn > 0 {
-                                                            announce_limiter.record_sent(pnow, pbytes);
-                                                            tracing::debug!(
-                                                                receivers = pn,
-                                                                "propagation self-announce broadcast"
-                                                            );
-                                                        }
-                                                    }
+        _ = announce_tick.tick() => {
+            let raw = crate::handlers::announce_wire_observed(
+                &build_self_announce(&me, &announce_app_data, &my_lxmf_dest),
+                "self-tick",
+            );
+            let bytes = raw.len() as u64;
+            let now = clock.now();
+            if !announce_limiter.can_send(now, bytes) {
+                tracing::warn!(
+                    bytes_in_window = announce_limiter.bytes_in_window(now),
+                    "announce rate-cap hit, skipping self-announce"
+                );
+            } else {
+                let n = transport.broadcast(raw).await;
+                if n > 0 {
+                    announce_limiter.record_sent(now, bytes);
+                    tracing::debug!(receivers = n, "self-announce broadcast");
+                } else {
+                    tracing::trace!("self-announce: no peers connected");
+                }
+            }
+            // 2b-3d: propagation-нода также анонсит свой `lxmf.propagation`
+            // dest — иначе клиенты не узнают её destination-hash для
+            // `node_dest_hex`. Тот же rate-cap (announce_limiter общий).
+            // `PKT-F10d` G6: `app_data` тут — визитка УЗЛА, а не профиль
+            // пользователя (цена штампа, флаг работы, имя).
+            if let Some(prop_dest) = &my_propagation_dest {
+                let pn_app_data = propagation_app_data(
+                    &config.propagation, &identity_name, clock,
+                );
+                let praw =
+                    crate::handlers::announce_wire_observed(
+                        &build_self_announce(&me, &pn_app_data, prop_dest),
+                        "propagation-tick",
+                    );
+                let pbytes = praw.len() as u64;
+                let pnow = clock.now();
+                if !announce_limiter.can_send(pnow, pbytes) {
+                    tracing::warn!(
+                        "announce rate-cap hit, skipping propagation self-announce"
+                    );
+                } else {
+                    let pn = transport.broadcast(praw).await;
+                    if pn > 0 {
+                        announce_limiter.record_sent(pnow, pbytes);
+                        tracing::debug!(
+                            receivers = pn,
+                            "propagation self-announce broadcast"
+                        );
+                    }
+                }
+            }
+        }
+
+        cmd = cmd_fut => {
+            if let Some(command) = cmd {
+                // FT-net4 bug-2/7 (M3): тоггл живёт как loop-local
+                // (мутируется только здесь, читается на receive-path) —
+                // перехватываем до dispatch, не протягивая &mut через
+                // god-сигнатуру handle_command.
+                if let NodeCommand::SetBackgroundDelivery { enabled } = command {
+                    background_delivery = enabled;
+                    info!(enabled, "FT-net4: background_delivery toggle применён");
+                    continue;
+                }
+                // MSGR-DELIVERY: тумблер досылки исходящих в фоне
+                // (mirror SetBackgroundDelivery — loop-local, читается
+                // только delivery-тиком).
+                if let NodeCommand::SetBackgroundResend { enabled } = command {
+                    background_resend = enabled;
+                    info!(enabled, "MSGR-DELIVERY: background_resend toggle применён");
+                    continue;
+                }
+                // `PKT-F10d` G1: «забери мою почту». Перехват здесь,
+                // а не в `handle_command`, — тому нужны ещё две
+                // loop-local вещи (`config.propagation` и карта
+                // sync-Link'ов), а его сигнатура и без того god-.
+                if let NodeCommand::SyncPropagation = command {
+                    begin_propagation_sync(
+                        my_lxmf_dest.hash,
+                        &config.propagation,
+                        &path_table,
+                        &mut store,
+                        &transport,
+                        &events_tx,
+                        &mut pending_sync_links,
+                    )
+                    .await;
+                    continue;
+                }
+                // MSGR-DELIVERY: ручной повтор — воскрешаем строку
+                // очереди; отправит ближайший delivery-тик тем же
+                // путём, что и оригинал (без понижения транспорта).
+                if let NodeCommand::ResendOutbox { send_id } = command {
+                    let now_ms = clock.unix_ms_i64();
+                    match store.outbox_revive_for_resend(&send_id, now_ms) {
+                        Ok(Some(id)) => {
+                            info!(outbox_id = id, %send_id,
+                                "MSGR-DELIVERY: ручной повтор — строка воскрешена");
+                            emit(&events_tx, NodeEvent::SendReceipt {
+                                send_id,
+                                status: SendStatus::Queued,
+                            });
+                        }
+                        Ok(None) => {
+                            // Строки нет либо она уже доставлена —
+                            // повторять нечего (не ошибка: пользователь
+                            // мог нажать на устаревшем экране).
+                            debug!(%send_id,
+                                "MSGR-DELIVERY: повтор без подходящей строки");
+                        }
+                        Err(e) => warn!(error = %e, %send_id,
+                            "MSGR-DELIVERY: повтор не удался"),
+                    }
+                    continue;
+                }
+                // MSGR-PROFILE: обновить self-статус → пересобрать
+                // announce_app_data (mirror SetBackgroundDelivery: loop-local,
+                // перехват до god-сигнатуры handle_command). Следующий
+                // announce-тик несёт новый статус.
+                if let NodeCommand::SetProfileStatus { status } = command {
+                    profile_status = status;
+                    announce_app_data = crate::profile::encode(
+                        &identity_name,
+                        &profile_status,
+                        None,
+                    );
+                    info!(
+                        status_len = profile_status.len(),
+                        "MSGR-PROFILE: self-статус обновлён"
+                    );
+                    continue;
+                }
+                // OPT-2-followup: MLS encrypt + CAS-save уходят в
+                // spawn_blocking, которому нужны owned Store/RatchetRegistry
+                // — недостижимо через &mut в god-сигнатуре handle_command.
+                // Перехват до dispatch (mirror SetBackgroundDelivery),
+                // владение возвращается из хелпера.
+                if let NodeCommand::SendLxmfSecure {
+                    send_id,
+                    recipient_hash,
+                    title,
+                    content,
+                    ttl_secs,
+                    reply_quote,
+                    image,
+                    files,
+                } = command
+                {
+                    let (st, reg) = handle_send_secure(
+                        clock,
+                        send_id,
+                        recipient_hash,
+                        title,
+                        content,
+                        ttl_secs,
+                        reply_quote,
+                        image,
+                        files,
+                        &me,
+                        store,
+                        ratchet_registry,
+                        &link_registry,
+                        &transport,
+                        &events_tx,
+                        // Explicit P1a-путь outbox-строки не заводит
+                        // ⇒ ни истории, ни повтора (UI на него больше
+                        // не ходит — шлёт через SendLxmf).
+                        None,
+                        None,
+                        delivery_policy,
+                        &mut resource_links,
+                    )
+                    .await;
+                    store = st;
+                    ratchet_registry = reg;
+                    continue;
+                }
+                // C1: DekUnlock — drain spool'а после unlock тяжёлый
+                // (blocking-IO на каждую строку) ⇒ уносится в spawn_blocking
+                // с owned-Store-move (недостижимо через &mut в god-сигнатуре
+                // handle_command). Перехват до dispatch (mirror
+                // SendLxmfSecure), владение Store возвращается из хелпера.
+                if let NodeCommand::DekUnlock { dek } = command {
+                    store = handle_dek_unlock(dek, Arc::clone(&me), store, &events_tx).await;
+                    continue;
+                }
+                // PQ-BODY-1 P1b: флип дефолта — тело 1-1 (channel_id_hex==None)
+                // роутится через secure-MLS (fail-closed, БЕЗ opportunistic-
+                // fallback). Channel-посты (channel_id_hex==Some) проваливаются
+                // в handle_command → прежний opportunistic путь (отдельный
+                // namespace, целы). Перехват здесь — mirror SendLxmfSecure:
+                // secure-send нужен owned Store/RatchetRegistry для spawn_blocking
+                // encrypt (недостижимо через &mut god-сигнатуры handle_command).
+                if let NodeCommand::SendLxmf {
+                    channel_id_hex: None,
+                    ..
+                } = &command
+                {
+                    let NodeCommand::SendLxmf {
+                        send_id,
+                        recipient_hash,
+                        title,
+                        content,
+                        ttl_secs,
+                        reply_quote,
+                        image,
+                        files,
+                        ..
+                    } = command
+                    else {
+                        unreachable!("подтверждено паттерном выше")
+                    };
+                    let (st, reg) = handle_send_lxmf_secure_routed(
+                        clock,
+                        send_id,
+                        recipient_hash,
+                        title,
+                        content,
+                        ttl_secs,
+                        reply_quote,
+                        image,
+                        files,
+                        &me,
+                        store,
+                        ratchet_registry,
+                        &link_registry,
+                        &transport,
+                        &events_tx,
+                        &mut pending_secure_send,
+                        &mut pending_ratchet_links,
+                        &mut bundle_pulls,
+                        &mut pending_secure_establish,
+                        &path_table,
+                        delivery_policy,
+                        &mut resource_links,
+                    )
+                    .await;
+                    store = st;
+                    ratchet_registry = reg;
+                    continue;
+                }
+                handle_command(
+                    clock,
+                    command,
+                    &me,
+                    &announce_app_data,
+                    &my_lxmf_dest,
+                    &mut announce_limiter,
+                    &mut path_table,
+                    &mut store,
+                    &transport,
+                    &events_tx,
+                    &mut pending_path,
+                    &mut pending_links,
+                    &mut pending_ratchet_links,
+                    &mut bundle_pulls,
+                    &mut pending_secure_establish,
+                    &mut ratchet_registry,
+                    &mut group_registry,
+                    &pathfinder_cfg,
+                    &mut pq_link_state,
+                    &mut blocked_sends,
+                ).await;
+            }
+        }
+
+        _ = kp_req_retry_tick.tick() => {
+            // ANNOUNCE-A5: повтор kp_req по незакрытым
+            // приглашениям. Первое сообщение новому
+            // собеседнику заведомо не проверяется (он знает
+            // нас только по слим-визитке и сперва тянет наш
+            // бандл), поэтому одноразовый kp_req терял бы
+            // группу молча.
+            let now_ms = clock.unix_ms_i64();
+            let due = group_registry.pending_invites_due(
+                now_ms,
+                KP_REQ_RETRY_INTERVAL.as_millis() as i64,
+            );
+            let now_f64 = clock.unix_secs_f64();
+            for (peer_hash, group_id) in due {
+                let Some(entry) = path_table.get(&peer_hash) else {
+                    continue;
+                };
+                let recipient_pub = entry.public_identity.clone();
+                // A5: без бандла адресата конверт не откроется —
+                // сперва подтяжка, kp_req уйдёт следующим тиком.
+                if !recipient_pub.is_pq_bound() {
+                    if let PqReadiness::NeedsBundle(core_pub) =
+                        pq_readiness(&peer_hash, &path_table, &store)
+                    {
+                        // Мы его приглашаем — значит будем ему писать.
+                        let noted = note_prekey_intent(
+                            &store, peer_hash, PullIntent::ToSend,
+                        );
+                        initiate_bundle_pull(
+                            peer_hash, core_pub,
+                            PqBundleWant::Verify, noted,
+                            &transport,
+                            &mut bundle_pulls, &events_tx,
+                        )
+                        .await;
+                    }
+                    continue;
+                }
+                let signed_lxmf =
+                    min_lxmf::build_kp_request(&me, peer_hash, now_f64);
+                send_opportunistic(
+                    &transport, peer_hash, &recipient_pub, &signed_lxmf, &mut blocked_sends,
+                    &events_tx,)
+                .await;
+                tracing::debug!(
+                    peer = %hex::encode(peer_hash),
+                    group = %hex::encode(&group_id),
+                    "A5: повтор kp_req по pending-invite"
+                );
+            }
+
+            // ANNOUNCE-A5: члены наших групп — это список
+            // тех, кому мы ОБЯЗАНЫ уметь написать
+            // оппортунистически (commit'ы, Welcome-relay,
+            // роли, блокировки), а после слима для этого
+            // нужен их PQ-бандл. Подтягиваем заранее и
+            // здесь же: иначе fan-out упирался бы в
+            // непривязанного соседа и молча пропускался, а
+            // повода подтянуть у нас бы не возникло —
+            // отправка сама себя отменяла бы.
+            // Список ограничен размером групп; подтяжка
+            // идемпотентна по пиру.
+            for cred in group_registry.all_other_member_credentials() {
+                let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
+                    path_table.destinations().find_map(|(d, entry)| {
+                        (entry.public_identity.sign_pub_bytes().as_slice()
+                            == cred.as_slice())
+                        .then(|| (*d, entry.public_identity.clone()))
+                    });
+                let Some((dest_hash, member_pub)) = resolved else {
+                    continue;
+                };
+                if member_pub.is_pq_bound() {
+                    continue;
+                }
+                if let PqReadiness::NeedsBundle(core_pub) =
+                    pq_readiness(&dest_hash, &path_table, &store)
+                {
+                    // Fan-out member_block — наше исходящее.
+                    let noted = note_prekey_intent(
+                        &store, dest_hash, PullIntent::ToSend,
+                    );
+                    initiate_bundle_pull(
+                        dest_hash, core_pub,
+                        PqBundleWant::Verify, noted,
+                        &transport,
+                        &mut bundle_pulls, &events_tx,
+                    )
+                    .await;
+                }
+            }
+        }
+
+        // `A5-PULL-STARTS-ON-A-TIMER`: свой двигатель очереди
+        // придержанных отправок. Условие арма — «есть кого
+        // тянуть, и по нему ещё не тянем»: в покое таймер не
+        // опрашивается, а как только `send_opportunistic`
+        // придержала первую отправку, подтяжка стартует на
+        // ближайшей итерации, а не через
+        // `KP_REQ_RETRY_INTERVAL`.
+        _ = blocked_pull_tick.tick(),
+            if blocked_send_needs_pull(&blocked_sends, &bundle_pulls) => {
+            drive_blocked_sends(
+                &mut blocked_sends,
+                &mut bundle_pulls,
+                &path_table,
+                &mut store,
+                &transport,
+                &events_tx,
+                &mut blocked_since,
+                tokio::time::Instant::now(),
+            )
+            .await;
+        }
+
+        _ = group_pending_tick.tick() => {
+            // GROUP-FS F4: prune expired pending-invites (TTL=1h).
+            // На каждый expired эмитим GroupMemberInviteFailed —
+            // UI рисует «не удалось пригласить X».
+            let now_ms = clock.unix_ms_i64();
+            let expired = group_registry.gc_expired_pending(now_ms);
+            for (member_source_hash, group_id) in expired {
+                emit(
+                    &events_tx,
+                    NodeEvent::GroupMemberInviteFailed {
+                        group_id,
+                        member_source_hash,
+                        reason: "pending-invite TTL expired".into(),
+                    },
+                );
+            }
+
+            // GROUP-FS F6 S3: retry outstanding fan-out'ов + expire +
+            // GC буфера. Retry: для каждого outstanding с last_sent_ms
+            // ≥60s назад — lookup target_cred → path_table → fan-out
+            // повтор (mirror F6 S2 send-path). Expire: outstanding
+            // старше 1h → GroupMemberInviteFailed{reason=ack-timeout}.
+            let (retries, expired_fanouts) =
+                group_registry.tick_outstanding(now_ms);
+            for retry in retries {
+                let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
+                    path_table.destinations().find_map(|(d, entry)| {
+                        (entry.public_identity.sign_pub_bytes().as_slice()
+                            == retry.target_cred.as_slice())
+                            .then(|| (*d, entry.public_identity.clone()))
+                    });
+                let Some((dest_hash, member_pub)) = resolved else {
+                    tracing::debug!(
+                        cred = %hex::encode(&retry.target_cred),
+                        group = %hex::encode(&retry.group_id),
+                        "F6 S3 retry: no path для target — skip (next tick попробует ещё)",
+                    );
+                    continue;
+                };
+                // GROUP-WIRE-NO-SIZE-GATE: повторять отправку
+                // поля, которое `encode_payload` вырежет по
+                // cap'у, значит каждый тик класть в эфир
+                // пустой meta-LXMF. Пропускаем и говорим.
+                let signed_lxmf = match &retry.kind {
+                    crate::group_session::FanoutKind::Welcome(w)
+                        if (w.len() as u64) > min_lxmf::MAX_WELCOME_BYTES =>
+                    {
+                        warn!(
+                            group = %hex::encode(&retry.group_id),
+                            welcome_len = w.len(),
+                            cap = min_lxmf::MAX_WELCOME_BYTES,
+                            "GROUP-WIRE-NO-SIZE-GATE: retry Welcome за cap'ом — skip",
+                        );
+                        continue;
+                    }
+                    crate::group_session::FanoutKind::Commit(c)
+                        if (c.len() as u64) > min_lxmf::MAX_COMMIT_BYTES =>
+                    {
+                        warn!(
+                            group = %hex::encode(&retry.group_id),
+                            commit_len = c.len(),
+                            cap = min_lxmf::MAX_COMMIT_BYTES,
+                            "GROUP-WIRE-NO-SIZE-GATE: retry Commit за cap'ом — skip",
+                        );
+                        continue;
+                    }
+                    // SEC-1-P1b: повтор идёт от owner'а (outstanding
+                    // fan-out'ы заводит только add_member) ⇒ anchor
+                    // пересобирается тем же ключом. Без него получатель
+                    // fail-closed отбросил бы каждый повтор.
+                    crate::group_session::FanoutKind::Welcome(w) => {
+                        min_lxmf::build_mls_welcome_anchored(
+                            &me, dest_hash, clock.unix_ms_i64() as f64 / 1000.0, w,
+                            &me.public_hybrid_bytes(),
+                            &me.sign(&welcome_owner_anchor_msg(w)),
+                        )
+                    }
+                    crate::group_session::FanoutKind::Commit(c) => {
+                        min_lxmf::build_mls_commit(
+                            &me, dest_hash, clock.unix_ms_i64() as f64 / 1000.0, c,
+                        )
+                    }
+                };
+                send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends, &events_tx).await;
+                tracing::debug!(
+                    peer = %hex::encode(dest_hash),
+                    group = %hex::encode(&retry.group_id),
+                    kind = match retry.kind {
+                        crate::group_session::FanoutKind::Welcome(_) => "welcome",
+                        crate::group_session::FanoutKind::Commit(_) => "commit",
+                    },
+                    "F6 S3 retry: fan-out повтор",
+                );
+            }
+            for expired in expired_fanouts {
+                // target_cred хранит sign_pub новых членов — для UI
+                // mapping'а на dest_hash используем path_table. Если
+                // path пропал → шлём всё-нули dest (UI отрисует как
+                // «неизвестно», что честно: мы не знаем кого именно).
+                let member_source_hash: [u8; ADDRESS_LEN] = path_table
+                    .destinations()
+                    .find_map(|(d, entry)| {
+                        (entry.public_identity.sign_pub_bytes().as_slice()
+                            == expired.target_cred.as_slice())
+                            .then_some(*d)
+                    })
+                    .unwrap_or([0u8; ADDRESS_LEN]);
+                emit(
+                    &events_tx,
+                    NodeEvent::GroupMemberInviteFailed {
+                        group_id: expired.group_id,
+                        member_source_hash,
+                        reason: "commit-ack-timeout".into(),
+                    },
+                );
+            }
+            let dropped = group_registry.gc_expired_buffered(now_ms);
+            if dropped > 0 {
+                tracing::debug!(
+                    dropped,
+                    "GROUP-FS F6 S3: gc_expired_buffered дропнул stale ct'ы",
+                );
+            }
+        }
+
+        _ = path_retry_tick.tick() => {
+            // `QUEUE-2`: снять показания транспорта. Отдельного
+            // таймера не заводим намеренно — `ffi_lifecycle`
+            // чувствителен к длине стартового пути, а частота
+            // 500 мс для монотонного счётчика избыточна и так.
+            if let Some(sink) = &events_tx {
+                sink.note_transport_dropped_frames(
+                    transport.dropped_frames(),
+                );
+            }
+
+            drive_pending_path(
+                &mut pending_path,
+                &pathfinder_cfg,
+                &mut store,
+                &transport,
+                &events_tx,
+            ).await;
+
+            // PKT-F15: подошедшие по grace ответы на чужие
+            // path-request'ы. Ответ строится ЗДЕСЬ, а не при
+            // приёме запроса: за время паузы таблица могла
+            // обновиться, и отдавать надо свежее, что есть.
+            // Эфир ограничен тем же `announce_limiter`, что и
+            // собственные визитки: ответ — такая же визитка на
+            // проводе, и отдельного бюджета у неё быть не должно.
+            let now_pa = clock.now();
+            let due: Vec<[u8; ADDRESS_LEN]> = pending_path_answers
+                .iter()
+                .filter(|(_, at)| now_pa >= **at)
+                .map(|(t, _)| *t)
+                .collect();
+            for target in due {
+                pending_path_answers.remove(&target);
+                let answer = crate::relay::path_answer_from_table(
+                    &min_packet::PathRequest {
+                        target_hash: target,
+                        tag: [0u8; min_packet::TAG_LEN],
+                        // Спрашивающего здесь уже нет: гейт
+                        // «запросивший = наш next_hop» отработал
+                        // при приёме, где `transport_id` был.
+                        transport_id: None,
+                        hops: 0,
+                    },
+                    path_table.get(&target),
+                    our_transport_id,
+                );
+                let crate::relay::PathAnswer::Send(wire) = answer else {
+                    tracing::debug!(
+                        target = %hex::encode(target),
+                        "F15: за время grace отвечать стало нечем",
+                    );
+                    continue;
+                };
+                let bytes = wire.len() as u64;
+                if !announce_limiter.can_send(now_pa, bytes) {
+                    tracing::debug!(
+                        target = %hex::encode(target),
+                        "F15: ответ на path-request скушан rate-cap'ом",
+                    );
+                    continue;
+                }
+                let n = transport.broadcast(wire).await;
+                announce_limiter.record_sent(now_pa, bytes);
+                tracing::debug!(
+                    target = %hex::encode(target),
+                    receivers = n,
+                    "F15: ответили на чужой path-request из своей таблицы",
+                );
+            }
+
+            // R4b-integ: pending_links TTL — LP не пришёл за
+            // `lp_wait` → honest Failed (НЕ висим вечно;
+            // урок G1/G2 live_links). PKT-F16: окно своё у
+            // каждой записи, по расстоянию до адресата.
+            let now = tokio::time::Instant::now();
+            let expired: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_links
+                .iter()
+                .filter(|(_, pl)| {
+                    now.duration_since(pl.created_at) > pl.lp_wait
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for link_id in expired {
+                if let Some(pl) = pending_links.remove(&link_id) {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_link_proof_timeout();
+                    }
+                    info!(
+                        send_id = %pl.send_id,
+                        link_id = %hex::encode(link_id),
+                        waited_s = pl.lp_wait.as_secs(),
+                        "R4b-integ: LinkProof timeout → отправка не удалась"
+                    );
+                    // PKT-F9: строку очереди этот исход НЕ хоронит.
+                    fail_upload_attempt(
+                        &store,
+                        &events_tx,
+                        pl.outbox_id,
+                        pl.send_id,
+                        "Resource-Link handshake timeout",
+                        "Resource-Link handshake timeout (no LinkProof)",
+                    );
+                }
+            }
+            // P2-A.2: pending_delivery_links TTL — получатель не
+            // прислал LP за `lp_wait` → дропаем Link. Конверт
+            // ОСТАЁТСЯ в propagation-store (ретрай на след. announce);
+            // нет outbox — нет Failed-эмита (мы relay, не sender).
+            let expired_dl: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_delivery_links
+                .iter()
+                .filter(|(_, dl)| {
+                    now.duration_since(dl.created_at) > dl.lp_wait
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for link_id in expired_dl {
+                if let Some(dl) = pending_delivery_links.remove(&link_id) {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_link_proof_timeout();
+                    }
+                    info!(
+                        tid = %hex::encode(&dl.transient_id),
+                        link_id = %hex::encode(link_id),
+                        waited_s = dl.lp_wait.as_secs(),
+                        "P2-A.2: delivery LinkProof timeout → drop Link (envelope retained)"
+                    );
+                }
+            }
+            // `PKT-F10d` G1: sync-Link не поднялся за `lp_wait`.
+            // Хоронить нечего — почта осталась на ноде; но
+            // молчать нельзя, иначе UI ждёт вечно.
+            let expired_sync: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_sync_links
+                .iter()
+                .filter(|(_, sl)| {
+                    now.duration_since(sl.created_at) > sl.lp_wait
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for link_id in expired_sync {
+                if let Some(sl) = pending_sync_links.remove(&link_id) {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_link_proof_timeout();
+                    }
+                    info!(
+                        link_id = %hex::encode(link_id),
+                        waited_s = sl.lp_wait.as_secs(),
+                        "PKT-F10d G1: нода не ответила на LR — синк не начался"
+                    );
+                    emit(&events_tx, NodeEvent::PropagationSyncState {
+                        status: crate::events::PropagationSyncStatus::Failed {
+                            reason: "нода не ответила на Link-request".into(),
+                        },
+                    });
+                }
+            }
+            // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: Link поднялся,
+            // запрос ушёл — и нода замолчала. Слот `awaiting`
+            // снимался ТОЛЬКО по LINKCLOSE от неё и по
+            // разобранному ответу, поэтому молчание держало
+            // клиента в незакрытом синке навсегда: `Failed` не
+            // эмитился, а UI «забери мою почту» висел без
+            // исхода. Своё окно на фазу, потому что хоронить
+            // по-прежнему нечего (почта осталась на ноде) —
+            // но сказать обязаны.
+            let expired_sync_req: Vec<[u8; min_packet::LINK_ID_LEN]> = sync_links
+                .iter()
+                .filter(|(_, st)| {
+                    now.duration_since(st.awaiting_since) > st.response_wait
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for link_id in expired_sync_req {
+                if let Some(st) = sync_links.remove(&link_id) {
+                    info!(
+                        link_id = %hex::encode(link_id),
+                        waited_s = st.response_wait.as_secs(),
+                        "PKT-F10d G1: нода приняла Link, но на запрос не ответила"
+                    );
+                    emit(&events_tx, NodeEvent::PropagationSyncState {
+                        status: crate::events::PropagationSyncStatus::Failed {
+                            reason: "нода не ответила на запрос почты".into(),
+                        },
+                    });
+                }
+            }
+            // ANNOUNCE-A3b: подтяжка бандла не уложилась в
+            // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
+            // доехал). Одно окно на обе фазы: наружу это один
+            // исход — ключей нет. Честный Failed, чтобы A4 мог
+            // отличить «ещё нет» от «не будет».
+            let expired_bp: Vec<[u8; min_packet::LINK_ID_LEN]> = bundle_pulls
+                .iter()
+                .filter(|(_, p)| p.expired(now))
+                .map(|(k, _)| *k)
+                .collect();
+            for link_id in expired_bp {
+                if let Some(p) = bundle_pulls.remove(&link_id) {
+                    // SIM-FIND-13-S3: чем именно кончилась
+                    // смерть — Link не поднялся ЛИБО бандл не
+                    // доехал, и во втором случае сколько
+                    // part'ов выброшено. Посылка «почти
+                    // собранные 7 КБ» проверяема только так.
+                    let discarded = match p.phase {
+                        BundlePullPhase::AwaitingLinkProof(_) => None,
+                        BundlePullPhase::AwaitingBundle { .. } => Some(
+                            resource_links
+                                .get(&link_id)
+                                .map(|r| r.incoming_parts())
+                                .unwrap_or((0, 0)),
+                        ),
+                    };
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_pq_bundle_pull_timeout(discarded);
+                    }
+                    info!(
+                        peer = %hex::encode(p.peer),
+                        link_id = %hex::encode(link_id),
+                        discarded_parts = ?discarded,
+                        "A3b: PQ-bundle pull timeout"
+                    );
+                    emit(&events_tx, NodeEvent::PqBundleFailed {
+                        dest_hash: p.peer,
+                        reason: "bundle pull timeout".to_string(),
+                    });
+                }
+            }
+            // `A5-OPPORTUNISTIC-HOLD-LIMITS`: двигатель
+            // придержанных ВХОДЯЩИХ. Живёт в этом же тике, а не
+            // в своём: он догоняет чужую привязку и ждёт чужую
+            // визитку — обе приходят по эфиру, и полсекунды
+            // задержки против них ничего не значат. Своего
+            // арма не завожу намеренно: в покое карта пуста, а
+            // лишний таймер будит узел.
+            //
+            // Реже, чем сам тик: каждый проход стоит
+            // `pq_readiness` (чтение `known_dest`) на КАЖДОГО
+            // придержанного отправителя, а ждём мы визитку с
+            // периодом 240 с — полусекундная точность тут не
+            // покупает ничего. Срочный случай (привязка уже
+            // случилась) идёт не сюда, а в арм `PqBundleBound`,
+            // и он мгновенный.
+            if !awaiting_sender_bundle.is_empty()
+                && now.saturating_duration_since(held_driven_at)
+                    >= HELD_INBOUND_DRIVE_INTERVAL
+            {
+                held_driven_at = now;
+                drive_held_inbound(
+                    clock,
+                    &mut awaiting_sender_bundle,
+                    &me, &path_table, &mut store, &transport,
+                    &events_tx, &mut group_registry,
+                    &mut blocked_sends, &mut bundle_pulls,
+                    background_delivery, now,
+                )
+                .await;
+            }
+            // SIM-FIND-13-S3: повтор ЗАПРОСА бандла с тем же
+            // backoff'ом, что у LR. Запрос — 26 Б в одном
+            // Link-пакете, и он был одноразовым: замер дал
+            // 23% ушедших запросов, не дошедших до пира, а
+            // цена каждого — целое окно молчания и подтяжка
+            // заново. Повтор безопасен по конструкции:
+            // отвечающий отдаёт бандл один раз на Link
+            // (`bundle_served`), поэтому дубль запроса — no-op
+            // (SIM-FIND-4), а не второй Resource на 6.9 КБ.
+            // Повторяем ТОЛЬКО пока не пришёл ADV: как только
+            // передача началась, дыры лечит ARQ Resource'а.
+            for (link_id, bp) in bundle_pulls.iter_mut() {
+                let BundlePullPhase::AwaitingBundle {
+                    req_wire,
+                    last_req_sent,
+                    attempts,
+                } = &mut bp.phase
+                else {
+                    continue;
+                };
+                let adv_arrived = resource_links
+                    .get(link_id)
+                    .map(|r| r.incoming_parts().1 > 0)
+                    .unwrap_or(false);
+                if adv_arrived {
+                    continue;
+                }
+                if lr_retransmit_due(now, *last_req_sent, *attempts) {
+                    let pkt = DataPacket::new_for_link(
+                        *link_id,
+                        req_wire.clone(),
+                        min_packet::CONTEXT_PQ_BUNDLE_REQ,
+                    );
+                    transport.broadcast(pkt.to_bytes()).await;
+                    *attempts += 1;
+                    *last_req_sent = now;
+                    tracing::debug!(
+                        peer = %hex::encode(bp.peer),
+                        attempt = *attempts,
+                        "SIM-FIND-13-S3: PQ-bundle request retransmit"
+                    );
+                }
+            }
+            // SIM-FIND-6: LR-ретрансмит с backoff 1s/2s/4s
+            // внутри RATCHET_LINK_TTL. Лечит дроп LR
+            // напрямую и дроп LP косвенно (ре-LR с тем же
+            // link_id → идемпотентный responder ре-шлёт LP).
+            for prl in pending_ratchet_links.values_mut() {
+                if lr_retransmit_due(now, prl.last_lr_sent, prl.attempts) {
+                    transport.broadcast(prl.lr_wire.clone()).await;
+                    prl.attempts += 1;
+                    prl.last_lr_sent = now;
+                    tracing::debug!(
+                        dest = %hex::encode(prl.peer_dest_hash),
+                        attempt = prl.attempts,
+                        "SIM-FIND-6: LR retransmit"
+                    );
+                }
+            }
+            // SIM-FIND-6: ретрансмит handshake-стадий поверх
+            // живого Link'а (BUNDLE/RESPONSE/WELCOME).
+            for act in ratchet_registry.tick_retransmits(clock.now()) {
+                let RatchetAction::SendOnLink {
+                    link_id,
+                    wrapper_flags,
+                    plain,
+                } = act
+                else {
+                    continue;
+                };
+                let (Some(link_key), Some(dir)) = (
+                    link_registry.derived_key(&link_id),
+                    link_registry.get(&link_id).map(|s| s.role.tx_dir()),
+                ) else {
+                    continue;
+                };
+                let wrapped = wrap_for_ratchet(
+                    &plain, &link_id, dir, wrapper_flags, &link_key,
+                );
+                let pkt = DataPacket::new_for_link(
+                    link_id, wrapped, min_packet::CONTEXT_RATCHET,
+                );
+                transport.broadcast(pkt.to_bytes()).await;
+                tracing::debug!(
+                    link_id = %hex::encode(link_id),
+                    "SIM-FIND-6: handshake-stage retransmit"
+                );
+            }
+            // A-S4c2: pending_ratchet_links TTL — LP не пришёл
+            // → SecureSessionFailed.
+            let expired_rl: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_ratchet_links
+                .iter()
+                .filter(|(_, prl)| {
+                    now.duration_since(prl.created_at) > prl.lp_wait
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for link_id in expired_rl {
+                if let Some(prl) = pending_ratchet_links.remove(&link_id) {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_link_proof_timeout();
+                    }
+                    tracing::debug!(
+                        dest = %hex::encode(prl.peer_dest_hash),
+                        waited_s = prl.lp_wait.as_secs(),
+                        restore = prl.restore.is_some(),
+                        "PKT-F16: окно ожидания LinkProof истекло"
+                    );
+                    if prl.restore.is_some() {
+                        // A-S1 S3c: restore-LR не получил LP — у responder'а нет
+                        // matching persisted state (wiped / vanilla peer) и он
+                        // silent-drop'нул. Fallback на свежий vanilla BUNDLE
+                        // (allow_restore=false ⇒ нет повторного restore → нет
+                        // петли; vanilla-timeout даст честный Failed).
+                        match PublicIdentity::from_bytes(
+                            &prl.pending.responder_long_term_pub,
+                        ) {
+                            Ok(recipient_pub) => {
+                                info!(
+                                    dest = %hex::encode(prl.peer_dest_hash),
+                                    "A-S1 S3c: restore-LR timeout → vanilla BUNDLE fallback"
+                                );
+                                let hops = crate::link_budget::hops_to(
+                                    &prl.peer_dest_hash,
+                                    Some(&path_table),
+                                    Some(&store),
+                                );
+                                initiate_ratchet_link(
+                                    prl.peer_dest_hash,
+                                    recipient_pub,
+                                    &me,
+                                    &mut ratchet_registry,
+                                    &transport,
+                                    &mut pending_ratchet_links,
+                                    &events_tx,
+                                    &mut store,
+                                    false,
+                                    hops,
+                                )
+                                .await;
+                            }
+                            Err(e) => {
+                                warn!(error = %e,
+                                    "restore fallback: bad responder pub — Failed");
+                                emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                    dest_hash: prl.peer_dest_hash,
+                                    reason: "ratchet Link handshake timeout (no LinkProof)"
+                                        .into(),
+                                });
+                            }
+                        }
+                    } else {
+                        emit(&events_tx, NodeEvent::SecureSessionFailed {
+                            dest_hash: prl.peer_dest_hash,
+                            reason: "ratchet Link handshake timeout (no LinkProof)".into(),
+                        });
+                    }
+                }
+            }
+            // A-S4c2-miss-resume: path не резолвился за TTL → честный Failed
+            // (вместо вечного ожидания resolve, который не придёт).
+            let expired_se: Vec<[u8; ADDRESS_LEN]> = pending_secure_establish
+                .iter()
+                .filter(|(_, started)| {
+                    now.duration_since(**started) > RATCHET_ESTABLISH_PATH_TTL
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for dest_hash in expired_se {
+                pending_secure_establish.remove(&dest_hash);
+                emit(&events_tx, NodeEvent::SecureSessionFailed {
+                    dest_hash,
+                    reason: "no path к peer (PathRequest timeout)".into(),
+                });
+            }
+            // A-S4c2: gc_expired эвиктит Pending* старше RATCHET_PENDING_TTL
+            // ЛИБО исчерпавшие ретрансмиты стадии
+            // (`COLD-START-STALL-UNDER-LOSS`).
+            let now_std = clock.now();
+            let expired_sessions = ratchet_registry.gc_expired(now_std);
+            for (dest_hash, why) in expired_sessions {
+                match why {
+                    crate::ratchet_session::ExpiredBy::Ttl => {
+                        emit(&events_tx, NodeEvent::SecureSessionFailed {
+                            dest_hash,
+                            reason: "ratchet handshake timeout (>30s без завершения)"
+                                .into(),
+                        });
+                    }
+                    // `COLD-START-STALL-UNDER-LOSS`: стадия сдалась, но это
+                    // не отказ — очередь тут же поднимет новую попытку.
+                    // `SecureSessionFailed` доезжает до Android и печатает
+                    // тост «Secure session: …», то есть ошибка на экране
+                    // появлялась бы РОВНО там, где переустановка успешна.
+                    crate::ratchet_session::ExpiredBy::StageExhausted => {
+                        tracing::debug!(
+                            dest = %hex::encode(dest_hash),
+                            "COLD-START: стадия handshake'а исчерпала \
+                             ретрансмиты — запись снята под новую попытку"
+                        );
+                    }
+                }
+            }
+            // `COLD-START-STALL-UNDER-LOSS`: часть снятых выше умерла
+            // не по TTL, а по исчерпанию ретрансмитов стадии.
+            if let Some(sink) = events_tx.as_ref() {
+                sink.set_ratchet_hs_exhausted(
+                    ratchet_registry.hs_exhausted(),
+                );
+            }
+        }
+
+        _ = watchdog_tick.tick() => {
+            let actions = link_registry.tick(clock.now());
+            for action in actions {
+                match action {
+                    link_state::TickAction::SendKeepalive { link_id } => {
+                        // RNS-2: initiator-side keepalive probe (0xFF).
+                        // Peer-responder ответит echo 0xFE → наш
+                        // last_inbound освежится; мёртвый peer промолчит
+                        // → STALE → teardown. Mirror Link.py:846-851.
+                        let Some(key) = link_registry.derived_key(&link_id)
+                        else { continue };
+                        match link_state::build_keepalive_packet(link_id, &key) {
+                            Ok(pkt) => {
+                                let _ = transport.broadcast(pkt.to_bytes()).await;
+                                link_registry.note_keepalive_sent(
+                                    &link_id, clock.now(),
+                                );
+                                tracing::debug!(
+                                    link_id = %hex::encode(link_id),
+                                    "keepalive probe sent");
+                            }
+                            Err(e) => {
+                                warn!(error = %e,
+                                    "build_keepalive_packet failed");
+                            }
+                        }
+                    }
+                    link_state::TickAction::SendTeardown { link_id, derived_key, dir } => {
+                        match link_state::build_linkclose_packet(link_id, &derived_key, dir) {
+                            Ok(pkt) => {
+                                info!(link_id = %hex::encode(link_id),
+                                    "Link STALE → teardown");
+                                let _ = transport.broadcast(pkt.to_bytes()).await;
+                            }
+                            Err(e) => {
+                                warn!(error = %e, "build_linkclose_packet failed");
+                            }
+                        }
+                        // R4b-integ lifetime-sync: Link мёртв →
+                        // незавершённые исходящие Resource'ы не
+                        // доедут. Чистим контекст + honest Failed
+                        // (UI не виснет; advisor-обязательно),
+                        // отметку «бандл отдан», незакрытый `/get`,
+                        // привязку заливки и secure-сессию.
+                        //
+                        // `LINK-COUNT-UNCAPPED`: та же уборка, что
+                        // на LINKCLOSE и на вытеснении капом —
+                        // ОДНОЙ функцией. Три рукописные копии и
+                        // разошлись: в LINKCLOSE-копии не хватало
+                        // `resource_links`, и это была утечка,
+                        // которую уже некому подобрать.
+                        forget_link_satellites(
+                            &link_id,
+                            &mut resource_links,
+                            &mut bundle_served,
+                            &mut sync_links,
+                            &mut tracked_uploads,
+                            &mut ratchet_registry,
+                            &store,
+                            &events_tx,
+                            "STALE",
+                        );
+                    }
+                }
+            }
+        }
+
+        _ = resource_watchdog_tick.tick() => {
+            // RESOURCE-RETRY (roadmap §2.2): tick всех Resource-Link
+            // сессий — пере-REQ потерянных part'ов + fail зависших
+            // transfer'ов (faithful-bounded watchdog port).
+            //
+            // PKT-F7: СВОЙ таймер, не `watchdog_tick`. У RNS два
+            // watchdog'а с разными периодами (`Resource.py:137` = 1 с,
+            // `Link.py:108` = 5 с), и деления таймаутов Resource'а на
+            // окна по 6 с (`PART_RTX_TIMEOUT`) хватает только при
+            // опросе раз в секунду: тик реже периода лишь округляет
+            // дедлайн ВВЕРХ до кратного себе.
+            let res_now = clock.unix_secs_f64();
+            for (link_id, rctx) in resource_links.iter_mut() {
+                // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
+                // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
+                // part-rtx-таймаут вместо консервативного ASSUMED_RTT.
+                rctx.set_rtt(link_registry.rtt(link_id));
+                // PKT-F1: политика стуков по proof'у — из конфига узла
+                // (тем же путём, что RTT: единственные две точки, где
+                // драйвер вообще говорит с Resource-сессией).
+                rctx.set_proof_knocks(config.resource.proof_knocks);
+                let rt = rctx.tick(res_now);
+                // S1b: всё, что tick шлёт — timeout-повтор (re-REQ /
+                // re-send), считаем в retransmit-метрику.
+                if let Some(sink) = &events_tx {
+                    sink.note_resource_retransmits(rt.sends.len() as u64);
+                    sink.note_resource_proof_knocks(rt.proof_knocks);
+                    // PKT-F20: из чего именно состоит этот повтор —
+                    // REQ по молчанию и отказы приёма. Оконные REQ
+                    // сюда не попадают по построению: их порождает
+                    // маршрутизация, а не тик.
+                    sink.note_resource_arq(
+                        rt.timeout_requests, 0, rt.gave_up,
+                    );
+                    sink.note_resource_tx_readvertised(
+                        rt.readvertised,
+                    );
+                }
+                for (ctx, payload) in rt.sends {
+                    let pkt = DataPacket::new_for_link(*link_id, payload, ctx);
+                    transport.broadcast(pkt.to_bytes()).await;
+                }
+                for (sid, oid) in rt.failed {
+                    // PKT-F9: молчание получателя = провал попытки,
+                    // а не приговор строке очереди.
+                    fail_upload_attempt(
+                        &store,
+                        &events_tx,
+                        oid,
+                        sid,
+                        "Resource retry timeout (peer silent)",
+                        "Resource transfer timed out (no proof)",
+                    );
+                }
+            }
+        }
+
+        _ = path_gc_tick.tick() => {
+            let evicted = path_table.gc(clock.now(), path_ttl);
+            if evicted > 0 {
+                info!(evicted, remaining = path_table.len(),
+                    "path-table GC: evicted stale entries");
+            }
+        }
+
+        _ = outbox_tick.tick() => {
+            // Forward-looking: в steady-state startup-replay уже забрал
+            // все pending+due строки, и `handle_command` оставляет новые
+            // в `in_flight` сразу после broadcast. outbox_tick'у есть
+            // что делать только когда какой-то будущий путь (transport
+            // failure retry, manual resurrect через UI) положит row
+            // обратно в `pending` с просроченным `next_attempt_at_ms`.
+            let now_ms = clock.unix_ms_i64();
+            match store.outbox_list_pending(now_ms, 64) {
+                Ok(entries) => {
+                    for entry in entries {
+                        if pending_path.contains_key(&entry.dest_hash) {
+                            // BUG-1: строка в активной path-резолюции —
+                            // её жизненным циклом владеет drive_pending_path
+                            // (resume на Announce / NoPath на исчерпании).
+                            // Убийство empty-payload здесь = ложный
+                            // Failed{lost-during-resolution}. Skip — startup
+                            // replay (pending_path пуст) не затронут.
+                            continue;
+                        }
+                        let send_id = entry.send_id.clone()
+                            .unwrap_or_else(generate_replay_send_id);
+                        process_outbox_row(
+                            clock,
+                            entry, send_id, &mut store, &transport, &events_tx,
+                        ).await;
+                    }
+                }
+                Err(e) => warn!(error = %e, "outbox_list_pending failed on tick"),
+            }
+            // MSGR-DELIVERY (SIM-FIND-8): очередь secure 1-1 живёт в
+            // `in_flight` (её строки opportunistic-путь трогать не
+            // должен) ⇒ отдельный проход по неподтверждённым.
+            let (st, reg, needs_establish) = delivery_tick(
+                clock, delivery_policy, background_resend, &me,
+                store, ratchet_registry, &link_registry,
+                &transport, &events_tx, &mut resource_links,
+                &path_table, &config.propagation, &mut pending_links,
+            )
+            .await;
+            store = st;
+            ratchet_registry = reg;
+            // PKT-F19: строка ждёт, сессии нет — поднять её ЗДЕСЬ.
+            // Раньше повторный establish запускал только входящий
+            // announce адресата, и он пропадал впустую, если
+            // заставал в реестре ещё не собранный gc-тиком мёртвый
+            // `Pending*` (`start_initiator` → `AlreadyInFlight`).
+            // Условие — то же, что на announce-пути, чтобы не
+            // заводить второй handshake к тому же пиру.
+            for dest in needs_establish {
+                let in_flight = pending_secure_establish
+                    .contains_key(&dest)
+                    || pending_ratchet_links.values().any(|p| {
+                        p.peer_dest_hash == dest
+                    });
+                if in_flight
+                    || ratchet_registry.is_established(&dest)
+                {
+                    continue;
+                }
+                begin_secure_establish(
+                    dest,
+                    &me,
+                    &mut ratchet_registry,
+                    &transport,
+                    &mut pending_ratchet_links,
+                    &mut bundle_pulls,
+                    &events_tx,
+                    &mut store,
+                    &path_table,
+                    true,
+                )
+                .await;
+            }
+        }
+
+        _ = secure_flush_tick.tick() => {
+            // PQ-BODY-1 P1b: flush очереди отложенных secure 1-1 сообщений.
+            // (1) dest'ы, ставшие Established → дреним очередь через
+            // handle_send_secure (size-gate + MLS encrypt + Link-broadcast,
+            // owned Store/registry move-return — тот же путь, что opt-in
+            // SendLxmfSecure). (2) записи старше SECURE_SEND_ESTABLISH_TTL и
+            // всё ещё не Established → из RAM-карты выбрасываются, а строка
+            // очереди ОСТАЁТСЯ (`MSGR-DELIVERY`/`SIM-FIND-8`, см. код ветки
+            // ниже): «не доставлено» решает только TTL очереди. Прежний
+            // `Failed` + `mark_dead` здесь и давал «45/45 потеряно» в
+            // churn-сценариях. Fail-closed остаётся в силе — opportunistic-
+            // fallback'а для тела 1-1 нет.
+            // TTL(30s) > path(15s)+LP(10s у СОСЕДА), поэтому
+            // покрывает и restore→vanilla fallback-ретрай (даём handshake'у
+            // дозреть). PKT-F16: у дальнего пира окно LP растёт по хопам и
+            // сумма перестаёт помещаться — см. док SECURE_SEND_ESTABLISH_TTL.
+            if !pending_secure_send.is_empty() {
+                let ready: Vec<[u8; ADDRESS_LEN]> = pending_secure_send
+                    .keys()
+                    .filter(|d| ratchet_registry.is_established(d))
+                    .copied()
+                    .collect();
+                for dest in ready {
+                    let Some(queue) = pending_secure_send.remove(&dest) else {
+                        continue;
+                    };
+                    for item in queue {
+                        let (st, reg) = handle_send_secure(
+                            clock,
+                            item.send_id,
+                            dest,
+                            item.title,
+                            item.content,
+                            item.ttl_secs,
+                            item.reply_quote,
+                            item.image,
+                            item.files,
+                            &me,
+                            store,
+                            ratchet_registry,
+                            &link_registry,
+                            &transport,
+                            &events_tx,
+                            Some(item.outbox_id),
+                            Some(item.wire_ts),
+                            delivery_policy,
+                            &mut resource_links,
+                        )
+                        .await;
+                        store = st;
+                        ratchet_registry = reg;
+                    }
+                }
+                let now = tokio::time::Instant::now();
+                let expired: Vec<[u8; ADDRESS_LEN]> = pending_secure_send
+                    .iter()
+                    .filter(|(d, q)| {
+                        !ratchet_registry.is_established(d)
+                            && q.iter().any(|i| {
+                                now.duration_since(i.enqueued_at)
+                                    > SECURE_SEND_ESTABLISH_TTL
+                            })
+                    })
+                    .map(|(d, _)| *d)
+                    .collect();
+                for dest in expired {
+                    let Some(queue) = pending_secure_send.remove(&dest) else {
+                        continue;
+                    };
+                    // P3-C.2: получатель офлайн (secure establish timeout).
+                    // Известен статич. ML-KEM пре-ключ + настроена propagation-
+                    // нода? → PQ офлайн-конверт на ноду (fail-closed PQ, НЕ
+                    // classic opportunistic).
+                    let target = offline_target(dest, &path_table, &store, &config.propagation);
+                    // `BUNDLE-B-LAZY-PULL`: отказ офлайн-плеча теперь
+                    // НАЗВАН. Раньше все причины схлопывались в `None`
+                    // и наружу выходил один `debug!` «establish не
+                    // успел» — по нему нельзя было отличить «ноды нет»
+                    // от «пре-ключа нет», а лечения у них разные.
+                    if let Err(why) = target.as_ref() {
+                        if *why == OfflineDecline::NoPrekey {
+                            if let Some(sink) = events_tx.as_ref() {
+                                sink.note_offline_seal_no_prekey();
+                            }
+                        }
+                        info!(
+                            peer = %hex::encode(dest),
+                            reason = why.as_str(),
+                            queued = queue.len(),
+                            "офлайн-плечо не собрано — сообщение ждёт прямого пути",
+                        );
+                    }
+                    for item in queue {
+                        if let Ok(t) = target.as_ref() {
+                            let pushed = try_pq_offline_propagation(
+                                item.offline_body(),
+                                dest,
+                                t.node_hash,
+                                &t.node_identity,
+                                &t.recipient_pub,
+                                &t.recipient_ek,
+                                &me,
+                                &mut store,
+                                &transport,
+                                &events_tx,
+                                &mut pending_links,
+                                &config.propagation,
+                                t.node_stamp_cost,
+                            )
+                            .await;
+                            if pushed {
+                                continue;
+                            }
+                        }
+                        // MSGR-DELIVERY (SIM-FIND-8): раньше здесь было
+                        // mark_dead + Failed — сообщение умирало через
+                        // 30 секунд только потому, что адресат ещё не
+                        // появился в сети. Это и давало «45/45 потеряно»
+                        // в churn-сценариях. Теперь строка остаётся в
+                        // долговременной очереди (она уже in_flight):
+                        // delivery-тик поднимет сессию по announce
+                        // адресата и дошлёт, а «не доставлено»
+                        // наступит только по TTL очереди.
+                        // Из памяти запись уходит — тело живёт в строке.
+                        debug!(
+                            outbox_id = item.outbox_id,
+                            peer = %hex::encode(dest),
+                            "MSGR-DELIVERY: establish не успел — сообщение остаётся в очереди",
+                        );
+                    }
+                }
+            }
+            // PKT-F19: сессия поднялась ⇒ дожать durable-очередь
+            // здесь, а не через период `outbox_tick`. Флаг, а не
+            // безусловный прогон: SELECT'ы по outbox четыре раза
+            // в секунду на телефоне — цена без повода.
+            if delivery_kick {
+                delivery_kick = false;
+                let (st, reg, _needs) = delivery_tick(
+                    clock, delivery_policy, background_resend, &me,
+                    store, ratchet_registry, &link_registry,
+                    &transport, &events_tx, &mut resource_links,
+                    &path_table, &config.propagation,
+                    &mut pending_links,
+                )
+                .await;
+                store = st;
+                ratchet_registry = reg;
+            }
+        }
+
+        _ = ephemeral_tick.tick() => {
+            match store.purge_expired(clock.unix_ms_i64()) {
+                Ok(n) if n > 0 => {
+                    tracing::debug!(purged = n, "MSGR-EPHEMERAL sweep")
+                }
+                Ok(_) => {}
+                Err(e) => warn!(error = %e, "ephemeral purge failed"),
+            }
+        }
+
+        _ = nonce_persist_tick.tick() => {
+            // C-S3c: async-batched persist + periodic gc для NonceTracker.
+            let now = clock.unix_ms_i64();
+            let pending = nonce_tracker.drain_pending();
+            if !pending.is_empty() {
+                if let Err(e) = store.nonce_journal_append_batch(&pending) {
+                    warn!(error = %e, "nonce_journal append_batch failed");
+                }
+            }
+            nonce_tracker.evict_expired(now);
+            if let Err(e) = store
+                .nonce_journal_purge_expired(now, crate::nonce_cache::DEFAULT_TTL_MS)
+            {
+                warn!(error = %e, "nonce_journal purge_expired failed");
+            }
+        }
+
+        _ = proof_gc_tick.tick() => {
+            let now = clock.unix_ms_i64();
+            match store.proof_gc(now) {
+                Ok(n) if n > 0 => tracing::debug!(removed = n, "proof_index GC"),
+                Ok(_) => {}
+                Err(e) => warn!(error = %e, "proof_gc failed"),
+            }
+            if config.propagation.enabled {
+                // LXMF MESSAGE_EXPIRY = 30 дней.
+                const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+                match store.propagation_gc(now, PROP_TTL_MS) {
+                    Ok(n) if n > 0 => {
+                        tracing::debug!(removed = n, "propagation_queue GC")
+                    }
+                    Ok(_) => {}
+                    Err(e) => warn!(error = %e, "propagation_gc failed"),
+                }
+            }
+            // `PREKEY-WANTED-NEVER-EXPIRES`: протухшие отметки намерения.
+            // Гейт части Б и без уборки их не пропустит (он смотрит на
+            // возраст), но «я собирался написать по этому адресу» —
+            // per-peer метаданные, и держать их вечно незачем. Cutoff
+            // берём с оси `min_store::now_ms()` — той же, которой отметку
+            // ставит `note_prekey_intent`, а НЕ с `clock`, как соседние
+            // GC в этом тике: под `Clock::virtual_paused` это разные оси
+            // со сдвигом в произвольную сторону (сегодняшняя sim-эпоха
+            // `SIM_WALL_EPOCH_MS` отстаёт от системных часов, то есть
+            // cutoff по `clock` не удалял бы НИЧЕГО, а срок годности
+            // молча стал бы бесконечным — ровно та беда, что чинится).
+            match store.prekey_wanted_gc(min_store::now_ms(), PREKEY_WANTED_TTL_MS) {
+                Ok(n) if n > 0 => tracing::debug!(removed = n, "prekey_wanted GC"),
+                Ok(_) => {}
+                Err(e) => warn!(error = %e, "prekey_wanted_gc failed"),
+            }
+            // PROD-STORE-RETENTION: growth-cap на таблицы сообщений (gc-fns
+            // были реализованы ранее, но не вызывались — tick-wiring).
+            for (table, res) in [
+                ("inbox", store.inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                ("outbox", store.outbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                ("group_inbox", store.group_inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+            ] {
+                match res {
+                    Ok(n) if n > 0 => {
+                        tracing::debug!(table, removed = n, "retention GC")
+                    }
+                    Ok(_) => {}
+                    Err(e) => warn!(error = %e, table, "retention GC failed"),
+                }
+            }
+        }
+
+        ev = transport.recv() => {
+            let Some(event) = ev else { return Ok(()) };
+            match event {
+                TransportEvent::PeerConnected(addr) => {
+                    info!(?addr, "peer connected");
+                    emit(&events_tx, NodeEvent::PeerConnected { addr });
+                }
+                TransportEvent::PeerDisconnected(addr) => {
+                    info!(?addr, "peer disconnected");
+                    emit(&events_tx, NodeEvent::PeerDisconnected { addr });
+                }
+                TransportEvent::Packet { from, packet } => {
+                    // SEC-10: pre-verify rate-limit на announce per
+                    // transport-source. Гасим CPU-вектор (Ed25519-verify) и
+                    // IO-вектор (relay-broadcast) ещё до dispatch'а. Не
+                    // ограничивает Data/PathRequest/Link* — у них свои
+                    // защиты (proof_index, tag_cache, LinkRegistry).
+                    if let IncomingPacket::Announce(a) = &*packet {
+                        // P0: считаем ДО лимитера — базис доли служебного трафика.
+                        if let Some(sink) = &events_tx {
+                            sink.note_announce_rx();
+                        }
+                        // SIM-FIND-5: гибрид per-neighbor + per-originator
+                        // (destination_hash парсится pre-verify бесплатно).
+                        if !announce_per_source_rl.allow(
+                            from,
+                            a.destination_hash,
+                            clock.now(),
+                        ) {
+                            tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
+                            if let Some(sink) = &events_tx {
+                                sink.note_announce_suppressed();
+                            }
+                            continue;
+                        }
+                    }
+                    if config.transport.mode != TransportMode::Off {
+                        let now = clock.now();
+                        match &*packet {
+                            IncomingPacket::Announce(a) => {
+                                // ANNOUNCE-A6 (SEC-ANNOUNCE-RELAY-PREVERIFY):
+                                // ретранслируем только то, что проверили. До A5
+                                // порядок был обратным осознанно — визитка несла
+                                // ML-DSA-подпись, и verify до релея сам становился
+                                // CPU-усилителем. После слима в визитке остался
+                                // Ed25519, и причина порядка ушла вместе с
+                                // PQ-материалом.
+                                //
+                                // Ключ берём ТОЛЬКО из RAM (`store = None`): на
+                                // пути релея синхронное чтение SQLite стоило бы
+                                // дороже самой проверки, а известные пиры и так
+                                // подняты в PathTable warm-up'ом. Знаем пира ⇒
+                                // подделка на его адрес не уезжает дальше нас
+                                // (`DestinationMismatch`); не знаем ⇒ проверяется
+                                // подпись, и мусор без ключа не размножается.
+                                let known = crate::pq_bundle_session::bound_identity(
+                                    &a.destination_hash, &path_table, None,
+                                );
+                                match relay_announce(
+                                    a,
+                                    our_transport_id,
+                                    known.as_ref().and_then(|id| id.mldsa_public()),
+                                    &mut announce_relay_dedup,
+                                    now,
+                                ) {
+                                    AnnounceRelay::Send { wire, hops } => {
+                                        let n = transport
+                                            .broadcast_except(from, wire)
+                                            .await;
+                                        tracing::debug!(?from, hops, recipients = n,
+                                            "relayed Announce");
+                                        // P0: цена флуда — 1 релей × n получателей.
+                                        if let Some(sink) = &events_tx {
+                                            sink.note_announce_relayed(n as u64);
+                                        }
+                                    }
+                                    AnnounceRelay::Unverified(e) => tracing::debug!(?from, error = %e,
+                                        "A6: announce не прошёл verify — не ретранслируем"),
+                                    AnnounceRelay::Duplicate => tracing::trace!(?from,
+                                        "A6: дубль announce в окне релея, drop"),
+                                    AnnounceRelay::HopLimit => tracing::trace!(?from,
+                                        "announce исчерпал счётчик хопов, drop"),
+                                    AnnounceRelay::PathResponse => tracing::trace!(?from,
+                                        "PATH-RESPONSE: ответ на чужой path-request не ретранслируем"),
+                                }
+                            }
+                            IncomingPacket::Data(d) => {
+                                if let Some(r) = prepare_relayed_data(d, our_transport_id) {
+                                    let wire = r.to_bytes();
+                                    // SIM-FIND-10: identity пакета
+                                    // relay-инвариантна (hops и
+                                    // transport_id вне хеша), поэтому
+                                    // вернувшаяся по петле копия даёт
+                                    // тот же ключ. Решение — по `hops`
+                                    // ПРИНЯТОГО пакета (`d.hops`, не
+                                    // `r.hops`): петля всегда прошла
+                                    // больше хопов, ретрансмит — столько
+                                    // же, сколько оригинал.
+                                    let id = min_packet::compute_packet_hash(&wire);
+                                    let fresh = match id {
+                                        Some(h) => data_relay_dedup.try_record(h, d.hops, now),
+                                        // Хеш не считается только на
+                                        // битом буфере — не релеим.
+                                        None => false,
+                                    };
+                                    if fresh {
+                                        // Обратный путь для будущего
+                                        // PROOF: он адресован
+                                        // packet_hash'ем и иначе
+                                        // маршрутизируется только флудом.
+                                        if let Some(h) = id {
+                                            reverse_table.record(h, from, now);
+                                        }
+                                        // SIM-FIND-13 S2: пакет Link'а идёт
+                                        // по проложенному handshake'ом
+                                        // пути. Это 96% эфира плотной
+                                        // сцены при усилении ≈ числу узлов:
+                                        // флуд работал штатно, дорога была
+                                        // сама конструкция.
+                                        //
+                                        // НЕТ ПУТИ ⇒ ДРОП, не флуд. Мы не
+                                        // на цепочке этого Link'а: цепочку
+                                        // проложили те узлы, через которые
+                                        // прошёл LR и вернулся LP, и
+                                        // только они знают обе стороны.
+                                        // Фолбэк в широковещание выглядит
+                                        // безопаснее, но ЗАМЕРЕН и
+                                        // отвергнут: с ним каждый
+                                        // не-цепочный узел продолжал
+                                        // флудить, усиление оставалось ≈ N,
+                                        // и механизм не давал ничего
+                                        // (406..480 кадров/сообщение против
+                                        // 412..491 без него).
+                                        match r.target.as_link() {
+                                            Some(link_id) => {
+                                                match link_paths.next_hop(link_id, &from, now) {
+                                                    Some(via) => match transport.send_to(via, wire).await {
+                                                        Ok(()) => tracing::debug!(?from, ?via,
+                                                            hops = r.hops, "relayed Data (link path)"),
+                                                        Err(e) => tracing::debug!(?via, error = %e,
+                                                            "Data link-path send failed"),
+                                                    },
+                                                    None => tracing::trace!(?from,
+                                                        link_id = %hex::encode(link_id),
+                                                        "S2: пакет Link'а не на нашей цепочке, drop"),
                                                 }
                                             }
-
-                                            cmd = cmd_fut => {
-                                                if let Some(command) = cmd {
-                                                    // FT-net4 bug-2/7 (M3): тоггл живёт как loop-local
-                                                    // (мутируется только здесь, читается на receive-path) —
-                                                    // перехватываем до dispatch, не протягивая &mut через
-                                                    // god-сигнатуру handle_command.
-                                                    if let NodeCommand::SetBackgroundDelivery { enabled } = command {
-                                                        background_delivery = enabled;
-                                                        info!(enabled, "FT-net4: background_delivery toggle применён");
-                                                        continue;
-                                                    }
-                                                    // MSGR-DELIVERY: тумблер досылки исходящих в фоне
-                                                    // (mirror SetBackgroundDelivery — loop-local, читается
-                                                    // только delivery-тиком).
-                                                    if let NodeCommand::SetBackgroundResend { enabled } = command {
-                                                        background_resend = enabled;
-                                                        info!(enabled, "MSGR-DELIVERY: background_resend toggle применён");
-                                                        continue;
-                                                    }
-                                                    // `PKT-F10d` G1: «забери мою почту». Перехват здесь,
-                                                    // а не в `handle_command`, — тому нужны ещё две
-                                                    // loop-local вещи (`config.propagation` и карта
-                                                    // sync-Link'ов), а его сигнатура и без того god-.
-                                                    if let NodeCommand::SyncPropagation = command {
-                                                        begin_propagation_sync(
-                                                            my_lxmf_dest.hash,
-                                                            &config.propagation,
-                                                            &path_table,
-                                                            &mut store,
-                                                            &transport,
-                                                            &events_tx,
-                                                            &mut pending_sync_links,
-                                                        )
-                                                        .await;
-                                                        continue;
-                                                    }
-                                                    // MSGR-DELIVERY: ручной повтор — воскрешаем строку
-                                                    // очереди; отправит ближайший delivery-тик тем же
-                                                    // путём, что и оригинал (без понижения транспорта).
-                                                    if let NodeCommand::ResendOutbox { send_id } = command {
-                                                        let now_ms = clock.unix_ms_i64();
-                                                        match store.outbox_revive_for_resend(&send_id, now_ms) {
-                                                            Ok(Some(id)) => {
-                                                                info!(outbox_id = id, %send_id,
-                                                                    "MSGR-DELIVERY: ручной повтор — строка воскрешена");
-                                                                emit(&events_tx, NodeEvent::SendReceipt {
-                                                                    send_id,
-                                                                    status: SendStatus::Queued,
-                                                                });
-                                                            }
-                                                            Ok(None) => {
-                                                                // Строки нет либо она уже доставлена —
-                                                                // повторять нечего (не ошибка: пользователь
-                                                                // мог нажать на устаревшем экране).
-                                                                debug!(%send_id,
-                                                                    "MSGR-DELIVERY: повтор без подходящей строки");
-                                                            }
-                                                            Err(e) => warn!(error = %e, %send_id,
-                                                                "MSGR-DELIVERY: повтор не удался"),
-                                                        }
-                                                        continue;
-                                                    }
-                                                    // MSGR-PROFILE: обновить self-статус → пересобрать
-                                                    // announce_app_data (mirror SetBackgroundDelivery: loop-local,
-                                                    // перехват до god-сигнатуры handle_command). Следующий
-                                                    // announce-тик несёт новый статус.
-                                                    if let NodeCommand::SetProfileStatus { status } = command {
-                                                        profile_status = status;
-                                                        announce_app_data = crate::profile::encode(
-                                                            &identity_name,
-                                                            &profile_status,
-                                                            None,
-                                                        );
-                                                        info!(
-                                                            status_len = profile_status.len(),
-                                                            "MSGR-PROFILE: self-статус обновлён"
-                                                        );
-                                                        continue;
-                                                    }
-                                                    // OPT-2-followup: MLS encrypt + CAS-save уходят в
-                                                    // spawn_blocking, которому нужны owned Store/RatchetRegistry
-                                                    // — недостижимо через &mut в god-сигнатуре handle_command.
-                                                    // Перехват до dispatch (mirror SetBackgroundDelivery),
-                                                    // владение возвращается из хелпера.
-                                                    if let NodeCommand::SendLxmfSecure {
-                                                        send_id,
-                                                        recipient_hash,
-                                                        title,
-                                                        content,
-                                                        ttl_secs,
-                                                        reply_quote,
-                                                        image,
-                                                        files,
-                                                    } = command
-                                                    {
-                                                        let (st, reg) = handle_send_secure(
-                                clock,
-                                                            send_id,
-                                                            recipient_hash,
-                                                            title,
-                                                            content,
-                                                            ttl_secs,
-                                                            reply_quote,
-                                                            image,
-                                                            files,
-                                                            &me,
-                                                            store,
-                                                            ratchet_registry,
-                                                            &link_registry,
-                                                            &transport,
-                                                            &events_tx,
-                                                            // Explicit P1a-путь outbox-строки не заводит
-                                                            // ⇒ ни истории, ни повтора (UI на него больше
-                                                            // не ходит — шлёт через SendLxmf).
-                                                            None,
-                                                            None,
-                                                            delivery_policy,
-                                                            &mut resource_links,
-                                                        )
-                                                        .await;
-                                                        store = st;
-                                                        ratchet_registry = reg;
-                                                        continue;
-                                                    }
-                                                    // C1: DekUnlock — drain spool'а после unlock тяжёлый
-                                                    // (blocking-IO на каждую строку) ⇒ уносится в spawn_blocking
-                                                    // с owned-Store-move (недостижимо через &mut в god-сигнатуре
-                                                    // handle_command). Перехват до dispatch (mirror
-                                                    // SendLxmfSecure), владение Store возвращается из хелпера.
-                                                    if let NodeCommand::DekUnlock { dek } = command {
-                                                        store = handle_dek_unlock(dek, Arc::clone(&me), store, &events_tx).await;
-                                                        continue;
-                                                    }
-                                                    // PQ-BODY-1 P1b: флип дефолта — тело 1-1 (channel_id_hex==None)
-                                                    // роутится через secure-MLS (fail-closed, БЕЗ opportunistic-
-                                                    // fallback). Channel-посты (channel_id_hex==Some) проваливаются
-                                                    // в handle_command → прежний opportunistic путь (отдельный
-                                                    // namespace, целы). Перехват здесь — mirror SendLxmfSecure:
-                                                    // secure-send нужен owned Store/RatchetRegistry для spawn_blocking
-                                                    // encrypt (недостижимо через &mut god-сигнатуры handle_command).
-                                                    if let NodeCommand::SendLxmf {
-                                                        channel_id_hex: None,
-                                                        ..
-                                                    } = &command
-                                                    {
-                                                        let NodeCommand::SendLxmf {
-                                                            send_id,
-                                                            recipient_hash,
-                                                            title,
-                                                            content,
-                                                            ttl_secs,
-                                                            reply_quote,
-                                                            image,
-                                                            files,
-                                                            ..
-                                                        } = command
-                                                        else {
-                                                            unreachable!("подтверждено паттерном выше")
-                                                        };
-                                                        let (st, reg) = handle_send_lxmf_secure_routed(
-                                clock,
-                                                            send_id,
-                                                            recipient_hash,
-                                                            title,
-                                                            content,
-                                                            ttl_secs,
-                                                            reply_quote,
-                                                            image,
-                                                            files,
-                                                            &me,
-                                                            store,
-                                                            ratchet_registry,
-                                                            &link_registry,
-                                                            &transport,
-                                                            &events_tx,
-                                                            &mut pending_secure_send,
-                                                            &mut pending_ratchet_links,
-                                                            &mut bundle_pulls,
-                                                            &mut pending_secure_establish,
-                                                            &path_table,
-                                                            delivery_policy,
-                                                            &mut resource_links,
-                                                        )
-                                                        .await;
-                                                        store = st;
-                                                        ratchet_registry = reg;
-                                                        continue;
-                                                    }
-                                                    handle_command(
-                                clock,
-                                                        command,
-                                                        &me,
-                                                        &announce_app_data,
-                                                        &my_lxmf_dest,
-                                                        &mut announce_limiter,
-                                                        &mut path_table,
-                                                        &mut store,
-                                                        &transport,
-                                                        &events_tx,
-                                                        &mut pending_path,
-                                                        &mut pending_links,
-                                                        &mut pending_ratchet_links,
-                                                        &mut bundle_pulls,
-                                                        &mut pending_secure_establish,
-                                                        &mut ratchet_registry,
-                                                        &mut group_registry,
-                                                        &pathfinder_cfg,
-                                                        &mut pq_link_state,
-                                                        &mut blocked_sends,
-                                                    ).await;
-                                                }
-                                            }
-
-                                            _ = kp_req_retry_tick.tick() => {
-                                                // ANNOUNCE-A5: повтор kp_req по незакрытым
-                                                // приглашениям. Первое сообщение новому
-                                                // собеседнику заведомо не проверяется (он знает
-                                                // нас только по слим-визитке и сперва тянет наш
-                                                // бандл), поэтому одноразовый kp_req терял бы
-                                                // группу молча.
-                                                let now_ms = clock.unix_ms_i64();
-                                                let due = group_registry.pending_invites_due(
-                                                    now_ms,
-                                                    KP_REQ_RETRY_INTERVAL.as_millis() as i64,
-                                                );
-                                                let now_f64 = clock.unix_secs_f64();
-                                                for (peer_hash, group_id) in due {
-                                                    let Some(entry) = path_table.get(&peer_hash) else {
-                                                        continue;
-                                                    };
-                                                    let recipient_pub = entry.public_identity.clone();
-                                                    // A5: без бандла адресата конверт не откроется —
-                                                    // сперва подтяжка, kp_req уйдёт следующим тиком.
-                                                    if !recipient_pub.is_pq_bound() {
-                                                        if let PqReadiness::NeedsBundle(core_pub) =
-                                                            pq_readiness(&peer_hash, &path_table, &store)
-                                                        {
-                                                            // Мы его приглашаем — значит будем ему писать.
-                                                            let noted = note_prekey_intent(
-                                                                &store, peer_hash, PullIntent::ToSend,
-                                                            );
-                                                            initiate_bundle_pull(
-                                                                peer_hash, core_pub,
-                                                                PqBundleWant::Verify, noted,
-                                                                &transport,
-                                                                &mut bundle_pulls, &events_tx,
-                                                            )
-                                                            .await;
-                                                        }
-                                                        continue;
-                                                    }
-                                                    let signed_lxmf =
-                                                        min_lxmf::build_kp_request(&me, peer_hash, now_f64);
-                                                    send_opportunistic(
-                                                        &transport, peer_hash, &recipient_pub, &signed_lxmf, &mut blocked_sends,
-                                                        &events_tx,)
+                                            // Адресованный destination'у Data
+                                            // маршрутизировать по-прежнему
+                                            // нечем (в path-table нет
+                                            // соседа) — флуд, как до S2.
+                                            None => {
+                                                let n = transport
+                                                    .broadcast_except(from, wire)
                                                     .await;
-                                                    tracing::debug!(
-                                                        peer = %hex::encode(peer_hash),
-                                                        group = %hex::encode(&group_id),
-                                                        "A5: повтор kp_req по pending-invite"
-                                                    );
-                                                }
-
-                                                // ANNOUNCE-A5: члены наших групп — это список
-                                                // тех, кому мы ОБЯЗАНЫ уметь написать
-                                                // оппортунистически (commit'ы, Welcome-relay,
-                                                // роли, блокировки), а после слима для этого
-                                                // нужен их PQ-бандл. Подтягиваем заранее и
-                                                // здесь же: иначе fan-out упирался бы в
-                                                // непривязанного соседа и молча пропускался, а
-                                                // повода подтянуть у нас бы не возникло —
-                                                // отправка сама себя отменяла бы.
-                                                // Список ограничен размером групп; подтяжка
-                                                // идемпотентна по пиру.
-                                                for cred in group_registry.all_other_member_credentials() {
-                                                    let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                                                        path_table.destinations().find_map(|(d, entry)| {
-                                                            (entry.public_identity.sign_pub_bytes().as_slice()
-                                                                == cred.as_slice())
-                                                            .then(|| (*d, entry.public_identity.clone()))
-                                                        });
-                                                    let Some((dest_hash, member_pub)) = resolved else {
-                                                        continue;
-                                                    };
-                                                    if member_pub.is_pq_bound() {
-                                                        continue;
-                                                    }
-                                                    if let PqReadiness::NeedsBundle(core_pub) =
-                                                        pq_readiness(&dest_hash, &path_table, &store)
-                                                    {
-                                                        // Fan-out member_block — наше исходящее.
-                                                        let noted = note_prekey_intent(
-                                                            &store, dest_hash, PullIntent::ToSend,
-                                                        );
-                                                        initiate_bundle_pull(
-                                                            dest_hash, core_pub,
-                                                            PqBundleWant::Verify, noted,
-                                                            &transport,
-                                                            &mut bundle_pulls, &events_tx,
-                                                        )
-                                                        .await;
-                                                    }
-                                                }
+                                                tracing::debug!(?from, hops = r.hops, recipients = n,
+                                                    "relayed Data (flood, single)");
                                             }
-
-                                            // `A5-PULL-STARTS-ON-A-TIMER`: свой двигатель очереди
-                                            // придержанных отправок. Условие арма — «есть кого
-                                            // тянуть, и по нему ещё не тянем»: в покое таймер не
-                                            // опрашивается, а как только `send_opportunistic`
-                                            // придержала первую отправку, подтяжка стартует на
-                                            // ближайшей итерации, а не через
-                                            // `KP_REQ_RETRY_INTERVAL`.
-                                            _ = blocked_pull_tick.tick(),
-                                                if blocked_send_needs_pull(&blocked_sends, &bundle_pulls) => {
-                                                drive_blocked_sends(
-                                                    &mut blocked_sends,
-                                                    &mut bundle_pulls,
-                                                    &path_table,
-                                                    &mut store,
-                                                    &transport,
-                                                    &events_tx,
-                                                    &mut blocked_since,
-                                                    tokio::time::Instant::now(),
-                                                )
-                                                .await;
+                                        }
+                                    } else {
+                                        tracing::trace!(?from,
+                                            "SIM-FIND-10: duplicate Data in relay window, drop");
+                                    }
+                                }
+                            }
+                            IncomingPacket::PathRequest(pr) => {
+                                if tag_cache.try_record(pr.target_hash, pr.tag, now) {
+                                    if let Some(r) =
+                                        prepare_relayed_path_request(pr, our_transport_id)
+                                    {
+                                        let n = transport
+                                            .broadcast_except(from, r.to_bytes())
+                                            .await;
+                                        tracing::debug!(
+                                            ?from, target = %hex::encode(pr.target_hash),
+                                            hops = r.hops, recipients = n,
+                                            "relayed PathRequest"
+                                        );
+                                    }
+                                } else {
+                                    tracing::trace!(
+                                        ?from, target = %hex::encode(pr.target_hash),
+                                        tag = %hex::encode(pr.tag),
+                                        "PathRequest duplicate in tag-cache window, drop"
+                                    );
+                                }
+                            }
+                            // SIM-FIND-1: relay LR/LP/Proof флудом
+                            // (hops-guard, симметрично Data). Без этого
+                            // multi-hop secure 1-1 не устанавливается —
+                            // LinkRequest не доходит до off-mesh пира,
+                            // LinkProof не возвращается. compute_link_id
+                            // не зависит от hops ⇒ обе стороны сходятся;
+                            // не-целевые узлы молча дропают чужие LR/LP/
+                            // Proof (адресация по dest/link_id/pkt_hash).
+                            IncomingPacket::LinkRequest(lr) => {
+                                match relay_link_request(lr, &mut lr_relay_dedup, now) {
+                                    LinkRequestRelay::Send { lr: r, link_id } => {
+                                        // SIM-FIND-10: проходка LR
+                                        // прокладывает обратный путь для
+                                        // LinkProof — он адресован
+                                        // link_id'ом, в нём нет
+                                        // destination_hash, и по
+                                        // path-table его не отправить.
+                                        // PKT-F14: вместе с соседом
+                                        // запоминаем адрес отвечающего —
+                                        // без него нечем проверить
+                                        // подпись вернувшегося LP.
+                                        link_table.record(
+                                            link_id,
+                                            LinkTransit {
+                                                via: from,
+                                                dest_hash: lr.destination_hash,
+                                            },
+                                            now,
+                                        );
+                                        // S2: та же проходка — половина
+                                        // пути для всего трафика Link'а.
+                                        link_paths.record(
+                                            link_id,
+                                            LinkSide::Initiator,
+                                            from,
+                                            now,
+                                        );
+                                        let n = transport
+                                            .broadcast_except(from, r.to_bytes())
+                                            .await;
+                                        tracing::debug!(?from, hops = r.hops, recipients = n,
+                                            "relayed LinkRequest");
+                                    }
+                                    LinkRequestRelay::Duplicate => tracing::trace!(?from,
+                                        "SIM-FIND-13: копия LinkRequest по петле, drop"),
+                                    LinkRequestRelay::HopLimit => tracing::trace!(?from,
+                                        "LinkRequest исчерпал счётчик хопов, drop"),
+                                }
+                            }
+                            // SIM-FIND-10: LinkProof и Proof больше НЕ
+                            // флудятся. Оба — ответы, и обратный путь
+                            // известен бесплатно: через нас проходил
+                            // соответствующий LR (Data), мы запомнили
+                            // соседа. Один unicast вместо широковещания
+                            // снимает амплификацию структурно, без окна
+                            // дедупа. Нет записи ⇒ дроп: слепой флуд
+                            // как фолбэк вернул бы шторм.
+                            IncomingPacket::LinkProof(lp) => {
+                                // PKT-F14: сперва ПРОВЕРКА, потом всё
+                                // остальное. Раньше здесь безусловно и
+                                // первой стояла запись стороны
+                                // `Responder`, а следом потреблялась
+                                // одноразовая запись `link_table` —
+                                // и то и другое по НЕПРОВЕРЕННОМУ
+                                // пакету. `link_id` вычисляет любой,
+                                // кто слышал широковещательный LR, так
+                                // что один подделанный LP и сжигал
+                                // обратный путь (настоящий уходил в
+                                // «без пути, drop»), и разворачивал
+                                // трафик Link'а на атакующего.
+                                // Ключ отвечающего берём ТОЛЬКО из RAM
+                                // (как A6 для визиток): синхронный
+                                // SQLite на пути релея стоил бы дороже
+                                // самой проверки.
+                                let transit = link_table
+                                    .peek(&lp.link_id, now)
+                                    .cloned();
+                                let responder = transit.as_ref().and_then(|t| {
+                                    path_table
+                                        .get(&t.dest_hash)
+                                        .map(|e| e.public_identity.clone())
+                                });
+                                match relay_link_proof(
+                                    lp,
+                                    transit.as_ref(),
+                                    responder.as_ref(),
+                                ) {
+                                    LinkProofRelay::Send { lp: r, via } => {
+                                        // Одноразовость записи — это
+                                        // подавление дублей ответа;
+                                        // потребляем её ровно теперь,
+                                        // когда LP доказан настоящим.
+                                        link_table.take(&lp.link_id, now);
+                                        // S2: вторая половина пути
+                                        // Link'а — сосед, ОТ которого
+                                        // пришёл проверенный LP.
+                                        link_paths.record(
+                                            lp.link_id,
+                                            LinkSide::Responder,
+                                            from,
+                                            now,
+                                        );
+                                        match transport.send_to(via, r.to_bytes()).await {
+                                            Ok(()) => tracing::debug!(?from, ?via,
+                                                hops = r.hops, "relayed LinkProof (reverse path)"),
+                                            Err(e) => tracing::debug!(?via, error = %e,
+                                                "LinkProof reverse-path send failed"),
+                                        }
+                                    }
+                                    LinkProofRelay::NoReversePath => tracing::trace!(?from,
+                                        link_id = %hex::encode(lp.link_id),
+                                        "LinkProof без обратного пути, drop"),
+                                    LinkProofRelay::UnknownResponder => tracing::debug!(?from,
+                                        link_id = %hex::encode(lp.link_id),
+                                        "F14: ключей отвечающего нет — LP не пересылаем"),
+                                    LinkProofRelay::Unverified => tracing::warn!(?from,
+                                        link_id = %hex::encode(lp.link_id),
+                                        "F14: подпись LinkProof не сошлась — подделка, drop"),
+                                    LinkProofRelay::HopLimit => tracing::trace!(?from,
+                                        "LinkProof исчерпал счётчик хопов, drop"),
+                                }
+                            }
+                            IncomingPacket::Proof(proof) => {
+                                match reverse_table.take(&proof.packet_hash, now) {
+                                    Some(via) => {
+                                        if let Some(r) = prepare_relayed_proof(proof) {
+                                            match transport.send_to(via, r.to_bytes()).await {
+                                                Ok(()) => tracing::debug!(?from, ?via,
+                                                    hops = r.hops, "relayed Proof (reverse path)"),
+                                                Err(e) => tracing::debug!(?via, error = %e,
+                                                    "Proof reverse-path send failed"),
                                             }
+                                        }
+                                    }
+                                    None => tracing::trace!(?from,
+                                        packet_hash = %hex::encode(proof.packet_hash),
+                                        "Proof без обратного пути, drop"),
+                                }
+                            }
+                            // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
+                            // (point-to-point pre-auth handshake).
+                            IncomingPacket::PreauthFragment(_) => {}
+                        }
+                    }
 
-                                            _ = group_pending_tick.tick() => {
-                                                // GROUP-FS F4: prune expired pending-invites (TTL=1h).
-                                                // На каждый expired эмитим GroupMemberInviteFailed —
-                                                // UI рисует «не удалось пригласить X».
-                                                let now_ms = clock.unix_ms_i64();
-                                                let expired = group_registry.gc_expired_pending(now_ms);
-                                                for (member_source_hash, group_id) in expired {
-                                                    emit(
-                                                        &events_tx,
-                                                        NodeEvent::GroupMemberInviteFailed {
-                                                            group_id,
-                                                            member_source_hash,
-                                                            reason: "pending-invite TTL expired".into(),
-                                                        },
-                                                    );
-                                                }
-
-                                                // GROUP-FS F6 S3: retry outstanding fan-out'ов + expire +
-                                                // GC буфера. Retry: для каждого outstanding с last_sent_ms
-                                                // ≥60s назад — lookup target_cred → path_table → fan-out
-                                                // повтор (mirror F6 S2 send-path). Expire: outstanding
-                                                // старше 1h → GroupMemberInviteFailed{reason=ack-timeout}.
-                                                let (retries, expired_fanouts) =
-                                                    group_registry.tick_outstanding(now_ms);
-                                                for retry in retries {
-                                                    let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                                                        path_table.destinations().find_map(|(d, entry)| {
-                                                            (entry.public_identity.sign_pub_bytes().as_slice()
-                                                                == retry.target_cred.as_slice())
-                                                                .then(|| (*d, entry.public_identity.clone()))
-                                                        });
-                                                    let Some((dest_hash, member_pub)) = resolved else {
-                                                        tracing::debug!(
-                                                            cred = %hex::encode(&retry.target_cred),
-                                                            group = %hex::encode(&retry.group_id),
-                                                            "F6 S3 retry: no path для target — skip (next tick попробует ещё)",
-                                                        );
-                                                        continue;
-                                                    };
-                                                    // GROUP-WIRE-NO-SIZE-GATE: повторять отправку
-                                                    // поля, которое `encode_payload` вырежет по
-                                                    // cap'у, значит каждый тик класть в эфир
-                                                    // пустой meta-LXMF. Пропускаем и говорим.
-                                                    let signed_lxmf = match &retry.kind {
-                                                        crate::group_session::FanoutKind::Welcome(w)
-                                                            if (w.len() as u64) > min_lxmf::MAX_WELCOME_BYTES =>
-                                                        {
-                                                            warn!(
-                                                                group = %hex::encode(&retry.group_id),
-                                                                welcome_len = w.len(),
-                                                                cap = min_lxmf::MAX_WELCOME_BYTES,
-                                                                "GROUP-WIRE-NO-SIZE-GATE: retry Welcome за cap'ом — skip",
-                                                            );
-                                                            continue;
-                                                        }
-                                                        crate::group_session::FanoutKind::Commit(c)
-                                                            if (c.len() as u64) > min_lxmf::MAX_COMMIT_BYTES =>
-                                                        {
-                                                            warn!(
-                                                                group = %hex::encode(&retry.group_id),
-                                                                commit_len = c.len(),
-                                                                cap = min_lxmf::MAX_COMMIT_BYTES,
-                                                                "GROUP-WIRE-NO-SIZE-GATE: retry Commit за cap'ом — skip",
-                                                            );
-                                                            continue;
-                                                        }
-                                                        // SEC-1-P1b: повтор идёт от owner'а (outstanding
-                                                        // fan-out'ы заводит только add_member) ⇒ anchor
-                                                        // пересобирается тем же ключом. Без него получатель
-                                                        // fail-closed отбросил бы каждый повтор.
-                                                        crate::group_session::FanoutKind::Welcome(w) => {
-                                                            min_lxmf::build_mls_welcome_anchored(
-                                                                &me, dest_hash, clock.unix_ms_i64() as f64 / 1000.0, w,
-                                                                &me.public_hybrid_bytes(),
-                                                                &me.sign(&welcome_owner_anchor_msg(w)),
-                                                            )
-                                                        }
-                                                        crate::group_session::FanoutKind::Commit(c) => {
-                                                            min_lxmf::build_mls_commit(
-                                                                &me, dest_hash, clock.unix_ms_i64() as f64 / 1000.0, c,
-                                                            )
-                                                        }
-                                                    };
-                                                    send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends, &events_tx).await;
-                                                    tracing::debug!(
-                                                        peer = %hex::encode(dest_hash),
-                                                        group = %hex::encode(&retry.group_id),
-                                                        kind = match retry.kind {
-                                                            crate::group_session::FanoutKind::Welcome(_) => "welcome",
-                                                            crate::group_session::FanoutKind::Commit(_) => "commit",
-                                                        },
-                                                        "F6 S3 retry: fan-out повтор",
-                                                    );
-                                                }
-                                                for expired in expired_fanouts {
-                                                    // target_cred хранит sign_pub новых членов — для UI
-                                                    // mapping'а на dest_hash используем path_table. Если
-                                                    // path пропал → шлём всё-нули dest (UI отрисует как
-                                                    // «неизвестно», что честно: мы не знаем кого именно).
-                                                    let member_source_hash: [u8; ADDRESS_LEN] = path_table
-                                                        .destinations()
-                                                        .find_map(|(d, entry)| {
-                                                            (entry.public_identity.sign_pub_bytes().as_slice()
-                                                                == expired.target_cred.as_slice())
-                                                                .then_some(*d)
-                                                        })
-                                                        .unwrap_or([0u8; ADDRESS_LEN]);
-                                                    emit(
-                                                        &events_tx,
-                                                        NodeEvent::GroupMemberInviteFailed {
-                                                            group_id: expired.group_id,
-                                                            member_source_hash,
-                                                            reason: "commit-ack-timeout".into(),
-                                                        },
-                                                    );
-                                                }
-                                                let dropped = group_registry.gc_expired_buffered(now_ms);
-                                                if dropped > 0 {
-                                                    tracing::debug!(
-                                                        dropped,
-                                                        "GROUP-FS F6 S3: gc_expired_buffered дропнул stale ct'ы",
-                                                    );
-                                                }
-                                            }
-
-                                            _ = path_retry_tick.tick() => {
-                                                // `QUEUE-2`: снять показания транспорта. Отдельного
-                                                // таймера не заводим намеренно — `ffi_lifecycle`
-                                                // чувствителен к длине стартового пути, а частота
-                                                // 500 мс для монотонного счётчика избыточна и так.
-                                                if let Some(sink) = &events_tx {
-                                                    sink.note_transport_dropped_frames(
-                                                        transport.dropped_frames(),
-                                                    );
-                                                }
-
-                                                drive_pending_path(
-                                                    &mut pending_path,
-                                                    &pathfinder_cfg,
-                                                    &mut store,
-                                                    &transport,
-                                                    &events_tx,
-                                                ).await;
-
-                                                // PKT-F15: подошедшие по grace ответы на чужие
-                                                // path-request'ы. Ответ строится ЗДЕСЬ, а не при
-                                                // приёме запроса: за время паузы таблица могла
-                                                // обновиться, и отдавать надо свежее, что есть.
-                                                // Эфир ограничен тем же `announce_limiter`, что и
-                                                // собственные визитки: ответ — такая же визитка на
-                                                // проводе, и отдельного бюджета у неё быть не должно.
-                                                let now_pa = clock.now();
-                                                let due: Vec<[u8; ADDRESS_LEN]> = pending_path_answers
-                                                    .iter()
-                                                    .filter(|(_, at)| now_pa >= **at)
-                                                    .map(|(t, _)| *t)
-                                                    .collect();
-                                                for target in due {
-                                                    pending_path_answers.remove(&target);
-                                                    let answer = crate::relay::path_answer_from_table(
-                                                        &min_packet::PathRequest {
-                                                            target_hash: target,
-                                                            tag: [0u8; min_packet::TAG_LEN],
-                                                            // Спрашивающего здесь уже нет: гейт
-                                                            // «запросивший = наш next_hop» отработал
-                                                            // при приёме, где `transport_id` был.
-                                                            transport_id: None,
-                                                            hops: 0,
-                                                        },
-                                                        path_table.get(&target),
-                                                        our_transport_id,
-                                                    );
-                                                    let crate::relay::PathAnswer::Send(wire) = answer else {
-                                                        tracing::debug!(
-                                                            target = %hex::encode(target),
-                                                            "F15: за время grace отвечать стало нечем",
-                                                        );
-                                                        continue;
-                                                    };
-                                                    let bytes = wire.len() as u64;
-                                                    if !announce_limiter.can_send(now_pa, bytes) {
-                                                        tracing::debug!(
-                                                            target = %hex::encode(target),
-                                                            "F15: ответ на path-request скушан rate-cap'ом",
-                                                        );
-                                                        continue;
-                                                    }
-                                                    let n = transport.broadcast(wire).await;
-                                                    announce_limiter.record_sent(now_pa, bytes);
-                                                    tracing::debug!(
-                                                        target = %hex::encode(target),
-                                                        receivers = n,
-                                                        "F15: ответили на чужой path-request из своей таблицы",
-                                                    );
-                                                }
-
-                                                // R4b-integ: pending_links TTL — LP не пришёл за
-                                                // `lp_wait` → honest Failed (НЕ висим вечно;
-                                                // урок G1/G2 live_links). PKT-F16: окно своё у
-                                                // каждой записи, по расстоянию до адресата.
-                                                let now = tokio::time::Instant::now();
-                                                let expired: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_links
-                                                    .iter()
-                                                    .filter(|(_, pl)| {
-                                                        now.duration_since(pl.created_at) > pl.lp_wait
-                                                    })
-                                                    .map(|(k, _)| *k)
-                                                    .collect();
-                                                for link_id in expired {
-                                                    if let Some(pl) = pending_links.remove(&link_id) {
-                                                        if let Some(sink) = events_tx.as_ref() {
-                                                            sink.note_link_proof_timeout();
-                                                        }
-                                                        info!(
-                                                            send_id = %pl.send_id,
-                                                            link_id = %hex::encode(link_id),
-                                                            waited_s = pl.lp_wait.as_secs(),
-                                                            "R4b-integ: LinkProof timeout → отправка не удалась"
-                                                        );
-                                                        // PKT-F9: строку очереди этот исход НЕ хоронит.
-                                                        fail_upload_attempt(
-                                                            &store,
-                                                            &events_tx,
-                                                            pl.outbox_id,
-                                                            pl.send_id,
-                                                            "Resource-Link handshake timeout",
-                                                            "Resource-Link handshake timeout (no LinkProof)",
-                                                        );
-                                                    }
-                                                }
-                                                // P2-A.2: pending_delivery_links TTL — получатель не
-                                                // прислал LP за `lp_wait` → дропаем Link. Конверт
-                                                // ОСТАЁТСЯ в propagation-store (ретрай на след. announce);
-                                                // нет outbox — нет Failed-эмита (мы relay, не sender).
-                                                let expired_dl: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_delivery_links
-                                                    .iter()
-                                                    .filter(|(_, dl)| {
-                                                        now.duration_since(dl.created_at) > dl.lp_wait
-                                                    })
-                                                    .map(|(k, _)| *k)
-                                                    .collect();
-                                                for link_id in expired_dl {
-                                                    if let Some(dl) = pending_delivery_links.remove(&link_id) {
-                                                        if let Some(sink) = events_tx.as_ref() {
-                                                            sink.note_link_proof_timeout();
-                                                        }
-                                                        info!(
-                                                            tid = %hex::encode(&dl.transient_id),
-                                                            link_id = %hex::encode(link_id),
-                                                            waited_s = dl.lp_wait.as_secs(),
-                                                            "P2-A.2: delivery LinkProof timeout → drop Link (envelope retained)"
-                                                        );
-                                                    }
-                                                }
-                                                // `PKT-F10d` G1: sync-Link не поднялся за `lp_wait`.
-                                                // Хоронить нечего — почта осталась на ноде; но
-                                                // молчать нельзя, иначе UI ждёт вечно.
-                                                let expired_sync: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_sync_links
-                                                    .iter()
-                                                    .filter(|(_, sl)| {
-                                                        now.duration_since(sl.created_at) > sl.lp_wait
-                                                    })
-                                                    .map(|(k, _)| *k)
-                                                    .collect();
-                                                for link_id in expired_sync {
-                                                    if let Some(sl) = pending_sync_links.remove(&link_id) {
-                                                        if let Some(sink) = events_tx.as_ref() {
-                                                            sink.note_link_proof_timeout();
-                                                        }
-                                                        info!(
-                                                            link_id = %hex::encode(link_id),
-                                                            waited_s = sl.lp_wait.as_secs(),
-                                                            "PKT-F10d G1: нода не ответила на LR — синк не начался"
-                                                        );
-                                                        emit(&events_tx, NodeEvent::PropagationSyncState {
-                                                            status: crate::events::PropagationSyncStatus::Failed {
-                                                                reason: "нода не ответила на Link-request".into(),
-                                                            },
-                                                        });
-                                                    }
-                                                }
-                                                // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: Link поднялся,
-                                                // запрос ушёл — и нода замолчала. Слот `awaiting`
-                                                // снимался ТОЛЬКО по LINKCLOSE от неё и по
-                                                // разобранному ответу, поэтому молчание держало
-                                                // клиента в незакрытом синке навсегда: `Failed` не
-                                                // эмитился, а UI «забери мою почту» висел без
-                                                // исхода. Своё окно на фазу, потому что хоронить
-                                                // по-прежнему нечего (почта осталась на ноде) —
-                                                // но сказать обязаны.
-                                                let expired_sync_req: Vec<[u8; min_packet::LINK_ID_LEN]> = sync_links
-                                                    .iter()
-                                                    .filter(|(_, st)| {
-                                                        now.duration_since(st.awaiting_since) > st.response_wait
-                                                    })
-                                                    .map(|(k, _)| *k)
-                                                    .collect();
-                                                for link_id in expired_sync_req {
-                                                    if let Some(st) = sync_links.remove(&link_id) {
-                                                        info!(
-                                                            link_id = %hex::encode(link_id),
-                                                            waited_s = st.response_wait.as_secs(),
-                                                            "PKT-F10d G1: нода приняла Link, но на запрос не ответила"
-                                                        );
-                                                        emit(&events_tx, NodeEvent::PropagationSyncState {
-                                                            status: crate::events::PropagationSyncStatus::Failed {
-                                                                reason: "нода не ответила на запрос почты".into(),
-                                                            },
-                                                        });
-                                                    }
-                                                }
-                                                // ANNOUNCE-A3b: подтяжка бандла не уложилась в
-                                                // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
-                                                // доехал). Одно окно на обе фазы: наружу это один
-                                                // исход — ключей нет. Честный Failed, чтобы A4 мог
-                                                // отличить «ещё нет» от «не будет».
-                                                let expired_bp: Vec<[u8; min_packet::LINK_ID_LEN]> = bundle_pulls
-                                                    .iter()
-                                                    .filter(|(_, p)| p.expired(now))
-                                                    .map(|(k, _)| *k)
-                                                    .collect();
-                                                for link_id in expired_bp {
-                                                    if let Some(p) = bundle_pulls.remove(&link_id) {
-                                                        // SIM-FIND-13-S3: чем именно кончилась
-                                                        // смерть — Link не поднялся ЛИБО бандл не
-                                                        // доехал, и во втором случае сколько
-                                                        // part'ов выброшено. Посылка «почти
-                                                        // собранные 7 КБ» проверяема только так.
-                                                        let discarded = match p.phase {
-                                                            BundlePullPhase::AwaitingLinkProof(_) => None,
-                                                            BundlePullPhase::AwaitingBundle { .. } => Some(
-                                                                resource_links
-                                                                    .get(&link_id)
-                                                                    .map(|r| r.incoming_parts())
-                                                                    .unwrap_or((0, 0)),
-                                                            ),
-                                                        };
-                                                        if let Some(sink) = events_tx.as_ref() {
-                                                            sink.note_pq_bundle_pull_timeout(discarded);
-                                                        }
-                                                        info!(
-                                                            peer = %hex::encode(p.peer),
-                                                            link_id = %hex::encode(link_id),
-                                                            discarded_parts = ?discarded,
-                                                            "A3b: PQ-bundle pull timeout"
-                                                        );
-                                                        emit(&events_tx, NodeEvent::PqBundleFailed {
-                                                            dest_hash: p.peer,
-                                                            reason: "bundle pull timeout".to_string(),
-                                                        });
-                                                    }
-                                                }
-                                                // `A5-OPPORTUNISTIC-HOLD-LIMITS`: двигатель
-                                                // придержанных ВХОДЯЩИХ. Живёт в этом же тике, а не
-                                                // в своём: он догоняет чужую привязку и ждёт чужую
-                                                // визитку — обе приходят по эфиру, и полсекунды
-                                                // задержки против них ничего не значат. Своего
-                                                // арма не завожу намеренно: в покое карта пуста, а
-                                                // лишний таймер будит узел.
-                                                //
-                                                // Реже, чем сам тик: каждый проход стоит
-                                                // `pq_readiness` (чтение `known_dest`) на КАЖДОГО
-                                                // придержанного отправителя, а ждём мы визитку с
-                                                // периодом 240 с — полусекундная точность тут не
-                                                // покупает ничего. Срочный случай (привязка уже
-                                                // случилась) идёт не сюда, а в арм `PqBundleBound`,
-                                                // и он мгновенный.
-                                                if !awaiting_sender_bundle.is_empty()
-                                                    && now.saturating_duration_since(held_driven_at)
-                                                        >= HELD_INBOUND_DRIVE_INTERVAL
-                                                {
-                                                    held_driven_at = now;
-                                                    drive_held_inbound(
+                    match *packet {
+                        IncomingPacket::Announce(announce) => {
+                            tracing::debug!(?from, "announce from peer");
+                            // PKT-F15: визитка этого адресата уже в эфире —
+                            // ответил сосед либо объявился он сам. Наш
+                            // отложенный ответ теперь лишний. Снимаем ДО
+                            // verify: даже если визитка окажется битой, факт
+                            // «в эфире уже летает ответ на этот адрес» верен,
+                            // а повторный запрос заведёт запись заново.
+                            pending_path_answers.remove(&announce.destination_hash);
+                            if let Some(outcome) = handle_incoming_announce(
                                 clock,
-                                                        &mut awaiting_sender_bundle,
-                                                        &me, &path_table, &mut store, &transport,
-                                                        &events_tx, &mut group_registry,
-                                                        &mut blocked_sends, &mut bundle_pulls,
-                                                        background_delivery, now,
+                                &announce, &mut path_table, Some(&store),
+                            ) {
+                                // P0: announce — единственный путь роста таблицы,
+                                // значит и единственный источник cap-вытеснений.
+                                // Синхронизируем сразу здесь (а не по gc-тику раз
+                                // в 60s), иначе короткий прогон теряет хвост.
+                                if let Some(sink) = &events_tx {
+                                    sink.note_path_evictions(path_table.evictions());
+                                }
+                                // Pathfinder resume: если pending_path ждёт
+                                // этот destination — поднимаем pub_id из verify()
+                                // и отправляем отложенный LXMF.
+                                if let Some(resolve) =
+                                    pending_path.remove(&outcome.destination_hash)
+                                {
+                                    if let Some(entry) =
+                                        path_table.get(&outcome.destination_hash)
+                                    {
+                                        let recipient_pub = entry.public_identity.clone();
+                                        let attempt = resolve.attempt;
+                                        for waiter in resolve.waiters {
+                                            resume_pending_send(
+                                                clock,
+                                                waiter,
+                                                attempt,
+                                                outcome.destination_hash,
+                                                &recipient_pub,
+                                                &me,
+                                                &mut store,
+                                                &transport,
+                                                &events_tx,
+                                                &mut pending_links,
+                                            ).await;
+                                        }
+                                    }
+                                }
+                                // A-S4c2-miss-resume: отложенный
+                                // EstablishSecureSession ждал path к этому
+                                // dest — теперь резолвлен, поднимаем Link.
+                                if pending_secure_establish
+                                    .remove(&outcome.destination_hash)
+                                    .is_some()
+                                {
+                                    let started = begin_secure_establish(
+                                        outcome.destination_hash,
+                                        &me,
+                                        &mut ratchet_registry,
+                                        &transport,
+                                        &mut pending_ratchet_links,
+                                        &mut bundle_pulls,
+                                        &events_tx,
+                                        &mut store,
+                                        &path_table,
+                                        true,
+                                    )
+                                    .await;
+                                    // BUG-ESTABLISH-LOST-ON-PULL: правило — в
+                                    // `keeps_request_pending`; здесь важно, что
+                                    // исход больше НЕ отбрасывается.
+                                    if started.keeps_request_pending() {
+                                        pending_secure_establish.insert(
+                                            outcome.destination_hash,
+                                            tokio::time::Instant::now(),
+                                        );
+                                    }
+                                }
+                                // MSGR-DELIVERY (SIM-FIND-8): peer снова в
+                                // сети ⇒ его строки очереди становятся
+                                // готовыми немедленно, не дожидаясь
+                                // backoff'а (иначе сообщение лежало бы час
+                                // после его возвращения через минуту).
+                                redrive_delivery_queue(
+                                    &store,
+                                    outcome.destination_hash,
+                                    clock.unix_ms_i64(),
+                                    delivery_policy,
+                                    &events_tx,
+                                );
+                                // SIM-FIND-9: peer вернулся (его announce)
+                                // при in-flight LR — ре-шлём сохранённый LR
+                                // сразу, не дожидаясь RATCHET_LINK_TTL-
+                                // fallback'а (≈9.3s лага). Дубль LR безопасен:
+                                // responder идемпотентен (SIM-FIND-4);
+                                // min-gap гасит мульти-соседние копии
+                                // announce-волны.
+                                {
+                                    let rl_now = tokio::time::Instant::now();
+                                    for prl in pending_ratchet_links.values_mut() {
+                                        if prl.peer_dest_hash == outcome.destination_hash
+                                            && rl_now.duration_since(prl.last_lr_sent)
+                                                >= LR_ANNOUNCE_RESEND_MIN_GAP
+                                        {
+                                            transport.broadcast(prl.lr_wire.clone()).await;
+                                            prl.last_lr_sent = rl_now;
+                                            // Peer доказал liveness — даём
+                                            // ре-send'у полное LP-окно.
+                                            prl.created_at = rl_now;
+                                            info!(
+                                                dest = %hex::encode(outcome.destination_hash),
+                                                link_id = %hex::encode(prl.pending.expected_link_id),
+                                                "SIM-FIND-9: announce от peer'а — ре-send in-flight LR"
+                                            );
+                                        }
+                                    }
+                                    // ANNOUNCE-A5: то же самое для LR подтяжки
+                                    // бандла. После слима первый контакт
+                                    // НАЧИНАЕТСЯ с него, и без ре-send'а
+                                    // потерянный LR стоил бы всего окна
+                                    // PQ_BUNDLE_PULL_TTL (30 с) молчания —
+                                    // ровно тот лаг, который SIM-FIND-9 убрал
+                                    // у handshake'а.
+                                    for bp in bundle_pulls.values_mut() {
+                                        if bp.peer == outcome.destination_hash
+                                            && matches!(
+                                                bp.phase,
+                                                BundlePullPhase::AwaitingLinkProof(_)
+                                            )
+                                            && rl_now.duration_since(bp.last_lr_sent)
+                                                >= LR_ANNOUNCE_RESEND_MIN_GAP
+                                        {
+                                            transport.broadcast(bp.lr_wire.clone()).await;
+                                            bp.last_lr_sent = rl_now;
+                                            bp.created_at = rl_now;
+                                            info!(
+                                                dest = %hex::encode(outcome.destination_hash),
+                                                "A5: announce от peer'а — ре-send LR подтяжки бандла"
+                                            );
+                                        }
+                                    }
+                                }
+                                // SIM-FIND-9: непустая secure-очередь без
+                                // establishment вообще (in-flight LR истёк
+                                // TTL-sweep'ом до возврата peer'а) — новый
+                                // establish, очередь дренится flush-тиком.
+                                {
+                                    // MSGR-DELIVERY (SIM-FIND-8): очередь
+                                    // теперь бывает и durable — строки
+                                    // пережили и уход пира, и наш рестарт.
+                                    // Без этого условия повтор упирался бы
+                                    // в мёртвый Link: сессия отвалилась
+                                    // вместе с уходом адресата, а поднять
+                                    // её было некому.
+                                    let has_queue = pending_secure_send
+                                        .get(&outcome.destination_hash)
+                                        .is_some_and(|q| !q.is_empty())
+                                        || store
+                                            .outbox_has_unacked(
+                                                outcome.destination_hash,
+                                            )
+                                            .unwrap_or(false);
+                                    let in_flight = pending_secure_establish
+                                        .contains_key(&outcome.destination_hash)
+                                        || pending_ratchet_links.values().any(|p| {
+                                            p.peer_dest_hash == outcome.destination_hash
+                                        });
+                                    if has_queue
+                                        && !in_flight
+                                        && !ratchet_registry
+                                            .is_established(&outcome.destination_hash)
+                                    {
+                                        begin_secure_establish(
+                                            outcome.destination_hash,
+                                            &me,
+                                            &mut ratchet_registry,
+                                            &transport,
+                                            &mut pending_ratchet_links,
+                                            &mut bundle_pulls,
+                                            &events_tx,
+                                            &mut store,
+                                            &path_table,
+                                            true,
+                                        )
+                                        .await;
+                                    }
+                                }
+                                // Propagation delivery (Шаг 4.5 Phase 2b-3):
+                                // узел-нода при Announce получателя с очередью
+                                // доставляет отложенное. ack = optimistic
+                                // delete (PROP-ACK-MVP).
+                                if config.propagation.enabled {
+                                    if let Some(entry) =
+                                        path_table.get(&outcome.destination_hash)
+                                    {
+                                        let recipient_pub =
+                                            entry.public_identity.clone();
+                                        deliver_propagation_queue(
+                                            outcome.destination_hash,
+                                            &recipient_pub,
+                                            &mut store,
+                                            &transport,
+                                            &mut pending_delivery_links,
+                                        )
+                                        .await;
+                                    }
+                                }
+                                emit(&events_tx, NodeEvent::AnnounceReceived {
+                                    destination_hash: outcome.destination_hash,
+                                    identity_hash: outcome.identity_hash,
+                                    app_data: outcome.app_data,
+                                });
+                            }
+                        }
+                        IncomingPacket::Data(data) => {
+                            tracing::debug!(?from, "data from peer");
+                            if let Some(link_id) = data.target.as_link().copied() {
+                                // A-S4c2: RATCHET-контекст peek ДО Resource
+                                // (новый dedicated 0x10 — не пересекается).
+                                if is_ratchet_context(data.context) {
+                                    if let Some(dk) =
+                                        link_registry.derived_key(&link_id)
+                                    {
+                                        // OPT-2-followup: on_link_message выполняет sync MLS
+                                        // decrypt + sync rusqlite save (persist_after_op →
+                                        // mls_state_save_cas) — уносим в spawn_blocking
+                                        // (block_in_place пинил worker и паниковал бы на
+                                        // current_thread runtime). Store/registry move-and-
+                                        // return через blocking-task; await инлайн сохраняет
+                                        // save-before-send порядок (A-S1-persist S3).
+                                        // peer_lookup не может ссылаться на path_table из
+                                        // 'static-замыкания — снапшот pubkey-половин
+                                        // (таблица мала: SEC-10 cap, mobile-mesh).
+                                        let peer_pubs: HashMap<[u8; ADDRESS_LEN], [u8; 32]> =
+                                            path_table
+                                                .destinations()
+                                                .map(|(dh, e)| {
+                                                    let mut out = [0u8; 32];
+                                                    out.copy_from_slice(
+                                                        &e.public_identity.to_bytes()[32..],
+                                                    );
+                                                    (*dh, out)
+                                                })
+                                                .collect();
+                                        // S4: роль Link-сессии → dir AAD
+                                        // (anti-reflection). peer_dir для open
+                                        // входящего, my_dir для seal ответов.
+                                        let Some(link_role) = link_registry
+                                            .get(&link_id)
+                                            .map(|s| s.role)
+                                        else {
+                                            tracing::warn!(
+                                                link = %hex::encode(link_id),
+                                                "link session gone after dk fetch (TOCTOU); dropping packet"
+                                            );
+                                            continue;
+                                        };
+                                        let peer_dir = link_role.rx_dir();
+                                        let my_dir = link_role.tx_dir();
+                                        let me_bg = Arc::clone(&me);
+                                        let token = data.encrypted_token;
+                                        let mut st = store;
+                                        let mut reg = ratchet_registry;
+                                        let (res, st_back, reg_back) =
+                                            tokio::task::spawn_blocking(move || {
+                                                let r = reg.on_link_message(
+                                                    link_id,
+                                                    dk,
+                                                    peer_dir,
+                                                    &token,
+                                                    &me_bg,
+                                                    |dh| peer_pubs.get(dh).copied(),
+                                                    &mut st,
+                                                );
+                                                (r, st, reg)
+                                            })
+                                            .await
+                                            .expect("ratchet RX blocking task panicked");
+                                        store = st_back;
+                                        ratchet_registry = reg_back;
+                                        // ANNOUNCE-A4 (сторона отвечающего):
+                                        // BUNDLE_REQUEST назвал адрес инициатора —
+                                        // это первый момент, когда мы знаем, КТО с
+                                        // нами говорит. Личность непроверена ⇒
+                                        // отвечать нечем: подпись её сообщений мы
+                                        // сверить не сможем (`lxmf_source_hash`
+                                        // выводится из полной identity), и тело
+                                        // резал бы SEC-5. Снимаем pending, тянем
+                                        // бандл; повтор запроса (SIM-FIND-6, ~1 с)
+                                        // застанет нас готовыми.
+                                        if let Some(peer) =
+                                            ratchet_registry.dest_for_link(&link_id)
+                                        {
+                                            if let PqReadiness::NeedsBundle(core) =
+                                                pq_readiness(&peer, &path_table, &store)
+                                            {
+                                                if ratchet_registry
+                                                    .drop_pending_responder(&peer)
+                                                {
+                                                    info!(
+                                                        peer = %hex::encode(peer),
+                                                        "A4: handshake от непроверенной личности — сперва её PQ-бандл"
+                                                    );
+                                                    // Пир жив и только что писал —
+                                                    // Link не должен протухнуть из-за
+                                                    // того, что мы отложили ответ.
+                                                    link_registry.note_inbound(
+                                                        &link_id, clock.now(),
+                                                    );
+                                                    // Нам ПИШУТ. Нужна только
+                                                    // личность — сверить
+                                                    // подпись; его офлайн
+                                                    // пре-ключ здесь не
+                                                    // участвует.
+                                                    let noted = note_prekey_intent(
+                                                        &store, peer,
+                                                        PullIntent::ToVerify,
+                                                    );
+                                                    initiate_bundle_pull(
+                                                        peer, core,
+                                                        PqBundleWant::Verify,
+                                                        noted, &transport,
+                                                        &mut bundle_pulls,
+                                                        &events_tx,
                                                     )
                                                     .await;
+                                                    continue;
                                                 }
-                                                // SIM-FIND-13-S3: повтор ЗАПРОСА бандла с тем же
-                                                // backoff'ом, что у LR. Запрос — 26 Б в одном
-                                                // Link-пакете, и он был одноразовым: замер дал
-                                                // 23% ушедших запросов, не дошедших до пира, а
-                                                // цена каждого — целое окно молчания и подтяжка
-                                                // заново. Повтор безопасен по конструкции:
-                                                // отвечающий отдаёт бандл один раз на Link
-                                                // (`bundle_served`), поэтому дубль запроса — no-op
-                                                // (SIM-FIND-4), а не второй Resource на 6.9 КБ.
-                                                // Повторяем ТОЛЬКО пока не пришёл ADV: как только
-                                                // передача началась, дыры лечит ARQ Resource'а.
-                                                for (link_id, bp) in bundle_pulls.iter_mut() {
-                                                    let BundlePullPhase::AwaitingBundle {
-                                                        req_wire,
-                                                        last_req_sent,
-                                                        attempts,
-                                                    } = &mut bp.phase
-                                                    else {
-                                                        continue;
-                                                    };
-                                                    let adv_arrived = resource_links
-                                                        .get(link_id)
-                                                        .map(|r| r.incoming_parts().1 > 0)
-                                                        .unwrap_or(false);
-                                                    if adv_arrived {
-                                                        continue;
-                                                    }
-                                                    if lr_retransmit_due(now, *last_req_sent, *attempts) {
-                                                        let pkt = DataPacket::new_for_link(
-                                                            *link_id,
-                                                            req_wire.clone(),
-                                                            min_packet::CONTEXT_PQ_BUNDLE_REQ,
-                                                        );
-                                                        transport.broadcast(pkt.to_bytes()).await;
-                                                        *attempts += 1;
-                                                        *last_req_sent = now;
-                                                        tracing::debug!(
-                                                            peer = %hex::encode(bp.peer),
-                                                            attempt = *attempts,
-                                                            "SIM-FIND-13-S3: PQ-bundle request retransmit"
-                                                        );
-                                                    }
-                                                }
-                                                // SIM-FIND-6: LR-ретрансмит с backoff 1s/2s/4s
-                                                // внутри RATCHET_LINK_TTL. Лечит дроп LR
-                                                // напрямую и дроп LP косвенно (ре-LR с тем же
-                                                // link_id → идемпотентный responder ре-шлёт LP).
-                                                for prl in pending_ratchet_links.values_mut() {
-                                                    if lr_retransmit_due(now, prl.last_lr_sent, prl.attempts) {
-                                                        transport.broadcast(prl.lr_wire.clone()).await;
-                                                        prl.attempts += 1;
-                                                        prl.last_lr_sent = now;
-                                                        tracing::debug!(
-                                                            dest = %hex::encode(prl.peer_dest_hash),
-                                                            attempt = prl.attempts,
-                                                            "SIM-FIND-6: LR retransmit"
-                                                        );
-                                                    }
-                                                }
-                                                // SIM-FIND-6: ретрансмит handshake-стадий поверх
-                                                // живого Link'а (BUNDLE/RESPONSE/WELCOME).
-                                                for act in ratchet_registry.tick_retransmits(clock.now()) {
-                                                    let RatchetAction::SendOnLink {
-                                                        link_id,
-                                                        wrapper_flags,
-                                                        plain,
-                                                    } = act
-                                                    else {
-                                                        continue;
-                                                    };
-                                                    let (Some(link_key), Some(dir)) = (
-                                                        link_registry.derived_key(&link_id),
-                                                        link_registry.get(&link_id).map(|s| s.role.tx_dir()),
-                                                    ) else {
-                                                        continue;
-                                                    };
-                                                    let wrapped = wrap_for_ratchet(
-                                                        &plain, &link_id, dir, wrapper_flags, &link_key,
-                                                    );
-                                                    let pkt = DataPacket::new_for_link(
-                                                        link_id, wrapped, min_packet::CONTEXT_RATCHET,
-                                                    );
-                                                    transport.broadcast(pkt.to_bytes()).await;
-                                                    tracing::debug!(
-                                                        link_id = %hex::encode(link_id),
-                                                        "SIM-FIND-6: handshake-stage retransmit"
-                                                    );
-                                                }
-                                                // A-S4c2: pending_ratchet_links TTL — LP не пришёл
-                                                // → SecureSessionFailed.
-                                                let expired_rl: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_ratchet_links
-                                                    .iter()
-                                                    .filter(|(_, prl)| {
-                                                        now.duration_since(prl.created_at) > prl.lp_wait
-                                                    })
-                                                    .map(|(k, _)| *k)
-                                                    .collect();
-                                                for link_id in expired_rl {
-                                                    if let Some(prl) = pending_ratchet_links.remove(&link_id) {
-                                                        if let Some(sink) = events_tx.as_ref() {
-                                                            sink.note_link_proof_timeout();
-                                                        }
-                                                        tracing::debug!(
-                                                            dest = %hex::encode(prl.peer_dest_hash),
-                                                            waited_s = prl.lp_wait.as_secs(),
-                                                            restore = prl.restore.is_some(),
-                                                            "PKT-F16: окно ожидания LinkProof истекло"
-                                                        );
-                                                        if prl.restore.is_some() {
-                                                            // A-S1 S3c: restore-LR не получил LP — у responder'а нет
-                                                            // matching persisted state (wiped / vanilla peer) и он
-                                                            // silent-drop'нул. Fallback на свежий vanilla BUNDLE
-                                                            // (allow_restore=false ⇒ нет повторного restore → нет
-                                                            // петли; vanilla-timeout даст честный Failed).
-                                                            match PublicIdentity::from_bytes(
-                                                                &prl.pending.responder_long_term_pub,
-                                                            ) {
-                                                                Ok(recipient_pub) => {
-                                                                    info!(
-                                                                        dest = %hex::encode(prl.peer_dest_hash),
-                                                                        "A-S1 S3c: restore-LR timeout → vanilla BUNDLE fallback"
-                                                                    );
-                                                                    let hops = crate::link_budget::hops_to(
-                                                                        &prl.peer_dest_hash,
-                                                                        Some(&path_table),
-                                                                        Some(&store),
-                                                                    );
-                                                                    initiate_ratchet_link(
-                                                                        prl.peer_dest_hash,
-                                                                        recipient_pub,
-                                                                        &me,
-                                                                        &mut ratchet_registry,
-                                                                        &transport,
-                                                                        &mut pending_ratchet_links,
-                                                                        &events_tx,
-                                                                        &mut store,
-                                                                        false,
-                                                                        hops,
-                                                                    )
-                                                                    .await;
-                                                                }
-                                                                Err(e) => {
-                                                                    warn!(error = %e,
-                                                                        "restore fallback: bad responder pub — Failed");
-                                                                    emit(&events_tx, NodeEvent::SecureSessionFailed {
-                                                                        dest_hash: prl.peer_dest_hash,
-                                                                        reason: "ratchet Link handshake timeout (no LinkProof)"
-                                                                            .into(),
-                                                                    });
-                                                                }
-                                                            }
-                                                        } else {
-                                                            emit(&events_tx, NodeEvent::SecureSessionFailed {
-                                                                dest_hash: prl.peer_dest_hash,
-                                                                reason: "ratchet Link handshake timeout (no LinkProof)".into(),
-                                                            });
-                                                        }
-                                                    }
-                                                }
-                                                // A-S4c2-miss-resume: path не резолвился за TTL → честный Failed
-                                                // (вместо вечного ожидания resolve, который не придёт).
-                                                let expired_se: Vec<[u8; ADDRESS_LEN]> = pending_secure_establish
-                                                    .iter()
-                                                    .filter(|(_, started)| {
-                                                        now.duration_since(**started) > RATCHET_ESTABLISH_PATH_TTL
-                                                    })
-                                                    .map(|(k, _)| *k)
-                                                    .collect();
-                                                for dest_hash in expired_se {
-                                                    pending_secure_establish.remove(&dest_hash);
-                                                    emit(&events_tx, NodeEvent::SecureSessionFailed {
-                                                        dest_hash,
-                                                        reason: "no path к peer (PathRequest timeout)".into(),
-                                                    });
-                                                }
-                                                // A-S4c2: gc_expired эвиктит Pending* старше RATCHET_PENDING_TTL
-                                                // ЛИБО исчерпавшие ретрансмиты стадии
-                                                // (`COLD-START-STALL-UNDER-LOSS`).
-                                                let now_std = clock.now();
-                                                let expired_sessions = ratchet_registry.gc_expired(now_std);
-                                                for (dest_hash, why) in expired_sessions {
-                                                    match why {
-                                                        crate::ratchet_session::ExpiredBy::Ttl => {
-                                                            emit(&events_tx, NodeEvent::SecureSessionFailed {
-                                                                dest_hash,
-                                                                reason: "ratchet handshake timeout (>30s без завершения)"
-                                                                    .into(),
-                                                            });
-                                                        }
-                                                        // `COLD-START-STALL-UNDER-LOSS`: стадия сдалась, но это
-                                                        // не отказ — очередь тут же поднимет новую попытку.
-                                                        // `SecureSessionFailed` доезжает до Android и печатает
-                                                        // тост «Secure session: …», то есть ошибка на экране
-                                                        // появлялась бы РОВНО там, где переустановка успешна.
-                                                        crate::ratchet_session::ExpiredBy::StageExhausted => {
-                                                            tracing::debug!(
-                                                                dest = %hex::encode(dest_hash),
-                                                                "COLD-START: стадия handshake'а исчерпала \
-                                                                 ретрансмиты — запись снята под новую попытку"
+                                            }
+                                        }
+                                        match res {
+                                            Ok(actions) => {
+                                                link_registry.note_inbound(
+                                                    &link_id, clock.now(),
+                                                );
+                                                // MSGR-DELIVERY: подтверждения,
+                                                // накопленные за разбор пачки
+                                                // (peer_dest, msg_hash). Шлём ПОСЛЕ
+                                                // цикла — encrypt_app требует
+                                                // owned store/registry, а внутри
+                                                // они заняты обходом actions.
+                                                let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> = Vec::new();
+                                                for a in actions {
+                                                    match a {
+                                                        RatchetAction::SendOnLink {
+                                                            link_id: lid,
+                                                            wrapper_flags,
+                                                            plain,
+                                                        } => {
+                                                            let wrapped = wrap_for_ratchet(
+                                                                &plain, &lid, my_dir,
+                                                                wrapper_flags, &dk,
                                                             );
-                                                        }
-                                                    }
-                                                }
-                                                // `COLD-START-STALL-UNDER-LOSS`: часть снятых выше умерла
-                                                // не по TTL, а по исчерпанию ретрансмитов стадии.
-                                                if let Some(sink) = events_tx.as_ref() {
-                                                    sink.set_ratchet_hs_exhausted(
-                                                        ratchet_registry.hs_exhausted(),
-                                                    );
-                                                }
-                                            }
-
-                                            _ = watchdog_tick.tick() => {
-                                                let actions = link_registry.tick(clock.now());
-                                                for action in actions {
-                                                    match action {
-                                                        link_state::TickAction::SendKeepalive { link_id } => {
-                                                            // RNS-2: initiator-side keepalive probe (0xFF).
-                                                            // Peer-responder ответит echo 0xFE → наш
-                                                            // last_inbound освежится; мёртвый peer промолчит
-                                                            // → STALE → teardown. Mirror Link.py:846-851.
-                                                            let Some(key) = link_registry.derived_key(&link_id)
-                                                            else { continue };
-                                                            match link_state::build_keepalive_packet(link_id, &key) {
-                                                                Ok(pkt) => {
-                                                                    let _ = transport.broadcast(pkt.to_bytes()).await;
-                                                                    link_registry.note_keepalive_sent(
-                                                                        &link_id, clock.now(),
-                                                                    );
-                                                                    tracing::debug!(
-                                                                        link_id = %hex::encode(link_id),
-                                                                        "keepalive probe sent");
-                                                                }
-                                                                Err(e) => {
-                                                                    warn!(error = %e,
-                                                                        "build_keepalive_packet failed");
-                                                                }
-                                                            }
-                                                        }
-                                                        link_state::TickAction::SendTeardown { link_id, derived_key, dir } => {
-                                                            match link_state::build_linkclose_packet(link_id, &derived_key, dir) {
-                                                                Ok(pkt) => {
-                                                                    info!(link_id = %hex::encode(link_id),
-                                                                        "Link STALE → teardown");
-                                                                    let _ = transport.broadcast(pkt.to_bytes()).await;
-                                                                }
-                                                                Err(e) => {
-                                                                    warn!(error = %e, "build_linkclose_packet failed");
-                                                                }
-                                                            }
-                                                            // R4b-integ lifetime-sync: Link мёртв →
-                                                            // незавершённые исходящие Resource'ы не
-                                                            // доедут. Чистим контекст + honest Failed
-                                                            // (UI не виснет; advisor-обязательно),
-                                                            // отметку «бандл отдан», незакрытый `/get`,
-                                                            // привязку заливки и secure-сессию.
-                                                            //
-                                                            // `LINK-COUNT-UNCAPPED`: та же уборка, что
-                                                            // на LINKCLOSE и на вытеснении капом —
-                                                            // ОДНОЙ функцией. Три рукописные копии и
-                                                            // разошлись: в LINKCLOSE-копии не хватало
-                                                            // `resource_links`, и это была утечка,
-                                                            // которую уже некому подобрать.
-                                                            forget_link_satellites(
-                                                                &link_id,
-                                                                &mut resource_links,
-                                                                &mut bundle_served,
-                                                                &mut sync_links,
-                                                                &mut tracked_uploads,
-                                                                &mut ratchet_registry,
-                                                                &store,
-                                                                &events_tx,
-                                                                "STALE",
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            _ = resource_watchdog_tick.tick() => {
-                                                // RESOURCE-RETRY (roadmap §2.2): tick всех Resource-Link
-                                                // сессий — пере-REQ потерянных part'ов + fail зависших
-                                                // transfer'ов (faithful-bounded watchdog port).
-                                                //
-                                                // PKT-F7: СВОЙ таймер, не `watchdog_tick`. У RNS два
-                                                // watchdog'а с разными периодами (`Resource.py:137` = 1 с,
-                                                // `Link.py:108` = 5 с), и деления таймаутов Resource'а на
-                                                // окна по 6 с (`PART_RTX_TIMEOUT`) хватает только при
-                                                // опросе раз в секунду: тик реже периода лишь округляет
-                                                // дедлайн ВВЕРХ до кратного себе.
-                                                let res_now = clock.unix_secs_f64();
-                                                for (link_id, rctx) in resource_links.iter_mut() {
-                                                    // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
-                                                    // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
-                                                    // part-rtx-таймаут вместо консервативного ASSUMED_RTT.
-                                                    rctx.set_rtt(link_registry.rtt(link_id));
-                                                    // PKT-F1: политика стуков по proof'у — из конфига узла
-                                                    // (тем же путём, что RTT: единственные две точки, где
-                                                    // драйвер вообще говорит с Resource-сессией).
-                                                    rctx.set_proof_knocks(config.resource.proof_knocks);
-                                                    let rt = rctx.tick(res_now);
-                                                    // S1b: всё, что tick шлёт — timeout-повтор (re-REQ /
-                                                    // re-send), считаем в retransmit-метрику.
-                                                    if let Some(sink) = &events_tx {
-                                                        sink.note_resource_retransmits(rt.sends.len() as u64);
-                                                        sink.note_resource_proof_knocks(rt.proof_knocks);
-                                                        // PKT-F20: из чего именно состоит этот повтор —
-                                                        // REQ по молчанию и отказы приёма. Оконные REQ
-                                                        // сюда не попадают по построению: их порождает
-                                                        // маршрутизация, а не тик.
-                                                        sink.note_resource_arq(
-                                                            rt.timeout_requests, 0, rt.gave_up,
-                                                        );
-                                                        sink.note_resource_tx_readvertised(
-                                                            rt.readvertised,
-                                                        );
-                                                    }
-                                                    for (ctx, payload) in rt.sends {
-                                                        let pkt = DataPacket::new_for_link(*link_id, payload, ctx);
-                                                        transport.broadcast(pkt.to_bytes()).await;
-                                                    }
-                                                    for (sid, oid) in rt.failed {
-                                                        // PKT-F9: молчание получателя = провал попытки,
-                                                        // а не приговор строке очереди.
-                                                        fail_upload_attempt(
-                                                            &store,
-                                                            &events_tx,
-                                                            oid,
-                                                            sid,
-                                                            "Resource retry timeout (peer silent)",
-                                                            "Resource transfer timed out (no proof)",
-                                                        );
-                                                    }
-                                                }
-                                            }
-
-                                            _ = path_gc_tick.tick() => {
-                                                let evicted = path_table.gc(clock.now(), path_ttl);
-                                                if evicted > 0 {
-                                                    info!(evicted, remaining = path_table.len(),
-                                                        "path-table GC: evicted stale entries");
-                                                }
-                                            }
-
-                                            _ = outbox_tick.tick() => {
-                                                // Forward-looking: в steady-state startup-replay уже забрал
-                                                // все pending+due строки, и `handle_command` оставляет новые
-                                                // в `in_flight` сразу после broadcast. outbox_tick'у есть
-                                                // что делать только когда какой-то будущий путь (transport
-                                                // failure retry, manual resurrect через UI) положит row
-                                                // обратно в `pending` с просроченным `next_attempt_at_ms`.
-                                                let now_ms = clock.unix_ms_i64();
-                                                match store.outbox_list_pending(now_ms, 64) {
-                                                    Ok(entries) => {
-                                                        for entry in entries {
-                                                            if pending_path.contains_key(&entry.dest_hash) {
-                                                                // BUG-1: строка в активной path-резолюции —
-                                                                // её жизненным циклом владеет drive_pending_path
-                                                                // (resume на Announce / NoPath на исчерпании).
-                                                                // Убийство empty-payload здесь = ложный
-                                                                // Failed{lost-during-resolution}. Skip — startup
-                                                                // replay (pending_path пуст) не затронут.
-                                                                continue;
-                                                            }
-                                                            let send_id = entry.send_id.clone()
-                                                                .unwrap_or_else(generate_replay_send_id);
-                                                            process_outbox_row(
-                clock,
-                                                                entry, send_id, &mut store, &transport, &events_tx,
+                                                            let pkt =
+                                                                DataPacket::new_for_link(
+                                                                    lid, wrapped,
+                                                                    min_packet::CONTEXT_RATCHET,
+                                                                );
+                                                            transport.broadcast(
+                                                                pkt.to_bytes(),
                                                             ).await;
                                                         }
-                                                    }
-                                                    Err(e) => warn!(error = %e, "outbox_list_pending failed on tick"),
-                                                }
-                                                // MSGR-DELIVERY (SIM-FIND-8): очередь secure 1-1 живёт в
-                                                // `in_flight` (её строки opportunistic-путь трогать не
-                                                // должен) ⇒ отдельный проход по неподтверждённым.
-                                                let (st, reg, needs_establish) = delivery_tick(
-                                                    clock, delivery_policy, background_resend, &me,
-                                                    store, ratchet_registry, &link_registry,
-                                                    &transport, &events_tx, &mut resource_links,
-                                                    &path_table, &config.propagation, &mut pending_links,
-                                                )
-                                                .await;
-                                                store = st;
-                                                ratchet_registry = reg;
-                                                // PKT-F19: строка ждёт, сессии нет — поднять её ЗДЕСЬ.
-                                                // Раньше повторный establish запускал только входящий
-                                                // announce адресата, и он пропадал впустую, если
-                                                // заставал в реестре ещё не собранный gc-тиком мёртвый
-                                                // `Pending*` (`start_initiator` → `AlreadyInFlight`).
-                                                // Условие — то же, что на announce-пути, чтобы не
-                                                // заводить второй handshake к тому же пиру.
-                                                for dest in needs_establish {
-                                                    let in_flight = pending_secure_establish
-                                                        .contains_key(&dest)
-                                                        || pending_ratchet_links.values().any(|p| {
-                                                            p.peer_dest_hash == dest
-                                                        });
-                                                    if in_flight
-                                                        || ratchet_registry.is_established(&dest)
-                                                    {
-                                                        continue;
-                                                    }
-                                                    begin_secure_establish(
-                                                        dest,
-                                                        &me,
-                                                        &mut ratchet_registry,
-                                                        &transport,
-                                                        &mut pending_ratchet_links,
-                                                        &mut bundle_pulls,
-                                                        &events_tx,
-                                                        &mut store,
-                                                        &path_table,
-                                                        true,
-                                                    )
-                                                    .await;
-                                                }
-                                            }
-
-                                            _ = secure_flush_tick.tick() => {
-                                                // PQ-BODY-1 P1b: flush очереди отложенных secure 1-1 сообщений.
-                                                // (1) dest'ы, ставшие Established → дреним очередь через
-                                                // handle_send_secure (size-gate + MLS encrypt + Link-broadcast,
-                                                // owned Store/registry move-return — тот же путь, что opt-in
-                                                // SendLxmfSecure). (2) записи старше SECURE_SEND_ESTABLISH_TTL и
-                                                // всё ещё не Established → из RAM-карты выбрасываются, а строка
-                                                // очереди ОСТАЁТСЯ (`MSGR-DELIVERY`/`SIM-FIND-8`, см. код ветки
-                                                // ниже): «не доставлено» решает только TTL очереди. Прежний
-                                                // `Failed` + `mark_dead` здесь и давал «45/45 потеряно» в
-                                                // churn-сценариях. Fail-closed остаётся в силе — opportunistic-
-                                                // fallback'а для тела 1-1 нет.
-                                                // TTL(30s) > path(15s)+LP(10s у СОСЕДА), поэтому
-                                                // покрывает и restore→vanilla fallback-ретрай (даём handshake'у
-                                                // дозреть). PKT-F16: у дальнего пира окно LP растёт по хопам и
-                                                // сумма перестаёт помещаться — см. док SECURE_SEND_ESTABLISH_TTL.
-                                                if !pending_secure_send.is_empty() {
-                                                    let ready: Vec<[u8; ADDRESS_LEN]> = pending_secure_send
-                                                        .keys()
-                                                        .filter(|d| ratchet_registry.is_established(d))
-                                                        .copied()
-                                                        .collect();
-                                                    for dest in ready {
-                                                        let Some(queue) = pending_secure_send.remove(&dest) else {
-                                                            continue;
-                                                        };
-                                                        for item in queue {
-                                                            let (st, reg) = handle_send_secure(
-                                clock,
-                                                                item.send_id,
-                                                                dest,
-                                                                item.title,
-                                                                item.content,
-                                                                item.ttl_secs,
-                                                                item.reply_quote,
-                                                                item.image,
-                                                                item.files,
+                                                        RatchetAction::Established {
+                                                            dest_hash, role,
+                                                        } => {
+                                                            // MSGR-DELIVERY (SIM-FIND-8):
+                                                            // сессия с пиром установлена
+                                                            // ЗАНОВО ⇒ сохранённые кадры
+                                                            // сделаны прежним ratchet'ом и
+                                                            // принадлежат прошлой эпохе MLS —
+                                                            // получатель их отвергнет
+                                                            // («Wrong Epoch»). Сбрасываем,
+                                                            // чтобы delivery-тик перешифровал
+                                                            // из строки текущей сессией.
+                                                            if let Err(e) = store
+                                                                .outbox_clear_retry_frames(dest_hash)
+                                                            {
+                                                                warn!(error = %e,
+                                                                    "MSGR-DELIVERY: сброс кадров после establish не удался");
+                                                            }
+                                                            // PKT-F19: строки этого пира
+                                                            // снова отправляемы — снять
+                                                            // backoff и дожать ближайшим
+                                                            // flush-тиком.
+                                                            redrive_after_session_up(
+                                                                &store, dest_hash,
+                                                                clock.unix_ms_i64(),
+                                                            );
+                                                            delivery_kick = true;
+                                                            emit(&events_tx,
+                                                                NodeEvent::SecureSessionEstablished {
+                                                                    dest_hash, role,
+                                                                });
+                                                        }
+                                                        RatchetAction::Failed {
+                                                            dest_hash, reason,
+                                                        } => {
+                                                            emit(&events_tx,
+                                                                NodeEvent::SecureSessionFailed {
+                                                                    dest_hash, reason,
+                                                                });
+                                                        }
+                                                        RatchetAction::DecryptedApp {
+                                                            dest_hash: peer_dest, plaintext,
+                                                        } => {
+                                                            // `PKT-F12-mtu-policy`: общий хвост
+                                                            // с Resource-плечом. `rhash` = None:
+                                                            // это single-packet, прогресс-бара
+                                                            // приёма у него нет.
+                                                            ingest_secure_app_body(
+                                                                clock,
+                                                                &plaintext,
+                                                                peer_dest,
+                                                                None,
                                                                 &me,
-                                                                store,
-                                                                ratchet_registry,
-                                                                &link_registry,
+                                                                &path_table,
+                                                                &mut store,
                                                                 &transport,
                                                                 &events_tx,
-                                                                Some(item.outbox_id),
-                                                                Some(item.wire_ts),
-                                                                delivery_policy,
-                                                                &mut resource_links,
+                                                                &mut group_registry,
+                                                                &mut blocked_sends,
+                                                                background_delivery,
+                                                                &mut pending_acks,
                                                             )
                                                             .await;
-                                                            store = st;
-                                                            ratchet_registry = reg;
                                                         }
-                                                    }
-                                                    let now = tokio::time::Instant::now();
-                                                    let expired: Vec<[u8; ADDRESS_LEN]> = pending_secure_send
-                                                        .iter()
-                                                        .filter(|(d, q)| {
-                                                            !ratchet_registry.is_established(d)
-                                                                && q.iter().any(|i| {
-                                                                    now.duration_since(i.enqueued_at)
-                                                                        > SECURE_SEND_ESTABLISH_TTL
-                                                                })
-                                                        })
-                                                        .map(|(d, _)| *d)
-                                                        .collect();
-                                                    for dest in expired {
-                                                        let Some(queue) = pending_secure_send.remove(&dest) else {
-                                                            continue;
-                                                        };
-                                                        // P3-C.2: получатель офлайн (secure establish timeout).
-                                                        // Известен статич. ML-KEM пре-ключ + настроена propagation-
-                                                        // нода? → PQ офлайн-конверт на ноду (fail-closed PQ, НЕ
-                                                        // classic opportunistic).
-                                                        let target = offline_target(dest, &path_table, &store, &config.propagation);
-                                                        // `BUNDLE-B-LAZY-PULL`: отказ офлайн-плеча теперь
-                                                        // НАЗВАН. Раньше все причины схлопывались в `None`
-                                                        // и наружу выходил один `debug!` «establish не
-                                                        // успел» — по нему нельзя было отличить «ноды нет»
-                                                        // от «пре-ключа нет», а лечения у них разные.
-                                                        if let Err(why) = target.as_ref() {
-                                                            if *why == OfflineDecline::NoPrekey {
-                                                                if let Some(sink) = events_tx.as_ref() {
-                                                                    sink.note_offline_seal_no_prekey();
-                                                                }
-                                                            }
-                                                            info!(
-                                                                peer = %hex::encode(dest),
-                                                                reason = why.as_str(),
-                                                                queued = queue.len(),
-                                                                "офлайн-плечо не собрано — сообщение ждёт прямого пути",
-                                                            );
-                                                        }
-                                                        for item in queue {
-                                                            if let Ok(t) = target.as_ref() {
-                                                                let pushed = try_pq_offline_propagation(
-                                                                    item.offline_body(),
-                                                                    dest,
-                                                                    t.node_hash,
-                                                                    &t.node_identity,
-                                                                    &t.recipient_pub,
-                                                                    &t.recipient_ek,
-                                                                    &me,
-                                                                    &mut store,
-                                                                    &transport,
-                                                                    &events_tx,
-                                                                    &mut pending_links,
-                                                                    &config.propagation,
-                                                                    t.node_stamp_cost,
-                                                                )
-                                                                .await;
-                                                                if pushed {
-                                                                    continue;
-                                                                }
-                                                            }
-                                                            // MSGR-DELIVERY (SIM-FIND-8): раньше здесь было
-                                                            // mark_dead + Failed — сообщение умирало через
-                                                            // 30 секунд только потому, что адресат ещё не
-                                                            // появился в сети. Это и давало «45/45 потеряно»
-                                                            // в churn-сценариях. Теперь строка остаётся в
-                                                            // долговременной очереди (она уже in_flight):
-                                                            // delivery-тик поднимет сессию по announce
-                                                            // адресата и дошлёт, а «не доставлено»
-                                                            // наступит только по TTL очереди.
-                                                            // Из памяти запись уходит — тело живёт в строке.
-                                                            debug!(
-                                                                outbox_id = item.outbox_id,
-                                                                peer = %hex::encode(dest),
-                                                                "MSGR-DELIVERY: establish не успел — сообщение остаётся в очереди",
-                                                            );
-                                                        }
+                                                        RatchetAction::DesyncDetected {
+                                                            dest_hash,
+                                                            peer_credential_pk,
+                                                            own_epoch,
+                                                            peer_epoch,
+                                                        } => emit_session_desync(
+                                                            &events_tx,
+                                                            dest_hash,
+                                                            peer_credential_pk,
+                                                            own_epoch,
+                                                            peer_epoch,
+                                                        ),
                                                     }
                                                 }
-                                                // PKT-F19: сессия поднялась ⇒ дожать durable-очередь
-                                                // здесь, а не через период `outbox_tick`. Флаг, а не
-                                                // безусловный прогон: SELECT'ы по outbox четыре раза
-                                                // в секунду на телефоне — цена без повода.
-                                                if delivery_kick {
-                                                    delivery_kick = false;
-                                                    let (st, reg, _needs) = delivery_tick(
-                                                        clock, delivery_policy, background_resend, &me,
-                                                        store, ratchet_registry, &link_registry,
-                                                        &transport, &events_tx, &mut resource_links,
-                                                        &path_table, &config.propagation,
-                                                        &mut pending_links,
+                                                if !pending_acks.is_empty() {
+                                                    let (st, reg) = send_delivery_acks(
+                                                        pending_acks, clock, &me, store,
+                                                        ratchet_registry, &link_registry,
+                                                        &transport,
                                                     )
                                                     .await;
                                                     store = st;
                                                     ratchet_registry = reg;
                                                 }
                                             }
-
-                                            _ = ephemeral_tick.tick() => {
-                                                match store.purge_expired(clock.unix_ms_i64()) {
-                                                    Ok(n) if n > 0 => {
-                                                        tracing::debug!(purged = n, "MSGR-EPHEMERAL sweep")
-                                                    }
-                                                    Ok(_) => {}
-                                                    Err(e) => warn!(error = %e, "ephemeral purge failed"),
-                                                }
-                                            }
-
-                                            _ = nonce_persist_tick.tick() => {
-                                                // C-S3c: async-batched persist + periodic gc для NonceTracker.
-                                                let now = clock.unix_ms_i64();
-                                                let pending = nonce_tracker.drain_pending();
-                                                if !pending.is_empty() {
-                                                    if let Err(e) = store.nonce_journal_append_batch(&pending) {
-                                                        warn!(error = %e, "nonce_journal append_batch failed");
-                                                    }
-                                                }
-                                                nonce_tracker.evict_expired(now);
-                                                if let Err(e) = store
-                                                    .nonce_journal_purge_expired(now, crate::nonce_cache::DEFAULT_TTL_MS)
-                                                {
-                                                    warn!(error = %e, "nonce_journal purge_expired failed");
-                                                }
-                                            }
-
-                                            _ = proof_gc_tick.tick() => {
-                                                let now = clock.unix_ms_i64();
-                                                match store.proof_gc(now) {
-                                                    Ok(n) if n > 0 => tracing::debug!(removed = n, "proof_index GC"),
-                                                    Ok(_) => {}
-                                                    Err(e) => warn!(error = %e, "proof_gc failed"),
-                                                }
-                                                if config.propagation.enabled {
-                                                    // LXMF MESSAGE_EXPIRY = 30 дней.
-                                                    const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-                                                    match store.propagation_gc(now, PROP_TTL_MS) {
-                                                        Ok(n) if n > 0 => {
-                                                            tracing::debug!(removed = n, "propagation_queue GC")
-                                                        }
-                                                        Ok(_) => {}
-                                                        Err(e) => warn!(error = %e, "propagation_gc failed"),
-                                                    }
-                                                }
-                                                // `PREKEY-WANTED-NEVER-EXPIRES`: протухшие отметки намерения.
-                                                // Гейт части Б и без уборки их не пропустит (он смотрит на
-                                                // возраст), но «я собирался написать по этому адресу» —
-                                                // per-peer метаданные, и держать их вечно незачем. Cutoff
-                                                // берём с оси `min_store::now_ms()` — той же, которой отметку
-                                                // ставит `note_prekey_intent`, а НЕ с `clock`, как соседние
-                                                // GC в этом тике: под `Clock::virtual_paused` это разные оси
-                                                // со сдвигом в произвольную сторону (сегодняшняя sim-эпоха
-                                                // `SIM_WALL_EPOCH_MS` отстаёт от системных часов, то есть
-                                                // cutoff по `clock` не удалял бы НИЧЕГО, а срок годности
-                                                // молча стал бы бесконечным — ровно та беда, что чинится).
-                                                match store.prekey_wanted_gc(min_store::now_ms(), PREKEY_WANTED_TTL_MS) {
-                                                    Ok(n) if n > 0 => tracing::debug!(removed = n, "prekey_wanted GC"),
-                                                    Ok(_) => {}
-                                                    Err(e) => warn!(error = %e, "prekey_wanted_gc failed"),
-                                                }
-                                                // PROD-STORE-RETENTION: growth-cap на таблицы сообщений (gc-fns
-                                                // были реализованы ранее, но не вызывались — tick-wiring).
-                                                for (table, res) in [
-                                                    ("inbox", store.inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
-                                                    ("outbox", store.outbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
-                                                    ("group_inbox", store.group_inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
-                                                ] {
-                                                    match res {
-                                                        Ok(n) if n > 0 => {
-                                                            tracing::debug!(table, removed = n, "retention GC")
-                                                        }
-                                                        Ok(_) => {}
-                                                        Err(e) => warn!(error = %e, table, "retention GC failed"),
-                                                    }
-                                                }
-                                            }
-
-                                            ev = transport.recv() => {
-                                                let Some(event) = ev else { return Ok(()) };
-                                                match event {
-                                                    TransportEvent::PeerConnected(addr) => {
-                                                        info!(?addr, "peer connected");
-                                                        emit(&events_tx, NodeEvent::PeerConnected { addr });
-                                                    }
-                                                    TransportEvent::PeerDisconnected(addr) => {
-                                                        info!(?addr, "peer disconnected");
-                                                        emit(&events_tx, NodeEvent::PeerDisconnected { addr });
-                                                    }
-                                                    TransportEvent::Packet { from, packet } => {
-                                                        // SEC-10: pre-verify rate-limit на announce per
-                                                        // transport-source. Гасим CPU-вектор (Ed25519-verify) и
-                                                        // IO-вектор (relay-broadcast) ещё до dispatch'а. Не
-                                                        // ограничивает Data/PathRequest/Link* — у них свои
-                                                        // защиты (proof_index, tag_cache, LinkRegistry).
-                                                        if let IncomingPacket::Announce(a) = &*packet {
-                                                            // P0: считаем ДО лимитера — базис доли служебного трафика.
-                                                            if let Some(sink) = &events_tx {
-                                                                sink.note_announce_rx();
-                                                            }
-                                                            // SIM-FIND-5: гибрид per-neighbor + per-originator
-                                                            // (destination_hash парсится pre-verify бесплатно).
-                                                            if !announce_per_source_rl.allow(
-                                                                from,
-                                                                a.destination_hash,
-                                                                clock.now(),
-                                                            ) {
-                                                                tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
-                                                                if let Some(sink) = &events_tx {
-                                                                    sink.note_announce_suppressed();
-                                                                }
-                                                                continue;
-                                                            }
-                                                        }
-                                                        if config.transport.mode != TransportMode::Off {
-                                                            let now = clock.now();
-                                                            match &*packet {
-                                                                IncomingPacket::Announce(a) => {
-                                                                    // ANNOUNCE-A6 (SEC-ANNOUNCE-RELAY-PREVERIFY):
-                                                                    // ретранслируем только то, что проверили. До A5
-                                                                    // порядок был обратным осознанно — визитка несла
-                                                                    // ML-DSA-подпись, и verify до релея сам становился
-                                                                    // CPU-усилителем. После слима в визитке остался
-                                                                    // Ed25519, и причина порядка ушла вместе с
-                                                                    // PQ-материалом.
-                                                                    //
-                                                                    // Ключ берём ТОЛЬКО из RAM (`store = None`): на
-                                                                    // пути релея синхронное чтение SQLite стоило бы
-                                                                    // дороже самой проверки, а известные пиры и так
-                                                                    // подняты в PathTable warm-up'ом. Знаем пира ⇒
-                                                                    // подделка на его адрес не уезжает дальше нас
-                                                                    // (`DestinationMismatch`); не знаем ⇒ проверяется
-                                                                    // подпись, и мусор без ключа не размножается.
-                                                                    let known = crate::pq_bundle_session::bound_identity(
-                                                                        &a.destination_hash, &path_table, None,
-                                                                    );
-                                                                    match relay_announce(
-                                                                        a,
-                                                                        our_transport_id,
-                                                                        known.as_ref().and_then(|id| id.mldsa_public()),
-                                                                        &mut announce_relay_dedup,
-                                                                        now,
-                                                                    ) {
-                                                                        AnnounceRelay::Send { wire, hops } => {
-                                                                            let n = transport
-                                                                                .broadcast_except(from, wire)
-                                                                                .await;
-                                                                            tracing::debug!(?from, hops, recipients = n,
-                                                                                "relayed Announce");
-                                                                            // P0: цена флуда — 1 релей × n получателей.
-                                                                            if let Some(sink) = &events_tx {
-                                                                                sink.note_announce_relayed(n as u64);
-                                                                            }
-                                                                        }
-                                                                        AnnounceRelay::Unverified(e) => tracing::debug!(?from, error = %e,
-                                                                            "A6: announce не прошёл verify — не ретранслируем"),
-                                                                        AnnounceRelay::Duplicate => tracing::trace!(?from,
-                                                                            "A6: дубль announce в окне релея, drop"),
-                                                                        AnnounceRelay::HopLimit => tracing::trace!(?from,
-                                                                            "announce исчерпал счётчик хопов, drop"),
-                                                                        AnnounceRelay::PathResponse => tracing::trace!(?from,
-                                                                            "PATH-RESPONSE: ответ на чужой path-request не ретранслируем"),
-                                                                    }
-                                                                }
-                                                                IncomingPacket::Data(d) => {
-                                                                    if let Some(r) = prepare_relayed_data(d, our_transport_id) {
-                                                                        let wire = r.to_bytes();
-                                                                        // SIM-FIND-10: identity пакета
-                                                                        // relay-инвариантна (hops и
-                                                                        // transport_id вне хеша), поэтому
-                                                                        // вернувшаяся по петле копия даёт
-                                                                        // тот же ключ. Решение — по `hops`
-                                                                        // ПРИНЯТОГО пакета (`d.hops`, не
-                                                                        // `r.hops`): петля всегда прошла
-                                                                        // больше хопов, ретрансмит — столько
-                                                                        // же, сколько оригинал.
-                                                                        let id = min_packet::compute_packet_hash(&wire);
-                                                                        let fresh = match id {
-                                                                            Some(h) => data_relay_dedup.try_record(h, d.hops, now),
-                                                                            // Хеш не считается только на
-                                                                            // битом буфере — не релеим.
-                                                                            None => false,
-                                                                        };
-                                                                        if fresh {
-                                                                            // Обратный путь для будущего
-                                                                            // PROOF: он адресован
-                                                                            // packet_hash'ем и иначе
-                                                                            // маршрутизируется только флудом.
-                                                                            if let Some(h) = id {
-                                                                                reverse_table.record(h, from, now);
-                                                                            }
-                                                                            // SIM-FIND-13 S2: пакет Link'а идёт
-                                                                            // по проложенному handshake'ом
-                                                                            // пути. Это 96% эфира плотной
-                                                                            // сцены при усилении ≈ числу узлов:
-                                                                            // флуд работал штатно, дорога была
-                                                                            // сама конструкция.
-                                                                            //
-                                                                            // НЕТ ПУТИ ⇒ ДРОП, не флуд. Мы не
-                                                                            // на цепочке этого Link'а: цепочку
-                                                                            // проложили те узлы, через которые
-                                                                            // прошёл LR и вернулся LP, и
-                                                                            // только они знают обе стороны.
-                                                                            // Фолбэк в широковещание выглядит
-                                                                            // безопаснее, но ЗАМЕРЕН и
-                                                                            // отвергнут: с ним каждый
-                                                                            // не-цепочный узел продолжал
-                                                                            // флудить, усиление оставалось ≈ N,
-                                                                            // и механизм не давал ничего
-                                                                            // (406..480 кадров/сообщение против
-                                                                            // 412..491 без него).
-                                                                            match r.target.as_link() {
-                                                                                Some(link_id) => {
-                                                                                    match link_paths.next_hop(link_id, &from, now) {
-                                                                                        Some(via) => match transport.send_to(via, wire).await {
-                                                                                            Ok(()) => tracing::debug!(?from, ?via,
-                                                                                                hops = r.hops, "relayed Data (link path)"),
-                                                                                            Err(e) => tracing::debug!(?via, error = %e,
-                                                                                                "Data link-path send failed"),
-                                                                                        },
-                                                                                        None => tracing::trace!(?from,
-                                                                                            link_id = %hex::encode(link_id),
-                                                                                            "S2: пакет Link'а не на нашей цепочке, drop"),
-                                                                                    }
-                                                                                }
-                                                                                // Адресованный destination'у Data
-                                                                                // маршрутизировать по-прежнему
-                                                                                // нечем (в path-table нет
-                                                                                // соседа) — флуд, как до S2.
-                                                                                None => {
-                                                                                    let n = transport
-                                                                                        .broadcast_except(from, wire)
-                                                                                        .await;
-                                                                                    tracing::debug!(?from, hops = r.hops, recipients = n,
-                                                                                        "relayed Data (flood, single)");
-                                                                                }
-                                                                            }
-                                                                        } else {
-                                                                            tracing::trace!(?from,
-                                                                                "SIM-FIND-10: duplicate Data in relay window, drop");
-                                                                        }
-                                                                    }
-                                                                }
-                                                                IncomingPacket::PathRequest(pr) => {
-                                                                    if tag_cache.try_record(pr.target_hash, pr.tag, now) {
-                                                                        if let Some(r) =
-                                                                            prepare_relayed_path_request(pr, our_transport_id)
-                                                                        {
-                                                                            let n = transport
-                                                                                .broadcast_except(from, r.to_bytes())
-                                                                                .await;
-                                                                            tracing::debug!(
-                                                                                ?from, target = %hex::encode(pr.target_hash),
-                                                                                hops = r.hops, recipients = n,
-                                                                                "relayed PathRequest"
-                                                                            );
-                                                                        }
-                                                                    } else {
-                                                                        tracing::trace!(
-                                                                            ?from, target = %hex::encode(pr.target_hash),
-                                                                            tag = %hex::encode(pr.tag),
-                                                                            "PathRequest duplicate in tag-cache window, drop"
-                                                                        );
-                                                                    }
-                                                                }
-                                                                // SIM-FIND-1: relay LR/LP/Proof флудом
-                                                                // (hops-guard, симметрично Data). Без этого
-                                                                // multi-hop secure 1-1 не устанавливается —
-                                                                // LinkRequest не доходит до off-mesh пира,
-                                                                // LinkProof не возвращается. compute_link_id
-                                                                // не зависит от hops ⇒ обе стороны сходятся;
-                                                                // не-целевые узлы молча дропают чужие LR/LP/
-                                                                // Proof (адресация по dest/link_id/pkt_hash).
-                                                                IncomingPacket::LinkRequest(lr) => {
-                                                                    match relay_link_request(lr, &mut lr_relay_dedup, now) {
-                                                                        LinkRequestRelay::Send { lr: r, link_id } => {
-                                                                            // SIM-FIND-10: проходка LR
-                                                                            // прокладывает обратный путь для
-                                                                            // LinkProof — он адресован
-                                                                            // link_id'ом, в нём нет
-                                                                            // destination_hash, и по
-                                                                            // path-table его не отправить.
-                                                                            // PKT-F14: вместе с соседом
-                                                                            // запоминаем адрес отвечающего —
-                                                                            // без него нечем проверить
-                                                                            // подпись вернувшегося LP.
-                                                                            link_table.record(
-                                                                                link_id,
-                                                                                LinkTransit {
-                                                                                    via: from,
-                                                                                    dest_hash: lr.destination_hash,
-                                                                                },
-                                                                                now,
-                                                                            );
-                                                                            // S2: та же проходка — половина
-                                                                            // пути для всего трафика Link'а.
-                                                                            link_paths.record(
-                                                                                link_id,
-                                                                                LinkSide::Initiator,
-                                                                                from,
-                                                                                now,
-                                                                            );
-                                                                            let n = transport
-                                                                                .broadcast_except(from, r.to_bytes())
-                                                                                .await;
-                                                                            tracing::debug!(?from, hops = r.hops, recipients = n,
-                                                                                "relayed LinkRequest");
-                                                                        }
-                                                                        LinkRequestRelay::Duplicate => tracing::trace!(?from,
-                                                                            "SIM-FIND-13: копия LinkRequest по петле, drop"),
-                                                                        LinkRequestRelay::HopLimit => tracing::trace!(?from,
-                                                                            "LinkRequest исчерпал счётчик хопов, drop"),
-                                                                    }
-                                                                }
-                                                                // SIM-FIND-10: LinkProof и Proof больше НЕ
-                                                                // флудятся. Оба — ответы, и обратный путь
-                                                                // известен бесплатно: через нас проходил
-                                                                // соответствующий LR (Data), мы запомнили
-                                                                // соседа. Один unicast вместо широковещания
-                                                                // снимает амплификацию структурно, без окна
-                                                                // дедупа. Нет записи ⇒ дроп: слепой флуд
-                                                                // как фолбэк вернул бы шторм.
-                                                                IncomingPacket::LinkProof(lp) => {
-                                                                    // PKT-F14: сперва ПРОВЕРКА, потом всё
-                                                                    // остальное. Раньше здесь безусловно и
-                                                                    // первой стояла запись стороны
-                                                                    // `Responder`, а следом потреблялась
-                                                                    // одноразовая запись `link_table` —
-                                                                    // и то и другое по НЕПРОВЕРЕННОМУ
-                                                                    // пакету. `link_id` вычисляет любой,
-                                                                    // кто слышал широковещательный LR, так
-                                                                    // что один подделанный LP и сжигал
-                                                                    // обратный путь (настоящий уходил в
-                                                                    // «без пути, drop»), и разворачивал
-                                                                    // трафик Link'а на атакующего.
-                                                                    // Ключ отвечающего берём ТОЛЬКО из RAM
-                                                                    // (как A6 для визиток): синхронный
-                                                                    // SQLite на пути релея стоил бы дороже
-                                                                    // самой проверки.
-                                                                    let transit = link_table
-                                                                        .peek(&lp.link_id, now)
-                                                                        .cloned();
-                                                                    let responder = transit.as_ref().and_then(|t| {
-                                                                        path_table
-                                                                            .get(&t.dest_hash)
-                                                                            .map(|e| e.public_identity.clone())
-                                                                    });
-                                                                    match relay_link_proof(
-                                                                        lp,
-                                                                        transit.as_ref(),
-                                                                        responder.as_ref(),
-                                                                    ) {
-                                                                        LinkProofRelay::Send { lp: r, via } => {
-                                                                            // Одноразовость записи — это
-                                                                            // подавление дублей ответа;
-                                                                            // потребляем её ровно теперь,
-                                                                            // когда LP доказан настоящим.
-                                                                            link_table.take(&lp.link_id, now);
-                                                                            // S2: вторая половина пути
-                                                                            // Link'а — сосед, ОТ которого
-                                                                            // пришёл проверенный LP.
-                                                                            link_paths.record(
-                                                                                lp.link_id,
-                                                                                LinkSide::Responder,
-                                                                                from,
-                                                                                now,
-                                                                            );
-                                                                            match transport.send_to(via, r.to_bytes()).await {
-                                                                                Ok(()) => tracing::debug!(?from, ?via,
-                                                                                    hops = r.hops, "relayed LinkProof (reverse path)"),
-                                                                                Err(e) => tracing::debug!(?via, error = %e,
-                                                                                    "LinkProof reverse-path send failed"),
-                                                                            }
-                                                                        }
-                                                                        LinkProofRelay::NoReversePath => tracing::trace!(?from,
-                                                                            link_id = %hex::encode(lp.link_id),
-                                                                            "LinkProof без обратного пути, drop"),
-                                                                        LinkProofRelay::UnknownResponder => tracing::debug!(?from,
-                                                                            link_id = %hex::encode(lp.link_id),
-                                                                            "F14: ключей отвечающего нет — LP не пересылаем"),
-                                                                        LinkProofRelay::Unverified => tracing::warn!(?from,
-                                                                            link_id = %hex::encode(lp.link_id),
-                                                                            "F14: подпись LinkProof не сошлась — подделка, drop"),
-                                                                        LinkProofRelay::HopLimit => tracing::trace!(?from,
-                                                                            "LinkProof исчерпал счётчик хопов, drop"),
-                                                                    }
-                                                                }
-                                                                IncomingPacket::Proof(proof) => {
-                                                                    match reverse_table.take(&proof.packet_hash, now) {
-                                                                        Some(via) => {
-                                                                            if let Some(r) = prepare_relayed_proof(proof) {
-                                                                                match transport.send_to(via, r.to_bytes()).await {
-                                                                                    Ok(()) => tracing::debug!(?from, ?via,
-                                                                                        hops = r.hops, "relayed Proof (reverse path)"),
-                                                                                    Err(e) => tracing::debug!(?via, error = %e,
-                                                                                        "Proof reverse-path send failed"),
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                        None => tracing::trace!(?from,
-                                                                            packet_hash = %hex::encode(proof.packet_hash),
-                                                                            "Proof без обратного пути, drop"),
-                                                                    }
-                                                                }
-                                                                // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
-                                                                // (point-to-point pre-auth handshake).
-                                                                IncomingPacket::PreauthFragment(_) => {}
-                                                            }
-                                                        }
-
-                                                        match *packet {
-                                                            IncomingPacket::Announce(announce) => {
-                                                                tracing::debug!(?from, "announce from peer");
-                                                                // PKT-F15: визитка этого адресата уже в эфире —
-                                                                // ответил сосед либо объявился он сам. Наш
-                                                                // отложенный ответ теперь лишний. Снимаем ДО
-                                                                // verify: даже если визитка окажется битой, факт
-                                                                // «в эфире уже летает ответ на этот адрес» верен,
-                                                                // а повторный запрос заведёт запись заново.
-                                                                pending_path_answers.remove(&announce.destination_hash);
-                                                                if let Some(outcome) = handle_incoming_announce(
-        clock,
-                                                                    &announce, &mut path_table, Some(&store),
-                                                                ) {
-                                                                    // P0: announce — единственный путь роста таблицы,
-                                                                    // значит и единственный источник cap-вытеснений.
-                                                                    // Синхронизируем сразу здесь (а не по gc-тику раз
-                                                                    // в 60s), иначе короткий прогон теряет хвост.
-                                                                    if let Some(sink) = &events_tx {
-                                                                        sink.note_path_evictions(path_table.evictions());
-                                                                    }
-                                                                    // Pathfinder resume: если pending_path ждёт
-                                                                    // этот destination — поднимаем pub_id из verify()
-                                                                    // и отправляем отложенный LXMF.
-                                                                    if let Some(resolve) =
-                                                                        pending_path.remove(&outcome.destination_hash)
-                                                                    {
-                                                                        if let Some(entry) =
-                                                                            path_table.get(&outcome.destination_hash)
-                                                                        {
-                                                                            let recipient_pub = entry.public_identity.clone();
-                                                                            let attempt = resolve.attempt;
-                                                                            for waiter in resolve.waiters {
-                                                                                resume_pending_send(
-                                clock,
-                                                                                    waiter,
-                                                                                    attempt,
-                                                                                    outcome.destination_hash,
-                                                                                    &recipient_pub,
-                                                                                    &me,
-                                                                                    &mut store,
-                                                                                    &transport,
-                                                                                    &events_tx,
-                                                                                    &mut pending_links,
-                                                                                ).await;
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                    // A-S4c2-miss-resume: отложенный
-                                                                    // EstablishSecureSession ждал path к этому
-                                                                    // dest — теперь резолвлен, поднимаем Link.
-                                                                    if pending_secure_establish
-                                                                        .remove(&outcome.destination_hash)
-                                                                        .is_some()
-                                                                    {
-                                                                        let started = begin_secure_establish(
-                                                                            outcome.destination_hash,
-                                                                            &me,
-                                                                            &mut ratchet_registry,
-                                                                            &transport,
-                                                                            &mut pending_ratchet_links,
-                                                                            &mut bundle_pulls,
-                                                                            &events_tx,
-                                                                            &mut store,
-                                                                            &path_table,
-                                                                            true,
-                                                                        )
-                                                                        .await;
-                                                                        // BUG-ESTABLISH-LOST-ON-PULL: правило — в
-                                                                        // `keeps_request_pending`; здесь важно, что
-                                                                        // исход больше НЕ отбрасывается.
-                                                                        if started.keeps_request_pending() {
-                                                                            pending_secure_establish.insert(
-                                                                                outcome.destination_hash,
-                                                                                tokio::time::Instant::now(),
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                    // MSGR-DELIVERY (SIM-FIND-8): peer снова в
-                                                                    // сети ⇒ его строки очереди становятся
-                                                                    // готовыми немедленно, не дожидаясь
-                                                                    // backoff'а (иначе сообщение лежало бы час
-                                                                    // после его возвращения через минуту).
-                                                                    redrive_delivery_queue(
-                                                                        &store,
-                                                                        outcome.destination_hash,
-                                                                        clock.unix_ms_i64(),
-                                                                        delivery_policy,
-                                                                        &events_tx,
-                                                                    );
-                                                                    // SIM-FIND-9: peer вернулся (его announce)
-                                                                    // при in-flight LR — ре-шлём сохранённый LR
-                                                                    // сразу, не дожидаясь RATCHET_LINK_TTL-
-                                                                    // fallback'а (≈9.3s лага). Дубль LR безопасен:
-                                                                    // responder идемпотентен (SIM-FIND-4);
-                                                                    // min-gap гасит мульти-соседние копии
-                                                                    // announce-волны.
-                                                                    {
-                                                                        let rl_now = tokio::time::Instant::now();
-                                                                        for prl in pending_ratchet_links.values_mut() {
-                                                                            if prl.peer_dest_hash == outcome.destination_hash
-                                                                                && rl_now.duration_since(prl.last_lr_sent)
-                                                                                    >= LR_ANNOUNCE_RESEND_MIN_GAP
-                                                                            {
-                                                                                transport.broadcast(prl.lr_wire.clone()).await;
-                                                                                prl.last_lr_sent = rl_now;
-                                                                                // Peer доказал liveness — даём
-                                                                                // ре-send'у полное LP-окно.
-                                                                                prl.created_at = rl_now;
-                                                                                info!(
-                                                                                    dest = %hex::encode(outcome.destination_hash),
-                                                                                    link_id = %hex::encode(prl.pending.expected_link_id),
-                                                                                    "SIM-FIND-9: announce от peer'а — ре-send in-flight LR"
-                                                                                );
-                                                                            }
-                                                                        }
-                                                                        // ANNOUNCE-A5: то же самое для LR подтяжки
-                                                                        // бандла. После слима первый контакт
-                                                                        // НАЧИНАЕТСЯ с него, и без ре-send'а
-                                                                        // потерянный LR стоил бы всего окна
-                                                                        // PQ_BUNDLE_PULL_TTL (30 с) молчания —
-                                                                        // ровно тот лаг, который SIM-FIND-9 убрал
-                                                                        // у handshake'а.
-                                                                        for bp in bundle_pulls.values_mut() {
-                                                                            if bp.peer == outcome.destination_hash
-                                                                                && matches!(
-                                                                                    bp.phase,
-                                                                                    BundlePullPhase::AwaitingLinkProof(_)
-                                                                                )
-                                                                                && rl_now.duration_since(bp.last_lr_sent)
-                                                                                    >= LR_ANNOUNCE_RESEND_MIN_GAP
-                                                                            {
-                                                                                transport.broadcast(bp.lr_wire.clone()).await;
-                                                                                bp.last_lr_sent = rl_now;
-                                                                                bp.created_at = rl_now;
-                                                                                info!(
-                                                                                    dest = %hex::encode(outcome.destination_hash),
-                                                                                    "A5: announce от peer'а — ре-send LR подтяжки бандла"
-                                                                                );
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                    // SIM-FIND-9: непустая secure-очередь без
-                                                                    // establishment вообще (in-flight LR истёк
-                                                                    // TTL-sweep'ом до возврата peer'а) — новый
-                                                                    // establish, очередь дренится flush-тиком.
-                                                                    {
-                                                                        // MSGR-DELIVERY (SIM-FIND-8): очередь
-                                                                        // теперь бывает и durable — строки
-                                                                        // пережили и уход пира, и наш рестарт.
-                                                                        // Без этого условия повтор упирался бы
-                                                                        // в мёртвый Link: сессия отвалилась
-                                                                        // вместе с уходом адресата, а поднять
-                                                                        // её было некому.
-                                                                        let has_queue = pending_secure_send
-                                                                            .get(&outcome.destination_hash)
-                                                                            .is_some_and(|q| !q.is_empty())
-                                                                            || store
-                                                                                .outbox_has_unacked(
-                                                                                    outcome.destination_hash,
-                                                                                )
-                                                                                .unwrap_or(false);
-                                                                        let in_flight = pending_secure_establish
-                                                                            .contains_key(&outcome.destination_hash)
-                                                                            || pending_ratchet_links.values().any(|p| {
-                                                                                p.peer_dest_hash == outcome.destination_hash
-                                                                            });
-                                                                        if has_queue
-                                                                            && !in_flight
-                                                                            && !ratchet_registry
-                                                                                .is_established(&outcome.destination_hash)
-                                                                        {
-                                                                            begin_secure_establish(
-                                                                                outcome.destination_hash,
-                                                                                &me,
-                                                                                &mut ratchet_registry,
-                                                                                &transport,
-                                                                                &mut pending_ratchet_links,
-                                                                                &mut bundle_pulls,
-                                                                                &events_tx,
-                                                                                &mut store,
-                                                                                &path_table,
-                                                                                true,
-                                                                            )
-                                                                            .await;
-                                                                        }
-                                                                    }
-                                                                    // Propagation delivery (Шаг 4.5 Phase 2b-3):
-                                                                    // узел-нода при Announce получателя с очередью
-                                                                    // доставляет отложенное. ack = optimistic
-                                                                    // delete (PROP-ACK-MVP).
-                                                                    if config.propagation.enabled {
-                                                                        if let Some(entry) =
-                                                                            path_table.get(&outcome.destination_hash)
-                                                                        {
-                                                                            let recipient_pub =
-                                                                                entry.public_identity.clone();
-                                                                            deliver_propagation_queue(
-                                                                                outcome.destination_hash,
-                                                                                &recipient_pub,
-                                                                                &mut store,
-                                                                                &transport,
-                                                                                &mut pending_delivery_links,
-                                                                            )
-                                                                            .await;
-                                                                        }
-                                                                    }
-                                                                    emit(&events_tx, NodeEvent::AnnounceReceived {
-                                                                        destination_hash: outcome.destination_hash,
-                                                                        identity_hash: outcome.identity_hash,
-                                                                        app_data: outcome.app_data,
-                                                                    });
-                                                                }
-                                                            }
-                                                            IncomingPacket::Data(data) => {
-                                                                tracing::debug!(?from, "data from peer");
-                                                                if let Some(link_id) = data.target.as_link().copied() {
-                                                                    // A-S4c2: RATCHET-контекст peek ДО Resource
-                                                                    // (новый dedicated 0x10 — не пересекается).
-                                                                    if is_ratchet_context(data.context) {
-                                                                        if let Some(dk) =
-                                                                            link_registry.derived_key(&link_id)
-                                                                        {
-                                                                            // OPT-2-followup: on_link_message выполняет sync MLS
-                                                                            // decrypt + sync rusqlite save (persist_after_op →
-                                                                            // mls_state_save_cas) — уносим в spawn_blocking
-                                                                            // (block_in_place пинил worker и паниковал бы на
-                                                                            // current_thread runtime). Store/registry move-and-
-                                                                            // return через blocking-task; await инлайн сохраняет
-                                                                            // save-before-send порядок (A-S1-persist S3).
-                                                                            // peer_lookup не может ссылаться на path_table из
-                                                                            // 'static-замыкания — снапшот pubkey-половин
-                                                                            // (таблица мала: SEC-10 cap, mobile-mesh).
-                                                                            let peer_pubs: HashMap<[u8; ADDRESS_LEN], [u8; 32]> =
-                                                                                path_table
-                                                                                    .destinations()
-                                                                                    .map(|(dh, e)| {
-                                                                                        let mut out = [0u8; 32];
-                                                                                        out.copy_from_slice(
-                                                                                            &e.public_identity.to_bytes()[32..],
-                                                                                        );
-                                                                                        (*dh, out)
-                                                                                    })
-                                                                                    .collect();
-                                                                            // S4: роль Link-сессии → dir AAD
-                                                                            // (anti-reflection). peer_dir для open
-                                                                            // входящего, my_dir для seal ответов.
-                                                                            let Some(link_role) = link_registry
-                                                                                .get(&link_id)
-                                                                                .map(|s| s.role)
-                                                                            else {
-                                                                                tracing::warn!(
-                                                                                    link = %hex::encode(link_id),
-                                                                                    "link session gone after dk fetch (TOCTOU); dropping packet"
-                                                                                );
-                                                                                continue;
-                                                                            };
-                                                                            let peer_dir = link_role.rx_dir();
-                                                                            let my_dir = link_role.tx_dir();
-                                                                            let me_bg = Arc::clone(&me);
-                                                                            let token = data.encrypted_token;
-                                                                            let mut st = store;
-                                                                            let mut reg = ratchet_registry;
-                                                                            let (res, st_back, reg_back) =
-                                                                                tokio::task::spawn_blocking(move || {
-                                                                                    let r = reg.on_link_message(
-                                                                                        link_id,
-                                                                                        dk,
-                                                                                        peer_dir,
-                                                                                        &token,
-                                                                                        &me_bg,
-                                                                                        |dh| peer_pubs.get(dh).copied(),
-                                                                                        &mut st,
-                                                                                    );
-                                                                                    (r, st, reg)
-                                                                                })
-                                                                                .await
-                                                                                .expect("ratchet RX blocking task panicked");
-                                                                            store = st_back;
-                                                                            ratchet_registry = reg_back;
-                                                                            // ANNOUNCE-A4 (сторона отвечающего):
-                                                                            // BUNDLE_REQUEST назвал адрес инициатора —
-                                                                            // это первый момент, когда мы знаем, КТО с
-                                                                            // нами говорит. Личность непроверена ⇒
-                                                                            // отвечать нечем: подпись её сообщений мы
-                                                                            // сверить не сможем (`lxmf_source_hash`
-                                                                            // выводится из полной identity), и тело
-                                                                            // резал бы SEC-5. Снимаем pending, тянем
-                                                                            // бандл; повтор запроса (SIM-FIND-6, ~1 с)
-                                                                            // застанет нас готовыми.
-                                                                            if let Some(peer) =
-                                                                                ratchet_registry.dest_for_link(&link_id)
-                                                                            {
-                                                                                if let PqReadiness::NeedsBundle(core) =
-                                                                                    pq_readiness(&peer, &path_table, &store)
-                                                                                {
-                                                                                    if ratchet_registry
-                                                                                        .drop_pending_responder(&peer)
-                                                                                    {
-                                                                                        info!(
-                                                                                            peer = %hex::encode(peer),
-                                                                                            "A4: handshake от непроверенной личности — сперва её PQ-бандл"
-                                                                                        );
-                                                                                        // Пир жив и только что писал —
-                                                                                        // Link не должен протухнуть из-за
-                                                                                        // того, что мы отложили ответ.
-                                                                                        link_registry.note_inbound(
-                                                                                            &link_id, clock.now(),
-                                                                                        );
-                                                                                        // Нам ПИШУТ. Нужна только
-                                                                                        // личность — сверить
-                                                                                        // подпись; его офлайн
-                                                                                        // пре-ключ здесь не
-                                                                                        // участвует.
-                                                                                        let noted = note_prekey_intent(
-                                                                                            &store, peer,
-                                                                                            PullIntent::ToVerify,
-                                                                                        );
-                                                                                        initiate_bundle_pull(
-                                                                                            peer, core,
-                                                                                            PqBundleWant::Verify,
-                                                                                            noted, &transport,
-                                                                                            &mut bundle_pulls,
-                                                                                            &events_tx,
-                                                                                        )
-                                                                                        .await;
-                                                                                        continue;
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                            match res {
-                                                                                Ok(actions) => {
-                                                                                    link_registry.note_inbound(
-                                                                                        &link_id, clock.now(),
-                                                                                    );
-                                                                                    // MSGR-DELIVERY: подтверждения,
-                                                                                    // накопленные за разбор пачки
-                                                                                    // (peer_dest, msg_hash). Шлём ПОСЛЕ
-                                                                                    // цикла — encrypt_app требует
-                                                                                    // owned store/registry, а внутри
-                                                                                    // они заняты обходом actions.
-                                                                                    let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> = Vec::new();
-                                                                                    for a in actions {
-                                                                                        match a {
-                                                                                            RatchetAction::SendOnLink {
-                                                                                                link_id: lid,
-                                                                                                wrapper_flags,
-                                                                                                plain,
-                                                                                            } => {
-                                                                                                let wrapped = wrap_for_ratchet(
-                                                                                                    &plain, &lid, my_dir,
-                                                                                                    wrapper_flags, &dk,
-                                                                                                );
-                                                                                                let pkt =
-                                                                                                    DataPacket::new_for_link(
-                                                                                                        lid, wrapped,
-                                                                                                        min_packet::CONTEXT_RATCHET,
-                                                                                                    );
-                                                                                                transport.broadcast(
-                                                                                                    pkt.to_bytes(),
-                                                                                                ).await;
-                                                                                            }
-                                                                                            RatchetAction::Established {
-                                                                                                dest_hash, role,
-                                                                                            } => {
-                                                                                                // MSGR-DELIVERY (SIM-FIND-8):
-                                                                                                // сессия с пиром установлена
-                                                                                                // ЗАНОВО ⇒ сохранённые кадры
-                                                                                                // сделаны прежним ratchet'ом и
-                                                                                                // принадлежат прошлой эпохе MLS —
-                                                                                                // получатель их отвергнет
-                                                                                                // («Wrong Epoch»). Сбрасываем,
-                                                                                                // чтобы delivery-тик перешифровал
-                                                                                                // из строки текущей сессией.
-                                                                                                if let Err(e) = store
-                                                                                                    .outbox_clear_retry_frames(dest_hash)
-                                                                                                {
-                                                                                                    warn!(error = %e,
-                                                                                                        "MSGR-DELIVERY: сброс кадров после establish не удался");
-                                                                                                }
-                                                                                                // PKT-F19: строки этого пира
-                                                                                                // снова отправляемы — снять
-                                                                                                // backoff и дожать ближайшим
-                                                                                                // flush-тиком.
-                                                                                                redrive_after_session_up(
-                                                                                                    &store, dest_hash,
-                                                                                                    clock.unix_ms_i64(),
-                                                                                                );
-                                                                                                delivery_kick = true;
-                                                                                                emit(&events_tx,
-                                                                                                    NodeEvent::SecureSessionEstablished {
-                                                                                                        dest_hash, role,
-                                                                                                    });
-                                                                                            }
-                                                                                            RatchetAction::Failed {
-                                                                                                dest_hash, reason,
-                                                                                            } => {
-                                                                                                emit(&events_tx,
-                                                                                                    NodeEvent::SecureSessionFailed {
-                                                                                                        dest_hash, reason,
-                                                                                                    });
-                                                                                            }
-                                                                                            RatchetAction::DecryptedApp {
-                                                                                                dest_hash: peer_dest, plaintext,
-                                                                                            } => {
-                                                                                                // `PKT-F12-mtu-policy`: общий хвост
-                                                                                                // с Resource-плечом. `rhash` = None:
-                                                                                                // это single-packet, прогресс-бара
-                                                                                                // приёма у него нет.
-                                                                                                ingest_secure_app_body(
-                                                                                                    clock,
-                                                                                                    &plaintext,
-                                                                                                    peer_dest,
-                                                                                                    None,
-                                                                                                    &me,
-                                                                                                    &path_table,
-                                                                                                    &mut store,
-                                                                                                    &transport,
-                                                                                                    &events_tx,
-                                                                                                    &mut group_registry,
-                                                                                                    &mut blocked_sends,
-                                                                                                    background_delivery,
-                                                                                                    &mut pending_acks,
-                                                                                                )
-                                                                                                .await;
-                                                                                            }
-                                                                                            RatchetAction::DesyncDetected {
-                                                                                                dest_hash,
-                                                                                                peer_credential_pk,
-                                                                                                own_epoch,
-                                                                                                peer_epoch,
-                                                                                            } => emit_session_desync(
-                                                                                                &events_tx,
-                                                                                                dest_hash,
-                                                                                                peer_credential_pk,
-                                                                                                own_epoch,
-                                                                                                peer_epoch,
-                                                                                            ),
-                                                                                        }
-                                                                                    }
-                                                                                    if !pending_acks.is_empty() {
-                                                                                        let (st, reg) = send_delivery_acks(
-                                                                                            pending_acks, clock, &me, store,
-                                                                                            ratchet_registry, &link_registry,
-                                                                                            &transport,
-                                                                                        )
-                                                                                        .await;
-                                                                                        store = st;
-                                                                                        ratchet_registry = reg;
-                                                                                    }
-                                                                                }
-                                                                                Err(e) => {
-                                                                                    warn!(error = %e,
-                                                                                        link_id = %hex::encode(link_id),
-                                                                                        "ratchet on_link_message failed");
-                                                                                }
-                                                                            }
-                                                                        } else {
-                                                                            tracing::debug!(
-                                                                                link_id = %hex::encode(link_id),
-                                                                                "ratchet-data на Link без derived_key, игнор"
-                                                                            );
-                                                                        }
-                                                                    } else if is_resource_context(data.context)
-                                                                        && resource_links.contains_key(&link_id)
-                                                                    {
-                                                                        // ANNOUNCE-A5: признак снимаем ДО
-                                                                        // разбора — завершающая часть
-                                                                        // бандла удаляет запись
-                                                                        // `bundle_pulls` ниже, и проверка
-                                                                        // после неё выпустила бы наружу
-                                                                        // ровно один progress = 1.0, то
-                                                                        // есть мигающий прогресс-бар
-                                                                        // вместо ни одного.
-                                                                        let is_bundle_link =
-                                                                            bundle_pulls.contains_key(&link_id);
-                                                                        let rctx =
-                                                                            resource_links.get_mut(&link_id).unwrap();
-                                                                        // RNS-C2-S3b: освежить link-RTT до route'а —
-                                                                        // входящий ADV создаёт receiver с адаптивным
-                                                                        // part-rtx-таймаутом (если LRRTT уже пришёл).
-                                                                        rctx.set_rtt(link_registry.rtt(&link_id));
-                                                                        // PKT-F1: та же политика стуков, что в tick'е —
-                                                                        // здесь она решает, оставлять ли TIME_WAIT-след
-                                                                        // после сборки.
-                                                                        rctx.set_proof_knocks(
-                                                                            config.resource.proof_knocks,
-                                                                        );
-                                                                        let r = rctx.on_link_packet(
-                                                                            data.context,
-                                                                            &data.encrypted_token,
-                                                                            clock.unix_secs_f64(),
-                                                                        );
-                                                                        if r.proof_echo {
-                                                                            if let Some(sink) = &events_tx {
-                                                                                sink.note_resource_proof_echo();
-                                                                            }
-                                                                        }
-                                                                        // PKT-F20: оконные REQ рождаются здесь
-                                                                        // (ход приёма), таймаутные — в тике.
-                                                                        if let Some(sink) = &events_tx {
-                                                                            sink.note_resource_arq(
-                                                                                0, r.window_requests, 0,
-                                                                            );
-                                                                            if r.rejected_any {
-                                                                                sink.note_resource_tx_rejected();
-                                                                            }
-                                                                        }
-                                                                        link_registry.note_inbound(
-                                                                            &link_id, clock.now(),
-                                                                        );
-                                                                        // SIM-FIND-13-S3: по этой подтяжке приехали
-                                                                        // байты (ADV либо part) ⇒ передача жива, и
-                                                                        // тишину отсчитываем заново. Именно здесь, а
-                                                                        // не в арме собранного бандла: смысл правки —
-                                                                        // не убивать ИДУЩУЮ передачу.
-                                                                        if is_bundle_link {
-                                                                            if let Some(bp) =
-                                                                                bundle_pulls.get_mut(&link_id)
-                                                                            {
-                                                                                bp.note_progress(
-                                                                                    tokio::time::Instant::now(),
-                                                                                );
-                                                                            }
-                                                                        }
-                                                                        for (ctx, payload) in r.sends {
-                                                                            let pkt = DataPacket::new_for_link(
-                                                                                link_id, payload, ctx,
-                                                                            );
-                                                                            transport.broadcast(pkt.to_bytes()).await;
-                                                                        }
-                                                                        // PKT-F8: получатель сдался и прислал
-                                                                        // RESOURCE_RCL. Раньше отправитель молча
-                                                                        // исчезал, и «отправляется» висело до
-                                                                        // смерти Link'а (STALE_TIME, 720 с), а при
-                                                                        // живом keepalive — вовсе бессрочно. Исход
-                                                                        // тот же, что у таймаута (PKT-F9: провал
-                                                                        // попытки, не приговор строке очереди).
-                                                                        if let Some((sid, oid)) = r.rejected {
-                                                                            fail_upload_attempt(
-                                                                                &store,
-                                                                                &events_tx,
-                                                                                oid,
-                                                                                sid,
-                                                                                "Resource rejected by receiver (RCL)",
-                                                                                "Receiver gave up on the transfer",
-                                                                            );
-                                                                        }
-                                                                        if let Some(raw) = r.completed_lxmf {
-                                                                            // ANNOUNCE-A3b: ответ на наш запрос
-                                                                            // PQ-бандла — не LXMF и не конверт.
-                                                                            // Решает КОНТЕКСТ, а не содержимое:
-                                                                            // бандл принимается, только если на
-                                                                            // этом Link'е его запрашивали (тогда же
-                                                                            // известен адрес для проверки), и лишь
-                                                                            // потом смотрим форму. Одного тега
-                                                                            // `0xC1` мало — подписанный LXMF
-                                                                            // начинается со случайного байта
-                                                                            // `destination_hash`, и каждое 256-е
-                                                                            // сообщение уехало бы не в ту ветку.
-                                                                            // S4: части две, и обе приезжают по
-                                                                            // ЭТОМУ Link'у. Часть Б — не «ещё один
-                                                                            // бандл», а вторая половина того же
-                                                                            // знакомства, поэтому запись подтяжки
-                                                                            // живёт до неё.
-                                                                            let is_part_a =
-                                                                                is_pq_bundle_part_a_payload(&raw);
-                                                                            let is_part_b =
-                                                                                is_pq_bundle_part_b_payload(&raw);
-                                                                            let awaited_peer = bundle_pulls
-                                                                                .get(&link_id)
-                                                                                .map(|p| p.peer)
-                                                                                .filter(|_| is_part_a || is_part_b);
-                                                                            if let Some(peer) = awaited_peer {
-                                                                                if is_part_b {
-                                                                                    // Пре-ключ — последнее, что нам
-                                                                                    // от пира нужно.
-                                                                                    bundle_pulls.remove(&link_id);
-                                                                                }
-                                                                                let bind_result = if is_part_a {
-                                                                                    bind_verified_part_a(
-                                                                                        &raw, peer,
-                                                                                        &mut path_table, &store,
-                                                                                        clock.unix_ms_i64(),
-                                                                                    )
-                                                                                } else {
-                                                                                    bind_verified_part_b(
-                                                                                        &raw, peer,
-                                                                                        &path_table, &store,
-                                                                                        clock.unix_ms_i64(),
-                                                                                    )
-                                                                                };
-                                                                                match bind_result {
-                                                                                    Ok(()) => {
-                                                                                        if let Some(sink) = events_tx.as_ref() {
-                                                                                            sink.note_pq_bundle_pull_bound();
-                                                                                        }
-                                                                                        info!(
-                                                                                            peer = %hex::encode(peer),
-                                                                                            link_id = %hex::encode(link_id),
-                                                                                            "A3b: PQ-bundle verified against the address → peer is PQ-bound"
-                                                                                        );
-                                                                                        emit(
-                                                                                            &events_tx,
-                                                                                            if is_part_a {
-                                                                                                NodeEvent::PqBundleBound {
-                                                                                                    dest_hash: peer,
-                                                                                                }
-                                                                                            } else {
-                                                                                                NodeEvent::PqPrekeyBound {
-                                                                                                    dest_hash: peer,
-                                                                                                }
-                                                                                            },
-                                                                                        );
-                                                                                        resume_send_after_bundle(
-                                                                                            peer,
-                                                                                            &me,
-                                                                                            &mut ratchet_registry,
-                                                                                            &transport,
-                                                                                            &mut pending_ratchet_links,
-                                                                                            &mut bundle_pulls,
-                                                                                            &mut pending_secure_send,
-                                                                                            &mut pending_secure_establish,
-                                                                                            &events_tx,
-                                                                                            &mut store,
-                                                                                            &path_table,
-                                                                                        )
-                                                                                        .await;
-                                                                                        // S4: часть Б — В ФОНЕ, ПОКА
-                                                                                        // ПИР ЕЩЁ ЗДЕСЬ. Отложить её
-                                                                                        // «до надобности» нельзя:
-                                                                                        // нужна она ровно тогда,
-                                                                                        // когда адресат уже
-                                                                                        // недостижим, а тянуть можно
-                                                                                        // только у присутствующего.
-                                                                                        // Отправку это не
-                                                                                        // задерживает — сессия уже
-                                                                                        // поднята выше.
-                                                                                        //
-                                                                                        // `BUNDLE-B-LAZY-PULL`: но
-                                                                                        // «пока пир здесь» — это ответ
-                                                                                        // на вопрос КОГДА, а не КОМУ.
-                                                                                        // Часть Б нужна тому, кто
-                                                                                        // СОБИРАЕТСЯ писать: конверт
-                                                                                        // печатает отправитель, и
-                                                                                        // единственный потребитель
-                                                                                        // хранимого пре-ключа —
-                                                                                        // `offline_target`. Тот, кто
-                                                                                        // подтянул бандл лишь чтобы
-                                                                                        // проверить подпись
-                                                                                        // входящего, платил 4963 Б за
-                                                                                        // байты, которые не прочтёт
-                                                                                        // никогда. Гейт —
-                                                                                        // `prekey_wanted`.
-                                                                                        //
-                                                                                        // `PREKEY-WANTED-NEVER-EXPIRES`:
-                                                                                        // и намерение это со сроком
-                                                                                        // годности —
-                                                                                        // `PREKEY_WANTED_TTL_MS`. Сюда
-                                                                                        // приходят и по чужому поводу
-                                                                                        // (входящий handshake тянет
-                                                                                        // часть А `ToVerify`), и без
-                                                                                        // срока пир, которому мы писали
-                                                                                        // однажды, платил бы за часть Б
-                                                                                        // при каждой такой привязке.
-                                                                                        // Ось времени — `now_ms()`, та
-                                                                                        // же, которой отметку СТАВИТ
-                                                                                        // `note_prekey_intent`: под
-                                                                                        // `Clock::virtual_paused`
-                                                                                        // `clock` идёт по своей шкале, и
-                                                                                        // сравнение вышло бы между
-                                                                                        // разными часами.
-                                                                                        let prekey_wanted = is_part_a
-                                                                                            && store
-                                                                                                .prekey_wanted_is_set(
-                                                                                                    peer,
-                                                                                                    min_store::now_ms(),
-                                                                                                    PREKEY_WANTED_TTL_MS,
-                                                                                                )
-                                                                                                .unwrap_or(false);
-                                                                                        if is_part_a && !prekey_wanted {
-                                                                                            // Подтяжка КОНЧЕНА: часть А
-                                                                                            // — всё, что нам было
-                                                                                            // нужно. Без снятия записи
-                                                                                            // слот остаётся в
-                                                                                            // `AwaitingBundle`, и S3
-                                                                                            // повторяет запрос до
-                                                                                            // `PQ_BUNDLE_PULL_TTL` —
-                                                                                            // замер поймал ровно это:
-                                                                                            // `pq_pull_timeout_transfer`
-                                                                                            // 0 → 1 и лишние
-                                                                                            // `ctx.pq_bundle_req`.
-                                                                                            // `resume_send_after_bundle`
-                                                                                            // снимает её только под
-                                                                                            // ждущую отправку, а у
-                                                                                            // проверяющей стороны её
-                                                                                            // нет по определению.
-                                                                                            bundle_pulls.remove(&link_id);
-                                                                                            debug!(
-                                                                                                peer = %hex::encode(peer),
-                                                                                                "BUNDLE-B-LAZY-PULL: часть Б не запрошена — писать этому пиру мы не собираемся",
-                                                                                            );
-                                                                                        }
-                                                                                        if prekey_wanted {
-                                                                                            if let Some(dk) =
-                                                                                                link_registry
-                                                                                                    .derived_key(&link_id)
-                                                                                            {
-                                                                                                let req = seal_split_request(
-                                                                                                    &peer,
-                                                                                                    PqBundleWant::Prekey,
-                                                                                                    &link_id,
-                                                                                                    crate::events::LinkRole::Initiator,
-                                                                                                    &dk,
-                                                                                                );
-                                                                                                let pkt = DataPacket::new_for_link(
-                                                                                                    link_id,
-                                                                                                    req.clone(),
-                                                                                                    min_packet::CONTEXT_PQ_BUNDLE_REQ,
-                                                                                                );
-                                                                                                transport
-                                                                                                    .broadcast(pkt.to_bytes())
-                                                                                                    .await;
-                                                                                                // Запись подтяжки заводим ЗАНОВО: `resume_send_after_bundle`
-                                                                                                // выше уже снял прежнюю — для него подтяжка кончилась,
-                                                                                                // сессия поднята. Часть Б ждём той же машинерией повтора,
-                                                                                                // что и часть А (S3); `lr_wire` пуст намеренно — ре-send LR
-                                                                                                // живёт только в фазе `AwaitingLinkProof`, а мы уже на
-                                                                                                // установленном Link'е.
-                                                                                                let now_b = tokio::time::Instant::now();
-                                                                                                bundle_pulls.insert(
-                                                                                                    link_id,
-                                                                                                    BundlePull {
-                                                                                                        peer,
-                                                                                                        want: PqBundleWant::Prekey,
-                                                                                                        created_at: now_b,
-                                                                                                        phase: BundlePullPhase::AwaitingBundle {
-                                                                                                            req_wire: req,
-                                                                                                            last_req_sent: now_b,
-                                                                                                            attempts: 0,
-                                                                                                        },
-                                                                                                        lr_wire: Vec::new(),
-                                                                                                        last_lr_sent: now_b,
-                                                                                                        last_progress: now_b,
-                                                                                                    },
-                                                                                                );
-                                                                                                debug!(
-                                                                                                    peer = %hex::encode(peer),
-                                                                                                    link_id = %hex::encode(link_id),
-                                                                                                    "S4: часть А привязана → часть Б запрошена в фоне"
-                                                                                                );
-                                                                                            } else {
-                                                                                                // Ключа нет ⇒ Link уже
-                                                                                                // не наш: часть Б
-                                                                                                // приедет при
-                                                                                                // следующей встрече,
-                                                                                                // офлайн-путь до тех
-                                                                                                // пор fail-closed.
-                                                                                                bundle_pulls.remove(&link_id);
-                                                                                            }
-                                                                                        }
-                                                                                        // ANNOUNCE-A5: шифровать
-                                                                                        // теперь есть чем — выпускаем
-                                                                                        // придержанные отправки
-                                                                                        // этому адресату (kp_req,
-                                                                                        // Welcome, app-сообщения
-                                                                                        // группы). Порядок сохранён.
-                                                                                        if let Some(queued) =
-                                                                                            blocked_sends.remove(&peer)
-                                                                                        {
-                                                                                            // Берём проверенную
-                                                                                            // identity ОТКУДА УГОДНО
-                                                                                            // (RAM либо диск): у пира
-                                                                                            // без прежней записи в
-                                                                                            // path-table привязка
-                                                                                            // легла только в store, и
-                                                                                            // чтение из RAM молча
-                                                                                            // выбросило бы очередь.
-                                                                                            let bound_pub =
-                                                                                                crate::pq_bundle_session::bound_identity(
-                                                                                                    &peer, &path_table, Some(&store),
-                                                                                                );
-                                                                                            if let Some(bp) = bound_pub {
-                                                                                                let n = queued.len();
-                                                                                                for wire in queued {
-                                                                                                    send_opportunistic(
-                                                                                                        &transport, peer, &bp,
-                                                                                                        &wire,
-                                                                                                        &mut blocked_sends,
-                                                                                                        &events_tx,
-                                                                                                    )
-                                                                                                    .await;
-                                                                                                }
-                                                                                                info!(
-                                                                                                    peer = %hex::encode(peer),
-                                                                                                    count = n,
-                                                                                                    "A5: придержанные отправки выпущены после привязки"
-                                                                                                );
-                                                                                            }
-                                                                                        }
-                                                                                        // ANNOUNCE-A5: личность
-                                                                                        // доказана — разбираем
-                                                                                        // придержанное сообщение
-                                                                                        // этого отправителя заново.
-                                                                                        // Именно здесь окупается
-                                                                                        // придерживание: у групповой
-                                                                                        // меты и app-сообщений
-                                                                                        // повтора нет, и без
-                                                                                        // повторного разбора первое
-                                                                                        // сообщение от каждого
-                                                                                        // нового собеседника
-                                                                                        // терялось бы навсегда.
-                                                                                        replay_held_inbound(
-                                                                                            clock, peer,
-                                                                                            awaiting_sender_bundle
-                                                                                                .take(&peer),
-                                                                                            &me, &path_table,
-                                                                                            &mut store, &transport,
-                                                                                            &events_tx,
-                                                                                            &mut group_registry,
-                                                                                            &mut blocked_sends,
-                                                                                            background_delivery,
-                                                                                        )
-                                                                                        .await;
-                                                                                    }
-                                                                                    Err(e) => {
-                                                                                        warn!(
-                                                                                            peer = %hex::encode(peer),
-                                                                                            error = %e,
-                                                                                            "A3b: PQ-bundle rejected"
-                                                                                        );
-                                                                                        // ANNOUNCE-A6 S5
-                                                                                        // (`ANNOUNCE-A5-COREONLY-TOFU`):
-                                                                                        // бандл ПРИЕХАЛ и не сошёлся с
-                                                                                        // адресом — это доказательство,
-                                                                                        // что core-ключи в нашей записи
-                                                                                        // этому адресу не принадлежат.
-                                                                                        // Забываем непроверенную запись,
-                                                                                        // чтобы слот достался следующей
-                                                                                        // визитке: иначе первая же
-                                                                                        // подделка запирала пира до
-                                                                                        // истечения TTL пути, а каждая
-                                                                                        // отправка упиралась в этот же
-                                                                                        // отказ. Только AddressMismatch:
-                                                                                        // таймаут или битый Link ничего
-                                                                                        // не доказывают, и по ним
-                                                                                        // выбрасывать запись нельзя.
-                                                                                        // Проверенную (hybrid) запись
-                                                                                        // не тронет и это — условие
-                                                                                        // стоит в SQL.
-                                                                                        if matches!(
-                                                                                            e,
-                                                                                            BundleBindError::Verify(
-                                                                                                min_ratchet::pq_bundle::PqBundleError::AddressMismatch
-                                                                                            )
-                                                                                        ) {
-                                                                                            match store.known_dest_forget_unverified(peer) {
-                                                                                                Ok(true) => {
-                                                                                                    path_table.remove(&peer);
-                                                                                                    warn!(
-                                                                                                        peer = %hex::encode(peer),
-                                                                                                        "A6: непроверенная запись опровергнута бандлом — забыта, слот открыт следующей визитке"
-                                                                                                    );
-                                                                                                }
-                                                                                                Ok(false) => {}
-                                                                                                Err(err) => warn!(error = %err,
-                                                                                                    "A6: не удалось забыть опровергнутую запись"),
-                                                                                            }
-                                                                                        }
-                                                                                        emit(&events_tx,
-                                                                                            NodeEvent::PqBundleFailed {
-                                                                                                dest_hash: peer,
-                                                                                                reason: e.to_string(),
-                                                                                            });
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                            // P2-A: Resource поверх Propagation-link
-                                                                            // несёт opaque envelope (0xC0), НЕ LXMF —
-                                                                            // роутим в propagation-очередь (нода
-                                                                            // decrypt НЕ может), не parse'я как LXMF.
-                                                                            else if raw.first()
-                                                                                == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
-                                                                                && link_registry
-                                                                                    .get(&link_id)
-                                                                                    .map(|s| s.target_kind)
-                                                                                    == Some(link_state::LinkTargetKind::Propagation)
-                                                                            {
-                                                                                let policy = propagation_gate
-                                                                                    .for_uploader(link_registry.verified_identity(&link_id));
-                                                                                let ingest = crate::propagation::ingest_propagation_envelope(
-                                                                                    &store, &raw, clock.unix_ms_i64(), policy,
-                                                                                );
-                                                                                tracing::info!(
-                                                                                    outcome = ?ingest,
-                                                                                    "P2-A: propagation envelope via Resource ingested (opaque)"
-                                                                                );
-                                                                                // `PKT-F10b-UPLOAD-REJECT-SILENT`: живой
-                                                                                // прод-путь заливки. Resource-proof выше
-                                                                                // честен (байты приняты), но он про
-                                                                                // транспорт; принял ли конверт ПРИКЛАДНОЙ
-                                                                                // слой — отдельный ответ, и до этой правки
-                                                                                // его не было вовсе.
-                                                                                if let Some(verdict) = ingest.verdict() {
-                                                                                    send_upload_verdict(
-                                                                                        &link_registry, &transport,
-                                                                                        link_id, verdict,
-                                                                                    )
-                                                                                    .await;
-                                                                                }
-                                                                            }
-                                                                            // `PKT-F12-mtu-policy`: длинное 1-1 тело,
-                                                                            // приехавшее Resource'ом поверх ЭТОГО же
-                                                                            // secure-Link'а. Внутри — MLS-шифротекст,
-                                                                            // то есть криптокласс тот же, что у
-                                                                            // single-packet: длинный текст НЕ едет
-                                                                            // слабее короткого (`PQ-BODY-1 P1b`).
-                                                                            //
-                                                                            // Демукс решает КОНТЕКСТ — на этом Link'е
-                                                                            // стоит MLS-сессия, — а тег `0xC5` лишь
-                                                                            // подтверждает форму. Наоборот было бы
-                                                                            // повторением `BUG-ENVELOPE-PREFIX-
-                                                                            // COLLISION`: подписанный LXMF начинается
-                                                                            // со случайного байта, и «сниффинг по
-                                                                            // первому байту» уводил бы часть
-                                                                            // сообщений не в ту ветку.
-                                                                            else if ratchet_registry
-                                                                                .dest_for_link(&link_id)
-                                                                                .is_some()
-                                                                                && crate::ratchet_session::unwrap_secure_resource(&raw)
-                                                                                    .is_some()
-                                                                            {
-                                                                                let ct = crate::ratchet_session::unwrap_secure_resource(&raw)
-                                                                                    .expect("проверено условием ветки");
-                                                                                let rhash_hex =
-                                                                                    r.completed_rhash_hex.clone();
-                                                                                let res = ratchet_registry
-                                                                                    .on_resource_app_message(
-                                                                                        link_id, ct, &mut store,
-                                                                                    );
-                                                                                match res {
-                                                                                    Ok(actions) => {
-                                                                                        let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> = Vec::new();
-                                                                                        for a in actions {
-                                                                                            // `dispatch_app` отдаёт
-                                                                                            // ровно `DecryptedApp`;
-                                                                                            // остальное — не наш арм.
-                                                                                            if let RatchetAction::DesyncDetected {
-                                                                                                dest_hash,
-                                                                                                peer_credential_pk,
-                                                                                                own_epoch,
-                                                                                                peer_epoch,
-                                                                                            } = &a
-                                                                                            {
-                                                                                                emit_session_desync(
-                                                                                                    &events_tx,
-                                                                                                    *dest_hash,
-                                                                                                    peer_credential_pk.clone(),
-                                                                                                    *own_epoch,
-                                                                                                    *peer_epoch,
-                                                                                                );
-                                                                                            }
-                                                                                            if let RatchetAction::DecryptedApp {
-                                                                                                dest_hash: peer_dest,
-                                                                                                plaintext,
-                                                                                            } = a
-                                                                                            {
-                                                                                                ingest_secure_app_body(
-                                                                                                    clock,
-                                                                                                    &plaintext,
-                                                                                                    peer_dest,
-                                                                                                    rhash_hex.clone(),
-                                                                                                    &me,
-                                                                                                    &path_table,
-                                                                                                    &mut store,
-                                                                                                    &transport,
-                                                                                                    &events_tx,
-                                                                                                    &mut group_registry,
-                                                                                                    &mut blocked_sends,
-                                                                                                    background_delivery,
-                                                                                                    &mut pending_acks,
-                                                                                                )
-                                                                                                .await;
-                                                                                            }
-                                                                                        }
-                                                                                        if !pending_acks.is_empty() {
-                                                                                            let (st, reg) =
-                                                                                                send_delivery_acks(
-                                                                                                    pending_acks,
-                                                                                                    clock,
-                                                                                                    &me,
-                                                                                                    store,
-                                                                                                    ratchet_registry,
-                                                                                                    &link_registry,
-                                                                                                    &transport,
-                                                                                                )
-                                                                                                .await;
-                                                                                            store = st;
-                                                                                            ratchet_registry = reg;
-                                                                                        }
-                                                                                    }
-                                                                                    Err(e) => {
-                                                                                        // Байты доехали, а открыть их
-                                                                                        // нечем (чужая эпоха MLS,
-                                                                                        // сессия пересоздана). Молчать
-                                                                                        // нельзя: отправитель уже
-                                                                                        // получил Resource-proof.
-                                                                                        warn!(
-                                                                                            error = %e,
-                                                                                            link_id = %hex::encode(link_id),
-                                                                                            "PKT-F12-mtu-policy: secure-resource decrypt failed"
-                                                                                        );
-                                                                                    }
-                                                                                }
-                                                                            } else {
-                                                                            // P3-D: PQ офлайн-конверт (0xC0),
-                                                                            // доставленный delivery-леном (P2-A.2), —
-                                                                            // адресован НАМ. Открываем статич. ML-KEM
-                                                                            // dk + долговременным X25519 → LXMF-wire.
-                                                                            // `ver=4` (PKT-F10b) открывается тем же
-                                                                            // кодом: штамп оплачивал вход на ноду, а
-                                                                            // получателю он не нужен и в AEAD не входит.
-                                                                            // Иначе это обычный LXMF-Resource (as-is).
-                                                                            let lxmf_owned: Option<Vec<u8>> = if raw
-                                                                                .first()
-                                                                                == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
-                                                                                && raw.get(1).is_some_and(|v| {
-                                                                                    min_ratchet::offline_envelope::is_offline_envelope_version(*v)
-                                                                                })
-                                                                            {
-                                                                                match min_ratchet::offline_envelope::open_offline_envelope(
-                                                                                    &me, &offline_dk, &raw,
-                                                                                ) {
-                                                                                    Ok((_dest, body)) => {
-                                                                                        tracing::info!(
-                                                                                            body_len = body.len(),
-                                                                                            "P3-D: PQ offline envelope (ver=3) opened → LXMF"
-                                                                                        );
-                                                                                        Some(body)
-                                                                                    }
-                                                                                    Err(e) => {
-                                                                                        warn!(error = %e,
-                                                                                            "P3-D: open_offline_envelope failed, drop");
-                                                                                        None
-                                                                                    }
-                                                                                }
-                                                                            } else {
-                                                                                Some(raw)
-                                                                            };
-                                                                            // MSGR-ATTACH-progress receiver-bar:
-                                                                            // Resource-path → выдать rhash_hex
-                                                                            // в LxmfOutcome (UI матчит против
-                                                                            // ResourceReceiveProgress).
-                                                                            if let Some(lxmf_bytes) = lxmf_owned {
-                                                                            let rhash_hex = r.completed_rhash_hex.clone();
-                                                                            if let Some(lxmf) =
-                                                                                crate::handlers::ingest_link_lxmf(
-        clock,
-                                                                                    &lxmf_bytes, &path_table, Some(&store),
-                                                                                    &me, background_delivery,
-                                                                                    rhash_hex,
-                                                                                )
-                                                                            {
-                                                                                // `A5-OPPORTUNISTIC-HOLD-LIMITS`:
-                                                                                // отправителя нечем проверить —
-                                                                                // придерживаем ровно так же, как
-                                                                                // одиночный пакет. Наверх этот
-                                                                                // исход не отдаём: тело у него
-                                                                                // срезано SEC-5, и пользователь
-                                                                                // увидел бы пустой пузырь.
-                                                                                if lxmf.needs_bundle {
-                                                                                    let held = awaiting_sender_bundle.hold(
-                                                                                        lxmf.source_hash,
-                                                                                        lxmf_bytes.clone(),
-                                                                                        tokio::time::Instant::now(),
-                                                                                    );
-                                                                                    if held != crate::held_inbound::HoldOutcome::Held {
-                                                                                        if let Some(sink) = &events_tx {
-                                                                                            sink.note_held_inbound_refused(held);
-                                                                                        }
-                                                                                        warn!(
-                                                                                            source = %hex::encode(lxmf.source_hash),
-                                                                                            ?held,
-                                                                                            "A5-HOLD: Resource-over-Link НЕ придержан — \
-                                                                                             сообщение ПОТЕРЯНО"
-                                                                                        );
-                                                                                    }
-                                                                                } else {
-                                                                                let relay_pkts =
-                                                                                    prepare_relay_packets(clock, &lxmf, &store, &me);
-                                                                                let consumed = handle_incoming_group_meta(
-                                clock,
-                                                                                    &events_tx,
-                                                                                    &mut store,
-                                                                                    &me,
-                                                                                    &transport,
-                                                                                    &path_table,
-                                                                                    &mut group_registry,
-                                                                                    &lxmf,
-                                                                                    &mut blocked_sends,
-                                                                                )
-                                                                                .await;
-                                                                                if !consumed {
-                                                                                    // FT-net4 bug-2/7: Resource-over-
-                                                                                    // Link вложение спулилось (locked-
-                                                                                    // DEK, фон) ⇒ нотиф вместо
-                                                                                    // LxmfReceived (drain на unlock).
-                                                                                    if let Some(src) = lxmf.spooled_sender {
-                                                                                        emit(&events_tx,
-                                                                                            NodeEvent::BackgroundMessageSpooled {
-                                                                                                source_hash: src,
-                                                                                            });
-                                                                                    } else {
-                                                                                        emit_lxmf_or_apply_receipt(
-                clock,
-                                                                                            &events_tx, &store, &me, lxmf,
-                                                                                        );
-                                                                                    }
-                                                                                }
-                                                                                broadcast_relay_packets(
-                                                                                    relay_pkts, &transport,
-                                                                                )
-                                                                                .await;
-                                                                                }
-                                                                            }
-                                                                            }
-                                                                            }
-                                                                        }
-                                                                        if let Some((sid, oid)) = r.delivered {
-                                                                            // `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`:
-                                                                            // Resource-proof доказывает, что байты
-                                                                            // приняла ДРУГАЯ СТОРОНА ЛИНКА. На прямом
-                                                                            // 1-1 пути другая сторона и есть адресат,
-                                                                            // и proof — настоящая доставка. На заливке
-                                                                            // это propagation-нода: она приняла
-                                                                            // транспорт, а прикладной исход скажет
-                                                                            // вердиктом (`apply_upload_verdict`).
-                                                                            // Различитель — `tracked_uploads`, куда
-                                                                            // строка попадает ТОЛЬКО при
-                                                                            // `pl.to_propagation_node`.
-                                                                            let is_upload_to_node =
-                                                                                tracked_uploads.contains_key(&link_id);
-                                                                            resource_links.remove(&link_id);
-                                                                            if is_upload_to_node {
-                                                                                debug!(
-                                                                                    send_id = %sid,
-                                                                                    outbox_id = oid,
-                                                                                    link_id = %hex::encode(link_id),
-                                                                                    "заливка доехала до ноды транспортно; исход ждём вердиктом"
-                                                                                );
-                                                                            } else {
-                                                                                if let Err(e) = store
-                                                                                    .outbox_mark_delivered(
-                                                                                        oid,
-                                                                                        min_store::outbox::ProofKind::Lxmf,
-                                                                                    )
-                                                                                {
-                                                                                    warn!(error = %e, outbox_id = oid,
-                                                                                        "outbox_mark_delivered (resource) failed");
-                                                                                }
-                                                                                emit(&events_tx, NodeEvent::SendReceipt {
-                                                                                    send_id: sid,
-                                                                                    status: SendStatus::Delivered {
-                                                                                        kind: min_packet::ProofKind::Lxmf,
-                                                                                    },
-                                                                                });
-                                                                            }
-                                                                        }
-                                                                        // P2-A.2 delete-on-proof: Resource-proof
-                                                                        // получателя на delivery-конверт → удаляем
-                                                                        // хранимую запись (не раньше). Отдельный
-                                                                        // канал от `delivered` (нет outbox-строки).
-                                                                        if let Some(tid) = r.delivered_delivery {
-                                                                            match store.propagation_delete(&tid) {
-                                                                                Ok(removed) => info!(
-                                                                                    tid = %hex::encode(&tid),
-                                                                                    removed,
-                                                                                    link_id = %hex::encode(link_id),
-                                                                                    "P2-A.2: delivery proven → propagation entry deleted"
-                                                                                ),
-                                                                                Err(e) => warn!(error = %e,
-                                                                                    tid = %hex::encode(&tid),
-                                                                                    "P2-A.2: propagation_delete after proof failed"),
-                                                                            }
-                                                                            // `PKT-F10d` G1: контекст сносим, только
-                                                                            // если на Link'е ничего не осталось.
-                                                                            // Пуш поднимает Link на КАЖДЫЙ конверт, и
-                                                                            // безусловный remove был там верен; синк
-                                                                            // отдаёт по одному Link'у сколько
-                                                                            // попросили, и первый же proof уносил бы
-                                                                            // остальные передачи вместе с приёмной
-                                                                            // половиной контекста.
-                                                                            let done = resource_links
-                                                                                .get(&link_id)
-                                                                                .map(|c| !c.has_pending_transfers())
-                                                                                .unwrap_or(true);
-                                                                            if done {
-                                                                                resource_links.remove(&link_id);
-                                                                            }
-                                                                        }
-                                                                        // MSGR-ATTACH-progress: эмит после каждого REQ-батча.
-                                                                        if let Some((sid, p)) = r.progress {
-                                                                            emit(&events_tx,
-                                                                                NodeEvent::ResourceSendProgress {
-                                                                                    send_id: sid, progress: p,
-                                                                                });
-                                                                        }
-                                                                        // MSGR-ATTACH-progress-rx: эмит после каждого
-                                                                        // продвигающего part'а. UI ключует placeholder
-                                                                        // по rhash_hex.
-                                                                        //
-                                                                        // ANNOUNCE-A5: подтяжка PQ-бандла едет тем же
-                                                                        // Resource'ом (6.9 КБ = 17 частей), но это не
-                                                                        // пользовательская передача — как и сами
-                                                                        // `PqBundleBound`/`PqBundleFailed`, она не
-                                                                        // имеет FFI-зеркала (A3b). До слима бандл
-                                                                        // тянули редко, после — при КАЖДОМ первом
-                                                                        // контакте, и UI рисовал бы фантомный
-                                                                        // прогресс-бар «принимаю файл» на каждого
-                                                                        // нового собеседника.
-                                                                        if let Some((rh, p)) = r.incoming_progress {
-                                                                            if !is_bundle_link {
-                                                                                emit(&events_tx,
-                                                                                    NodeEvent::ResourceReceiveProgress {
-                                                                                        rhash_hex: rh, progress: p,
-                                                                                    });
-                                                                            }
-                                                                        }
-                                                                    } else {
-                                                                        let ld_outcome = handle_incoming_link_data(
-        clock,
-                                                                            &data, &mut link_registry,
-                                                                            Some(&store), &mut nonce_tracker,
-                                                                            clock.unix_ms_i64(),
-                                                                            &propagation_gate,
-                                                                        );
-                                                                        if let Some((link_id, pubkey64)) =
-                                                                            ld_outcome.identified
-                                                                        {
-                                                                            emit(&events_tx,
-                                                                                NodeEvent::LinkIdentified {
-                                                                                    link_id, pubkey64,
-                                                                                });
-                                                                        }
-                                                                        // A-S4c2-link-reuse lifetime-sync:
-                                                                        // peer закрыл Link (LINKCLOSE) —
-                                                                        // снять ВСЕХ спутников (mirror
-                                                                        // STALE-teardown arm).
-                                                                        //
-                                                                        // `LINK-COUNT-UNCAPPED`: до этой
-                                                                        // правки арм чистил `bundle_served`,
-                                                                        // `sync_links` и ratchet, но НЕ
-                                                                        // `resource_links` — а сессию
-                                                                        // `registry.close` уже снёс. Значит
-                                                                        // Resource-контекст оставался висеть
-                                                                        // навсегда: watchdog ходит по
-                                                                        // `link_registry`, и выселенного
-                                                                        // link_id для него не существует.
-                                                                        // Утечка без верхней границы и без
-                                                                        // срока — по записи на каждый
-                                                                        // закрытый пиром Link, то есть ею
-                                                                        // управлял кто угодно снаружи.
-                                                                        if let Some(closed) =
-                                                                            ld_outcome.closed_link_id
-                                                                        {
-                                                                            forget_link_satellites(
-                                                                                &closed,
-                                                                                &mut resource_links,
-                                                                                &mut bundle_served,
-                                                                                &mut sync_links,
-                                                                                &mut tracked_uploads,
-                                                                                &mut ratchet_registry,
-                                                                                &store,
-                                                                                &events_tx,
-                                                                                "peer LINKCLOSE",
-                                                                            );
-                                                                        }
-                                                                        // ANNOUNCE-A3b: у нас просят PQ-бандл.
-                                                                        // Отвечаем только за СВОЙ delivery-адрес
-                                                                        // и только один раз на Link (повтор чинит
-                                                                        // ARQ Resource'а, а не второй запрос).
-                                                                        if let Some((link_id, wanted, want)) =
-                                                                            ld_outcome.pq_bundle_request
-                                                                        {
-                                                                            if let Some(sink) = events_tx.as_ref() {
-                                                                                sink.note_pq_bundle_request_rx();
-                                                                            }
-                                                                            if wanted != my_lxmf_dest.hash {
-                                                                                tracing::debug!(
-                                                                                    wanted = %hex::encode(wanted),
-                                                                                    "A3b: запрошен бандл чужого адреса, игнор"
-                                                                                );
-                                                                            } else if !bundle_served
-                                                                .insert((link_id, want.to_wire()))
-                                                            {
-                                                                                tracing::debug!(
-                                                                                    link_id = %hex::encode(link_id),
-                                                                                    "A3b: бандл на этом Link'е уже отдан, дубль игнорируем"
-                                                                                );
-                                                                            } else if let Some(rctx) =
-                                                                                resource_links.get_mut(&link_id)
-                                                                            {
-                                                                                // S4: какую часть отдать, говорит
-                                                                                // запрос. Часть А идёт при первом
-                                                                                // контакте, часть Б — фоновым
-                                                                                // запросом, пока Link ещё жив.
-                                                                                let wire = match want {
-                                                                                    PqBundleWant::Verify => {
-                                                                                        build_own_part_a(
-                                                                                            &me, &my_lxmf_dest,
-                                                                                        )
-                                                                                    }
-                                                                                    PqBundleWant::Prekey => {
-                                                                                        build_own_part_b(
-                                                                                            &me, &my_lxmf_dest,
-                                                                                            &my_mlkem_prekey,
-                                                                                            crate::handlers::generate_random_hash(),
-                                                                                        )
-                                                                                    }
-                                                                                };
-                                                                                // `PKT-F6b`: освежить RTT ДО
-                                                                                // создания sender'а. LRRTT приезжает
-                                                                                // сразу за LP, а `set_rtt` иначе
-                                                                                // случится только на следующем
-                                                                                // resource-watchdog-тике (1 с) —
-                                                                                // то есть уже после того, как
-                                                                                // передача бандла заведена с
-                                                                                // консервативным ASSUMED_RTT.
-                                                                                rctx.set_rtt(
-                                                                                    link_registry.rtt(&link_id),
-                                                                                );
-                                                                                // Collision-retry ≤2 с новым
-                                                                                // resource_random — как у остальных
-                                                                                // start_send-сайтов.
-                                                                                let mut adv: Option<(u8, Vec<u8>)> = None;
-                                                                                for attempt in 0..3 {
-                                                                                    match rctx.start_send_untracked(
-                                                                                        &wire, &random4(), &random4(),
-                                                                                    ) {
-                                                                                        Ok(a) => {
-                                                                                            adv = Some(a);
-                                                                                            break;
-                                                                                        }
-                                                                                        Err(e) if attempt < 2 => warn!(
-                                                                                            error = %e, attempt,
-                                                                                            "A3b: bundle start_send collision, retry"
-                                                                                        ),
-                                                                                        Err(e) => warn!(
-                                                                                            error = %e,
-                                                                                            "A3b: bundle start_send failed"
-                                                                                        ),
-                                                                                    }
-                                                                                }
-                                                                                match adv {
-                                                                                    Some((ctx, payload)) => {
-                                                                                        let pkt =
-                                                                                            DataPacket::new_for_link(
-                                                                                                link_id, payload, ctx,
-                                                                                            );
-                                                                                        transport
-                                                                                            .broadcast(pkt.to_bytes())
-                                                                                            .await;
-                                                                                        if let Some(sink) = events_tx.as_ref() {
-                                                                                            sink.note_pq_bundle_request_served();
-                                                                                        }
-                                                                                        info!(
-                                                                                            link_id = %hex::encode(link_id),
-                                                                                            bytes = wire.len(),
-                                                                                            "A3b: PQ-bundle answered via Resource"
-                                                                                        );
-                                                                                    }
-                                                                                    None => {
-                                                                                        // Отдать не смогли — снимаем
-                                                                                        // отметку, повторный запрос
-                                                                                        // на этом Link'е допустим.
-                                                                                        bundle_served.remove(&(
-                                                                                            link_id,
-                                                                                            want.to_wire(),
-                                                                                        ));
-                                                                                    }
-                                                                                }
-                                                                            } else {
-                                                                                bundle_served
-                                                                                    .remove(&(link_id, want.to_wire()));
-                                                                                warn!(
-                                                                                    link_id = %hex::encode(link_id),
-                                                                                    "A3b: запрос бандла на Link'е без Resource-контекста, drop"
-                                                                                );
-                                                                            }
-                                                                        }
-                                                                        // RNS-2: echo-reply 0xFE на probe —
-                                                                        // иначе initiator-сторона peer'а
-                                                                        // считает живой link мёртвым (STALE
-                                                                        // через 720s). Mirror Link.py:1149-53.
-                                                                        if let Some(link_id) =
-                                                                            ld_outcome.keepalive_reply
-                                                                        {
-                                                                            if let Some(key) = link_registry
-                                                                                .derived_key(&link_id)
-                                                                            {
-                                                                                match link_state::
-                                                                                    build_keepalive_reply_packet(
-                                                                                        link_id, &key,
-                                                                                    )
-                                                                                {
-                                                                                    Ok(pkt) => {
-                                                                                        if let Err(e) = transport
-                                                                                            .send_to(from,
-                                                                                                pkt.to_bytes())
-                                                                                            .await
-                                                                                        {
-                                                                                            tracing::debug!(
-                                                                                                error = %e, ?from,
-                                                                                                "keepalive reply \
-                                                                                                 send_to failed");
-                                                                                        }
-                                                                                    }
-                                                                                    Err(e) => {
-                                                                                        warn!(error = %e,
-                                                                                            "build_keepalive_\
-                                                                                             reply_packet failed");
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                        // `PKT-F10d` G1 (нода): `/get` от клиента.
-                                                                        // Гейт тройной: узел объявлен propagation-
-                                                                        // нодой, Link пришёл именно на её
-                                                                        // destination, путь запроса — наш. Иначе
-                                                                        // обычный delivery-Link отвечал бы за
-                                                                        // хранилище, которого у него нет.
-                                                                        if let Some((link_id, request_id, req)) =
-                                                                            ld_outcome.request.as_ref()
-                                                                        {
-                                                                            let is_prop_link = link_registry
-                                                                                .get(link_id)
-                                                                                .map(|s| s.target_kind)
-                                                                                == Some(link_state::LinkTargetKind::Propagation);
-                                                                            if config.propagation.enabled
-                                                                                && is_prop_link
-                                                                                && req.path_hash
-                                                                                    == crate::propagation_sync::sync_path_hash()
-                                                                            {
-                                                                                serve_sync_request(
-                                                                                    *link_id, *request_id, req,
-                                                                                    &link_registry,
-                                                                                    &mut resource_links,
-                                                                                    &mut store, &path_table, &transport,
-                                                                                )
-                                                                                .await;
-                                                                            } else {
-                                                                                tracing::debug!(
-                                                                                    link_id = %hex::encode(link_id),
-                                                                                    enabled = config.propagation.enabled,
-                                                                                    is_prop_link,
-                                                                                    "REQUEST на необслуживаемый путь — drop"
-                                                                                );
-                                                                            }
-                                                                        }
-                                                                        // `PKT-F10d` G1 (клиент): ответ ноды.
-                                                                        if let Some((link_id, resp)) =
-                                                                            ld_outcome.response.as_ref()
-                                                                        {
-                                                                            advance_sync_response(
-                                                                                *link_id, resp, &mut sync_links,
-                                                                                &link_registry, &transport,
-                                                                                &events_tx, clock,
-                                                                            )
-                                                                            .await;
-                                                                        }
-                                                                        // `PKT-F10b-UPLOAD-REJECT-SILENT` (нода):
-                                                                        // заливка одним link-пакетом отвергнута —
-                                                                        // называем причину по тому же Link'у.
-                                                                        if let Some((link_id, verdict)) =
-                                                                            ld_outcome.upload_verdict_out
-                                                                        {
-                                                                            send_upload_verdict(
-                                                                                &link_registry, &transport,
-                                                                                link_id, verdict,
-                                                                            )
-                                                                            .await;
-                                                                        }
-                                                                        // Клиентская половина: нода назвала исход
-                                                                        // нашей заливки — принята либо отвергнута.
-                                                                        if let Some((link_id, verdict)) =
-                                                                            ld_outcome.upload_verdict_in
-                                                                        {
-                                                                            apply_upload_verdict(
-                                                                                &store, &events_tx,
-                                                                                &mut tracked_uploads,
-                                                                                link_id, verdict,
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                } else {
-                                                                    let outcome = handle_incoming_data(
-        clock,
-                                                                        &data, &me, &my_lxmf_dest.hash,
-                                                                        my_propagation_dest.as_ref().map(|d| &d.hash),
-                                                                        &path_table, Some(&store),
-                                                                        background_delivery,
-                                                                        &propagation_gate,
-                                                                    );
-                                                                    for p in outcome.proofs {
-                                                                        if let Err(e) = transport.send_to(from, p).await {
-                                                                            tracing::debug!(error = %e, ?from,
-                                                                                "PROOF send_to failed");
-                                                                        }
-                                                                    }
-                                                                    // ANNOUNCE-A5: отправитель непроверяем —
-                                                                    // либо core-only, либо не известен вовсе
-                                                                    // (`A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`).
-                                                                    // Сообщение не принято и не подтверждено.
-                                                                    // Бандл тянем только когда есть ЧЕМ: у
-                                                                    // core-only есть адрес и ключ ядра, у
-                                                                    // незнакомца нет ни того, ни другого —
-                                                                    // `pq_readiness` отдаёт `Unknown`, и запись
-                                                                    // ждёт его визитки. Дождаться её и запустить
-                                                                    // подтяжку — работа `drive_held_inbound`:
-                                                                    // здесь попытка ОДНА, и для незнакомца она
-                                                                    // заведомо пустая.
-                                                                    if let Some((src, wire)) = outcome.needs_bundle {
-                                                                        let held = awaiting_sender_bundle.hold(
-                                                                            src, wire,
-                                                                            tokio::time::Instant::now(),
-                                                                        );
-                                                                        if held != crate::held_inbound::HoldOutcome::Held {
-                                                                            if let Some(sink) = &events_tx {
-                                                                                sink.note_held_inbound_refused(held);
-                                                                            }
-                                                                            warn!(
-                                                                                source = %hex::encode(src),
-                                                                                ?held,
-                                                                                senders = awaiting_sender_bundle.len(),
-                                                                                "A5-HOLD: входящее НЕ придержано — \
-                                                                                 сообщение ПОТЕРЯНО (повтора у этого \
-                                                                                 потока нет)"
-                                                                            );
-                                                                        }
-                                                                        if let PqReadiness::NeedsBundle(core_pub) =
-                                                                            pq_readiness(&src, &path_table, &store)
-                                                                        {
-                                                                            // Входящее письмо от непроверенного
-                                                                            // отправителя: нужна его подпись, не
-                                                                            // его пре-ключ.
-                                                                            let noted = note_prekey_intent(
-                                                                                &store, src,
-                                                                                PullIntent::ToVerify,
-                                                                            );
-                                                                            initiate_bundle_pull(
-                                                                                src, core_pub,
-                                                                                PqBundleWant::Verify, noted,
-                                                                                &transport,
-                                                                                &mut bundle_pulls, &events_tx,
-                                                                            )
-                                                                            .await;
-                                                                        }
-                                                                    }
-                                                                    // FT-net4 bug-2/7 (M4): входящее ушло в sealed
-                                                                    // spool (locked-DEK, фон) ⇒ контент-less нотиф-
-                                                                    // event. Взаимоисключимо с outcome.lxmf (при
-                                                                    // spool live-outcome подавлен). Реальная вставка
-                                                                    // + LxmfReceived — на drain (unlock).
-                                                                    if let Some(src) = outcome.spooled_sender {
-                                                                        emit(&events_tx,
-                                                                            NodeEvent::BackgroundMessageSpooled {
-                                                                                source_hash: src,
-                                                                            });
-                                                                    }
-                                                                    if let Some(lxmf) = outcome.lxmf {
-                                                                        let relay_pkts =
-                                                                            prepare_relay_packets(clock, &lxmf, &store, &me);
-                                                                        let consumed = handle_incoming_group_meta(
-                                clock,
-                                                                            &events_tx,
-                                                                            &mut store,
-                                                                            &me,
-                                                                            &transport,
-                                                                            &path_table,
-                                                                            &mut group_registry,
-                                                                            &lxmf,
-                                                                            &mut blocked_sends,
-                                                                        )
-                                                                        .await;
-                                                                        if !consumed {
-                                                                            emit_lxmf_or_apply_receipt(
-                clock,
-                                                                                &events_tx, &store, &me, lxmf,
-                                                                            );
-                                                                        }
-                                                                        broadcast_relay_packets(relay_pkts, &transport).await;
-                                                                    }
-                                                                }
-                                                            }
-                                                            IncomingPacket::LinkRequest(lr) => {
-                                                                info!(?from,
-                                                                    link_id = %hex::encode(min_packet::compute_link_id(&lr)),
-                                                                    has_restore_marker = lr.restore_marker.is_some(),
-                                                                    "LR received");
-                                                                // A-S1 S3b: pre-dispatch для restore-LR. Match-
-                                                                // fast-path (resume без BUNDLE) = carry [A-S1-
-                                                                // resume-fast-path]; нет match'а — silent-drop.
-                                                                // Vanilla LR (marker=None) → существующий flow.
-                                                                //
-                                                                // A-S1-RESTORE-SCAN-PREAUTH: адресат проверяется
-                                                                // ЗДЕСЬ, до lookup'а. Раньше первой же работой на
-                                                                // неаутентифицированном LR был перебор mls_state, а
-                                                                // «этот LR вообще не к нам» выяснялось лишь внутри
-                                                                // handle_incoming_link_request — то есть после. Всё
-                                                                // это тело исполняется синхронно в арме `select!`:
-                                                                // пока оно считает, узел не обслуживает ничего.
-                                                                let addressed_to_us = lr.destination_hash
-                                                                    == my_lxmf_dest.hash
-                                                                    || my_propagation_dest
-                                                                        .as_ref()
-                                                                        .is_some_and(|d| {
-                                                                            d.hash == lr.destination_hash
-                                                                        });
-                                                                if !addressed_to_us {
-                                                                    tracing::debug!(?from,
-                                                                        target_hash = %hex::encode(
-                                                                            lr.destination_hash),
-                                                                        "LR не к нашему destination — drop до \
-                                                                         любого lookup'а");
-                                                                    continue;
-                                                                }
-                                                                if let Some(marker) = lr.restore_marker {
-                                                                    use crate::link_restore::{
-                                                                        resolve_restore_marker, RestoreOutcome,
-                                                                    };
-                                                                    // Свести decision к Send-значению ДО любого
-                                                                    // await: RestoreOutcome::Match держит
-                                                                    // Box<Session> (min_ratchet::Session !Send) —
-                                                                    // удержание через .await сделало бы node_loop
-                                                                    // future !Send. peer_dest = Send.
-                                                                    let (outcome, scan_cost) =
-                                                                        resolve_restore_marker(&marker, &store);
-                                                                    let resume_peer: Option<[u8; ADDRESS_LEN]> =
-                                                                        match outcome {
-                                                                            RestoreOutcome::Match {
-                                                                                peer_credential_pk,
-                                                                                ..
-                                                                            } => {
-                                                                                if peer_credential_pk.len() == ADDRESS_LEN {
-                                                                                    let mut peer_dest = [0u8; ADDRESS_LEN];
-                                                                                    peer_dest.copy_from_slice(
-                                                                                        &peer_credential_pk,
-                                                                                    );
-                                                                                    Some(peer_dest)
-                                                                                } else {
-                                                                                    tracing::debug!(?from,
-                                                                                        "restore-LR match non-16B key \
-                                                                                         — drop");
-                                                                                    None
-                                                                                }
-                                                                            }
-                                                                            RestoreOutcome::NoMatch => {
-                                                                                // Никакого UI-события: маркер не
-                                                                                // аутентифицирован, а совпадение
-                                                                                // одного epoch'а раньше называло
-                                                                                // произвольного пира и толкало
-                                                                                // автора к ResetRatchet поверх
-                                                                                // исправной сессии (см. модульную
-                                                                                // документацию link_restore).
-                                                                                tracing::debug!(?from,
-                                                                                    "restore-LR no-match — silent drop \
-                                                                                     (initiator falls back to vanilla)");
-                                                                                None
-                                                                            }
-                                                                        };
-                                                                    tracing::trace!(
-                                                                        rows_examined = scan_cost.rows_examined,
-                                                                        blobs_unsealed = scan_cost.blobs_unsealed,
-                                                                        sessions_decoded = scan_cost.sessions_decoded,
-                                                                        "restore-LR lookup cost"
-                                                                    );
-                                                                    // RestoreOutcome (Box<Session>) уже dropped —
-                                                                    // теперь безопасно await'ить.
-                                                                    if let Some(peer_dest) = resume_peer {
-                                                                        // A-S1 S3c: full resume. Reuse vanilla
-                                                                        // responder-крипто (LP build+send+register),
-                                                                        // затем resume session bound к Link'у — без
-                                                                        // BUNDLE.
-                                                                        if let Some(outcome) =
-                                                                            handle_incoming_link_request(
-        clock,
-                                                                                &lr, &me, &my_lxmf_dest,
-                                                                                my_propagation_dest.as_ref(),
-                                                                                &transport, from, &mut link_registry,
-                                                                            ).await
-                                                                        {
-                                                                            // `LINK-COUNT-UNCAPPED`: см.
-                                                                            // vanilla-арм ниже — restore-LR
-                                                                            // поднимает такую же непрошеную
-                                                                            // сессию и так же может выселить
-                                                                            // чужую.
-                                                                            if let Some(ev) = outcome.evicted_link_id {
-                                                                                if let Some(sink) = events_tx.as_ref() {
-                                                                                    sink.note_responder_link_evicted();
-                                                                                }
-                                                                                forget_link_satellites(
-                                                                                    &ev,
-                                                                                    &mut resource_links,
-                                                                                    &mut bundle_served,
-                                                                                    &mut sync_links,
-                                                                                    &mut tracked_uploads,
-                                                                                    &mut ratchet_registry,
-                                                                                    &store,
-                                                                                    &events_tx,
-                                                                                    "responder cap eviction",
-                                                                                );
-                                                                            }
-                                                                            if let Some(dk) = link_registry
-                                                                                .derived_key(&outcome.link_id)
-                                                                            {
-                                                                                // R4b-integ symmetry: пир может
-                                                                                // слать Resource поверх Link'а.
-                                                                                resource_links
-                                                                                    .entry(outcome.link_id)
-                                                                                    .or_insert_with(|| {
-                                                                                        ResourceLinkContext::new(
-                                                                                            dk, outcome.link_id, outcome.role,
-                                                                                        )
-                                                                                    });
-                                                                                emit(&events_tx,
-                                                                                    NodeEvent::LinkEstablished {
-                                                                                        link_id: outcome.link_id,
-                                                                                        role: outcome.role,
-                                                                                    });
-                                                                                match store
-                                                                                    .mls_state_load(&peer_dest)
-                                                                                {
-                                                                                    Ok(Some(row)) => {
-                                                                                        match ratchet_registry
-                                                                                            .restore_established(
-                                                                                                peer_dest,
-                                                                                                &row.blob,
-                                                                                                outcome.link_id,
-                                                                                                dk,
-                                                                                                crate::events::
-                                                                                                    LinkRole::Responder,
-                                                                                                row.version,
-                                                                                            )
-                                                                                        {
-                                                                                            Ok(()) => {
-                                                                                                // PKT-F19: см. Established
-                                                                                                // на пути инициатора.
-                                                                                                redrive_after_session_up(
-                                                                                                    &store, peer_dest,
-                                                                                                    clock.unix_ms_i64(),
-                                                                                                );
-                                                                                                delivery_kick = true;
-                                                                                                emit(&events_tx,
-                                                                                                    NodeEvent::
-                                                                                                    SecureSessionEstablished {
-                                                                                                        dest_hash:
-                                                                                                            peer_dest,
-                                                                                                        role:
-                                                                                                            crate::events::
-                                                                                                            LinkRole::Responder,
-                                                                                                    });
-                                                                                                info!(
-                                                                                                    peer = %hex::encode(
-                                                                                                        peer_dest),
-                                                                                                    link_id = %hex::encode(
-                                                                                                        outcome.link_id),
-                                                                                                    "A-S1 S3c: restore-LR \
-                                                                                                     match → resumed \
-                                                                                                     (responder, no BUNDLE)"
-                                                                                                );
-                                                                                            }
-                                                                                            Err(e) => warn!(error = %e,
-                                                                                                "restore_established \
-                                                                                                 (responder) failed"),
-                                                                                        }
-                                                                                    }
-                                                                                    _ => warn!(
-                                                                                        peer = %hex::encode(peer_dest),
-                                                                                        "restore-LR matched but mls_state \
-                                                                                         row vanished — drop"
-                                                                                    ),
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                    continue;
-                                                                }
-                                                                if let Some(outcome) = handle_incoming_link_request(
-        clock,
-                                                                    &lr, &me, &my_lxmf_dest,
-                                                                    my_propagation_dest.as_ref(),
-                                                                    &transport, from,
-                                                                    &mut link_registry,
-                                                                ).await {
-                                                                    // `LINK-COUNT-UNCAPPED`: кап реестра
-                                                                    // выселил чужую сессию ради этой —
-                                                                    // снять её спутников ЗДЕСЬ. Иначе кап
-                                                                    // не давал бы ничего: `link_registry`
-                                                                    // держался бы в потолке, а
-                                                                    // `resource_links` рос бы дальше.
-                                                                    if let Some(ev) = outcome.evicted_link_id {
-                                                                        if let Some(sink) = events_tx.as_ref() {
-                                                                            sink.note_responder_link_evicted();
-                                                                        }
-                                                                        forget_link_satellites(
-                                                                            &ev,
-                                                                            &mut resource_links,
-                                                                            &mut bundle_served,
-                                                                            &mut sync_links,
-                                                                            &mut tracked_uploads,
-                                                                            &mut ratchet_registry,
-                                                                            &store,
-                                                                            &events_tx,
-                                                                            "responder cap eviction",
-                                                                        );
-                                                                    }
-                                                                    // R4b-integ: responder готов принять
-                                                                    // Resource ADV поверх этого Link (тот
-                                                                    // же router, что у initiator'а).
-                                                                    if let Some(dk) =
-                                                                        link_registry.derived_key(&outcome.link_id)
-                                                                    {
-                                                                        resource_links
-                                                                            .entry(outcome.link_id)
-                                                                            .or_insert_with(|| {
-                                                                                ResourceLinkContext::new(
-                                                                                    dk, outcome.link_id, outcome.role,
-                                                                                )
-                                                                            });
-                                                                    }
-                                                                    emit(&events_tx, NodeEvent::LinkEstablished {
-                                                                        link_id: outcome.link_id,
-                                                                        role: outcome.role,
-                                                                    });
-                                                                }
-                                                            }
-                                                            IncomingPacket::PathRequest(pr) => {
-                                                                // FT-1: PathRequest на НАШ destination → отвечаем
-                                                                // self-announce'ом. RNS-семантика: запросивший
-                                                                // (напр. отправитель QR-инициированного контакта,
-                                                                // у которого нет нашего pub-identity) так узнаёт
-                                                                // наш ключ → может зашифровать/верифицировать.
-                                                                // Без этого ответа MISS-парк отправителя не
-                                                                // резолвится между периодическими announce-тиками.
-                                                                // Reuse `build_self_announce` ⇒ байт-идентично
-                                                                // тиковому announce (wire не меняется). Флуд-защита
-                                                                // = общий `announce_limiter` rate-cap (tag_cache
-                                                                // тут НЕ использовать — relay-блок выше уже мог
-                                                                // consume'нуть тот же (target,tag) при mode≠Off).
-                                                                let now_pr = clock.now();
-                                                                let for_delivery = pr.target_hash == my_lxmf_dest.hash;
-                                                                let for_propagation = my_propagation_dest
-                                                                    .as_ref()
-                                                                    .is_some_and(|d| pr.target_hash == d.hash);
-                                                                if for_delivery || for_propagation {
-                                                                    let dest = if for_delivery {
-                                                                        &my_lxmf_dest
-                                                                    } else {
-                                                                        my_propagation_dest
-                                                                            .as_ref()
-                                                                            .expect("for_propagation ⇒ Some")
-                                                                    };
-                                                                    // `PKT-F10d` G6: ответ на path-request
-                                                                    // обязан нести ТЕ ЖЕ поля, что тиковый
-                                                                    // announce того же адреса, — иначе визитка
-                                                                    // узла зависела бы от того, каким путём
-                                                                    // клиент её получил.
-                                                                    let pr_app_data = if for_delivery {
-                                                                        announce_app_data.clone()
-                                                                    } else {
-                                                                        propagation_app_data(
-                                                                            &config.propagation, &identity_name, clock,
-                                                                        )
-                                                                    };
-                                                                    // `PATH-RESPONSE-CONTEXT`: ответ помечается
-                                                                    // контекстом `0x0B` (RNS
-                                                                    // `announce(path_response=True)`,
-                                                                    // `Transport.py:2930`). До этого ответ был
-                                                                    // байт-идентичен тиковой визитке, и на
-                                                                    // трассе «ответ на запрос пути» был
-                                                                    // неотличим от периодического announce.
-                                                                    let raw = crate::handlers::announce_wire_observed(
-                                                                        &build_path_response_announce(
-                                                                            &me, &pr_app_data, dest,
-                                                                        ),
-                                                                        "path-response",
-                                                                    );
-                                                                    let bytes = raw.len() as u64;
-                                                                    if announce_limiter.can_send(now_pr, bytes) {
-                                                                        let n = transport.broadcast(raw).await;
-                                                                        announce_limiter.record_sent(now_pr, bytes);
-                                                                        tracing::info!(
-                                                                            ?from,
-                                                                            target = %hex::encode(pr.target_hash),
-                                                                            receivers = n,
-                                                                            "PathRequest for own dest → self-announce reply",
-                                                                        );
-                                                                    } else {
-                                                                        tracing::debug!(
-                                                                            target = %hex::encode(pr.target_hash),
-                                                                            "PathRequest answer skipped (announce rate-cap)",
-                                                                        );
-                                                                    }
-                                                } else {
-                                                                    // PKT-F15: чужой адрес — но путь к нему
-                                                                    // можем знать мы. До этого ветка была
-                                                                    // «not own — relay-only», и резолюция
-                                                                    // работала только пока адресат сам в
-                                                                    // эфире; соседи вокруг держали и путь, и
-                                                                    // его identity, и не имели способа это
-                                                                    // сообщить. Отвечаем не сразу: ставим в
-                                                                    // очередь на `PATH_REQUEST_GRACE`, чтобы
-                                                                    // не отвечать всей толпой сразу.
-                                                                    match crate::relay::path_answer_from_table(
-                                                                        &pr,
-                                                                        path_table.get(&pr.target_hash),
-                                                                        our_transport_id,
-                                                                    ) {
-                                                                        crate::relay::PathAnswer::Send(_) => {
-                                                                            if pending_path_answers.len()
-                                                                                < PATH_ANSWER_MAX_PENDING
-                                                                            {
-                                                                                pending_path_answers
-                                                                                    .entry(pr.target_hash)
-                                                                                    .or_insert(
-                                                                                        now_pr + crate::relay::PATH_REQUEST_GRACE,
-                                                                                    );
-                                                                                tracing::debug!(
-                                                                                    ?from,
-                                                                                    target = %hex::encode(pr.target_hash),
-                                                                                    "F15: путь знаем — ответим после grace",
-                                                                                );
-                                                                            } else {
-                                                                                tracing::debug!(
-                                                                                    target = %hex::encode(pr.target_hash),
-                                                                                    "F15: очередь ответов заполнена, пропускаем",
-                                                                                );
-                                                                            }
-                                                                        }
-                                                                        other => tracing::debug!(
-                                                                            ?from,
-                                                                            target = %hex::encode(pr.target_hash),
-                                                                            tag = %hex::encode(pr.tag),
-                                                                            reason = ?other,
-                                                                            "PathRequest received (not own, ответить нечем)",
-                                                                        ),
-                                                                    }
-                                                                }
-                                                            }
-                                                            IncomingPacket::LinkProof(lp) => {
-                                                                // A-S4c2: ratchet-Link LP — отдельная map от
-                                                                // pending_links (post-LP-action разный).
-                                                                if let Some(prl) = pending_ratchet_links.remove(&lp.link_id) {
-                                                                    match crate::link_initiator::complete_initiated_link(
-                                                                        &prl.pending, &lp,
-                                                                    ) {
-                                                                        Some(dk) => {
-                                                                            let link_id = prl.pending.expected_link_id;
-                                                                            let now = clock.now();
-                                                                            let _ = link_registry.insert(
-                                                                                link_state::LinkSession {
-                                                                                    link_id,
-                                                                                    derived_key: Zeroizing::new(dk),
-                                                                                    role: link_state::LinkRole::Initiator,
-                                                                                    target_kind:
-                                                                                        link_state::LinkTargetKind::Delivery,
-                                                                                    state: link_state::LinkState::Active,
-                                                                                    activated_at: now,
-                                                                                    last_inbound: now,
-                                                                                    last_keepalive_sent: None,
-                                                                                    verified_identity: None,
-                                                                                    rtt: None,
-                                                                                    responder_lp_wire: None,
-                                                                                },
-                                                                            );
-                                                                            // `PKT-F6b`: RTT меряем от ПОСЛЕДНЕГО
-                                                                            // ушедшего LR, а не от `created_at`:
-                                                                            // у ratchet-Link'а есть backoff-
-                                                                            // ретрансмит (SIM-FIND-6), и от
-                                                                            // создания записи вышло бы окно
-                                                                            // ожидания, а не RTT.
-                                                                            note_and_send_link_rtt(
-                                                                                &mut link_registry,
-                                                                                &transport,
-                                                                                link_id,
-                                                                                handshake_rtt_secs(prl.last_lr_sent),
-                                                                            )
-                                                                            .await;
-                                                                            // `PKT-F12-mtu-policy`: та же
-                                                                            // R4b-integ-симметрия, что у
-                                                                            // responder'а и у PQ-Link'а, — здесь
-                                                                            // её не было. Пир на том конце
-                                                                            // secure-Link'а вправе прислать
-                                                                            // длинное тело Resource'ом, а без
-                                                                            // контекста его ADV молча падал бы:
-                                                                            // приёмный арм требует записи в
-                                                                            // `resource_links`.
-                                                                            resource_links.entry(link_id)
-                                                                                .or_insert_with(|| {
-                                                                                    ResourceLinkContext::new(
-                                                                                        dk, link_id,
-                                                                                        crate::events::LinkRole::Initiator,
-                                                                                    )
-                                                                                });
-                                                                            emit(&events_tx, NodeEvent::LinkEstablished {
-                                                                                link_id,
-                                                                                role: crate::events::LinkRole::Initiator,
-                                                                            });
-                                                                            if let Some(rp) = &prl.restore {
-                                                                                // A-S1 S3c: resume persisted
-                                                                                // session bound to this fresh
-                                                                                // Link — skip BUNDLE. Обе стороны
-                                                                                // достигают Established сразу.
-                                                                                match ratchet_registry
-                                                                                    .restore_established(
-                                                                                        prl.peer_dest_hash,
-                                                                                        &rp.blob,
-                                                                                        link_id,
-                                                                                        dk,
-                                                                                        crate::events::LinkRole::Initiator,
-                                                                                        rp.version,
-                                                                                    )
-                                                                                {
-                                                                                    Ok(()) => {
-                                                                                        // PKT-F19: см. Established на
-                                                                                        // пути инициатора.
-                                                                                        redrive_after_session_up(
-                                                                                            &store, prl.peer_dest_hash,
-                                                                                            clock.unix_ms_i64(),
-                                                                                        );
-                                                                                        delivery_kick = true;
-                                                                                        emit(&events_tx,
-                                                                                            NodeEvent::SecureSessionEstablished {
-                                                                                                dest_hash:
-                                                                                                    prl.peer_dest_hash,
-                                                                                                role: crate::events::
-                                                                                                    LinkRole::Initiator,
-                                                                                            });
-                                                                                        info!(
-                                                                                            dest = %hex::encode(
-                                                                                                prl.peer_dest_hash),
-                                                                                            link_id = %hex::encode(link_id),
-                                                                                            "A-S1 S3c: Link up → session \
-                                                                                             resumed (initiator, no BUNDLE)"
-                                                                                        );
-                                                                                    }
-                                                                                    Err(e) => {
-                                                                                        warn!(error = %e,
-                                                                                            "ratchet restore_established \
-                                                                                             (initiator) failed");
-                                                                                        emit(&events_tx,
-                                                                                            NodeEvent::SecureSessionFailed {
-                                                                                                dest_hash:
-                                                                                                    prl.peer_dest_hash,
-                                                                                                reason: format!(
-                                                                                                    "restore_established: {e}"
-                                                                                                ),
-                                                                                            });
-                                                                                    }
-                                                                                }
-                                                                            } else {
-                                                                            match ratchet_registry
-                                                                                .on_link_established_as_initiator(
-                                                                                    prl.peer_dest_hash, link_id,
-                                                                                )
-                                                                            {
-                                                                                Ok(actions) => {
-                                                                                    for a in actions {
-                                                                                        if let RatchetAction::SendOnLink {
-                                                                                            link_id: lid,
-                                                                                            wrapper_flags,
-                                                                                            plain,
-                                                                                        } = a
-                                                                                        {
-                                                                                            // S4: этот путь —
-                                                                                            // on_link_established_as_initiator
-                                                                                            // ⇒ наша роль = Initiator.
-                                                                                            let wrapped = wrap_for_ratchet(
-                                                                                                &plain, &lid,
-                                                                                                min_crypto::LINK_DIR_INITIATOR,
-                                                                                                wrapper_flags, &dk,
-                                                                                            );
-                                                                                            let pkt = DataPacket::new_for_link(
-                                                                                                lid, wrapped,
-                                                                                                min_packet::CONTEXT_RATCHET,
-                                                                                            );
-                                                                                            transport.broadcast(
-                                                                                                pkt.to_bytes(),
-                                                                                            ).await;
-                                                                                        }
-                                                                                    }
-                                                                                    info!(
-                                                                                        dest = %hex::encode(prl.peer_dest_hash),
-                                                                                        link_id = %hex::encode(link_id),
-                                                                                        "A-S4c2: Link up → BUNDLE_REQUEST sent"
-                                                                                    );
-                                                                                }
-                                                                                Err(e) => {
-                                                                                    warn!(error = %e,
-                                                                                        "ratchet on_link_established failed");
-                                                                                    emit(&events_tx,
-                                                                                        NodeEvent::SecureSessionFailed {
-                                                                                            dest_hash: prl.peer_dest_hash,
-                                                                                            reason: format!(
-                                                                                                "on_link_established: {e}"
-                                                                                            ),
-                                                                                        });
-                                                                                }
-                                                                            }
-                                                                            }
-                                                                        }
-                                                                        None => {
-                                                                            warn!(?from,
-                                                                                link_id = %hex::encode(lp.link_id),
-                                                                                "LP verify failed — ratchet Link rejected");
-                                                                            emit(&events_tx, NodeEvent::SecureSessionFailed {
-                                                                                dest_hash: prl.peer_dest_hash,
-                                                                                reason: "Link handshake rejected (LP verify)"
-                                                                                    .into(),
-                                                                            });
-                                                                        }
-                                                                    }
-                                                                } else if let Some(pl) = pending_links.remove(&lp.link_id) {
-                                                                    match crate::link_initiator::complete_initiated_link(
-                                                                        &pl.pending, &lp,
-                                                                    ) {
-                                                                        Some(dk) => {
-                                                                            let link_id = pl.pending.expected_link_id;
-                                                                            let now = clock.now();
-                                                                            // Initiator LinkSession — watchdog/
-                                                                            // keepalive + handle_incoming_link_data
-                                                                            // decrypt (keepalive/linkclose).
-                                                                            let _ = link_registry.insert(
-                                                                                link_state::LinkSession {
-                                                                                    link_id,
-                                                                                    // SEC-4: session key zeroize-on-drop.
-                                                                                    derived_key: Zeroizing::new(dk),
-                                                                                    role: link_state::LinkRole::Initiator,
-                                                                                    target_kind:
-                                                                                        link_state::LinkTargetKind::Delivery,
-                                                                                    state: link_state::LinkState::Active,
-                                                                                    activated_at: now,
-                                                                                    last_inbound: now,
-                                                                                    last_keepalive_sent: None,
-                                                                                    verified_identity: None,
-                                                                                    rtt: None,
-                                                                                    responder_lp_wire: None,
-                                                                                },
-                                                                            );
-                                                                            // `PKT-F6b`: у Resource-Link'а
-                                                                            // LR-ретрансмита нет, поэтому
-                                                                            // `created_at` (момент постановки
-                                                                            // записи, он же момент отправки LR)
-                                                                            // и есть начало handshake'а.
-                                                                            note_and_send_link_rtt(
-                                                                                &mut link_registry,
-                                                                                &transport,
-                                                                                link_id,
-                                                                                handshake_rtt_secs(pl.created_at),
-                                                                            )
-                                                                            .await;
-                                                                            emit(&events_tx,
-                                                                                NodeEvent::LinkEstablished {
-                                                                                    link_id,
-                                                                                    role: crate::events::LinkRole::Initiator,
-                                                                                });
-                                                                            // `PKT-F10b`: заливка без PoW разрешена только
-                                                                            // тому, кого нода знает по имени, — называемся
-                                                                            // ДО Resource ADV, иначе конверт приедет
-                                                                            // раньше доказательства и будет отвергнут.
-                                                                            if pl.identify_on_up {
-                                                                                match crate::link_state::build_identify_packet(
-                                                                                    link_id, &dk, &me,
-                                                                                ) {
-                                                                                    Ok(pkt) => {
-                                                                                        transport.broadcast(pkt.to_bytes()).await;
-                                                                                        info!(
-                                                                                            link_id = %hex::encode(link_id),
-                                                                                            "PKT-F10b: LINKIDENTIFY отправлен (upload_auth=identify)"
-                                                                                        );
-                                                                                    }
-                                                                                    Err(e) => warn!(error = %e,
-                                                                                        "PKT-F10b: build_identify_packet failed — нода потребует штамп"),
-                                                                                }
-                                                                            }
-                                                                            // S4: этот узел — initiator данного Link.
-                                                                            let mut rctx = ResourceLinkContext::new(
-                                                                                dk, link_id, crate::events::LinkRole::Initiator,
-                                                                            );
-                                                                            // `PKT-F6b`: RTT мы только что измерили
-                                                                            // сами (строкой выше); без этой строки
-                                                                            // он дошёл бы до передачи лишь на
-                                                                            // следующем watchdog-тике.
-                                                                            rctx.set_rtt(link_registry.rtt(&link_id));
-                                                                            // Collision-retry ≤2 с новым
-                                                                            // resource_random (advisor R4a-инв.).
-                                                                            let mut adv: Option<(u8, Vec<u8>)> = None;
-                                                                            for attempt in 0..3 {
-                                                                                match rctx.start_send_tracked(
-                                                                                    &pl.lxmf_wire,
-                                                                                    &random4(),
-                                                                                    &random4(),
-                                                                                    pl.send_id.clone(),
-                                                                                    pl.outbox_id,
-                                                                                ) {
-                                                                                    Ok(a) => {
-                                                                                        adv = Some(a);
-                                                                                        break;
-                                                                                    }
-                                                                                    Err(e) if attempt < 2 => warn!(
-                                                                                        error = %e, attempt,
-                                                                                        "resource start_send collision, retry"
-                                                                                    ),
-                                                                                    Err(e) => warn!(
-                                                                                        error = %e,
-                                                                                        "resource start_send failed"
-                                                                                    ),
-                                                                                }
-                                                                            }
-                                                                            match adv {
-                                                                                Some((ctx, payload)) => {
-                                                                                    resource_links
-                                                                                        .insert(link_id, rctx);
-                                                                                    let pkt =
-                                                                                        DataPacket::new_for_link(
-                                                                                            link_id, payload, ctx,
-                                                                                        );
-                                                                                    // `PKT-F10b-UPLOAD-REJECT-SILENT`:
-                                                                                    // запоминаем, ЧЬЯ это передача, —
-                                                                                    // прикладной отказ ноды придёт
-                                                                                    // уже после того, как привязку
-                                                                                    // снимет Resource-proof. ТОЛЬКО
-                                                                                    // для заливки на ноду: на Link'е
-                                                                                    // к адресату отказывать в заливке
-                                                                                    // некому, и запись там означала бы
-                                                                                    // «любой пир может похоронить моё
-                                                                                    // вложение одним пакетом».
-                                                                                    if pl.to_propagation_node {
-                                                                                        tracked_uploads.insert(
-                                                                                            link_id,
-                                                                                            (
-                                                                                                pl.send_id.clone(),
-                                                                                                pl.outbox_id,
-                                                                                            ),
-                                                                                        );
-                                                                                    }
-                                                                                    transport
-                                                                                        .broadcast(pkt.to_bytes())
-                                                                                        .await;
-                                                                                    info!(
-                                                                                        send_id = %pl.send_id,
-                                                                                        link_id = %hex::encode(link_id),
-                                                                                        "R4b-integ: Link up → Resource ADV sent"
-                                                                                    );
-                                                                                }
-                                                                                None => {
-                                                                                    // PKT-F9: строка очереди
-                                                                                    // переживает и это.
-                                                                                    fail_upload_attempt(
-                                                                                        &store,
-                                                                                        &events_tx,
-                                                                                        pl.outbox_id,
-                                                                                        pl.send_id,
-                                                                                        "resource start_send failed",
-                                                                                        "resource init failed",
-                                                                                    );
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                        None => {
-                                                                            warn!(?from,
-                                                                                link_id = %hex::encode(lp.link_id),
-                                                                                "LP verify failed — Resource-Link rejected");
-                                                                            // PKT-F9: отвергнутый LP хоронит
-                                                                            // попытку, но не строку очереди.
-                                                                            fail_upload_attempt(
-                                                                                &store,
-                                                                                &events_tx,
-                                                                                pl.outbox_id,
-                                                                                pl.send_id,
-                                                                                "LP rejected",
-                                                                                "Link handshake rejected",
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                } else if let Some(dl) =
-                                                                    pending_delivery_links.remove(&lp.link_id)
-                                                                {
-                                                                    // P2-A.2: LP получателя на delivery-Link →
-                                                                    // заливаем хранимый конверт Resource'ом.
-                                                                    // Delete-on-proof: НЕ удаляем store-запись
-                                                                    // здесь; удалим только по Resource-proof
-                                                                    // (`delivered_delivery`). LP-fail / start_send-
-                                                                    // fail → конверт остаётся (ретрай на announce).
-                                                                    match crate::link_initiator::complete_initiated_link(
-                                                                        &dl.pending, &lp,
-                                                                    ) {
-                                                                        Some(dk) => {
-                                                                            let link_id = dl.pending.expected_link_id;
-                                                                            let now = clock.now();
-                                                                            let _ = link_registry.insert(
-                                                                                link_state::LinkSession {
-                                                                                    link_id,
-                                                                                    derived_key: Zeroizing::new(dk),
-                                                                                    role: link_state::LinkRole::Initiator,
-                                                                                    target_kind:
-                                                                                        link_state::LinkTargetKind::Delivery,
-                                                                                    state: link_state::LinkState::Active,
-                                                                                    activated_at: now,
-                                                                                    last_inbound: now,
-                                                                                    last_keepalive_sent: None,
-                                                                                    verified_identity: None,
-                                                                                    rtt: None,
-                                                                                    responder_lp_wire: None,
-                                                                                },
-                                                                            );
-                                                                            // `PKT-F6b`: delivery-Link ноды —
-                                                                            // ретрансмита LR нет, начало
-                                                                            // handshake'а = `created_at`.
-                                                                            note_and_send_link_rtt(
-                                                                                &mut link_registry,
-                                                                                &transport,
-                                                                                link_id,
-                                                                                handshake_rtt_secs(dl.created_at),
-                                                                            )
-                                                                            .await;
-                                                                            emit(&events_tx,
-                                                                                NodeEvent::LinkEstablished {
-                                                                                    link_id,
-                                                                                    role: crate::events::LinkRole::Initiator,
-                                                                                });
-                                                                            let mut rctx = ResourceLinkContext::new(
-                                                                                dk, link_id, crate::events::LinkRole::Initiator,
-                                                                            );
-                                                                            // `PKT-F6b`: см. выше — RTT в передачу
-                                                                            // должен попасть в момент её создания,
-                                                                            // а не тиком позже.
-                                                                            rctx.set_rtt(link_registry.rtt(&link_id));
-                                                                            let mut adv: Option<(u8, Vec<u8>)> = None;
-                                                                            for attempt in 0..3 {
-                                                                                match rctx.start_send_delivery(
-                                                                                    &dl.envelope,
-                                                                                    &random4(),
-                                                                                    &random4(),
-                                                                                    dl.transient_id.clone(),
-                                                                                ) {
-                                                                                    Ok(a) => {
-                                                                                        adv = Some(a);
-                                                                                        break;
-                                                                                    }
-                                                                                    Err(e) if attempt < 2 => warn!(
-                                                                                        error = %e, attempt,
-                                                                                        "P2-A.2: delivery start_send collision, retry"
-                                                                                    ),
-                                                                                    Err(e) => warn!(
-                                                                                        error = %e,
-                                                                                        "P2-A.2: delivery start_send failed"
-                                                                                    ),
-                                                                                }
-                                                                            }
-                                                                            match adv {
-                                                                                Some((ctx, payload)) => {
-                                                                                    resource_links
-                                                                                        .insert(link_id, rctx);
-                                                                                    let pkt =
-                                                                                        DataPacket::new_for_link(
-                                                                                            link_id, payload, ctx,
-                                                                                        );
-                                                                                    transport
-                                                                                        .broadcast(pkt.to_bytes())
-                                                                                        .await;
-                                                                                    info!(
-                                                                                        dest = %hex::encode(dl.dest_hash),
-                                                                                        tid = %hex::encode(&dl.transient_id),
-                                                                                        link_id = %hex::encode(link_id),
-                                                                                        "P2-A.2: delivery Link up → Resource ADV sent (delete-on-proof)"
-                                                                                    );
-                                                                                }
-                                                                                None => warn!(
-                                                                                    tid = %hex::encode(&dl.transient_id),
-                                                                                    "P2-A.2: delivery resource init failed — envelope retained"
-                                                                                ),
-                                                                            }
-                                                                        }
-                                                                        None => warn!(?from,
-                                                                            link_id = %hex::encode(lp.link_id),
-                                                                            "P2-A.2: delivery Link LP verify failed — envelope retained"),
-                                                                    }
-                                                                } else if let Some(sl) =
-                                                                    pending_sync_links.remove(&lp.link_id)
-                                                                {
-                                                                    // `PKT-F10d` G1: Link к propagation-ноде под
-                                                                    // «забери мою почту» поднялся.
-                                                                    match crate::link_initiator::complete_initiated_link(
-                                                                        &sl.pending, &lp,
-                                                                    ) {
-                                                                        Some(dk) => {
-                                                                            let link_id = sl.pending.expected_link_id;
-                                                                            let now = clock.now();
-                                                                            let _ = link_registry.insert(
-                                                                                link_state::LinkSession {
-                                                                                    link_id,
-                                                                                    derived_key: Zeroizing::new(dk),
-                                                                                    role: link_state::LinkRole::Initiator,
-                                                                                    target_kind:
-                                                                                        link_state::LinkTargetKind::Delivery,
-                                                                                    state: link_state::LinkState::Active,
-                                                                                    activated_at: now,
-                                                                                    last_inbound: now,
-                                                                                    last_keepalive_sent: None,
-                                                                                    verified_identity: None,
-                                                                                    rtt: None,
-                                                                                    responder_lp_wire: None,
-                                                                                },
-                                                                            );
-                                                                            note_and_send_link_rtt(
-                                                                                &mut link_registry,
-                                                                                &transport,
-                                                                                link_id,
-                                                                                handshake_rtt_secs(sl.created_at),
-                                                                            )
-                                                                            .await;
-                                                                            emit(&events_tx,
-                                                                                NodeEvent::LinkEstablished {
-                                                                                    link_id,
-                                                                                    role: crate::events::LinkRole::Initiator,
-                                                                                });
-                                                                            // Тела приедут Resource'ом ⇒ контекст
-                                                                            // нужен ДО запроса (тот же порядок, что
-                                                                            // у подтяжки PQ-бандла).
-                                                                            resource_links.entry(link_id)
-                                                                                .or_insert_with(|| {
-                                                                                    ResourceLinkContext::new(
-                                                                                        dk, link_id,
-                                                                                        crate::events::LinkRole::Initiator,
-                                                                                    )
-                                                                                });
-                                                                            // Назваться ОБЯЗАТЕЛЬНО и до запроса:
-                                                                            // нода не отдаёт почту тому, чьё
-                                                                            // владение адресом не доказано, а
-                                                                            // единственное доказательство —
-                                                                            // LINKIDENTIFY.
-                                                                            match crate::link_state::build_identify_packet(
-                                                                                link_id, &dk, &me,
-                                                                            ) {
-                                                                                Ok(pkt) => {
-                                                                                    transport.broadcast(pkt.to_bytes()).await;
-                                                                                }
-                                                                                Err(e) => warn!(error = %e,
-                                                                                    "PKT-F10d G1: build_identify_packet failed — нода откажет"),
-                                                                            }
-                                                                            sync_links.insert(link_id, SyncLinkState {
-                                                                                my_dest: sl.my_dest,
-                                                                                awaiting: [0u8; min_packet::request::TRUNCATED_HASH_LEN],
-                                                                                awaiting_since: tokio::time::Instant::now(),
-                                                                                response_wait: sl.lp_wait,
-                                                                                requested: HashSet::new(),
-                                                                                list_rounds: 0,
-                                                                                more_expected: false,
-                                                                            });
-                                                                            let req = crate::propagation_sync::SyncRequest::list(sl.my_dest);
-                                                                            if send_sync_request(
-                                                                                link_id, &req, &link_registry,
-                                                                                &transport, clock, &mut sync_links,
-                                                                            ).await {
-                                                                                info!(
-                                                                                    link_id = %hex::encode(link_id),
-                                                                                    "PKT-F10d G1: sync-Link up → запрошен список почты"
-                                                                                );
-                                                                                emit(&events_tx, NodeEvent::PropagationSyncState {
-                                                                                    status: crate::events::PropagationSyncStatus::Requested,
-                                                                                });
-                                                                            } else {
-                                                                                sync_links.remove(&link_id);
-                                                                                emit(&events_tx, NodeEvent::PropagationSyncState {
-                                                                                    status: crate::events::PropagationSyncStatus::Failed {
-                                                                                        reason: "Link исчез до запроса списка".into(),
-                                                                                    },
-                                                                                });
-                                                                            }
-                                                                        }
-                                                                        None => {
-                                                                            warn!(?from,
-                                                                                link_id = %hex::encode(lp.link_id),
-                                                                                "PKT-F10d G1: sync-Link LP verify failed");
-                                                                            emit(&events_tx, NodeEvent::PropagationSyncState {
-                                                                                status: crate::events::PropagationSyncStatus::Failed {
-                                                                                    reason: "нода отвергла Link (LP verify)".into(),
-                                                                                },
-                                                                            });
-                                                                        }
-                                                                    }
-                                                                } else if let Some(pull) =
-                                                                    bundle_pulls.remove(&lp.link_id)
-                                                                {
-                                                                    // ANNOUNCE-A3b: Link под подтяжку бандла
-                                                                    // поднялся → шлём запрос и переходим в
-                                                                    // ожидание Resource'а с ответом.
-                                                                    let peer = pull.peer;
-                                                                    let want = pull.want;
-                                                                    let created_at = pull.created_at;
-                                                                    // A5: LR переносим в новую запись — фаза
-                                                                    // сменилась, но пир тот же, и ре-send на его
-                                                                    // announce остаётся осмысленным ровно до
-                                                                    // прихода бандла.
-                                                                    let lr_wire = pull.lr_wire;
-                                                                    let last_lr_sent = pull.last_lr_sent;
-                                                                    // S3: LP — это признак жизни: пир на связи,
-                                                                    // и тишину отсчитываем заново.
-                                                                    let last_progress = tokio::time::Instant::now();
-                                                                    match pull.phase {
-                                                                    // Дубль LP на уже поднятом Link'е (responder
-                                                                    // идемпотентен, SIM-FIND-4): запрос уже
-                                                                    // отправлен — возвращаем запись и ждём ответ.
-                                                                    // Состояние повтора запроса (S3) переносим
-                                                                    // как есть: сбросить его значило бы начать
-                                                                    // backoff заново на каждом дубле LP.
-                                                                    awaiting @ BundlePullPhase::AwaitingBundle { .. } => {
-                                                                        bundle_pulls.insert(
-                                                                            lp.link_id,
-                                                                            BundlePull {
-                                                                                peer,
-                                                                                want,
-                                                                                created_at,
-                                                                                phase: awaiting,
-                                                                                lr_wire,
-                                                                                last_lr_sent,
-                                                                                last_progress,
-                                                                            },
-                                                                        );
-                                                                        tracing::debug!(
-                                                                            link_id = %hex::encode(lp.link_id),
-                                                                            "A3b: duplicate LP, запрос уже в пути"
-                                                                        );
-                                                                    }
-                                                                    BundlePullPhase::AwaitingLinkProof(pending) => {
-                                                                    match crate::link_initiator::complete_initiated_link(
-                                                                        &pending, &lp,
-                                                                    ) {
-                                                                        Some(dk) => {
-                                                                            let link_id = pending.expected_link_id;
-                                                                            let now = clock.now();
-                                                                            let _ = link_registry.insert(
-                                                                                link_state::LinkSession {
-                                                                                    link_id,
-                                                                                    derived_key: Zeroizing::new(dk),
-                                                                                    role: link_state::LinkRole::Initiator,
-                                                                                    target_kind:
-                                                                                        link_state::LinkTargetKind::Delivery,
-                                                                                    state: link_state::LinkState::Active,
-                                                                                    activated_at: now,
-                                                                                    last_inbound: now,
-                                                                                    last_keepalive_sent: None,
-                                                                                    verified_identity: None,
-                                                                                    rtt: None,
-                                                                                    responder_lp_wire: None,
-                                                                                },
-                                                                            );
-                                                                            // `PKT-F6b`: у подтяжки бандла LR
-                                                                            // ре-шлётся по announce пира (A5),
-                                                                            // поэтому от `created_at` вышло бы
-                                                                            // время ожидания, а не RTT.
-                                                                            note_and_send_link_rtt(
-                                                                                &mut link_registry,
-                                                                                &transport,
-                                                                                link_id,
-                                                                                handshake_rtt_secs(last_lr_sent),
-                                                                            )
-                                                                            .await;
-                                                                            emit(&events_tx,
-                                                                                NodeEvent::LinkEstablished {
-                                                                                    link_id,
-                                                                                    role: crate::events::LinkRole::Initiator,
-                                                                                });
-                                                                            // Ответ приедет Resource'ом ⇒ контекст
-                                                                            // нужен ДО отправки запроса.
-                                                                            resource_links.entry(link_id).or_insert_with(
-                                                                                || ResourceLinkContext::new(
-                                                                                    dk, link_id,
-                                                                                    crate::events::LinkRole::Initiator,
-                                                                                ),
-                                                                            );
-                                                                            // `BUNDLE-B-LAZY-PULL`: какую часть
-                                                                            // просит первый запрос, решено при
-                                                                            // старте подтяжки. `Prekey` —
-                                                                            // догон пре-ключа у пира, чья
-                                                                            // личность уже проверена.
-                                                                            let payload = seal_split_request(
-                                                                                &peer,
-                                                                                want,
-                                                                                &link_id,
-                                                                                crate::events::LinkRole::Initiator,
-                                                                                &dk,
-                                                                            );
-                                                                            let pkt = DataPacket::new_for_link(
-                                                                                link_id, payload.clone(),
-                                                                                min_packet::CONTEXT_PQ_BUNDLE_REQ,
-                                                                            );
-                                                                            transport.broadcast(pkt.to_bytes()).await;
-                                                                            bundle_pulls.insert(
-                                                                                link_id,
-                                                                                BundlePull {
-                                                                                    peer,
-                                                                                    want,
-                                                                                    created_at,
-                                                                                    // S3: запрос храним для повтора
-                                                                                    // (см. `AwaitingBundle`).
-                                                                                    phase:
-                                                                                        BundlePullPhase::AwaitingBundle {
-                                                                                            req_wire: payload,
-                                                                                            last_req_sent: tokio::time::Instant::now(),
-                                                                                            attempts: 0,
-                                                                                        },
-                                                                                    lr_wire,
-                                                                                    last_lr_sent,
-                                                                                    last_progress,
-                                                                                },
-                                                                            );
-                                                                            if let Some(sink) = events_tx.as_ref() {
-                                                                                sink.note_pq_bundle_pull_requested();
-                                                                            }
-                                                                            info!(
-                                                                                peer = %hex::encode(peer),
-                                                                                link_id = %hex::encode(link_id),
-                                                                                "A3b: Link up → PQ-bundle requested"
-                                                                            );
-                                                                        }
-                                                                        None => {
-                                                                            warn!(?from,
-                                                                                link_id = %hex::encode(lp.link_id),
-                                                                                "A3b: LP verify failed — bundle pull aborted");
-                                                                            emit(&events_tx, NodeEvent::PqBundleFailed {
-                                                                                dest_hash: peer,
-                                                                                reason: "LP rejected".to_string(),
-                                                                            });
-                                                                        }
-                                                                    }
-                                                                    }
-                                                                    }
-                                                                } else {
-                                                                    tracing::debug!(?from,
-                                                                        "LP без pending_links match, игнор");
-                                                                }
-                                                            }
-                                                            IncomingPacket::Proof(proof) => {
-                                                                if let Some(outcome) =
-                                                                    handle_incoming_proof(&proof, &store, &path_table)
-                                                                {
-                                                                    if let Some(send_id) = outcome.send_id {
-                                                                        emit(&events_tx, NodeEvent::SendReceipt {
-                                                                            send_id,
-                                                                            status: SendStatus::Delivered { kind: outcome.kind },
-                                                                        });
-                                                                    }
-                                                                }
-                                                            }
-                                                            IncomingPacket::PreauthFragment(frag) => {
-                                                                // S6-A4c: pre-Link PQ-handshake. Реассемблим
-                                                                // через guard (DoS-cap+TTL); на Complete →
-                                                                // respond (responder) / finish (initiator) →
-                                                                // регистрируем 64B hybrid-base как Link-сессию.
-                                                                let now = clock.now();
-                                                                let my_delivery = my_lxmf_dest.hash;
-                                                                let my_prop =
-                                                                    my_propagation_dest.as_ref().map(|d| d.hash);
-                                                                let dispatch = pq_link_state.on_fragment(
-                                                                    &frag, from, now, &me,
-                                                                    |lr| {
-                                                                        lr.destination_hash == my_delivery
-                                                                            || my_prop == Some(lr.destination_hash)
-                                                                    },
-                                                                );
-                                                                match dispatch {
-                                                                    crate::pq_link::PqDispatch::RespondAndEstablish {
-                                                                        link_id, base, framed_lp_fragments, matched_dest,
-                                                                    } => {
-                                                                        // A4c-followup: тег сессии по тому, какой
-                                                                        // наш destination matched в LR. Propagation-
-                                                                        // Link демуксится иначе (handlers.rs:835 —
-                                                                        // 0xC0-batch ingest vs delivery-decrypt),
-                                                                        // потому хардкод Delivery ронял бы prop-трафик.
-                                                                        let target_kind = if my_prop == Some(matched_dest) {
-                                                                            link_state::LinkTargetKind::Propagation
-                                                                        } else {
-                                                                            link_state::LinkTargetKind::Delivery
-                                                                        };
-                                                                        let pq_evicted = link_registry.insert(
-                                                                            link_state::LinkSession {
-                                                                            link_id,
-                                                                            derived_key: base,
-                                                                            role: link_state::LinkRole::Responder,
-                                                                            target_kind,
-                                                                            state: link_state::LinkState::Active,
-                                                                            activated_at: now,
-                                                                            last_inbound: now,
-                                                                            last_keepalive_sent: None,
-                                                                            verified_identity: None,
-                                                                            rtt: None,
-                                                                            // PQ-Link: dup-защита LR живёт в
-                                                                            // preauth_guard (Replayed), LP-wire
-                                                                            // не храним.
-                                                                            responder_lp_wire: None,
-                                                                        });
-                                                                        // `LINK-COUNT-UNCAPPED`: PQ-preauth —
-                                                                        // ВТОРАЯ дверь к непрошеной responder-
-                                                                        // сессии, и она тоже неаутентифицирована.
-                                                                        // Пропустить уборку здесь значило бы
-                                                                        // оставить ровно ту же утечку
-                                                                        // `resource_links`, что чинит слайс:
-                                                                        // реестр стоял бы в потолке, а карта
-                                                                        // росла бы дальше.
-                                                                        if let Some(ev) = pq_evicted {
-                                                                            if let Some(sink) = events_tx.as_ref() {
-                                                                                sink.note_responder_link_evicted();
-                                                                            }
-                                                                            forget_link_satellites(
-                                                                                &ev.link_id,
-                                                                                &mut resource_links,
-                                                                                &mut bundle_served,
-                                                                                &mut sync_links,
-                                                                                &mut tracked_uploads,
-                                                                                &mut ratchet_registry,
-                                                                                &store,
-                                                                                &events_tx,
-                                                                                "responder cap eviction",
-                                                                            );
-                                                                        }
-                                                                        // R4b-integ symmetry: пир может слать
-                                                                        // Resource поверх этого PQ-Link'а.
-                                                                        if let Some(dk) =
-                                                                            link_registry.derived_key(&link_id)
-                                                                        {
-                                                                            resource_links
-                                                                                .entry(link_id)
-                                                                                .or_insert_with(|| {
-                                                                                    ResourceLinkContext::new(
-                                                                                        dk, link_id,
-                                                                                        crate::events::LinkRole::Responder,
-                                                                                    )
-                                                                                });
-                                                                        }
-                                                                        for f in framed_lp_fragments {
-                                                                            if let Err(e) =
-                                                                                transport.send_to(from, f).await
-                                                                            {
-                                                                                tracing::debug!(error = %e, ?from,
-                                                                                    "PQ-LP fragment send_to failed");
-                                                                            }
-                                                                        }
-                                                                        info!(
-                                                                            link_id = %hex::encode(link_id),
-                                                                            peer = ?from,
-                                                                            "S6-A4c: PQ-Link established (responder)"
-                                                                        );
-                                                                        emit(&events_tx, NodeEvent::LinkEstablished {
-                                                                            link_id,
-                                                                            role: crate::events::LinkRole::Responder,
-                                                                        });
-                                                                    }
-                                                                    crate::pq_link::PqDispatch::FinishAndEstablish {
-                                                                        link_id, dest_hash, base, rtt,
-                                                                    } => {
-                                                                        let _ = link_registry.insert(link_state::LinkSession {
-                                                                            link_id,
-                                                                            derived_key: base,
-                                                                            role: link_state::LinkRole::Initiator,
-                                                                            target_kind:
-                                                                                link_state::LinkTargetKind::Delivery,
-                                                                            state: link_state::LinkState::Active,
-                                                                            activated_at: now,
-                                                                            last_inbound: now,
-                                                                            last_keepalive_sent: None,
-                                                                            verified_identity: None,
-                                                                            rtt,
-                                                                            responder_lp_wire: None,
-                                                                        });
-                                                                        // RNS-C2-S3b (LRRTT, Link.py:440): initiator
-                                                                        // знает handshake-RTT ⇒ шлёт его responder'у
-                                                                        // (питает его Resource-ретрансмиссию). rtt
-                                                                        // уже в нашей сессии (поле выше).
-                                                                        // `PKT-F6b`: тот же хелпер, что у четырёх
-                                                                        // классических сайтов — здесь он был
-                                                                        // инлайном и оставался единственной живой
-                                                                        // копией механизма на мёртвой ветке.
-                                                                        if let Some(rtt) = rtt {
-                                                                            note_and_send_link_rtt(
-                                                                                &mut link_registry,
-                                                                                &transport,
-                                                                                link_id,
-                                                                                rtt,
-                                                                            )
-                                                                            .await;
-                                                                        }
-                                                                        if let Some(dk) =
-                                                                            link_registry.derived_key(&link_id)
-                                                                        {
-                                                                            resource_links
-                                                                                .entry(link_id)
-                                                                                .or_insert_with(|| {
-                                                                                    ResourceLinkContext::new(
-                                                                                        dk, link_id,
-                                                                                        crate::events::LinkRole::Initiator,
-                                                                                    )
-                                                                                });
-                                                                        }
-                                                                        info!(
-                                                                            link_id = %hex::encode(link_id),
-                                                                            dest = %hex::encode(dest_hash),
-                                                                            "S6-A4c: PQ-Link established (initiator)"
-                                                                        );
-                                                                        emit(&events_tx, NodeEvent::LinkEstablished {
-                                                                            link_id,
-                                                                            role: crate::events::LinkRole::Initiator,
-                                                                        });
-                                                                    }
-                                                                    crate::pq_link::PqDispatch::Pending => {}
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            _ = deadline_fut => {
-                                                info!("node-loop window elapsed");
-                                                return Ok(());
-                                            }
-
-                                            _ = cancel_fut => {
-                                                info!("node-loop shutdown requested");
-                                                return Ok(());
+                                            Err(e) => {
+                                                warn!(error = %e,
+                                                    link_id = %hex::encode(link_id),
+                                                    "ratchet on_link_message failed");
                                             }
                                         }
+                                    } else {
+                                        tracing::debug!(
+                                            link_id = %hex::encode(link_id),
+                                            "ratchet-data на Link без derived_key, игнор"
+                                        );
+                                    }
+                                } else if is_resource_context(data.context)
+                                    && resource_links.contains_key(&link_id)
+                                {
+                                    // ANNOUNCE-A5: признак снимаем ДО
+                                    // разбора — завершающая часть
+                                    // бандла удаляет запись
+                                    // `bundle_pulls` ниже, и проверка
+                                    // после неё выпустила бы наружу
+                                    // ровно один progress = 1.0, то
+                                    // есть мигающий прогресс-бар
+                                    // вместо ни одного.
+                                    let is_bundle_link =
+                                        bundle_pulls.contains_key(&link_id);
+                                    let rctx =
+                                        resource_links.get_mut(&link_id).unwrap();
+                                    // RNS-C2-S3b: освежить link-RTT до route'а —
+                                    // входящий ADV создаёт receiver с адаптивным
+                                    // part-rtx-таймаутом (если LRRTT уже пришёл).
+                                    rctx.set_rtt(link_registry.rtt(&link_id));
+                                    // PKT-F1: та же политика стуков, что в tick'е —
+                                    // здесь она решает, оставлять ли TIME_WAIT-след
+                                    // после сборки.
+                                    rctx.set_proof_knocks(
+                                        config.resource.proof_knocks,
+                                    );
+                                    let r = rctx.on_link_packet(
+                                        data.context,
+                                        &data.encrypted_token,
+                                        clock.unix_secs_f64(),
+                                    );
+                                    if r.proof_echo {
+                                        if let Some(sink) = &events_tx {
+                                            sink.note_resource_proof_echo();
+                                        }
+                                    }
+                                    // PKT-F20: оконные REQ рождаются здесь
+                                    // (ход приёма), таймаутные — в тике.
+                                    if let Some(sink) = &events_tx {
+                                        sink.note_resource_arq(
+                                            0, r.window_requests, 0,
+                                        );
+                                        if r.rejected_any {
+                                            sink.note_resource_tx_rejected();
+                                        }
+                                    }
+                                    link_registry.note_inbound(
+                                        &link_id, clock.now(),
+                                    );
+                                    // SIM-FIND-13-S3: по этой подтяжке приехали
+                                    // байты (ADV либо part) ⇒ передача жива, и
+                                    // тишину отсчитываем заново. Именно здесь, а
+                                    // не в арме собранного бандла: смысл правки —
+                                    // не убивать ИДУЩУЮ передачу.
+                                    if is_bundle_link {
+                                        if let Some(bp) =
+                                            bundle_pulls.get_mut(&link_id)
+                                        {
+                                            bp.note_progress(
+                                                tokio::time::Instant::now(),
+                                            );
+                                        }
+                                    }
+                                    for (ctx, payload) in r.sends {
+                                        let pkt = DataPacket::new_for_link(
+                                            link_id, payload, ctx,
+                                        );
+                                        transport.broadcast(pkt.to_bytes()).await;
+                                    }
+                                    // PKT-F8: получатель сдался и прислал
+                                    // RESOURCE_RCL. Раньше отправитель молча
+                                    // исчезал, и «отправляется» висело до
+                                    // смерти Link'а (STALE_TIME, 720 с), а при
+                                    // живом keepalive — вовсе бессрочно. Исход
+                                    // тот же, что у таймаута (PKT-F9: провал
+                                    // попытки, не приговор строке очереди).
+                                    if let Some((sid, oid)) = r.rejected {
+                                        fail_upload_attempt(
+                                            &store,
+                                            &events_tx,
+                                            oid,
+                                            sid,
+                                            "Resource rejected by receiver (RCL)",
+                                            "Receiver gave up on the transfer",
+                                        );
+                                    }
+                                    if let Some(raw) = r.completed_lxmf {
+                                        // ANNOUNCE-A3b: ответ на наш запрос
+                                        // PQ-бандла — не LXMF и не конверт.
+                                        // Решает КОНТЕКСТ, а не содержимое:
+                                        // бандл принимается, только если на
+                                        // этом Link'е его запрашивали (тогда же
+                                        // известен адрес для проверки), и лишь
+                                        // потом смотрим форму. Одного тега
+                                        // `0xC1` мало — подписанный LXMF
+                                        // начинается со случайного байта
+                                        // `destination_hash`, и каждое 256-е
+                                        // сообщение уехало бы не в ту ветку.
+                                        // S4: части две, и обе приезжают по
+                                        // ЭТОМУ Link'у. Часть Б — не «ещё один
+                                        // бандл», а вторая половина того же
+                                        // знакомства, поэтому запись подтяжки
+                                        // живёт до неё.
+                                        let is_part_a =
+                                            is_pq_bundle_part_a_payload(&raw);
+                                        let is_part_b =
+                                            is_pq_bundle_part_b_payload(&raw);
+                                        let awaited_peer = bundle_pulls
+                                            .get(&link_id)
+                                            .map(|p| p.peer)
+                                            .filter(|_| is_part_a || is_part_b);
+                                        if let Some(peer) = awaited_peer {
+                                            if is_part_b {
+                                                // Пре-ключ — последнее, что нам
+                                                // от пира нужно.
+                                                bundle_pulls.remove(&link_id);
+                                            }
+                                            let bind_result = if is_part_a {
+                                                bind_verified_part_a(
+                                                    &raw, peer,
+                                                    &mut path_table, &store,
+                                                    clock.unix_ms_i64(),
+                                                )
+                                            } else {
+                                                bind_verified_part_b(
+                                                    &raw, peer,
+                                                    &path_table, &store,
+                                                    clock.unix_ms_i64(),
+                                                )
+                                            };
+                                            match bind_result {
+                                                Ok(()) => {
+                                                    if let Some(sink) = events_tx.as_ref() {
+                                                        sink.note_pq_bundle_pull_bound();
+                                                    }
+                                                    info!(
+                                                        peer = %hex::encode(peer),
+                                                        link_id = %hex::encode(link_id),
+                                                        "A3b: PQ-bundle verified against the address → peer is PQ-bound"
+                                                    );
+                                                    emit(
+                                                        &events_tx,
+                                                        if is_part_a {
+                                                            NodeEvent::PqBundleBound {
+                                                                dest_hash: peer,
+                                                            }
+                                                        } else {
+                                                            NodeEvent::PqPrekeyBound {
+                                                                dest_hash: peer,
+                                                            }
+                                                        },
+                                                    );
+                                                    resume_send_after_bundle(
+                                                        peer,
+                                                        &me,
+                                                        &mut ratchet_registry,
+                                                        &transport,
+                                                        &mut pending_ratchet_links,
+                                                        &mut bundle_pulls,
+                                                        &mut pending_secure_send,
+                                                        &mut pending_secure_establish,
+                                                        &events_tx,
+                                                        &mut store,
+                                                        &path_table,
+                                                    )
+                                                    .await;
+                                                    // S4: часть Б — В ФОНЕ, ПОКА
+                                                    // ПИР ЕЩЁ ЗДЕСЬ. Отложить её
+                                                    // «до надобности» нельзя:
+                                                    // нужна она ровно тогда,
+                                                    // когда адресат уже
+                                                    // недостижим, а тянуть можно
+                                                    // только у присутствующего.
+                                                    // Отправку это не
+                                                    // задерживает — сессия уже
+                                                    // поднята выше.
+                                                    //
+                                                    // `BUNDLE-B-LAZY-PULL`: но
+                                                    // «пока пир здесь» — это ответ
+                                                    // на вопрос КОГДА, а не КОМУ.
+                                                    // Часть Б нужна тому, кто
+                                                    // СОБИРАЕТСЯ писать: конверт
+                                                    // печатает отправитель, и
+                                                    // единственный потребитель
+                                                    // хранимого пре-ключа —
+                                                    // `offline_target`. Тот, кто
+                                                    // подтянул бандл лишь чтобы
+                                                    // проверить подпись
+                                                    // входящего, платил 4963 Б за
+                                                    // байты, которые не прочтёт
+                                                    // никогда. Гейт —
+                                                    // `prekey_wanted`.
+                                                    //
+                                                    // `PREKEY-WANTED-NEVER-EXPIRES`:
+                                                    // и намерение это со сроком
+                                                    // годности —
+                                                    // `PREKEY_WANTED_TTL_MS`. Сюда
+                                                    // приходят и по чужому поводу
+                                                    // (входящий handshake тянет
+                                                    // часть А `ToVerify`), и без
+                                                    // срока пир, которому мы писали
+                                                    // однажды, платил бы за часть Б
+                                                    // при каждой такой привязке.
+                                                    // Ось времени — `now_ms()`, та
+                                                    // же, которой отметку СТАВИТ
+                                                    // `note_prekey_intent`: под
+                                                    // `Clock::virtual_paused`
+                                                    // `clock` идёт по своей шкале, и
+                                                    // сравнение вышло бы между
+                                                    // разными часами.
+                                                    let prekey_wanted = is_part_a
+                                                        && store
+                                                            .prekey_wanted_is_set(
+                                                                peer,
+                                                                min_store::now_ms(),
+                                                                PREKEY_WANTED_TTL_MS,
+                                                            )
+                                                            .unwrap_or(false);
+                                                    if is_part_a && !prekey_wanted {
+                                                        // Подтяжка КОНЧЕНА: часть А
+                                                        // — всё, что нам было
+                                                        // нужно. Без снятия записи
+                                                        // слот остаётся в
+                                                        // `AwaitingBundle`, и S3
+                                                        // повторяет запрос до
+                                                        // `PQ_BUNDLE_PULL_TTL` —
+                                                        // замер поймал ровно это:
+                                                        // `pq_pull_timeout_transfer`
+                                                        // 0 → 1 и лишние
+                                                        // `ctx.pq_bundle_req`.
+                                                        // `resume_send_after_bundle`
+                                                        // снимает её только под
+                                                        // ждущую отправку, а у
+                                                        // проверяющей стороны её
+                                                        // нет по определению.
+                                                        bundle_pulls.remove(&link_id);
+                                                        debug!(
+                                                            peer = %hex::encode(peer),
+                                                            "BUNDLE-B-LAZY-PULL: часть Б не запрошена — писать этому пиру мы не собираемся",
+                                                        );
+                                                    }
+                                                    if prekey_wanted {
+                                                        if let Some(dk) =
+                                                            link_registry
+                                                                .derived_key(&link_id)
+                                                        {
+                                                            let req = seal_split_request(
+                                                                &peer,
+                                                                PqBundleWant::Prekey,
+                                                                &link_id,
+                                                                crate::events::LinkRole::Initiator,
+                                                                &dk,
+                                                            );
+                                                            let pkt = DataPacket::new_for_link(
+                                                                link_id,
+                                                                req.clone(),
+                                                                min_packet::CONTEXT_PQ_BUNDLE_REQ,
+                                                            );
+                                                            transport
+                                                                .broadcast(pkt.to_bytes())
+                                                                .await;
+                                                            // Запись подтяжки заводим ЗАНОВО: `resume_send_after_bundle`
+                                                            // выше уже снял прежнюю — для него подтяжка кончилась,
+                                                            // сессия поднята. Часть Б ждём той же машинерией повтора,
+                                                            // что и часть А (S3); `lr_wire` пуст намеренно — ре-send LR
+                                                            // живёт только в фазе `AwaitingLinkProof`, а мы уже на
+                                                            // установленном Link'е.
+                                                            let now_b = tokio::time::Instant::now();
+                                                            bundle_pulls.insert(
+                                                                link_id,
+                                                                BundlePull {
+                                                                    peer,
+                                                                    want: PqBundleWant::Prekey,
+                                                                    created_at: now_b,
+                                                                    phase: BundlePullPhase::AwaitingBundle {
+                                                                        req_wire: req,
+                                                                        last_req_sent: now_b,
+                                                                        attempts: 0,
+                                                                    },
+                                                                    lr_wire: Vec::new(),
+                                                                    last_lr_sent: now_b,
+                                                                    last_progress: now_b,
+                                                                },
+                                                            );
+                                                            debug!(
+                                                                peer = %hex::encode(peer),
+                                                                link_id = %hex::encode(link_id),
+                                                                "S4: часть А привязана → часть Б запрошена в фоне"
+                                                            );
+                                                        } else {
+                                                            // Ключа нет ⇒ Link уже
+                                                            // не наш: часть Б
+                                                            // приедет при
+                                                            // следующей встрече,
+                                                            // офлайн-путь до тех
+                                                            // пор fail-closed.
+                                                            bundle_pulls.remove(&link_id);
+                                                        }
+                                                    }
+                                                    // ANNOUNCE-A5: шифровать
+                                                    // теперь есть чем — выпускаем
+                                                    // придержанные отправки
+                                                    // этому адресату (kp_req,
+                                                    // Welcome, app-сообщения
+                                                    // группы). Порядок сохранён.
+                                                    if let Some(queued) =
+                                                        blocked_sends.remove(&peer)
+                                                    {
+                                                        // Берём проверенную
+                                                        // identity ОТКУДА УГОДНО
+                                                        // (RAM либо диск): у пира
+                                                        // без прежней записи в
+                                                        // path-table привязка
+                                                        // легла только в store, и
+                                                        // чтение из RAM молча
+                                                        // выбросило бы очередь.
+                                                        let bound_pub =
+                                                            crate::pq_bundle_session::bound_identity(
+                                                                &peer, &path_table, Some(&store),
+                                                            );
+                                                        if let Some(bp) = bound_pub {
+                                                            let n = queued.len();
+                                                            for wire in queued {
+                                                                send_opportunistic(
+                                                                    &transport, peer, &bp,
+                                                                    &wire,
+                                                                    &mut blocked_sends,
+                                                                    &events_tx,
+                                                                )
+                                                                .await;
+                                                            }
+                                                            info!(
+                                                                peer = %hex::encode(peer),
+                                                                count = n,
+                                                                "A5: придержанные отправки выпущены после привязки"
+                                                            );
+                                                        }
+                                                    }
+                                                    // ANNOUNCE-A5: личность
+                                                    // доказана — разбираем
+                                                    // придержанное сообщение
+                                                    // этого отправителя заново.
+                                                    // Именно здесь окупается
+                                                    // придерживание: у групповой
+                                                    // меты и app-сообщений
+                                                    // повтора нет, и без
+                                                    // повторного разбора первое
+                                                    // сообщение от каждого
+                                                    // нового собеседника
+                                                    // терялось бы навсегда.
+                                                    replay_held_inbound(
+                                                        clock, peer,
+                                                        awaiting_sender_bundle
+                                                            .take(&peer),
+                                                        &me, &path_table,
+                                                        &mut store, &transport,
+                                                        &events_tx,
+                                                        &mut group_registry,
+                                                        &mut blocked_sends,
+                                                        background_delivery,
+                                                    )
+                                                    .await;
+                                                }
+                                                Err(e) => {
+                                                    warn!(
+                                                        peer = %hex::encode(peer),
+                                                        error = %e,
+                                                        "A3b: PQ-bundle rejected"
+                                                    );
+                                                    // ANNOUNCE-A6 S5
+                                                    // (`ANNOUNCE-A5-COREONLY-TOFU`):
+                                                    // бандл ПРИЕХАЛ и не сошёлся с
+                                                    // адресом — это доказательство,
+                                                    // что core-ключи в нашей записи
+                                                    // этому адресу не принадлежат.
+                                                    // Забываем непроверенную запись,
+                                                    // чтобы слот достался следующей
+                                                    // визитке: иначе первая же
+                                                    // подделка запирала пира до
+                                                    // истечения TTL пути, а каждая
+                                                    // отправка упиралась в этот же
+                                                    // отказ. Только AddressMismatch:
+                                                    // таймаут или битый Link ничего
+                                                    // не доказывают, и по ним
+                                                    // выбрасывать запись нельзя.
+                                                    // Проверенную (hybrid) запись
+                                                    // не тронет и это — условие
+                                                    // стоит в SQL.
+                                                    if matches!(
+                                                        e,
+                                                        BundleBindError::Verify(
+                                                            min_ratchet::pq_bundle::PqBundleError::AddressMismatch
+                                                        )
+                                                    ) {
+                                                        match store.known_dest_forget_unverified(peer) {
+                                                            Ok(true) => {
+                                                                path_table.remove(&peer);
+                                                                warn!(
+                                                                    peer = %hex::encode(peer),
+                                                                    "A6: непроверенная запись опровергнута бандлом — забыта, слот открыт следующей визитке"
+                                                                );
+                                                            }
+                                                            Ok(false) => {}
+                                                            Err(err) => warn!(error = %err,
+                                                                "A6: не удалось забыть опровергнутую запись"),
+                                                        }
+                                                    }
+                                                    emit(&events_tx,
+                                                        NodeEvent::PqBundleFailed {
+                                                            dest_hash: peer,
+                                                            reason: e.to_string(),
+                                                        });
+                                                }
+                                            }
+                                        }
+                                        // P2-A: Resource поверх Propagation-link
+                                        // несёт opaque envelope (0xC0), НЕ LXMF —
+                                        // роутим в propagation-очередь (нода
+                                        // decrypt НЕ может), не parse'я как LXMF.
+                                        else if raw.first()
+                                            == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
+                                            && link_registry
+                                                .get(&link_id)
+                                                .map(|s| s.target_kind)
+                                                == Some(link_state::LinkTargetKind::Propagation)
+                                        {
+                                            let policy = propagation_gate
+                                                .for_uploader(link_registry.verified_identity(&link_id));
+                                            let ingest = crate::propagation::ingest_propagation_envelope(
+                                                &store, &raw, clock.unix_ms_i64(), policy,
+                                            );
+                                            tracing::info!(
+                                                outcome = ?ingest,
+                                                "P2-A: propagation envelope via Resource ingested (opaque)"
+                                            );
+                                            // `PKT-F10b-UPLOAD-REJECT-SILENT`: живой
+                                            // прод-путь заливки. Resource-proof выше
+                                            // честен (байты приняты), но он про
+                                            // транспорт; принял ли конверт ПРИКЛАДНОЙ
+                                            // слой — отдельный ответ, и до этой правки
+                                            // его не было вовсе.
+                                            if let Some(verdict) = ingest.verdict() {
+                                                send_upload_verdict(
+                                                    &link_registry, &transport,
+                                                    link_id, verdict,
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                        // `PKT-F12-mtu-policy`: длинное 1-1 тело,
+                                        // приехавшее Resource'ом поверх ЭТОГО же
+                                        // secure-Link'а. Внутри — MLS-шифротекст,
+                                        // то есть криптокласс тот же, что у
+                                        // single-packet: длинный текст НЕ едет
+                                        // слабее короткого (`PQ-BODY-1 P1b`).
+                                        //
+                                        // Демукс решает КОНТЕКСТ — на этом Link'е
+                                        // стоит MLS-сессия, — а тег `0xC5` лишь
+                                        // подтверждает форму. Наоборот было бы
+                                        // повторением `BUG-ENVELOPE-PREFIX-
+                                        // COLLISION`: подписанный LXMF начинается
+                                        // со случайного байта, и «сниффинг по
+                                        // первому байту» уводил бы часть
+                                        // сообщений не в ту ветку.
+                                        else if ratchet_registry
+                                            .dest_for_link(&link_id)
+                                            .is_some()
+                                            && crate::ratchet_session::unwrap_secure_resource(&raw)
+                                                .is_some()
+                                        {
+                                            let ct = crate::ratchet_session::unwrap_secure_resource(&raw)
+                                                .expect("проверено условием ветки");
+                                            let rhash_hex =
+                                                r.completed_rhash_hex.clone();
+                                            let res = ratchet_registry
+                                                .on_resource_app_message(
+                                                    link_id, ct, &mut store,
+                                                );
+                                            match res {
+                                                Ok(actions) => {
+                                                    let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> = Vec::new();
+                                                    for a in actions {
+                                                        // `dispatch_app` отдаёт
+                                                        // ровно `DecryptedApp`;
+                                                        // остальное — не наш арм.
+                                                        if let RatchetAction::DesyncDetected {
+                                                            dest_hash,
+                                                            peer_credential_pk,
+                                                            own_epoch,
+                                                            peer_epoch,
+                                                        } = &a
+                                                        {
+                                                            emit_session_desync(
+                                                                &events_tx,
+                                                                *dest_hash,
+                                                                peer_credential_pk.clone(),
+                                                                *own_epoch,
+                                                                *peer_epoch,
+                                                            );
+                                                        }
+                                                        if let RatchetAction::DecryptedApp {
+                                                            dest_hash: peer_dest,
+                                                            plaintext,
+                                                        } = a
+                                                        {
+                                                            ingest_secure_app_body(
+                                                                clock,
+                                                                &plaintext,
+                                                                peer_dest,
+                                                                rhash_hex.clone(),
+                                                                &me,
+                                                                &path_table,
+                                                                &mut store,
+                                                                &transport,
+                                                                &events_tx,
+                                                                &mut group_registry,
+                                                                &mut blocked_sends,
+                                                                background_delivery,
+                                                                &mut pending_acks,
+                                                            )
+                                                            .await;
+                                                        }
+                                                    }
+                                                    if !pending_acks.is_empty() {
+                                                        let (st, reg) =
+                                                            send_delivery_acks(
+                                                                pending_acks,
+                                                                clock,
+                                                                &me,
+                                                                store,
+                                                                ratchet_registry,
+                                                                &link_registry,
+                                                                &transport,
+                                                            )
+                                                            .await;
+                                                        store = st;
+                                                        ratchet_registry = reg;
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    // Байты доехали, а открыть их
+                                                    // нечем (чужая эпоха MLS,
+                                                    // сессия пересоздана). Молчать
+                                                    // нельзя: отправитель уже
+                                                    // получил Resource-proof.
+                                                    warn!(
+                                                        error = %e,
+                                                        link_id = %hex::encode(link_id),
+                                                        "PKT-F12-mtu-policy: secure-resource decrypt failed"
+                                                    );
+                                                }
+                                            }
+                                        } else {
+                                        // P3-D: PQ офлайн-конверт (0xC0),
+                                        // доставленный delivery-леном (P2-A.2), —
+                                        // адресован НАМ. Открываем статич. ML-KEM
+                                        // dk + долговременным X25519 → LXMF-wire.
+                                        // `ver=4` (PKT-F10b) открывается тем же
+                                        // кодом: штамп оплачивал вход на ноду, а
+                                        // получателю он не нужен и в AEAD не входит.
+                                        // Иначе это обычный LXMF-Resource (as-is).
+                                        let lxmf_owned: Option<Vec<u8>> = if raw
+                                            .first()
+                                            == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
+                                            && raw.get(1).is_some_and(|v| {
+                                                min_ratchet::offline_envelope::is_offline_envelope_version(*v)
+                                            })
+                                        {
+                                            match min_ratchet::offline_envelope::open_offline_envelope(
+                                                &me, &offline_dk, &raw,
+                                            ) {
+                                                Ok((_dest, body)) => {
+                                                    tracing::info!(
+                                                        body_len = body.len(),
+                                                        "P3-D: PQ offline envelope (ver=3) opened → LXMF"
+                                                    );
+                                                    Some(body)
+                                                }
+                                                Err(e) => {
+                                                    warn!(error = %e,
+                                                        "P3-D: open_offline_envelope failed, drop");
+                                                    None
+                                                }
+                                            }
+                                        } else {
+                                            Some(raw)
+                                        };
+                                        // MSGR-ATTACH-progress receiver-bar:
+                                        // Resource-path → выдать rhash_hex
+                                        // в LxmfOutcome (UI матчит против
+                                        // ResourceReceiveProgress).
+                                        if let Some(lxmf_bytes) = lxmf_owned {
+                                        let rhash_hex = r.completed_rhash_hex.clone();
+                                        if let Some(lxmf) =
+                                            crate::handlers::ingest_link_lxmf(
+                                                clock,
+                                                &lxmf_bytes, &path_table, Some(&store),
+                                                &me, background_delivery,
+                                                rhash_hex,
+                                            )
+                                        {
+                                            // `A5-OPPORTUNISTIC-HOLD-LIMITS`:
+                                            // отправителя нечем проверить —
+                                            // придерживаем ровно так же, как
+                                            // одиночный пакет. Наверх этот
+                                            // исход не отдаём: тело у него
+                                            // срезано SEC-5, и пользователь
+                                            // увидел бы пустой пузырь.
+                                            if lxmf.needs_bundle {
+                                                let held = awaiting_sender_bundle.hold(
+                                                    lxmf.source_hash,
+                                                    lxmf_bytes.clone(),
+                                                    tokio::time::Instant::now(),
+                                                );
+                                                if held != crate::held_inbound::HoldOutcome::Held {
+                                                    if let Some(sink) = &events_tx {
+                                                        sink.note_held_inbound_refused(held);
+                                                    }
+                                                    warn!(
+                                                        source = %hex::encode(lxmf.source_hash),
+                                                        ?held,
+                                                        "A5-HOLD: Resource-over-Link НЕ придержан — \
+                                                         сообщение ПОТЕРЯНО"
+                                                    );
+                                                }
+                                            } else {
+                                            let relay_pkts =
+                                                prepare_relay_packets(clock, &lxmf, &store, &me);
+                                            let consumed = handle_incoming_group_meta(
+                                                clock,
+                                                &events_tx,
+                                                &mut store,
+                                                &me,
+                                                &transport,
+                                                &path_table,
+                                                &mut group_registry,
+                                                &lxmf,
+                                                &mut blocked_sends,
+                                            )
+                                            .await;
+                                            if !consumed {
+                                                // FT-net4 bug-2/7: Resource-over-
+                                                // Link вложение спулилось (locked-
+                                                // DEK, фон) ⇒ нотиф вместо
+                                                // LxmfReceived (drain на unlock).
+                                                if let Some(src) = lxmf.spooled_sender {
+                                                    emit(&events_tx,
+                                                        NodeEvent::BackgroundMessageSpooled {
+                                                            source_hash: src,
+                                                        });
+                                                } else {
+                                                    emit_lxmf_or_apply_receipt(
+                                                        clock,
+                                                        &events_tx, &store, &me, lxmf,
+                                                    );
+                                                }
+                                            }
+                                            broadcast_relay_packets(
+                                                relay_pkts, &transport,
+                                            )
+                                            .await;
+                                            }
+                                        }
+                                        }
+                                        }
+                                    }
+                                    if let Some((sid, oid)) = r.delivered {
+                                        // `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`:
+                                        // Resource-proof доказывает, что байты
+                                        // приняла ДРУГАЯ СТОРОНА ЛИНКА. На прямом
+                                        // 1-1 пути другая сторона и есть адресат,
+                                        // и proof — настоящая доставка. На заливке
+                                        // это propagation-нода: она приняла
+                                        // транспорт, а прикладной исход скажет
+                                        // вердиктом (`apply_upload_verdict`).
+                                        // Различитель — `tracked_uploads`, куда
+                                        // строка попадает ТОЛЬКО при
+                                        // `pl.to_propagation_node`.
+                                        let is_upload_to_node =
+                                            tracked_uploads.contains_key(&link_id);
+                                        resource_links.remove(&link_id);
+                                        if is_upload_to_node {
+                                            debug!(
+                                                send_id = %sid,
+                                                outbox_id = oid,
+                                                link_id = %hex::encode(link_id),
+                                                "заливка доехала до ноды транспортно; исход ждём вердиктом"
+                                            );
+                                        } else {
+                                            if let Err(e) = store
+                                                .outbox_mark_delivered(
+                                                    oid,
+                                                    min_store::outbox::ProofKind::Lxmf,
+                                                )
+                                            {
+                                                warn!(error = %e, outbox_id = oid,
+                                                    "outbox_mark_delivered (resource) failed");
+                                            }
+                                            emit(&events_tx, NodeEvent::SendReceipt {
+                                                send_id: sid,
+                                                status: SendStatus::Delivered {
+                                                    kind: min_packet::ProofKind::Lxmf,
+                                                },
+                                            });
+                                        }
+                                    }
+                                    // P2-A.2 delete-on-proof: Resource-proof
+                                    // получателя на delivery-конверт → удаляем
+                                    // хранимую запись (не раньше). Отдельный
+                                    // канал от `delivered` (нет outbox-строки).
+                                    if let Some(tid) = r.delivered_delivery {
+                                        match store.propagation_delete(&tid) {
+                                            Ok(removed) => info!(
+                                                tid = %hex::encode(&tid),
+                                                removed,
+                                                link_id = %hex::encode(link_id),
+                                                "P2-A.2: delivery proven → propagation entry deleted"
+                                            ),
+                                            Err(e) => warn!(error = %e,
+                                                tid = %hex::encode(&tid),
+                                                "P2-A.2: propagation_delete after proof failed"),
+                                        }
+                                        // `PKT-F10d` G1: контекст сносим, только
+                                        // если на Link'е ничего не осталось.
+                                        // Пуш поднимает Link на КАЖДЫЙ конверт, и
+                                        // безусловный remove был там верен; синк
+                                        // отдаёт по одному Link'у сколько
+                                        // попросили, и первый же proof уносил бы
+                                        // остальные передачи вместе с приёмной
+                                        // половиной контекста.
+                                        let done = resource_links
+                                            .get(&link_id)
+                                            .map(|c| !c.has_pending_transfers())
+                                            .unwrap_or(true);
+                                        if done {
+                                            resource_links.remove(&link_id);
+                                        }
+                                    }
+                                    // MSGR-ATTACH-progress: эмит после каждого REQ-батча.
+                                    if let Some((sid, p)) = r.progress {
+                                        emit(&events_tx,
+                                            NodeEvent::ResourceSendProgress {
+                                                send_id: sid, progress: p,
+                                            });
+                                    }
+                                    // MSGR-ATTACH-progress-rx: эмит после каждого
+                                    // продвигающего part'а. UI ключует placeholder
+                                    // по rhash_hex.
+                                    //
+                                    // ANNOUNCE-A5: подтяжка PQ-бандла едет тем же
+                                    // Resource'ом (6.9 КБ = 17 частей), но это не
+                                    // пользовательская передача — как и сами
+                                    // `PqBundleBound`/`PqBundleFailed`, она не
+                                    // имеет FFI-зеркала (A3b). До слима бандл
+                                    // тянули редко, после — при КАЖДОМ первом
+                                    // контакте, и UI рисовал бы фантомный
+                                    // прогресс-бар «принимаю файл» на каждого
+                                    // нового собеседника.
+                                    if let Some((rh, p)) = r.incoming_progress {
+                                        if !is_bundle_link {
+                                            emit(&events_tx,
+                                                NodeEvent::ResourceReceiveProgress {
+                                                    rhash_hex: rh, progress: p,
+                                                });
+                                        }
+                                    }
+                                } else {
+                                    let ld_outcome = handle_incoming_link_data(
+                                        clock,
+                                        &data, &mut link_registry,
+                                        Some(&store), &mut nonce_tracker,
+                                        clock.unix_ms_i64(),
+                                        &propagation_gate,
+                                    );
+                                    if let Some((link_id, pubkey64)) =
+                                        ld_outcome.identified
+                                    {
+                                        emit(&events_tx,
+                                            NodeEvent::LinkIdentified {
+                                                link_id, pubkey64,
+                                            });
+                                    }
+                                    // A-S4c2-link-reuse lifetime-sync:
+                                    // peer закрыл Link (LINKCLOSE) —
+                                    // снять ВСЕХ спутников (mirror
+                                    // STALE-teardown arm).
+                                    //
+                                    // `LINK-COUNT-UNCAPPED`: до этой
+                                    // правки арм чистил `bundle_served`,
+                                    // `sync_links` и ratchet, но НЕ
+                                    // `resource_links` — а сессию
+                                    // `registry.close` уже снёс. Значит
+                                    // Resource-контекст оставался висеть
+                                    // навсегда: watchdog ходит по
+                                    // `link_registry`, и выселенного
+                                    // link_id для него не существует.
+                                    // Утечка без верхней границы и без
+                                    // срока — по записи на каждый
+                                    // закрытый пиром Link, то есть ею
+                                    // управлял кто угодно снаружи.
+                                    if let Some(closed) =
+                                        ld_outcome.closed_link_id
+                                    {
+                                        forget_link_satellites(
+                                            &closed,
+                                            &mut resource_links,
+                                            &mut bundle_served,
+                                            &mut sync_links,
+                                            &mut tracked_uploads,
+                                            &mut ratchet_registry,
+                                            &store,
+                                            &events_tx,
+                                            "peer LINKCLOSE",
+                                        );
+                                    }
+                                    // ANNOUNCE-A3b: у нас просят PQ-бандл.
+                                    // Отвечаем только за СВОЙ delivery-адрес
+                                    // и только один раз на Link (повтор чинит
+                                    // ARQ Resource'а, а не второй запрос).
+                                    if let Some((link_id, wanted, want)) =
+                                        ld_outcome.pq_bundle_request
+                                    {
+                                        if let Some(sink) = events_tx.as_ref() {
+                                            sink.note_pq_bundle_request_rx();
+                                        }
+                                        if wanted != my_lxmf_dest.hash {
+                                            tracing::debug!(
+                                                wanted = %hex::encode(wanted),
+                                                "A3b: запрошен бандл чужого адреса, игнор"
+                                            );
+                                        } else if !bundle_served
+                            .insert((link_id, want.to_wire()))
+                        {
+                                            tracing::debug!(
+                                                link_id = %hex::encode(link_id),
+                                                "A3b: бандл на этом Link'е уже отдан, дубль игнорируем"
+                                            );
+                                        } else if let Some(rctx) =
+                                            resource_links.get_mut(&link_id)
+                                        {
+                                            // S4: какую часть отдать, говорит
+                                            // запрос. Часть А идёт при первом
+                                            // контакте, часть Б — фоновым
+                                            // запросом, пока Link ещё жив.
+                                            let wire = match want {
+                                                PqBundleWant::Verify => {
+                                                    build_own_part_a(
+                                                        &me, &my_lxmf_dest,
+                                                    )
+                                                }
+                                                PqBundleWant::Prekey => {
+                                                    build_own_part_b(
+                                                        &me, &my_lxmf_dest,
+                                                        &my_mlkem_prekey,
+                                                        crate::handlers::generate_random_hash(),
+                                                    )
+                                                }
+                                            };
+                                            // `PKT-F6b`: освежить RTT ДО
+                                            // создания sender'а. LRRTT приезжает
+                                            // сразу за LP, а `set_rtt` иначе
+                                            // случится только на следующем
+                                            // resource-watchdog-тике (1 с) —
+                                            // то есть уже после того, как
+                                            // передача бандла заведена с
+                                            // консервативным ASSUMED_RTT.
+                                            rctx.set_rtt(
+                                                link_registry.rtt(&link_id),
+                                            );
+                                            // Collision-retry ≤2 с новым
+                                            // resource_random — как у остальных
+                                            // start_send-сайтов.
+                                            let mut adv: Option<(u8, Vec<u8>)> = None;
+                                            for attempt in 0..3 {
+                                                match rctx.start_send_untracked(
+                                                    &wire, &random4(), &random4(),
+                                                ) {
+                                                    Ok(a) => {
+                                                        adv = Some(a);
+                                                        break;
+                                                    }
+                                                    Err(e) if attempt < 2 => warn!(
+                                                        error = %e, attempt,
+                                                        "A3b: bundle start_send collision, retry"
+                                                    ),
+                                                    Err(e) => warn!(
+                                                        error = %e,
+                                                        "A3b: bundle start_send failed"
+                                                    ),
+                                                }
+                                            }
+                                            match adv {
+                                                Some((ctx, payload)) => {
+                                                    let pkt =
+                                                        DataPacket::new_for_link(
+                                                            link_id, payload, ctx,
+                                                        );
+                                                    transport
+                                                        .broadcast(pkt.to_bytes())
+                                                        .await;
+                                                    if let Some(sink) = events_tx.as_ref() {
+                                                        sink.note_pq_bundle_request_served();
+                                                    }
+                                                    info!(
+                                                        link_id = %hex::encode(link_id),
+                                                        bytes = wire.len(),
+                                                        "A3b: PQ-bundle answered via Resource"
+                                                    );
+                                                }
+                                                None => {
+                                                    // Отдать не смогли — снимаем
+                                                    // отметку, повторный запрос
+                                                    // на этом Link'е допустим.
+                                                    bundle_served.remove(&(
+                                                        link_id,
+                                                        want.to_wire(),
+                                                    ));
+                                                }
+                                            }
+                                        } else {
+                                            bundle_served
+                                                .remove(&(link_id, want.to_wire()));
+                                            warn!(
+                                                link_id = %hex::encode(link_id),
+                                                "A3b: запрос бандла на Link'е без Resource-контекста, drop"
+                                            );
+                                        }
+                                    }
+                                    // RNS-2: echo-reply 0xFE на probe —
+                                    // иначе initiator-сторона peer'а
+                                    // считает живой link мёртвым (STALE
+                                    // через 720s). Mirror Link.py:1149-53.
+                                    if let Some(link_id) =
+                                        ld_outcome.keepalive_reply
+                                    {
+                                        if let Some(key) = link_registry
+                                            .derived_key(&link_id)
+                                        {
+                                            match link_state::
+                                                build_keepalive_reply_packet(
+                                                    link_id, &key,
+                                                )
+                                            {
+                                                Ok(pkt) => {
+                                                    if let Err(e) = transport
+                                                        .send_to(from,
+                                                            pkt.to_bytes())
+                                                        .await
+                                                    {
+                                                        tracing::debug!(
+                                                            error = %e, ?from,
+                                                            "keepalive reply \
+                                                             send_to failed");
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    warn!(error = %e,
+                                                        "build_keepalive_\
+                                                         reply_packet failed");
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // `PKT-F10d` G1 (нода): `/get` от клиента.
+                                    // Гейт тройной: узел объявлен propagation-
+                                    // нодой, Link пришёл именно на её
+                                    // destination, путь запроса — наш. Иначе
+                                    // обычный delivery-Link отвечал бы за
+                                    // хранилище, которого у него нет.
+                                    if let Some((link_id, request_id, req)) =
+                                        ld_outcome.request.as_ref()
+                                    {
+                                        let is_prop_link = link_registry
+                                            .get(link_id)
+                                            .map(|s| s.target_kind)
+                                            == Some(link_state::LinkTargetKind::Propagation);
+                                        if config.propagation.enabled
+                                            && is_prop_link
+                                            && req.path_hash
+                                                == crate::propagation_sync::sync_path_hash()
+                                        {
+                                            serve_sync_request(
+                                                *link_id, *request_id, req,
+                                                &link_registry,
+                                                &mut resource_links,
+                                                &mut store, &path_table, &transport,
+                                            )
+                                            .await;
+                                        } else {
+                                            tracing::debug!(
+                                                link_id = %hex::encode(link_id),
+                                                enabled = config.propagation.enabled,
+                                                is_prop_link,
+                                                "REQUEST на необслуживаемый путь — drop"
+                                            );
+                                        }
+                                    }
+                                    // `PKT-F10d` G1 (клиент): ответ ноды.
+                                    if let Some((link_id, resp)) =
+                                        ld_outcome.response.as_ref()
+                                    {
+                                        advance_sync_response(
+                                            *link_id, resp, &mut sync_links,
+                                            &link_registry, &transport,
+                                            &events_tx, clock,
+                                        )
+                                        .await;
+                                    }
+                                    // `PKT-F10b-UPLOAD-REJECT-SILENT` (нода):
+                                    // заливка одним link-пакетом отвергнута —
+                                    // называем причину по тому же Link'у.
+                                    if let Some((link_id, verdict)) =
+                                        ld_outcome.upload_verdict_out
+                                    {
+                                        send_upload_verdict(
+                                            &link_registry, &transport,
+                                            link_id, verdict,
+                                        )
+                                        .await;
+                                    }
+                                    // Клиентская половина: нода назвала исход
+                                    // нашей заливки — принята либо отвергнута.
+                                    if let Some((link_id, verdict)) =
+                                        ld_outcome.upload_verdict_in
+                                    {
+                                        apply_upload_verdict(
+                                            &store, &events_tx,
+                                            &mut tracked_uploads,
+                                            link_id, verdict,
+                                        );
+                                    }
+                                }
+                            } else {
+                                let outcome = handle_incoming_data(
+                                    clock,
+                                    &data, &me, &my_lxmf_dest.hash,
+                                    my_propagation_dest.as_ref().map(|d| &d.hash),
+                                    &path_table, Some(&store),
+                                    background_delivery,
+                                    &propagation_gate,
+                                );
+                                for p in outcome.proofs {
+                                    if let Err(e) = transport.send_to(from, p).await {
+                                        tracing::debug!(error = %e, ?from,
+                                            "PROOF send_to failed");
+                                    }
+                                }
+                                // ANNOUNCE-A5: отправитель непроверяем —
+                                // либо core-only, либо не известен вовсе
+                                // (`A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`).
+                                // Сообщение не принято и не подтверждено.
+                                // Бандл тянем только когда есть ЧЕМ: у
+                                // core-only есть адрес и ключ ядра, у
+                                // незнакомца нет ни того, ни другого —
+                                // `pq_readiness` отдаёт `Unknown`, и запись
+                                // ждёт его визитки. Дождаться её и запустить
+                                // подтяжку — работа `drive_held_inbound`:
+                                // здесь попытка ОДНА, и для незнакомца она
+                                // заведомо пустая.
+                                if let Some((src, wire)) = outcome.needs_bundle {
+                                    let held = awaiting_sender_bundle.hold(
+                                        src, wire,
+                                        tokio::time::Instant::now(),
+                                    );
+                                    if held != crate::held_inbound::HoldOutcome::Held {
+                                        if let Some(sink) = &events_tx {
+                                            sink.note_held_inbound_refused(held);
+                                        }
+                                        warn!(
+                                            source = %hex::encode(src),
+                                            ?held,
+                                            senders = awaiting_sender_bundle.len(),
+                                            "A5-HOLD: входящее НЕ придержано — \
+                                             сообщение ПОТЕРЯНО (повтора у этого \
+                                             потока нет)"
+                                        );
+                                    }
+                                    if let PqReadiness::NeedsBundle(core_pub) =
+                                        pq_readiness(&src, &path_table, &store)
+                                    {
+                                        // Входящее письмо от непроверенного
+                                        // отправителя: нужна его подпись, не
+                                        // его пре-ключ.
+                                        let noted = note_prekey_intent(
+                                            &store, src,
+                                            PullIntent::ToVerify,
+                                        );
+                                        initiate_bundle_pull(
+                                            src, core_pub,
+                                            PqBundleWant::Verify, noted,
+                                            &transport,
+                                            &mut bundle_pulls, &events_tx,
+                                        )
+                                        .await;
+                                    }
+                                }
+                                // FT-net4 bug-2/7 (M4): входящее ушло в sealed
+                                // spool (locked-DEK, фон) ⇒ контент-less нотиф-
+                                // event. Взаимоисключимо с outcome.lxmf (при
+                                // spool live-outcome подавлен). Реальная вставка
+                                // + LxmfReceived — на drain (unlock).
+                                if let Some(src) = outcome.spooled_sender {
+                                    emit(&events_tx,
+                                        NodeEvent::BackgroundMessageSpooled {
+                                            source_hash: src,
+                                        });
+                                }
+                                if let Some(lxmf) = outcome.lxmf {
+                                    let relay_pkts =
+                                        prepare_relay_packets(clock, &lxmf, &store, &me);
+                                    let consumed = handle_incoming_group_meta(
+                                        clock,
+                                        &events_tx,
+                                        &mut store,
+                                        &me,
+                                        &transport,
+                                        &path_table,
+                                        &mut group_registry,
+                                        &lxmf,
+                                        &mut blocked_sends,
+                                    )
+                                    .await;
+                                    if !consumed {
+                                        emit_lxmf_or_apply_receipt(
+                                            clock,
+                                            &events_tx, &store, &me, lxmf,
+                                        );
+                                    }
+                                    broadcast_relay_packets(relay_pkts, &transport).await;
+                                }
+                            }
+                        }
+                        IncomingPacket::LinkRequest(lr) => {
+                            info!(?from,
+                                link_id = %hex::encode(min_packet::compute_link_id(&lr)),
+                                has_restore_marker = lr.restore_marker.is_some(),
+                                "LR received");
+                            // A-S1 S3b: pre-dispatch для restore-LR. Match-
+                            // fast-path (resume без BUNDLE) = carry [A-S1-
+                            // resume-fast-path]; нет match'а — silent-drop.
+                            // Vanilla LR (marker=None) → существующий flow.
+                            //
+                            // A-S1-RESTORE-SCAN-PREAUTH: адресат проверяется
+                            // ЗДЕСЬ, до lookup'а. Раньше первой же работой на
+                            // неаутентифицированном LR был перебор mls_state, а
+                            // «этот LR вообще не к нам» выяснялось лишь внутри
+                            // handle_incoming_link_request — то есть после. Всё
+                            // это тело исполняется синхронно в арме `select!`:
+                            // пока оно считает, узел не обслуживает ничего.
+                            let addressed_to_us = lr.destination_hash
+                                == my_lxmf_dest.hash
+                                || my_propagation_dest
+                                    .as_ref()
+                                    .is_some_and(|d| {
+                                        d.hash == lr.destination_hash
+                                    });
+                            if !addressed_to_us {
+                                tracing::debug!(?from,
+                                    target_hash = %hex::encode(
+                                        lr.destination_hash),
+                                    "LR не к нашему destination — drop до \
+                                     любого lookup'а");
+                                continue;
+                            }
+                            if let Some(marker) = lr.restore_marker {
+                                use crate::link_restore::{
+                                    resolve_restore_marker, RestoreOutcome,
+                                };
+                                // Свести decision к Send-значению ДО любого
+                                // await: RestoreOutcome::Match держит
+                                // Box<Session> (min_ratchet::Session !Send) —
+                                // удержание через .await сделало бы node_loop
+                                // future !Send. peer_dest = Send.
+                                let (outcome, scan_cost) =
+                                    resolve_restore_marker(&marker, &store);
+                                let resume_peer: Option<[u8; ADDRESS_LEN]> =
+                                    match outcome {
+                                        RestoreOutcome::Match {
+                                            peer_credential_pk,
+                                            ..
+                                        } => {
+                                            if peer_credential_pk.len() == ADDRESS_LEN {
+                                                let mut peer_dest = [0u8; ADDRESS_LEN];
+                                                peer_dest.copy_from_slice(
+                                                    &peer_credential_pk,
+                                                );
+                                                Some(peer_dest)
+                                            } else {
+                                                tracing::debug!(?from,
+                                                    "restore-LR match non-16B key \
+                                                     — drop");
+                                                None
+                                            }
+                                        }
+                                        RestoreOutcome::NoMatch => {
+                                            // Никакого UI-события: маркер не
+                                            // аутентифицирован, а совпадение
+                                            // одного epoch'а раньше называло
+                                            // произвольного пира и толкало
+                                            // автора к ResetRatchet поверх
+                                            // исправной сессии (см. модульную
+                                            // документацию link_restore).
+                                            tracing::debug!(?from,
+                                                "restore-LR no-match — silent drop \
+                                                 (initiator falls back to vanilla)");
+                                            None
+                                        }
+                                    };
+                                tracing::trace!(
+                                    rows_examined = scan_cost.rows_examined,
+                                    blobs_unsealed = scan_cost.blobs_unsealed,
+                                    sessions_decoded = scan_cost.sessions_decoded,
+                                    "restore-LR lookup cost"
+                                );
+                                // RestoreOutcome (Box<Session>) уже dropped —
+                                // теперь безопасно await'ить.
+                                if let Some(peer_dest) = resume_peer {
+                                    // A-S1 S3c: full resume. Reuse vanilla
+                                    // responder-крипто (LP build+send+register),
+                                    // затем resume session bound к Link'у — без
+                                    // BUNDLE.
+                                    if let Some(outcome) =
+                                        handle_incoming_link_request(
+                                            clock,
+                                            &lr, &me, &my_lxmf_dest,
+                                            my_propagation_dest.as_ref(),
+                                            &transport, from, &mut link_registry,
+                                        ).await
+                                    {
+                                        // `LINK-COUNT-UNCAPPED`: см.
+                                        // vanilla-арм ниже — restore-LR
+                                        // поднимает такую же непрошеную
+                                        // сессию и так же может выселить
+                                        // чужую.
+                                        if let Some(ev) = outcome.evicted_link_id {
+                                            if let Some(sink) = events_tx.as_ref() {
+                                                sink.note_responder_link_evicted();
+                                            }
+                                            forget_link_satellites(
+                                                &ev,
+                                                &mut resource_links,
+                                                &mut bundle_served,
+                                                &mut sync_links,
+                                                &mut tracked_uploads,
+                                                &mut ratchet_registry,
+                                                &store,
+                                                &events_tx,
+                                                "responder cap eviction",
+                                            );
+                                        }
+                                        if let Some(dk) = link_registry
+                                            .derived_key(&outcome.link_id)
+                                        {
+                                            // R4b-integ symmetry: пир может
+                                            // слать Resource поверх Link'а.
+                                            resource_links
+                                                .entry(outcome.link_id)
+                                                .or_insert_with(|| {
+                                                    ResourceLinkContext::new(
+                                                        dk, outcome.link_id, outcome.role,
+                                                    )
+                                                });
+                                            emit(&events_tx,
+                                                NodeEvent::LinkEstablished {
+                                                    link_id: outcome.link_id,
+                                                    role: outcome.role,
+                                                });
+                                            match store
+                                                .mls_state_load(&peer_dest)
+                                            {
+                                                Ok(Some(row)) => {
+                                                    match ratchet_registry
+                                                        .restore_established(
+                                                            peer_dest,
+                                                            &row.blob,
+                                                            outcome.link_id,
+                                                            dk,
+                                                            crate::events::
+                                                                LinkRole::Responder,
+                                                            row.version,
+                                                        )
+                                                    {
+                                                        Ok(()) => {
+                                                            // PKT-F19: см. Established
+                                                            // на пути инициатора.
+                                                            redrive_after_session_up(
+                                                                &store, peer_dest,
+                                                                clock.unix_ms_i64(),
+                                                            );
+                                                            delivery_kick = true;
+                                                            emit(&events_tx,
+                                                                NodeEvent::
+                                                                SecureSessionEstablished {
+                                                                    dest_hash:
+                                                                        peer_dest,
+                                                                    role:
+                                                                        crate::events::
+                                                                        LinkRole::Responder,
+                                                                });
+                                                            info!(
+                                                                peer = %hex::encode(
+                                                                    peer_dest),
+                                                                link_id = %hex::encode(
+                                                                    outcome.link_id),
+                                                                "A-S1 S3c: restore-LR \
+                                                                 match → resumed \
+                                                                 (responder, no BUNDLE)"
+                                                            );
+                                                        }
+                                                        Err(e) => warn!(error = %e,
+                                                            "restore_established \
+                                                             (responder) failed"),
+                                                    }
+                                                }
+                                                _ => warn!(
+                                                    peer = %hex::encode(peer_dest),
+                                                    "restore-LR matched but mls_state \
+                                                     row vanished — drop"
+                                                ),
+                                            }
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            if let Some(outcome) = handle_incoming_link_request(
+                                clock,
+                                &lr, &me, &my_lxmf_dest,
+                                my_propagation_dest.as_ref(),
+                                &transport, from,
+                                &mut link_registry,
+                            ).await {
+                                // `LINK-COUNT-UNCAPPED`: кап реестра
+                                // выселил чужую сессию ради этой —
+                                // снять её спутников ЗДЕСЬ. Иначе кап
+                                // не давал бы ничего: `link_registry`
+                                // держался бы в потолке, а
+                                // `resource_links` рос бы дальше.
+                                if let Some(ev) = outcome.evicted_link_id {
+                                    if let Some(sink) = events_tx.as_ref() {
+                                        sink.note_responder_link_evicted();
+                                    }
+                                    forget_link_satellites(
+                                        &ev,
+                                        &mut resource_links,
+                                        &mut bundle_served,
+                                        &mut sync_links,
+                                        &mut tracked_uploads,
+                                        &mut ratchet_registry,
+                                        &store,
+                                        &events_tx,
+                                        "responder cap eviction",
+                                    );
+                                }
+                                // R4b-integ: responder готов принять
+                                // Resource ADV поверх этого Link (тот
+                                // же router, что у initiator'а).
+                                if let Some(dk) =
+                                    link_registry.derived_key(&outcome.link_id)
+                                {
+                                    resource_links
+                                        .entry(outcome.link_id)
+                                        .or_insert_with(|| {
+                                            ResourceLinkContext::new(
+                                                dk, outcome.link_id, outcome.role,
+                                            )
+                                        });
+                                }
+                                emit(&events_tx, NodeEvent::LinkEstablished {
+                                    link_id: outcome.link_id,
+                                    role: outcome.role,
+                                });
+                            }
+                        }
+                        IncomingPacket::PathRequest(pr) => {
+                            // FT-1: PathRequest на НАШ destination → отвечаем
+                            // self-announce'ом. RNS-семантика: запросивший
+                            // (напр. отправитель QR-инициированного контакта,
+                            // у которого нет нашего pub-identity) так узнаёт
+                            // наш ключ → может зашифровать/верифицировать.
+                            // Без этого ответа MISS-парк отправителя не
+                            // резолвится между периодическими announce-тиками.
+                            // Reuse `build_self_announce` ⇒ байт-идентично
+                            // тиковому announce (wire не меняется). Флуд-защита
+                            // = общий `announce_limiter` rate-cap (tag_cache
+                            // тут НЕ использовать — relay-блок выше уже мог
+                            // consume'нуть тот же (target,tag) при mode≠Off).
+                            let now_pr = clock.now();
+                            let for_delivery = pr.target_hash == my_lxmf_dest.hash;
+                            let for_propagation = my_propagation_dest
+                                .as_ref()
+                                .is_some_and(|d| pr.target_hash == d.hash);
+                            if for_delivery || for_propagation {
+                                let dest = if for_delivery {
+                                    &my_lxmf_dest
+                                } else {
+                                    my_propagation_dest
+                                        .as_ref()
+                                        .expect("for_propagation ⇒ Some")
+                                };
+                                // `PKT-F10d` G6: ответ на path-request
+                                // обязан нести ТЕ ЖЕ поля, что тиковый
+                                // announce того же адреса, — иначе визитка
+                                // узла зависела бы от того, каким путём
+                                // клиент её получил.
+                                let pr_app_data = if for_delivery {
+                                    announce_app_data.clone()
+                                } else {
+                                    propagation_app_data(
+                                        &config.propagation, &identity_name, clock,
+                                    )
+                                };
+                                // `PATH-RESPONSE-CONTEXT`: ответ помечается
+                                // контекстом `0x0B` (RNS
+                                // `announce(path_response=True)`,
+                                // `Transport.py:2930`). До этого ответ был
+                                // байт-идентичен тиковой визитке, и на
+                                // трассе «ответ на запрос пути» был
+                                // неотличим от периодического announce.
+                                let raw = crate::handlers::announce_wire_observed(
+                                    &build_path_response_announce(
+                                        &me, &pr_app_data, dest,
+                                    ),
+                                    "path-response",
+                                );
+                                let bytes = raw.len() as u64;
+                                if announce_limiter.can_send(now_pr, bytes) {
+                                    let n = transport.broadcast(raw).await;
+                                    announce_limiter.record_sent(now_pr, bytes);
+                                    tracing::info!(
+                                        ?from,
+                                        target = %hex::encode(pr.target_hash),
+                                        receivers = n,
+                                        "PathRequest for own dest → self-announce reply",
+                                    );
+                                } else {
+                                    tracing::debug!(
+                                        target = %hex::encode(pr.target_hash),
+                                        "PathRequest answer skipped (announce rate-cap)",
+                                    );
+                                }
+            } else {
+                                // PKT-F15: чужой адрес — но путь к нему
+                                // можем знать мы. До этого ветка была
+                                // «not own — relay-only», и резолюция
+                                // работала только пока адресат сам в
+                                // эфире; соседи вокруг держали и путь, и
+                                // его identity, и не имели способа это
+                                // сообщить. Отвечаем не сразу: ставим в
+                                // очередь на `PATH_REQUEST_GRACE`, чтобы
+                                // не отвечать всей толпой сразу.
+                                match crate::relay::path_answer_from_table(
+                                    &pr,
+                                    path_table.get(&pr.target_hash),
+                                    our_transport_id,
+                                ) {
+                                    crate::relay::PathAnswer::Send(_) => {
+                                        if pending_path_answers.len()
+                                            < PATH_ANSWER_MAX_PENDING
+                                        {
+                                            pending_path_answers
+                                                .entry(pr.target_hash)
+                                                .or_insert(
+                                                    now_pr + crate::relay::PATH_REQUEST_GRACE,
+                                                );
+                                            tracing::debug!(
+                                                ?from,
+                                                target = %hex::encode(pr.target_hash),
+                                                "F15: путь знаем — ответим после grace",
+                                            );
+                                        } else {
+                                            tracing::debug!(
+                                                target = %hex::encode(pr.target_hash),
+                                                "F15: очередь ответов заполнена, пропускаем",
+                                            );
+                                        }
+                                    }
+                                    other => tracing::debug!(
+                                        ?from,
+                                        target = %hex::encode(pr.target_hash),
+                                        tag = %hex::encode(pr.tag),
+                                        reason = ?other,
+                                        "PathRequest received (not own, ответить нечем)",
+                                    ),
+                                }
+                            }
+                        }
+                        IncomingPacket::LinkProof(lp) => {
+                            // A-S4c2: ratchet-Link LP — отдельная map от
+                            // pending_links (post-LP-action разный).
+                            if let Some(prl) = pending_ratchet_links.remove(&lp.link_id) {
+                                match crate::link_initiator::complete_initiated_link(
+                                    &prl.pending, &lp,
+                                ) {
+                                    Some(dk) => {
+                                        let link_id = prl.pending.expected_link_id;
+                                        let now = clock.now();
+                                        let _ = link_registry.insert(
+                                            link_state::LinkSession {
+                                                link_id,
+                                                derived_key: Zeroizing::new(dk),
+                                                role: link_state::LinkRole::Initiator,
+                                                target_kind:
+                                                    link_state::LinkTargetKind::Delivery,
+                                                state: link_state::LinkState::Active,
+                                                activated_at: now,
+                                                last_inbound: now,
+                                                last_keepalive_sent: None,
+                                                verified_identity: None,
+                                                rtt: None,
+                                                responder_lp_wire: None,
+                                            },
+                                        );
+                                        // `PKT-F6b`: RTT меряем от ПОСЛЕДНЕГО
+                                        // ушедшего LR, а не от `created_at`:
+                                        // у ratchet-Link'а есть backoff-
+                                        // ретрансмит (SIM-FIND-6), и от
+                                        // создания записи вышло бы окно
+                                        // ожидания, а не RTT.
+                                        note_and_send_link_rtt(
+                                            &mut link_registry,
+                                            &transport,
+                                            link_id,
+                                            handshake_rtt_secs(prl.last_lr_sent),
+                                        )
+                                        .await;
+                                        // `PKT-F12-mtu-policy`: та же
+                                        // R4b-integ-симметрия, что у
+                                        // responder'а и у PQ-Link'а, — здесь
+                                        // её не было. Пир на том конце
+                                        // secure-Link'а вправе прислать
+                                        // длинное тело Resource'ом, а без
+                                        // контекста его ADV молча падал бы:
+                                        // приёмный арм требует записи в
+                                        // `resource_links`.
+                                        resource_links.entry(link_id)
+                                            .or_insert_with(|| {
+                                                ResourceLinkContext::new(
+                                                    dk, link_id,
+                                                    crate::events::LinkRole::Initiator,
+                                                )
+                                            });
+                                        emit(&events_tx, NodeEvent::LinkEstablished {
+                                            link_id,
+                                            role: crate::events::LinkRole::Initiator,
+                                        });
+                                        if let Some(rp) = &prl.restore {
+                                            // A-S1 S3c: resume persisted
+                                            // session bound to this fresh
+                                            // Link — skip BUNDLE. Обе стороны
+                                            // достигают Established сразу.
+                                            match ratchet_registry
+                                                .restore_established(
+                                                    prl.peer_dest_hash,
+                                                    &rp.blob,
+                                                    link_id,
+                                                    dk,
+                                                    crate::events::LinkRole::Initiator,
+                                                    rp.version,
+                                                )
+                                            {
+                                                Ok(()) => {
+                                                    // PKT-F19: см. Established на
+                                                    // пути инициатора.
+                                                    redrive_after_session_up(
+                                                        &store, prl.peer_dest_hash,
+                                                        clock.unix_ms_i64(),
+                                                    );
+                                                    delivery_kick = true;
+                                                    emit(&events_tx,
+                                                        NodeEvent::SecureSessionEstablished {
+                                                            dest_hash:
+                                                                prl.peer_dest_hash,
+                                                            role: crate::events::
+                                                                LinkRole::Initiator,
+                                                        });
+                                                    info!(
+                                                        dest = %hex::encode(
+                                                            prl.peer_dest_hash),
+                                                        link_id = %hex::encode(link_id),
+                                                        "A-S1 S3c: Link up → session \
+                                                         resumed (initiator, no BUNDLE)"
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    warn!(error = %e,
+                                                        "ratchet restore_established \
+                                                         (initiator) failed");
+                                                    emit(&events_tx,
+                                                        NodeEvent::SecureSessionFailed {
+                                                            dest_hash:
+                                                                prl.peer_dest_hash,
+                                                            reason: format!(
+                                                                "restore_established: {e}"
+                                                            ),
+                                                        });
+                                                }
+                                            }
+                                        } else {
+                                        match ratchet_registry
+                                            .on_link_established_as_initiator(
+                                                prl.peer_dest_hash, link_id,
+                                            )
+                                        {
+                                            Ok(actions) => {
+                                                for a in actions {
+                                                    if let RatchetAction::SendOnLink {
+                                                        link_id: lid,
+                                                        wrapper_flags,
+                                                        plain,
+                                                    } = a
+                                                    {
+                                                        // S4: этот путь —
+                                                        // on_link_established_as_initiator
+                                                        // ⇒ наша роль = Initiator.
+                                                        let wrapped = wrap_for_ratchet(
+                                                            &plain, &lid,
+                                                            min_crypto::LINK_DIR_INITIATOR,
+                                                            wrapper_flags, &dk,
+                                                        );
+                                                        let pkt = DataPacket::new_for_link(
+                                                            lid, wrapped,
+                                                            min_packet::CONTEXT_RATCHET,
+                                                        );
+                                                        transport.broadcast(
+                                                            pkt.to_bytes(),
+                                                        ).await;
+                                                    }
+                                                }
+                                                info!(
+                                                    dest = %hex::encode(prl.peer_dest_hash),
+                                                    link_id = %hex::encode(link_id),
+                                                    "A-S4c2: Link up → BUNDLE_REQUEST sent"
+                                                );
+                                            }
+                                            Err(e) => {
+                                                warn!(error = %e,
+                                                    "ratchet on_link_established failed");
+                                                emit(&events_tx,
+                                                    NodeEvent::SecureSessionFailed {
+                                                        dest_hash: prl.peer_dest_hash,
+                                                        reason: format!(
+                                                            "on_link_established: {e}"
+                                                        ),
+                                                    });
+                                            }
+                                        }
+                                        }
+                                    }
+                                    None => {
+                                        warn!(?from,
+                                            link_id = %hex::encode(lp.link_id),
+                                            "LP verify failed — ratchet Link rejected");
+                                        emit(&events_tx, NodeEvent::SecureSessionFailed {
+                                            dest_hash: prl.peer_dest_hash,
+                                            reason: "Link handshake rejected (LP verify)"
+                                                .into(),
+                                        });
+                                    }
+                                }
+                            } else if let Some(pl) = pending_links.remove(&lp.link_id) {
+                                match crate::link_initiator::complete_initiated_link(
+                                    &pl.pending, &lp,
+                                ) {
+                                    Some(dk) => {
+                                        let link_id = pl.pending.expected_link_id;
+                                        let now = clock.now();
+                                        // Initiator LinkSession — watchdog/
+                                        // keepalive + handle_incoming_link_data
+                                        // decrypt (keepalive/linkclose).
+                                        let _ = link_registry.insert(
+                                            link_state::LinkSession {
+                                                link_id,
+                                                // SEC-4: session key zeroize-on-drop.
+                                                derived_key: Zeroizing::new(dk),
+                                                role: link_state::LinkRole::Initiator,
+                                                target_kind:
+                                                    link_state::LinkTargetKind::Delivery,
+                                                state: link_state::LinkState::Active,
+                                                activated_at: now,
+                                                last_inbound: now,
+                                                last_keepalive_sent: None,
+                                                verified_identity: None,
+                                                rtt: None,
+                                                responder_lp_wire: None,
+                                            },
+                                        );
+                                        // `PKT-F6b`: у Resource-Link'а
+                                        // LR-ретрансмита нет, поэтому
+                                        // `created_at` (момент постановки
+                                        // записи, он же момент отправки LR)
+                                        // и есть начало handshake'а.
+                                        note_and_send_link_rtt(
+                                            &mut link_registry,
+                                            &transport,
+                                            link_id,
+                                            handshake_rtt_secs(pl.created_at),
+                                        )
+                                        .await;
+                                        emit(&events_tx,
+                                            NodeEvent::LinkEstablished {
+                                                link_id,
+                                                role: crate::events::LinkRole::Initiator,
+                                            });
+                                        // `PKT-F10b`: заливка без PoW разрешена только
+                                        // тому, кого нода знает по имени, — называемся
+                                        // ДО Resource ADV, иначе конверт приедет
+                                        // раньше доказательства и будет отвергнут.
+                                        if pl.identify_on_up {
+                                            match crate::link_state::build_identify_packet(
+                                                link_id, &dk, &me,
+                                            ) {
+                                                Ok(pkt) => {
+                                                    transport.broadcast(pkt.to_bytes()).await;
+                                                    info!(
+                                                        link_id = %hex::encode(link_id),
+                                                        "PKT-F10b: LINKIDENTIFY отправлен (upload_auth=identify)"
+                                                    );
+                                                }
+                                                Err(e) => warn!(error = %e,
+                                                    "PKT-F10b: build_identify_packet failed — нода потребует штамп"),
+                                            }
+                                        }
+                                        // S4: этот узел — initiator данного Link.
+                                        let mut rctx = ResourceLinkContext::new(
+                                            dk, link_id, crate::events::LinkRole::Initiator,
+                                        );
+                                        // `PKT-F6b`: RTT мы только что измерили
+                                        // сами (строкой выше); без этой строки
+                                        // он дошёл бы до передачи лишь на
+                                        // следующем watchdog-тике.
+                                        rctx.set_rtt(link_registry.rtt(&link_id));
+                                        // Collision-retry ≤2 с новым
+                                        // resource_random (advisor R4a-инв.).
+                                        let mut adv: Option<(u8, Vec<u8>)> = None;
+                                        for attempt in 0..3 {
+                                            match rctx.start_send_tracked(
+                                                &pl.lxmf_wire,
+                                                &random4(),
+                                                &random4(),
+                                                pl.send_id.clone(),
+                                                pl.outbox_id,
+                                            ) {
+                                                Ok(a) => {
+                                                    adv = Some(a);
+                                                    break;
+                                                }
+                                                Err(e) if attempt < 2 => warn!(
+                                                    error = %e, attempt,
+                                                    "resource start_send collision, retry"
+                                                ),
+                                                Err(e) => warn!(
+                                                    error = %e,
+                                                    "resource start_send failed"
+                                                ),
+                                            }
+                                        }
+                                        match adv {
+                                            Some((ctx, payload)) => {
+                                                resource_links
+                                                    .insert(link_id, rctx);
+                                                let pkt =
+                                                    DataPacket::new_for_link(
+                                                        link_id, payload, ctx,
+                                                    );
+                                                // `PKT-F10b-UPLOAD-REJECT-SILENT`:
+                                                // запоминаем, ЧЬЯ это передача, —
+                                                // прикладной отказ ноды придёт
+                                                // уже после того, как привязку
+                                                // снимет Resource-proof. ТОЛЬКО
+                                                // для заливки на ноду: на Link'е
+                                                // к адресату отказывать в заливке
+                                                // некому, и запись там означала бы
+                                                // «любой пир может похоронить моё
+                                                // вложение одним пакетом».
+                                                if pl.to_propagation_node {
+                                                    tracked_uploads.insert(
+                                                        link_id,
+                                                        (
+                                                            pl.send_id.clone(),
+                                                            pl.outbox_id,
+                                                        ),
+                                                    );
+                                                }
+                                                transport
+                                                    .broadcast(pkt.to_bytes())
+                                                    .await;
+                                                info!(
+                                                    send_id = %pl.send_id,
+                                                    link_id = %hex::encode(link_id),
+                                                    "R4b-integ: Link up → Resource ADV sent"
+                                                );
+                                            }
+                                            None => {
+                                                // PKT-F9: строка очереди
+                                                // переживает и это.
+                                                fail_upload_attempt(
+                                                    &store,
+                                                    &events_tx,
+                                                    pl.outbox_id,
+                                                    pl.send_id,
+                                                    "resource start_send failed",
+                                                    "resource init failed",
+                                                );
+                                            }
+                                        }
+                                    }
+                                    None => {
+                                        warn!(?from,
+                                            link_id = %hex::encode(lp.link_id),
+                                            "LP verify failed — Resource-Link rejected");
+                                        // PKT-F9: отвергнутый LP хоронит
+                                        // попытку, но не строку очереди.
+                                        fail_upload_attempt(
+                                            &store,
+                                            &events_tx,
+                                            pl.outbox_id,
+                                            pl.send_id,
+                                            "LP rejected",
+                                            "Link handshake rejected",
+                                        );
+                                    }
+                                }
+                            } else if let Some(dl) =
+                                pending_delivery_links.remove(&lp.link_id)
+                            {
+                                // P2-A.2: LP получателя на delivery-Link →
+                                // заливаем хранимый конверт Resource'ом.
+                                // Delete-on-proof: НЕ удаляем store-запись
+                                // здесь; удалим только по Resource-proof
+                                // (`delivered_delivery`). LP-fail / start_send-
+                                // fail → конверт остаётся (ретрай на announce).
+                                match crate::link_initiator::complete_initiated_link(
+                                    &dl.pending, &lp,
+                                ) {
+                                    Some(dk) => {
+                                        let link_id = dl.pending.expected_link_id;
+                                        let now = clock.now();
+                                        let _ = link_registry.insert(
+                                            link_state::LinkSession {
+                                                link_id,
+                                                derived_key: Zeroizing::new(dk),
+                                                role: link_state::LinkRole::Initiator,
+                                                target_kind:
+                                                    link_state::LinkTargetKind::Delivery,
+                                                state: link_state::LinkState::Active,
+                                                activated_at: now,
+                                                last_inbound: now,
+                                                last_keepalive_sent: None,
+                                                verified_identity: None,
+                                                rtt: None,
+                                                responder_lp_wire: None,
+                                            },
+                                        );
+                                        // `PKT-F6b`: delivery-Link ноды —
+                                        // ретрансмита LR нет, начало
+                                        // handshake'а = `created_at`.
+                                        note_and_send_link_rtt(
+                                            &mut link_registry,
+                                            &transport,
+                                            link_id,
+                                            handshake_rtt_secs(dl.created_at),
+                                        )
+                                        .await;
+                                        emit(&events_tx,
+                                            NodeEvent::LinkEstablished {
+                                                link_id,
+                                                role: crate::events::LinkRole::Initiator,
+                                            });
+                                        let mut rctx = ResourceLinkContext::new(
+                                            dk, link_id, crate::events::LinkRole::Initiator,
+                                        );
+                                        // `PKT-F6b`: см. выше — RTT в передачу
+                                        // должен попасть в момент её создания,
+                                        // а не тиком позже.
+                                        rctx.set_rtt(link_registry.rtt(&link_id));
+                                        let mut adv: Option<(u8, Vec<u8>)> = None;
+                                        for attempt in 0..3 {
+                                            match rctx.start_send_delivery(
+                                                &dl.envelope,
+                                                &random4(),
+                                                &random4(),
+                                                dl.transient_id.clone(),
+                                            ) {
+                                                Ok(a) => {
+                                                    adv = Some(a);
+                                                    break;
+                                                }
+                                                Err(e) if attempt < 2 => warn!(
+                                                    error = %e, attempt,
+                                                    "P2-A.2: delivery start_send collision, retry"
+                                                ),
+                                                Err(e) => warn!(
+                                                    error = %e,
+                                                    "P2-A.2: delivery start_send failed"
+                                                ),
+                                            }
+                                        }
+                                        match adv {
+                                            Some((ctx, payload)) => {
+                                                resource_links
+                                                    .insert(link_id, rctx);
+                                                let pkt =
+                                                    DataPacket::new_for_link(
+                                                        link_id, payload, ctx,
+                                                    );
+                                                transport
+                                                    .broadcast(pkt.to_bytes())
+                                                    .await;
+                                                info!(
+                                                    dest = %hex::encode(dl.dest_hash),
+                                                    tid = %hex::encode(&dl.transient_id),
+                                                    link_id = %hex::encode(link_id),
+                                                    "P2-A.2: delivery Link up → Resource ADV sent (delete-on-proof)"
+                                                );
+                                            }
+                                            None => warn!(
+                                                tid = %hex::encode(&dl.transient_id),
+                                                "P2-A.2: delivery resource init failed — envelope retained"
+                                            ),
+                                        }
+                                    }
+                                    None => warn!(?from,
+                                        link_id = %hex::encode(lp.link_id),
+                                        "P2-A.2: delivery Link LP verify failed — envelope retained"),
+                                }
+                            } else if let Some(sl) =
+                                pending_sync_links.remove(&lp.link_id)
+                            {
+                                // `PKT-F10d` G1: Link к propagation-ноде под
+                                // «забери мою почту» поднялся.
+                                match crate::link_initiator::complete_initiated_link(
+                                    &sl.pending, &lp,
+                                ) {
+                                    Some(dk) => {
+                                        let link_id = sl.pending.expected_link_id;
+                                        let now = clock.now();
+                                        let _ = link_registry.insert(
+                                            link_state::LinkSession {
+                                                link_id,
+                                                derived_key: Zeroizing::new(dk),
+                                                role: link_state::LinkRole::Initiator,
+                                                target_kind:
+                                                    link_state::LinkTargetKind::Delivery,
+                                                state: link_state::LinkState::Active,
+                                                activated_at: now,
+                                                last_inbound: now,
+                                                last_keepalive_sent: None,
+                                                verified_identity: None,
+                                                rtt: None,
+                                                responder_lp_wire: None,
+                                            },
+                                        );
+                                        note_and_send_link_rtt(
+                                            &mut link_registry,
+                                            &transport,
+                                            link_id,
+                                            handshake_rtt_secs(sl.created_at),
+                                        )
+                                        .await;
+                                        emit(&events_tx,
+                                            NodeEvent::LinkEstablished {
+                                                link_id,
+                                                role: crate::events::LinkRole::Initiator,
+                                            });
+                                        // Тела приедут Resource'ом ⇒ контекст
+                                        // нужен ДО запроса (тот же порядок, что
+                                        // у подтяжки PQ-бандла).
+                                        resource_links.entry(link_id)
+                                            .or_insert_with(|| {
+                                                ResourceLinkContext::new(
+                                                    dk, link_id,
+                                                    crate::events::LinkRole::Initiator,
+                                                )
+                                            });
+                                        // Назваться ОБЯЗАТЕЛЬНО и до запроса:
+                                        // нода не отдаёт почту тому, чьё
+                                        // владение адресом не доказано, а
+                                        // единственное доказательство —
+                                        // LINKIDENTIFY.
+                                        match crate::link_state::build_identify_packet(
+                                            link_id, &dk, &me,
+                                        ) {
+                                            Ok(pkt) => {
+                                                transport.broadcast(pkt.to_bytes()).await;
+                                            }
+                                            Err(e) => warn!(error = %e,
+                                                "PKT-F10d G1: build_identify_packet failed — нода откажет"),
+                                        }
+                                        sync_links.insert(link_id, SyncLinkState {
+                                            my_dest: sl.my_dest,
+                                            awaiting: [0u8; min_packet::request::TRUNCATED_HASH_LEN],
+                                            awaiting_since: tokio::time::Instant::now(),
+                                            response_wait: sl.lp_wait,
+                                            requested: HashSet::new(),
+                                            list_rounds: 0,
+                                            more_expected: false,
+                                        });
+                                        let req = crate::propagation_sync::SyncRequest::list(sl.my_dest);
+                                        if send_sync_request(
+                                            link_id, &req, &link_registry,
+                                            &transport, clock, &mut sync_links,
+                                        ).await {
+                                            info!(
+                                                link_id = %hex::encode(link_id),
+                                                "PKT-F10d G1: sync-Link up → запрошен список почты"
+                                            );
+                                            emit(&events_tx, NodeEvent::PropagationSyncState {
+                                                status: crate::events::PropagationSyncStatus::Requested,
+                                            });
+                                        } else {
+                                            sync_links.remove(&link_id);
+                                            emit(&events_tx, NodeEvent::PropagationSyncState {
+                                                status: crate::events::PropagationSyncStatus::Failed {
+                                                    reason: "Link исчез до запроса списка".into(),
+                                                },
+                                            });
+                                        }
+                                    }
+                                    None => {
+                                        warn!(?from,
+                                            link_id = %hex::encode(lp.link_id),
+                                            "PKT-F10d G1: sync-Link LP verify failed");
+                                        emit(&events_tx, NodeEvent::PropagationSyncState {
+                                            status: crate::events::PropagationSyncStatus::Failed {
+                                                reason: "нода отвергла Link (LP verify)".into(),
+                                            },
+                                        });
+                                    }
+                                }
+                            } else if let Some(pull) =
+                                bundle_pulls.remove(&lp.link_id)
+                            {
+                                // ANNOUNCE-A3b: Link под подтяжку бандла
+                                // поднялся → шлём запрос и переходим в
+                                // ожидание Resource'а с ответом.
+                                let peer = pull.peer;
+                                let want = pull.want;
+                                let created_at = pull.created_at;
+                                // A5: LR переносим в новую запись — фаза
+                                // сменилась, но пир тот же, и ре-send на его
+                                // announce остаётся осмысленным ровно до
+                                // прихода бандла.
+                                let lr_wire = pull.lr_wire;
+                                let last_lr_sent = pull.last_lr_sent;
+                                // S3: LP — это признак жизни: пир на связи,
+                                // и тишину отсчитываем заново.
+                                let last_progress = tokio::time::Instant::now();
+                                match pull.phase {
+                                // Дубль LP на уже поднятом Link'е (responder
+                                // идемпотентен, SIM-FIND-4): запрос уже
+                                // отправлен — возвращаем запись и ждём ответ.
+                                // Состояние повтора запроса (S3) переносим
+                                // как есть: сбросить его значило бы начать
+                                // backoff заново на каждом дубле LP.
+                                awaiting @ BundlePullPhase::AwaitingBundle { .. } => {
+                                    bundle_pulls.insert(
+                                        lp.link_id,
+                                        BundlePull {
+                                            peer,
+                                            want,
+                                            created_at,
+                                            phase: awaiting,
+                                            lr_wire,
+                                            last_lr_sent,
+                                            last_progress,
+                                        },
+                                    );
+                                    tracing::debug!(
+                                        link_id = %hex::encode(lp.link_id),
+                                        "A3b: duplicate LP, запрос уже в пути"
+                                    );
+                                }
+                                BundlePullPhase::AwaitingLinkProof(pending) => {
+                                match crate::link_initiator::complete_initiated_link(
+                                    &pending, &lp,
+                                ) {
+                                    Some(dk) => {
+                                        let link_id = pending.expected_link_id;
+                                        let now = clock.now();
+                                        let _ = link_registry.insert(
+                                            link_state::LinkSession {
+                                                link_id,
+                                                derived_key: Zeroizing::new(dk),
+                                                role: link_state::LinkRole::Initiator,
+                                                target_kind:
+                                                    link_state::LinkTargetKind::Delivery,
+                                                state: link_state::LinkState::Active,
+                                                activated_at: now,
+                                                last_inbound: now,
+                                                last_keepalive_sent: None,
+                                                verified_identity: None,
+                                                rtt: None,
+                                                responder_lp_wire: None,
+                                            },
+                                        );
+                                        // `PKT-F6b`: у подтяжки бандла LR
+                                        // ре-шлётся по announce пира (A5),
+                                        // поэтому от `created_at` вышло бы
+                                        // время ожидания, а не RTT.
+                                        note_and_send_link_rtt(
+                                            &mut link_registry,
+                                            &transport,
+                                            link_id,
+                                            handshake_rtt_secs(last_lr_sent),
+                                        )
+                                        .await;
+                                        emit(&events_tx,
+                                            NodeEvent::LinkEstablished {
+                                                link_id,
+                                                role: crate::events::LinkRole::Initiator,
+                                            });
+                                        // Ответ приедет Resource'ом ⇒ контекст
+                                        // нужен ДО отправки запроса.
+                                        resource_links.entry(link_id).or_insert_with(
+                                            || ResourceLinkContext::new(
+                                                dk, link_id,
+                                                crate::events::LinkRole::Initiator,
+                                            ),
+                                        );
+                                        // `BUNDLE-B-LAZY-PULL`: какую часть
+                                        // просит первый запрос, решено при
+                                        // старте подтяжки. `Prekey` —
+                                        // догон пре-ключа у пира, чья
+                                        // личность уже проверена.
+                                        let payload = seal_split_request(
+                                            &peer,
+                                            want,
+                                            &link_id,
+                                            crate::events::LinkRole::Initiator,
+                                            &dk,
+                                        );
+                                        let pkt = DataPacket::new_for_link(
+                                            link_id, payload.clone(),
+                                            min_packet::CONTEXT_PQ_BUNDLE_REQ,
+                                        );
+                                        transport.broadcast(pkt.to_bytes()).await;
+                                        bundle_pulls.insert(
+                                            link_id,
+                                            BundlePull {
+                                                peer,
+                                                want,
+                                                created_at,
+                                                // S3: запрос храним для повтора
+                                                // (см. `AwaitingBundle`).
+                                                phase:
+                                                    BundlePullPhase::AwaitingBundle {
+                                                        req_wire: payload,
+                                                        last_req_sent: tokio::time::Instant::now(),
+                                                        attempts: 0,
+                                                    },
+                                                lr_wire,
+                                                last_lr_sent,
+                                                last_progress,
+                                            },
+                                        );
+                                        if let Some(sink) = events_tx.as_ref() {
+                                            sink.note_pq_bundle_pull_requested();
+                                        }
+                                        info!(
+                                            peer = %hex::encode(peer),
+                                            link_id = %hex::encode(link_id),
+                                            "A3b: Link up → PQ-bundle requested"
+                                        );
+                                    }
+                                    None => {
+                                        warn!(?from,
+                                            link_id = %hex::encode(lp.link_id),
+                                            "A3b: LP verify failed — bundle pull aborted");
+                                        emit(&events_tx, NodeEvent::PqBundleFailed {
+                                            dest_hash: peer,
+                                            reason: "LP rejected".to_string(),
+                                        });
+                                    }
+                                }
+                                }
+                                }
+                            } else {
+                                tracing::debug!(?from,
+                                    "LP без pending_links match, игнор");
+                            }
+                        }
+                        IncomingPacket::Proof(proof) => {
+                            if let Some(outcome) =
+                                handle_incoming_proof(&proof, &store, &path_table)
+                            {
+                                if let Some(send_id) = outcome.send_id {
+                                    emit(&events_tx, NodeEvent::SendReceipt {
+                                        send_id,
+                                        status: SendStatus::Delivered { kind: outcome.kind },
+                                    });
+                                }
+                            }
+                        }
+                        IncomingPacket::PreauthFragment(frag) => {
+                            // S6-A4c: pre-Link PQ-handshake. Реассемблим
+                            // через guard (DoS-cap+TTL); на Complete →
+                            // respond (responder) / finish (initiator) →
+                            // регистрируем 64B hybrid-base как Link-сессию.
+                            let now = clock.now();
+                            let my_delivery = my_lxmf_dest.hash;
+                            let my_prop =
+                                my_propagation_dest.as_ref().map(|d| d.hash);
+                            let dispatch = pq_link_state.on_fragment(
+                                &frag, from, now, &me,
+                                |lr| {
+                                    lr.destination_hash == my_delivery
+                                        || my_prop == Some(lr.destination_hash)
+                                },
+                            );
+                            match dispatch {
+                                crate::pq_link::PqDispatch::RespondAndEstablish {
+                                    link_id, base, framed_lp_fragments, matched_dest,
+                                } => {
+                                    // A4c-followup: тег сессии по тому, какой
+                                    // наш destination matched в LR. Propagation-
+                                    // Link демуксится иначе (handlers.rs:835 —
+                                    // 0xC0-batch ingest vs delivery-decrypt),
+                                    // потому хардкод Delivery ронял бы prop-трафик.
+                                    let target_kind = if my_prop == Some(matched_dest) {
+                                        link_state::LinkTargetKind::Propagation
+                                    } else {
+                                        link_state::LinkTargetKind::Delivery
+                                    };
+                                    let pq_evicted = link_registry.insert(
+                                        link_state::LinkSession {
+                                        link_id,
+                                        derived_key: base,
+                                        role: link_state::LinkRole::Responder,
+                                        target_kind,
+                                        state: link_state::LinkState::Active,
+                                        activated_at: now,
+                                        last_inbound: now,
+                                        last_keepalive_sent: None,
+                                        verified_identity: None,
+                                        rtt: None,
+                                        // PQ-Link: dup-защита LR живёт в
+                                        // preauth_guard (Replayed), LP-wire
+                                        // не храним.
+                                        responder_lp_wire: None,
+                                    });
+                                    // `LINK-COUNT-UNCAPPED`: PQ-preauth —
+                                    // ВТОРАЯ дверь к непрошеной responder-
+                                    // сессии, и она тоже неаутентифицирована.
+                                    // Пропустить уборку здесь значило бы
+                                    // оставить ровно ту же утечку
+                                    // `resource_links`, что чинит слайс:
+                                    // реестр стоял бы в потолке, а карта
+                                    // росла бы дальше.
+                                    if let Some(ev) = pq_evicted {
+                                        if let Some(sink) = events_tx.as_ref() {
+                                            sink.note_responder_link_evicted();
+                                        }
+                                        forget_link_satellites(
+                                            &ev.link_id,
+                                            &mut resource_links,
+                                            &mut bundle_served,
+                                            &mut sync_links,
+                                            &mut tracked_uploads,
+                                            &mut ratchet_registry,
+                                            &store,
+                                            &events_tx,
+                                            "responder cap eviction",
+                                        );
+                                    }
+                                    // R4b-integ symmetry: пир может слать
+                                    // Resource поверх этого PQ-Link'а.
+                                    if let Some(dk) =
+                                        link_registry.derived_key(&link_id)
+                                    {
+                                        resource_links
+                                            .entry(link_id)
+                                            .or_insert_with(|| {
+                                                ResourceLinkContext::new(
+                                                    dk, link_id,
+                                                    crate::events::LinkRole::Responder,
+                                                )
+                                            });
+                                    }
+                                    for f in framed_lp_fragments {
+                                        if let Err(e) =
+                                            transport.send_to(from, f).await
+                                        {
+                                            tracing::debug!(error = %e, ?from,
+                                                "PQ-LP fragment send_to failed");
+                                        }
+                                    }
+                                    info!(
+                                        link_id = %hex::encode(link_id),
+                                        peer = ?from,
+                                        "S6-A4c: PQ-Link established (responder)"
+                                    );
+                                    emit(&events_tx, NodeEvent::LinkEstablished {
+                                        link_id,
+                                        role: crate::events::LinkRole::Responder,
+                                    });
+                                }
+                                crate::pq_link::PqDispatch::FinishAndEstablish {
+                                    link_id, dest_hash, base, rtt,
+                                } => {
+                                    let _ = link_registry.insert(link_state::LinkSession {
+                                        link_id,
+                                        derived_key: base,
+                                        role: link_state::LinkRole::Initiator,
+                                        target_kind:
+                                            link_state::LinkTargetKind::Delivery,
+                                        state: link_state::LinkState::Active,
+                                        activated_at: now,
+                                        last_inbound: now,
+                                        last_keepalive_sent: None,
+                                        verified_identity: None,
+                                        rtt,
+                                        responder_lp_wire: None,
+                                    });
+                                    // RNS-C2-S3b (LRRTT, Link.py:440): initiator
+                                    // знает handshake-RTT ⇒ шлёт его responder'у
+                                    // (питает его Resource-ретрансмиссию). rtt
+                                    // уже в нашей сессии (поле выше).
+                                    // `PKT-F6b`: тот же хелпер, что у четырёх
+                                    // классических сайтов — здесь он был
+                                    // инлайном и оставался единственной живой
+                                    // копией механизма на мёртвой ветке.
+                                    if let Some(rtt) = rtt {
+                                        note_and_send_link_rtt(
+                                            &mut link_registry,
+                                            &transport,
+                                            link_id,
+                                            rtt,
+                                        )
+                                        .await;
+                                    }
+                                    if let Some(dk) =
+                                        link_registry.derived_key(&link_id)
+                                    {
+                                        resource_links
+                                            .entry(link_id)
+                                            .or_insert_with(|| {
+                                                ResourceLinkContext::new(
+                                                    dk, link_id,
+                                                    crate::events::LinkRole::Initiator,
+                                                )
+                                            });
+                                    }
+                                    info!(
+                                        link_id = %hex::encode(link_id),
+                                        dest = %hex::encode(dest_hash),
+                                        "S6-A4c: PQ-Link established (initiator)"
+                                    );
+                                    emit(&events_tx, NodeEvent::LinkEstablished {
+                                        link_id,
+                                        role: crate::events::LinkRole::Initiator,
+                                    });
+                                }
+                                crate::pq_link::PqDispatch::Pending => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        _ = deadline_fut => {
+            info!("node-loop window elapsed");
+            return Ok(());
+        }
+
+        _ = cancel_fut => {
+            info!("node-loop shutdown requested");
+            return Ok(());
+        }
+                                    }
     }
 }
 
