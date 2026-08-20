@@ -2121,3 +2121,72 @@ fn commit_coexists_with_welcome() {
     assert_eq!(m.mls_welcome.as_deref(), Some(welcome_bytes.as_slice()));
     assert_eq!(m.mls_commit.as_deref(), Some(commit_bytes.as_slice()));
 }
+
+// ─────────── гейт симметрии `min:`-расширений ───────────
+
+/// Собрать имена `MIN_*_KEY`, встречающиеся в КОДЕ файла (без комментариев).
+fn min_keys_in_code(src: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for line in src.lines() {
+        let t = line.trim_start();
+        if t.starts_with("//") {
+            continue; // doc и обычные комментарии не считаются обработкой
+        }
+        let code = t.split("//").next().unwrap_or(t);
+        let b = code.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i..].starts_with(b"MIN_") {
+                let mut j = i;
+                while j < b.len()
+                    && (b[j].is_ascii_uppercase() || b[j] == b'_' || b[j].is_ascii_digit())
+                {
+                    j += 1;
+                }
+                let name = &code[i..j];
+                if name.ends_with("_KEY") {
+                    out.insert(name.to_string());
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Каждый объявленный `min:`-ключ обязан и писаться, и читаться.
+///
+/// Добавление расширения требует правок в нескольких местах, и компилятор
+/// ловит не все: забытая ветка в `extract_min_fields` даёт **молчаливую**
+/// потерю поля на приёме — сообщение разберётся, поля просто не будет, и
+/// ни один тип не поссорится. Здесь симметрия проверяется по исходникам.
+///
+/// Гейт умышленно грубый: он не знает, ПРАВИЛЬНО ли ключ обработан, только
+/// что он упомянут в коде обеих сторон. Это ловит пропуск, а не ошибку.
+#[test]
+fn every_min_key_is_both_written_and_read() {
+    let declared = min_keys_in_code(include_str!("consts.rs"));
+    let written = min_keys_in_code(include_str!("encode.rs"));
+    let read = min_keys_in_code(include_str!("decode.rs"));
+
+    assert!(
+        declared.len() >= 32,
+        "ключей найдено {} — регекс перестал их видеть, гейт ослеп",
+        declared.len()
+    );
+
+    let not_written: Vec<_> = declared.difference(&written).collect();
+    assert!(
+        not_written.is_empty(),
+        "ключи объявлены, но не выписываются в encode: {not_written:?}"
+    );
+
+    let not_read: Vec<_> = declared.difference(&read).collect();
+    assert!(
+        not_read.is_empty(),
+        "ключи объявлены, но не читаются в decode — молчаливая потеря поля \
+         на приёме: {not_read:?}"
+    );
+}
