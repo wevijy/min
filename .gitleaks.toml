@@ -1,0 +1,32 @@
+# gitleaks configuration for the Min repository.
+#
+# Baseline run 2026-08-19 over 1035 commits reported 29 findings, all of them
+# false positives of the generic-api-key rule. They are allowlisted below by
+# path, with the reason, so that the scanner stays meaningful: anything it
+# reports from now on is new and must be looked at.
+#
+# Run:  gitleaks detect --source . --redact
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = """Golden-byte interop vectors. In Reticulum terminology a
+"token" is the ciphertext container (IV + AES-CBC + HMAC), not a credential.
+These files are generated from the python-rns reference by the gen_*.py
+scripts next to them and contain no secret material."""
+paths = [
+  '''tests/interop/.*_vectors\.json''',
+  '''tests/interop/gen_.*\.py''',
+]
+
+[[allowlists]]
+description = """Synthetic constants in unit tests (repeating hex patterns
+such as 0123456789abcdef…). No real key material lives in test sources."""
+paths = [
+  '''android/app/src/test/kotlin/.*Test\.kt''',
+]
+
+[[allowlists]]
+description = "Cargo.lock holds dependency checksums, not credentials."
+paths = ['''Cargo\.lock''']
