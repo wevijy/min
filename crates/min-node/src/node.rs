@@ -658,6 +658,11 @@ pub struct NodeContext {
 /// `LxmfReceived`. Используется чтобы три call-сайта в `node_loop` не
 /// дублировали логику. Mutual-exclusive: read_to проверяется первым,
 /// reaction вторым (build_*-хелперы не смешивают meta-типы).
+/// `GROUP-BURST-SORTS-RECIPIENTS`: половинки единого пакета повтора, общие для
+/// всей группы — `(welcome_bytes, commit_bytes, адрес новичка)`. Собираются в
+/// тике `F6 S3` из очереди outstanding'ов, а не из хранилища.
+type RetryBurstParts = (Vec<u8>, Vec<u8>, [u8; ADDRESS_LEN]);
+
 /// Приём Welcome'а: dedup → owner-anchor → TOFU-пин → join → `GroupCreated`.
 ///
 /// Вынесено из арма (3) потому, что форм на проводе стало две, а приём
@@ -4320,6 +4325,46 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // старше 1h → GroupMemberInviteFailed{reason=ack-timeout}.
             let (retries, expired_fanouts) =
                 group_registry.tick_outstanding(now_ms);
+            // GROUP-BURST-SORTS-RECIPIENTS, второй сайт того же класса.
+            // Повтор слал новичку Welcome, а старым членам Commit: пакет на
+            // адресата один, но длины разные — релей снова читал роль, только
+            // по второму различителю вместо первого. Собираем повтор ТЕМ ЖЕ
+            // единым пакетом, что и первичный залп.
+            //
+            // Хранилище при этом не меняется: welcome, commit и адрес новичка
+            // берутся из очереди ЭТОЙ ЖЕ группы (у всех её outstanding'ов один
+            // target_epoch, значит и артефакты одни). Нет пары «Welcome +
+            // Commit» — сортировать нечего: остались либо одни Commit'ы
+            // (новичок уже ack'нул), либо один Welcome (старых членов нет).
+            let retry_burst: std::collections::HashMap<Vec<u8>, RetryBurstParts> = retries
+                .iter()
+                .filter_map(|r| {
+                    let crate::group_session::FanoutKind::Welcome(w) = &r.kind else {
+                        return None;
+                    };
+                    let newcomer_dest = path_table.destinations().find_map(|(d, entry)| {
+                        (entry.public_identity.sign_pub_bytes().as_slice()
+                            == r.target_cred.as_slice())
+                        .then_some(*d)
+                    })?;
+                    let commit = retries.iter().find_map(|o| match &o.kind {
+                        crate::group_session::FanoutKind::Commit(c)
+                            if o.group_id == r.group_id =>
+                        {
+                            Some(c.clone())
+                        }
+                        _ => None,
+                    })?;
+                    // Cap'ы обеих половин: единый пакет без одной из них —
+                    // это снова два разных пакета, а не один.
+                    if (w.len() as u64) > min_lxmf::MAX_WELCOME_BYTES
+                        || (commit.len() as u64) > min_lxmf::MAX_COMMIT_BYTES
+                    {
+                        return None;
+                    }
+                    Some((r.group_id.clone(), (w.clone(), commit, newcomer_dest)))
+                })
+                .collect();
             for retry in retries {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                     path_table.destinations().find_map(|(d, entry)| {
@@ -4339,7 +4384,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 // поля, которое `encode_payload` вырежет по
                 // cap'у, значит каждый тик класть в эфир
                 // пустой meta-LXMF. Пропускаем и говорим.
-                let signed_lxmf = match &retry.kind {
+                let signed_lxmf = if let Some((w, c, target)) =
+                    retry_burst.get(&retry.group_id)
+                {
+                    min_lxmf::build_mls_add_burst_anchored(
+                        &me,
+                        dest_hash,
+                        clock.unix_ms_i64() as f64 / 1000.0,
+                        target,
+                        w,
+                        &retry.group_id,
+                        c,
+                        &me.public_hybrid_bytes(),
+                        &me.sign(&welcome_owner_anchor_msg(w)),
+                    )
+                } else {
+                    match &retry.kind {
                     crate::group_session::FanoutKind::Welcome(w)
                         if (w.len() as u64) > min_lxmf::MAX_WELCOME_BYTES =>
                     {
@@ -4377,6 +4437,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         min_lxmf::build_mls_commit(
                             &me, dest_hash, clock.unix_ms_i64() as f64 / 1000.0, c,
                         )
+                    }
                     }
                 };
                 send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends, &events_tx).await;

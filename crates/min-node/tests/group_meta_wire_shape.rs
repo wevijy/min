@@ -804,3 +804,47 @@ fn padding_cannot_move_group_meta_into_the_conversation_class() {
         min_packet::mtu::ORIGINATOR_WIRE_MAX
     );
 }
+
+/// **Замер 7: тик повтора — второй сайт того же класса.**
+///
+/// `GROUP-BURST-SORTS-RECIPIENTS` был найден на первичном залпе, но тот же
+/// признак жил и в `F6 S3`-повторе: неack'нувшему новичку уходил Welcome,
+/// неack'нувшему старому члену — Commit. Пакет на адресата там один и был, а
+/// вот длины разные — то есть второй различитель работал, пока первый чинили.
+///
+/// Аудит по классу, а не по сайту: повтор теперь собирается тем же единым
+/// пакетом, что и первичный залп (`node_loop`, `retry_burst`), и меряется той
+/// же меркой.
+#[test]
+fn the_retry_pair_no_longer_sorts_its_recipients_either() {
+    let inv = real_invite();
+
+    // «До»: пара повтора — ровно те два класса, что строил тик.
+    let legacy = legacy_burst_wires(&inv);
+    let legacy_retry: Vec<usize> = legacy
+        .iter()
+        .filter(|(class, _, _)| *class == "welcome→новичок" || *class == "commit→старый")
+        .map(|(_, _, w)| w.len())
+        .collect();
+    assert_eq!(legacy_retry.len(), 2, "пара повтора — два класса");
+    println!(
+        "повтор до:    {:?} — {} разных длин на {} адресата",
+        legacy_retry,
+        legacy_retry.iter().collect::<BTreeSet<_>>().len(),
+        legacy_retry.len()
+    );
+    assert_eq!(
+        legacy_retry.iter().collect::<BTreeSet<_>>().len(),
+        2,
+        "контрфакт «до» обязан давать две разные длины — иначе сравнивать не с чем"
+    );
+
+    // «После»: обе половины повтора — один и тот же пакет.
+    let now: BTreeSet<usize> = burst_wires(&inv).iter().map(|(_, _, w)| w.len()).collect();
+    println!("повтор после: {now:?}");
+    assert_eq!(
+        now.len(),
+        1,
+        "длины повтора снова различаются ({now:?}) — релей опять читает роль адресата"
+    );
+}
