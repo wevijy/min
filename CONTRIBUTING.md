@@ -87,10 +87,9 @@ Keep pull requests small and focused on one thing.
 ## What will not be merged
 
 - Dependencies on Reticulum crates published by BeechatNetworkSystemsLtd, or
-  interfaces to their hardware. Their licensing is not the problem: that stack
-  is built alongside tactical mesh radio, and Min does not want a civilian's
-  phone relaying command-and-control traffic on a shared stack. Reasoning:
-  `docs/threat-model-and-defense-layers.md`.
+  interfaces to their hardware. Their licensing is fine; their products are
+  aimed in part at military use, and a civilian messenger should not be built
+  on that stack. Reasoning: `docs/threat-model-and-defense-layers.md`.
 - Military, surveillance, tactical, or AI-training features — MAVLink,
   ATAK/CoT, tactical-radio interfaces and the like. Declined, not deferred.
 - Replacing the post-quantum hybrid on the wire with a classical-only suite

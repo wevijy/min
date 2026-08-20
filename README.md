@@ -64,28 +64,19 @@ HMAC-SHA256) is kept only for interoperability with existing Reticulum
 networks. Details and the deliberate deviations from the reference:
 `docs/protocol-stack.md`.
 
-**Reticulum, reimplemented — and why.** A Rust implementation of Reticulum
-already exists, published by Beechat Network Systems. Min does not build on it,
-and the reason is not technical.
+**Our own implementation of Reticulum — and why.** A Rust implementation of
+Reticulum already exists, but it comes from a vendor whose stack is aimed in
+part at military use: the same company ships the Kaonic tactical mesh radio.
+Min is a messenger for civilians, so it does not build on that stack.
 
-That stack is developed alongside tactical mesh hardware — the same vendor
-publishes the Kaonic radio crates and a hardware interface for them — and the
-wider ecosystem around it carries integrations aimed at that use, such as
-MAVLink and ATAK/CoT. Min is a messenger for civilians, and the scenario it
-exists to prevent is precisely the one such a shared stack invites: a person
-installs a chat app, their phone joins the mesh, and command-and-control
-traffic for an armed operation starts transiting the same network — making
-them an unwitting relay in an operation aimed at their own surroundings.
+The protocol itself has been in the public domain since 2016, so it is
+implemented here from scratch — and a post-quantum encryption layer is added on
+top to protect private conversations. Correctness is checked byte-for-byte
+against the python-rns reference by Mark Qvist with golden-vector cross-tests
+(`tests/interop/`); python-rns is read as a specification, not copied.
 
-Independence has to be real to mean anything, so Min carries **no Beechat code
-and no Beechat dependency** (verified: zero hits in `Cargo.lock`), implements
-no interface to their hardware, and sends no patches upstream. The protocol
-itself has been in the public domain since 2016 and is implemented here from
-the specification, verified byte-for-byte against the python-rns reference by
-Mark Qvist with golden-vector cross-tests (`tests/interop/`). python-rns is
-read as a spec; none of its code is copied either.
-
-The full reasoning is in `docs/threat-model-and-defense-layers.md`.
+Min contains no Beechat code and no Beechat dependency — verified, zero hits in
+`Cargo.lock`. More detail: `docs/threat-model-and-defense-layers.md`.
 
 ## Building
 

@@ -140,18 +140,12 @@ before it is a coding one.
 
 These do not move without an explicit decision, recorded with a date.
 
-- **Zero-Beechat, and the reason matters.** A Rust Reticulum stack already
-  exists, published by Beechat Network Systems, and Min deliberately does not
-  build on it. That stack is developed alongside tactical mesh hardware — the
-  same vendor ships the Kaonic radio crates and an interface for them — and the
-  ecosystem around it carries MAVLink and ATAK/CoT integrations. The scenario
-  Min exists to prevent is a civilian installing a chat app, their phone
-  joining the mesh, and command-and-control traffic for an armed operation
-  transiting the same network. So: no Beechat code, no Beechat dependency
-  (verified: zero hits in `Cargo.lock`), no interface to their hardware, no
-  patches upstream. The protocol itself is public domain and is implemented
-  from the specification, with python-rns read as a spec rather than copied.
-  Full reasoning: `docs/threat-model-and-defense-layers.md`.
+- **Zero-Beechat.** A Rust Reticulum stack already exists, but it comes from a
+  vendor whose products are aimed in part at military use (the Kaonic tactical
+  mesh radio). A messenger for civilians should not be built on it, so Min
+  implements the protocol itself — no Beechat code, no dependency (verified:
+  zero hits in `Cargo.lock`), no interface to their hardware, no patches
+  upstream. Detail: `docs/threat-model-and-defense-layers.md`.
 - **Relaying is opt-in.** A user's phone does not carry other people's traffic
   by default.
 - **No military, surveillance, tactical, or AI-training features.** No
