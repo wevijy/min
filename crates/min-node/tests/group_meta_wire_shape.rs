@@ -7,24 +7,29 @@
 //! в отчёте читается как «не видно», хотя означает «не смотрели».
 //!
 //! Релей здесь моделируется буквально: ему дают ровно те байты, что уходят в
-//! `transport.broadcast`, и НИ ОДНОГО ключа. Три разных вопроса, которые
+//! `transport.broadcast`, и НИ ОДНОГО ключа. Четыре разных вопроса, которые
 //! запись смешивала в один:
 //!
 //! | вопрос | чем меряем | что вышло |
 //! |---|---|---|
 //! | видно ли СОДЕРЖИМОЕ (кто кого зовёт, состав) | поиск известных байт в проводе | **нет**, всё запечатано AEAD'ом |
-//! | видно ли КЛАСС пакета | длина против полосы обычной переписки | **да**, класс вне полосы 1-1 |
-//! | видно ли, КЕМ адресат приходится группе | длина и ЧИСЛО пакетов на адресата | **да**, по обоим |
+//! | видно ли, что это НЕ переписка | `destination_type` в байте `[0]` | **да**, SINGLE против LINK — без единого замера длины |
+//! | видно ли, что это групповая мета среди прочей opportunistic-меты | длина против полосы SINGLE-класса | **да**, 4407 Б против 227..=475 |
+//! | видно ли, КЕМ адресат приходится группе | длина и ЧИСЛО пакетов на адресата | **уже нет** (замеры 3-4) |
 //!
-//! То есть вывод записи держится, а названная в ней причина — нет: дело не в
-//! открытом тексте (его нет), а в длине и числе пакетов. Эти два числа
-//! шифрованием не лечатся: XChaCha20 поточный (`ciphertext.len() ==
-//! plaintext.len()`), набивки в конверте нет.
+//! То есть вывод записи держится, а названная в ней причина — нет, и дважды.
+//! Дело не в открытом тексте (его нет) и не только в длине: тело 1-1 сегодня
+//! вообще не ходит SINGLE-пакетом, поэтому первым признаком идёт КЛАСС кадра,
+//! а длина — вторым. Шифрованием не лечится ни то, ни другое: XChaCha20
+//! поточный (`ciphertext.len() == plaintext.len()`), набивки в конверте нет, а
+//! байт `[0]` не шифруется вовсе.
 //!
 //! Контрольные руки обязательны в каждом замере: в первом — тот же поиск по
 //! НЕзашифрованному LXMF (иначе «не нашли» неотличимо от «искали не то»), во
-//! втором — `kp_req`, который в полосу 1-1 попадает (иначе полоса могла бы
-//! оказаться выдуманно узкой).
+//! втором — `kp_req`, который в полосу попадает (иначе полоса могла бы
+//! оказаться выдуманно узкой), в третьем — контрфакт «до» на той же сцене, в
+//! пятом — два 1-1 сообщения разной длины (иначе «класс» был бы просто другим
+//! именем для размера).
 //!
 //! Honest-boundary: меряется провод, а не эфир. Тайминги, порядок отправки и
 //! радио-отпечаток интерфейса — вне этого инструмента.
@@ -240,9 +245,14 @@ fn handshake_wires(inv: &Invite) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// Контрольная рука: обычная 1-1 переписка тем же отправителем тому же
+/// Опорная рука: opportunistic SINGLE-пакет тем же отправителем тому же
 /// получателю. Длина провода для текста в `n` байт.
-fn one_to_one_wire_len(alice: &PrivateIdentity, bob: &PrivateIdentity, n: usize) -> usize {
+///
+/// **Это НЕ путь обычной переписки** — так когда-то ехало тело 1-1, а сегодня
+/// оно перехватывается в `node_loop` и уходит Link-пакетом (замер 5). Через
+/// этот builder идут channel-посты, квитанции и прочая opportunistic-мета, и
+/// полоса ниже описывает именно их класс.
+fn opportunistic_wire_len(alice: &PrivateIdentity, bob: &PrivateIdentity, n: usize) -> usize {
     let (wire, _) = min_node::sender::build_lxmf_datapacket(
         alice,
         &bob.public(),
@@ -257,13 +267,13 @@ fn one_to_one_wire_len(alice: &PrivateIdentity, bob: &PrivateIdentity, n: usize)
     wire.len()
 }
 
-/// Полоса длин, достижимых обычным 1-1 сообщением в ОДНОМ пакете.
-fn one_to_one_band(inv: &Invite) -> BTreeSet<usize> {
+/// Полоса длин, достижимых opportunistic-сообщением в ОДНОМ пакете.
+fn opportunistic_single_packet_band(inv: &Invite) -> BTreeSet<usize> {
     let ceiling = min_packet::mtu::ORIGINATOR_WIRE_MAX;
     let mut band = BTreeSet::new();
     let mut n = 0usize;
     loop {
-        let len = one_to_one_wire_len(&inv.alice, &inv.bob, n);
+        let len = opportunistic_wire_len(&inv.alice, &inv.bob, n);
         if len > ceiling {
             break;
         }
@@ -351,30 +361,35 @@ fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
     }
 }
 
-/// **Замер 2: класс пакета виден по размеру.** Пин открытой строки
-/// `GROUP-META-SIZE-CLASS-VISIBLE`.
+/// **Замер 2: внутри opportunistic-класса мета видна по размеру.** Половина
+/// пина открытой строки `GROUP-META-SIZE-CLASS-VISIBLE`; вторая половина —
+/// замер 5, и она сильнее.
 ///
-/// Обычное 1-1 сообщение одним пакетом живёт в узкой полосе (потолок —
-/// `ORIGINATOR_WIRE_MAX`), а групповая мета втрое длиннее и в неё физически
-/// не влезает. Значит по одному размеру релей отличает «групповое» от
-/// «переписка», ничего не расшифровывая.
+/// Opportunistic-сообщение одним пакетом живёт в узкой полосе (потолок —
+/// `ORIGINATOR_WIRE_MAX`), а групповая мета вдевятеро длиннее и в неё
+/// физически не влезает. Значит среди пакетов ОДНОГО класса (SINGLE,
+/// `CONTEXT_NONE`) релей отличает групповую мету по одному размеру.
+///
+/// Чего замер НЕ говорит, хотя запись это утверждала: что так мета отличается
+/// от «обычной переписки». Тело 1-1 через этот builder не ходит (замер 5) —
+/// полоса ниже принадлежит channel-постам и квитанциям.
 ///
 /// Тест **фиксирует дефект**, а не его отсутствие: позеленевшее «влезло»
 /// здесь означало бы, что мету увели на Resource-over-Link и строку пора
 /// закрывать.
 #[test]
-fn group_meta_is_a_different_size_class_than_ordinary_traffic() {
+fn group_meta_is_a_different_size_class_than_opportunistic_traffic() {
     let inv = real_invite();
-    let band = one_to_one_band(&inv);
+    let band = opportunistic_single_packet_band(&inv);
     let lo = *band.iter().next().unwrap();
     let hi = *band.iter().next_back().unwrap();
-    println!("полоса обычного 1-1 одним пакетом: {lo}..={hi} байт");
+    println!("полоса opportunistic-трафика одним пакетом: {lo}..={hi} байт");
 
     for (class, _, wire) in burst_wires(&inv) {
         println!("{class:>16}: {:>5} байт", wire.len());
         assert!(
             !band.contains(&wire.len()),
-            "{class} ({} Б) вдруг попал в полосу 1-1 — если это правда, \
+            "{class} ({} Б) вдруг попал в opportunistic-полосу — если это правда, \
              GROUP-META-SIZE-CLASS-VISIBLE пора закрывать",
             wire.len()
         );
@@ -391,7 +406,7 @@ fn group_meta_is_a_different_size_class_than_ordinary_traffic() {
     println!("{:>16}: {kp_resp_len:>5} байт", "kp_resp");
     assert!(
         !band.contains(&kp_resp_len),
-        "kp_resp ({kp_resp_len} Б) внутри полосы 1-1 — замер устарел"
+        "kp_resp ({kp_resp_len} Б) внутри opportunistic-полосы — замер устарел"
     );
 
     // Контрольная рука полосы: `kp_req` в неё ПОПАДАЕТ. Без этого «всё вне
@@ -618,4 +633,174 @@ fn the_price_of_equalising_the_burst_is_measured() {
              пересними цену"
         );
     }
+}
+
+/// Обычное 1-1 сообщение так, как оно ЕДЕТ СЕГОДНЯ: тело 1-1
+/// (`NodeCommand::SendLxmf` с `channel_id_hex == None`) перехватывается в
+/// `node_loop` до `handle_command` и уходит через secure-MLS поверх Link'а
+/// (`handle_send_lxmf_secure_routed`, «НЕТ opportunistic-fallback для тела
+/// 1-1»). Значит на проводе это **LINK**-пакет с `CONTEXT_RATCHET`, а не
+/// SINGLE-пакет к dest-хешу.
+fn one_to_one_secure_wire(alice: &PrivateIdentity, bob: &PrivateIdentity, n: usize) -> Vec<u8> {
+    let lxmf = min_lxmf::build(alice, lxmf_dest(bob), 1.0, &vec![b'a'; n]);
+    min_node::sender::build_ratchet_datapacket(&lxmf, &[0x5Au8; 16], 0, 0, &[0x33u8; 64])
+}
+
+/// Полоса длин, достижимых обычным 1-1 сообщением в ОДНОМ Link-пакете.
+fn one_to_one_secure_band(alice: &PrivateIdentity, bob: &PrivateIdentity) -> BTreeSet<usize> {
+    let ceiling = min_packet::mtu::ORIGINATOR_WIRE_MAX;
+    let mut band = BTreeSet::new();
+    let mut n = 0usize;
+    loop {
+        let len = one_to_one_secure_wire(alice, bob, n).len();
+        if len > ceiling {
+            break;
+        }
+        band.insert(len);
+        n += 1;
+    }
+    band
+}
+
+/// Класс пакета, как его читает релей: `destination_type` из flags-байта и
+/// байт `context`. Оба лежат в фиксированных позициях и не зашифрованы.
+fn wire_class(wire: &[u8]) -> (min_packet::PacketDestinationType, u8) {
+    let flags = min_packet::PacketFlags::unpack(wire[0]);
+    let addr_len = match flags.destination_type {
+        min_packet::PacketDestinationType::Link => min_packet::link::LINK_ID_LEN,
+        _ => ADDRESS_LEN,
+    };
+    (flags.destination_type, wire[2 + addr_len])
+}
+
+/// **Замер 5: посылка `GROUP-META-SIZE-CLASS-VISIBLE` неполна — класс читается
+/// из НУЛЕВОГО БАЙТА, а не из размера.**
+///
+/// Запись говорит: «групповая мета отличима от обычной переписки по одному
+/// размеру пакета». Размер действительно различает — но он тут второй по силе
+/// признак, и назвать первым его значит выбрать лечение, которое не работает.
+///
+/// Обычное 1-1 сообщение сегодня НЕ едет одним SINGLE-пакетом вовсе: тело 1-1
+/// перехватывается в `node_loop` (`NodeCommand::SendLxmf` с
+/// `channel_id_hex == None` → `handle_send_lxmf_secure_routed`) и уходит
+/// **Link**-пакетом с `CONTEXT_RATCHET` поверх secure-MLS, fail-closed и без
+/// opportunistic-fallback. Групповая мета уходит `send_opportunistic`'ом —
+/// **SINGLE**-пакетом к dest-хешу с `CONTEXT_NONE`.
+///
+/// `destination_type` лежит в битах 2-3 flags-байта, то есть в байте `[0]`
+/// каждого пакета, до всякой длины. Релей разделяет два класса, не измерив
+/// ни одного размера и не расшифровав ни байта.
+///
+/// Контрольная рука обязательна и здесь: два 1-1 сообщения РАЗНОЙ длины
+/// обязаны дать один и тот же класс — иначе «класс» был бы просто другим
+/// именем для размера.
+#[test]
+fn the_traffic_class_is_read_from_byte_zero_not_from_the_size() {
+    let inv = real_invite();
+
+    let short = one_to_one_secure_wire(&inv.alice, &inv.bob, 1);
+    let long = one_to_one_secure_wire(&inv.alice, &inv.bob, 200);
+    println!(
+        "1-1 secure: {} Б и {} Б, класс {:?} / {:?}",
+        short.len(),
+        long.len(),
+        wire_class(&short),
+        wire_class(&long)
+    );
+    assert_eq!(
+        wire_class(&short),
+        wire_class(&long),
+        "контроль провалился: класс 1-1 меняется с длиной — тогда это не класс, \
+         а размер под другим именем"
+    );
+    assert_eq!(
+        wire_class(&short),
+        (
+            min_packet::PacketDestinationType::Link,
+            min_packet::CONTEXT_RATCHET
+        ),
+        "тело 1-1 обязано ехать Link-пакетом с CONTEXT_RATCHET"
+    );
+
+    for (class, _, wire) in burst_wires(&inv) {
+        let got = wire_class(&wire);
+        println!("{class:>16}: {} Б, класс {got:?}", wire.len());
+        assert_eq!(
+            got,
+            (
+                min_packet::PacketDestinationType::Single,
+                min_packet::CONTEXT_NONE
+            ),
+            "{class}: групповая мета едет SINGLE/CONTEXT_NONE"
+        );
+        assert_ne!(
+            got,
+            wire_class(&short),
+            "{class}: класс совпал с 1-1 — если это правда, признак из байта [0] \
+             закрыт и запись пора переписывать"
+        );
+    }
+
+    // Тот же байт отделяет групповую мету и от рукопожатия приглашения —
+    // они одного класса между собой, и оба не того класса, что переписка.
+    for (class, wire) in handshake_wires(&inv) {
+        assert_eq!(
+            wire_class(&wire).0,
+            min_packet::PacketDestinationType::Single,
+            "{class}: рукопожатие тоже SINGLE"
+        );
+    }
+}
+
+/// **Замер 6: набивка до классов размера дефект НЕ закрывает — и это число, а
+/// не мнение.** Альтернатива из бэклога отвергается здесь.
+///
+/// Чтобы попасть в класс обычной переписки, групповому мета-пакету надо
+/// одновременно (а) сменить `destination_type` в байте `[0]` и (б) СЖАТЬСЯ до
+/// полосы одного Link-пакета. Набивка умеет только увеличивать длину и байта
+/// `[0]` не касается вовсе, поэтому не даёт ни (а), ни (б).
+///
+/// Печатается и цена единственного направления, которое обе половины закрывает
+/// (Resource-over-Link): сколько частей потребует каждый класс при рабочем
+/// `SDU`. Это вход в решение, а не решение.
+#[test]
+fn padding_cannot_move_group_meta_into_the_conversation_class() {
+    let inv = real_invite();
+
+    let band = one_to_one_secure_band(&inv.alice, &inv.bob);
+    let lo = *band.iter().next().expect("полоса непуста");
+    let hi = *band.iter().next_back().expect("полоса непуста");
+    println!("полоса обычного 1-1 одним Link-пакетом: {lo}..={hi} байт");
+    assert!(
+        hi <= min_packet::mtu::ORIGINATOR_WIRE_MAX,
+        "потолок полосы = ORIGINATOR_WIRE_MAX"
+    );
+
+    let sdu = min_resource::consts::SDU;
+    for (class, _, wire) in burst_wires(&inv) {
+        let shrink = wire.len().saturating_sub(hi);
+        let parts = wire.len().div_ceil(sdu);
+        println!(
+            "{class:>16}: {} Б ⇒ до полосы надо СБРОСИТЬ {shrink} Б; \
+             Resource'ом при SDU {sdu} — {parts} частей",
+            wire.len()
+        );
+        assert!(
+            shrink > 0,
+            "{class} вдруг влез в полосу переписки — тогда посылку надо переписывать"
+        );
+        // Набивка увеличивает длину: любой её результат тем более вне полосы.
+        assert!(
+            wire.len() + 1 > hi,
+            "{class}: набитый пакет обязан остаться вне полосы"
+        );
+    }
+
+    // Контроль: сам SDU выбран не с потолка — часть Resource'а на проводе
+    // остаётся внутри бюджета одного пакета, иначе «нарезка» ничего не решала бы.
+    assert!(
+        sdu <= min_packet::mtu::ORIGINATOR_WIRE_MAX,
+        "SDU {sdu} обязан помещаться в бюджет одного пакета {}",
+        min_packet::mtu::ORIGINATOR_WIRE_MAX
+    );
 }
