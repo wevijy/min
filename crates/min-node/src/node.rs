@@ -41,10 +41,8 @@ use crate::ratchet_session::{
 };
 use crate::relay::{
     prepare_relayed_data, prepare_relayed_path_request, prepare_relayed_proof, relay_announce,
-    relay_link_proof, relay_link_request, AnnounceRelay, LinkPathTable, LinkProofRelay,
-    LinkRequestRelay, LinkSide, LinkTransit, PacketDedup, ReversePathTable, TagCache,
-    ANNOUNCE_RELAY_MEMORY_TTL, DATA_RELAY_MEMORY_TTL, LINK_PATH_TTL, LR_RELAY_MEMORY_TTL,
-    REVERSE_PATH_TTL,
+    relay_link_proof, relay_link_request, AnnounceRelay, LinkProofRelay, LinkRequestRelay,
+    LinkSide, LinkTransit, RelayState,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
@@ -3165,6 +3163,312 @@ fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
 /// Единый event-loop узла: announce-tick, watchdog, GC, relay, dispatch.
 ///
 /// Generic над любым [`Transport`] — TCP, AutoInterface, BLE (Шаг 6).
+/// Отрелеить входящий пакет: единственное место, где решается, что и куда
+/// переслать дальше.
+///
+/// Раньше эти 295 строк жили внутри arm'а `select!` на 3150 строк, между
+/// 63 локалями `node_loop`. Здесь у релея ровно то, что ему нужно:
+/// [`RelayState`] плюс адресат и пакет — остальное окружение цикла ему
+/// недоступно по сигнатуре, а не по договорённости.
+///
+/// Вызывается ТОЛЬКО при `transport.mode != Off` — гейт остался у
+/// вызывающего, чтобы имя функции не врало про условие.
+async fn relay_packet<T: Transport>(
+    relay: &mut RelayState<TransportAddr>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    from: TransportAddr,
+    packet: &IncomingPacket,
+    path_table: &PathTable,
+    now: std::time::Instant,
+) {
+    match packet {
+        IncomingPacket::Announce(a) => {
+            // ANNOUNCE-A6 (SEC-ANNOUNCE-RELAY-PREVERIFY):
+            // ретранслируем только то, что проверили. До A5
+            // порядок был обратным осознанно — визитка несла
+            // ML-DSA-подпись, и verify до релея сам становился
+            // CPU-усилителем. После слима в визитке остался
+            // Ed25519, и причина порядка ушла вместе с
+            // PQ-материалом.
+            //
+            // Ключ берём ТОЛЬКО из RAM (`store = None`): на
+            // пути релея синхронное чтение SQLite стоило бы
+            // дороже самой проверки, а известные пиры и так
+            // подняты в PathTable warm-up'ом. Знаем пира ⇒
+            // подделка на его адрес не уезжает дальше нас
+            // (`DestinationMismatch`); не знаем ⇒ проверяется
+            // подпись, и мусор без ключа не размножается.
+            let known =
+                crate::pq_bundle_session::bound_identity(&a.destination_hash, path_table, None);
+            match relay_announce(
+                a,
+                relay.our_transport_id,
+                known.as_ref().and_then(|id| id.mldsa_public()),
+                &mut relay.announce_dedup,
+                now,
+            ) {
+                AnnounceRelay::Send { wire, hops } => {
+                    let n = transport.broadcast_except(from, wire).await;
+                    tracing::debug!(?from, hops, recipients = n, "relayed Announce");
+                    // P0: цена флуда — 1 релей × n получателей.
+                    if let Some(sink) = &events_tx {
+                        sink.note_announce_relayed(n as u64);
+                    }
+                }
+                AnnounceRelay::Unverified(e) => tracing::debug!(?from, error = %e,
+                    "A6: announce не прошёл verify — не ретранслируем"),
+                AnnounceRelay::Duplicate => {
+                    tracing::trace!(?from, "A6: дубль announce в окне релея, drop")
+                }
+                AnnounceRelay::HopLimit => {
+                    tracing::trace!(?from, "announce исчерпал счётчик хопов, drop")
+                }
+                AnnounceRelay::PathResponse => tracing::trace!(
+                    ?from,
+                    "PATH-RESPONSE: ответ на чужой path-request не ретранслируем"
+                ),
+            }
+        }
+        IncomingPacket::Data(d) => {
+            if let Some(r) = prepare_relayed_data(d, relay.our_transport_id) {
+                let wire = r.to_bytes();
+                // SIM-FIND-10: identity пакета
+                // relay-инвариантна (hops и
+                // transport_id вне хеша), поэтому
+                // вернувшаяся по петле копия даёт
+                // тот же ключ. Решение — по `hops`
+                // ПРИНЯТОГО пакета (`d.hops`, не
+                // `r.hops`): петля всегда прошла
+                // больше хопов, ретрансмит — столько
+                // же, сколько оригинал.
+                let id = min_packet::compute_packet_hash(&wire);
+                let fresh = match id {
+                    Some(h) => relay.data_dedup.try_record(h, d.hops, now),
+                    // Хеш не считается только на
+                    // битом буфере — не релеим.
+                    None => false,
+                };
+                if fresh {
+                    // Обратный путь для будущего
+                    // PROOF: он адресован
+                    // packet_hash'ем и иначе
+                    // маршрутизируется только флудом.
+                    if let Some(h) = id {
+                        relay.reverse_table.record(h, from, now);
+                    }
+                    // SIM-FIND-13 S2: пакет Link'а идёт
+                    // по проложенному handshake'ом
+                    // пути. Это 96% эфира плотной
+                    // сцены при усилении ≈ числу узлов:
+                    // флуд работал штатно, дорога была
+                    // сама конструкция.
+                    //
+                    // НЕТ ПУТИ ⇒ ДРОП, не флуд. Мы не
+                    // на цепочке этого Link'а: цепочку
+                    // проложили те узлы, через которые
+                    // прошёл LR и вернулся LP, и
+                    // только они знают обе стороны.
+                    // Фолбэк в широковещание выглядит
+                    // безопаснее, но ЗАМЕРЕН и
+                    // отвергнут: с ним каждый
+                    // не-цепочный узел продолжал
+                    // флудить, усиление оставалось ≈ N,
+                    // и механизм не давал ничего
+                    // (406..480 кадров/сообщение против
+                    // 412..491 без него).
+                    match r.target.as_link() {
+                        Some(link_id) => match relay.link_paths.next_hop(link_id, &from, now) {
+                            Some(via) => match transport.send_to(via, wire).await {
+                                Ok(()) => tracing::debug!(
+                                    ?from,
+                                    ?via,
+                                    hops = r.hops,
+                                    "relayed Data (link path)"
+                                ),
+                                Err(e) => tracing::debug!(?via, error = %e,
+                                        "Data link-path send failed"),
+                            },
+                            None => tracing::trace!(?from,
+                                    link_id = %hex::encode(link_id),
+                                    "S2: пакет Link'а не на нашей цепочке, drop"),
+                        },
+                        // Адресованный destination'у Data
+                        // маршрутизировать по-прежнему
+                        // нечем (в path-table нет
+                        // соседа) — флуд, как до S2.
+                        None => {
+                            let n = transport.broadcast_except(from, wire).await;
+                            tracing::debug!(
+                                ?from,
+                                hops = r.hops,
+                                recipients = n,
+                                "relayed Data (flood, single)"
+                            );
+                        }
+                    }
+                } else {
+                    tracing::trace!(?from, "SIM-FIND-10: duplicate Data in relay window, drop");
+                }
+            }
+        }
+        IncomingPacket::PathRequest(pr) => {
+            if relay.tag_cache.try_record(pr.target_hash, pr.tag, now) {
+                if let Some(r) = prepare_relayed_path_request(pr, relay.our_transport_id) {
+                    let n = transport.broadcast_except(from, r.to_bytes()).await;
+                    tracing::debug!(
+                        ?from, target = %hex::encode(pr.target_hash),
+                        hops = r.hops, recipients = n,
+                        "relayed PathRequest"
+                    );
+                }
+            } else {
+                tracing::trace!(
+                    ?from, target = %hex::encode(pr.target_hash),
+                    tag = %hex::encode(pr.tag),
+                    "PathRequest duplicate in tag-cache window, drop"
+                );
+            }
+        }
+        // SIM-FIND-1: relay LR/LP/Proof флудом
+        // (hops-guard, симметрично Data). Без этого
+        // multi-hop secure 1-1 не устанавливается —
+        // LinkRequest не доходит до off-mesh пира,
+        // LinkProof не возвращается. compute_link_id
+        // не зависит от hops ⇒ обе стороны сходятся;
+        // не-целевые узлы молча дропают чужие LR/LP/
+        // Proof (адресация по dest/link_id/pkt_hash).
+        IncomingPacket::LinkRequest(lr) => {
+            match relay_link_request(lr, &mut relay.lr_dedup, now) {
+                LinkRequestRelay::Send { lr: r, link_id } => {
+                    // SIM-FIND-10: проходка LR
+                    // прокладывает обратный путь для
+                    // LinkProof — он адресован
+                    // link_id'ом, в нём нет
+                    // destination_hash, и по
+                    // path-table его не отправить.
+                    // PKT-F14: вместе с соседом
+                    // запоминаем адрес отвечающего —
+                    // без него нечем проверить
+                    // подпись вернувшегося LP.
+                    relay.link_table.record(
+                        link_id,
+                        LinkTransit {
+                            via: from,
+                            dest_hash: lr.destination_hash,
+                        },
+                        now,
+                    );
+                    // S2: та же проходка — половина
+                    // пути для всего трафика Link'а.
+                    relay
+                        .link_paths
+                        .record(link_id, LinkSide::Initiator, from, now);
+                    let n = transport.broadcast_except(from, r.to_bytes()).await;
+                    tracing::debug!(?from, hops = r.hops, recipients = n, "relayed LinkRequest");
+                }
+                LinkRequestRelay::Duplicate => {
+                    tracing::trace!(?from, "SIM-FIND-13: копия LinkRequest по петле, drop")
+                }
+                LinkRequestRelay::HopLimit => {
+                    tracing::trace!(?from, "LinkRequest исчерпал счётчик хопов, drop")
+                }
+            }
+        }
+        // SIM-FIND-10: LinkProof и Proof больше НЕ
+        // флудятся. Оба — ответы, и обратный путь
+        // известен бесплатно: через нас проходил
+        // соответствующий LR (Data), мы запомнили
+        // соседа. Один unicast вместо широковещания
+        // снимает амплификацию структурно, без окна
+        // дедупа. Нет записи ⇒ дроп: слепой флуд
+        // как фолбэк вернул бы шторм.
+        IncomingPacket::LinkProof(lp) => {
+            // PKT-F14: сперва ПРОВЕРКА, потом всё
+            // остальное. Раньше здесь безусловно и
+            // первой стояла запись стороны
+            // `Responder`, а следом потреблялась
+            // одноразовая запись `relay.link_table` —
+            // и то и другое по НЕПРОВЕРЕННОМУ
+            // пакету. `link_id` вычисляет любой,
+            // кто слышал широковещательный LR, так
+            // что один подделанный LP и сжигал
+            // обратный путь (настоящий уходил в
+            // «без пути, drop»), и разворачивал
+            // трафик Link'а на атакующего.
+            // Ключ отвечающего берём ТОЛЬКО из RAM
+            // (как A6 для визиток): синхронный
+            // SQLite на пути релея стоил бы дороже
+            // самой проверки.
+            let transit = relay.link_table.peek(&lp.link_id, now).cloned();
+            let responder = transit.as_ref().and_then(|t| {
+                path_table
+                    .get(&t.dest_hash)
+                    .map(|e| e.public_identity.clone())
+            });
+            match relay_link_proof(lp, transit.as_ref(), responder.as_ref()) {
+                LinkProofRelay::Send { lp: r, via } => {
+                    // Одноразовость записи — это
+                    // подавление дублей ответа;
+                    // потребляем её ровно теперь,
+                    // когда LP доказан настоящим.
+                    relay.link_table.take(&lp.link_id, now);
+                    // S2: вторая половина пути
+                    // Link'а — сосед, ОТ которого
+                    // пришёл проверенный LP.
+                    relay
+                        .link_paths
+                        .record(lp.link_id, LinkSide::Responder, from, now);
+                    match transport.send_to(via, r.to_bytes()).await {
+                        Ok(()) => tracing::debug!(
+                            ?from,
+                            ?via,
+                            hops = r.hops,
+                            "relayed LinkProof (reverse path)"
+                        ),
+                        Err(e) => tracing::debug!(?via, error = %e,
+                            "LinkProof reverse-path send failed"),
+                    }
+                }
+                LinkProofRelay::NoReversePath => tracing::trace!(?from,
+                    link_id = %hex::encode(lp.link_id),
+                    "LinkProof без обратного пути, drop"),
+                LinkProofRelay::UnknownResponder => tracing::debug!(?from,
+                    link_id = %hex::encode(lp.link_id),
+                    "F14: ключей отвечающего нет — LP не пересылаем"),
+                LinkProofRelay::Unverified => tracing::warn!(?from,
+                    link_id = %hex::encode(lp.link_id),
+                    "F14: подпись LinkProof не сошлась — подделка, drop"),
+                LinkProofRelay::HopLimit => {
+                    tracing::trace!(?from, "LinkProof исчерпал счётчик хопов, drop")
+                }
+            }
+        }
+        IncomingPacket::Proof(proof) => match relay.reverse_table.take(&proof.packet_hash, now) {
+            Some(via) => {
+                if let Some(r) = prepare_relayed_proof(proof) {
+                    match transport.send_to(via, r.to_bytes()).await {
+                        Ok(()) => tracing::debug!(
+                            ?from,
+                            ?via,
+                            hops = r.hops,
+                            "relayed Proof (reverse path)"
+                        ),
+                        Err(e) => tracing::debug!(?via, error = %e,
+                                "Proof reverse-path send failed"),
+                    }
+                }
+            }
+            None => tracing::trace!(?from,
+                    packet_hash = %hex::encode(proof.packet_hash),
+                    "Proof без обратного пути, drop"),
+        },
+        // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
+        // (point-to-point pre-auth handshake).
+        IncomingPacket::PreauthFragment(_) => {}
+    }
+}
+
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
     let NodeContext {
         identity_name,
@@ -3327,16 +3631,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // Дефолты: 10/60s per source, до 4096 tracked sources (LRU-evict).
     let mut announce_per_source_rl = IncomingPerSourceLimiter::new();
 
-    let mut tag_cache = TagCache::new();
+    let mut relay = RelayState::<TransportAddr>::new(our_transport_id);
     // SIM-FIND-13: подавление дублей relay'а LR — по хопам, как у Data и
     // announce. Прежнее окно 500 мс (SIM-FIND-4) петлю НЕ держало: копия
     // обходит меш дольше окна, и на замере `ble_sparse` r=30 394 оригинала LR
     // давали 530 тыс. ретрансляций (×1346, 72% эфира сцены).
-    let mut lr_relay_dedup = PacketDedup::new(LR_RELAY_MEMORY_TTL);
     // SIM-FIND-10: подавление дублей relay'а Data. До этого Data релеился
     // вообще без dedup — единственным ограничителем был MAX_HOPS = 128, и в
     // топологии с циклами копия жила 128 ретрансляций (замер: 50% эфира).
-    let mut data_relay_dedup = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
     // ANNOUNCE-A6: то же подавление для визиток. Их relay-арм был ЕДИНСТВЕННЫМ
     // без dedup: ограничивал его только per-originator кап 10/60s, то есть
     // каждый узел ретранслировал до десяти копий каждого автора в минуту.
@@ -3345,32 +3647,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // не размер. Прежний отрицательный результат по этой же гипотезе
     // (SIM-FIND-10) снят по посылке: он мерился на 7-килобайтной визитке,
     // которая по SIM-FIND-11 не доживала до размножения.
-    let mut announce_relay_dedup = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
     // SIM-FIND-10: обратные пути для ответов, у которых НЕТ destination_hash и
     // которые поэтому нельзя маршрутизировать по path-table:
-    //   link_table    — link_id пройденного LR → сосед, куда вернуть LinkProof;
-    //   reverse_table — packet_hash пройденного Data → сосед, куда вернуть Proof.
+    //   relay.link_table    — link_id пройденного LR → сосед, куда вернуть LinkProof;
+    //   relay.reverse_table — packet_hash пройденного Data → сосед, куда вернуть Proof.
     // Раньше оба шли флудом; LinkProof один давал 48% эфира.
     // PKT-F14: в записи не только сосед, но и адрес отвечающего — им проверяется
     // подпись вернувшегося LinkProof (без проверки транзит правил маршруты по
     // пакету, который подделывал любой слышавший LR).
-    let mut link_table: ReversePathTable<LinkTransit<TransportAddr>> =
-        ReversePathTable::new(REVERSE_PATH_TTL);
     // SIM-FIND-13 S2: путь Link'а под ВЕСЬ его трафик — отдельная таблица, а не
-    // расширение `link_table`. Причина — замер: `Data` = 96% эфира плотной
+    // расширение `relay.link_table`. Причина — замер: `Data` = 96% эфира плотной
     // сцены, и 100% этого Data адресовано `link_id` (`DataTarget::Single` —
     // ноль передач), то есть по path-table такой пакет не маршрутизируется в
     // принципе, а путь уже проложен handshake'ом.
     //
-    // Почему НЕ переиспользована `link_table`: её запись ОДНОРАЗОВАЯ, и эта
+    // Почему НЕ переиспользована `relay.link_table`: её запись ОДНОРАЗОВАЯ, и эта
     // одноразовость служит подавлением дублей ответа — первый LP забирает
     // запись, копии по петле дропаются. Трафику линка нужно ровно обратное:
     // запись обязана жить весь Link. Слив их в одну таблицу означал бы отдать
     // LP на амплификацию (у него своего дедупа нет), поэтому у LP поведение
     // осталось байт-в-байт прежним.
-    let mut link_paths: LinkPathTable<TransportAddr> = LinkPathTable::new(LINK_PATH_TTL);
-    let mut reverse_table: ReversePathTable<TransportAddr> =
-        ReversePathTable::new(REVERSE_PATH_TTL);
     if config.transport.mode != TransportMode::Off {
         info!(mode = ?config.transport.mode, "transport relay enabled — forwarding packets");
     }
@@ -4991,7 +5287,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     // transport-source. Гасим CPU-вектор (Ed25519-verify) и
                     // IO-вектор (relay-broadcast) ещё до dispatch'а. Не
                     // ограничивает Data/PathRequest/Link* — у них свои
-                    // защиты (proof_index, tag_cache, LinkRegistry).
+                    // защиты (proof_index, relay.tag_cache, LinkRegistry).
                     if let IncomingPacket::Announce(a) = &*packet {
                         // P0: считаем ДО лимитера — базис доли служебного трафика.
                         if let Some(sink) = &events_tx {
@@ -5012,299 +5308,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         }
                     }
                     if config.transport.mode != TransportMode::Off {
-                        let now = clock.now();
-                        match &*packet {
-                            IncomingPacket::Announce(a) => {
-                                // ANNOUNCE-A6 (SEC-ANNOUNCE-RELAY-PREVERIFY):
-                                // ретранслируем только то, что проверили. До A5
-                                // порядок был обратным осознанно — визитка несла
-                                // ML-DSA-подпись, и verify до релея сам становился
-                                // CPU-усилителем. После слима в визитке остался
-                                // Ed25519, и причина порядка ушла вместе с
-                                // PQ-материалом.
-                                //
-                                // Ключ берём ТОЛЬКО из RAM (`store = None`): на
-                                // пути релея синхронное чтение SQLite стоило бы
-                                // дороже самой проверки, а известные пиры и так
-                                // подняты в PathTable warm-up'ом. Знаем пира ⇒
-                                // подделка на его адрес не уезжает дальше нас
-                                // (`DestinationMismatch`); не знаем ⇒ проверяется
-                                // подпись, и мусор без ключа не размножается.
-                                let known = crate::pq_bundle_session::bound_identity(
-                                    &a.destination_hash, &path_table, None,
-                                );
-                                match relay_announce(
-                                    a,
-                                    our_transport_id,
-                                    known.as_ref().and_then(|id| id.mldsa_public()),
-                                    &mut announce_relay_dedup,
-                                    now,
-                                ) {
-                                    AnnounceRelay::Send { wire, hops } => {
-                                        let n = transport
-                                            .broadcast_except(from, wire)
-                                            .await;
-                                        tracing::debug!(?from, hops, recipients = n,
-                                            "relayed Announce");
-                                        // P0: цена флуда — 1 релей × n получателей.
-                                        if let Some(sink) = &events_tx {
-                                            sink.note_announce_relayed(n as u64);
-                                        }
-                                    }
-                                    AnnounceRelay::Unverified(e) => tracing::debug!(?from, error = %e,
-                                        "A6: announce не прошёл verify — не ретранслируем"),
-                                    AnnounceRelay::Duplicate => tracing::trace!(?from,
-                                        "A6: дубль announce в окне релея, drop"),
-                                    AnnounceRelay::HopLimit => tracing::trace!(?from,
-                                        "announce исчерпал счётчик хопов, drop"),
-                                    AnnounceRelay::PathResponse => tracing::trace!(?from,
-                                        "PATH-RESPONSE: ответ на чужой path-request не ретранслируем"),
-                                }
-                            }
-                            IncomingPacket::Data(d) => {
-                                if let Some(r) = prepare_relayed_data(d, our_transport_id) {
-                                    let wire = r.to_bytes();
-                                    // SIM-FIND-10: identity пакета
-                                    // relay-инвариантна (hops и
-                                    // transport_id вне хеша), поэтому
-                                    // вернувшаяся по петле копия даёт
-                                    // тот же ключ. Решение — по `hops`
-                                    // ПРИНЯТОГО пакета (`d.hops`, не
-                                    // `r.hops`): петля всегда прошла
-                                    // больше хопов, ретрансмит — столько
-                                    // же, сколько оригинал.
-                                    let id = min_packet::compute_packet_hash(&wire);
-                                    let fresh = match id {
-                                        Some(h) => data_relay_dedup.try_record(h, d.hops, now),
-                                        // Хеш не считается только на
-                                        // битом буфере — не релеим.
-                                        None => false,
-                                    };
-                                    if fresh {
-                                        // Обратный путь для будущего
-                                        // PROOF: он адресован
-                                        // packet_hash'ем и иначе
-                                        // маршрутизируется только флудом.
-                                        if let Some(h) = id {
-                                            reverse_table.record(h, from, now);
-                                        }
-                                        // SIM-FIND-13 S2: пакет Link'а идёт
-                                        // по проложенному handshake'ом
-                                        // пути. Это 96% эфира плотной
-                                        // сцены при усилении ≈ числу узлов:
-                                        // флуд работал штатно, дорога была
-                                        // сама конструкция.
-                                        //
-                                        // НЕТ ПУТИ ⇒ ДРОП, не флуд. Мы не
-                                        // на цепочке этого Link'а: цепочку
-                                        // проложили те узлы, через которые
-                                        // прошёл LR и вернулся LP, и
-                                        // только они знают обе стороны.
-                                        // Фолбэк в широковещание выглядит
-                                        // безопаснее, но ЗАМЕРЕН и
-                                        // отвергнут: с ним каждый
-                                        // не-цепочный узел продолжал
-                                        // флудить, усиление оставалось ≈ N,
-                                        // и механизм не давал ничего
-                                        // (406..480 кадров/сообщение против
-                                        // 412..491 без него).
-                                        match r.target.as_link() {
-                                            Some(link_id) => {
-                                                match link_paths.next_hop(link_id, &from, now) {
-                                                    Some(via) => match transport.send_to(via, wire).await {
-                                                        Ok(()) => tracing::debug!(?from, ?via,
-                                                            hops = r.hops, "relayed Data (link path)"),
-                                                        Err(e) => tracing::debug!(?via, error = %e,
-                                                            "Data link-path send failed"),
-                                                    },
-                                                    None => tracing::trace!(?from,
-                                                        link_id = %hex::encode(link_id),
-                                                        "S2: пакет Link'а не на нашей цепочке, drop"),
-                                                }
-                                            }
-                                            // Адресованный destination'у Data
-                                            // маршрутизировать по-прежнему
-                                            // нечем (в path-table нет
-                                            // соседа) — флуд, как до S2.
-                                            None => {
-                                                let n = transport
-                                                    .broadcast_except(from, wire)
-                                                    .await;
-                                                tracing::debug!(?from, hops = r.hops, recipients = n,
-                                                    "relayed Data (flood, single)");
-                                            }
-                                        }
-                                    } else {
-                                        tracing::trace!(?from,
-                                            "SIM-FIND-10: duplicate Data in relay window, drop");
-                                    }
-                                }
-                            }
-                            IncomingPacket::PathRequest(pr) => {
-                                if tag_cache.try_record(pr.target_hash, pr.tag, now) {
-                                    if let Some(r) =
-                                        prepare_relayed_path_request(pr, our_transport_id)
-                                    {
-                                        let n = transport
-                                            .broadcast_except(from, r.to_bytes())
-                                            .await;
-                                        tracing::debug!(
-                                            ?from, target = %hex::encode(pr.target_hash),
-                                            hops = r.hops, recipients = n,
-                                            "relayed PathRequest"
-                                        );
-                                    }
-                                } else {
-                                    tracing::trace!(
-                                        ?from, target = %hex::encode(pr.target_hash),
-                                        tag = %hex::encode(pr.tag),
-                                        "PathRequest duplicate in tag-cache window, drop"
-                                    );
-                                }
-                            }
-                            // SIM-FIND-1: relay LR/LP/Proof флудом
-                            // (hops-guard, симметрично Data). Без этого
-                            // multi-hop secure 1-1 не устанавливается —
-                            // LinkRequest не доходит до off-mesh пира,
-                            // LinkProof не возвращается. compute_link_id
-                            // не зависит от hops ⇒ обе стороны сходятся;
-                            // не-целевые узлы молча дропают чужие LR/LP/
-                            // Proof (адресация по dest/link_id/pkt_hash).
-                            IncomingPacket::LinkRequest(lr) => {
-                                match relay_link_request(lr, &mut lr_relay_dedup, now) {
-                                    LinkRequestRelay::Send { lr: r, link_id } => {
-                                        // SIM-FIND-10: проходка LR
-                                        // прокладывает обратный путь для
-                                        // LinkProof — он адресован
-                                        // link_id'ом, в нём нет
-                                        // destination_hash, и по
-                                        // path-table его не отправить.
-                                        // PKT-F14: вместе с соседом
-                                        // запоминаем адрес отвечающего —
-                                        // без него нечем проверить
-                                        // подпись вернувшегося LP.
-                                        link_table.record(
-                                            link_id,
-                                            LinkTransit {
-                                                via: from,
-                                                dest_hash: lr.destination_hash,
-                                            },
-                                            now,
-                                        );
-                                        // S2: та же проходка — половина
-                                        // пути для всего трафика Link'а.
-                                        link_paths.record(
-                                            link_id,
-                                            LinkSide::Initiator,
-                                            from,
-                                            now,
-                                        );
-                                        let n = transport
-                                            .broadcast_except(from, r.to_bytes())
-                                            .await;
-                                        tracing::debug!(?from, hops = r.hops, recipients = n,
-                                            "relayed LinkRequest");
-                                    }
-                                    LinkRequestRelay::Duplicate => tracing::trace!(?from,
-                                        "SIM-FIND-13: копия LinkRequest по петле, drop"),
-                                    LinkRequestRelay::HopLimit => tracing::trace!(?from,
-                                        "LinkRequest исчерпал счётчик хопов, drop"),
-                                }
-                            }
-                            // SIM-FIND-10: LinkProof и Proof больше НЕ
-                            // флудятся. Оба — ответы, и обратный путь
-                            // известен бесплатно: через нас проходил
-                            // соответствующий LR (Data), мы запомнили
-                            // соседа. Один unicast вместо широковещания
-                            // снимает амплификацию структурно, без окна
-                            // дедупа. Нет записи ⇒ дроп: слепой флуд
-                            // как фолбэк вернул бы шторм.
-                            IncomingPacket::LinkProof(lp) => {
-                                // PKT-F14: сперва ПРОВЕРКА, потом всё
-                                // остальное. Раньше здесь безусловно и
-                                // первой стояла запись стороны
-                                // `Responder`, а следом потреблялась
-                                // одноразовая запись `link_table` —
-                                // и то и другое по НЕПРОВЕРЕННОМУ
-                                // пакету. `link_id` вычисляет любой,
-                                // кто слышал широковещательный LR, так
-                                // что один подделанный LP и сжигал
-                                // обратный путь (настоящий уходил в
-                                // «без пути, drop»), и разворачивал
-                                // трафик Link'а на атакующего.
-                                // Ключ отвечающего берём ТОЛЬКО из RAM
-                                // (как A6 для визиток): синхронный
-                                // SQLite на пути релея стоил бы дороже
-                                // самой проверки.
-                                let transit = link_table
-                                    .peek(&lp.link_id, now)
-                                    .cloned();
-                                let responder = transit.as_ref().and_then(|t| {
-                                    path_table
-                                        .get(&t.dest_hash)
-                                        .map(|e| e.public_identity.clone())
-                                });
-                                match relay_link_proof(
-                                    lp,
-                                    transit.as_ref(),
-                                    responder.as_ref(),
-                                ) {
-                                    LinkProofRelay::Send { lp: r, via } => {
-                                        // Одноразовость записи — это
-                                        // подавление дублей ответа;
-                                        // потребляем её ровно теперь,
-                                        // когда LP доказан настоящим.
-                                        link_table.take(&lp.link_id, now);
-                                        // S2: вторая половина пути
-                                        // Link'а — сосед, ОТ которого
-                                        // пришёл проверенный LP.
-                                        link_paths.record(
-                                            lp.link_id,
-                                            LinkSide::Responder,
-                                            from,
-                                            now,
-                                        );
-                                        match transport.send_to(via, r.to_bytes()).await {
-                                            Ok(()) => tracing::debug!(?from, ?via,
-                                                hops = r.hops, "relayed LinkProof (reverse path)"),
-                                            Err(e) => tracing::debug!(?via, error = %e,
-                                                "LinkProof reverse-path send failed"),
-                                        }
-                                    }
-                                    LinkProofRelay::NoReversePath => tracing::trace!(?from,
-                                        link_id = %hex::encode(lp.link_id),
-                                        "LinkProof без обратного пути, drop"),
-                                    LinkProofRelay::UnknownResponder => tracing::debug!(?from,
-                                        link_id = %hex::encode(lp.link_id),
-                                        "F14: ключей отвечающего нет — LP не пересылаем"),
-                                    LinkProofRelay::Unverified => tracing::warn!(?from,
-                                        link_id = %hex::encode(lp.link_id),
-                                        "F14: подпись LinkProof не сошлась — подделка, drop"),
-                                    LinkProofRelay::HopLimit => tracing::trace!(?from,
-                                        "LinkProof исчерпал счётчик хопов, drop"),
-                                }
-                            }
-                            IncomingPacket::Proof(proof) => {
-                                match reverse_table.take(&proof.packet_hash, now) {
-                                    Some(via) => {
-                                        if let Some(r) = prepare_relayed_proof(proof) {
-                                            match transport.send_to(via, r.to_bytes()).await {
-                                                Ok(()) => tracing::debug!(?from, ?via,
-                                                    hops = r.hops, "relayed Proof (reverse path)"),
-                                                Err(e) => tracing::debug!(?via, error = %e,
-                                                    "Proof reverse-path send failed"),
-                                            }
-                                        }
-                                    }
-                                    None => tracing::trace!(?from,
-                                        packet_hash = %hex::encode(proof.packet_hash),
-                                        "Proof без обратного пути, drop"),
-                                }
-                            }
-                            // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
-                            // (point-to-point pre-auth handshake).
-                            IncomingPacket::PreauthFragment(_) => {}
-                        }
+                        relay_packet(
+                            &mut relay,
+                            &transport,
+                            &events_tx,
+                            from,
+                            &packet,
+                            &path_table,
+                            clock.now(),
+                        )
+                        .await;
                     }
 
                     match *packet {
@@ -7153,7 +7166,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             // резолвится между периодическими announce-тиками.
                             // Reuse `build_self_announce` ⇒ байт-идентично
                             // тиковому announce (wire не меняется). Флуд-защита
-                            // = общий `announce_limiter` rate-cap (tag_cache
+                            // = общий `announce_limiter` rate-cap (relay.tag_cache
                             // тут НЕ использовать — relay-блок выше уже мог
                             // consume'нуть тот же (target,tag) при mode≠Off).
                             let now_pr = clock.now();

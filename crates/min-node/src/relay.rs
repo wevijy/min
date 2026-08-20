@@ -923,6 +923,46 @@ pub fn prepare_relayed_proof(src: &ProofPacket) -> Option<ProofPacket> {
     Some(relayed)
 }
 
+/// Состояние, которое нужно ТОЛЬКО релею: три dedup-окна, tag-кеш, обратные
+/// пути и собственный transport_id.
+///
+/// До этого семь отдельных локалей жили среди 63 локалей `node_loop` (50 из
+/// них `mut`) и тянулись через весь arm `select!` на 3150 строк. Собранные в
+/// одну структуру, они дают релей-коду ровно то, что ему нужно, вместо всего
+/// окружения цикла.
+pub struct RelayState<A> {
+    pub tag_cache: TagCache,
+    /// Подавление дублей relay'а LinkRequest (`SIM-FIND-13`).
+    pub lr_dedup: PacketDedup,
+    /// Подавление дублей relay'а Data (`SIM-FIND-10`).
+    pub data_dedup: PacketDedup,
+    /// Подавление дублей relay'а визиток (`ANNOUNCE-A6`).
+    pub announce_dedup: PacketDedup,
+    /// Обратные пути для Link-транзита (`SIM-FIND-10`).
+    pub link_table: ReversePathTable<LinkTransit<A>>,
+    /// Путь Link'а под весь его трафик (`SIM-FIND-13 S2`).
+    pub link_paths: LinkPathTable<A>,
+    /// Обратные пути для ответов без destination_hash.
+    pub reverse_table: ReversePathTable<A>,
+    /// Адрес этого узла — подставляется в transport_id релеенного пакета.
+    pub our_transport_id: [u8; ADDRESS_LEN],
+}
+
+impl<A: Clone + PartialEq> RelayState<A> {
+    pub fn new(our_transport_id: [u8; ADDRESS_LEN]) -> Self {
+        Self {
+            tag_cache: TagCache::new(),
+            lr_dedup: PacketDedup::new(LR_RELAY_MEMORY_TTL),
+            data_dedup: PacketDedup::new(DATA_RELAY_MEMORY_TTL),
+            announce_dedup: PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL),
+            link_table: ReversePathTable::new(REVERSE_PATH_TTL),
+            link_paths: LinkPathTable::new(LINK_PATH_TTL),
+            reverse_table: ReversePathTable::new(REVERSE_PATH_TTL),
+            our_transport_id,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
