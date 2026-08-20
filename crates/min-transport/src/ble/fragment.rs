@@ -324,11 +324,13 @@ impl BleReassembler {
             }
         }
 
-        if buf.fragments.len() == total as usize
-            && (0..total).all(|i| buf.fragments.contains_key(&i))
-        {
+        // Второй конъюнкт `(0..total).all(contains_key)` снят как тождественно
+        // истинный: `seq >= total` отвергается выше, ключ буфера содержит
+        // `total`, ключи карты уникальны ⇒ `len == total` уже влечёт полноту.
+        // Был O(n log n) скан на каждый собранный пакет.
+        if buf.fragments.len() == total as usize {
             // _reassemble: ordered concat 0..total.
-            let mut packet = Vec::new();
+            let mut packet = Vec::with_capacity(buf.bytes);
             for i in 0..total {
                 packet.extend_from_slice(&buf.fragments[&i]);
             }

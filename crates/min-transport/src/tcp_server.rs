@@ -22,17 +22,14 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use min_packet::{
-    drain_hdlc_frames, hdlc_decode_frame, hdlc_encode, AnnouncePacket, DataPacket, LinkProof,
-    PathRequest,
-};
+use min_packet::{hdlc_encode, AnnouncePacket, DataPacket, LinkProof, PathRequest};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
-use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
-use crate::tcp_client::{try_parse_packet, ClientError, IncomingPacket};
+use crate::ifac::{apply_outbound, IfacContext};
+use crate::tcp_client::{ClientError, IncomingPacket};
 use crate::transport::SEND_ENQUEUE_TIMEOUT;
 
 /// Размер read-chunk при чтении с peer-сокета.
@@ -384,44 +381,20 @@ fn drain_frames(
     events_tx: &mpsc::Sender<ServerEvent>,
     ifac: Option<&IfacContext>,
 ) -> Result<(), ClientError> {
-    let frames = drain_hdlc_frames(rx_buf);
-    if frames.is_empty() {
-        return Ok(());
-    }
-
-    for frame in frames {
-        let decoded = match hdlc_decode_frame(&frame) {
-            Ok(b) => b,
-            Err(e) => {
-                warn!(%peer_addr, error = %e, "битый HDLC frame, пропускаем");
-                continue;
+    for packet in crate::tcp_client::parse_frames(rx_buf, Some(peer_addr), ifac) {
+        match events_tx.try_send(ServerEvent::Packet {
+            from: peer_addr,
+            packet: Box::new(packet),
+        }) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                // Backpressure: дропаем пакет (RNS best-effort датаграмма;
+                // альтернатива — unbounded-память под флудом).
+                warn!(%peer_addr, "server events full — packet dropped");
             }
-        };
-        // IFAC: снять обёртку (None ⇒ чужой сегмент/forged/non-IFAC → drop).
-        let raw = match apply_inbound(ifac, decoded) {
-            Some(r) => r,
-            None => {
-                trace!(%peer_addr, "IFAC reject (не наш сегмент), пропускаем");
-                continue;
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                return Err(ClientError::PeerClosed);
             }
-        };
-        if let Some(packet) = try_parse_packet(&raw) {
-            match events_tx.try_send(ServerEvent::Packet {
-                from: peer_addr,
-                packet: Box::new(packet),
-            }) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    // Backpressure: дропаем пакет (RNS best-effort датаграмма;
-                    // альтернатива — unbounded-память под флудом).
-                    warn!(%peer_addr, "server events full — packet dropped");
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    return Err(ClientError::PeerClosed);
-                }
-            }
-        } else {
-            trace!(%peer_addr, "неизвестный тип пакета, пропускаем");
         }
     }
     Ok(())

@@ -80,6 +80,21 @@ pub trait Transport: Send {
     /// Послать одному peer'у. `Err` если peer не найден / disconnected.
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()>;
 
+    /// Лежит ли `addr` в адресном пространстве этого транспорта.
+    ///
+    /// Правило «`except` не мой ⇒ полный broadcast» было переписано вручную в
+    /// каждом impl'е; здесь оно названо один раз. Гранулярность у impl'ов
+    /// РАЗНАЯ и это намеренно: `ServerHandle` владеет любым `Tcp`,
+    /// `TcpClientHandle` — только своим пиром. Поэтому один адрес может
+    /// принадлежать двум транспортам, и [`crate::multi::MultiTransport`]
+    /// перебирает всех владельцев, а не берёт первого.
+    ///
+    /// Дефолт `true` — для тест-заглушек с одним адресным пространством.
+    fn owns(&self, addr: &TransportAddr) -> bool {
+        let _ = addr;
+        true
+    }
+
     /// Следующее событие. `None` = транспорт закрылся.
     async fn recv(&mut self) -> Option<TransportEvent>;
 
@@ -119,14 +134,16 @@ impl Transport for ServerHandle {
         self.sender().broadcast(bytes).await
     }
 
+    fn owns(&self, addr: &TransportAddr) -> bool {
+        matches!(addr, TransportAddr::Tcp(_))
+    }
+
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
         match except {
             TransportAddr::Tcp(addr) => self.sender().broadcast_except(addr, bytes).await,
             // Не наше адресное пространство → полный broadcast всем
             // TCP-пирам (корректный relay fan-out на другой iface).
-            TransportAddr::Udp { .. } | TransportAddr::Ble(_) => {
-                self.sender().broadcast(bytes).await
-            }
+            _ => self.sender().broadcast(bytes).await,
         }
     }
 
@@ -198,6 +215,10 @@ impl Transport for AutoInterfaceHandle {
         total.saturating_sub(errors.len())
     }
 
+    fn owns(&self, addr: &TransportAddr) -> bool {
+        matches!(addr, TransportAddr::Udp { .. })
+    }
+
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
         match except {
             TransportAddr::Udp { addr, .. } => {
@@ -208,7 +229,7 @@ impl Transport for AutoInterfaceHandle {
             }
             // Не наше адресное пространство → полный broadcast всем
             // UDP-пирам (корректный relay fan-out на другой iface).
-            TransportAddr::Tcp(_) | TransportAddr::Ble(_) => {
+            _ => {
                 let total = self.live_peer_count().await;
                 let errors = AutoInterfaceHandle::broadcast(self, &bytes).await;
                 log_send_errors("broadcast(relay fan-out)", &errors);
@@ -275,10 +296,15 @@ impl Transport for TcpClientHandle {
         usize::from(self.sender().try_send(bytes))
     }
 
+    fn owns(&self, addr: &TransportAddr) -> bool {
+        matches!(addr, TransportAddr::Tcp(a) if *a == self.peer_addr())
+    }
+
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
-        match except {
-            TransportAddr::Tcp(addr) if addr == self.peer_addr() => 0,
-            _ => self.broadcast(bytes).await,
+        if self.owns(&except) {
+            0 // единственный пир и есть исключённый
+        } else {
+            self.broadcast(bytes).await
         }
     }
 

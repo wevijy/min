@@ -209,14 +209,31 @@ impl Transport for MultiTransport {
         }
     }
 
-    async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
-        // Адрес однозначно принадлежит одному Iface (по варианту
-        // `TransportAddr`): не тот Iface вернёт `InvalidInput`-guard.
-        // Возвращаем первый Ok, иначе последнюю ошибку (node.rs:676 —
-        // log+continue, retry-семантики на ошибке нет).
+    fn owns(&self, addr: &TransportAddr) -> bool {
+        self.ifaces.iter().any(|i| i.owns(addr))
+    }
+
+    async fn send_to(&self, addr: TransportAddr, mut bytes: Vec<u8>) -> io::Result<()> {
+        // Раньше пакет клонировался ДЛЯ КАЖДОГО iface и «не тот» отсеивался
+        // своим `InvalidInput`-guard'ом — до N−1 лишних копий полного пакета
+        // на каждую адресную отправку. Теперь перебираются только владельцы.
+        //
+        // Перебор, а не `find`: один Tcp-адрес принадлежит и `ServerHandle`
+        // (владеет любым Tcp), и `TcpClientHandle` (владеет своим пиром), так
+        // что кандидатов может быть двое. Возвращаем первый Ok, иначе
+        // последнюю ошибку (node.rs — log+continue, retry-семантики нет).
+        let owners: Vec<&Iface> = self.ifaces.iter().filter(|i| i.owns(&addr)).collect();
+        let last = owners.len();
         let mut last_err = None;
-        for iface in &self.ifaces {
-            match iface.send_to(addr, bytes.clone()).await {
+        for (idx, iface) in owners.into_iter().enumerate() {
+            // Последнему кандидату буфер отдаётся движением — ноль копий в
+            // самом частом случае (единственный владелец).
+            let payload = if idx + 1 == last {
+                std::mem::take(&mut bytes)
+            } else {
+                bytes.clone()
+            };
+            match iface.send_to(addr, payload).await {
                 Ok(()) => return Ok(()),
                 Err(e) => last_err = Some(e),
             }

@@ -30,6 +30,15 @@ pub enum Iface {
 }
 
 impl Transport for Iface {
+    fn owns(&self, addr: &TransportAddr) -> bool {
+        match self {
+            Iface::Server(h) => Transport::owns(h, addr),
+            Iface::Client(h) => Transport::owns(h, addr),
+            Iface::Auto(h) => Transport::owns(h, addr),
+            Iface::Ble(h) => Transport::owns(h, addr),
+        }
+    }
+
     fn dropped_frames(&self) -> u64 {
         match self {
             Iface::Server(t) => t.dropped_frames(),

@@ -193,30 +193,8 @@ impl TcpAnnounceClient {
         if let Some(p) = self.pending.pop_front() {
             return Ok(Some(p));
         }
-        let frames = drain_hdlc_frames(&mut self.rx_buf);
-
-        for frame in frames {
-            let decoded = match hdlc_decode_frame(&frame) {
-                Ok(b) => b,
-                Err(e) => {
-                    warn!(error = %e, "битый HDLC frame, пропускаем");
-                    continue;
-                }
-            };
-            // IFAC: снять обёртку (None ⇒ чужой сегмент/forged/non-IFAC → drop).
-            let raw = match apply_inbound(self.ifac.as_ref(), decoded) {
-                Some(r) => r,
-                None => {
-                    trace!("IFAC reject (не наш сегмент), пропускаем");
-                    continue;
-                }
-            };
-            if let Some(p) = try_parse_packet(&raw) {
-                self.pending.push_back(p);
-            } else {
-                trace!("неизвестный тип пакета, пропускаем");
-            }
-        }
+        self.pending
+            .extend(parse_frames(&mut self.rx_buf, None, self.ifac.as_ref()));
         Ok(self.pending.pop_front())
     }
 }
@@ -535,46 +513,60 @@ async fn handle_client(
     }
 }
 
+/// Разобрать все законченные HDLC-кадры из `rx_buf` в пакеты.
+///
+/// Конвейер `drain_hdlc_frames → hdlc_decode_frame → apply_inbound →
+/// try_parse_packet` был выписан ТРИЖДЫ (здесь, в `drain_client_frames` и в
+/// `tcp_server::drain_frames`) и отличался только тем, куда кладётся
+/// результат. Хелперы существовали и раньше — дублировалась склейка.
+///
+/// Синхронная и чистая: диспетчеризация остаётся у вызывающих.
+/// `peer` — только для логов; у announce-клиента адреса нет, и раньше его
+/// строки шли без контекста вовсе.
+pub(crate) fn parse_frames(
+    rx_buf: &mut Vec<u8>,
+    peer: Option<SocketAddr>,
+    ifac: Option<&IfacContext>,
+) -> Vec<IncomingPacket> {
+    let frames = drain_hdlc_frames(rx_buf);
+    let mut out = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let decoded = match hdlc_decode_frame(&frame) {
+            Ok(b) => b,
+            Err(e) => {
+                warn!(?peer, error = %e, "битый HDLC frame, пропускаем");
+                continue;
+            }
+        };
+        // IFAC: снять обёртку (None ⇒ чужой сегмент/forged/non-IFAC → drop).
+        let Some(raw) = apply_inbound(ifac, decoded) else {
+            trace!(?peer, "IFAC reject (не наш сегмент), пропускаем");
+            continue;
+        };
+        match try_parse_packet(&raw) {
+            Some(p) => out.push(p),
+            None => trace!(?peer, "неизвестный тип пакета, пропускаем"),
+        }
+    }
+    out
+}
+
 async fn drain_client_frames(
     rx_buf: &mut Vec<u8>,
     peer_addr: SocketAddr,
     events_tx: &mpsc::Sender<ClientEvent>,
     ifac: Option<&IfacContext>,
 ) -> Result<(), ClientError> {
-    let frames = drain_hdlc_frames(rx_buf);
-    if frames.is_empty() {
-        return Ok(());
-    }
-
-    for frame in frames {
-        let decoded = match hdlc_decode_frame(&frame) {
-            Ok(b) => b,
-            Err(e) => {
-                warn!(%peer_addr, error = %e, "битый HDLC frame, пропускаем");
-                continue;
-            }
-        };
-        // IFAC: снять обёртку (None ⇒ чужой сегмент/forged/non-IFAC → drop).
-        let raw = match apply_inbound(ifac, decoded) {
-            Some(r) => r,
-            None => {
-                trace!(%peer_addr, "IFAC reject (не наш сегмент), пропускаем");
-                continue;
-            }
-        };
-        if let Some(packet) = try_parse_packet(&raw) {
-            if events_tx
-                .send(ClientEvent::Packet {
-                    from: peer_addr,
-                    packet: Box::new(packet),
-                })
-                .await
-                .is_err()
-            {
-                return Err(ClientError::PeerClosed);
-            }
-        } else {
-            trace!(%peer_addr, "неизвестный тип пакета, пропускаем");
+    for packet in parse_frames(rx_buf, Some(peer_addr), ifac) {
+        if events_tx
+            .send(ClientEvent::Packet {
+                from: peer_addr,
+                packet: Box::new(packet),
+            })
+            .await
+            .is_err()
+        {
+            return Err(ClientError::PeerClosed);
         }
     }
     Ok(())

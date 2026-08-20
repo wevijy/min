@@ -10,6 +10,7 @@
 //! MAC). Фрагментация = S1 [`crate::ble::fragment`].
 
 use min_identity::ADDRESS_LEN;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
@@ -225,7 +226,7 @@ impl BleTransportHandle {
     /// ОБА. Зависнуть при этом нельзя — каждое ожидание ограничено
     /// [`SEND_ENQUEUE_TIMEOUT`], после которого держатель освобождает места, —
     /// но пока резервация держится, `capacity()` занижена, и broadcast-путь
-    /// ([`Self::try_send_packet_to`]) отказывает чаще. Сегодня это недостижимо:
+    /// ([`Self::try_send_chunks_to`]) отказывает чаще. Сегодня это недостижимо:
     /// `node_loop` владеет транспортом единолично и зовёт `send_to` из одной
     /// задачи, то есть это свойство формы API, а не живой баг.
     async fn send_packet_to(&self, peer: [u8; ADDRESS_LEN], mtu: u16, bytes: &[u8]) -> bool {
@@ -285,8 +286,10 @@ impl BleTransportHandle {
     /// оставил бы у пира недособранный буфер (`BleReassembler` ключует по
     /// `(sender, total)`, и следующий пакет того же `total` конфликтовал бы
     /// с хвостом предыдущего).
-    fn try_send_packet_to(&self, peer: [u8; ADDRESS_LEN], mtu: u16, bytes: &[u8]) -> bool {
-        let chunks = BleFragmenter::new(mtu).fragment_packet(bytes);
+    ///
+    /// Фрагменты приходят уже нарезанными: [`Self::fanout`] режет один раз на
+    /// различный MTU, а не на каждого пира.
+    fn try_send_chunks_to(&self, peer: [u8; ADDRESS_LEN], chunks: Vec<Vec<u8>>) -> bool {
         if self.outbound_tx.capacity() < chunks.len() {
             self.note_drop(peer, "очередь не вмещает пакет целиком (broadcast)");
             return false;
@@ -303,6 +306,34 @@ impl BleTransportHandle {
         }
         true
     }
+    /// Разослать `bytes` всем пирам, кроме `except`.
+    ///
+    /// `broadcast` и `broadcast_except` были копипастой одного цикла с одной
+    /// вариацией — фильтром снимка. Заодно нарезка теперь делается ОДИН раз
+    /// на различный MTU, а не заново на каждого пира: у пиров почти всегда
+    /// один и тот же `DEFAULT_BLE_MTU`, и при N пирах это были N полных
+    /// фрагментаций одного пакета.
+    async fn fanout(&self, except: Option<[u8; ADDRESS_LEN]>, bytes: &[u8]) -> usize {
+        let snapshot: Vec<([u8; ADDRESS_LEN], u16)> = {
+            let m = self.peers.read().await;
+            m.iter()
+                .filter(|(p, _)| except != Some(**p))
+                .map(|(p, mtu)| (*p, *mtu))
+                .collect()
+        };
+        let mut by_mtu: BTreeMap<u16, Vec<Vec<u8>>> = BTreeMap::new();
+        let mut sent = 0;
+        for (peer, mtu) in snapshot {
+            let chunks = by_mtu
+                .entry(mtu)
+                .or_insert_with(|| BleFragmenter::new(mtu).fragment_packet(bytes))
+                .clone();
+            if self.try_send_chunks_to(peer, chunks) {
+                sent += 1;
+            }
+        }
+        sent
+    }
 }
 
 impl Transport for BleTransportHandle {
@@ -313,17 +344,11 @@ impl Transport for BleTransportHandle {
     }
 
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
-        let snapshot: Vec<([u8; ADDRESS_LEN], u16)> = {
-            let m = self.peers.read().await;
-            m.iter().map(|(p, mtu)| (*p, *mtu)).collect()
-        };
-        let mut sent = 0;
-        for (peer, mtu) in snapshot {
-            if self.try_send_packet_to(peer, mtu, &bytes) {
-                sent += 1;
-            }
-        }
-        sent
+        self.fanout(None, &bytes).await
+    }
+
+    fn owns(&self, addr: &TransportAddr) -> bool {
+        matches!(addr, TransportAddr::Ble(_))
     }
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
@@ -333,20 +358,7 @@ impl Transport for BleTransportHandle {
             TransportAddr::Ble(id) => Some(id),
             _ => None,
         };
-        let snapshot: Vec<([u8; ADDRESS_LEN], u16)> = {
-            let m = self.peers.read().await;
-            m.iter()
-                .filter(|(p, _)| Some(**p) != except_id)
-                .map(|(p, mtu)| (*p, *mtu))
-                .collect()
-        };
-        let mut sent = 0;
-        for (peer, mtu) in snapshot {
-            if self.try_send_packet_to(peer, mtu, &bytes) {
-                sent += 1;
-            }
-        }
-        sent
+        self.fanout(except_id, &bytes).await
     }
 
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
