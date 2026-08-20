@@ -250,6 +250,7 @@
     <string name="msg_status_read">Прочитано</string>
     <string name="msg_status_failed">Не доставлено</string>
     <string name="msg_status_waiting">Ждёт адресата</string>
+    <string name="msg_status_awaiting_transport">Ждёт сети</string>
     <string name="msg_retry_hint">Нажмите, чтобы отправить снова</string>
     <!-- Единица 11: закрепление чата вверху ленты (device-local). -->
     <string name="saved_title">Избранное</string>

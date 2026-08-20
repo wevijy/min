@@ -19,8 +19,15 @@ import androidx.compose.runtime.Immutable
  * `LOCAL` (единица 12) — заметка в «Избранном». По проводу не ехала,
  * состояния доставки у неё НЕТ, поэтому пузырь не рисует ни часов, ни
  * галочек: любой значок из этого ряда был бы враньём про доставку.
+ *
+ * `AWAITING_TRANSPORT` (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`) — сообщение
+ * написано, когда не был включён ни один транспорт: узел не работал, и
+ * отправлять было нечем и некуда. Письмо лежит в `messages.db` и уедет само,
+ * как только транспорт появится. Отдельно от `SENDING` потому, что «шлём
+ * прямо сейчас» и «сети нет вовсе» — разные вещи, и переживает рестарт (в
+ * отличие от `WAITING`).
  */
-enum class MsgStatus { SENDING, WAITING, DELIVERED, FAILED, LOCAL }
+enum class MsgStatus { SENDING, WAITING, AWAITING_TRANSPORT, DELIVERED, FAILED, LOCAL }
 
 /**
  * Одно сообщение чата (in-memory, Phase 4e — не персистится между запусками).

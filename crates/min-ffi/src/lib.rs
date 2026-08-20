@@ -858,6 +858,12 @@ pub enum MsgStatus {
     /// часов. Отдельное значение, а не `Delivered`: перепись чужого статуса
     /// была бы ложью в данных ровно того класса, что снимали единицы 9 и 10.
     Local,
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: сообщение написано при
+    /// выключенных транспортах и лежит в очереди до их включения. Не
+    /// `Sending`: ничего никуда не летит и лететь не по чему — узел не
+    /// запущен. Не `Failed`: письмо живо и уедет само, как только появится
+    /// хоть один транспорт.
+    AwaitingTransport,
 }
 
 /// F5-group-history-ffi: одна строка истории группы из `group_inbox`
@@ -975,7 +981,101 @@ fn map_status(s: min_store::outbox::Status) -> MsgStatus {
         Status::StoredOnNode => MsgStatus::StoredOnNode,
         Status::Dead => MsgStatus::Failed,
         Status::Local => MsgStatus::Local,
+        Status::AwaitingTransport => MsgStatus::AwaitingTransport,
     }
+}
+
+/// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: снять с ожидания сообщения,
+/// написанные при выключенных транспортах, и поставить их в очередь команд
+/// стартующего узла.
+///
+/// **Почему командой, а не отправкой отсюда.** Решение, каким путём едет
+/// сообщение, принимает диспетчер `node_loop`: 1-1 (`channel_id_hex == None`)
+/// уходит secure-MLS и **не имеет** opportunistic-фолбэка (PQ-BODY-1 P1b),
+/// channel-пост идёт прежним путём. Копия этого решения здесь разошлась бы с
+/// оригиналом на ближайшей правке; первая версия этой правки ровно так и
+/// увела 1-1 мимо secure-роутинга — сообщение уходило в эфир, а адресат его
+/// не видел.
+///
+/// **Почему DELETE до `try_send`.** Индекс `send_id` уникален; send-путь
+/// заведёт свою строку под тем же идентификатором, и оставленная запись
+/// упёрлась бы в constraint — сообщение молча не сохранилось бы. Обратный
+/// порядок стоил бы дубля в ленте у каждого сообщения.
+///
+/// Канал в этот момент пуст и других отправителей у него нет (`commands_tx`
+/// ещё не опубликован в `RunState`), поэтому `try_send` не может вернуть
+/// `Full`, пока мы не превысили его ёмкость — на ней и стоит предел разбора.
+/// Остаток не теряется: он лежит в БД и уйдёт следующим стартом узла.
+fn drain_awaiting_transport(store: &min_store::Store, commands_tx: &mpsc::Sender<CoreCommand>) {
+    let entries = match store.outbox_list_awaiting_transport(COMMANDS_BUFFER) {
+        Ok(e) if !e.is_empty() => e,
+        Ok(_) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "не удалось прочитать очередь ожидания транспорта");
+            return;
+        }
+    };
+    let total = entries.len();
+    let mut sent = 0usize;
+    for entry in entries {
+        let Some(send_id) = entry.send_id.clone() else {
+            // Через публичный API такой строки не завести (`send_id`
+            // обязателен на вставке), а снять её нечем — гейт DELETE'а идёт
+            // по `send_id`. Жалуемся громко.
+            tracing::warn!(
+                outbox_id = entry.id,
+                "строка ожидания без send_id — пропуск"
+            );
+            continue;
+        };
+        match store.outbox_drop_awaiting_transport(&send_id) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                tracing::warn!(error = %e, %send_id, "снять строку с ожидания не удалось");
+                continue;
+            }
+        }
+        // TTL пользователь задавал относительным, а в БД он лежит абсолютным
+        // дедлайном от момента НАПИСАНИЯ. Send-путь посчитает дедлайн заново
+        // от «сейчас», поэтому вычитаем время, проведённое в ожидании: иначе
+        // пролежавшее неделю сообщение получило бы у адресата свежий срок.
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let ttl_secs = entry
+            .expires_at_ms
+            .and_then(|deadline| u32::try_from((deadline - now_ms).max(0) / 1000).ok());
+        let cmd = CoreCommand::SendLxmf {
+            send_id,
+            recipient_hash: entry.dest_hash,
+            title: entry.title.unwrap_or_default(),
+            content: entry.content.unwrap_or_default(),
+            ttl_secs,
+            reply_quote: entry
+                .reply_quote
+                .map(|q| String::from_utf8_lossy(&q).into_owned()),
+            image: match (entry.image_type, entry.image_bytes) {
+                (Some(t), Some(b)) => Some((t, b)),
+                _ => None,
+            },
+            files: match (entry.file_name, entry.file_bytes) {
+                (Some(n), Some(b)) => vec![(String::from_utf8_lossy(&n).into_owned(), b)],
+                _ => Vec::new(),
+            },
+            channel_id_hex: None,
+            rel_from_hex: None,
+        };
+        if commands_tx.try_send(cmd).is_err() {
+            // Недостижимо при `COMMANDS_BUFFER`-пределе выше; если стало
+            // достижимо — молчать нельзя, строка уже снята с ожидания.
+            tracing::error!("очередь команд отвергла отложенное сообщение");
+            break;
+        }
+        sent += 1;
+    }
+    tracing::info!(sent, total, "разобрана очередь ожидания транспорта");
 }
 
 /// Сторона Link-сессии. Сейчас узел эмитит только Responder
@@ -3634,6 +3734,86 @@ impl NodeApi {
         Ok(send_id)
     }
 
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: положить сообщение в очередь
+    /// «ждёт транспорта» — когда [`Self::send_lxmf`] отказал `NotRunning`.
+    ///
+    /// Пока не включён ни один транспорт, `node_loop` не запускается вовсе
+    /// (Android: `MinService.applyTransport`, ветка «else off»), и командный
+    /// путь отдаёт `NotRunning` ДО любой записи в БД. Раньше на этом
+    /// написанное пользователем заканчивалось: в `messages.db` не появлялось
+    /// ничего, и перезапуск приложения стирал сообщение начисто — при том что
+    /// интерфейс обещал «уйдёт позже».
+    ///
+    /// Путь store-direct, как у [`Self::saved_add`] и [`Self::history`]: узел
+    /// не нужен и не может быть нужен — его нет. Строка встаёт статусом
+    /// `awaiting_transport`, её не видит ни один двигатель очереди, а на
+    /// ближайшем старте узла startup-drain прогоняет её через обычный
+    /// send-путь под ТЕМ ЖЕ `send_id` (пузырь в UI не раздваивается).
+    ///
+    /// Собирать здесь LXMF-кадр нельзя, и это не экономия: кадр требует
+    /// публичного ключа адресата и живого пути, а путь живёт в узле, которого
+    /// нет. Поэтому `payload` пуст, а всё нужное для сборки (текст, заголовок,
+    /// TTL, цитата, вложение) лежит в своих колонках.
+    ///
+    /// Возвращает `send_id` — тот же, что вернул бы `send_lxmf`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_lxmf_offline(
+        &self,
+        identity: String,
+        send_id_hint: Option<String>,
+        recipient_hash_hex: String,
+        title: String,
+        content: String,
+        ttl_secs: Option<u32>,
+        reply_quote: Option<String>,
+        image: Option<Attachment>,
+        files: Vec<Attachment>,
+    ) -> Result<String, FfiError> {
+        let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
+        if content.is_empty() && image.is_none() && files.is_empty() {
+            return Err(FfiError::InvalidArgument("empty message".into()));
+        }
+        let send_id = send_id_hint.unwrap_or_else(generate_send_id);
+        let store = self.open_store(&identity)?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let title_bytes = title.into_bytes();
+        let content_bytes = content.into_bytes();
+        let quote_bytes = reply_quote.map(|q| q.into_bytes());
+        // Как на send-пути узла: персистится ПЕРВЫЙ файл (UX — одно вложение
+        // за раз), картинка отдельной парой колонок.
+        let first_file = files.first();
+        store
+            .outbox_insert_awaiting_transport(min_store::outbox::OutboxInsertFull {
+                send_id: &send_id,
+                dest_hash: recipient_hash,
+                payload: &[],
+                title: if title_bytes.is_empty() {
+                    None
+                } else {
+                    Some(&title_bytes[..])
+                },
+                content: &content_bytes,
+                now_ms,
+                // Тот же расчёт, что у `min_node::ttl_deadline`: TTL считается
+                // от момента написания, а не от момента отправки — иначе
+                // сообщение, пролежавшее в очереди неделю, получило бы у
+                // адресата свежий срок жизни.
+                expires_at_ms: ttl_secs.map(|s| now_ms + (s as i64) * 1000),
+                reply_quote: quote_bytes.as_deref(),
+                // Wire-timestamp появится, когда кадр реально соберут.
+                lxmf_timestamp_f64: None,
+                image_bytes: image.as_ref().map(|a| a.bytes.as_slice()),
+                image_type: image.as_ref().map(|a| a.name.as_str()),
+                file_name: first_file.map(|f| f.name.as_bytes()),
+                file_bytes: first_file.map(|f| f.bytes.as_slice()),
+            })
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(send_id)
+    }
+
     /// MSGR-EDITDEL B4: запросить edit нашего outbox-row + отправить
     /// meta-msg peer'у. `target_ts_f64` идентифицирует строку (то же
     /// что `HistoryItem.lxmf_timestamp_f64`). Recipient apply'ит к
@@ -4436,6 +4616,18 @@ impl NodeApi {
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
         };
+
+        // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: разобрать написанное, пока не
+        // было включено ни одного транспорта. Единственная точка, через
+        // которую проходят все шесть `start_*`, и единственный момент, когда
+        // store ещё здесь, а `node_loop` уже вот-вот получит команды.
+        //
+        // Строки уходят обычными командами `SendLxmf`, а не отправляются
+        // отсюда: решение «1-1 идёт secure-MLS, channel-пост — прежним
+        // путём» живёт в диспетчере `node_loop`, и вторая копия этого решения
+        // разошлась бы с первой молча — ровно так первая версия этой правки и
+        // увела 1-1 в opportunistic-путь, который PQ-BODY-1 закрыл.
+        drain_awaiting_transport(&ctx.store, &commands_tx);
 
         let runtime_handle = self.runtime_handle()?;
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });

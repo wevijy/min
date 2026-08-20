@@ -32,6 +32,19 @@ class StatusMappingTest {
         assertEquals(MsgStatus.LOCAL, mapStatus(FfiMsgStatus.LOCAL))
     }
 
+    /**
+     * SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: письмо, написанное при
+     * выключенных транспортах, — своё значение, а не SENDING: ничего никуда
+     * не летит, узла нет вовсе.
+     */
+    @Test
+    fun awaiting_transport_maps_to_its_own_value() {
+        assertEquals(
+            MsgStatus.AWAITING_TRANSPORT,
+            mapStatus(FfiMsgStatus.AWAITING_TRANSPORT),
+        )
+    }
+
     @Test
     fun every_ffi_variant_is_covered() {
         // when() в mapStatus exhaustive — упадёт компиляцией при новом
@@ -44,6 +57,8 @@ class StatusMappingTest {
         // никто. Расхождение нашлось, когда гейт расширили до
         // `testDebugUnitTest` (единица 10).
         // Пятый вариант — `Local` (заметка «Избранного», единица 12).
-        assertEquals(5, FfiMsgStatus.entries.size)
+        // Шестой — `AwaitingTransport` (написано при выключенных транспортах,
+        // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`).
+        assertEquals(6, FfiMsgStatus.entries.size)
     }
 }

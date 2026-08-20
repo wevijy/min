@@ -55,6 +55,20 @@ pub enum Status {
     /// снимал в единицах 9 и 10. Ни один двигатель очереди её не видит: все
     /// они фильтруют `pending`/`in_flight` явным списком.
     Local,
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: сообщение написано, когда не
+    /// был включён ни один транспорт, то есть узел не работал вовсе. Кадра у
+    /// такой строки нет и взяться ему было неоткуда — собирать его умеет
+    /// только `node_loop`, а его не существовало в момент написания.
+    ///
+    /// Отдельный статус, а не `Pending`, по той же причине, что и `Local`:
+    /// `pending` означает «кадр собран, ждём попытки», и все двигатели
+    /// очереди читают его именно так. Строка без кадра, попав в `pending`,
+    /// была бы помечена мёртвой первым же проходом (`process_outbox_row`,
+    /// ветка пустого payload'а) — то есть «сохранили» превратилось бы в «не
+    /// доставлено» на ближайшем старте. Разбирает такие строки один
+    /// вызывающий — startup-drain узла, который прогоняет их через обычный
+    /// send-путь.
+    AwaitingTransport,
 }
 
 impl Status {
@@ -67,6 +81,7 @@ impl Status {
             Status::StoredOnNode => "stored_on_node",
             Status::Dead => "dead",
             Status::Local => "local",
+            Status::AwaitingTransport => "awaiting_transport",
         }
     }
 
@@ -79,6 +94,7 @@ impl Status {
             "stored_on_node" => Self::StoredOnNode,
             "dead" => Self::Dead,
             "local" => Self::Local,
+            "awaiting_transport" => Self::AwaitingTransport,
             _ => return None,
         })
     }
@@ -258,6 +274,25 @@ impl Store {
     /// (краш до promote ⇒ строка pending, безопасно ретраится). Oversized-
     /// вложение молча отбрасывается (обе колонки NULL), сообщение остаётся.
     pub fn outbox_insert_full(&self, a: OutboxInsertFull) -> Result<i64> {
+        self.outbox_insert_row(a, Status::Pending)
+    }
+
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: та же вставка, но статусом
+    /// [`Status::AwaitingTransport`] — сообщение написано без единого
+    /// включённого транспорта, кадра у него нет и быть не может.
+    ///
+    /// Вызывается НЕ из `node_loop`, а store-direct с FFI-стороны: узла в этот
+    /// момент не существует. Образец пути — `outbox_insert_local_note`
+    /// («Избранное»), который ровно поэтому и store-direct.
+    ///
+    /// `payload` обязан быть пуст: колонка `NOT NULL`, а wire-байтов у
+    /// ненаписанного кадра нет. Собирать «как будто кадр» здесь нельзя — его
+    /// сборка требует публичного ключа адресата и живого пути.
+    pub fn outbox_insert_awaiting_transport(&self, a: OutboxInsertFull) -> Result<i64> {
+        self.outbox_insert_row(a, Status::AwaitingTransport)
+    }
+
+    fn outbox_insert_row(&self, a: OutboxInsertFull, status: Status) -> Result<i64> {
         let sealed_payload = self.seal_col(a.payload)?;
         let sealed_content = self.seal_col(a.content)?;
         let sealed_title: Option<Vec<u8>> = match a.title {
@@ -291,7 +326,7 @@ impl Store {
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
              next_attempt_at_ms, send_id, content, title, expires_at_ms, reply_quote, \
              lxmf_timestamp_f64, image_bytes, image_type, file_name, file_bytes) \
-             VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             VALUES (?1, ?2, ?14, 0, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 &a.dest_hash[..],
                 sealed_payload,
@@ -306,6 +341,7 @@ impl Store {
                 img_t,
                 sealed_fname,
                 sealed_fbytes,
+                status.as_str(),
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -748,6 +784,44 @@ impl Store {
     pub fn outbox_delete_local(&self, send_id: &str) -> Result<bool> {
         let n = self.conn.execute(
             "DELETE FROM outbox WHERE send_id = ?1 AND status = 'local'",
+            params![send_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: строки, написанные при
+    /// выключенных транспортах, старые → новые. Читает startup-drain узла.
+    /// Порядок — порядок написания: пользователь ждёт свою переписку в том
+    /// виде, в каком набирал её.
+    pub fn outbox_list_awaiting_transport(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
+        let raws: Vec<RawOutbox> = {
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT {OUTBOX_COLS} FROM outbox \
+                 WHERE status = 'awaiting_transport' \
+                 ORDER BY created_at_ms ASC, id ASC \
+                 LIMIT ?1"
+            ))?;
+            let rows = stmt
+                .query_map(params![limit as i64], row_to_raw)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        self.finalize_outbox_rows(raws)
+    }
+
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: снять строку с ожидания —
+    /// startup-drain забрал её содержимое и сейчас отправит обычным путём,
+    /// который заведёт свою строку под тем же `send_id`.
+    ///
+    /// Удалять ДО отправки обязательно, а не после: индекс `send_id` уникален
+    /// (`0002_send_id.sql`), поэтому вставка send-пути упёрлась бы в
+    /// constraint и сообщение молча не ушло бы. Гейт `status =
+    /// 'awaiting_transport'` — предохранитель того же рода, что у
+    /// `outbox_delete_local`: этим вызовом нельзя снести настоящую строку
+    /// очереди, даже придя с чужим `send_id`.
+    pub fn outbox_drop_awaiting_transport(&self, send_id: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "DELETE FROM outbox WHERE send_id = ?1 AND status = 'awaiting_transport'",
             params![send_id],
         )?;
         Ok(n > 0)
@@ -2789,5 +2863,135 @@ mod tests {
     #[test]
     fn local_status_roundtrips_through_text() {
         assert_eq!(Status::parse(Status::Local.as_str()), Some(Status::Local));
+    }
+
+    // ------------------------------------------------------------------
+    // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: очередь «ждёт транспорта».
+    // ------------------------------------------------------------------
+
+    fn awaiting<'a>(
+        send_id: &'a str,
+        dest: [u8; ADDRESS_LEN],
+        body: &'a str,
+    ) -> OutboxInsertFull<'a> {
+        OutboxInsertFull {
+            send_id,
+            dest_hash: dest,
+            payload: &[],
+            title: None,
+            content: body.as_bytes(),
+            now_ms: 1000,
+            expires_at_ms: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: None,
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+        }
+    }
+
+    /// Ни один двигатель очереди не видит строку без кадра — иначе первый же
+    /// проход пометил бы её мёртвой (пустой payload), и «сохранили» стало бы
+    /// «не доставлено».
+    #[test]
+    fn awaiting_transport_row_is_invisible_to_every_queue_engine() {
+        let mut store = Store::open_in_memory().unwrap();
+        let peer = [0xBB; ADDRESS_LEN];
+        store
+            .outbox_insert_awaiting_transport(awaiting("snd-off", peer, "письмо в тишину"))
+            .unwrap();
+
+        assert!(store.outbox_list_pending(2000, 10).unwrap().is_empty());
+        assert!(store.outbox_claim_due(2000, 10).unwrap().is_empty());
+        assert_eq!(store.outbox_resurrect_in_flight(2000).unwrap(), 0);
+        assert_eq!(
+            store.outbox_revive_for_resend("snd-off", 2000).unwrap(),
+            None
+        );
+        assert!(!store.outbox_has_unacked(peer).unwrap());
+
+        let feed = store.outbox_list_lite(10).unwrap();
+        assert_eq!(feed.len(), 1, "но в ленте она есть — иначе это потеря");
+        assert_eq!(feed[0].status, Status::AwaitingTransport);
+        assert_eq!(
+            feed[0].content.as_deref(),
+            Some("письмо в тишину".as_bytes())
+        );
+    }
+
+    /// Startup-drain берёт строки в порядке написания и снимает их с ожидания.
+    #[test]
+    fn awaiting_transport_rows_are_drained_oldest_first() {
+        let store = Store::open_in_memory().unwrap();
+        let peer = [0xBB; ADDRESS_LEN];
+        let mut first = awaiting("snd-1", peer, "первое");
+        first.now_ms = 1000;
+        store.outbox_insert_awaiting_transport(first).unwrap();
+        let mut second = awaiting("snd-2", peer, "второе");
+        second.now_ms = 2000;
+        store.outbox_insert_awaiting_transport(second).unwrap();
+
+        let queued = store.outbox_list_awaiting_transport(10).unwrap();
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0].send_id.as_deref(), Some("snd-1"));
+        assert_eq!(queued[1].send_id.as_deref(), Some("snd-2"));
+
+        assert!(store.outbox_drop_awaiting_transport("snd-1").unwrap());
+        assert_eq!(store.outbox_list_awaiting_transport(10).unwrap().len(), 1);
+    }
+
+    /// Снятие с ожидания не может снести настоящую строку очереди — гейт
+    /// статуса стоит в самом DELETE, как у заметки.
+    #[test]
+    fn drop_awaiting_refuses_a_real_message() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .outbox_insert_with_send_id(
+                "snd-real",
+                [0xBB; ADDRESS_LEN],
+                b"wire",
+                None,
+                "письмо".as_bytes(),
+                1000,
+            )
+            .unwrap();
+        assert!(!store.outbox_drop_awaiting_transport("snd-real").unwrap());
+        assert_eq!(store.outbox_list_lite(10).unwrap().len(), 1);
+    }
+
+    /// Обычная вставка после правки статуса всё ещё `pending`: иначе
+    /// параметризация статуса тихо увела бы в ожидание всю отправку.
+    #[test]
+    fn control_arm_insert_full_still_lands_in_pending() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .outbox_insert_full(OutboxInsertFull {
+                send_id: "snd-ok",
+                dest_hash: [0xBB; ADDRESS_LEN],
+                payload: b"wire",
+                title: None,
+                content: "письмо".as_bytes(),
+                now_ms: 1000,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: None,
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
+            })
+            .unwrap();
+        let pending = store.outbox_list_pending(2000, 10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].status, Status::Pending);
+    }
+
+    #[test]
+    fn awaiting_transport_status_roundtrips_through_text() {
+        assert_eq!(
+            Status::parse(Status::AwaitingTransport.as_str()),
+            Some(Status::AwaitingTransport)
+        );
     }
 }

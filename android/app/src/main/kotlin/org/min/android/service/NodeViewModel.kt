@@ -42,6 +42,7 @@ import org.min.android.ui.chats.orderedForFeed
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.AttachmentBlob
+import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.RosterInfo
 import uniffi.min_ffi.SendStatus
@@ -2108,10 +2109,58 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
                 .onFailure { e ->
-                    markFailed(peerHashHex, sendId)
-                    _state.update { it.copy(error = e.message) }
+                    // SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: `NotRunning` = не
+                    // включён ни один транспорт, узла нет, и командный путь
+                    // отказывает ДО записи в БД. Раньше на этом написанное
+                    // пропадало насовсем, хотя пузырь обещал «уйдёт позже».
+                    // Кладём в очередь ожидания store-direct тем же `sendId`
+                    // и говорим об этом честно — пузырь не «в пути».
+                    if (e is FfiException.NotRunning) {
+                        queueOffline(peerHashHex, sendId, content, ttlSecs, quote, img, fls)
+                    } else {
+                        markFailed(peerHashHex, sendId)
+                        _state.update { it.copy(error = e.message) }
+                    }
                 }
         }
+    }
+
+    /**
+     * SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: положить сообщение в очередь
+     * «ждёт транспорта».
+     *
+     * Путь НЕ через сервис: узла нет, а `nodeApi` — app-scoped и пишет в
+     * `messages.db` напрямую (как `savedAdd`). Узел разберёт очередь сам на
+     * ближайшем старте, поэтому `sendId` тот же — пузырь не раздваивается, а
+     * будущие `SendReceipt` попадут в него же.
+     */
+    private suspend fun queueOffline(
+        peerHashHex: String,
+        sendId: String,
+        content: String,
+        ttlSecs: UInt?,
+        quote: String?,
+        image: Attachment?,
+        files: List<Attachment>,
+    ) {
+        val identity = getApplication<MinApp>().activeIdentity
+        if (identity == null) {
+            markFailed(peerHashHex, sendId)
+            return
+        }
+        runCatching {
+            withContext(Dispatchers.IO) {
+                getApplication<MinApp>().nodeApi.queueLxmfOffline(
+                    identity, sendId, peerHashHex, "", content, ttlSecs, quote, image, files,
+                )
+            }
+        }
+            .onSuccess { markAwaitingTransport(peerHashHex, sendId) }
+            .onFailure { e ->
+                Timber.w(e, "queueLxmfOffline failed")
+                markFailed(peerHashHex, sendId)
+                _state.update { it.copy(error = e.message) }
+            }
     }
 
     /**
@@ -2345,6 +2394,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    /** SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: пузырь «ждёт сети». */
+    private fun markAwaitingTransport(peerHashHex: String, sendId: String) {
+        val list = msgMap[peerHashHex] ?: return
+        val i = list.indexOfFirst { it.sendId == sendId }
+        if (i >= 0) list[i] = list[i].copy(status = MsgStatus.AWAITING_TRANSPORT)
+        publish()
+    }
+
     /**
      * MSGR-DELIVERY: повтор недоставленного сообщения.
      *
@@ -2552,6 +2609,10 @@ internal fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
     // Единица 12: заметка «Избранного». Своё значение, а не DELIVERED —
     // доставки не было, и пузырь обязан промолчать (см. Bubble).
     uniffi.min_ffi.MsgStatus.LOCAL -> MsgStatus.LOCAL
+    // SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: написано при выключенных
+    // транспортах, ждёт их включения. В отличие от WAITING — переживает
+    // рестарт, потому что это статус строки в БД, а не живое событие.
+    uniffi.min_ffi.MsgStatus.AWAITING_TRANSPORT -> MsgStatus.AWAITING_TRANSPORT
 }
 
 /**
