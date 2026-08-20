@@ -57,6 +57,25 @@ android_gate() {
     export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
     echo "gate: JAVA_HOME unset — using $JAVA_HOME"
   fi
+
+  # android/local.properties carries sdk.dir and takes precedence over the
+  # environment, but it is gitignored — so a fresh git worktree does not have
+  # it, and Gradle falls back to whatever ANDROID_SDK_ROOT happens to be in the
+  # environment. On this kind of setup that is often a system-wide SDK with no
+  # accepted licences, and the build fails for a reason that has nothing to do
+  # with the change under test. Point at a usable SDK when there is one.
+  if [ ! -f "$TREE/android/local.properties" ]; then
+    for sdk in "${ANDROID_SDK_ROOT:-}" "${ANDROID_HOME:-}" "$HOME/Android/Sdk"; do
+      [ -n "$sdk" ] && [ -d "$sdk/licenses" ] || continue
+      export ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk"
+      echo "gate: no android/local.properties — using SDK $sdk"
+      break
+    done
+    if [ ! -d "${ANDROID_SDK_ROOT:-/nonexistent}/licenses" ]; then
+      echo "gate: no Android SDK with accepted licences found;" \
+           "set ANDROID_SDK_ROOT or create android/local.properties" >&2
+    fi
+  fi
   ( cd "$TREE/android" && step "gradle assemble+test+lint" \
       ./gradlew --quiet assembleDebug testDebugUnitTest lintDebug )
 }
