@@ -1,0 +1,416 @@
+//! Константы протокола: field-id, все `min:`-ключи расширений и капы длин.
+
+use min_identity::ADDRESS_LEN;
+
+#[allow(unused_imports)]
+use crate::*;
+
+pub const DESTINATION_LEN: usize = ADDRESS_LEN;
+
+pub const SIGNATURE_LEN: usize = 64;
+
+pub(crate) const HEADER_LEN: usize = DESTINATION_LEN + DESTINATION_LEN + SIGNATURE_LEN; // 112
+pub(crate) const MESSAGE_HASH_LEN: usize = 32;
+
+/// LXMF `FIELD_CUSTOM_META` (`LXMF/LXMF.py:36`, python-LXMF 0.9.8) —
+/// единственный LXMF-санкционированный слот под произвольную метадату.
+/// Min-extension кладёт сюда map с namespace-конвенцией `min:` (НЕ
+/// сквоттим неаллоцированный `0x10` — риск коллизии с будущим стандартом).
+pub(crate) const FIELD_CUSTOM_META: u8 = 0xFD;
+
+/// LXMF `FIELD_FILE_ATTACHMENTS` (`LXMF/LXMF.py:12`, REAL python-LXMF;
+/// reserved — НЕ `min:`-ext, иначе ломается interop с Sideband/
+/// Columba). Значение = msgpack-массив `[[fname:str, bytes], …]`
+/// (Sideband-конвенция). Запинено из РЕАЛЬНОГО источника (red-line
+/// как 0xFD): расхождение байта ⇒ чужой клиент не покажет вложение.
+pub(crate) const FIELD_FILE_ATTACHMENTS: u8 = 0x05;
+
+/// LXMF `FIELD_IMAGE` (`LXMF/LXMF.py:13`). Значение = msgpack
+/// `[type:str, bytes]`, type ∈ "png"/"jpg"/"webp" (Sideband-конв.).
+pub(crate) const FIELD_IMAGE: u8 = 0x06;
+
+/// Ключ TTL внутри `fields[0xFD]`. `min:`-namespace = project-wide
+/// конвенция для будущих Min-расширений (новая фича = новый ключ).
+pub(crate) const MIN_TTL_KEY: &str = "min:ttl_s";
+
+/// MSGR-REPLY R1: ключ цитаты-сниппета внутри `fields[0xFD]` (тот же
+/// 0xFD meta-map, что `min:ttl_s`). Self-contained snippet (НЕ
+/// reply-to-id — хрупко на mesh без гарант. истории).
+pub(crate) const MIN_REPLY_KEY: &str = "min:reply";
+
+/// MSGR-READ: ключ cursor'а read-receipt'а внутри `fields[0xFD]` —
+/// f64 секунд (LXMF wire-timestamp последнего прочитанного сообщения
+/// отправителя). Получив, отправитель помечает все outbox-сообщения
+/// этому пиру с `lxmf_timestamp <= read_to` как прочитанные.
+pub(crate) const MIN_READ_TO_KEY: &str = "min:read_to";
+
+/// MSGR-DELIVERY (SIM-FIND-8): подтверждение доставки — 16-байтовый
+/// `truncated_hash` подписанного LXMF-wire того сообщения, которое получатель
+/// успешно расшифровал И записал к себе. Отправитель по этому хэшу находит
+/// строку очереди и переводит её в «доставлено».
+///
+/// Почему хэш, а не timestamp-cursor (как `min:read_to`): cursor подтверждает
+/// «всё до момента T», что верно для чтения, но неверно для доставки —
+/// сообщения в mesh приходят вне порядка, и одно доставленное не означает
+/// доставку предыдущих. Точная привязка к сообщению обязательна, иначе повтор
+/// потерянного будет отменён подтверждением следующего.
+///
+/// Едет тем же путём, что и тело (внутри MLS на secure-сессии) ⇒ наблюдателю
+/// не виден. ACK на ACK не отправляется — иначе петля.
+pub(crate) const MIN_ACK_KEY: &str = "min:ack";
+
+/// Длина значения `min:ack` — 16 байт (`min_identity::TRUNCATED_HASH_LEN`).
+pub const DELIVERY_ACK_LEN: usize = 16;
+
+/// MSGR-REACT: target_ts реакции — f64 (LXMF wire-timestamp того
+/// сообщения, на которое реагируем). Парный с [`MIN_REACT_EMOJI_KEY`]:
+/// `ReactionRef` собирается только если оба ключа присутствуют (decode-
+/// атомарность). Парные ключи — намеренное продолжение flat-конвенции
+/// `min:ttl_s`/`min:reply`/`min:read_to`; альтернатива (nested map)
+/// усложнила бы декодер без выигрыша.
+pub(crate) const MIN_REACT_TS_KEY: &str = "min:react_t";
+
+/// MSGR-REACT: emoji реакции — str (UTF-8). Пустой `""` = «снять мою
+/// реакцию с target_ts» (unreact); пара ключей всё равно отправляется —
+/// получатель различает «нет реакции» (нет ключей) vs «снята явно»
+/// (`""`).
+pub(crate) const MIN_REACT_EMOJI_KEY: &str = "min:react_e";
+
+/// MSGR-CHANNEL C-S1: ключ roster_id_hex в `fields[0xFD]`. Каждая
+/// fan-out копия channel-post'а несёт этот тег; получатель резолвит
+/// roster в локальной БД, валидирует source==owner, эмитит
+/// `ChannelPostReceived`. Значение всегда hex длиной `ROSTER_ID_HEX_LEN`
+/// (16-байт truncated hash → 32 hex). Forward-compat: незнакомые длины/
+/// типы молча игнорятся (как у других min:-полей).
+pub(crate) const MIN_CHANNEL_KEY: &str = "min:channel";
+
+/// 16 байт roster_id × 2 hex = 32 char. Hard cap при decode'е.
+pub const ROSTER_ID_HEX_LEN: usize = 32;
+
+/// MSGR-EDITDEL B2: target lxmf_timestamp редактируемого сообщения (f64,
+/// тот же primitive что MSGR-REACT/READ). Парный с [`MIN_EDIT_CONTENT_KEY`].
+pub(crate) const MIN_EDIT_TS_KEY: &str = "min:edit_t";
+
+/// Новый text (UTF-8, capped). Парный с [`MIN_EDIT_TS_KEY`]; форwarded-compat:
+/// одиночный ключ ⇒ edit_ref=None (atomic-pair, mirror REACT).
+pub(crate) const MIN_EDIT_CONTENT_KEY: &str = "min:edit_c";
+
+/// MSGR-EDITDEL B2: target lxmf_timestamp удаляемого сообщения (f64). Single
+/// ключ (не pair) — content нет, удалить тело по target_ts достаточно.
+pub(crate) const MIN_DELETE_TS_KEY: &str = "min:del_t";
+
+/// Cap edit-content на стороне decode (DoS-резист + UI sanity). 8 KiB —
+/// > обычного chat-bubble (~1 KiB UTF-8 кириллица), < полного LXMF body cap.
+pub const MAX_EDIT_CONTENT_BYTES: u64 = 8192;
+
+/// MSGR-GROUP G-S1 owner-relay: ASCII hex 32-байт Ed25519 pubkey
+/// оригинального автора (для group-policy постов, идущих через owner-
+/// relay). Decode требует точную длину 64 chars + all-hex. Парный с
+/// `min:channel` — без channel-метки rel_from игнорируется.
+pub(crate) const MIN_REL_FROM_KEY: &str = "min:rel_from";
+
+/// 32 байта Ed25519 pubkey × 2 hex = 64 char. Hard cap при decode.
+pub const REL_FROM_HEX_LEN: usize = 64;
+
+/// MSGR-TYPING (transient meta-LXMF): boolean-marker «отправитель сейчас
+/// печатает». Receiver видит → emit `TypingReceived` event, НЕ
+/// inbox-insert (transient meta-msg, как read_to/react/edit/delete).
+/// Send-side throttled (Android: ≥5s между отправками); receive-side
+/// indicator visible 8s после последнего typing event.
+pub(crate) const MIN_TYPING_KEY: &str = "min:typing";
+
+/// SCRSEC-2 (screen-policy A): кооперативная просьба «не делай скриншот
+/// нашего чата». Значение — bool (`true` = просить FLAG_SECURE, `false` =
+/// снять). Шлётся standalone meta-LXMF на открытии чата + при флипе тогла;
+/// receiver персистит per-conversation. Честный Min ставит FLAG_SECURE на
+/// экран этого чата; камера/чужой клиент обходят (как секретные чаты
+/// Telegram). Verified-only (SEC-5 strip).
+pub(crate) const MIN_NOSS_KEY: &str = "min:noss";
+
+/// FWD-POLICY (единица 15): кооперативная просьба «не выноси мои сообщения
+/// из этого чата» — не сохранять их себе и не пересылать. Значение — bool
+/// (`true` = просить, `false` = снять), едет в ТОМ ЖЕ policy-сообщении, что
+/// [`MIN_NOSS_KEY`]: политика чата одна, и слать два пакета на каждое
+/// открытие чата вместо одного было бы платой ни за что. Отсутствие ключа
+/// (старый клиент) ⇒ `None` ⇒ «не просил». Verified-only (SEC-5 strip).
+pub(crate) const MIN_NOFWD_KEY: &str = "min:nofwd";
+
+/// MSGR-PROFILE (единица 15+1): микро-аватар владельца — WebP-байты, которые
+/// пир кладёт себе как фото контакта. Едет отдельным пустым meta-LXMF на
+/// открытии чата (mirror `min:noss`), в announce ему места нет: бюджет
+/// визитки — 300 Б на ВЕСЬ app_data.
+pub(crate) const MIN_AVATAR_KEY: &str = "min:avatar";
+
+/// Потолок аватара на проводе, в байтах.
+///
+/// Выведен из геометрии ОДНОГО opportunistic-пакета, а не из вкуса. Замер
+/// (`probe`-прогон единицы 16): пустой meta-LXMF = 142 Б, ключ + msgpack-bin
+/// шапка ≈ 14 Б, а под открытый текст SINGLE-пакета остаётся
+/// `min_packet::mtu::ENCRYPTED_MDU` = 375 Б. Отсюда предел ≈ 219 Б; берём
+/// **208** — с запасом на разброс msgpack-обрамления. Тест
+/// `avatar_at_the_cap_fits_a_single_packet` (min-node, где доступны обе
+/// константы) не даёт числу разъехаться с MTU молча.
+///
+/// Что это значит для картинки — тоже замер, и он дважды опроверг ожидания.
+/// На хосте (PIL) WebP 16×16 давал 74–114 Б, и казалось, что влезет даже
+/// 48×48. На УСТРОЙСТВЕ кодировщик Android другой: WebP имеет пол ≈ 570 Б
+/// при ЛЮБОМ размере и качестве (16×16 q20 → 566 Б), JPEG ≈ 790 Б, и только
+/// **PNG** ужимается по-настоящему: 16×16 RGB565 → 193 Б, 32×32 → 309 Б.
+/// Поэтому аватар по сети — это PNG 16×16 (в круге 46 dp он размытый, и это
+/// честная цена одного пакета при MTU 500 без Resource'а).
+pub const MAX_AVATAR_BYTES: usize = 208;
+
+/// SCRSEC-2 (уведомление): «я сделал скриншот нашего чата» —
+/// boolean-marker (mirror `min:typing`). Receiver → строка «N сделал
+/// скриншот». Срабатывает только когда экран НЕ заблокирован (иначе скрин
+/// физически невозможен). Verified-only (SEC-5 strip).
+pub(crate) const MIN_SS_TAKEN_KEY: &str = "min:ss_taken";
+
+/// GROUP-leave-wire: hex roster_id (16 байт truncated dest_hash → 32 hex char) —
+/// member-инициированное «я ухожу» из roster'а. Получатель (owner)
+/// валидирует, что sender является member'ом, и удаляет его из roster'а.
+pub(crate) const MIN_ROST_LEAVE_KEY: &str = "min:rost_leave";
+
+/// GROUP-remove-wire: paired (roster_id_hex, member_identity_hex) —
+/// owner-инициированное «X удалён» из roster'а. Все оставшиеся members
+/// получают и удаляют member'а из своих local-копий. Sender-verify =
+/// owner roster'а (полная mirror C-S2 channel-post path).
+pub(crate) const MIN_ROST_REM_R_KEY: &str = "min:rost_rem_r";
+
+pub(crate) const MIN_ROST_REM_M_KEY: &str = "min:rost_rem_m";
+
+/// 64 байта member_identity (Ed25519 sign + X25519 enc) × 2 hex = 128 char.
+pub const MEMBER_IDENTITY_HEX_LEN: usize = 128;
+
+/// GROUP-FS F3: KeyPackage-request marker. Owner просит у будущего члена
+/// его свежий MLS KeyPackage. Boolean=true (mirror `min:typing`); body/title
+/// пустые. Отправитель = адрес запрашивающего (по source_hash).
+pub(crate) const MIN_KP_REQ_KEY: &str = "min:kp_req";
+
+/// GROUP-FS F3: KeyPackage-response — `bin` сериализованного MLS
+/// KeyPackage (`Identity::keypackage()` → `tls_serialize_detached`). По
+/// ciphersuite `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`
+/// реальный размер ~500B; cap [`MAX_KP_RESP_BYTES`] оставлен с запасом
+/// под будущие extensions, не на конкретное число.
+pub(crate) const MIN_KP_RESP_KEY: &str = "min:kp_resp";
+
+/// DoS-резист: cap declared-len для `min:kp_resp` (decode) и при encode'е
+/// — отказ выписывать поле длиннее. 3 KiB headroom над фактическими
+/// ~500B текущего KP. Sender-path для больших KP может выбрать
+/// Resource-over-Link (как attachments R4b), но cap здесь — защита
+/// receiver'а от adversarial huge-blob через 0xFD.
+pub const MAX_KP_RESP_BYTES: u64 = 3072;
+
+/// GROUP-FS F4: MLS Welcome — `bin` сериализованного `MlsMessageOut`
+/// (`Session::add_member().welcome` → `tls_serialize_detached`). Размер
+/// зависит от N членов группы и extensions; для 2-4 членов под
+/// `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519` ≈ 1.5–2.5 KiB.
+/// Welcome к новому члену едет ОДИН раз; existing-members получают
+/// Commit (F6). Encode в `fields[0xFD]["min:mls_welcome"]`.
+pub(crate) const MIN_MLS_WELCOME_KEY: &str = "min:mls_welcome";
+
+/// DoS-резист cap для `min:mls_welcome`. Замер 2026-08-06 (`09bd54b`,
+/// пинится тестом `welcome_and_commit_headroom_is_measured`): 847 Б на
+/// 2 членах, +≈230 Б на члена, 1803 Б на 6 членах ⇒ cap упирается
+/// примерно на 32 членах, а НЕ на N≥5, как здесь стояло раньше.
+/// Нарезка крупных Welcome — carry `GROUP-WIRE-RESOURCE-CUT`.
+pub const MAX_WELCOME_BYTES: u64 = 8192;
+
+/// SEC-1 P1 (welcome-relay owner-proxy): опциональный override для
+/// `owner_dest_hash` при handle_welcome'е на receiver-стороне. Заполняется
+/// relayer'ом (member той же группы) при rewrap'е welcome'а в
+/// `mls_welcome_relay` handler'е — содержит реальный `owner_dest_hash`
+/// группы, известный relayer'у из его GroupEntry. Wire bin, ровно
+/// `DESTINATION_LEN` байт; любая другая длина ⇒ `None` (forward-compat).
+///
+/// **Receive-путь это поле НЕ читает** (SEC-1-P1b): `owner_dest` деривится
+/// из pubkey проверенного `min:welcome_owner_sig`, а Welcome без anchor'а
+/// дропается целиком. Поле остаётся unsigned-подсказкой и мёртвым
+/// wire-байтом на пути доверия — подменяемо любым relayer'ом, поэтому
+/// доверять ему нельзя; парсится ради forward-compat.
+///
+/// Подпись owner'а, которой здесь не хватало, СДЕЛАНА в
+/// [`MIN_WELCOME_OWNER_SIG_KEY`]: `DOMAIN ‖ sha256(welcome_bytes)` без
+/// `group_id` — тот зашифрован внутри Welcome и получателю до decrypt'а
+/// недоступен, а привязка к хешу конкретного Welcome и так исключает
+/// cross-group replay (обоснование — min-node `welcome_owner_anchor_msg`).
+pub(crate) const MIN_MLS_WELCOME_OWNER_KEY: &str = "min:mls_welcome_owner";
+
+/// GROUP-ROLES S5 (welcome-owner anchor): self-certifying owner-stamp для
+/// relay-пути. `fields[0xFD]["min:welcome_owner_sig"]` = msgpack
+/// `array[bin owner_pubkey(2016), bin owner_sig(64)]`. Owner подписывает
+/// `DOMAIN ‖ sha256(welcome_bytes)` (см. min-node `welcome_owner_anchor_msg`)
+/// при построении welcome-relay; подпись+pubkey едут через relayer'а
+/// НЕИЗМЕННЫМИ. Receiver: `verify(sig)` под embedded pubkey → деривит
+/// owner_dest = `lxmf_dest_hash_of(pubkey)`.
+///
+/// **Подписи самой по себе НЕ достаточно** (`f6a5e2a`): `welcome_bytes` лежат
+/// у relayer'а в открытую, поэтому он подписывает их СВОИМ ключом и кладёт
+/// свой pubkey — подпись валидна, owner_dest выводится из ключа атакующего.
+/// Поэтому min-node дополнительно сверяет embedded pubkey с СОЗДАТЕЛЕМ группы
+/// из MLS-состояния (leaf 0), а Welcome без anchor'а дропает fail-closed.
+///
+/// `owner_pubkey` ровно [`HYBRID_IDENTITY_LEN`], подпись ровно 64; иначе ⇒
+/// `None` (forward-compat). min-lxmf несёт байты непрозрачно (семантику
+/// проверяет min-node — mirror `role_change` `new_role` сырым u8).
+pub(crate) const MIN_WELCOME_OWNER_SIG_KEY: &str = "min:welcome_owner_sig";
+
+/// GROUP-FS F6: MLS Commit — `bin` сериализованного `MlsMessageOut`
+/// (`Session::add_member().commit` / `Session::remove_member_by_identity().commit`
+/// → `tls_serialize_detached`). Размер сравним с Welcome для small groups
+/// (≈ 0.5–2 KiB под `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`).
+/// Commit едет всем existing members при Add/Remove/Update (F6 fan-out).
+/// Encode в `fields[0xFD]["min:mls_commit"]`.
+pub(crate) const MIN_MLS_COMMIT_KEY: &str = "min:mls_commit";
+
+/// GROUP-FS F8 S2 (Min-extension): hint от leaving-member'а оставшимся, что
+/// он добровольно покинул группу. Body — raw `group_id` bytes (cap
+/// [`MAX_GROUP_ID_BYTES`]). Это **UI-hint** (forge-возможен; SEC-5 strip
+/// при !verified), НЕ MLS-Commit. Блокер нативного SelfRemove — не openmls:
+/// `leave_group` и `leave_group_via_self_remove` там публичные (0.8.1,
+/// `mls_group/membership.rs:228,273`); в `min-ratchet` нет обработки
+/// Proposal'ов вообще, см. `GROUP-SELF-REMOVE-NO-PROPOSAL`. Получатель
+/// (owner) НЕ авто-Commit'ит remove; вместо этого UI показывает «X
+/// покинул(а) группу» и owner может вручную удалить через
+/// `NodeCommand::RemoveGroupMember` (F8 S1).
+pub(crate) const MIN_MLS_LEFT_KEY: &str = "min:mls_left";
+
+/// GROUP-FS F9 S3 (Min-extension): hint от owner'а к удалённому участнику —
+/// «вы были удалены из группы». Body — raw `group_id` bytes (cap
+/// [`MAX_GROUP_ID_BYTES`]). Зеркало `min:mls_left` с обратной стороны
+/// remove-flow. Receive-handler: на `am_member_of(gid)` → mark
+/// `previous_membership=true` + drop local entry. SEC-5 strip уже отбросил
+/// unverified на уровне `from_parsed`; sender-side forge-protection
+/// (отправитель должен быть current member группы) гарантирует, что
+/// случайный пир не может «выкинуть» нас одним ack-only-LXMF.
+pub(crate) const MIN_MLS_KICKED_KEY: &str = "min:mls_kicked";
+
+/// GROUP-ROLES S2 (Min-extension): signed admin-действие смены роли участника.
+/// Носитель Path 2 (`plans/group-roles-permissions.md` §4-5). Форма —
+/// msgpack `array[bin group_id, bin target_dest_hash(24), uint new_role]`
+/// (зеркало `min:mls_welcome_relay` array-pair). `new_role` едет СЫРЫМ
+/// `u8` (wire-байт `Role::to_u8`: Owner=0/Admin=1/Member=2); этот слой не
+/// знает `Role` (нет dep на min-node) — конверсия + fail-closed на
+/// неизвестный/reserved байт = receive-handler S3 (`node.rs`). Reserved-байт
+/// (3=Moderator/4=Observer) ПРОХОДИТ codec (forward-compat), S3 дропает.
+/// Verified-only: SEC-5 strip в `from_parsed` (S3) — актор = `source_hash`,
+/// подпись неявно проверена. `min:` namespace ⇒ python-LXMF игнорит (red-line
+/// «wire = RNS/LXMF compat» цел).
+pub(crate) const MIN_ROLE_CHANGE_KEY: &str = "min:role_change";
+
+/// GROUP-ROLES S6c (Min-extension): signed admin-action блокировки участника
+/// группы — этим ключом закрыт F10-admin-block-sync. Синхронизирует блок между узлами
+/// поверх той же signed-meta машины, что `min:role_change`. Форма — msgpack
+/// `array[bin group_id, bin target_dest_hash(24), bool blocked]` (`true`=block,
+/// `false`=unblock). LWW-ordering = подписанный LXMF-timestamp (как S6a
+/// role-конвергенция) ⇒ wire несёт только состояние, не ts. Authz (актор
+/// owner/admin) + конвергенция = receive-handler (`node.rs`,
+/// `apply_member_block`); этот слой семантику не знает. Verified-only: SEC-5
+/// strip в `from_parsed`. `min:` namespace ⇒ python-LXMF игнорит (red-line
+/// «wire = RNS/LXMF compat» цел).
+pub(crate) const MIN_MEMBER_BLOCK_KEY: &str = "min:member_block";
+
+/// GROUP-FS F10 S4 (Min-extension): QR-invite acceptance — scanner шлёт
+/// inviter'у 32-байт token из `min://invite?token=…` QR-кода. Inviter
+/// (owner/admin) валидирует token против pending-table сгенерированных
+/// им токенов; при match — атомарно consume (one-shot) + triggers
+/// AddGroupMember(scanner_source_hash) обычным kp_req flow. Body = `bin`
+/// 32 байта; чужая длина ⇒ `None` (forward-compat). SEC-5 strip on
+/// !verified — unverified-источнику нельзя инициировать invite-flow.
+pub(crate) const MIN_QR_INVITE_KEY: &str = "min:qr_invite";
+
+/// Token-длина для `min:qr_invite` (32B random, генерируется через OsRng
+/// в `GroupRegistry::generate_invite_token`). Не путать с MLS init-key —
+/// биндинг к KP происходит через token consumption + standard kp_req flow.
+pub const QR_INVITE_TOKEN_LEN: usize = 32;
+
+/// DoS-резист cap для `min:mls_commit`. Замер 2026-08-06 (`09bd54b`,
+/// пинится тестом `welcome_and_commit_headroom_is_measured`): 743 Б на
+/// 2 членах, +≈85 Б на члена, 1143 Б на 6 членах ⇒ cap упирается примерно
+/// на 88 членах, а НЕ на N≥5, как здесь стояло раньше. Нарезка крупных
+/// Commit'ов — carry `GROUP-WIRE-RESOURCE-CUT` (mirror Welcome).
+pub const MAX_COMMIT_BYTES: u64 = 8192;
+
+/// GROUP-FS F6 S4: Welcome-relay — owner шлёт существующим членам пары
+/// `[target_dest_hash, welcome_bytes]`. Получатель (current-epoch member
+/// той же группы) форвардит `min:mls_welcome` к target_dest_hash через
+/// path_table. Форма: msgpack `array[bin 16, bin ≤MAX_WELCOME_BYTES]`,
+/// зеркало `min:image` pair-as-array. Forge-protection: relay-payload
+/// принимается только от current-epoch member той же группы (peek
+/// group_id из welcome_bytes → group_registry membership-check).
+pub(crate) const MIN_MLS_WELCOME_RELAY_KEY: &str = "min:mls_welcome_relay";
+
+/// GROUP-FS F5: MLS application-message — атомарная пара
+/// `(group_id_bytes, ciphertext_bytes)`. Encode в
+/// `fields[0xFD]["min:mls_app_msg"]` как msgpack `array[bin, bin]`
+/// (mirror `min:image` pair-as-array). `ciphertext_bytes` =
+/// `tls_serialize_detached` от `MlsMessageOut::PrivateMessage`
+/// (`Session::encrypt`). Title/content пустые: plaintext едет ВНУТРИ
+/// шифротекста, не наружу. Member-resolution — по `group_id` в
+/// `GroupRegistry`; transport-destination = LXMF dest конкретного
+/// получателя (fan-out per-member).
+pub(crate) const MIN_MLS_APP_MSG_KEY: &str = "min:mls_app_msg";
+
+/// DoS-резист cap для `min:mls_app_msg.ciphertext` — защита ДЕКОДЕРА, не
+/// бюджет отправителя. Реальный потолок задаёт MTU: групповой app-msg на
+/// проводе = `plaintext + 412` Б при `ORIGINATOR_WIRE_MAX` = 475, то есть
+/// текст длиннее ≈63 байт уже уезжает oversized-пакетом (замер `09bd54b`).
+/// По TCP/BLE такой пакет проходит, на RNS-интерфейсе с MTU 500 теряется.
+/// Нарезка Resource'ом — carry `GROUP-WIRE-RESOURCE-CUT`.
+pub const MAX_GROUP_MSG_BYTES: u64 = 65_536;
+
+/// GROUP-FS F5: cap длины `group_id_bytes` в `min:mls_app_msg`. OpenMLS
+/// генерирует 32-байтные `group_id` в текущем ciphersuite; ходит запас
+/// под 64-байтные идентификаторы будущих ciphersuites.
+pub const MAX_GROUP_ID_BYTES: u64 = 64;
+
+/// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
+/// UX: достаточно для превью; защита от раздувания wire.
+pub(crate) const MAX_REPLY_CHARS: usize = 120;
+
+/// Cap при DECODE (байты declared-len): str длиннее ⇒ значение
+/// пропускается (`skip_value`), reply=None — НЕ аллоцируем мегабайты
+/// по злонамеренному отправителю (DoS-резист, цель п.8). 120 char ×
+/// ≤4 байта UTF-8 = 480 → округлили вверх.
+pub(crate) const MAX_REPLY_BYTES: u64 = 512;
+
+/// MSGR-REACT: cap символов emoji при ENCODE/DECODE (char-safe). 8
+/// codepoints покрывает single emoji + ZWJ-семейные (флаги/family до
+/// ~7 ZWJ-склеек). Длиннее ⇒ значение игнорируется (parse не падает).
+pub(crate) const MAX_REACT_EMOJI_CHARS: usize = 8;
+
+/// MSGR-REACT: cap байт UTF-8 emoji при DECODE (declared-len gate). 8
+/// codepoints × ≤4 байта = 32 → round-up. ZWJ-family-emoji ~24B на
+/// практике (Unicode 15). Adversarial гигабайт ⇒ skip + None.
+pub(crate) const MAX_REACT_EMOJI_BYTES: u64 = 32;
+
+/// Защита от adversarial глубоко-вложенного msgpack в `skip_value`
+/// (forward-compat decode): превышение ⇒ малформенно ⇒ ttl=None, но
+/// `parse()` НЕ падает (DoS-резист, цель п.8).
+pub(crate) const MAX_SKIP_DEPTH: u32 = 32;
+
+/// Арность payload'а ПОД ПОДПИСЬЮ: `[timestamp, title, content, fields]`
+/// (`LXMF/LXMessage.py:359`). Ровно эти элементы попадают в `hashed_part`.
+pub(crate) const SIGNED_PAYLOAD_ARITY: u32 = 4;
+
+/// Арность payload'а НА ПРОВОДЕ, когда отправитель приложил message-stamp:
+/// `payload.append(stamp)` уже ПОСЛЕ подписи (`LXMF/LXMessage.py:368-370`).
+pub(crate) const STAMPED_PAYLOAD_ARITY: u32 = 5;
+
+/// DoS-резист cap для одного bin/str поля в `read_bin_or_str`.
+/// Bin32/Str32 с untrusted wire-len аллоцируют до 4 GiB без этой защиты.
+/// 512 KiB — разумный верхний предел для любого поля LXMF-payload.
+pub(crate) const MAX_BIN_OR_STR_BYTES: u32 = 524_288;
+
+/// DoS-резист cap для `title` в LXMF-payload (декодирование).
+pub const MAX_TITLE_BYTES: u32 = 1_024;
+
+/// DoS-резист cap для `content` в LXMF-payload (декодирование).
+pub const MAX_CONTENT_BYTES: u32 = 262_144;
+
+/// DoS-резист cap для числа элементов одного Array16/32 или Map16/32
+/// в `skip_value` (плоская итерация; depth-guard не закрывает flat loop).
+pub(crate) const MAX_SKIP_ELEMENTS: u64 = 65_536;
+
+/// S8c: длина hybrid-identity (core 64 + ML-DSA-65 pub 1952) = 2016B.
+pub const HYBRID_IDENTITY_LEN: usize = 64 + min_identity::ML_DSA_65_PUB_LEN;
