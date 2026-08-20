@@ -16,7 +16,7 @@
 use min_identity::ADDRESS_LEN;
 use thiserror::Error;
 
-use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
+use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType};
 use crate::link::LINK_ID_LEN;
 use crate::mtu;
 
@@ -168,10 +168,8 @@ impl DataPacket {
     /// `transport_id = Some(_)` → HEADER_2 TRANSPORT (relay): между `hops` и
     /// адресным полем пишется transport_id промежуточного узла.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let (header_type, transport_type, extra) = match self.transport_id {
-            None => (HeaderType::Header1, TransportType::Broadcast, 0),
-            Some(_) => (HeaderType::Header2, TransportType::Transport, ADDRESS_LEN),
-        };
+        let (header_type, transport_type, extra) =
+            crate::header::relay_header_parts(self.transport_id.is_some());
         let flags = PacketFlags {
             header_type,
             context_flag: false,
@@ -235,10 +233,7 @@ impl DataPacket {
             return Err(DataParseError::UnsupportedFlags(flags_byte));
         };
 
-        let transport_len = match flags.header_type {
-            HeaderType::Header1 => 0,
-            HeaderType::Header2 => ADDRESS_LEN,
-        };
+        let transport_len = flags.transport_id_len();
         let overhead = PRE_TARGET_LEN + transport_len + target_len + 1;
         if buf.len() < overhead + MIN_TOKEN_LEN {
             return Err(DataParseError::TooShort {

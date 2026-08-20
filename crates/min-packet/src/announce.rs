@@ -55,7 +55,7 @@ use min_identity::{
 };
 use thiserror::Error;
 
-use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
+use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType};
 
 pub const PUBLIC_KEY_LEN: usize = min_identity::CORE_PUBLIC_LEN;
 pub const RANDOM_HASH_LEN: usize = 10;
@@ -183,10 +183,8 @@ impl AnnouncePacket {
     /// (= hash промежуточного узла).
     /// Это что reference RNS делает в `Transport.transport_outgoing`.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let (header_type, transport_type, extra) = match self.transport_id {
-            None => (HeaderType::Header1, TransportType::Broadcast, 0),
-            Some(_) => (HeaderType::Header2, TransportType::Transport, ADDRESS_LEN),
-        };
+        let (header_type, transport_type, extra) =
+            crate::header::relay_header_parts(self.transport_id.is_some());
         let flags = PacketFlags {
             header_type,
             context_flag: false,

@@ -1764,6 +1764,42 @@ struct EncodePayloadArgs<'a> {
     delivery_ack: Option<&'a [u8; DELIVERY_ACK_LEN]>,
 }
 
+/// Значение мета-ключа `fields[0xFD]` в стадированном виде.
+///
+/// Инвентарь форм снят с прежней секции записи и покрывает её без остатка:
+/// скаляры плюс четыре массивных ключа (`mls_app_msg`, `welcome_owner_sig` —
+/// пары; `mls_welcome_relay`, `role_change`, `member_block` — тройки).
+enum MetaVal<'a> {
+    Uint(u64),
+    F64(f64),
+    Str(&'a str),
+    Bool(bool),
+    Bin(&'a [u8]),
+    /// Аллоцирует только для четырёх массивных ключей.
+    Arr(Vec<MetaVal<'a>>),
+}
+
+/// Выписать одно мета-значение. Writer'ы те же, что были на каждом сайте:
+/// строки — `write_str` (fixstr, НЕ `write_bin`), бинарь — `write_bin`,
+/// целые — minimal-uint.
+fn write_meta_val(buf: &mut Vec<u8>, val: &MetaVal) {
+    match val {
+        MetaVal::Uint(v) => rmp::encode::write_uint(buf, *v)
+            .map(|_| ())
+            .expect("write uint"),
+        MetaVal::F64(v) => rmp::encode::write_f64(buf, *v).expect("write f64"),
+        MetaVal::Str(v) => rmp::encode::write_str(buf, v).expect("write str"),
+        MetaVal::Bool(v) => rmp::encode::write_bool(buf, *v).expect("write bool"),
+        MetaVal::Bin(v) => rmp::encode::write_bin(buf, v).expect("write bin"),
+        MetaVal::Arr(items) => {
+            rmp::encode::write_array_len(buf, items.len() as u32).expect("write_array_len");
+            for it in items {
+                write_meta_val(buf, it);
+            }
+        }
+    }
+}
+
 fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     let EncodePayloadArgs {
         timestamp,
@@ -1822,8 +1858,6 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         })
     });
 
-    // 2 ключа на одну реакцию (atomic pair): react_t + react_e.
-    let react_keys = if react.is_some() { 2 } else { 0 };
     // MSGR-CHANNEL: cap'аем длину до ROSTER_ID_HEX_LEN; не-hex символ
     // ⇒ канал-метка дропается (forward-compat — НЕ обрываем encode).
     let channel: Option<&str> = channel_id_hex
@@ -1838,7 +1872,6 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         }
         Some((t, c))
     });
-    let edit_keys = if edit.is_some() { 2 } else { 0 };
     let delete: Option<f64> = delete_target_ts.filter(|t| t.is_finite());
     // MSGR-GROUP G-S1: rel_from cap'аем до REL_FROM_HEX_LEN ASCII hex.
     let rel_from: Option<&str> = relayed_from_hex
@@ -1853,7 +1886,6 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         let m_ok = m.len() == MEMBER_IDENTITY_HEX_LEN && m.chars().all(|c| c.is_ascii_hexdigit());
         (r_ok && m_ok).then_some((r, m))
     });
-    let rost_remove_keys = if rost_remove.is_some() { 2 } else { 0 };
     // GROUP-FS F3: kp_response — cap при encode'е (mirror cap при decode'е).
     // Слишком большой KP ⇒ молча не выписываем поле (sender path для
     // больших KP должен использовать Resource-over-Link, не custom-meta).
@@ -1915,39 +1947,133 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     let av: Option<&[u8]> = avatar.filter(|a| a.len() <= MAX_AVATAR_BYTES);
     let owner_anchor: Option<(&[u8], &[u8; 64])> =
         welcome_owner_sig.filter(|_| welcome.is_some() || relay.is_some());
-    let meta_count = u32::from(ttl.is_some())
-        + u32::from(reply.is_some())
-        + u32::from(read_to.is_some())
-        + react_keys
-        + u32::from(channel.is_some())
-        + edit_keys
-        + u32::from(delete.is_some())
-        + u32::from(rel_from.is_some())
-        + u32::from(typing)
-        + u32::from(rost_leave.is_some())
-        + rost_remove_keys
-        + u32::from(kp_request)
-        + u32::from(kp_resp.is_some())
-        + u32::from(welcome.is_some())
-        + u32::from(welcome_owner.is_some())
-        + u32::from(commit.is_some())
-        + u32::from(app_msg.is_some())
-        + u32::from(relay.is_some())
-        + u32::from(left.is_some())
-        + u32::from(kicked.is_some())
-        + u32::from(qr_tok.is_some())
-        + u32::from(noss.is_some())
-        + u32::from(nofwd.is_some())
-        + u32::from(av.is_some())
-        + u32::from(ss_taken)
-        + u32::from(role_chg.is_some())
-        + u32::from(mb_chg.is_some())
-        + u32::from(owner_anchor.is_some())
-        + u32::from(delivery_ack.is_some());
+    // Мета-записи стадируются в список В ТОМ ЖЕ порядке, в котором писались
+    // раньше, и длина берётся из него. До этого каждое из 32 расширений жило
+    // в функции трижды: фильтр-локаль, слагаемое в сумме на 29 членов и блок
+    // записи. Сумма обязана была совпадать с числом фактических записей —
+    // ручной инвариант, который теперь гарантирован конструкцией.
+    //
+    // Порядок — red-line: он зафиксирован golden-байтами, и каждый ключ
+    // добавлялся В КОНЕЦ, чтобы прежние комбинации оставались байт-идентичны.
+    let mut meta: Vec<(&str, MetaVal)> = Vec::new();
+    if let Some(t) = ttl {
+        meta.push((MIN_TTL_KEY, MetaVal::Uint(u64::from(t))));
+    }
+    if let Some(r) = reply.as_deref() {
+        meta.push((MIN_REPLY_KEY, MetaVal::Str(r)));
+    }
+    if let Some(rt) = read_to {
+        meta.push((MIN_READ_TO_KEY, MetaVal::F64(rt)));
+    }
+    if let Some((rt, ref re)) = react {
+        meta.push((MIN_REACT_TS_KEY, MetaVal::F64(rt)));
+        meta.push((MIN_REACT_EMOJI_KEY, MetaVal::Str(re)));
+    }
+    if let Some(c) = channel {
+        meta.push((MIN_CHANNEL_KEY, MetaVal::Str(c)));
+    }
+    if let Some((t, c)) = edit {
+        meta.push((MIN_EDIT_TS_KEY, MetaVal::F64(t)));
+        meta.push((MIN_EDIT_CONTENT_KEY, MetaVal::Str(c)));
+    }
+    if let Some(t) = delete {
+        meta.push((MIN_DELETE_TS_KEY, MetaVal::F64(t)));
+    }
+    if let Some(r) = rel_from {
+        meta.push((MIN_REL_FROM_KEY, MetaVal::Str(r)));
+    }
+    if typing {
+        meta.push((MIN_TYPING_KEY, MetaVal::Bool(true)));
+    }
+    if let Some(r) = rost_leave {
+        meta.push((MIN_ROST_LEAVE_KEY, MetaVal::Str(r)));
+    }
+    if let Some((r, m)) = rost_remove {
+        meta.push((MIN_ROST_REM_R_KEY, MetaVal::Str(r)));
+        meta.push((MIN_ROST_REM_M_KEY, MetaVal::Str(m)));
+    }
+    if kp_request {
+        meta.push((MIN_KP_REQ_KEY, MetaVal::Bool(true)));
+    }
+    if let Some(kp) = kp_resp {
+        meta.push((MIN_KP_RESP_KEY, MetaVal::Bin(kp)));
+    }
+    if let Some(w) = welcome {
+        meta.push((MIN_MLS_WELCOME_KEY, MetaVal::Bin(w)));
+    }
+    if let Some((gid, ct)) = app_msg {
+        meta.push((
+            MIN_MLS_APP_MSG_KEY,
+            MetaVal::Arr(vec![MetaVal::Bin(gid), MetaVal::Bin(ct)]),
+        ));
+    }
+    if let Some(c) = commit {
+        meta.push((MIN_MLS_COMMIT_KEY, MetaVal::Bin(c)));
+    }
+    if let Some((target, w, g)) = relay {
+        meta.push((
+            MIN_MLS_WELCOME_RELAY_KEY,
+            MetaVal::Arr(vec![MetaVal::Bin(target), MetaVal::Bin(w), MetaVal::Bin(g)]),
+        ));
+    }
+    if let Some(g) = left {
+        meta.push((MIN_MLS_LEFT_KEY, MetaVal::Bin(g)));
+    }
+    if let Some(g) = kicked {
+        meta.push((MIN_MLS_KICKED_KEY, MetaVal::Bin(g)));
+    }
+    if let Some(t) = qr_tok {
+        meta.push((MIN_QR_INVITE_KEY, MetaVal::Bin(t)));
+    }
+    if let Some(o) = welcome_owner {
+        meta.push((MIN_MLS_WELCOME_OWNER_KEY, MetaVal::Bin(o)));
+    }
+    if let Some(b) = noss {
+        meta.push((MIN_NOSS_KEY, MetaVal::Bool(b)));
+    }
+    if ss_taken {
+        meta.push((MIN_SS_TAKEN_KEY, MetaVal::Bool(true)));
+    }
+    if let Some((g, target, role)) = role_chg {
+        meta.push((
+            MIN_ROLE_CHANGE_KEY,
+            MetaVal::Arr(vec![
+                MetaVal::Bin(g),
+                MetaVal::Bin(target),
+                MetaVal::Uint(u64::from(role)),
+            ]),
+        ));
+    }
+    if let Some((g, target, blocked)) = mb_chg {
+        meta.push((
+            MIN_MEMBER_BLOCK_KEY,
+            MetaVal::Arr(vec![
+                MetaVal::Bin(g),
+                MetaVal::Bin(target),
+                MetaVal::Bool(blocked),
+            ]),
+        ));
+    }
+    if let Some((pubkey, sig)) = owner_anchor {
+        meta.push((
+            MIN_WELCOME_OWNER_SIG_KEY,
+            MetaVal::Arr(vec![MetaVal::Bin(pubkey), MetaVal::Bin(sig)]),
+        ));
+    }
+    if let Some(h) = delivery_ack {
+        meta.push((MIN_ACK_KEY, MetaVal::Bin(h)));
+    }
+    if let Some(b) = nofwd {
+        meta.push((MIN_NOFWD_KEY, MetaVal::Bool(b)));
+    }
+    if let Some(a) = av {
+        meta.push((MIN_AVATAR_KEY, MetaVal::Bin(a)));
+    }
+
     let has_files = !files.is_empty();
     let has_image = image.is_some();
     // fields-map count = присутствующие field-id (0x05/0x06/0xFD).
-    let fields_count = u32::from(has_files) + u32::from(has_image) + u32::from(meta_count > 0);
+    let fields_count = u32::from(has_files) + u32::from(has_image) + u32::from(!meta.is_empty());
     rmp::encode::write_map_len(&mut buf, fields_count).expect("write_map_len fields");
     if fields_count == 0 {
         return buf; // байт-идентично прежнему build (regression-safe)
@@ -1973,224 +2099,12 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         rmp::encode::write_str(&mut buf, itype).expect("write image type");
         rmp::encode::write_bin(&mut buf, idata).expect("write image bytes");
     }
-    if meta_count > 0 {
+    if !meta.is_empty() {
         rmp::encode::write_uint(&mut buf, u64::from(FIELD_CUSTOM_META)).expect("write 0xFD key");
-        rmp::encode::write_map_len(&mut buf, meta_count).expect("write_map_len meta");
-        // Порядок мета-ключей фикс: ttl_s → reply → read_to →
-        // react_t → react_e. react в конце ⇒ ttl/reply/read_to
-        // комбинации байт-идентичны прежнему wire (regression-safe).
-        if let Some(t) = ttl {
-            rmp::encode::write_str(&mut buf, MIN_TTL_KEY).expect("write min:ttl_s key");
-            rmp::encode::write_uint(&mut buf, u64::from(t)).expect("write ttl value");
-        }
-        if let Some(r) = reply.as_deref() {
-            rmp::encode::write_str(&mut buf, MIN_REPLY_KEY).expect("write min:reply key");
-            rmp::encode::write_str(&mut buf, r).expect("write reply value");
-        }
-        if let Some(rt) = read_to {
-            rmp::encode::write_str(&mut buf, MIN_READ_TO_KEY).expect("write min:read_to key");
-            rmp::encode::write_f64(&mut buf, rt).expect("write read_to value");
-        }
-        if let Some((rt, ref re)) = react {
-            rmp::encode::write_str(&mut buf, MIN_REACT_TS_KEY).expect("write min:react_t key");
-            rmp::encode::write_f64(&mut buf, rt).expect("write react_t value");
-            rmp::encode::write_str(&mut buf, MIN_REACT_EMOJI_KEY).expect("write min:react_e key");
-            rmp::encode::write_str(&mut buf, re).expect("write react_e value");
-        }
-        // MSGR-CHANNEL: min:channel в конце meta-map ⇒ комбинации без него
-        // байт-идентичны прежнему wire (regression-safe).
-        if let Some(c) = channel {
-            rmp::encode::write_str(&mut buf, MIN_CHANNEL_KEY).expect("write min:channel key");
-            rmp::encode::write_str(&mut buf, c).expect("write min:channel value");
-        }
-        // MSGR-EDITDEL: edit pair (t→c) после channel; delete one — за edit.
-        // Все прежние комбинации без edit/delete остаются байт-идентичны.
-        if let Some((t, c)) = edit {
-            rmp::encode::write_str(&mut buf, MIN_EDIT_TS_KEY).expect("write min:edit_t key");
-            rmp::encode::write_f64(&mut buf, t).expect("write min:edit_t value");
-            rmp::encode::write_str(&mut buf, MIN_EDIT_CONTENT_KEY).expect("write min:edit_c key");
-            rmp::encode::write_str(&mut buf, c).expect("write min:edit_c value");
-        }
-        if let Some(t) = delete {
-            rmp::encode::write_str(&mut buf, MIN_DELETE_TS_KEY).expect("write min:del_t key");
-            rmp::encode::write_f64(&mut buf, t).expect("write min:del_t value");
-        }
-        // MSGR-GROUP G-S1: rel_from в конце meta-map ⇒ комбинации без него
-        // байт-идентичны прежнему wire (regression-safe — 7-й min:-key).
-        if let Some(r) = rel_from {
-            rmp::encode::write_str(&mut buf, MIN_REL_FROM_KEY).expect("write min:rel_from key");
-            rmp::encode::write_str(&mut buf, r).expect("write min:rel_from value");
-        }
-        // MSGR-TYPING (meta-LXMF, 8-й min:-key): boolean true. Без typing
-        // ключ отсутствует → wire байт-идентичен прежнему (regression-safe).
-        if typing {
-            rmp::encode::write_str(&mut buf, MIN_TYPING_KEY).expect("write min:typing key");
-            rmp::encode::write_bool(&mut buf, true).expect("write min:typing value");
-        }
-        // GROUP-leave-wire (9-й min:-key): single roster_id_hex.
-        if let Some(r) = rost_leave {
-            rmp::encode::write_str(&mut buf, MIN_ROST_LEAVE_KEY).expect("write min:rost_leave key");
-            rmp::encode::write_str(&mut buf, r).expect("write min:rost_leave value");
-        }
-        // GROUP-remove-wire (10-11-й min:-keys, paired): rost_rem_r → rost_rem_m.
-        if let Some((r, m)) = rost_remove {
-            rmp::encode::write_str(&mut buf, MIN_ROST_REM_R_KEY).expect("write min:rost_rem_r key");
-            rmp::encode::write_str(&mut buf, r).expect("write min:rost_rem_r value");
-            rmp::encode::write_str(&mut buf, MIN_ROST_REM_M_KEY).expect("write min:rost_rem_m key");
-            rmp::encode::write_str(&mut buf, m).expect("write min:rost_rem_m value");
-        }
-        // GROUP-FS F3 (12-13-й min:-keys): kp_req → kp_resp. В конце meta-map
-        // ⇒ все прежние комбинации без kp_* остаются байт-идентичны (regression-
-        // safe). kp_req — bool true; kp_resp — bin tls_codec KeyPackage.
-        if kp_request {
-            rmp::encode::write_str(&mut buf, MIN_KP_REQ_KEY).expect("write min:kp_req key");
-            rmp::encode::write_bool(&mut buf, true).expect("write min:kp_req value");
-        }
-        if let Some(kp) = kp_resp {
-            rmp::encode::write_str(&mut buf, MIN_KP_RESP_KEY).expect("write min:kp_resp key");
-            rmp::encode::write_bin(&mut buf, kp).expect("write min:kp_resp value");
-        }
-        // GROUP-FS F4 (14-й min:-key): mls_welcome — bin tls_codec Welcome.
-        // В конце meta-map ⇒ все прежние комбинации без welcome остаются
-        // байт-идентичны (regression-safe).
-        if let Some(w) = welcome {
-            rmp::encode::write_str(&mut buf, MIN_MLS_WELCOME_KEY)
-                .expect("write min:mls_welcome key");
-            rmp::encode::write_bin(&mut buf, w).expect("write min:mls_welcome value");
-        }
-        // GROUP-FS F5 (15-й min:-key): mls_app_msg — array[bin gid, bin ct].
-        // В конце meta-map ⇒ все прежние комбинации без mls_app_msg остаются
-        // байт-идентичны (regression-safe).
-        if let Some((gid, ct)) = app_msg {
-            rmp::encode::write_str(&mut buf, MIN_MLS_APP_MSG_KEY)
-                .expect("write min:mls_app_msg key");
-            rmp::encode::write_array_len(&mut buf, 2).expect("write_array_len app_msg");
-            rmp::encode::write_bin(&mut buf, gid).expect("write app_msg gid");
-            rmp::encode::write_bin(&mut buf, ct).expect("write app_msg ct");
-        }
-        // GROUP-FS F6 (16-й min:-key): mls_commit — bin tls_codec Commit.
-        // В конце meta-map ⇒ все прежние комбинации без commit остаются
-        // байт-идентичны (regression-safe; mirror F4 mls_welcome pattern).
-        if let Some(c) = commit {
-            rmp::encode::write_str(&mut buf, MIN_MLS_COMMIT_KEY).expect("write min:mls_commit key");
-            rmp::encode::write_bin(&mut buf, c).expect("write min:mls_commit value");
-        }
-        // GROUP-FS F6 S4 (17-й min:-key): mls_welcome_relay — array[bin
-        // target_dest_hash, bin welcome_bytes, bin group_id]. group_id
-        // явно в wire потому что peek из welcome_bytes невозможен
-        // (Welcome шифрует group_info). В конце meta-map ⇒ прежние
-        // комбинации без relay остаются байт-идентичны.
-        if let Some((target, w, g)) = relay {
-            rmp::encode::write_str(&mut buf, MIN_MLS_WELCOME_RELAY_KEY)
-                .expect("write min:mls_welcome_relay key");
-            rmp::encode::write_array_len(&mut buf, 3).expect("write_array_len relay");
-            rmp::encode::write_bin(&mut buf, target).expect("write relay target");
-            rmp::encode::write_bin(&mut buf, w).expect("write relay welcome bytes");
-            rmp::encode::write_bin(&mut buf, g).expect("write relay group_id");
-        }
-        // GROUP-FS F8 S2 (18-й min:-key): mls_left — bin group_id. В конце
-        // meta-map ⇒ все прежние комбинации без mls_left остаются
-        // байт-идентичны (regression-safe).
-        if let Some(g) = left {
-            rmp::encode::write_str(&mut buf, MIN_MLS_LEFT_KEY).expect("write min:mls_left key");
-            rmp::encode::write_bin(&mut buf, g).expect("write min:mls_left value");
-        }
-        // GROUP-FS F9 S3 (19-й min:-key): mls_kicked — bin group_id. Зеркало
-        // mls_left от owner'а к удалённому. В конце meta-map ⇒ все прежние
-        // комбинации без mls_kicked остаются байт-идентичны (regression-safe).
-        if let Some(g) = kicked {
-            rmp::encode::write_str(&mut buf, MIN_MLS_KICKED_KEY).expect("write min:mls_kicked key");
-            rmp::encode::write_bin(&mut buf, g).expect("write min:mls_kicked value");
-        }
-        // GROUP-FS F10 S4 (20-й min:-key): qr_invite — bin 32 байта токена.
-        // В конце meta-map ⇒ все прежние комбинации без qr_invite остаются
-        // байт-идентичны (regression-safe; mirror F9 S3 mls_kicked pattern).
-        if let Some(t) = qr_tok {
-            rmp::encode::write_str(&mut buf, MIN_QR_INVITE_KEY).expect("write min:qr_invite key");
-            rmp::encode::write_bin(&mut buf, t).expect("write min:qr_invite value");
-        }
-        // SEC-1 P1 (21-й min:-key): mls_welcome_owner — owner-override для
-        // handle_welcome receiver-side. Выписывается ТОЛЬКО вместе с welcome
-        // (`welcome.and(mls_welcome_owner_override)`). В конце meta-map ⇒
-        // прежние комбинации без owner-override остаются байт-идентичны
-        // (regression-safe; golden welcome_lxmf_golden / welcome_relay_golden
-        // не зависят от поля).
-        if let Some(o) = welcome_owner {
-            rmp::encode::write_str(&mut buf, MIN_MLS_WELCOME_OWNER_KEY)
-                .expect("write min:mls_welcome_owner key");
-            rmp::encode::write_bin(&mut buf, o).expect("write min:mls_welcome_owner value");
-        }
-        // SCRSEC-2 A (21-й min:-key): noss — bool политики (true/false).
-        // В конце meta-map ⇒ все прежние комбинации без noss остаются
-        // байт-идентичны (regression-safe). Значение — реальный bool, чтобы
-        // выразить и включение, и снятие политики.
-        if let Some(b) = noss {
-            rmp::encode::write_str(&mut buf, MIN_NOSS_KEY).expect("write min:noss key");
-            rmp::encode::write_bool(&mut buf, b).expect("write min:noss value");
-        }
-        // SCRSEC-2 уведомление (22-й min:-key): ss_taken — bool true marker
-        // (mirror min:typing). В конце meta-map ⇒ regression-safe.
-        if ss_taken {
-            rmp::encode::write_str(&mut buf, MIN_SS_TAKEN_KEY).expect("write min:ss_taken key");
-            rmp::encode::write_bool(&mut buf, true).expect("write min:ss_taken value");
-        }
-        // GROUP-ROLES S2: role_change — array[bin group_id, bin target_dest_hash,
-        // uint new_role]. В конце meta-map ⇒ все прежние комбинации без
-        // role_change остаются байт-идентичны (regression-safe; mirror F6 S4
-        // welcome_relay array-pattern). new_role — uint (НЕ строка), чтобы S3
-        // читал его как `Role::to_u8` байт.
-        if let Some((g, target, role)) = role_chg {
-            rmp::encode::write_str(&mut buf, MIN_ROLE_CHANGE_KEY)
-                .expect("write min:role_change key");
-            rmp::encode::write_array_len(&mut buf, 3).expect("write_array_len role_change");
-            rmp::encode::write_bin(&mut buf, g).expect("write role_change group_id");
-            rmp::encode::write_bin(&mut buf, target).expect("write role_change target");
-            rmp::encode::write_uint(&mut buf, u64::from(role)).expect("write role_change new_role");
-        }
-        // GROUP-ROLES S6c: member_block — array[bin group_id, bin
-        // target_dest_hash, bool blocked]. В конце meta-map ⇒ все прежние
-        // комбинации без member_block остаются байт-идентичны (regression-safe;
-        // mirror role_change array-pattern). blocked — реальный bool (0xC3/0xC2),
-        // чтобы выразить и block, и unblock одним ключом.
-        if let Some((g, target, blocked)) = mb_chg {
-            rmp::encode::write_str(&mut buf, MIN_MEMBER_BLOCK_KEY)
-                .expect("write min:member_block key");
-            rmp::encode::write_array_len(&mut buf, 3).expect("write_array_len member_block");
-            rmp::encode::write_bin(&mut buf, g).expect("write member_block group_id");
-            rmp::encode::write_bin(&mut buf, target).expect("write member_block target");
-            rmp::encode::write_bool(&mut buf, blocked).expect("write member_block blocked");
-        }
-        // GROUP-ROLES S5: welcome_owner_sig — array[bin owner_pubkey(64),
-        // bin owner_sig(64)]. В конце meta-map ⇒ regression-safe (golden
-        // welcome_lxmf_golden / welcome_relay_golden без anchor байт-идентичны).
-        if let Some((pubkey, sig)) = owner_anchor {
-            rmp::encode::write_str(&mut buf, MIN_WELCOME_OWNER_SIG_KEY)
-                .expect("write min:welcome_owner_sig key");
-            rmp::encode::write_array_len(&mut buf, 2).expect("write_array_len owner_sig");
-            rmp::encode::write_bin(&mut buf, pubkey).expect("write owner_sig pubkey");
-            rmp::encode::write_bin(&mut buf, sig).expect("write owner_sig sig");
-        }
-        // MSGR-DELIVERY (26-й min:-key): delivery_ack — bin 16 байт хэша
-        // подтверждаемого сообщения. В конце meta-map ⇒ все прежние комбинации
-        // без ack остаются байт-идентичны (regression-safe).
-        if let Some(h) = delivery_ack {
-            rmp::encode::write_str(&mut buf, MIN_ACK_KEY).expect("write min:ack key");
-            rmp::encode::write_bin(&mut buf, h).expect("write min:ack value");
-        }
-        // FWD-POLICY (27-й min:-key): nofwd — bool политики. В САМОМ конце
-        // meta-map ⇒ все прежние комбинации, включая одиночный min:noss,
-        // остаются байт-идентичны (regression-safe, как каждый ключ до него).
-        if let Some(b) = nofwd {
-            rmp::encode::write_str(&mut buf, MIN_NOFWD_KEY).expect("write min:nofwd key");
-            rmp::encode::write_bool(&mut buf, b).expect("write min:nofwd value");
-        }
-        // MSGR-PROFILE (28-й min:-key): avatar — bin WebP, не длиннее
-        // MAX_AVATAR_BYTES. Перебор потолка НЕ обрезается: обрезанный WebP —
-        // это битая картинка, а не маленькая, и получателю от неё пользы нет.
-        // Такой аватар просто не выписывается (счётчик выше знает об этом).
-        if let Some(a) = av {
-            rmp::encode::write_str(&mut buf, MIN_AVATAR_KEY).expect("write min:avatar key");
-            rmp::encode::write_bin(&mut buf, a).expect("write min:avatar value");
+        rmp::encode::write_map_len(&mut buf, meta.len() as u32).expect("write_map_len meta");
+        for (key, val) in &meta {
+            rmp::encode::write_str(&mut buf, key).expect("write min:-key");
+            write_meta_val(&mut buf, val);
         }
     }
     buf

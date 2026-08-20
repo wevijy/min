@@ -52,7 +52,34 @@ pub struct PacketFlags {
     pub packet_type: PacketType,
 }
 
+/// Выбрать `header_type`/`transport_type` и ширину transport_id-поля по тому,
+/// релеится пакет или нет.
+///
+/// Один и тот же `match self.transport_id` стоял в `announce::to_bytes` и
+/// `data::to_bytes` — единственные два типа, работающие с HEADER_2.
+/// Возвращает `extra` = сколько байт займёт transport_id в кадре.
+pub fn relay_header_parts(is_relayed: bool) -> (HeaderType, TransportType, usize) {
+    if is_relayed {
+        (
+            HeaderType::Header2,
+            TransportType::Transport,
+            min_identity::ADDRESS_LEN,
+        )
+    } else {
+        (HeaderType::Header1, TransportType::Broadcast, 0)
+    }
+}
+
 impl PacketFlags {
+    /// Ширина поля `transport_id` в кадре с этими флагами: `ADDRESS_LEN` для
+    /// HEADER_2, иначе 0.
+    pub fn transport_id_len(&self) -> usize {
+        match self.header_type {
+            HeaderType::Header1 => 0,
+            HeaderType::Header2 => min_identity::ADDRESS_LEN,
+        }
+    }
+
     pub fn pack(self) -> u8 {
         ((self.header_type as u8) << 6)
             | ((self.context_flag as u8) << 5)
