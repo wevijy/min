@@ -554,7 +554,7 @@ BLE-фрагмента вместо 39, доля announce в эфире 26% → 
 
 ## 7. `SIM-LONG-BODY-SCENE` — что показала сцена длинного тела (2026-08-03)
 
-`scenarios/long_body.toml`: BLE + `[medium]`, 2 узла, `p_frag` = 0.02,
+`crates/min-sim/scenarios/long_body.toml`: BLE + `[medium]`, 2 узла, `p_frag` = 0.02,
 `known_peers` засеян (иначе части PQ-бандла легли бы в те же Resource-счётчики,
 что и части тела, и «secure-Resource исполняется» стало бы непроверяемым).
 
