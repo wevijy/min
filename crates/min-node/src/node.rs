@@ -658,6 +658,160 @@ pub struct NodeContext {
 /// `LxmfReceived`. Используется чтобы три call-сайта в `node_loop` не
 /// дублировали логику. Mutual-exclusive: read_to проверяется первым,
 /// reaction вторым (build_*-хелперы не смешивают meta-типы).
+/// Приём Welcome'а: dedup → owner-anchor → TOFU-пин → join → `GroupCreated`.
+///
+/// Вынесено из арма (3) потому, что форм на проводе стало две, а приём
+/// обязан остаться одним: обычный `min:mls_welcome` и залп add-member
+/// (`GROUP-BURST-SORTS-RECIPIENTS`), где тот же Welcome едет полем
+/// `min:mls_welcome_relay` с `target_dest_hash` = мы. Разойдись эти два
+/// приёма — вторая форма стала бы дырой мимо anchor-проверки и TOFU-пина.
+#[allow(clippy::too_many_arguments)]
+fn accept_welcome(
+    clock: &Clock,
+    tx: &Option<EventSink>,
+    store: &mut min_store::Store,
+    me: &PrivateIdentity,
+    path_table: &PathTable,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    welcome_bytes: &[u8],
+    anchor: Option<&min_lxmf::WelcomeOwnerAnchor>,
+    source_hash: [u8; ADDRESS_LEN],
+) {
+    // GROUP-FS F6 S4: dedup — на mesh-релее тот же Welcome может
+    // прийти 3-5 раз (direct от owner'а + relay-копии от member'ов).
+    // Без дедупа join_from_welcome будет вторично провален с epoch-
+    // mismatch + лишняя нагрузка. С дедупом — drop в первой же check.
+    let now_ms = clock.unix_ms_i64();
+    if group_registry.is_welcome_duplicate(welcome_bytes, now_ms) {
+        tracing::debug!(
+            source = %hex::encode(source_hash),
+            "GROUP-FS F6 S4: Welcome dedup — already saw recently, silent drop",
+        );
+        return;
+    }
+    // `owner_dest_hash` этой записи — пин авторизации
+    // (`apply_commit_for_group`): кто в нём, тот и распоряжается составом
+    // группы. Задаётся он входящим Welcome'ом, поэтому здесь fail-closed.
+    //
+    // SEC-1-P1b, две дыры одного места:
+    //  - **снятый якорь**: ветка `None ⇒ source_hash` писала
+    //    отправителя. Член группы слал новичку обычный `min:mls_welcome`
+    //    от себя — и становился owner'ом. Теперь Welcome без anchor'а
+    //    отбрасывается целиком (совместимость с unsigned-узлами держать
+    //    не нужно — pre-launch).
+    //  - **переподписанный якорь**: anchor подписывает
+    //    `DOMAIN ‖ sha256(welcome_bytes)`, а welcome_bytes лежат у любого
+    //    relayer'а. Подписать их СВОИМ ключом может кто угодно, подпись
+    //    будет валидна, и «требовать anchor» этот вход не закрывает.
+    //    Поэтому pubkey из anchor'а дальше сверяется с создателем группы
+    //    (leaf 0) уже внутри MLS-состояния — `handle_welcome_from_creator`.
+    //
+    // S8c: anchor.owner_pubkey = 2016B hybrid ⇒ from_hybrid_bytes даёт
+    // BOUND owner ⇒ lxmf_dest_hash_of = binding owner-dest.
+    let Some(anchor) = anchor else {
+        warn!(
+            source = %hex::encode(source_hash),
+            "SEC-1-P1b: Welcome без owner-anchor — fail-closed drop \
+             (снятый якорь записал бы отправителя владельцем группы)",
+        );
+        return;
+    };
+    let verified_owner = min_identity::PublicIdentity::from_hybrid_bytes(&anchor.owner_pubkey)
+        .ok()
+        .filter(|owner_pub| {
+            owner_pub.verify(&welcome_owner_anchor_msg(welcome_bytes), &anchor.owner_sig)
+        });
+    let Some(owner_pub) = verified_owner else {
+        warn!(
+            source = %hex::encode(source_hash),
+            "GROUP-ROLES S5: welcome owner-anchor подпись невалидна — \
+             fail-closed drop (возможна подмена owner'а relayer'ом)",
+        );
+        return;
+    };
+    let owner_for_entry = lxmf_dest_hash_of(&owner_pub);
+    // GROUP-ROLES S6b: TOFU-pin против member-self-substitution. Если мы
+    // присоединяемся по отсканированному QR (есть активное ожидание), то
+    // owner Welcome'а ОБЯЗАН быть тем inviter'ом, которому мы доверяем
+    // out-of-band. Член-relayer, подменивший anchor своим ключом (или
+    // приславший unsigned-relay от себя), даст owner_for_entry ≠ ожидаемого
+    // ⇒ fail-closed drop. Без активных ожиданий (не-QR join) — allow
+    // (fallback на SEC-5 source-verify / S5 baseline).
+    if !group_registry.welcome_owner_allowed(&owner_for_entry) {
+        warn!(
+            source = %hex::encode(source_hash),
+            claimed_owner = %hex::encode(owner_for_entry),
+            "GROUP-ROLES S6b: welcome owner не совпал с TOFU-pinned inviter'ом — \
+             fail-closed drop (возможна member-self-substitution подмена owner'а)",
+        );
+        return;
+    }
+    match group_registry.handle_welcome_from_creator(
+        me,
+        welcome_bytes,
+        &owner_pub,
+        owner_for_entry,
+        store,
+    ) {
+        Ok(out) => {
+            // GROUP-ROLES S6b: join состоялся — consume TOFU-ожидание
+            // (one-shot, mirror pending_invites). No-op если не QR-join.
+            group_registry.consume_expected_welcome_owner(&owner_for_entry);
+            // `F4-PREJOIN`: join потратил init-key и снял TOFU-пин. Не
+            // записав это, рестарт вернул бы к жизни отработавший пин.
+            group_registry.persist_prejoin(me, store);
+            // `GROUP-ROSTER-NEVER-REACHES-JOINERS`: состав группы вступивший
+            // до этого не узнавал НИКОГДА — `GroupMemberAdded` эмитится
+            // только owner-side, а MLS-дерево знает членов ключами, не
+            // адресами. Резолвим их announce-проверенным `path_table` и
+            // кладём пары в карту: тем же действием чинится и удаление
+            // (`GROUP-ADMIN-REMOVE-NO-CRED-MAP`, остаток «б»).
+            let creds = group_registry.other_members_credentials(&out.group_id);
+            let pairs = resolve_members_via_path_table(path_table, &creds);
+            let learned =
+                match group_registry.learn_member_credentials(&out.group_id, &pairs, store) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        warn!(error = ?e, "learn_member_credentials failed");
+                        Vec::new()
+                    }
+                };
+            if learned.len() < creds.len() {
+                // Не «всё хорошо»: часть членов останется невидимой, пока
+                // они не анонсируются. Молчать об этом — ровно тот случай,
+                // из-за которого строка и завелась.
+                tracing::info!(
+                    group = %hex::encode(&out.group_id),
+                    in_tree = creds.len(),
+                    resolved = learned.len(),
+                    "часть состава группы не резолвится по path_table — \
+                     эти члены в UI пока не появятся",
+                );
+            }
+            let mut members = vec![source_hash, my_lxmf_dest_hash(me)];
+            for dest in learned {
+                if !members.contains(&dest) {
+                    members.push(dest);
+                }
+            }
+            emit(
+                tx,
+                NodeEvent::GroupCreated {
+                    group_id: out.group_id.clone(),
+                    members,
+                    previous_membership: out.previous_membership,
+                },
+            );
+            tracing::debug!(
+                inviter = %hex::encode(source_hash),
+                group = %hex::encode(&out.group_id),
+                "GROUP-FS F4: joined group via Welcome",
+            );
+        }
+        Err(e) => warn!(error = ?e, "handle_welcome failed"),
+    }
+}
+
 /// GROUP-FS F4: dispatcher для incoming MLS-related meta-LXMF
 /// (`min:kp_req`/`min:kp_resp`/`min:mls_welcome`). Вызывается **перед**
 /// [`emit_lxmf_or_apply_receipt`]. Если хотя бы одно из трёх полей
@@ -830,74 +984,108 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // покрывает pubkey) ⇒ ширина не влияет.
                 let owner_pubkey = me.public_hybrid_bytes();
                 let owner_sig = me.sign(&welcome_owner_anchor_msg(&out.welcome_bytes));
-                if !welcome_fits {
-                    // Уже отчитались GroupMemberInviteFailed выше — слать
-                    // заведомо пустой meta-LXMF нечего.
-                } else if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
-                    let signed_lxmf = min_lxmf::build_mls_welcome_anchored(
-                        me,
-                        *recipient_dest,
-                        now_f64,
-                        &out.welcome_bytes,
-                        &owner_pubkey,
-                        &owner_sig,
-                    );
-                    send_opportunistic(
-                        transport,
-                        *recipient_dest,
-                        recipient_pub,
-                        &signed_lxmf,
-                        blocked_sends,
-                        tx,
-                    )
-                    .await;
-                    tracing::debug!(
-                        peer = %hex::encode(recipient_dest),
-                        group = %hex::encode(&out.group_id),
-                        "GROUP-FS F4/F6: mls_welcome sent opportunistic to new member",
-                    );
-                } else {
-                    tracing::debug!(
-                        source = %hex::encode(lxmf.source_hash),
-                        "GROUP-FS F4: kp_resp processed но no path для welcome — drop",
-                    );
-                }
-                // GROUP-FS F6 S2: Commit fan-out HIT-only к существующим
-                // членам (snapshot ДО add_member — исключает self и нового).
-                // Path-miss для конкретного члена ⇒ silent drop (он застрянет
-                // на старой epoch'е и не decrypt'нет следующий app-msg — S3
-                // retry лечит). Mirror F5 SendGroupMessage resolution.
-                for cred in &out.existing_members_credentials {
-                    let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                        path_table.destinations().find_map(|(d, entry)| {
+                // GROUP-FS F6 S2: адресаты залпа — existing-члены (snapshot ДО
+                // add_member: без self и без нового). Path-miss для конкретного
+                // члена ⇒ silent drop (он застрянет на старой epoch'е и не
+                // decrypt'нет следующий app-msg — S3 retry лечит).
+                // Mirror F5 SendGroupMessage resolution.
+                let existing_targets: Vec<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = out
+                    .existing_members_credentials
+                    .iter()
+                    .filter_map(|cred| {
+                        let resolved = path_table.destinations().find_map(|(d, entry)| {
                             (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                                 .then(|| (*d, entry.public_identity.clone()))
                         });
-                    let Some((dest_hash, member_pub)) = resolved else {
+                        if resolved.is_none() {
+                            tracing::debug!(
+                                cred = %hex::encode(cred),
+                                group = %hex::encode(&out.group_id),
+                                "F6 fan-out: no path для existing-member — silent drop (S3 retry)",
+                            );
+                        }
+                        resolved
+                    })
+                    .collect();
+                if welcome_fits {
+                    // GROUP-BURST-SORTS-RECIPIENTS: один и тот же пакет ВСЕМ
+                    // получателям залпа. Раньше новичку уезжал `min:mls_welcome`,
+                    // а каждому старому члену `min:mls_commit` + отдельный
+                    // `min:mls_welcome_relay` — релей на пути читал роль адресата
+                    // по числу пакетов (1 против 2) и по их длинам, не расшифровав
+                    // ни байта. Теперь payload один: Welcome + Commit +
+                    // relay-target в одном поле-тройке. Роль различает получатель
+                    // (по `target_dest_hash`), а не наблюдатель.
+                    //
+                    // GROUP-ROLES S5: owner подписывает self-certifying anchor над
+                    // welcome'ом ОДИН раз; relayer'ы перешлют его неизменным к
+                    // новичку (закрывает `owner-sig-welcome-relay` — relayer без
+                    // owner-ключа не подделает). Мы здесь = owner (только что
+                    // отработал add_member).
+                    let mut burst_targets: Vec<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
+                        Vec::with_capacity(existing_targets.len() + 1);
+                    if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
+                        burst_targets.push((*recipient_dest, recipient_pub.clone()));
+                    } else {
                         tracing::debug!(
-                            cred = %hex::encode(cred),
-                            group = %hex::encode(&out.group_id),
-                            "F6 commit fan-out: no path для existing-member — silent drop (S3 retry)",
+                            source = %hex::encode(lxmf.source_hash),
+                            "GROUP-FS F4: kp_resp processed но no path для welcome — drop",
                         );
-                        continue;
-                    };
-                    let signed_lxmf =
-                        min_lxmf::build_mls_commit(me, dest_hash, now_f64, &out.commit_bytes);
-                    send_opportunistic(
-                        transport,
-                        dest_hash,
-                        &member_pub,
-                        &signed_lxmf,
-                        blocked_sends,
-                        tx,
-                    )
-                    .await;
-                    tracing::debug!(
-                        peer = %hex::encode(dest_hash),
-                        group = %hex::encode(&out.group_id),
-                        new_epoch = out.new_epoch,
-                        "F6 commit fan-out: sent opportunistic",
-                    );
+                    }
+                    burst_targets.extend(existing_targets.iter().cloned());
+                    for (dest_hash, member_pub) in &burst_targets {
+                        let signed_lxmf = min_lxmf::build_mls_add_burst_anchored(
+                            me,
+                            *dest_hash,
+                            now_f64,
+                            new_member_dest,
+                            &out.welcome_bytes,
+                            &out.group_id,
+                            &out.commit_bytes,
+                            &owner_pubkey,
+                            &owner_sig,
+                        );
+                        send_opportunistic(
+                            transport,
+                            *dest_hash,
+                            member_pub,
+                            &signed_lxmf,
+                            blocked_sends,
+                            tx,
+                        )
+                        .await;
+                        tracing::debug!(
+                            peer = %hex::encode(dest_hash),
+                            group = %hex::encode(&out.group_id),
+                            new_epoch = out.new_epoch,
+                            "F6 add-burst: один пакет залпа отправлен opportunistic",
+                        );
+                    }
+                } else {
+                    // Welcome за cap'ом: invite уже отменён выше
+                    // (`GroupMemberInviteFailed`), слать его нечего. Но epoch
+                    // add_member уже продвинул, поэтому Commit старым членам
+                    // всё равно уходит — иначе owner уедет от всех сразу, а не
+                    // только от новичка. Залпа тут нет: сортировать нечего.
+                    for (dest_hash, member_pub) in &existing_targets {
+                        let signed_lxmf =
+                            min_lxmf::build_mls_commit(me, *dest_hash, now_f64, &out.commit_bytes);
+                        send_opportunistic(
+                            transport,
+                            *dest_hash,
+                            member_pub,
+                            &signed_lxmf,
+                            blocked_sends,
+                            tx,
+                        )
+                        .await;
+                        tracing::debug!(
+                            peer = %hex::encode(dest_hash),
+                            group = %hex::encode(&out.group_id),
+                            new_epoch = out.new_epoch,
+                            "F6 commit fan-out (welcome за cap'ом): sent opportunistic",
+                        );
+                    }
                 }
                 // GROUP-FS F6 S3: записать outstanding fan-out'ы
                 // (1× Welcome к новому члену + N× Commit к existing).
@@ -924,56 +1112,12 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                 // повторов. Оба предмета переживают рестарт только отсюда.
                 group_registry.persist_prejoin(me, store);
 
-                // GROUP-FS F6 S4: member-relay fan-out — шлём
-                // mls_welcome_relay каждому existing-члену, чтобы они
-                // могли форварднуть Welcome к Carol'е (mesh-realistic
-                // fallback когда owner не знает Carol'ин path, но
-                // существующий член знает). HIT-only через path_table.
-                //
-                // GROUP-ROLES S5: owner подписывает self-certifying anchor над
-                // welcome'ом ОДИН раз; relayer'ы перешлют его неизменным к
-                // новичку (закрывает `owner-sig-welcome-relay` — relayer без
-                // owner-ключа не подделает). Мы здесь = owner (только что
-                // отработал add_member).
-                for cred in out
-                    .existing_members_credentials
-                    .iter()
-                    .filter(|_| welcome_fits)
-                {
-                    let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                        path_table.destinations().find_map(|(d, entry)| {
-                            (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
-                                .then(|| (*d, entry.public_identity.clone()))
-                        });
-                    let Some((dest_hash, member_pub)) = resolved else {
-                        continue; // path-miss = silent drop (S3 retry лечит)
-                    };
-                    let signed_lxmf = min_lxmf::build_mls_welcome_relay_anchored(
-                        me,
-                        dest_hash,
-                        now_f64,
-                        new_member_dest,
-                        &out.welcome_bytes,
-                        &out.group_id,
-                        &owner_pubkey,
-                        &owner_sig,
-                    );
-                    send_opportunistic(
-                        transport,
-                        dest_hash,
-                        &member_pub,
-                        &signed_lxmf,
-                        blocked_sends,
-                        tx,
-                    )
-                    .await;
-                    tracing::debug!(
-                        relayer = %hex::encode(dest_hash),
-                        target = %hex::encode(new_member_dest),
-                        group = %hex::encode(&out.group_id),
-                        "F6 S4: welcome_relay sent opportunistic to existing member",
-                    );
-                }
+                // GROUP-FS F6 S4 (member-relay fan-out) отдельным пакетом
+                // больше не идёт: `min:mls_welcome_relay` уехал ВНУТРИ пакета
+                // залпа выше — тем же самым, что получил новичок. Смысл
+                // сохранён (существующий член форварднёт Welcome к новичку,
+                // если owner не знает его path), а второго пакета на члена
+                // больше нет.
                 emit(
                     tx,
                     NodeEvent::GroupMemberAdded {
@@ -997,139 +1141,17 @@ pub async fn handle_incoming_group_meta<T: Transport>(
 
     // (3) Incoming mls_welcome: join + emit GroupCreated.
     if let Some(welcome_bytes) = lxmf.mls_welcome.as_deref() {
-        // GROUP-FS F6 S4: dedup — на mesh-релее тот же Welcome может
-        // прийти 3-5 раз (direct от owner'а + relay-копии от member'ов).
-        // Без дедупа join_from_welcome будет вторично провален с epoch-
-        // mismatch + лишняя нагрузка. С дедупом — drop в первой же check.
-        let now_ms = clock.unix_ms_i64();
-        if group_registry.is_welcome_duplicate(welcome_bytes, now_ms) {
-            tracing::debug!(
-                source = %hex::encode(lxmf.source_hash),
-                "GROUP-FS F6 S4: Welcome dedup — already saw recently, silent drop",
-            );
-            return true;
-        }
-        // `owner_dest_hash` этой записи — пин авторизации
-        // (`apply_commit_for_group`): кто в нём, тот и распоряжается составом
-        // группы. Задаётся он входящим Welcome'ом, поэтому здесь fail-closed.
-        //
-        // SEC-1-P1b, две дыры одного места:
-        //  - **снятый якорь**: ветка `None ⇒ lxmf.source_hash` писала
-        //    отправителя. Член группы слал новичку обычный `min:mls_welcome`
-        //    от себя — и становился owner'ом. Теперь Welcome без anchor'а
-        //    отбрасывается целиком (совместимость с unsigned-узлами держать
-        //    не нужно — pre-launch).
-        //  - **переподписанный якорь**: anchor подписывает
-        //    `DOMAIN ‖ sha256(welcome_bytes)`, а welcome_bytes лежат у любого
-        //    relayer'а. Подписать их СВОИМ ключом может кто угодно, подпись
-        //    будет валидна, и «требовать anchor» этот вход не закрывает.
-        //    Поэтому pubkey из anchor'а дальше сверяется с создателем группы
-        //    (leaf 0) уже внутри MLS-состояния — `handle_welcome_from_creator`.
-        //
-        // S8c: anchor.owner_pubkey = 2016B hybrid ⇒ from_hybrid_bytes даёт
-        // BOUND owner ⇒ lxmf_dest_hash_of = binding owner-dest.
-        let Some(anchor) = lxmf.welcome_owner_sig.as_ref() else {
-            warn!(
-                source = %hex::encode(lxmf.source_hash),
-                "SEC-1-P1b: Welcome без owner-anchor — fail-closed drop \
-                 (снятый якорь записал бы отправителя владельцем группы)",
-            );
-            return true;
-        };
-        let verified_owner = min_identity::PublicIdentity::from_hybrid_bytes(&anchor.owner_pubkey)
-            .ok()
-            .filter(|owner_pub| {
-                owner_pub.verify(&welcome_owner_anchor_msg(welcome_bytes), &anchor.owner_sig)
-            });
-        let Some(owner_pub) = verified_owner else {
-            warn!(
-                source = %hex::encode(lxmf.source_hash),
-                "GROUP-ROLES S5: welcome owner-anchor подпись невалидна — \
-                 fail-closed drop (возможна подмена owner'а relayer'ом)",
-            );
-            return true;
-        };
-        let owner_for_entry = lxmf_dest_hash_of(&owner_pub);
-        // GROUP-ROLES S6b: TOFU-pin против member-self-substitution. Если мы
-        // присоединяемся по отсканированному QR (есть активное ожидание), то
-        // owner Welcome'а ОБЯЗАН быть тем inviter'ом, которому мы доверяем
-        // out-of-band. Член-relayer, подменивший anchor своим ключом (или
-        // приславший unsigned-relay от себя), даст owner_for_entry ≠ ожидаемого
-        // ⇒ fail-closed drop. Без активных ожиданий (не-QR join) — allow
-        // (fallback на SEC-5 source-verify / S5 baseline).
-        if !group_registry.welcome_owner_allowed(&owner_for_entry) {
-            warn!(
-                source = %hex::encode(lxmf.source_hash),
-                claimed_owner = %hex::encode(owner_for_entry),
-                "GROUP-ROLES S6b: welcome owner не совпал с TOFU-pinned inviter'ом — \
-                 fail-closed drop (возможна member-self-substitution подмена owner'а)",
-            );
-            return true;
-        }
-        match group_registry.handle_welcome_from_creator(
-            me,
-            welcome_bytes,
-            &owner_pub,
-            owner_for_entry,
+        accept_welcome(
+            &clock,
+            tx,
             store,
-        ) {
-            Ok(out) => {
-                // GROUP-ROLES S6b: join состоялся — consume TOFU-ожидание
-                // (one-shot, mirror pending_invites). No-op если не QR-join.
-                group_registry.consume_expected_welcome_owner(&owner_for_entry);
-                // `F4-PREJOIN`: join потратил init-key и снял TOFU-пин. Не
-                // записав это, рестарт вернул бы к жизни отработавший пин.
-                group_registry.persist_prejoin(me, store);
-                // `GROUP-ROSTER-NEVER-REACHES-JOINERS`: состав группы вступивший
-                // до этого не узнавал НИКОГДА — `GroupMemberAdded` эмитится
-                // только owner-side, а MLS-дерево знает членов ключами, не
-                // адресами. Резолвим их announce-проверенным `path_table` и
-                // кладём пары в карту: тем же действием чинится и удаление
-                // (`GROUP-ADMIN-REMOVE-NO-CRED-MAP`, остаток «б»).
-                let creds = group_registry.other_members_credentials(&out.group_id);
-                let pairs = resolve_members_via_path_table(path_table, &creds);
-                let learned =
-                    match group_registry.learn_member_credentials(&out.group_id, &pairs, store) {
-                        Ok(l) => l,
-                        Err(e) => {
-                            warn!(error = ?e, "learn_member_credentials failed");
-                            Vec::new()
-                        }
-                    };
-                if learned.len() < creds.len() {
-                    // Не «всё хорошо»: часть членов останется невидимой, пока
-                    // они не анонсируются. Молчать об этом — ровно тот случай,
-                    // из-за которого строка и завелась.
-                    tracing::info!(
-                        group = %hex::encode(&out.group_id),
-                        in_tree = creds.len(),
-                        resolved = learned.len(),
-                        "часть состава группы не резолвится по path_table — \
-                         эти члены в UI пока не появятся",
-                    );
-                }
-                let mut members = vec![lxmf.source_hash, my_lxmf_dest_hash(me)];
-                for dest in learned {
-                    if !members.contains(&dest) {
-                        members.push(dest);
-                    }
-                }
-                emit(
-                    tx,
-                    NodeEvent::GroupCreated {
-                        group_id: out.group_id.clone(),
-                        members,
-                        previous_membership: out.previous_membership,
-                    },
-                );
-                tracing::debug!(
-                    inviter = %hex::encode(lxmf.source_hash),
-                    group = %hex::encode(&out.group_id),
-                    "GROUP-FS F4: joined group via Welcome",
-                );
-            }
-            Err(e) => warn!(error = ?e, "handle_welcome failed"),
-        }
+            me,
+            path_table,
+            group_registry,
+            welcome_bytes,
+            lxmf.welcome_owner_sig.as_ref(),
+            lxmf.source_hash,
+        );
         return true;
     }
 
@@ -1138,7 +1160,17 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // → lookup сессии → apply_commit → save_cas. Unknown group ⇒ silent
     // drop (либо stale, либо commit для группы где нас нет).
     // SEC-5 strip уже отбросил unverified-commit на уровне `from_parsed`.
-    if let Some(commit_bytes) = lxmf.mls_commit.as_deref() {
+    //
+    // GROUP-BURST-SORTS-RECIPIENTS: залп add-member везёт commit и
+    // welcome_relay ОДНИМ пакетом, одинаковым для всех получателей. Роль
+    // получателя читается из `target_dest_hash`: он наш ⇒ мы новичок, и
+    // commit не наш — его результат уже внутри Welcome'а, а сессии, к
+    // которой его применять, у нас ещё нет.
+    let burst_targets_me = lxmf
+        .welcome_relay
+        .as_ref()
+        .is_some_and(|r| r.target_dest_hash == my_lxmf_dest_hash(me));
+    if let Some(commit_bytes) = lxmf.mls_commit.as_deref().filter(|_| !burst_targets_me) {
         // HUNT-C2: actor = LXMF-отправитель commit'а. `owner_dest_hash` пишется
         // из `source_hash` welcome'а ⇒ owner-commit'ы напрямую пройдут owner-pin.
         match group_registry.apply_commit_for_group(
@@ -1216,7 +1248,11 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             }
             Err(e) => warn!(error = ?e, "apply_commit_for_group failed"),
         }
-        return true;
+        // Один пакет залпа несёт оба поля: выйти здесь значило бы не
+        // форварднуть Welcome новичку. Дальше — арм (4b).
+        if lxmf.welcome_relay.is_none() {
+            return true;
+        }
     }
 
     // (4b) GROUP-FS F6 S4: incoming mls_welcome_relay. Forge-protection
@@ -1243,6 +1279,26 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // pre-fix (relayer уже был trusted-neighbor через am_member_of).
     if let Some(ref relay) = lxmf.welcome_relay {
         let target = relay.target_dest_hash;
+        // GROUP-BURST-SORTS-RECIPIENTS: target = мы ⇒ это НАШ Welcome, просто
+        // приехавший в форме залпа (owner шлёт всем получателям один и тот же
+        // пакет, чтобы релей не читал роли по числу и длине пакетов).
+        // Форвардить его себе нечего — принимаем тем же `accept_welcome`, что
+        // и обычный `min:mls_welcome`: anchor-проверка и TOFU-пин обязаны быть
+        // ровно те же, иначе новая форма стала бы обходом старых проверок.
+        if target == my_lxmf_dest_hash(me) {
+            accept_welcome(
+                &clock,
+                tx,
+                store,
+                me,
+                path_table,
+                group_registry,
+                &relay.welcome_bytes,
+                lxmf.welcome_owner_sig.as_ref(),
+                lxmf.source_hash,
+            );
+            return true;
+        }
         // group_id явно в wire (Welcome не peek'аем — он шифрует
         // group_info). Forge-protection — am_member_of(group_id_из_wire).
         let group_id = &relay.group_id;

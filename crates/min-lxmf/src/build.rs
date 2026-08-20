@@ -514,6 +514,7 @@ pub fn build_mls_welcome_relay(
         welcome_bytes,
         group_id,
         None,
+        None,
     )
 }
 
@@ -539,6 +540,7 @@ pub fn build_mls_welcome_relay_anchored(
         target_dest_hash,
         welcome_bytes,
         group_id,
+        None,
         Some((owner_pubkey, owner_sig)),
     )
 }
@@ -551,15 +553,54 @@ pub(crate) fn build_mls_welcome_relay_inner(
     target_dest_hash: &[u8; DESTINATION_LEN],
     welcome_bytes: &[u8],
     group_id: &[u8],
+    commit_bytes: Option<&[u8]>,
     owner_anchor: Option<(&[u8], &[u8; 64])>,
 ) -> Vec<u8> {
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
+        mls_commit: commit_bytes,
         welcome_relay: Some((target_dest_hash, welcome_bytes, group_id)),
         welcome_owner_sig: owner_anchor,
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// `GROUP-BURST-SORTS-RECIPIENTS`: единый пакет залпа add-member. Тот же
+/// `min:mls_welcome_relay`, что и у [`build_mls_welcome_relay_anchored`], но
+/// в одном LXMF с `min:mls_commit` — и адресуется он **всем** получателям
+/// залпа, включая самого новичка (`target_dest_hash` = его адрес).
+///
+/// Смысл: пока новичку уезжал `min:mls_welcome`, а каждому старому члену
+/// `min:mls_commit` + `min:mls_welcome_relay`, релей на пути сортировал
+/// получателей по числу пакетов (1 против 2) и по их длинам. Один и тот же
+/// payload всем получателям делает обе величины одинаковыми.
+///
+/// Получатель различает свою роль по `target_dest_hash`: он мой ⇒ Welcome
+/// адресован мне (join, commit игнорируется — он уже учтён в welcome'е);
+/// чужой ⇒ я старый член (apply commit + форвард welcome'а к target'у).
+#[allow(clippy::too_many_arguments)]
+pub fn build_mls_add_burst_anchored(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    target_dest_hash: &[u8; DESTINATION_LEN],
+    welcome_bytes: &[u8],
+    group_id: &[u8],
+    commit_bytes: &[u8],
+    owner_pubkey: &[u8],
+    owner_sig: &[u8; 64],
+) -> Vec<u8> {
+    build_mls_welcome_relay_inner(
+        source,
+        destination_hash,
+        timestamp,
+        target_dest_hash,
+        welcome_bytes,
+        group_id,
+        Some(commit_bytes),
+        Some((owner_pubkey, owner_sig)),
+    )
 }
 
 /// GROUP-FS F6: MLS Commit — empty-meta-msg от owner/admin'а каждому

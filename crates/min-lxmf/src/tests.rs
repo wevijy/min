@@ -1422,6 +1422,86 @@ fn build_mls_welcome_anchored_golden_bytes() {
     verify(&m, &owner().public(), &wire).expect("verify");
 }
 
+/// `GROUP-BURST-SORTS-RECIPIENTS`: единый пакет залпа add-member.
+///
+/// Новых ключей на проводе он не заводит — новая здесь КОМБИНАЦИЯ трёх
+/// уже существующих (`min:mls_commit`, `min:mls_welcome_relay`,
+/// `min:welcome_owner_sig`) в одном сообщении. Комбинация — тоже
+/// wire-формат: порядок ключей в meta-map фиксирован порядком записи, и
+/// перестановка сломает byte-exact у получателя. Поэтому пин байтовый.
+#[test]
+fn build_mls_add_burst_anchored_golden_bytes() {
+    use sha2::{Digest, Sha256};
+
+    let owner = || min_identity::PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
+    let welcome: Vec<u8> = (0..300u32).map(|i| (i ^ 0x5A) as u8).collect();
+    let commit: Vec<u8> = (0..200u32).map(|i| (i ^ 0x3C) as u8).collect();
+    let group_id: Vec<u8> = (0..16u8).collect();
+    let target = [0x2Au8; DESTINATION_LEN];
+    let owner_pubkey = owner().public_hybrid_bytes();
+    let owner_sig = owner().sign(b"golden-anchor-msg");
+
+    let wire = build_mls_add_burst_anchored(
+        &owner(),
+        [0x11u8; DESTINATION_LEN],
+        42.0,
+        &target,
+        &welcome,
+        &group_id,
+        &commit,
+        &owner_pubkey,
+        &owner_sig,
+    );
+
+    // Замер 2026-08-20; SHA-256 wire'а — целочисленными литералами.
+    const GOLDEN_WIRE_LEN: usize = 2825;
+    const GOLDEN_WIRE_SHA256: [u8; 32] = [
+        0x72, 0x1B, 0x58, 0x74, 0x10, 0x04, 0xA2, 0x16, 0x07, 0x89, 0xA0, 0x65, 0x62, 0x46,
+        0x84, 0xE7, 0x63, 0x09, 0x01, 0x10, 0x37, 0x39, 0x6D, 0x3B, 0xAE, 0xE5, 0x71, 0xF9,
+        0x4C, 0xC2, 0xB7, 0x49,
+    ];
+    assert_eq!(wire.len(), GOLDEN_WIRE_LEN, "длина wire'а сменилась");
+    assert_eq!(
+        Sha256::digest(&wire).as_slice(),
+        &GOLDEN_WIRE_SHA256[..],
+        "байты пакета залпа сменились — это wire-формат, пересчитай пин глазами"
+    );
+
+    // Что именно запинено: три поля в одном сообщении и ничего больше.
+    let m = parse(&wire).expect("parse add-burst");
+    assert_eq!(m.mls_commit.as_deref(), Some(commit.as_slice()));
+    let relay = m.welcome_relay.clone().expect("relay present");
+    assert_eq!(relay.target_dest_hash, target);
+    assert_eq!(relay.welcome_bytes, welcome);
+    assert_eq!(relay.group_id, group_id);
+    let anchor = m.welcome_owner_sig.clone().expect("anchor present");
+    assert_eq!(anchor.owner_pubkey, owner_pubkey);
+    assert_eq!(anchor.owner_sig, owner_sig);
+    assert!(
+        m.mls_welcome.is_none(),
+        "Welcome едет ВНУТРИ relay-тройки — второй копии на проводе быть не должно"
+    );
+    assert!(m.mls_welcome_owner_override.is_none());
+    assert!(m.title.is_empty() && m.content.is_empty());
+    verify(&m, &owner().public(), &wire).expect("verify");
+
+    // Порядок ключей в meta-map — red-line: commit, затем relay, затем
+    // anchor. Проверяется позициями на проводе, а не глазами по коду.
+    let pos = |k: &str| {
+        wire.windows(k.len())
+            .position(|w| w == k.as_bytes())
+            .unwrap_or_else(|| panic!("ключ {k} не найден на проводе"))
+    };
+    assert!(
+        pos(MIN_MLS_COMMIT_KEY) < pos(MIN_MLS_WELCOME_RELAY_KEY),
+        "min:mls_commit обязан идти перед min:mls_welcome_relay"
+    );
+    assert!(
+        pos(MIN_MLS_WELCOME_RELAY_KEY) < pos(MIN_WELCOME_OWNER_SIG_KEY),
+        "min:mls_welcome_relay обязан идти перед min:welcome_owner_sig"
+    );
+}
+
 /// MSGR-DELIVERY: ACK round-trip — хэш доезжает целым и подпись сходится.
 #[test]
 fn delivery_ack_roundtrip_and_signed() {

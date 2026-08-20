@@ -71,12 +71,27 @@ struct Fixture {
     carol_dest: [u8; ADDRESS_LEN],
     alice_dest: [u8; ADDRESS_LEN],
     welcome_bytes_for_carol: Vec<u8>,
+    commit_bytes_for_bob: Vec<u8>,
     bob_reg: GroupRegistry,
     bob_store: min_store::Store,
+    /// Carol ДО вступления: её pre-join identity уже потрачена на KeyPackage,
+    /// поэтому реестр нужен тот же самый, а не свежий.
+    carol_reg: GroupRegistry,
+    carol_store: min_store::Store,
     gid: Vec<u8>,
 }
 
 fn make_fixture() -> Fixture {
+    make_fixture_inner(/* bob_applies_commit = */ true)
+}
+
+/// То же, но Bob ещё НЕ применял commit добавления Carol'ы: сцена для
+/// проверки, что оба действия делаются с ОДНОГО пакета залпа.
+fn make_fixture_before_bob_commit() -> Fixture {
+    make_fixture_inner(false)
+}
+
+fn make_fixture_inner(bob_applies_commit: bool) -> Fixture {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
@@ -108,41 +123,42 @@ fn make_fixture() -> Fixture {
         .handle_kp_response(bob_src, &bob_kp, &mut alice_store)
         .unwrap()
         .unwrap();
+    // Owner пинится LXMF-dest'ом, а не identity-хешем: продакшн пишет в
+    // `owner_dest_hash` ровно `lxmf_dest_hash_of(owner_pubkey)`
+    // (`accept_welcome`), и по нему же авторизуется входящий Commit
+    // (`source_hash` LXMF = delivery-dest). Пин identity-хешем делал сцену
+    // самосогласованной, но не похожей на провод.
     bob_reg
-        .handle_welcome(
-            &bob,
-            &out_b.welcome_bytes,
-            Some(alice.public().hash()),
-            &mut bob_store,
-        )
+        .handle_welcome(&bob, &out_b.welcome_bytes, Some(alice_dest), &mut bob_store)
         .unwrap();
 
     // Alice adds Carol → производит welcome_bytes_for_carol + commit для Bob.
     alice_reg
         .register_pending_invite(&alice, &gid, carol_src, 2_000)
         .unwrap();
-    let carol_kp = {
-        let mut carol_reg = GroupRegistry::new();
-        carol_reg
-            .handle_kp_request(&carol, alice.public().hash(), 1_000)
-            .unwrap()
-    };
+    let carol_store = min_store::Store::open_in_memory().unwrap();
+    let mut carol_reg = GroupRegistry::new();
+    let carol_kp = carol_reg
+        .handle_kp_request(&carol, alice.public().hash(), 1_000)
+        .unwrap();
     let out_c = alice_reg
         .handle_kp_response(carol_src, &carol_kp, &mut alice_store)
         .unwrap()
         .unwrap();
     // Bob применяет commit → теперь Bob на epoch=2 (current member).
     // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add.
-    let alice_owner = alice.public().hash();
-    bob_reg
-        .apply_commit_for_group(
-            &out_c.commit_bytes,
-            &alice_owner,
-            &alice_owner,
-            &mut bob_store,
-        )
-        .unwrap()
-        .unwrap();
+    let alice_owner = alice_dest;
+    if bob_applies_commit {
+        bob_reg
+            .apply_commit_for_group(
+                &out_c.commit_bytes,
+                &alice_owner,
+                &alice_owner,
+                &mut bob_store,
+            )
+            .unwrap()
+            .unwrap();
+    }
     assert!(bob_reg.am_member_of(&gid));
 
     Fixture {
@@ -153,8 +169,11 @@ fn make_fixture() -> Fixture {
         carol_dest,
         alice_dest,
         welcome_bytes_for_carol: out_c.welcome_bytes,
+        commit_bytes_for_bob: out_c.commit_bytes,
         bob_reg,
         bob_store,
+        carol_reg,
+        carol_store,
         gid,
     }
 }
@@ -396,5 +415,158 @@ async fn unknown_group_id_in_wire_silently_dropped() {
     assert!(
         broadcasts.lock().unwrap().is_empty(),
         "unknown group_id → forge-protection drop",
+    );
+}
+
+/// Пакет ЗАЛПА add-member: тот же `min:mls_welcome_relay`, но в одном LXMF с
+/// `min:mls_commit`. Owner подписывает anchor, как и на relay-пути.
+fn make_add_burst_outcome(
+    owner: &PrivateIdentity,
+    recipient: [u8; ADDRESS_LEN],
+    target_dest: [u8; ADDRESS_LEN],
+    welcome_bytes: &[u8],
+    group_id: &[u8],
+    commit_bytes: &[u8],
+) -> LxmfOutcome {
+    let owner_sig = owner.sign(&min_node::welcome_owner_anchor_msg(welcome_bytes));
+    let wire = min_lxmf::build_mls_add_burst_anchored(
+        owner,
+        recipient,
+        5.0,
+        &target_dest,
+        welcome_bytes,
+        group_id,
+        commit_bytes,
+        &owner.public_hybrid_bytes(),
+        &owner_sig,
+    );
+    let parsed = min_lxmf::parse(&wire).expect("parse add-burst");
+    min_lxmf::verify(&parsed, &owner.public(), &wire).expect("verify");
+    LxmfOutcome::from_parsed(parsed, true)
+}
+
+/// `GROUP-BURST-SORTS-RECIPIENTS`, сторона старого члена: ОДИН пакет обязан
+/// сделать оба дела — применить Commit и форварднуть Welcome новичку.
+///
+/// Проверяется именно это, потому что арм commit'а стоит в диспетчере ПЕРЕД
+/// армом relay'я: проглоти он пакет целиком, новичок не получил бы ничего, а
+/// на замере длин дефект выглядел бы закрытым.
+#[tokio::test]
+async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
+    let mut fx = make_fixture_before_bob_commit();
+    let mut bob_path = PathTable::new();
+    seed_path(&mut bob_path, &fx.carol.public(), fx.carol_dest);
+    seed_path(&mut bob_path, &fx.alice.public(), fx.alice_dest);
+
+    let (transport, broadcasts) = MockTransport::new();
+    let (events_tx, mut events_rx) = mpsc::channel(16);
+
+    let outcome = make_add_burst_outcome(
+        &fx.alice,
+        fx.bob_dest,
+        fx.carol_dest,
+        &fx.welcome_bytes_for_carol,
+        &fx.gid,
+        &fx.commit_bytes_for_bob,
+    );
+
+    let handled = handle_incoming_group_meta(
+        min_node::Clock::real(),
+        &Some(min_node::EventSink::test(events_tx.clone())),
+        &mut fx.bob_store,
+        &fx.bob,
+        &transport,
+        &bob_path,
+        &mut fx.bob_reg,
+        &outcome,
+        &mut Default::default(),
+    )
+    .await;
+    assert!(handled, "пакет залпа поглощён group-meta диспетчером");
+
+    let mut commit_applied = false;
+    while let Ok(ev) = events_rx.try_recv() {
+        if matches!(ev, min_node::NodeEvent::GroupCommitApplied { .. }) {
+            commit_applied = true;
+        }
+    }
+    assert!(
+        commit_applied,
+        "Commit из пакета залпа не применён — старый член застрянет на прежней epoch'е"
+    );
+
+    let pkts = broadcasts.lock().unwrap();
+    assert_eq!(
+        pkts.len(),
+        1,
+        "с того же пакета обязан уйти ровно один forward к Carol'е"
+    );
+    assert!(
+        pkts[0].windows(ADDRESS_LEN).any(|w| w == fx.carol_dest),
+        "DataPacket destination = Carol'ин dest_hash",
+    );
+}
+
+/// `GROUP-BURST-SORTS-RECIPIENTS`, сторона новичка: он вступает ПРЯМО из
+/// пакета залпа, без релеера в сцене.
+///
+/// Раньше ему уезжал отдельный `min:mls_welcome` — по нему релей и отличал
+/// новичка от старожила. Теперь пакет тот же самый, а роль новичок читает
+/// сам: `target_dest_hash` = он. Форвардить себе нечего, поэтому в эфир не
+/// уходит ничего.
+#[tokio::test]
+async fn carol_joins_straight_from_the_burst_packet() {
+    let mut fx = make_fixture_before_bob_commit();
+    let carol_path = PathTable::new();
+
+    let (transport, broadcasts) = MockTransport::new();
+    let (events_tx, mut events_rx) = mpsc::channel(16);
+
+    assert!(
+        !fx.carol_reg.am_member_of(&fx.gid),
+        "до приёма Carol в группе не состоит — иначе замер ничего не показывает"
+    );
+
+    let outcome = make_add_burst_outcome(
+        &fx.alice,
+        fx.carol_dest,
+        fx.carol_dest,
+        &fx.welcome_bytes_for_carol,
+        &fx.gid,
+        &fx.commit_bytes_for_bob,
+    );
+
+    let handled = handle_incoming_group_meta(
+        min_node::Clock::real(),
+        &Some(min_node::EventSink::test(events_tx.clone())),
+        &mut fx.carol_store,
+        &fx.carol,
+        &transport,
+        &carol_path,
+        &mut fx.carol_reg,
+        &outcome,
+        &mut Default::default(),
+    )
+    .await;
+    assert!(handled, "пакет залпа поглощён group-meta диспетчером");
+
+    assert!(
+        fx.carol_reg.am_member_of(&fx.gid),
+        "Carol не вступила из пакета залпа — прямой путь owner→новичок оборван"
+    );
+    let mut group_created = false;
+    while let Ok(ev) = events_rx.try_recv() {
+        if matches!(ev, min_node::NodeEvent::GroupCreated { .. }) {
+            group_created = true;
+        }
+    }
+    assert!(
+        group_created,
+        "GroupCreated не эмитится — UI группы не увидит"
+    );
+
+    assert!(
+        broadcasts.lock().unwrap().is_empty(),
+        "новичок не форвардит Welcome сам себе"
     );
 }

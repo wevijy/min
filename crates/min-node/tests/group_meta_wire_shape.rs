@@ -113,14 +113,55 @@ fn real_invite() -> Invite {
     }
 }
 
-/// Пакеты ЗАЛПА add-member — теми же builder'ами и с тем же anchor'ом, что и
-/// арм `kp_resp` в `node_loop` (`node.rs:833`: `owner_pubkey` берётся
-/// `public_hybrid_bytes`, 2016 Б; на 64-байтном ключе замер вышел бы втрое
-/// меньше настоящего).
+/// Пакеты ЗАЛПА add-member — тем же builder'ом и с тем же anchor'ом, что и
+/// арм `kp_resp` в `node_loop` (`owner_pubkey` берётся `public_hybrid_bytes`,
+/// 2016 Б; на 64-байтном ключе замер вышел бы втрое меньше настоящего).
+///
+/// `GROUP-BURST-SORTS-RECIPIENTS`: payload ОДИН на всех получателей, включая
+/// новичка — Welcome, Commit и relay-target одним полем-тройкой. Длина от
+/// ключа получателя не зависит (XChaCha20 поточный), поэтому тут все три
+/// шифруются на один и тот же публичный ключ: меряется длина, не адресация.
 ///
 /// Возвращает `(класс, адресат, провод)`: адресат нужен третьему замеру —
 /// вопрос там не «какой длины пакет», а «делит ли провод ПОЛУЧАТЕЛЕЙ».
 fn burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> {
+    let bob_dest = lxmf_dest(&inv.bob);
+    let bob_pub = inv.bob.public();
+    let owner_pubkey = inv.alice.public_hybrid_bytes();
+    let owner_sig = inv
+        .alice
+        .sign(&min_node::node::welcome_owner_anchor_msg(&inv.welcome));
+
+    [("залп→новичок", inv.carol_dest), ("залп→старый", bob_dest)]
+        .into_iter()
+        .map(|(class, dest)| {
+            let wire = on_the_wire(
+                &bob_pub,
+                dest,
+                &min_lxmf::build_mls_add_burst_anchored(
+                    &inv.alice,
+                    dest,
+                    1.0,
+                    &inv.carol_dest,
+                    &inv.welcome,
+                    &inv.group_id,
+                    &inv.commit,
+                    &owner_pubkey,
+                    &owner_sig,
+                ),
+            );
+            (class, dest, wire)
+        })
+        .collect()
+}
+
+/// **Контрфакт «до»** на той же сцене: прежняя раскладка залпа — Welcome
+/// новичку, Commit и отдельный `welcome_relay` каждому старому члену.
+///
+/// Builder'ы живы (они же обслуживают retry-тик и форвард relayer'а), поэтому
+/// «до» меряется тем же прогоном, а не хранится числом в отчёте: снятие
+/// дефекта видно как РАЗНИЦА двух рук, а не как утверждение про прошлое.
+fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> {
     let bob_dest = lxmf_dest(&inv.bob);
     let bob_pub = inv.bob.public();
     let owner_pubkey = inv.alice.public_hybrid_bytes();
@@ -366,26 +407,59 @@ fn group_meta_is_a_different_size_class_than_ordinary_traffic() {
     );
 }
 
-/// **Замер 3: залп сортирует своих получателей — и по длине, и по ЧИСЛУ
-/// пакетов.** Пин открытой строки `GROUP-BURST-SORTS-RECIPIENTS`.
+/// **Замер 3: залп больше не сортирует своих получателей — ни по длине, ни по
+/// ЧИСЛУ пакетов.** Пин строки `GROUP-BURST-SORTS-RECIPIENTS`.
 ///
-/// Это настоящий предмет записи. Целого залпа в mesh'е не видит никто, но
-/// свой кусок видит каждый узел на пути — и кусок сам себя называет: новичку
-/// уезжает ОДИН пакет одной длины, старому члену — ДВА пакета двух других
-/// длин.
+/// Целого залпа в mesh'е не видит никто, но свой кусок видит каждый узел на
+/// пути — и раньше кусок сам себя называл: новичку уезжал ОДИН пакет одной
+/// длины, старому члену — ДВА пакета двух других длин. Два различителя, и
+/// набивка до общей длины закрывала только первый.
 ///
-/// Второй различитель замерен отдельно не для полноты: он объясняет, почему
-/// одна набивка до общей длины дефект НЕ закрывает — уравняв длины, она
-/// оставляет счёт пакетов нетронутым (1 против 2).
+/// Теперь payload залпа один на всех: Welcome, Commit и relay-target едут
+/// одним полем-тройкой, а роль получателя читает сам получатель по
+/// `target_dest_hash`. Обе величины сравнялись.
+///
+/// Контрфакт «до» строится теми же живыми builder'ами на ТОЙ ЖЕ сцене — без
+/// него «одна длина» неотличимо от «сцена выродилась».
 #[test]
-fn the_burst_sorts_its_recipients_by_size_and_by_packet_count() {
+fn the_burst_no_longer_sorts_its_recipients() {
     let inv = real_invite();
-    let wires = burst_wires(&inv);
 
+    let legacy = legacy_burst_wires(&inv);
+    let mut legacy_per_recipient: BTreeMap<[u8; ADDRESS_LEN], Vec<usize>> = BTreeMap::new();
+    for (class, dest, wire) in &legacy {
+        println!(
+            "до  {class:>16} → {}: {:>5} байт",
+            hex::encode(dest),
+            wire.len()
+        );
+        legacy_per_recipient
+            .entry(*dest)
+            .or_default()
+            .push(wire.len());
+    }
+    let legacy_sizes: BTreeSet<usize> = legacy.iter().map(|(_, _, w)| w.len()).collect();
+    let legacy_counts: BTreeSet<usize> = legacy_per_recipient.values().map(|v| v.len()).collect();
+    println!(
+        "до:  длин {}, пакетов на адресата {legacy_counts:?}",
+        legacy_sizes.len()
+    );
+    assert_eq!(
+        legacy_sizes.len(),
+        3,
+        "контрфакт «до» должен давать три разные длины, получено {legacy_sizes:?} —          сцена выродилась, и сравнивать не с чем"
+    );
+    assert_eq!(
+        legacy_counts,
+        BTreeSet::from([1, 2]),
+        "контрфакт «до» должен делить получателей 1 против 2, получено {legacy_counts:?}"
+    );
+
+    let wires = burst_wires(&inv);
     let mut per_recipient: BTreeMap<[u8; ADDRESS_LEN], Vec<usize>> = BTreeMap::new();
     for (class, dest, wire) in &wires {
         println!(
-            "{class:>16} → {}: {:>5} байт",
+            "после {class:>15} → {}: {:>5} байт",
             hex::encode(dest),
             wire.len()
         );
@@ -395,25 +469,153 @@ fn the_burst_sorts_its_recipients_by_size_and_by_packet_count() {
     let sizes: BTreeSet<usize> = wires.iter().map(|(_, _, w)| w.len()).collect();
     assert_eq!(
         sizes.len(),
-        wires.len(),
-        "длины пакетов залпа перестали различаться ({sizes:?}) — первый из \
-         двух различителей закрыт, поправь GROUP-BURST-SORTS-RECIPIENTS"
+        1,
+        "длины пакетов залпа снова различаются ({sizes:?}) — релей опять читает          роль адресата по одному размеру"
     );
 
     let counts: BTreeSet<usize> = per_recipient.values().map(|v| v.len()).collect();
     assert_eq!(
         counts,
-        BTreeSet::from([1, 2]),
-        "число пакетов на адресата: {counts:?}. Ожидалось 1 у новичка и 2 у \
-         старого члена — если сравнялось, второй различитель закрыт"
+        BTreeSet::from([1]),
+        "число пакетов на адресата: {counts:?}. Каждый получатель залпа обязан          получить РОВНО один пакет — иначе счёт снова выдаёт новичка"
     );
     assert_eq!(
-        per_recipient
-            .get(&inv.carol_dest)
-            .map(|v| v.len())
-            .expect("новичку залп что-то шлёт"),
-        1,
-        "новичок перестал быть единственным получателем ОДНОГО пакета — \
-         счёт больше не выдаёт его"
+        per_recipient.len(),
+        2,
+        "получателей залпа должно быть двое (новичок + старый член), получено {}",
+        per_recipient.len()
     );
+
+    // Цена: сколько эфира стоило уравнивание на этой сцене.
+    let before: usize = legacy.iter().map(|(_, _, w)| w.len()).sum();
+    let after: usize = wires.iter().map(|(_, _, w)| w.len()).sum();
+    println!(
+        "эфир залпа: было {before} Б в {} пакетах, стало {after} Б в {} пакетах          (дельта {:+} Б, {:+} пакета)",
+        legacy.len(),
+        wires.len(),
+        after as i64 - before as i64,
+        wires.len() as i64 - legacy.len() as i64,
+    );
+}
+
+/// **Замер 4: цена уравнивания в эфире.** Уравнивание не бесплатно: новичок
+/// теперь везёт ещё и Commit, который ему не нужен, зато каждый старый член
+/// перестал получать второй пакет.
+///
+/// Считается на синтетических артефактах известной длины — вход берётся из
+/// соседнего замера (`wire_group_meta_budget.rs`, `847`/`1803` Б Welcome и
+/// `743`/`1143` Б Commit на 2 и 6 членов). Вопрос здесь арифметика залпа, а
+/// не MLS, поэтому `GroupRegistry` не трогается: так число не зависит от
+/// версии openmls.
+///
+/// Anchor берётся hybrid'ный (2016 Б), как в проде: на 32-байтном ключе цена
+/// вышла бы заниженной втрое.
+#[test]
+fn the_price_of_equalising_the_burst_is_measured() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = lxmf_dest(&bob);
+    let bob_pub = bob.public();
+    let carol_dest = bob_dest; // адресат на длину не влияет
+    let gid = vec![0x5au8; 16];
+    let owner_pubkey = alice.public_hybrid_bytes();
+    let owner_sig = [0x77u8; 64];
+
+    let legacy_air = |w: &[u8], c: &[u8], existing: usize| -> (usize, usize) {
+        let welcome = on_the_wire(
+            &bob_pub,
+            bob_dest,
+            &min_lxmf::build_mls_welcome_anchored(
+                &alice,
+                bob_dest,
+                1.0,
+                w,
+                &owner_pubkey,
+                &owner_sig,
+            ),
+        )
+        .len();
+        let commit = on_the_wire(
+            &bob_pub,
+            bob_dest,
+            &min_lxmf::build_mls_commit(&alice, bob_dest, 1.0, c),
+        )
+        .len();
+        let relay = on_the_wire(
+            &bob_pub,
+            bob_dest,
+            &min_lxmf::build_mls_welcome_relay_anchored(
+                &alice,
+                bob_dest,
+                1.0,
+                &carol_dest,
+                w,
+                &gid,
+                &owner_pubkey,
+                &owner_sig,
+            ),
+        )
+        .len();
+        (welcome + existing * (commit + relay), 1 + 2 * existing)
+    };
+    let burst_air = |w: &[u8], c: &[u8], existing: usize| -> (usize, usize) {
+        let one = on_the_wire(
+            &bob_pub,
+            bob_dest,
+            &min_lxmf::build_mls_add_burst_anchored(
+                &alice,
+                bob_dest,
+                1.0,
+                &carol_dest,
+                w,
+                &gid,
+                c,
+                &owner_pubkey,
+                &owner_sig,
+            ),
+        )
+        .len();
+        ((existing + 1) * one, existing + 1)
+    };
+
+    // (число членов ПОСЛЕ добавления, welcome-артефакт, commit-артефакт)
+    let scenes: [(usize, usize, usize); 2] = [(3, 1121, 867), (6, 1803, 1143)];
+    let mut deltas = Vec::new();
+    for (members, w_len, c_len) in scenes {
+        let w = vec![0x11u8; w_len];
+        let c = vec![0x33u8; c_len];
+        let existing = members - 2;
+        let (before_b, before_p) = legacy_air(&w, &c, existing);
+        let (after_b, after_p) = burst_air(&w, &c, existing);
+        println!(
+            "группа {members} членов ({existing} старых): было {before_b} Б / \
+             {before_p} пакетов, стало {after_b} Б / {after_p} пакетов \
+             ({:+} Б, {:+} пакетов)",
+            after_b as i64 - before_b as i64,
+            after_p as i64 - before_p as i64,
+        );
+        deltas.push((
+            members,
+            after_b as i64 - before_b as i64,
+            after_p as i64 - before_p as i64,
+        ));
+    }
+
+    // Пакетов всегда меньше — это и есть механизм: второй пакет на члена исчез.
+    for (members, _, dp) in &deltas {
+        assert!(
+            *dp < 0,
+            "группа {members}: пакетов должно стать МЕНЬШЕ, дельта {dp}"
+        );
+    }
+    // Байт больше — ровно на Commit, уехавший новичку. Цена названа числом,
+    // а не словом «немного»: если она вдруг стала отрицательной или выросла
+    // на порядок, посылку надо перечитать.
+    for (members, db, _) in &deltas {
+        assert!(
+            (0..=1500).contains(db),
+            "группа {members}: дельта эфира {db} Б вне ожидаемого 0..=1500 — \
+             пересними цену"
+        );
+    }
 }
