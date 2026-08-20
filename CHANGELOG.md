@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to Min are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+**There has been no release yet.** Everything below is unreleased work on
+`main`. The first tag will be `v0.1.0`, cut when the v0.1 milestone in
+`ROADMAP.md` is met — bench acceptance on two devices, not an empty backlog.
+
+For the full history, `git log` is authoritative; this file summarises what a
+user or a packager would care about.
+
+## [Unreleased]
+
+### Added
+- Avatars over the wire: a 16×16 PNG travels in the same packet as the rest of
+  the profile, within a 208-byte cap derived from the single-packet budget.
+- In-chat message search, chat pinning, and a Saved-messages chat.
+- Privacy toggles: typing indicators off (reciprocal), no-forward policy
+  (`min:nofwd`) carried alongside the screenshot policy.
+- A user-facing transport-mode toggle: relaying other people's traffic is
+  off by default.
+- `README`, `CONTRIBUTING`, `SECURITY`, and a bilingual `ROADMAP`.
+- `.gitleaks.toml`, verified to distinguish a real secret from the project's
+  golden-byte test vectors.
+
+### Changed
+- **License changed from proprietary to Apache-2.0.**
+- Backup passphrase policy tightened from an OR-gate to an AND-gate.
+- Local profile photos are stored as bytes rather than a content URI, which
+  also fixed the photo being lost on restart.
+- `CONTINUITY.md` compressed from 6479 lines to about 560.
+
+### Fixed
+- Cold-start stall under packet loss: a ~19-second window in which every send
+  was rejected as already in flight. Measured 0 stalls in 480 runs against
+  16 in 720.
+- BLE reassembly could splice fragments from two packets into a plausible
+  third one; closed with an inter-fragment timeout.
+- Announce packets could exceed the wire budget (566 B against 475).
+- Held opportunistic messages had no engine to release them: 0 deliveries in
+  45 seconds became 10 out of 10.
+- Group messages from an unknown sender were dropped silently.
+- AutoInterface could not start without an explicitly named device.
+
+### Known issues
+- With no transport enabled, a sent message is not persisted anywhere while
+  the UI says it will be delivered later (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`).
+- Group traffic is distinguishable from one-to-one traffic by packet size
+  alone (`GROUP-META-SIZE-CLASS-VISIBLE`).
+- An add-member burst reveals which recipient is the new member
+  (`GROUP-BURST-SORTS-RECIPIENTS`).
