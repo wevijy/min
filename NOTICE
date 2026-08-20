@@ -1,33 +1,64 @@
-Min project — third-party components
+Min — privacy-first mesh messenger
+Copyright 2026 Min project authors
 
-This product includes software developed by third parties. Their licenses
-are listed below. The Min project itself is proprietary (see LICENSE);
-this NOTICE covers only the dependencies pulled in via Cargo.
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
-Direct dependencies (MIT, Apache-2.0, or BSD-compatible):
+--------------------------------------------------------------------------
+Protocol reference
+--------------------------------------------------------------------------
 
-- ed25519-dalek          (BSD-3-Clause)         https://github.com/dalek-cryptography/curve25519-dalek
-- x25519-dalek           (BSD-3-Clause)         https://github.com/dalek-cryptography/curve25519-dalek
-- sha2                   (MIT OR Apache-2.0)    https://github.com/RustCrypto/hashes
-- rand                   (MIT OR Apache-2.0)    https://github.com/rust-random/rand
-- tokio                  (MIT)                  https://github.com/tokio-rs/tokio
-- bytes                  (MIT)                  https://github.com/tokio-rs/bytes
-- clap                   (MIT OR Apache-2.0)    https://github.com/clap-rs/clap
-- anyhow                 (MIT OR Apache-2.0)    https://github.com/dtolnay/anyhow
-- thiserror              (MIT OR Apache-2.0)    https://github.com/dtolnay/thiserror
-- tracing                (MIT)                  https://github.com/tokio-rs/tracing
-- tracing-subscriber     (MIT)                  https://github.com/tokio-rs/tracing
-- hex                    (MIT OR Apache-2.0)    https://github.com/KokaKiwi/rust-hex
+Min implements the Reticulum Network Stack protocol. Reticulum, the protocol,
+has been in the Public Domain since 2016.
 
-Reference (NOT a dependency, NOT included):
+The reference implementation, python-rns by Mark Qvist
+(https://github.com/markqvist/Reticulum, Reticulum License), is read as a
+protocol specification only. No python-rns source code is copied into this
+project; wire compatibility is verified by golden-byte cross-tests that
+generate vectors from python-rns at test time (see tests/interop/).
 
-- python-rns by Mark Qvist (Reticulum License). The Min project reads the
-  python-rns source as a protocol-spec reference only. No python-rns code
-  is copied into this project. Reticulum protocol itself has been in the
-  Public Domain since 2016.
+--------------------------------------------------------------------------
+Third-party dependencies
+--------------------------------------------------------------------------
 
-Explicitly NOT used:
+The Rust dependency tree (345 packages) is permissive throughout. No crate
+imposes GPL or AGPL terms: every package is available under MIT, Apache-2.0,
+BSD, CC0, Zlib, or MPL-2.0. (One transitive UEFI-target crate, r-efi, offers
+LGPL-2.1 as an alternative among MIT and Apache-2.0; the permissive option is
+taken, and the crate is not built for any platform this project targets.)
 
-- Any Cargo crate published by BeechatNetworkSystemsLtd (reticulum,
-  kaonic-*, rns-vpn-rs, rns-tun-rs, kaonic-android). See ROADMAP.md for
-  the zero-Beechat policy rationale.
+Direct dependencies and their licenses:
+
+  Cryptography
+    ed25519-dalek, x25519-dalek, subtle        BSD-3-Clause
+    sha2, hmac, hkdf, aes, cbc, argon2         MIT OR Apache-2.0
+    ml-kem, ml-dsa (FIPS 203 / 204)            Apache-2.0 OR MIT
+    zeroize                                    Apache-2.0 OR MIT
+    openmls, openmls_rust_crypto,              MIT
+      openmls_traits, openmls_basic_credential
+    tls_codec                                  Apache-2.0 OR MIT
+    bip39                                      CC0-1.0
+
+  Runtime and tooling
+    tokio, tokio-util, bytes                   MIT
+    tracing, tracing-subscriber                MIT
+    rusqlite (bundled SQLite)                  MIT / SQLite is Public Domain
+    rmp (MessagePack)                          MIT
+    clap, anyhow, thiserror, hex, dirs, rand   MIT OR Apache-2.0
+
+  FFI
+    uniffi, uniffi_build                       MPL-2.0
+
+MPL-2.0 is file-level copyleft and is compatible with Apache-2.0
+distribution: modifications made to MPL-licensed files must be published
+under MPL-2.0, while this project's own source remains Apache-2.0. No
+MPL-licensed source is modified in this repository.
+
+--------------------------------------------------------------------------
+Explicitly not used
+--------------------------------------------------------------------------
+
+No crate published by BeechatNetworkSystemsLtd (reticulum, Reticulum-rs,
+kaonic-*, rns-vpn-rs, rns-tun-rs, kaonic-android) is a dependency of this
+project, directly or transitively. The Reticulum protocol is reimplemented
+from the public specification and the python-rns reference. See ROADMAP.md
+for the rationale.

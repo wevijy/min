@@ -21,7 +21,7 @@ members = [
 version = "0.0.1"
 edition = "2021"
 rust-version = "1.85"
-license = "LicenseRef-Proprietary"
+license = "Apache-2.0"
 publish = false
 authors = ["Min project"]
 
