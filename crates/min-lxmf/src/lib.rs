@@ -1444,27 +1444,33 @@ fn lxmf_source_hash(source_pub: &PublicIdentity) -> [u8; DESTINATION_LEN] {
         .hash
 }
 
+/// `signed_part` = `dest ‖ src ‖ payload ‖ SHA-256(dest ‖ src ‖ payload)`.
+///
+/// Один буфер вместо двух: `hashed_part` — префикс `signed_part`, поэтому
+/// хеш дописывается на месте. До этого блок был скопирован в
+/// [`assemble_signed_wire`] и [`verify`], и каждый копировал payload лишний
+/// раз (build — трижды суммарно, verify — дважды).
+fn signed_part_bytes(
+    destination_hash: &[u8; DESTINATION_LEN],
+    source_hash: &[u8; DESTINATION_LEN],
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(DESTINATION_LEN * 2 + payload.len() + MESSAGE_HASH_LEN);
+    buf.extend_from_slice(destination_hash);
+    buf.extend_from_slice(source_hash);
+    buf.extend_from_slice(payload);
+    let message_hash = Sha256::digest(&buf);
+    buf.extend_from_slice(&message_hash);
+    buf
+}
+
 fn assemble_signed_wire(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
     payload: &[u8],
 ) -> Vec<u8> {
     let source_hash = lxmf_source_hash(&source.public());
-
-    let mut hashed_part = Vec::with_capacity(DESTINATION_LEN * 2 + payload.len());
-    hashed_part.extend_from_slice(&destination_hash);
-    hashed_part.extend_from_slice(&source_hash);
-    hashed_part.extend_from_slice(payload);
-
-    let mut hasher = Sha256::new();
-    hasher.update(&hashed_part);
-    let message_hash = hasher.finalize();
-
-    let mut signed_part = Vec::with_capacity(hashed_part.len() + MESSAGE_HASH_LEN);
-    signed_part.extend_from_slice(&hashed_part);
-    signed_part.extend_from_slice(&message_hash);
-
-    let signature = source.sign(&signed_part);
+    let signature = source.sign(&signed_part_bytes(&destination_hash, &source_hash, payload));
 
     let mut wire = Vec::with_capacity(HEADER_LEN + payload.len());
     wire.extend_from_slice(&destination_hash);
@@ -1634,18 +1640,7 @@ pub fn verify(
     // PKT-F11: под подписью — payload БЕЗ message-stamp'а, а не сырой хвост wire.
     let payload = signed_payload(&wire[HEADER_LEN..])?;
 
-    let mut hashed_part = Vec::with_capacity(DESTINATION_LEN * 2 + payload.len());
-    hashed_part.extend_from_slice(&msg.destination_hash);
-    hashed_part.extend_from_slice(&msg.source_hash);
-    hashed_part.extend_from_slice(&payload);
-
-    let mut hasher = Sha256::new();
-    hasher.update(&hashed_part);
-    let message_hash = hasher.finalize();
-
-    let mut signed_part = Vec::with_capacity(hashed_part.len() + MESSAGE_HASH_LEN);
-    signed_part.extend_from_slice(&hashed_part);
-    signed_part.extend_from_slice(&message_hash);
+    let signed_part = signed_part_bytes(&msg.destination_hash, &msg.source_hash, &payload);
 
     if source_public.verify(&signed_part, &msg.signature) {
         Ok(())
@@ -1915,6 +1910,9 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // GROUP-ROLES S5: owner-anchor выписывается ТОЛЬКО когда есть welcome или
     // welcome_relay для заякоривания (без них поле бессмысленно). Длины
     // гарантированы типом ([u8;64]). В конце meta-map ⇒ regression-safe.
+    // MSGR-PROFILE: единственное из мета-полей, чей предикат был написан
+    // дважды — в счётчике и в блоке записи. Свёрнут в локаль, как остальные 28.
+    let av: Option<&[u8]> = avatar.filter(|a| a.len() <= MAX_AVATAR_BYTES);
     let owner_anchor: Option<(&[u8], &[u8; 64])> =
         welcome_owner_sig.filter(|_| welcome.is_some() || relay.is_some());
     let meta_count = u32::from(ttl.is_some())
@@ -1940,7 +1938,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         + u32::from(qr_tok.is_some())
         + u32::from(noss.is_some())
         + u32::from(nofwd.is_some())
-        + u32::from(avatar.is_some_and(|a| a.len() <= MAX_AVATAR_BYTES))
+        + u32::from(av.is_some())
         + u32::from(ss_taken)
         + u32::from(role_chg.is_some())
         + u32::from(mb_chg.is_some())
@@ -2190,7 +2188,7 @@ fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         // MAX_AVATAR_BYTES. Перебор потолка НЕ обрезается: обрезанный WebP —
         // это битая картинка, а не маленькая, и получателю от неё пользы нет.
         // Такой аватар просто не выписывается (счётчик выше знает об этом).
-        if let Some(a) = avatar.filter(|a| a.len() <= MAX_AVATAR_BYTES) {
+        if let Some(a) = av {
             rmp::encode::write_str(&mut buf, MIN_AVATAR_KEY).expect("write min:avatar key");
             rmp::encode::write_bin(&mut buf, a).expect("write min:avatar value");
         }
@@ -2299,36 +2297,16 @@ fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
         // затёр бы image/files). Каждый field изолирован по span'у,
         // малформ ⇒ это поле default, parse НЕ падает (forward-compat).
         if key == u64::from(FIELD_CUSTOM_META) {
-            let m = extract_min_fields(slice);
-            out.ttl_secs = m.ttl_secs;
-            out.reply_quote = m.reply_quote;
-            out.read_to = m.read_to;
-            out.delivery_ack = m.delivery_ack;
-            out.reaction = m.reaction;
-            out.channel_id = m.channel_id;
-            out.edit_ref = m.edit_ref;
-            out.delete_target_ts = m.delete_target_ts;
-            out.relayed_from = m.relayed_from;
-            out.typing = m.typing;
-            out.roster_leave = m.roster_leave;
-            out.roster_remove = m.roster_remove;
-            out.kp_request = m.kp_request;
-            out.kp_response = m.kp_response;
-            out.mls_welcome = m.mls_welcome;
-            out.mls_welcome_owner_override = m.mls_welcome_owner_override;
-            out.welcome_owner_sig = m.welcome_owner_sig;
-            out.mls_commit = m.mls_commit;
-            out.group_msg = m.group_msg;
-            out.welcome_relay = m.welcome_relay;
-            out.mls_left = m.mls_left;
-            out.mls_kicked = m.mls_kicked;
-            out.qr_invite_token = m.qr_invite_token;
-            out.noss = m.noss;
-            out.nofwd = m.nofwd;
-            out.avatar = m.avatar;
-            out.ss_taken = m.ss_taken;
-            out.role_change = m.role_change;
-            out.member_block = m.member_block;
+            // Functional record update вместо 29 строк `out.X = m.X`:
+            // `extract_min_fields` не трогает image/files (они ставятся только
+            // в ветках 0x06/0x05 ниже), поэтому перенос всех остальных полей
+            // разом эквивалентен — и пропуск поля перестаёт быть возможным
+            // молча, его ловит компилятор.
+            out = MinFields {
+                image: out.image,
+                files: out.files,
+                ..extract_min_fields(slice)
+            };
         } else if key == u64::from(FIELD_IMAGE) {
             out.image = parse_image_field(slice);
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
@@ -2515,14 +2493,18 @@ fn extract_min_fields(bytes: &[u8]) -> MinFields {
     out
 }
 
-/// GROUP-leave/remove-wire: msgpack-str → roster_id_hex (32 char hex).
-/// Невалидный hex/длина ⇒ `None` (forward-compat, как `parse_rel_from_slice`).
-fn parse_roster_id_hex_slice(bytes: &[u8]) -> Option<String> {
-    if bytes.len() as u64 > 64 {
+/// Общее тело парсеров hex-строк фиксированной длины: declared-span гейт →
+/// [`read_bin_or_str`] → точная длина → ASCII-hex алфавит.
+///
+/// `max_span` передаётся, а не выводится из `expect_len`: у четырёх сайтов
+/// гейты исторически разные (64/192/96), и доказать их взаимозаменяемость
+/// дешевле не вышло, чем просто сохранить каждый.
+fn parse_fixed_hex_slice(bytes: &[u8], max_span: u64, expect_len: usize) -> Option<String> {
+    if bytes.len() as u64 > max_span {
         return None;
     }
     let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.len() != ROSTER_ID_HEX_LEN {
+    if raw.len() != expect_len {
         return None;
     }
     let s = String::from_utf8(raw).ok()?;
@@ -2530,40 +2512,39 @@ fn parse_roster_id_hex_slice(bytes: &[u8]) -> Option<String> {
         return None;
     }
     Some(s)
+}
+
+/// Общее тело парсеров msgpack-bin ровно `N` байт: declared-span гейт
+/// (`N + 8` — значение плюс msgpack-bin заголовок) → чтение → точная длина.
+fn parse_fixed_bin<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
+    if bytes.len() as u64 > N as u64 + 8 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
+    if raw.len() != N {
+        return None;
+    }
+    let mut out = [0u8; N];
+    out.copy_from_slice(&raw);
+    Some(out)
+}
+
+/// GROUP-leave/remove-wire: msgpack-str → roster_id_hex (32 char hex).
+/// Невалидный hex/длина ⇒ `None` (forward-compat, как `parse_rel_from_slice`).
+fn parse_roster_id_hex_slice(bytes: &[u8]) -> Option<String> {
+    parse_fixed_hex_slice(bytes, 64, ROSTER_ID_HEX_LEN)
 }
 
 /// GROUP-remove-wire: msgpack-str → member_identity_hex (128 char hex).
 /// Невалидный hex/длина ⇒ `None` (forward-compat).
 fn parse_member_identity_hex_slice(bytes: &[u8]) -> Option<String> {
-    if bytes.len() as u64 > 192 {
-        return None;
-    }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.len() != MEMBER_IDENTITY_HEX_LEN {
-        return None;
-    }
-    let s = String::from_utf8(raw).ok()?;
-    if !s.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(s)
+    parse_fixed_hex_slice(bytes, 192, MEMBER_IDENTITY_HEX_LEN)
 }
 
 /// MSGR-GROUP G-S1: msgpack-str слайс → relayed_from hex (Ed25519 pubkey).
 /// Принимаем строго [`REL_FROM_HEX_LEN`] ASCII-hex символов.
 fn parse_rel_from_slice(bytes: &[u8]) -> Option<String> {
-    if bytes.len() as u64 > 96 {
-        return None; // declared-span sanity
-    }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.len() != REL_FROM_HEX_LEN {
-        return None;
-    }
-    let s = String::from_utf8(raw).ok()?;
-    if !s.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(s)
+    parse_fixed_hex_slice(bytes, 96, REL_FROM_HEX_LEN)
 }
 
 /// MSGR-EDITDEL: msgpack-str слайс → capped UTF-8 edit-content. Declared-
@@ -2614,17 +2595,7 @@ fn parse_kp_response_slice(bytes: &[u8]) -> Option<Vec<u8>> {
 /// Длина ровно [`DELIVERY_ACK_LEN`]; иное ⇒ `None` (forward-compat/fuzz).
 /// Зеркало [`parse_welcome_owner_slice`].
 fn parse_delivery_ack_slice(bytes: &[u8]) -> Option<[u8; DELIVERY_ACK_LEN]> {
-    // 16B value + ≤8B msgpack-bin header — declared-span sanity.
-    if bytes.len() as u64 > DELIVERY_ACK_LEN as u64 + 8 {
-        return None;
-    }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.len() != DELIVERY_ACK_LEN {
-        return None;
-    }
-    let mut out = [0u8; DELIVERY_ACK_LEN];
-    out.copy_from_slice(&raw);
-    Some(out)
+    parse_fixed_bin::<DELIVERY_ACK_LEN>(bytes)
 }
 
 /// GROUP-FS F4: msgpack-bin слайс → MLS Welcome bytes. Cap [`MAX_WELCOME_BYTES`].
@@ -2636,17 +2607,7 @@ fn parse_welcome_slice(bytes: &[u8]) -> Option<Vec<u8>> {
 /// `handle_welcome`. Длина ровно [`DESTINATION_LEN`]; иное ⇒ `None`
 /// (forward-compat — старые узлы / fuzz).
 fn parse_welcome_owner_slice(bytes: &[u8]) -> Option<[u8; DESTINATION_LEN]> {
-    // 16B value + ≤8B msgpack-bin header — declared-span sanity.
-    if bytes.len() as u64 > DESTINATION_LEN as u64 + 8 {
-        return None;
-    }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.len() != DESTINATION_LEN {
-        return None;
-    }
-    let mut out = [0u8; DESTINATION_LEN];
-    out.copy_from_slice(&raw);
-    Some(out)
+    parse_fixed_bin::<DESTINATION_LEN>(bytes)
 }
 
 /// GROUP-FS F6: msgpack-bin слайс → MLS Commit bytes. Cap [`MAX_COMMIT_BYTES`].
@@ -2667,6 +2628,31 @@ fn parse_mls_kicked_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     parse_capped_bin(bytes, MAX_GROUP_ID_BYTES, true)
 }
 
+/// Прочитать из курсора msgpack-bin/str, непустой и не длиннее `cap`.
+///
+/// Общий шаг четырёх групповых парсеров (`role_change`, `member_block`,
+/// `group_msg`, `welcome_relay`): у всех `group_id`/`ciphertext`/`welcome`
+/// читаются ровно так. Порядок полей у них РАЗНЫЙ, поэтому общий «пролог»
+/// им не подходит — общими оказались именно эти два примитива.
+fn read_capped_nonempty(c: &mut Cursor<&[u8]>, cap: u64) -> Option<Vec<u8>> {
+    let v = read_bin_or_str(c, MAX_BIN_OR_STR_BYTES).ok()?;
+    if v.is_empty() || (v.len() as u64) > cap {
+        return None;
+    }
+    Some(v)
+}
+
+/// Прочитать из курсора msgpack-bin/str ровно `N` байт в массив.
+fn read_exact_bin<const N: usize>(c: &mut Cursor<&[u8]>) -> Option<[u8; N]> {
+    let raw = read_bin_or_str(c, MAX_BIN_OR_STR_BYTES).ok()?;
+    if raw.len() != N {
+        return None;
+    }
+    let mut out = [0u8; N];
+    out.copy_from_slice(&raw);
+    Some(out)
+}
+
 /// GROUP-ROLES S2: `[bin group_id, bin target_dest_hash(24), uint new_role]`
 /// → [`RoleChangeRef`]. Любой структурный сбой ⇒ `None` (forward-compat,
 /// parse не падает). Cap'ы: `group_id` непустой ≤ [`MAX_GROUP_ID_BYTES`];
@@ -2683,20 +2669,11 @@ fn parse_role_change_slice(bytes: &[u8]) -> Option<RoleChangeRef> {
     if rmp::decode::read_array_len(&mut c).ok()? != 3 {
         return None;
     }
-    let gid = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if gid.is_empty() || (gid.len() as u64) > MAX_GROUP_ID_BYTES {
-        return None;
-    }
-    let target_raw = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if target_raw.len() != DESTINATION_LEN {
-        return None;
-    }
-    let role_u64 = rmp::decode::read_int::<u64, _>(&mut c).ok()?;
-    let new_role = u8::try_from(role_u64).ok()?;
-    let mut target_dest_hash = [0u8; DESTINATION_LEN];
-    target_dest_hash.copy_from_slice(&target_raw);
+    let group_id = read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?;
+    let target_dest_hash = read_exact_bin::<DESTINATION_LEN>(&mut c)?;
+    let new_role = u8::try_from(rmp::decode::read_int::<u64, _>(&mut c).ok()?).ok()?;
     Some(RoleChangeRef {
-        group_id: gid,
+        group_id,
         target_dest_hash,
         new_role,
     })
@@ -2716,19 +2693,11 @@ fn parse_member_block_slice(bytes: &[u8]) -> Option<MemberBlockRef> {
     if rmp::decode::read_array_len(&mut c).ok()? != 3 {
         return None;
     }
-    let gid = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if gid.is_empty() || (gid.len() as u64) > MAX_GROUP_ID_BYTES {
-        return None;
-    }
-    let target_raw = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if target_raw.len() != DESTINATION_LEN {
-        return None;
-    }
+    let group_id = read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?;
+    let target_dest_hash = read_exact_bin::<DESTINATION_LEN>(&mut c)?;
     let blocked = rmp::decode::read_bool(&mut c).ok()?;
-    let mut target_dest_hash = [0u8; DESTINATION_LEN];
-    target_dest_hash.copy_from_slice(&target_raw);
     Some(MemberBlockRef {
-        group_id: gid,
+        group_id,
         target_dest_hash,
         blocked,
     })
@@ -2785,14 +2754,7 @@ fn parse_qr_invite_slice(bytes: &[u8]) -> Option<Vec<u8>> {
 /// [`MAX_AVATAR_BYTES`] не берём ВОВСЕ (аватар либо целый, либо его нет);
 /// DoS-cap стоит до чтения, как у остальных bin-полей.
 fn parse_avatar_slice(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.len() > MAX_AVATAR_BYTES + 16 {
-        return None;
-    }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.len() > MAX_AVATAR_BYTES || raw.is_empty() {
-        return None;
-    }
-    Some(raw)
+    parse_capped_bin(bytes, MAX_AVATAR_BYTES as u64, true)
 }
 
 /// GROUP-FS F5: msgpack-array[bin gid, bin ct] → [`GroupMessageRef`].
@@ -2807,17 +2769,9 @@ fn parse_group_msg_slice(bytes: &[u8]) -> Option<GroupMessageRef> {
     if rmp::decode::read_array_len(&mut c).ok()? != 2 {
         return None;
     }
-    let gid = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if gid.is_empty() || (gid.len() as u64) > MAX_GROUP_ID_BYTES {
-        return None;
-    }
-    let ct = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if ct.is_empty() || (ct.len() as u64) > MAX_GROUP_MSG_BYTES {
-        return None;
-    }
     Some(GroupMessageRef {
-        group_id: gid,
-        ciphertext: ct,
+        group_id: read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?,
+        ciphertext: read_capped_nonempty(&mut c, MAX_GROUP_MSG_BYTES)?,
     })
 }
 
@@ -2833,24 +2787,10 @@ fn parse_welcome_relay_slice(bytes: &[u8]) -> Option<WelcomeRelayRef> {
     if rmp::decode::read_array_len(&mut c).ok()? != 3 {
         return None;
     }
-    let target_raw = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if target_raw.len() != DESTINATION_LEN {
-        return None;
-    }
-    let welcome = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if welcome.is_empty() || (welcome.len() as u64) > MAX_WELCOME_BYTES {
-        return None;
-    }
-    let group_id = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if group_id.is_empty() || (group_id.len() as u64) > MAX_GROUP_ID_BYTES {
-        return None;
-    }
-    let mut target_dest_hash = [0u8; DESTINATION_LEN];
-    target_dest_hash.copy_from_slice(&target_raw);
     Some(WelcomeRelayRef {
-        target_dest_hash,
-        welcome_bytes: welcome,
-        group_id,
+        target_dest_hash: read_exact_bin::<DESTINATION_LEN>(&mut c)?,
+        welcome_bytes: read_capped_nonempty(&mut c, MAX_WELCOME_BYTES)?,
+        group_id: read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?,
     })
 }
 
@@ -2871,19 +2811,7 @@ fn parse_uint_slice(bytes: &[u8]) -> Option<u64> {
 /// гарантия что C-S2 может `hex::decode` без второй проверки). Иначе
 /// `None` (forward-compat молчаливое отбрасывание).
 fn parse_channel_id_slice(bytes: &[u8]) -> Option<String> {
-    // declared span sanity (24B msgpack str header + 32 char + headroom)
-    if bytes.len() as u64 > 64 {
-        return None;
-    }
-    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
-    if raw.len() != ROSTER_ID_HEX_LEN {
-        return None;
-    }
-    let s = String::from_utf8(raw).ok()?;
-    if !s.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(s)
+    parse_fixed_hex_slice(bytes, 64, ROSTER_ID_HEX_LEN)
 }
 
 /// MSGR-REACT: msgpack-str слайс → capped UTF-8 emoji. Отличия от

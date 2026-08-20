@@ -104,12 +104,12 @@ fn ifac_context_apply_wiring() {
     let plain = b"\x21\x00hello-min-packet-payload".to_vec(); // bit7 byte0 = 0
 
     // None ⇒ passthrough, wire-идентично (backward-compat red-line).
-    assert_eq!(apply_outbound(None, &plain), plain);
+    assert_eq!(apply_outbound(None, &plain).as_ref(), plain.as_slice());
     assert_eq!(apply_inbound(None, plain.clone()), Some(plain.clone()));
 
     // Same-segment контекст: round-trip восстанавливает оригинал.
     let alpha = IfacContext::new(Some("alpha-net"), Some("pw"), 16);
-    let wrapped = apply_outbound(Some(&alpha), &plain);
+    let wrapped = apply_outbound(Some(&alpha), &plain).into_owned();
     assert_ne!(wrapped, plain, "IFAC должен изменить байты");
     assert_eq!(
         apply_inbound(Some(&alpha), wrapped.clone()),

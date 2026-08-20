@@ -7,26 +7,22 @@
 //!
 //! Семантика (не framing) → слой `min-resource`, НЕ `min-packet`.
 
-use min_identity::{full_hash, truncated_hash, TRUNCATED_HASH_LEN};
+use min_identity::{full_hash_concat, TRUNCATED_HASH_LEN};
 use min_packet::MAPHASH_LEN;
 
 /// `Resource.hash = full_hash(data + random_hash)` (`Resource.py:441`).
 /// `data` = payload (для инициатора — зашифрованный поток без
 /// random-префикса в момент расчёта; см. R2/R3). 32 байта.
 pub fn resource_hash(data: &[u8], random_hash: &[u8]) -> [u8; 32] {
-    let mut buf = Vec::with_capacity(data.len() + random_hash.len());
-    buf.extend_from_slice(data);
-    buf.extend_from_slice(random_hash);
-    full_hash(&buf)
+    full_hash_concat(data, random_hash)
 }
 
 /// `Resource.truncated_hash = truncated_hash(data + random_hash)`
 /// (`Resource.py:442`) — 16 байт (адресация пакета).
 pub fn resource_truncated_hash(data: &[u8], random_hash: &[u8]) -> [u8; TRUNCATED_HASH_LEN] {
-    let mut buf = Vec::with_capacity(data.len() + random_hash.len());
-    buf.extend_from_slice(data);
-    buf.extend_from_slice(random_hash);
-    truncated_hash(&buf)
+    let mut out = [0u8; TRUNCATED_HASH_LEN];
+    out.copy_from_slice(&resource_hash(data, random_hash)[..TRUNCATED_HASH_LEN]);
+    out
 }
 
 /// `get_map_hash(data) = full_hash(data + random_hash)[:MAPHASH_LEN]`
@@ -42,10 +38,7 @@ pub fn map_hash(data: &[u8], random_hash: &[u8]) -> [u8; MAPHASH_LEN] {
 /// зеркально `prove()`: `proof = full_hash(self.data + self.hash)`
 /// (`:755`). `hash` = `resource_hash` (32B). 32 байта.
 pub fn expected_proof(data: &[u8], resource_hash: &[u8]) -> [u8; 32] {
-    let mut buf = Vec::with_capacity(data.len() + resource_hash.len());
-    buf.extend_from_slice(data);
-    buf.extend_from_slice(resource_hash);
-    full_hash(&buf)
+    full_hash_concat(data, resource_hash)
 }
 
 #[cfg(test)]

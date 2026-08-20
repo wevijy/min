@@ -42,11 +42,12 @@ pub enum ReceiverError {
     /// `assemble` до завершения приёма всех part'ов.
     #[error("assemble called before all parts received")]
     NotComplete,
-    /// bz2-decompression-bomb (`Resource.py:688-692`).
+    /// zstd-decompression-bomb (`Resource.py:688-692` — там bz2; S7 сменил
+    /// алгоритм, механизм тот же).
     #[error("decompressed resource exceeded maximum size")]
     DecompressionBomb,
-    /// Битый bz2-поток.
-    #[error("bz2 decompress error: {0}")]
+    /// Битый zstd-поток.
+    #[error("zstd decompress error: {0}")]
     Decompress(String),
 }
 

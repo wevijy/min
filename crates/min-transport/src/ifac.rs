@@ -15,6 +15,9 @@
 //! timing-side-channel на проверке MAC. См. `IMPROVEMENTS` NOTE-IFAC-CT.
 
 use min_crypto::hkdf_kdf;
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use min_identity::full_hash;
 use min_identity::PrivateIdentity;
 use subtle::ConstantTimeEq;
@@ -52,10 +55,29 @@ pub fn derive_ifac_key(network_name: Option<&str>, passphrase: Option<&str>) -> 
 /// длиной `raw.len() + ifac_size`: токен встраивается открытым (позиции
 /// `2..2+ifac_size`), заголовок и payload XOR-маскируются HKDF-потоком.
 pub fn wrap_outbound(raw: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> Vec<u8> {
+    wrap_outbound_with(
+        raw,
+        &PrivateIdentity::from_private_bytes(ifac_key),
+        ifac_key,
+        ifac_size,
+    )
+}
+
+/// То же, но с уже развёрнутой identity — горячий путь через [`IfacContext`].
+///
+/// Разворачивание Ed25519-ключа из 64 байт делалось НА КАЖДЫЙ пакет в обе
+/// стороны, хотя док `IfacContext` прямо обещает «деривится ОДИН раз при
+/// setup'е интерфейса (не на пакет)». Байты на проводе те же — `sign`
+/// детерминирован.
+fn wrap_outbound_with(
+    raw: &[u8],
+    ident: &PrivateIdentity,
+    ifac_key: &[u8; 64],
+    ifac_size: usize,
+) -> Vec<u8> {
     debug_assert!(raw.len() >= 2, "packet must carry >= 2 header bytes");
     debug_assert!((1..=64).contains(&ifac_size), "ifac_size out of range");
 
-    let ident = PrivateIdentity::from_private_bytes(ifac_key);
     let signature = ident.sign(raw);
     let ifac = &signature[64 - ifac_size..];
     let mask = hkdf_kdf::derive(ifac, Some(ifac_key), &[], raw.len() + ifac_size);
@@ -85,6 +107,21 @@ pub fn wrap_outbound(raw: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> Vec<u
 /// слишком короткий, либо токен не сошёлся (forged / чужая сеть). Reticulum
 /// в этих случаях молча отбрасывает пакет — единый исход без причины.
 pub fn unwrap_inbound(wrapped: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> Option<Vec<u8>> {
+    unwrap_inbound_with(
+        wrapped,
+        &PrivateIdentity::from_private_bytes(ifac_key),
+        ifac_key,
+        ifac_size,
+    )
+}
+
+/// То же, но с уже развёрнутой identity — горячий путь через [`IfacContext`].
+fn unwrap_inbound_with(
+    wrapped: &[u8],
+    ident: &PrivateIdentity,
+    ifac_key: &[u8; 64],
+    ifac_size: usize,
+) -> Option<Vec<u8>> {
     if wrapped.len() <= 2 + ifac_size {
         return None;
     }
@@ -109,7 +146,6 @@ pub fn unwrap_inbound(wrapped: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> 
     new_raw.push(unmasked[1]);
     new_raw.extend_from_slice(&unmasked[2 + ifac_size..]);
 
-    let ident = PrivateIdentity::from_private_bytes(ifac_key);
     let expected = ident.sign(&new_raw);
     let expected_ifac = &expected[64 - ifac_size..];
 
@@ -129,14 +165,21 @@ pub fn unwrap_inbound(wrapped: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> 
 pub struct IfacContext {
     key: [u8; 64],
     size: usize,
+    /// Развёрнутая один раз Ed25519-identity. `Arc`, а не поле: сам
+    /// `PrivateIdentity` намеренно не `Clone` (защита от silent-copy
+    /// ключевого материала), а `IfacContext` клонируется — `Arc` разделяет,
+    /// а не копирует, что этот инвариант и имеет в виду.
+    ident: Arc<PrivateIdentity>,
 }
 
 impl IfacContext {
     /// Собрать из имени сети и/или passphrase IFAC-сегмента. `size_bytes`
     /// резолвит вызывающий из `InterfaceConfig::ifac_size_bytes()`.
     pub fn new(network_name: Option<&str>, passphrase: Option<&str>, size_bytes: usize) -> Self {
+        let key = derive_ifac_key(network_name, passphrase);
         Self {
-            key: derive_ifac_key(network_name, passphrase),
+            ident: Arc::new(PrivateIdentity::from_private_bytes(&key)),
+            key,
             size: size_bytes,
         }
     }
@@ -144,10 +187,13 @@ impl IfacContext {
 
 /// TX-водопровод (DRY client+server): `Some` — обернуть IFAC; `None` — байты
 /// как есть (backward-compat, wire-идентично текущему поведению).
-pub fn apply_outbound(ctx: Option<&IfacContext>, raw: &[u8]) -> Vec<u8> {
+pub fn apply_outbound<'a>(ctx: Option<&IfacContext>, raw: &'a [u8]) -> Cow<'a, [u8]> {
     match ctx {
-        Some(c) => wrap_outbound(raw, &c.key, c.size),
-        None => raw.to_vec(),
+        Some(c) => Cow::Owned(wrap_outbound_with(raw, &c.ident, &c.key, c.size)),
+        // `Cow`, а не `to_vec()`: при выключенном IFAC (конфигурация по
+        // умолчанию) полная копия пакета делалась на КАЖДУЮ отправку, и
+        // следом `hdlc_encode` копировал второй раз.
+        None => Cow::Borrowed(raw),
     }
 }
 
@@ -156,7 +202,7 @@ pub fn apply_outbound(ctx: Option<&IfacContext>, raw: &[u8]) -> Vec<u8> {
 /// как есть (отсев мусора — дальше, в panic-safe `try_parse_packet`).
 pub fn apply_inbound(ctx: Option<&IfacContext>, frame: Vec<u8>) -> Option<Vec<u8>> {
     match ctx {
-        Some(c) => unwrap_inbound(&frame, &c.key, c.size),
+        Some(c) => unwrap_inbound_with(&frame, &c.ident, &c.key, c.size),
         None => Some(frame),
     }
 }

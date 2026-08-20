@@ -671,6 +671,21 @@ pub fn full_hash(data: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// `full_hash(a ‖ b)` без промежуточного буфера — SHA-256 принимает
+/// конкатенацию потоком.
+///
+/// Слой Resource считает все свои хеши над `payload ‖ random_hash` либо
+/// `payload ‖ resource_hash`, и три его функции повторяли
+/// «Vec::with_capacity → extend → extend → full_hash», аллоцируя полную
+/// копию payload'а (до 1 МиБ) на каждый вызов.
+pub fn full_hash_concat(a: &[u8], b: &[u8]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(a)
+        .chain_update(b)
+        .finalize()
+        .into()
+}
+
 /// `Identity.truncated_hash` — усечённый SHA-256 (`full_hash[:16]`).
 ///
 /// Reference: `python-rns/RNS/Identity.py::truncated_hash` →

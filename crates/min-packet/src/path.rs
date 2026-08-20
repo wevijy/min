@@ -22,6 +22,8 @@
 //! Reference: `python-rns/RNS/Transport.py::request_path`, `Destination.hash`.
 
 use min_identity::ADDRESS_LEN;
+use std::sync::LazyLock;
+
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -40,15 +42,24 @@ const HEADER1_OVERHEAD: usize = crate::mtu::HEADER_MINSIZE_SINGLE; // 27
 /// Полное имя PLAIN destination для path-request (`Transport.APP_NAME + ".path.request"`).
 pub const PATH_REQUEST_FULL_NAME: &str = "rnstransport.path.request";
 
-/// Получить **фиксированный** destination_hash для path-request.
-/// Формула: `SHA-256( SHA-256("rnstransport.path.request")[:10] )[:16]`.
-pub fn path_request_destination_hash() -> [u8; ADDRESS_LEN] {
+/// Значение [`path_request_destination_hash`] — функция от строковой
+/// константы, поэтому считается один раз за процесс.
+///
+/// До этого два SHA-256 считались на каждый вызов, а `from_bytes` зовёт её на
+/// КАЖДОМ входящем PLAIN+DATA-пакете (`tcp_client.rs:278`), включая мусорные,
+/// до всякой валидации.
+static PATH_REQUEST_DEST: LazyLock<[u8; ADDRESS_LEN]> = LazyLock::new(|| {
     let name_hash_full = Sha256::digest(PATH_REQUEST_FULL_NAME.as_bytes());
-    let name_hash = &name_hash_full[..NAME_HASH_LEN];
-    let addr = Sha256::digest(name_hash);
+    let addr = Sha256::digest(&name_hash_full[..NAME_HASH_LEN]);
     let mut out = [0u8; ADDRESS_LEN];
     out.copy_from_slice(&addr[..ADDRESS_LEN]);
     out
+});
+
+/// Получить **фиксированный** destination_hash для path-request.
+/// Формула: `SHA-256( SHA-256("rnstransport.path.request")[:10] )[:16]`.
+pub fn path_request_destination_hash() -> [u8; ADDRESS_LEN] {
+    *PATH_REQUEST_DEST
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

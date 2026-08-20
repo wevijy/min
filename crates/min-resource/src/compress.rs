@@ -40,7 +40,7 @@ mod tests {
 
     #[test]
     fn compressible_payload_is_compressed() {
-        // Повторяющийся поток bz2 ужмёт многократно.
+        // Повторяющийся поток zstd ужмёт многократно.
         let data = vec![0xABu8; 8000];
         let (stream, compressed) = auto_compress(&data);
         assert!(compressed, "повторяющиеся данные должны сжаться");
@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn incompressible_payload_stays_raw() {
-        // LCG-«случайный» поток bz2 не ужмёт ⇒ остаётся сырым.
+        // LCG-«случайный» поток zstd не ужмёт ⇒ остаётся сырым.
         let mut data = vec![0u8; 8000];
         let mut s: u32 = 0xDEADBEEF;
         for b in data.iter_mut() {

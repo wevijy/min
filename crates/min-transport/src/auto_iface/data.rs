@@ -195,7 +195,8 @@ mod tests {
         let packet = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac");
 
         // Обёртка — там же, где её делает `AutoInterfaceHandle`: до `send_to`.
-        let framed = apply_outbound(tx_ifac.as_ref(), &packet.to_bytes());
+        let raw = packet.to_bytes();
+        let framed = apply_outbound(tx_ifac.as_ref(), &raw);
         let loopback = "::1".parse::<Ipv6Addr>().unwrap();
         send_to(&sender, loopback, 0, listener_port, &framed)
             .await
