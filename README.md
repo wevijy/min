@@ -52,19 +52,40 @@ android/                       Kotlin + Jetpack Compose app
   min-core/                    ships libmin_ffi.so and generated bindings
 ```
 
-**Cryptography.** The wire is migrating to an XChaCha20-Poly1305 AEAD suite
+**Cryptography.** The post-quantum hybrid is the baseline here, not an
+option and not a future plan. The wire runs an XChaCha20-Poly1305 AEAD suite
 with hybrid key agreement (X25519 ∧ ML-KEM-1024) and hybrid signatures
-(Ed25519 ∧ ML-DSA-65), so a recorded session is not retroactively readable by
-a future quantum adversary. Forward secrecy for 1:1 and group chats comes from
-MLS via `openmls`. The classic RNS 1.2.5 suite (AES-256-CBC + HMAC-SHA256)
-remains for interoperability. Details and the deliberate deviations from the
-reference: `docs/protocol-stack.md`.
+(Ed25519 ∧ ML-DSA-65): a session recorded today does not become readable
+later because someone eventually builds a quantum computer. Hybrid means both
+halves must fall for the traffic to open, so adopting the new primitives costs
+nothing in classical strength. Forward secrecy for 1:1 and group chats comes
+from MLS via `openmls`. The classic RNS 1.2.5 suite (AES-256-CBC +
+HMAC-SHA256) is kept only for interoperability with existing Reticulum
+networks. Details and the deliberate deviations from the reference:
+`docs/protocol-stack.md`.
 
-**Reticulum, reimplemented.** Min does not depend on any existing Rust
-Reticulum crate. The protocol has been in the public domain since 2016 and is
-implemented here from scratch, verified byte-for-byte against the python-rns
-reference with golden-vector cross-tests (`tests/interop/`). The reasoning is
-in `NOTICE` and `ROADMAP.md`.
+**Reticulum, reimplemented — and why.** A Rust implementation of Reticulum
+already exists, published by Beechat Network Systems. Min does not build on it,
+and the reason is not technical.
+
+That stack is developed alongside tactical mesh hardware — the same vendor
+publishes the Kaonic radio crates and a hardware interface for them — and the
+wider ecosystem around it carries integrations aimed at that use, such as
+MAVLink and ATAK/CoT. Min is a messenger for civilians, and the scenario it
+exists to prevent is precisely the one such a shared stack invites: a person
+installs a chat app, their phone joins the mesh, and command-and-control
+traffic for an armed operation starts transiting the same network — making
+them an unwitting relay in an operation aimed at their own surroundings.
+
+Independence has to be real to mean anything, so Min carries **no Beechat code
+and no Beechat dependency** (verified: zero hits in `Cargo.lock`), implements
+no interface to their hardware, and sends no patches upstream. The protocol
+itself has been in the public domain since 2016 and is implemented here from
+the specification, verified byte-for-byte against the python-rns reference by
+Mark Qvist with golden-vector cross-tests (`tests/interop/`). python-rns is
+read as a spec; none of its code is copied either.
+
+The full reasoning is in `docs/threat-model-and-defense-layers.md`.
 
 ## Building
 
@@ -118,7 +139,9 @@ To report a vulnerability, see `SECURITY.md`.
 ## Non-goals
 
 Min will not grow military, surveillance, tactical, or AI-training features —
-no MAVLink, no ATAK/CoT, no telemetry. Voice and video calls are out of scope
+no MAVLink, no ATAK/CoT, no tactical-radio interfaces, no telemetry. This is a
+standing position, not a matter of priorities: such contributions are declined
+rather than deferred. Voice and video calls are out of scope
 because LoRa and BLE bandwidth cannot carry them honestly. Link previews are
 out of scope because they leak the recipient's reading habits to a third party.
 

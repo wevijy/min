@@ -25,15 +25,24 @@ ephemeral messages, reactions, blocking, backup.
 
 The v1 release cut was worked through as a closed loop of 18 units in
 August 2026, and the last of them shipped avatars over the wire. **What
-remains before v1 is not more features.** It is three defects, a human
-acceptance run on real hardware, and the fact that the project still has no
-git remote.
+remains before v1 is not more features.** It is three defects and a human
+acceptance run on real hardware.
+
+There is no git remote and no public repository yet, and that is a decision
+rather than an omission: the project goes public when its basic quality is
+something to stand behind.
 
 Honest limits as of today: no external audit, no published build, no field
 validation, and group traffic distinguishable from one-to-one traffic by
 packet size alone.
 
 ## Milestones
+
+**Sequencing decision (2026-08-19):** publication comes *after* basic quality
+confidence, not before it. There is deliberately no git remote yet and no
+public repository. Releasing a messenger whose users would immediately meet a
+known data-loss defect would cost more trust than an early launch could buy.
+The gates that catch regressions run locally in the meantime.
 
 ### v0.1 — Acceptance on the bench
 
@@ -50,51 +59,42 @@ in the loop.*
 3. **`GROUP-BURST-SORTS-RECIPIENTS` (P2).** Merge the Commit with the
    welcome relay so a burst stops telling a relay who is new and who is not.
 4. **Bench acceptance** — the scenario list from the v1 cut, run by a human on
-   two devices plus a node. Scenarios are written up in the loop's handoff
-   notes.
+   two devices plus a node.
 5. **`UI-TELEGRAM-POLISH-V1`** — a deliberate final pass over the screens,
-   held until the end of v1 on purpose.
+   held until the end on purpose.
 
-### v0.2 — Out in the open
+### v0.2 — Basic quality
 
-*Goal: the project is publishable, and staying correct is enforced by machines
-rather than by memory.*
+*Goal: enough confidence that the thing is correct to consider showing it to
+other people. This is the milestone that gates publication.*
 
-1. **`OPS-1` — a git remote.** The repository exists only on one machine plus
-   an interim bundle. This is a bus-factor risk and blocks everything else in
-   this milestone.
-2. **`PROD-CI-GATE`** — CI running the same gate contributors run. A local
-   pre-push hook (fmt + clippy + test) can land immediately, without waiting
-   for the remote.
-3. **`PROD-SUPPLY-GATE`** — `cargo audit`, `cargo deny`, licence scan, and the
-   secret scan (`.gitleaks.toml` is already in place and verified to
-   discriminate) wired into CI.
-4. **Publication hygiene** — SPDX headers in sources, issue and pull-request
-   templates, a changelog, and a first tagged release.
-
-### v0.3 — Depth of the protocol
-
-*Goal: the reliability layer stops being shallower than the reference.*
-
-- **`PKT-F2`** — port `cache_request`: today, when an expected packet does not
-  arrive, the only remedy is repeating the whole request.
-- **`PKT-F3`** — adaptive Resource window (the reference scales 4 → 75; we sit
-  at 10 forever, leaving six constants dead).
-- **`PKT-F17` / `PKT-F1b`** — RTT adaptation that currently survives only the
-  first window, and a proof echo that answers any duplicate part.
-- **`PKT-F13`** — `min-channel` is byte-exact against the reference and wired
-  to nothing.
+- **A local pre-push gate** — `fmt` + `clippy -D warnings` + `test --workspace`
+  running automatically, so a regression cannot reach the branch by being
+  forgotten. No remote is needed for this.
+- **Supply-chain checks locally** — `cargo audit`, `cargo deny`, and the secret
+  scan (`.gitleaks.toml` is in place and verified to distinguish a real secret
+  from the project's own test vectors).
+- **Depth of the protocol** — the reliability layer stops being shallower than
+  the reference:
+  - **`PKT-F2`** — port `cache_request`: today, when an expected packet does
+    not arrive, the only remedy is repeating the whole request.
+  - **`PKT-F3`** — adaptive Resource window (the reference scales 4 → 75; we
+    sit at 10 forever, leaving six constants dead).
+  - **`PKT-F17` / `PKT-F1b`** — RTT adaptation that survives only the first
+    window, and a proof echo that answers any duplicate part.
+  - **`PKT-F13`** — `min-channel` is byte-exact against the reference and
+    wired to nothing.
+  - **`GROUP-WIRE-RESOURCE-CUT`** — group text longer than ~63 bytes leaves as
+    one oversized packet.
 - **AutoInterface interop** — `IFACE-AUTO-REVERSE-PORT` (reverse announce does
   not work with `rnsd` in either direction) and `IFACE-AUTO-IFAC-NOT-PER-IFACE`
   (an IFAC meant for TCP silently wraps Wi-Fi, so neighbours are visible but
   traffic does not flow).
-- **`GROUP-WIRE-RESOURCE-CUT`** — group text longer than ~63 bytes currently
-  leaves as one oversized packet.
 - **Instrument debt** — the simulator cannot express groups as a class at all,
   and several gates are load-sensitive. A gate that goes green because nothing
   ran is worse than no gate.
 
-### v0.4 — Meeting people without a computer in the middle
+### v0.3 — Meeting people without a computer in the middle
 
 *Goal: two strangers can start talking with nothing but their phones.*
 
@@ -113,7 +113,9 @@ rather than by memory.*
   long-distance means typing a `host:port` by hand.
 - **`PREKEY-ROTATION`** — unblocked, design written.
 
-### v1.0 — Audited and proven in the field
+### v1.0 — Audited, proven, and released
+
+*Only at this point does the project become public.*
 
 - **`AUDIT-PRE-RELEASE`** — supply chain, fuzzing of the wire parsers, an
   external cryptography review, an `unsafe`/panic sweep of the hot path, and a
@@ -122,6 +124,9 @@ rather than by memory.*
   convergence measured on real devices rather than in the simulator.
 - **`WIRE-CRYPTO-2` remainder** — the hybrid post-quantum suite verified
   on-device between two phones.
+- **Publication** — a git remote (`OPS-1`, also the answer to the current
+  bus-factor risk of a repository that exists on one machine), CI running the
+  same gate contributors run, SPDX headers, and a first tagged release.
 
 ### After 1.0
 
@@ -135,18 +140,30 @@ before it is a coding one.
 
 These do not move without an explicit decision, recorded with a date.
 
-- **Zero-Beechat.** No dependency on Reticulum crates published by
-  BeechatNetworkSystemsLtd. The protocol is public domain and is implemented
-  here from the specification and the python-rns reference. Verified: zero
-  hits in `Cargo.lock`.
+- **Zero-Beechat, and the reason matters.** A Rust Reticulum stack already
+  exists, published by Beechat Network Systems, and Min deliberately does not
+  build on it. That stack is developed alongside tactical mesh hardware — the
+  same vendor ships the Kaonic radio crates and an interface for them — and the
+  ecosystem around it carries MAVLink and ATAK/CoT integrations. The scenario
+  Min exists to prevent is a civilian installing a chat app, their phone
+  joining the mesh, and command-and-control traffic for an armed operation
+  transiting the same network. So: no Beechat code, no Beechat dependency
+  (verified: zero hits in `Cargo.lock`), no interface to their hardware, no
+  patches upstream. The protocol itself is public domain and is implemented
+  from the specification, with python-rns read as a spec rather than copied.
+  Full reasoning: `docs/threat-model-and-defense-layers.md`.
 - **Relaying is opt-in.** A user's phone does not carry other people's traffic
   by default.
 - **No military, surveillance, tactical, or AI-training features.** No
   telemetry.
 - **Wire changes are not done without golden vectors.**
-- **Post-quantum on the wire was once forbidden and is now deliberate.** The
-  red line was flipped by an explicit decision on 2026-06-22, trading RNS
-  interoperability for resistance — recorded rather than drifted into.
+- **The post-quantum hybrid is the cryptographic baseline**, not an option and
+  not a roadmap item: X25519 ∧ ML-KEM-1024 for key agreement, Ed25519 ∧
+  ML-DSA-65 for signatures, under an XChaCha20-Poly1305 AEAD suite. An earlier
+  red line forbade PQ primitives on the wire; it was flipped by an explicit
+  decision on 2026-06-22, trading RNS interoperability for resistance —
+  recorded rather than drifted into. Proposals to drop back to a
+  classical-only wire for compatibility are declined.
 
 ## Not planned
 

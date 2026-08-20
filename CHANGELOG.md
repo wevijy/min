@@ -27,6 +27,10 @@ user or a packager would care about.
 
 ### Changed
 - **License changed from proprietary to Apache-2.0.**
+- The post-quantum hybrid (X25519 ∧ ML-KEM-1024, Ed25519 ∧ ML-DSA-65 under an
+  XChaCha20-Poly1305 AEAD suite) is now stated as the cryptographic baseline
+  rather than a migration in progress. The classic RNS suite remains only for
+  interoperability.
 - Backup passphrase policy tightened from an OR-gate to an AND-gate.
 - Local profile photos are stored as bytes rather than a content URI, which
   also fixed the photo being lost on restart.

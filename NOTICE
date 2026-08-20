@@ -59,6 +59,15 @@ Explicitly not used
 
 No crate published by BeechatNetworkSystemsLtd (reticulum, Reticulum-rs,
 kaonic-*, rns-vpn-rs, rns-tun-rs, kaonic-android) is a dependency of this
-project, directly or transitively. The Reticulum protocol is reimplemented
-from the public specification and the python-rns reference. See ROADMAP.md
-for the rationale.
+project, directly or transitively.
+
+This is a positioning decision, not a licensing one: those crates are
+permissively licensed and could legally be used. That stack is developed
+alongside tactical mesh hardware — the same vendor publishes the Kaonic radio
+crates and an interface for them — and the ecosystem around it carries MAVLink
+and ATAK/CoT integrations. Min is a messenger for civilians and does not want
+its users' phones relaying command-and-control traffic on a shared stack.
+Accordingly Min carries no Beechat code, implements no interface to their
+hardware, and sends no patches to their projects. The Reticulum protocol
+itself is reimplemented from the public specification and the python-rns
+reference. Full reasoning: docs/threat-model-and-defense-layers.md.
