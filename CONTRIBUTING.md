@@ -30,8 +30,12 @@ Install the hooks once:
 scripts/install-hooks.sh   # sets core.hooksPath to the versioned .githooks/
 ```
 
-`pre-commit` checks formatting only — it compiles nothing and costs about a
-second. `pre-push` runs the full Rust gate; since the project has no remote yet
+`pre-commit` runs `scripts/gate.sh fast`: formatting, plus a check that every
+`mod X;` has its file **in the git index**. Neither compiles anything. That
+second check exists because this project commits with explicit paths (the git
+index is shared across worktrees), and `git commit -- <path>` will happily
+leave a newly created file untracked — a module declaration then builds fine
+on your disk and breaks every fresh clone. It has happened. `pre-push` runs the full Rust gate; since the project has no remote yet
 (a deliberate decision, see `ROADMAP.md`), that hook is dormant for now, so run
 `scripts/gate.sh rust` yourself before calling work done.
 

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Cheap check on every commit: formatting only. It compiles nothing, so it
-# costs about a second and catches the gate failure that happens most often.
+# Cheap checks on every commit: formatting, plus every `mod X;` having a file
+# in the index. Neither compiles anything, together about a second. These are
+# the two failures that happen most often — and the module one specifically
+# guards the discipline this project relies on: `git commit -- <explicit
+# paths>` will happily leave a brand-new file untracked.
 #
 # The heavy half (clippy + workspace tests) runs in pre-push. Run it yourself
 # with `scripts/gate.sh rust` before you consider work finished.
@@ -8,4 +11,4 @@
 # Skip once with `git commit --no-verify` when you genuinely need to.
 set -uo pipefail
 TREE="$(git rev-parse --show-toplevel)" || exit 0
-exec "$TREE/scripts/gate.sh" fmt
+exec "$TREE/scripts/gate.sh" fast

@@ -3,9 +3,11 @@
 # and what CI will eventually run are literally the same commands.
 #
 #   scripts/gate.sh fmt      formatting only            (seconds)
+#   scripts/gate.sh mods     every `mod X;` has a tracked file  (instant)
+#   scripts/gate.sh fast     fmt + mods — compiles nothing, ~1s
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo test --workspace
-#   scripts/gate.sh rust     all three, in that order   (default)
+#   scripts/gate.sh rust     all of the above, in that order   (default)
 #   scripts/gate.sh android  assembleDebug + unit tests + lintDebug
 #   scripts/gate.sh all      rust, then android
 #
@@ -45,6 +47,9 @@ step() {
 rust_fmt()    { step "cargo fmt --check"   cargo fmt --manifest-path "$MANIFEST" --all -- --check; }
 rust_clippy() { step "cargo clippy"        cargo clippy --manifest-path "$MANIFEST" --all-targets -- -D warnings; }
 rust_test()   { step "cargo test"          cargo test --manifest-path "$MANIFEST" --workspace; }
+# Checks the git INDEX, not the disk: a declared module whose file was never
+# `git add`ed builds fine locally and breaks every fresh clone.
+rust_mods()   { step "check-mods"           python3 "$TREE/scripts/check-mods.py"; }
 
 android_gate() {
   if [ ! -x "$TREE/android/gradlew" ]; then
@@ -82,12 +87,14 @@ android_gate() {
 
 case "$MODE" in
   fmt)     rust_fmt ;;
+  mods)    rust_mods ;;
+  fast)    rust_fmt && rust_mods ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
-  rust)    rust_fmt && rust_clippy && rust_test ;;
+  rust)    rust_fmt && rust_mods && rust_clippy && rust_test ;;
   android) android_gate ;;
-  all)     rust_fmt && rust_clippy && rust_test && android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|clippy|test|rust|android|all}" >&2; exit 2 ;;
+  all)     rust_fmt && rust_mods && rust_clippy && rust_test && android_gate ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|fast|clippy|test|rust|android|all}" >&2; exit 2 ;;
 esac
 RC=$?
 
