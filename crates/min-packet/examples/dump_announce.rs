@@ -11,6 +11,11 @@
 //! Используется в interop golden-test против reference python-rns
 //! (`tests/interop/verify_announce.py`). seeds в hex по 64 символа = 32 байта каждый.
 
+// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
+// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
+// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use min_identity::{Destination, PrivateIdentity};
 use min_packet::AnnouncePacket;
 

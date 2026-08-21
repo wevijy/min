@@ -18,3 +18,6 @@ sha2 = { workspace = true }  # ROSTER R-S1: roster_id = sha256(owner_pubkey||cre
 
 [dev-dependencies]
 hex = { workspace = true }
+
+[lints]
+workspace = true

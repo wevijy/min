@@ -18,12 +18,51 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.1"
+# Единственный источник версии ПРОДУКТА — отсюда её выводит и Android
+# (`android/app/build.gradle.kts`, см. `cargoVersion`). До 2026-08-21 здесь
+# стояло 0.0.1 с рождения проекта, пока Android независимо дошёл до 0.0.14 и
+# однажды поехал НАЗАД (0.4.0 → 0.0.7). Значение 0.0.15 выбрано не произвольно:
+# versionCode считается как major*10000 + minor*100 + patch, то есть даёт 15 —
+# на единицу выше установленного на устройствах 14. Поставить сюда 0.0.1
+# означало бы versionCode = 1, и Android отверг бы установку как даунгрейд.
+#
+# Что считать ломающим изменением (контракт — в CHANGELOG.md): MINOR поднимается,
+# когда ломается формат на проводе или схема БД, то есть когда два устройства на
+# разных minor могут не договориться. Rust-API крейтов внутренний и стабильности
+# не обещает — его изменения идут в PATCH.
+version = "0.0.15"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
 publish = false
 authors = ["Min project"]
+
+[workspace.lints.rust]
+# В боевом коде ровно ОДИН `unsafe` — FFI-вызов `libc::if_nametoindex`
+# (`min-transport/src/auto_iface/discovery.rs`), и он помечен точечным `allow`
+# с обоснованием. Смысл линта именно в этом: не «unsafe запрещён», а «каждый
+# его сайт назван вслух», и новый, добавленный не глядя, роняет гейт.
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+# Машинная версия правил дома из CONTRIBUTING.md. Раньше они жили только прозой
+# («No println! in library code», «never block the runtime»), а соблюдение
+# держалось вниманием автора. Замер 2026-08-21: все перечисленные дают НОЛЬ
+# нарушений в боевом библиотечном коде, поэтому включение не требует правок —
+# оно консервирует то, что и так верно.
+#
+# Уровень "warn", а не "deny": жёсткость даёт гейт через `-D warnings`, и
+# держать её в одном месте лучше, чем в двух.
+print_stdout = "warn"
+print_stderr = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+exit = "warn"
+mem_forget = "warn"
+# Дешёвая гигиена: ноль сайтов на момент включения (замерено).
+empty_drop = "warn"
+rc_mutex = "warn"
 
 [workspace.dependencies]
 # Cryptography

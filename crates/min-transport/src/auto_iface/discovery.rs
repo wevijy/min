@@ -85,6 +85,11 @@ pub struct DiscoveryHandle {
 
 /// `libc::if_nametoindex(3)` wrapper. Нужен потому что IPv6 multicast join работает
 /// с interface **index** (u32), а не именем.
+// ЕДИНСТВЕННЫЙ `unsafe` в боевом коде всего workspace'а. Workspace-линт
+// `unsafe_code` включён именно ради этого: не запретить, а обязать каждый сайт
+// назваться вслух — новый `unsafe`, добавленный не глядя, уронит гейт, а этот
+// снят адресно и с обоснованием ниже.
+#[allow(unsafe_code)]
 pub fn if_nametoindex(name: &str) -> io::Result<u32> {
     let c_name = std::ffi::CString::new(name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "interface name contains NUL"))?;

@@ -184,6 +184,9 @@ pub fn validate_pn_stamp(transient_data: &[u8], target_cost: u32) -> bool {
 }
 
 #[cfg(test)]
+// Печать в тесте — диагностика прогона, а не отладочный след в библиотеке;
+// workspace-линт print_stdout снят адресно на этот модуль.
+#[allow(clippy::print_stdout)]
 mod envelope_stamp_tests {
     use super::*;
     use min_crypto::propagation::{

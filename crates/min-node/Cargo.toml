@@ -47,3 +47,6 @@ min-path = { path = "../min-path" }
 serde_json = "1"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

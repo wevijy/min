@@ -15,6 +15,11 @@
 //! нужен `run_campaign` (медиана + разброс по seed'ам): собственный шум
 //! модели того же порядка, что и типичная дельта правки.
 
+// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
+// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
+// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use std::fs;
 use std::io::{BufWriter, Write as _};
 use std::path::PathBuf;

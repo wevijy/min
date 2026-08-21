@@ -1,0 +1,15 @@
+# Файл короткий не из лаконичности, а потому что всё интересное в rustfmt —
+# nightly-only (wrap_comments, group_imports, imports_granularity,
+# normalize_comments, hex_literal_case), а toolchain проекта пинится на stable.
+# Проверено запуском: stable выдаёт «unstable features are only available in
+# nightly channel» и молча их игнорирует.
+#
+# max_width не трогаем: замер длин строк в crates/*/src даёт p99 = 92 при
+# дефолте 100, то есть правка означала бы переформатирование дерева ради нуля.
+
+edition = "2021"
+
+# Прибивает стиль форматирования к редакции 2021. Без этого переезд на новую
+# редакцию переформатировал бы дерево одним махом, смешав механическую правку с
+# содержательной в одном диффе.
+style_edition = "2021"

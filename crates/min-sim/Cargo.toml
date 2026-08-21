@@ -43,3 +43,6 @@ name = "run_scenario"
 
 [[example]]
 name = "run_campaign"
+
+[lints]
+workspace = true

@@ -12,6 +12,11 @@
 //! Все промежуточные значения выводятся для cross-test'а с
 //! `tests/interop/verify_link_proof.py`.
 
+// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
+// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
+// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use min_crypto::derive_session_key;
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_packet::link::{

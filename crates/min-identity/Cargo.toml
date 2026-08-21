@@ -22,3 +22,6 @@ ml-dsa = { version = "0.1.1", features = ["zeroize"] }
 
 [dev-dependencies]
 hex = { workspace = true }
+
+[lints]
+workspace = true

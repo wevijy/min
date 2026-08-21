@@ -15,6 +15,11 @@
 //! Прогоны независимы (свой рантайм, свой store, свои узлы), поэтому идут
 //! параллельно — `--jobs`.
 
+// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
+// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
+// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};

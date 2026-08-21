@@ -15,11 +15,47 @@ val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) FileInputStream(keystorePropsFile).use { load(it) }
 }
 
-// versionCode/Name из единого источника, переопределяемы CI через
-// -PversionCode=N -PversionName=x.y.z. Схема: versionCode монотонно растёт
-// (Play отвергает дубликат), versionName = semver + фаза.
-val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 14
-val appVersionName = (project.findProperty("versionName") as String?) ?: "0.0.14-groupwire"
+// VERSION-DRIFT: единственный источник версии продукта — `[workspace.package]
+// version` в корневом Cargo.toml. Тот же приём, что `rustAddressLen` ниже, и по
+// той же причине: пока номер стоял здесь литералом, Android ушёл на 0.0.14, Cargo
+// остался на 0.0.1, и однажды версия поехала назад (0.4.0 → 0.0.7).
+//
+// Не нашли версию ⇒ падаем на конфигурации, а не собираем APK по молчаливо
+// устаревшему литералу.
+val cargoVersion: String = run {
+    val src = rootProject.projectDir.parentFile.resolve("Cargo.toml")
+    // Закрывающая кавычка записана классом ["], а не литералом: raw-строка,
+    // оканчивающаяся кавычкой, даёт """" — валидно, но читается как опечатка.
+    Regex("""^version\s*=\s*["](\d+)\.(\d+)\.(\d+)["]""", RegexOption.MULTILINE)
+        .find(src.readText())
+        ?.let { "${it.groupValues[1]}.${it.groupValues[2]}.${it.groupValues[3]}" }
+        ?: throw GradleException(
+            "VERSION-DRIFT: version не найден в ${src.path}. " +
+                "Секцию [workspace.package] переименовали/переместили — почини " +
+                "этот парсер, иначе версия APK снова разъедется с Rust молча.",
+        )
+}
+
+// versionCode монотонно растёт вместе с semver (Play отвергает дубликат) и
+// стабилен между ветками — в отличие от счётчика сборок. Схема
+// major*10000 + minor*100 + patch: для 0.0.15 даёт 15, то есть на единицу выше
+// уже установленного на устройствах 14. Разряды по 100 на minor/patch — потолок
+// схемы, дальше 99 не считает; при подходе к нему менять схему, а не молча
+// переполнять.
+val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull()
+    ?: cargoVersion.split(".").map(String::toInt).let { (maj, min, pat) ->
+        require(min < 100 && pat < 100) {
+            "VERSION-DRIFT: minor/patch ≥ 100 не помещаются в схему versionCode " +
+                "(major*10000 + minor*100 + patch), версия $cargoVersion"
+        }
+        maj * 10000 + min * 100 + pat
+    }
+
+// versionName = чистый semver. Кодовое имя фазы («-groupwire») убрано: по SemVer
+// суффикс через дефис означает ПРЕ-релиз, сортирующийся НИЖЕ той же версии без
+// него — обратное задуманному. Роль «отличить, что стоит на телефоне» уже
+// выполняет BuildConfig.GIT_SHA ниже.
+val appVersionName = (project.findProperty("versionName") as String?) ?: cargoVersion
 
 // Короткий git-SHA в BuildConfig: позволяет отличать установленный билд в UI
 // (stale sideload неразличим по статичному versionCode). Считается на этапе

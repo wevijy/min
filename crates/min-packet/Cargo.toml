@@ -19,3 +19,6 @@ rmp = { workspace = true }
 hex = { workspace = true }
 min-crypto = { path = "../min-crypto" }
 serde_json = "1"
+
+[lints]
+workspace = true

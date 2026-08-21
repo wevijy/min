@@ -12,6 +12,11 @@
 //! Python-скрипт `tests/interop/verify_with_rns.py` парсит этот вывод и сверяет
 //! хеши с тем, что выдаёт reference `python-rns`.
 
+// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
+// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
+// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use min_identity::{Destination, PrivateIdentity};
 
 fn main() {

@@ -10,3 +10,6 @@ authors.workspace = true
 [dependencies]
 min-identity = { path = "../min-identity" }
 min-packet = { path = "../min-packet" }
+
+[lints]
+workspace = true

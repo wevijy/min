@@ -34,6 +34,11 @@
 //! Honest-boundary: меряется провод, а не эфир. Тайминги, порядок отправки и
 //! радио-отпечаток интерфейса — вне этого инструмента.
 
+// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
+// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
+// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::GroupRegistry;
 use min_packet::{DataPacket, CONTEXT_NONE};

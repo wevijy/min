@@ -1,0 +1,28 @@
+# https://editorconfig.org
+#
+# Замер 2026-08-21: в дереве ноль файлов с ведущим табом, то есть файл ничего не
+# чинит — он консервирует уже достигнутое, чтобы редактор соавтора не разъехался
+# с деревом молча. Цена нулевая, польза появляется в момент первого контрибьютора.
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{rs,kt,kts,java,py,sql}]
+indent_size = 4
+
+[*.{yml,yaml,json,toml}]
+indent_size = 2
+
+[*.md]
+# Два пробела в конце строки — это перенос строки в Markdown, а не мусор.
+trim_trailing_whitespace = false
+
+[Makefile]
+indent_style = tab

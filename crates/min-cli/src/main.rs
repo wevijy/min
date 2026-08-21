@@ -8,6 +8,11 @@
 //! - `run` — длинноживущий процесс: announce + listen + decrypt incoming LXMF.
 //! - `send` — однократная отправка LXMF-сообщения к destination.
 
+// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
+// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
+// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

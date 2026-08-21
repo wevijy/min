@@ -4,6 +4,11 @@
 //!   encrypt --recipient-priv-hex <128> --plaintext-hex <hex>  -> envelope_hex=<hex>
 //!   decrypt --my-priv-hex <128> --envelope-hex <hex>          -> plaintext_hex=<hex>
 
+// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
+// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
+// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use min_crypto::{decrypt as id_decrypt, encrypt as id_encrypt};
 use min_identity::PrivateIdentity;
 
