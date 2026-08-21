@@ -31,7 +31,8 @@ scripts/install-hooks.sh   # sets core.hooksPath to the versioned .githooks/
 ```
 
 `pre-commit` runs `scripts/gate.sh fast`: formatting, plus a check that every
-`mod X;` has its file **in the git index**. Neither compiles anything. That
+`mod X;` has its file **in the git index**. Neither compiles anything —
+measured at about 1.8 seconds together. That
 second check exists because this project commits with explicit paths (the git
 index is shared across worktrees), and `git commit -- <path>` will happily
 leave a newly created file untracked — a module declaration then builds fine

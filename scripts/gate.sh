@@ -4,7 +4,7 @@
 #
 #   scripts/gate.sh fmt      formatting only            (seconds)
 #   scripts/gate.sh mods     every `mod X;` has a tracked file  (instant)
-#   scripts/gate.sh fast     fmt + mods — compiles nothing, ~1s
+#   scripts/gate.sh fast     fmt + mods — compiles nothing, ~1.8s measured
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo test --workspace
 #   scripts/gate.sh rust     all of the above, in that order   (default)
