@@ -1502,6 +1502,207 @@ fn build_mls_add_burst_anchored_golden_bytes() {
     );
 }
 
+/// Независимый читатель msgpack: ровно столько спецификации, сколько нужно,
+/// чтобы пройти кадр, и **ни одного вызова наших декодеров**.
+///
+/// Зачем он есть. Golden-тест выше пинит длину и SHA-256 wire'а, а форму
+/// проверяет через `parse` — то есть наш же `extract_min_fields` оказывается
+/// одновременно и проверяемым, и проверяющим. Такой тест ловит регрессию
+/// («байты не те, что вчера»), но не ловит согласованную ошибку: если бы
+/// кодер и декодер разошлись с msgpack одинаково, оба молчали бы. Кросс-теста
+/// против python-LXMF тут быть не может — ключей `min:*` в upstream нет по
+/// построению, — поэтому круг размыкается вторым, независимым чтением.
+struct RawMsgpack<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> RawMsgpack<'a> {
+    fn byte(&mut self) -> u8 {
+        let v = self.b[self.i];
+        self.i += 1;
+        v
+    }
+
+    fn be(&mut self, n: usize) -> usize {
+        let mut v = 0usize;
+        for _ in 0..n {
+            v = (v << 8) | self.byte() as usize;
+        }
+        v
+    }
+
+    fn array_len(&mut self) -> usize {
+        match self.byte() {
+            t @ 0x90..=0x9f => (t & 0x0f) as usize,
+            0xdc => self.be(2),
+            0xdd => self.be(4),
+            t => panic!("ожидался array, встретился тег {t:#04x}"),
+        }
+    }
+
+    fn map_len(&mut self) -> usize {
+        match self.byte() {
+            t @ 0x80..=0x8f => (t & 0x0f) as usize,
+            0xde => self.be(2),
+            0xdf => self.be(4),
+            t => panic!("ожидался map, встретился тег {t:#04x}"),
+        }
+    }
+
+    fn str(&mut self) -> String {
+        let n = match self.byte() {
+            t @ 0xa0..=0xbf => (t & 0x1f) as usize,
+            0xd9 => self.be(1),
+            0xda => self.be(2),
+            0xdb => self.be(4),
+            t => panic!("ожидался str, встретился тег {t:#04x}"),
+        };
+        let s = String::from_utf8(self.b[self.i..self.i + n].to_vec()).expect("utf-8");
+        self.i += n;
+        s
+    }
+
+    fn bin(&mut self) -> &'a [u8] {
+        let n = match self.byte() {
+            0xc4 => self.be(1),
+            0xc5 => self.be(2),
+            0xc6 => self.be(4),
+            t => panic!("ожидался bin, встретился тег {t:#04x}"),
+        };
+        let s = &self.b[self.i..self.i + n];
+        self.i += n;
+        s
+    }
+
+    fn uint(&mut self) -> u64 {
+        match self.byte() {
+            t @ 0x00..=0x7f => t as u64,
+            0xcc => self.be(1) as u64,
+            0xcd => self.be(2) as u64,
+            0xce => self.be(4) as u64,
+            0xcf => self.be(8) as u64,
+            t => panic!("ожидался uint, встретился тег {t:#04x}"),
+        }
+    }
+
+    fn skip(&mut self) {
+        let t = self.byte();
+        match t {
+            0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2 | 0xc3 => {}
+            0xcc | 0xd0 => self.i += 1,
+            0xcd | 0xd1 => self.i += 2,
+            0xca | 0xce | 0xd2 => self.i += 4,
+            0xcb | 0xcf | 0xd3 => self.i += 8,
+            0xa0..=0xbf => self.i += (t & 0x1f) as usize,
+            0xd9 | 0xc4 => {
+                let n = self.be(1);
+                self.i += n;
+            }
+            0xda | 0xc5 => {
+                let n = self.be(2);
+                self.i += n;
+            }
+            0xdb | 0xc6 => {
+                let n = self.be(4);
+                self.i += n;
+            }
+            0x90..=0x9f => {
+                for _ in 0..(t & 0x0f) {
+                    self.skip();
+                }
+            }
+            0xdc => {
+                let n = self.be(2);
+                for _ in 0..n {
+                    self.skip();
+                }
+            }
+            0x80..=0x8f => {
+                for _ in 0..(t & 0x0f) * 2 {
+                    self.skip();
+                }
+            }
+            0xde => {
+                let n = self.be(2);
+                for _ in 0..n * 2 {
+                    self.skip();
+                }
+            }
+            t => panic!("skip: неподдержанный тег {t:#04x}"),
+        }
+    }
+}
+
+/// `GROUP-BURST-SORTS-RECIPIENTS`: форма кадра залпа, прочитанная **не нашим**
+/// парсером. Дополняет `build_mls_add_burst_anchored_golden_bytes`: тот пинит
+/// байты, этот — что байты означают именно то, что мы думаем.
+#[test]
+fn add_burst_wire_shape_read_independently() {
+    let owner = || min_identity::PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
+    let welcome: Vec<u8> = (0..300u32).map(|i| (i ^ 0x5A) as u8).collect();
+    let commit: Vec<u8> = (0..200u32).map(|i| (i ^ 0x3C) as u8).collect();
+    let group_id: Vec<u8> = (0..16u8).collect();
+    let target = [0x2Au8; DESTINATION_LEN];
+    let owner_pubkey = owner().public_hybrid_bytes();
+    let owner_sig = owner().sign(b"golden-anchor-msg");
+
+    let wire = build_mls_add_burst_anchored(
+        &owner(),
+        [0x11u8; DESTINATION_LEN],
+        42.0,
+        &target,
+        &welcome,
+        &group_id,
+        &commit,
+        &owner_pubkey,
+        &owner_sig,
+    );
+
+    // Шапка — фиксированной длины: dest ‖ src ‖ signature. Дальше payload.
+    let mut r = RawMsgpack {
+        b: &wire,
+        i: DESTINATION_LEN * 2 + SIGNATURE_LEN,
+    };
+
+    assert_eq!(
+        r.array_len(),
+        4,
+        "payload LXMF = [timestamp, title, content, fields]"
+    );
+    r.skip(); // timestamp
+    r.skip(); // title
+    r.skip(); // content
+
+    // fields: единственный ключ 0xFD, значение — meta-map.
+    assert_eq!(r.map_len(), 1, "у залпа нет ни вложений, ни картинки");
+    assert_eq!(r.uint(), 0xFD, "field-id пользовательской меты");
+
+    // Три ключа и их порядок — тот же red-line, что пинится байтами выше,
+    // но прочитанный из структуры, а не поиском подстроки по проводу.
+    assert_eq!(r.map_len(), 3, "ровно три поля и ничего больше");
+
+    assert_eq!(r.str(), MIN_MLS_COMMIT_KEY);
+    assert_eq!(r.bin(), commit.as_slice(), "commit едет одним bin");
+
+    assert_eq!(r.str(), MIN_MLS_WELCOME_RELAY_KEY);
+    assert_eq!(r.array_len(), 3, "relay-тройка: target, welcome, group_id");
+    assert_eq!(r.bin(), &target[..]);
+    assert_eq!(r.bin(), welcome.as_slice());
+    assert_eq!(r.bin(), group_id.as_slice());
+
+    assert_eq!(r.str(), MIN_WELCOME_OWNER_SIG_KEY);
+    assert_eq!(r.array_len(), 2, "якорь: pubkey и подпись");
+    assert_eq!(r.bin(), owner_pubkey.as_slice());
+    assert_eq!(r.bin(), &owner_sig[..]);
+
+    assert_eq!(
+        r.i,
+        wire.len(),
+        "после меты на проводе не осталось ни байта"
+    );
+}
+
 /// MSGR-DELIVERY: ACK round-trip — хэш доезжает целым и подпись сходится.
 #[test]
 fn delivery_ack_roundtrip_and_signed() {
