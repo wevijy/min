@@ -32,13 +32,17 @@ are inherently reachable), and the deliberate limitations documented in
 Min is **not audited**. Several weaknesses are already known, documented, and
 tracked; reporting them again is not useful, but improving on the analysis is:
 
-- **Group traffic is distinguishable from one-to-one traffic by packet size
-  alone**, with no key material needed. Encryption does not fix this — the
-  stream cipher preserves length and there is no padding. Tracked as
-  `GROUP-META-SIZE-CLASS-VISIBLE`.
-- **An add-member burst sorts its recipients**: a new member receives one
-  packet, an existing member receives two, so a relay can infer who is who.
-  Tracked as `GROUP-BURST-SORTS-RECIPIENTS`.
+- **Group traffic is distinguishable from one-to-one traffic, and this is
+  accepted for v1.** A relay can tell the two apart without any key material
+  and without measuring a single length: the frame class sits in bits 2-3 of
+  the flags byte — byte `[0]` of every packet — where a conversation is
+  `(Link, CONTEXT_RATCHET)` and group metadata is `(Single, CONTEXT_NONE)`.
+  What a relay learns is only that a conversation is a group one; it does not
+  learn the members, the group id, or any content. Padding cannot fix this (it
+  can only lengthen a packet and does not touch byte `[0]`); the fix is to move
+  group metadata onto Resource-over-Link, measured at roughly 14× the packet
+  count for a six-member group, which is deferred until there is a way to
+  measure what that buys. Tracked as `GROUP-META-SIZE-CLASS-VISIBLE`.
 - **The live handshake is authenticated classically.** ML-DSA-65 is verified on
   static material (contact cards, PQ bundles) but is not on the automatic Link
   path. Post-quantum resistance for 1:1 comes from PQXDH → MLS and the offline
@@ -55,6 +59,11 @@ None yet. There has been no release; only `main` is maintained.
 ---
 
 ## По-русски
+
+Отдельно: то, что групповой трафик отличим от личного, — **принятое
+ограничение v1**, а не недосмотр. Признак лежит в байте `[0]` каждого пакета
+(класс кадра), длина тут вторична. Релей узнаёт только «переписка групповая»;
+ни участников, ни идентификатора группы, ни содержимого он не видит.
 
 **Не открывайте публичный issue по проблеме безопасности.** После публикации
 репозитория пользуйтесь приватным каналом GitHub (Security → Report a

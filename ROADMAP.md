@@ -53,11 +53,15 @@ in the loop.*
    transport enabled the node never starts, and a sent message is stored
    nowhere at all while the UI promises it will go later. This is the one
    blocking defect that loses user data; it goes first.
-2. **`GROUP-META-SIZE-CLASS-VISIBLE` (P2).** Move group metadata onto
-   Resource-over-Link so packet size stops announcing that a conversation is a
-   group.
-3. **`GROUP-BURST-SORTS-RECIPIENTS` (P2).** Merge the Commit with the
-   welcome relay so a burst stops telling a relay who is new and who is not.
+2. ~~**`GROUP-BURST-SORTS-RECIPIENTS`**~~ — **done.** An add-member burst now
+   sends every recipient the same payload, so the role is read by the
+   recipient rather than inferred by an observer from packet counts.
+3. **`GROUP-META-SIZE-CLASS-VISIBLE` — accepted for v1**, not fixed. A relay
+   can still tell group traffic from one-to-one traffic, by the frame class in
+   byte `[0]` rather than by length. Moving group metadata onto
+   Resource-over-Link costs roughly 14× the packets for a six-member group,
+   and there is currently no way to measure what that buys — the simulator
+   cannot express groups. Revisited after `SIM-GROUP-SCENE`.
 4. **Bench acceptance** — the scenario list from the v1 cut, run by a human on
    two devices plus a node.
 5. **`UI-TELEGRAM-POLISH-V1`** — a deliberate final pass over the screens,
