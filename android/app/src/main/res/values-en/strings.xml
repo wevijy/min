@@ -552,4 +552,12 @@
     <string name="about_license_sqlite">SQLite — public domain.</string>
     <string name="about_license_bzip2">libbz2-rs-sys — © Julian Seward and contributors. bzip2-1.0.6 licence (BSD-style).</string>
     <string name="about_license_manual">This list is maintained by hand and may lag behind the build.</string>
+    <string name="verify_title">Security verification</string>
+    <string name="verify_loading">Loading identity…</string>
+    <string name="verify_error">Error: %1$s</string>
+    <string name="verify_instruction">Compare this number with the other person over a trusted channel (in person or by call). If it matches, end-to-end encryption is confirmed and no key has been substituted.</string>
+    <string name="verify_bad_hash">— malformed hash —</string>
+    <string name="verify_qr_hint">Your QR — have the other person scan it when you meet in person (this confirms the contact automatically):</string>
+    <string name="verify_mark_verified">Mark as verified</string>
+    <string name="verify_mark_verified_sub">After you have compared the number by hand</string>
 </resources>

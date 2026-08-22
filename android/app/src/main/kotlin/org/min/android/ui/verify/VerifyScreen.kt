@@ -25,11 +25,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.min.android.R
 import org.min.android.SafetyNumber
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.QrImage
@@ -69,13 +71,13 @@ fun VerifyScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         ScreenHeader(
-            title = "Сверка безопасности",
+            title = stringResource(R.string.verify_title),
             subtitle = peerName,
             onBack = onBack,
         )
         when (val s = state) {
-            is VerifyUi.Loading -> Centered("Загрузка identity…")
-            is VerifyUi.Error -> Centered("Ошибка: ${s.message}")
+            is VerifyUi.Loading -> Centered(stringResource(R.string.verify_loading))
+            is VerifyUi.Error -> Centered(stringResource(R.string.verify_error, s.message))
             is VerifyUi.Ready -> {
                 val number = rememberSafetyNumber(s.ownDestHashHex, peerHashHex)
                 Column(
@@ -85,9 +87,7 @@ fun VerifyScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     Text(
-                        "Сверьте это число с собеседником по доверенному каналу " +
-                            "(личная встреча или звонок). Совпало — сквозное " +
-                            "шифрование подтверждено, подмены ключа нет.",
+                        stringResource(R.string.verify_instruction),
                         color = MaterialTheme.minColors.text2,
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -98,7 +98,7 @@ fun VerifyScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            number ?: "— некорректный hash —",
+                            number ?: stringResource(R.string.verify_bad_hash),
                             color = MaterialTheme.colorScheme.onSurface,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 20.sp,
@@ -110,8 +110,7 @@ fun VerifyScreen(
                     }
                     Spacer(Modifier.height(20.dp))
                     Text(
-                        "Ваш QR — пусть собеседник отсканирует при личной " +
-                            "встрече (это подтвердит контакт автоматически):",
+                        stringResource(R.string.verify_qr_hint),
                         color = MaterialTheme.minColors.text2,
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -130,12 +129,12 @@ fun VerifyScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Отметить проверенным",
+                                stringResource(R.string.verify_mark_verified),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.bodyLarge,
                             )
                             Text(
-                                "После успешной сверки числа вручную",
+                                stringResource(R.string.verify_mark_verified_sub),
                                 color = MaterialTheme.minColors.text2,
                                 style = MaterialTheme.typography.labelMedium,
                             )

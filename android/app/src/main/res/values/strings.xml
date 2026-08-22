@@ -557,4 +557,13 @@
     <string name="about_license_sqlite">SQLite — общественное достояние (public domain).</string>
     <string name="about_license_bzip2">libbz2-rs-sys — © Julian Seward и участники проекта. Лицензия bzip2-1.0.6 (в стиле BSD).</string>
     <string name="about_license_manual">Список ведётся вручную и может отставать от состава сборки.</string>
+    <!-- UI-HARDCODED-RU-STRINGS: экран сверки говорил по-русски в любой локали. -->
+    <string name="verify_title">Сверка безопасности</string>
+    <string name="verify_loading">Загрузка identity…</string>
+    <string name="verify_error">Ошибка: %1$s</string>
+    <string name="verify_instruction">Сверьте это число с собеседником по доверенному каналу (личная встреча или звонок). Совпало — сквозное шифрование подтверждено, подмены ключа нет.</string>
+    <string name="verify_bad_hash">— некорректный hash —</string>
+    <string name="verify_qr_hint">Ваш QR — пусть собеседник отсканирует при личной встрече (это подтвердит контакт автоматически):</string>
+    <string name="verify_mark_verified">Отметить проверенным</string>
+    <string name="verify_mark_verified_sub">После успешной сверки числа вручную</string>
 </resources>
