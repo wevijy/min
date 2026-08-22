@@ -429,7 +429,11 @@ async fn run_client(
 
     // Initial self-announce при подключении: handshake-like, чтобы peer мог
     // нам сразу слать LXMF без ожидания periodic-цикла.
-    let initial_announce = build_self_announce(&me, identity_name.as_bytes(), &my_lxmf_dest);
+    let initial_announce = build_self_announce(
+        &me,
+        &min_node::profile::encode(&identity_name, "", None),
+        &my_lxmf_dest,
+    );
     client
         .send_announce(&initial_announce)
         .await
@@ -525,7 +529,11 @@ async fn run_client(
         }
 
         if last_announce.elapsed() >= self_announce_interval {
-            let announce = build_self_announce(&me, identity_name.as_bytes(), &my_lxmf_dest);
+            let announce = build_self_announce(
+                &me,
+                &min_node::profile::encode(&identity_name, "", None),
+                &my_lxmf_dest,
+            );
             if let Err(e) = client.send_announce(&announce).await {
                 warn!(error = %e, "re-announce failed");
             } else {
@@ -763,7 +771,11 @@ async fn link_initiator(
     // Сразу шлём свой identity announce — responder должен знать кто мы для будущего обмена.
     // (Здесь не критично для самого handshake — proof валидируется через --to-pub, не наш.)
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])?;
-    let initial_announce = build_self_announce(&me, identity_name.as_bytes(), &my_lxmf_dest);
+    let initial_announce = build_self_announce(
+        &me,
+        &min_node::profile::encode(&identity_name, "", None),
+        &my_lxmf_dest,
+    );
     client.send_announce(&initial_announce).await.ok();
     tokio::time::sleep(Duration::from_millis(500)).await;
 

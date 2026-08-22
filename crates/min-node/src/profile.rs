@@ -28,8 +28,10 @@ const PROFILE_V1: u8 = 0x01;
 const PROFILE_V2: u8 = 0x02;
 
 /// Верхняя граница display-name в байтах: обрезка по char-boundary на отправке
-/// ([`encode`]) и на приёме в legacy-ветке [`decode`] — единственной, где имя не
-/// обрамлено собственной длиной.
+/// ([`encode`]) и на ВСЕХ приёмных ветках ([`decode`], v1 и v2).
+/// `PROFILE-V2-NAME-NO-RX-CAP`: раньше потолок стоял только на отправке и в
+/// legacy-ветке, поэтому чужое имя в v1/v2 доезжало до ≈508 Б — наш декодер
+/// был снисходительнее нашего же формата.
 const MAX_NAME_BYTES: usize = 128;
 
 /// Верхняя граница статуса в байтах (аналогично [`MAX_NAME_BYTES`]).
@@ -155,11 +157,13 @@ pub fn decode(app_data: &[u8]) -> Profile {
     // её уже ограничил, но своим форматом эта ветка отвечает сама — `decode`
     // публична и зовётся по сырым чужим байтам.
     //
-    // Ветки v1/v2 остаются без обрезки СОЗНАТЕЛЬНО: там имя обрамлено
-    // `read_field`, то есть ограничено буфером (после приёмного потолка — 508 Б),
-    // и это граница памяти, а не `MAX_NAME_BYTES`. Пир с длинным именем в v2
-    // покажется в списке контактов длиннее нашего же лимита — вопрос UI, не DoS;
-    // выносится отдельной строкой, а не чинится попутно.
+    // `PROFILE-V2-NAME-NO-RX-CAP` (та самая «отдельная строка»): ветки v1/v2
+    // теперь режут теми же потолками. Прежний довод «там имя обрамлено
+    // `read_field`, значит ограничено буфером» верен как утверждение о памяти,
+    // но потолок нужен не против DoS: `MAX_NAME_BYTES` — это граница НАШЕГО
+    // формата, и принимать значение, которого наш же кодировщик никогда не
+    // произведёт, значит требовать кап от каждого потребителя по отдельности
+    // (Android-список, CLI, будущий веб) — то есть тот же кап в N местах.
     let lossy = String::from_utf8_lossy(app_data);
     Profile {
         name: truncate_bytes(&lossy, MAX_NAME_BYTES).to_owned(),
@@ -179,8 +183,8 @@ fn decode_v1(body: &[u8]) -> Option<Profile> {
         return None;
     }
     Some(Profile {
-        name: String::from_utf8_lossy(name).into_owned(),
-        status: String::from_utf8_lossy(status).into_owned(),
+        name: capped_name(name),
+        status: capped_status(status),
         mlkem_prekey: None,
     })
 }
@@ -202,10 +206,22 @@ fn decode_v2(body: &[u8]) -> Option<Profile> {
         _ => None,
     };
     Some(Profile {
-        name: String::from_utf8_lossy(name).into_owned(),
-        status: String::from_utf8_lossy(status).into_owned(),
+        name: capped_name(name),
+        status: capped_status(status),
         mlkem_prekey,
     })
+}
+
+/// Чужие байты → строка под нашим потолком. Обрезка по char-boundary, поэтому
+/// многобайтовый символ не рвётся пополам (иначе `from_utf8_lossy` подставил бы
+/// U+FFFD и «обрезка» меняла бы последний видимый символ).
+fn capped_name(raw: &[u8]) -> String {
+    truncate_bytes(&String::from_utf8_lossy(raw), MAX_NAME_BYTES).to_owned()
+}
+
+/// Зеркало [`capped_name`] для статуса.
+fn capped_status(raw: &[u8]) -> String {
+    truncate_bytes(&String::from_utf8_lossy(raw), MAX_STATUS_BYTES).to_owned()
 }
 
 /// Прочитать `[u16 len BE][len bytes]` из `buf` начиная с `*cursor`,
@@ -337,6 +353,84 @@ mod tests {
     /// Legacy-ветка обрезает имя тем же потолком, что и отправка. До правки она
     /// делала `from_utf8_lossy` по ВСЕМУ чужому буферу: «именем контакта»
     /// становилось всё, что пролезло в announce (а пролезало 64 КиБ).
+    /// Собрать тело профиля РУКАМИ, минуя [`encode`]: он режет на отправке,
+    /// поэтому через него переросшее имя не выразить. Ровно так его и пришлёт
+    /// чужой узел с другой реализацией.
+    fn handmade(tag: u8, name: &[u8], status: &[u8], prekey: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        for f in [name, status, prekey] {
+            out.extend_from_slice(&(f.len() as u16).to_be_bytes());
+            out.extend_from_slice(f);
+        }
+        if tag == PROFILE_V1 {
+            out.truncate(1 + 2 + name.len() + 2 + status.len());
+        }
+        out
+    }
+
+    /// `PROFILE-V2-NAME-NO-RX-CAP`: имя из чужого v2 обязано резаться тем же
+    /// потолком, что и на отправке. До правки сюда доезжало ≈508 Б.
+    #[test]
+    fn v2_name_and_status_are_capped_on_receive() {
+        let long_name = "n".repeat(500);
+        let long_status = "s".repeat(500);
+        let raw = handmade(
+            PROFILE_V2,
+            long_name.as_bytes(),
+            long_status.as_bytes(),
+            &[],
+        );
+
+        let p = decode(&raw);
+        assert_eq!(
+            p.name.len(),
+            MAX_NAME_BYTES,
+            "имя обязано быть под потолком"
+        );
+        assert_eq!(p.status.len(), MAX_STATUS_BYTES, "статус — тоже");
+    }
+
+    /// Тот же потолок на v1-ветке: класс общий, сайтов два.
+    #[test]
+    fn v1_name_and_status_are_capped_on_receive() {
+        let raw = handmade(
+            PROFILE_V1,
+            "n".repeat(400).as_bytes(),
+            "s".repeat(400).as_bytes(),
+            &[],
+        );
+        let p = decode(&raw);
+        assert_eq!(p.name.len(), MAX_NAME_BYTES);
+        assert_eq!(p.status.len(), MAX_STATUS_BYTES);
+    }
+
+    /// Контрольная рука: кап не должен трогать нормальные значения. Без неё
+    /// «режем всё до нуля» прошло бы тесты выше.
+    #[test]
+    fn short_name_survives_the_receive_cap_untouched() {
+        let raw = handmade(PROFILE_V2, "алиса".as_bytes(), "на связи".as_bytes(), &[]);
+        let p = decode(&raw);
+        assert_eq!(p.name, "алиса");
+        assert_eq!(p.status, "на связи");
+    }
+
+    /// Обрезка чужого имени обязана резать по char-boundary: иначе последний
+    /// многобайтовый символ превратился бы в U+FFFD, то есть кап МЕНЯЛ бы
+    /// видимое имя, а не укорачивал его.
+    #[test]
+    fn receive_cap_does_not_split_a_multibyte_char() {
+        // «я» = 2 байта; 100 штук = 200 Б > 128.
+        let raw = handmade(PROFILE_V2, "я".repeat(100).as_bytes(), b"", &[]);
+        let p = decode(&raw);
+        assert!(p.name.len() <= MAX_NAME_BYTES);
+        assert!(
+            !p.name.contains('\u{FFFD}'),
+            "обрезка порвала символ пополам: {:?}",
+            p.name
+        );
+        assert!(p.name.chars().all(|c| c == 'я'));
+    }
+
     #[test]
     fn legacy_fallback_name_is_capped_at_max_name_bytes() {
         let legacy = "я".repeat(200); // 400 Б сырого UTF-8 без тега
