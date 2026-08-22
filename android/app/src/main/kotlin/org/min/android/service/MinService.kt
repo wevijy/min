@@ -10,8 +10,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.IBinder
-import java.net.Inet6Address
-import java.net.NetworkInterface
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +34,7 @@ import org.min.android.ContactPrefs
 import org.min.android.ContactStore
 import org.min.android.MainActivity
 import org.min.android.MinApp
+import org.min.android.pickWifiInterface
 import org.min.android.PrefSealer
 import org.min.android.R
 import org.min.android.SealingContactPrefs
@@ -501,23 +500,6 @@ class MinService : Service() {
         }
         return START_STICKY
     }
-
-    /**
-     * FT-net4 bug-3: копия [NodeViewModel.pickWifiInterface] для reapply-пути —
-     * device не персистится (link-local меняется), деривим на месте.
-     * Первый up/non-loopback интерфейс с fe80::* (Wi-Fi `wlan*` приоритетно).
-     */
-    private fun pickWifiInterface(): String? = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && !it.isLoopback }
-            .filter { nif ->
-                nif.inetAddresses.toList()
-                    .any { it is Inet6Address && it.isLinkLocalAddress }
-            }
-            .sortedByDescending { it.name.startsWith("wlan") }
-            .firstOrNull()
-            ?.name
-    }.getOrNull()
 
     override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, this)
 

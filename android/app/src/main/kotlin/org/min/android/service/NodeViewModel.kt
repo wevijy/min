@@ -3,8 +3,6 @@ package org.min.android.service
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import java.net.Inet6Address
-import java.net.NetworkInterface
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -27,6 +25,7 @@ import org.min.android.GroupRole
 import org.min.android.GroupStore
 import org.min.android.InviteUri
 import org.min.android.MinApp
+import org.min.android.pickWifiInterface
 import org.min.android.PendingCreateName
 import org.min.android.PrefSealer
 import org.min.android.SealingContactPrefs
@@ -2568,19 +2567,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
         applyTransportIntent(wifi = wifi, ble = ble, tcpPeer = tcpPeer)
     }
-
-    /** Первый up/non-loopback интерфейс с fe80::* (Wi-Fi `wlan*` приоритетно). */
-    private fun pickWifiInterface(): String? = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && !it.isLoopback }
-            .filter { nif ->
-                nif.inetAddresses.toList()
-                    .any { it is Inet6Address && it.isLinkLocalAddress }
-            }
-            .sortedByDescending { it.name.startsWith("wlan") }
-            .firstOrNull()
-            ?.name
-    }.getOrNull()
 
     fun disconnect() {
         // ANDROID-TCP-CLIENT (additive): «отключить узел» = снять ТОЛЬКО TCP;
