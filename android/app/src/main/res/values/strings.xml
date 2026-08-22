@@ -547,4 +547,14 @@
     <string name="image_send_compressed">Отправить ужатое</string>
     <string name="image_send_original">Отправить оригинал</string>
     <string name="image_send_undecodable">Это не изображение — отправить нечего.</string>
+    <!-- LICENSE-ATTRIBUTION-IN-APP: BSD-3 требует воспроизводить copyright в
+         дистрибутиве, а раздаём мы APK — NOTICE в репозитории обязательство
+         не закрывает. -->
+    <string name="about_license_title">Лицензии</string>
+    <string name="about_license_app">Min распространяется под лицензией Apache 2.0.</string>
+    <string name="about_license_bundled">В приложение встроены сторонние библиотеки:</string>
+    <string name="about_license_zstd">libzstd 1.5.7 — © Meta Platforms, Inc. и участники проекта. Лицензия BSD-3-Clause.</string>
+    <string name="about_license_sqlite">SQLite — общественное достояние (public domain).</string>
+    <string name="about_license_bzip2">libbz2-rs-sys — © Julian Seward и участники проекта. Лицензия bzip2-1.0.6 (в стиле BSD).</string>
+    <string name="about_license_manual">Список ведётся вручную и может отставать от состава сборки.</string>
 </resources>

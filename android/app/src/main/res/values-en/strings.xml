@@ -545,4 +545,11 @@
     <string name="image_send_compressed">Send shrunk</string>
     <string name="image_send_original">Send original</string>
     <string name="image_send_undecodable">This is not an image — nothing to send.</string>
+    <string name="about_license_title">Licences</string>
+    <string name="about_license_app">Min is distributed under the Apache 2.0 licence.</string>
+    <string name="about_license_bundled">The following third-party libraries are built into this app:</string>
+    <string name="about_license_zstd">libzstd 1.5.7 — © Meta Platforms, Inc. and contributors. BSD-3-Clause licence.</string>
+    <string name="about_license_sqlite">SQLite — public domain.</string>
+    <string name="about_license_bzip2">libbz2-rs-sys — © Julian Seward and contributors. bzip2-1.0.6 licence (BSD-style).</string>
+    <string name="about_license_manual">This list is maintained by hand and may lag behind the build.</string>
 </resources>
