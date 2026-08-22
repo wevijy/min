@@ -1112,6 +1112,23 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun peerStatus(hash: String): String? = contactStore.cachedStatus(hash)
 
     /**
+     * ONBOARD-PQ-BOUND-NOT-IN-UI: подтянут ли постквантовый ключ пира.
+     *
+     * Читает store напрямую (`NodeApi.pqBinding`, синхронный read-only) —
+     * живой узел не нужен, как и для `history()`. Возвращает `null`, если
+     * identity ещё нет (онбординг не завершён) или чтение отказало: шапка
+     * тогда показывает связь, как и раньше. Молчание здесь честнее догадки —
+     * «не смогли прочитать» и «ключ не подтянут» это разные вещи, и вторая
+     * заставила бы человека ждать того, чего не будет.
+     */
+    fun pqBinding(hash: String): uniffi.min_ffi.PqBinding? {
+        val identity = getApplication<MinApp>().activeIdentity ?: return null
+        return runCatching {
+            getApplication<MinApp>().nodeApi.pqBinding(identity, hash)
+        }.getOrNull()
+    }
+
+    /**
      * SEC-15 TOFU: нужно ли подтверждение перед отправкой этому контакту.
      * `true` = контакт НЕ QR-верифицирован И пользователь ещё не подтверждал
      * отправку ему (одноразовый ack). Verified-контакт → `false` (диалога нет).

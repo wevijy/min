@@ -91,6 +91,12 @@ fun ChatScreen(
     // потому что она никому не адресована и обязана сохраняться даже когда
     // транспорт выключен и узел не запущен.
     val isSaved = peerHashHex.equals(ui.savedChatHash, ignoreCase = true)
+    // ONBOARD-PQ-BOUND-NOT-IN-UI: перечитываем на каждом новом announce —
+    // ключ пира подтягивается именно им, и без re-read подпись «ключ ещё
+    // подтягивается» висела бы после того, как он уже подтянулся.
+    val pqBinding = remember(peerHashHex, ui.nearby) {
+        if (isSaved) null else nodeVm.pqBinding(peerHashHex)
+    }
     // UI-REDESIGN M2: подписи date-pill разделителей.
     val todayStr = stringResource(R.string.chat_date_today)
     val yesterdayStr = stringResource(R.string.chat_date_yesterday)
@@ -271,6 +277,7 @@ fun ChatScreen(
             // человек не видит и чужой индикатор. Читается на каждой
             // перекомпозиции: настройка живёт на соседнем экране, и к
             // возвращению в чат значение уже новое.
+            pqBinding = pqBinding,
             isPeerTyping = peerTypingVisible(
                 enabled = MinApp.from(ctx).sendTypingMarkers,
                 peerIsTyping = peerHashHex in ui.typingPeers,
@@ -649,6 +656,9 @@ private fun ChatHeader(
     verified: Boolean,
     conn: ConnStatus,
     isPeerTyping: Boolean,
+    /// ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства с пиром.
+    /// `null` — ещё не читали (первый кадр) либо это «Избранное».
+    pqBinding: uniffi.min_ffi.PqBinding?,
     ttlSel: Int?,
     ttlMenuOpen: Boolean,
     onTtlMenuOpen: (Boolean) -> Unit,
@@ -720,6 +730,32 @@ private fun ChatHeader(
                     text = stringResource(R.string.chat_typing),
                     color = MaterialTheme.minColors.ok,
                     style = MaterialTheme.typography.labelMedium,
+                )
+            } else if (pqBinding != null && pqBinding != uniffi.min_ffi.PqBinding.BOUND) {
+                // ONBOARD-PQ-BOUND-NOT-IN-UI: пока PQ-ключ пира не подтянут,
+                // «онлайн/офлайн» — не та правда, которая человеку нужна.
+                // Узел может быть на связи, а письмо всё равно не уедет,
+                // потому что адресата мы ещё не знаем целиком. Поэтому
+                // ЗАМЕНЯЕМ строку связи, а не добавляем четвёртую: шапка и
+                // так трёхстрочная, и это её же правило (см. MSGR-TYPING).
+                //
+                // Два состояния разведены намеренно. CORE_ONLY — «само
+                // пройдёт, ждём бандл»; UNKNOWN — «ждать нечего, нужен его
+                // анонс». Свести их в одно значило бы соврать в одном из
+                // двух случаев, а именно на этой развилке человек решает,
+                // ждать ему или идти знакомиться заново.
+                Text(
+                    text = stringResource(
+                        if (pqBinding == uniffi.min_ffi.PqBinding.CORE_ONLY) {
+                            R.string.pq_core_only
+                        } else {
+                            R.string.pq_unknown
+                        },
+                    ),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             } else {
                 val statusColor = when (conn) {

@@ -567,4 +567,7 @@
     <string name="verify_mark_verified">Отметить проверенным</string>
     <string name="verify_mark_verified_sub">После успешной сверки числа вручную</string>
     <string name="msg_status_stored_on_node">На узле, адресат ещё не забрал</string>
+    <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
+    <string name="pq_core_only">Ключ ещё подтягивается — напишет, когда сойдёмся</string>
+    <string name="pq_unknown">Пока не знаем этот адрес — нужен его анонс</string>
 </resources>

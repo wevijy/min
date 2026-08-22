@@ -561,4 +561,6 @@
     <string name="verify_mark_verified">Mark as verified</string>
     <string name="verify_mark_verified_sub">After you have compared the number by hand</string>
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
+    <string name="pq_core_only">Key still arriving — will work once we meet</string>
+    <string name="pq_unknown">This address is unknown yet — waiting for its announce</string>
 </resources>
