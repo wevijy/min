@@ -276,6 +276,12 @@ pub struct SummaryJson {
     pub seed: u64,
     pub nodes: u32,
     pub duration_ms: u64,
+    /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: осмысленна ли доставка как
+    /// метрика этой сцены (см. [`crate::Scenario::delivery_is_metric`]).
+    /// Едет в сводку, чтобы потребитель не читал ноль зонда как провал сети.
+    /// Структура только сериализуется, поэтому дефолта не нужно: значение
+    /// всегда приходит из сценария.
+    pub delivery_is_metric: bool,
     pub node_meta: Vec<NodeMeta>,
     pub edges: Vec<EdgeMeta>,
     pub transport: TransportSummary,
@@ -431,6 +437,7 @@ mod tests {
             seed: 1,
             nodes: 2,
             duration_ms: 1000,
+            delivery_is_metric: true,
             node_meta: vec![NodeMeta {
                 id: 0,
                 dest_hash: "aa".into(),
@@ -468,6 +475,7 @@ mod tests {
             seed: 1,
             nodes: 1,
             duration_ms: 1000,
+            delivery_is_metric: true,
             node_meta: vec![],
             edges: vec![],
             transport: TransportSummary {
@@ -500,6 +508,7 @@ mod tests {
             seed: 1,
             nodes: 1,
             duration_ms: 1000,
+            delivery_is_metric: true,
             node_meta: vec![],
             edges: vec![],
             transport: TransportSummary {

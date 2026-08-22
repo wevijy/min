@@ -58,6 +58,7 @@ async fn announce_relays_across_line3() {
         propagation: None,
         known_peers: Vec::new(),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: 30_000,
         workload: Workload::None,
     };
@@ -111,6 +112,7 @@ async fn line3_relay_delivers_end_to_end() {
         propagation: None,
         known_peers: Vec::new(),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: 20_000,
         workload: Workload::Uniform {
             warmup_ms: 15_000,
@@ -186,6 +188,7 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
         propagation: None,
         known_peers: Vec::new(),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: 60_000,
         workload: Workload::None,
     };
@@ -289,6 +292,7 @@ async fn star4_all_to_one_via_hub() {
         propagation: None,
         known_peers: Vec::new(),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: 18_000,
         workload: Workload::Uniform {
             warmup_ms: 15_000,
@@ -345,6 +349,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
         propagation: None,
         known_peers: Vec::new(),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
     };
     let config_fn = |_: NodeId| fast_announce();
     let mut run = spawn_scenario(SpawnArgs {
@@ -464,6 +469,7 @@ async fn schedule_offline_online_cycles_announce_flow() {
         propagation: None,
         known_peers: Vec::new(),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
     };
     let config_fn = |_: NodeId| fast_announce();
     let mut run = spawn_scenario(SpawnArgs {
@@ -579,6 +585,7 @@ async fn same_seed_same_counts() {
             propagation: None,
             known_peers: Vec::new(),
             clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+            delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
             duration_ms: 20_000,
             workload: Workload::Uniform {
                 warmup_ms: 10_000,

@@ -116,6 +116,7 @@ pub use runner::{run_once, RunOnce, RunOnceArgs, TraceLevel};
 pub use scenario::{
     KnownPeer, LinkOverride, PairSelection, PropagationRoles, RateScaling, Scenario, ScenarioError,
     ScheduledAction, ScheduledEvent, Topology, Workload, DEFAULT_CLOCK_STEP_MS,
+    DEFAULT_DELIVERY_IS_METRIC,
 };
 pub use scenario_file::{
     load_scenario_str, load_scenario_value, set_toml_path, LoadedScenario, ScenarioFileError,

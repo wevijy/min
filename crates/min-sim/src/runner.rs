@@ -168,6 +168,7 @@ pub async fn run_once(args: RunOnceArgs<'_>) -> anyhow::Result<RunOnce> {
         seed: loaded.scenario.seed,
         nodes: loaded.scenario.nodes,
         duration_ms: loaded.scenario.duration_ms,
+        delivery_is_metric: loaded.scenario.delivery_is_metric,
         node_meta,
         edges,
         transport: TransportSummary::from_report(&report.transport),

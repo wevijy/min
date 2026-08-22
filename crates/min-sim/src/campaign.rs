@@ -104,7 +104,16 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
                 .saturating_sub(e2e.delivered)
                 .saturating_sub(e2e.failed) as f64,
         );
-        put("e2e.delivery_ratio", e2e.delivery_ratio);
+        // SIM-PROBE-NOT-A-RELIABILITY-SCENE: у зондов доставка 0.000 по
+        // постановке, и в сводке она стояла в одной колонке с настоящей —
+        // читалась как провал сети. Не отдаём числа вовсе: пустая клетка
+        // честнее нуля, которому нечего означать. Взамен — явный
+        // различитель, чтобы «нет числа» не спутали с «прогон не дал данных».
+        if summary.delivery_is_metric {
+            put("e2e.delivery_ratio", e2e.delivery_ratio);
+        } else {
+            put("e2e.delivery_not_a_metric", 1.0);
+        }
         if let Some(l) = e2e.latency {
             put("e2e.p50_ms", l.p50_ms as f64);
             put("e2e.p95_ms", l.p95_ms as f64);
@@ -486,6 +495,7 @@ mod tests {
             seed: 1,
             nodes: 4,
             duration_ms: 1000,
+            delivery_is_metric: true,
             node_meta: vec![],
             edges: vec![],
             transport: crate::trace::TransportSummary {
@@ -512,5 +522,67 @@ mod tests {
         assert_eq!(m["e2e.p95_ms"], 30.0);
         assert!(!m.contains_key("medium.busy_mean"), "без среды — нет ключа");
         assert_eq!(m["topology.mean_degree"], 0.0);
+    }
+
+    /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: у зонда доставки в сводке нет
+    /// вовсе, а вместо неё — явный различитель.
+    ///
+    /// Без различителя «нет ключа» неотличимо от «прогон не дал e2e-данных»,
+    /// и следующий читатель решит, что сцена сломалась. Пустая клетка честнее
+    /// нуля только вместе с объяснением, почему она пустая.
+    #[test]
+    fn probe_scene_reports_no_delivery_ratio_but_says_why() {
+        let mut summary = probe_summary();
+        summary.delivery_is_metric = false;
+        let m = metrics_of(&summary);
+        assert!(
+            !m.contains_key("e2e.delivery_ratio"),
+            "у зонда доставка 0.000 по постановке — числа быть не должно"
+        );
+        assert_eq!(m["e2e.delivery_not_a_metric"], 1.0);
+        // Остальные метрики зонда осмысленны и обязаны остаться: ради них
+        // сцена и существует.
+        assert_eq!(m["e2e.silent"], 6.0);
+        assert_eq!(m["e2e.p95_ms"], 30.0);
+    }
+
+    /// Контрфакт к предыдущему: та же сводка с поднятым флагом отдаёт
+    /// доставку как обычно. Без этой руки тест выше проходил бы и в случае,
+    /// если `delivery_ratio` перестал попадать в метрики вовсе.
+    #[test]
+    fn normal_scene_still_reports_delivery_ratio() {
+        let m = metrics_of(&probe_summary());
+        assert_eq!(m["e2e.delivery_ratio"], 0.9);
+        assert!(!m.contains_key("e2e.delivery_not_a_metric"));
+    }
+
+    fn probe_summary() -> SummaryJson {
+        SummaryJson {
+            schema_version: crate::trace::SCHEMA_VERSION,
+            name: "probe".into(),
+            seed: 1,
+            nodes: 4,
+            duration_ms: 1000,
+            delivery_is_metric: true,
+            node_meta: vec![],
+            edges: vec![],
+            transport: crate::trace::TransportSummary {
+                delivered: 10,
+                lost: 2,
+                bytes_on_wire: 100,
+                latency: None,
+                tx_by_ctx: Default::default(),
+                tx_relayed_by_ctx: Default::default(),
+            },
+            e2e: Some(crate::WorkloadReport {
+                sent: 100,
+                delivered: 90,
+                delivery_ratio: 0.9,
+                latency: crate::LatencyStats::from_samples(&[10, 20, 30]),
+                failed: 4,
+            }),
+            node_metrics: vec![],
+            medium: None,
+        }
     }
 }

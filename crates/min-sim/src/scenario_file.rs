@@ -60,6 +60,7 @@ use crate::net::NodeId;
 use crate::scenario::{
     KnownPeer, LinkOverride, PairSelection, PropagationRoles, RateScaling, Scenario, ScenarioError,
     ScheduledAction, ScheduledEvent, Topology, Workload, DEFAULT_CLOCK_STEP_MS,
+    DEFAULT_DELIVERY_IS_METRIC,
 };
 /// Версия схемы ВХОДНОГО файла сценария (`schema_version` в TOML).
 ///
@@ -127,6 +128,10 @@ struct ScenarioFileRepr {
     /// Контрфакт-рука «прибор до слайса» = `--set clock_step_ms=0`.
     #[serde(default)]
     clock_step_ms: Option<u64>,
+    /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: `false` у зондов, где ноль
+    /// доставки заложен постановкой (см. [`Scenario::delivery_is_metric`]).
+    #[serde(default)]
+    delivery_is_metric: Option<bool>,
     topology: TopologyRepr,
     #[serde(default)]
     link: LinkRepr,
@@ -727,6 +732,9 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         propagation,
         known_peers,
         clock_step_ms: repr.clock_step_ms.unwrap_or(DEFAULT_CLOCK_STEP_MS),
+        delivery_is_metric: repr
+            .delivery_is_metric
+            .unwrap_or(DEFAULT_DELIVERY_IS_METRIC),
     };
     scenario.validate()?;
 

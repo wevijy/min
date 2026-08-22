@@ -300,6 +300,10 @@ pub enum ScenarioError {
 /// остаются сопоставимыми со всей прежней историей замеров.
 pub const DEFAULT_CLOCK_STEP_MS: u64 = 0;
 
+/// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: по умолчанию доставка — метрика.
+/// Ложь ставят только зонды, где ноль доставки заложен постановкой.
+pub const DEFAULT_DELIVERY_IS_METRIC: bool = true;
+
 /// Дескриптор одного прогона симулятора.
 #[derive(Debug, Clone)]
 pub struct Scenario {
@@ -356,6 +360,22 @@ pub struct Scenario {
     /// (`--set clock_step_ms=1`), а не переписыванием прибора. Цена включения —
     /// +5% реального времени прогона и несопоставимость с прежними замерами.
     pub clock_step_ms: u64,
+    /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: считать ли доставку осмысленной
+    /// метрикой этой сцены. `false` — сцена измеряет что-то другое, и её
+    /// `delivery_ratio` читать нельзя.
+    ///
+    /// **Зачем флаг, а не «просто знать».** `scale_probe_ring` даёт доставку
+    /// **0.000 по постановке**: 400 узлов в кольце, ~100 хопов при бюджете
+    /// 120 с — сообщение физически не успевает, и не должно. Сцена меряет
+    /// CPU и память под флудом, а не надёжность. Но в сводке кампании её
+    /// ноль стоит в той же колонке, что и настоящая доставка остальных сцен,
+    /// и читается как провал сети. Это тот же класс, что «ноль без
+    /// различителя»: значение есть, а means-у него нет, и по нему делают
+    /// вывод.
+    ///
+    /// Флаг ставится в сценарии (`delivery_is_metric = false`), а не
+    /// выводится из имени: имя завтра поменяют, а постановка останется.
+    pub delivery_is_metric: bool,
 }
 
 impl Default for Scenario {
@@ -375,6 +395,7 @@ impl Default for Scenario {
             propagation: None,
             known_peers: Vec::new(),
             clock_step_ms: DEFAULT_CLOCK_STEP_MS,
+            delivery_is_metric: DEFAULT_DELIVERY_IS_METRIC,
         }
     }
 }
@@ -629,6 +650,7 @@ mod tests {
             propagation: None,
             known_peers: Vec::new(),
             clock_step_ms: DEFAULT_CLOCK_STEP_MS,
+            delivery_is_metric: DEFAULT_DELIVERY_IS_METRIC,
         }
     }
 
