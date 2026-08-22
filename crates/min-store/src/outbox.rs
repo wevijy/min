@@ -1188,11 +1188,20 @@ impl Store {
         // content sealed = НЕ NULL blob → `content IS NOT NULL` всё ещё
         // корректно исключает legacy <v3 (там content реально NULL).
         let raws: Vec<RawOutbox> = {
+            // HISTORY-OUTBOX-CAP-KEEPS-OLDEST: кап обязан оставлять СВЕЖЕЕ.
+            // Плоский `ORDER BY created_at_ms ASC LIMIT ?1` резал таблицу с
+            // другого конца, чем `inbox_list_lite` (`DESC`): при упёртом капе
+            // лента показывала первые сообщения переписки, а последние
+            // становились невидимыми. Внутренний срез берёт свежие, внешний
+            // возвращает их в документированном порядке «старые → новые» —
+            // контракт функции при этом не меняется.
             let mut stmt = self.conn.prepare(&format!(
-                "SELECT {OUTBOX_COLS} FROM outbox \
-                 WHERE content IS NOT NULL \
-                 ORDER BY created_at_ms ASC, id ASC \
-                 LIMIT ?1"
+                "SELECT * FROM ( \
+                     SELECT {OUTBOX_COLS} FROM outbox \
+                     WHERE content IS NOT NULL \
+                     ORDER BY created_at_ms DESC, id DESC \
+                     LIMIT ?1 \
+                 ) ORDER BY created_at_ms ASC, id ASC"
             ))?;
             let rows = stmt
                 .query_map(params![limit as i64], row_to_raw)?
@@ -1210,12 +1219,15 @@ impl Store {
     /// `content`/`title` decrypt + legacy-миграция — как в full-варианте.
     pub fn outbox_list_lite(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
+            // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — см. `outbox_list`.
             let mut stmt = self.conn.prepare(
-                "SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_type, file_name, length(image_bytes), length(file_bytes) \
+                "SELECT * FROM ( \
+                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_type, file_name, length(image_bytes), length(file_bytes) \
                  FROM outbox \
                  WHERE content IS NOT NULL \
-                 ORDER BY created_at_ms ASC, id ASC \
-                 LIMIT ?1",
+                 ORDER BY created_at_ms DESC, id DESC \
+                 LIMIT ?1 \
+             ) ORDER BY created_at_ms ASC, id ASC",
             )?;
             let rows = stmt
                 .query_map(params![limit as i64], row_to_raw_lite)?
@@ -2175,10 +2187,73 @@ mod tests {
         assert_eq!(rows[0].title.as_deref(), Some(b"t".as_ref()));
         assert_eq!(rows[1].content.as_deref(), Some(b"second".as_ref()));
         assert_eq!(rows[1].title, None);
-        // Limit cap.
+        // Limit cap. HISTORY-OUTBOX-CAP-KEEPS-OLDEST: до правки здесь стояло
+        // `"first"` — тест фиксировал сам дефект как ожидаемое поведение.
+        // Кап истории обязан оставлять СВЕЖЕЕ, поэтому при limit=1 выживает
+        // последнее сообщение, а не первое.
         let one = store.outbox_list(1).unwrap();
         assert_eq!(one.len(), 1);
-        assert_eq!(one[0].content.as_deref(), Some(b"first".as_ref()));
+        assert_eq!(one[0].content.as_deref(), Some(b"second".as_ref()));
+    }
+
+    /// `HISTORY-OUTBOX-CAP-KEEPS-OLDEST`: обе ленты истории обязаны резать
+    /// таблицу с ОДНОГО конца — свежее остаётся, старое отваливается.
+    /// До правки `outbox_*` резали с противоположного конца относительно
+    /// `inbox_*`, и при упёртом капе пользователь видел начало переписки
+    /// вместо её конца.
+    ///
+    /// Проверяются ОБА варианта (`outbox_list` и `outbox_list_lite`): это один
+    /// класс дефекта на двух сайтах, а не одна функция.
+    #[test]
+    fn history_cap_keeps_newest_in_both_feeds() {
+        let store = Store::open_in_memory().unwrap();
+        for i in 1..=5i64 {
+            store
+                .outbox_insert_with_send_id(
+                    &format!("s{i}"),
+                    [i as u8; ADDRESS_LEN],
+                    b"wire",
+                    None,
+                    format!("msg{i}").as_bytes(),
+                    i * 1000,
+                )
+                .unwrap();
+            store
+                .inbox_insert(
+                    [i as u8; ADDRESS_LEN],
+                    None,
+                    format!("in{i}").as_bytes(),
+                    i * 1000,
+                )
+                .unwrap();
+        }
+
+        let full = store.outbox_list(2).unwrap();
+        let lite = store.outbox_list_lite(2).unwrap();
+        for (label, rows) in [("outbox_list", &full), ("outbox_list_lite", &lite)] {
+            let texts: Vec<_> = rows
+                .iter()
+                .map(|r| String::from_utf8(r.content.clone().unwrap()).unwrap())
+                .collect();
+            assert_eq!(
+                texts,
+                vec!["msg4".to_string(), "msg5".to_string()],
+                "{label}: кап обязан оставить свежие и вернуть их старые→новые"
+            );
+        }
+
+        // Контроль второго конца класса: inbox уже резал правильно, и эта
+        // строка сторожит, что правка outbox не развела ленты снова.
+        let inbox = store.inbox_list_lite(2).unwrap();
+        let inbox_texts: Vec<_> = inbox
+            .iter()
+            .map(|r| String::from_utf8(r.content.clone()).unwrap())
+            .collect();
+        assert_eq!(
+            inbox_texts,
+            vec!["in5".to_string(), "in4".to_string()],
+            "inbox_list_lite отдаёт свежие (порядок DESC — его собственный контракт)"
+        );
     }
 
     #[test]
