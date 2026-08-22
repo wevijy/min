@@ -93,6 +93,18 @@ pub fn decrypt(
     Ok(aead::open(&key, &peer_pub, wire)?)
 }
 
+/// Извлечь 24B AEAD-nonce из single-конверта
+/// (`eph_pub(32) ‖ suite_tag ‖ nonce ‖ ct ‖ tag`) без расшифровки — источник
+/// replay-cache nonce_id для opportunistic-пути. Зеркало
+/// [`crate::link_nonce_of`], который снимает `flags(1)`; здесь снимается
+/// `eph_pub(32)`. `None`, если буфер короче `eph_pub + suite_tag + nonce`.
+pub fn single_nonce_of(envelope: &[u8]) -> Option<[u8; aead::AEAD_NONCE_LEN]> {
+    if envelope.len() < EPHEMERAL_PUB_LEN {
+        return None;
+    }
+    aead::nonce_of(&envelope[EPHEMERAL_PUB_LEN..])
+}
+
 /// HKDF-SHA256 → 32-байтный AEAD-ключ. 32 (не 64 как в прежнем CBC+HMAC):
 /// AEAD не нуждается в отдельном HMAC-ключе.
 fn derive_key32(shared: &[u8], salt: &[u8]) -> Zeroizing<[u8; 32]> {
@@ -144,6 +156,55 @@ mod tests {
         envelope[40] ^= 0x01;
         let err = decrypt(&alice, &envelope).unwrap_err();
         assert!(matches!(err, IdentityCryptoError::Aead(AeadError::Decrypt)));
+    }
+
+    /// Офсет nonce подтверждается ПОВЕДЕНИЕМ на реальном конверте, а не
+    /// арифметикой: тот же конверт даёт тот же nonce (replay опознаваем),
+    /// а свежий конверт того же текста тому же адресату — другой (случайный
+    /// per-msg nonce). Это ровно то свойство, на котором стоит replay-кэш.
+    #[test]
+    fn single_nonce_is_stable_per_envelope_and_unique_per_encrypt() {
+        let alice = PrivateIdentity::generate();
+        let envelope = encrypt(&alice.public(), b"same text");
+        let again = encrypt(&alice.public(), b"same text");
+
+        let n1 = single_nonce_of(&envelope).expect("nonce есть");
+        let n1_repeat = single_nonce_of(&envelope).expect("nonce есть");
+        let n2 = single_nonce_of(&again).expect("nonce есть");
+
+        assert_eq!(n1, n1_repeat, "тот же конверт — тот же nonce");
+        assert_ne!(n1, n2, "разные конверты — разные nonce");
+        // Чтение nonce не портит конверт.
+        assert_eq!(decrypt(&alice, &envelope).unwrap(), b"same text");
+    }
+
+    /// Не-циркулярная проверка, что вернулся именно nonce-регион: порча
+    /// байтов ПО ВОЗВРАЩЁННОМУ смещению обязана ломать decrypt (nonce входит
+    /// в AAD), а сам возвращённый срез обязан совпасть с тем, что лежит в
+    /// конверте после `eph_pub ‖ suite_tag`.
+    #[test]
+    fn single_nonce_points_at_the_real_nonce_region() {
+        let alice = PrivateIdentity::generate();
+        let mut envelope = encrypt(&alice.public(), b"payload");
+        let nonce = single_nonce_of(&envelope).expect("nonce есть");
+
+        let start = EPHEMERAL_PUB_LEN + 1;
+        assert_eq!(&envelope[start..start + nonce.len()], &nonce[..]);
+
+        envelope[start] ^= 0x01;
+        assert!(
+            decrypt(&alice, &envelope).is_err(),
+            "порча nonce ломает AEAD"
+        );
+        assert_ne!(single_nonce_of(&envelope).unwrap(), nonce);
+    }
+
+    #[test]
+    fn single_nonce_of_too_short_is_none() {
+        assert!(single_nonce_of(&[]).is_none());
+        assert!(single_nonce_of(&[0u8; EPHEMERAL_PUB_LEN]).is_none());
+        assert!(single_nonce_of(&[0u8; EPHEMERAL_PUB_LEN + 24]).is_none());
+        assert!(single_nonce_of(&[0u8; EPHEMERAL_PUB_LEN + 25]).is_some());
     }
 
     #[test]

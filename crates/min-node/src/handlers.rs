@@ -26,6 +26,11 @@ use crate::link_state::{self, LinkRegistry};
 use crate::node::ttl_deadline;
 use crate::nonce_cache::NonceTracker;
 
+/// Домен-разделитель nonce_id для одиночного (SINGLE) пути. Link-путь
+/// оставляет байты `[24..32]` нулевыми, поэтому ненулевой домен здесь
+/// исключает пересечение пространств двух приёмников.
+const NONCE_DOMAIN_SINGLE: u8 = 0x01;
+
 /// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
 pub fn generate_random_hash() -> [u8; 10] {
     let mut out = [0u8; 10];
@@ -378,6 +383,7 @@ pub fn handle_incoming_data(
     store: Option<&min_store::Store>,
     background_delivery: bool,
     gate: &crate::propagation::PropagationGate,
+    nonce_tracker: &mut NonceTracker,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
     // Link-адресованные пакеты сюда не относятся — их разбирает
@@ -454,6 +460,28 @@ pub fn handle_incoming_data(
         }
         return out;
     } else {
+        // DELIV-REPLAY-AFTER-ROW-DELETE: replay ДО decrypt — зеркало
+        // Link-пути (`handle_incoming_link_data`). Единственным дедупом здесь
+        // был UNIQUE-индекс по `inbox.msg_hash` (миграция 0022), но ключ
+        // живёт ВНУТРИ строки: удалили строку (TTL эфемерных, удаление
+        // переписки, retention-кап) — потеряли ключ — пакет проходит заново.
+        // Nonce лежит в конверте и от строки не зависит.
+        //
+        // msg_hash сюда не годится принципиально: он считается ПОСЛЕ decrypt,
+        // а ценность в том, чтобы дропнуть до него.
+        let Some(nonce24) = min_crypto::single_nonce_of(&data.encrypted_token) else {
+            warn!("single data слишком короткий для AEAD-nonce, drop");
+            return out;
+        };
+        // Домен-байт отделяет single-пространство от link-пространства:
+        // Link кладёт nonce24 в те же младшие 24B и оставляет хвост нулями.
+        let mut nonce_id = [0u8; 32];
+        nonce_id[..24].copy_from_slice(&nonce24);
+        nonce_id[24] = NONCE_DOMAIN_SINGLE;
+        if !nonce_tracker.check(nonce_id, clock.unix_ms_i64()) {
+            warn!("replay detected on single data, drop");
+            return out;
+        }
         let pt = match min_crypto::decrypt(me, &data.encrypted_token) {
             Ok(p) => p,
             Err(e) => {
@@ -1660,6 +1688,7 @@ mod envelope_prefix_collision_tests {
             Some(&store),
             true,
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
 
         let lxmf = out
@@ -1722,6 +1751,7 @@ mod unknown_source_tests {
             Some(&store),
             true,
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
 
         assert!(
@@ -1852,6 +1882,7 @@ mod channel_post_tests {
             Some(&store),
             true, // FT-net4: background_delivery (store не залочен в тесте)
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
 
         // outcome.lxmf.channel_id == Some — это channel-post.
@@ -1906,6 +1937,7 @@ mod channel_post_tests {
             Some(&store),
             true, // FT-net4: background_delivery (store не залочен в тесте)
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
         let inbox = store.inbox_list(10).unwrap();
         assert_eq!(inbox.len(), 1, "обычный DM попадает в inbox");
@@ -1943,6 +1975,7 @@ mod channel_post_tests {
             Some(&store),
             true, // FT-net4: background_delivery (store не залочен в тесте)
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
@@ -1988,6 +2021,7 @@ mod channel_post_tests {
             Some(&store),
             true, // FT-net4: background_delivery (store не залочен в тесте)
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified && lxmf.ss_taken, "verified + ss_taken флаг");
@@ -2031,6 +2065,7 @@ mod channel_post_tests {
             Some(&store),
             true,
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
@@ -2077,6 +2112,7 @@ mod channel_post_tests {
             Some(&store),
             true,
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
@@ -2129,6 +2165,7 @@ mod channel_post_tests {
             Some(&store),
             true, // background_delivery ON
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
         assert!(
             outcome.lxmf.is_none(),
@@ -2323,6 +2360,7 @@ mod channel_post_tests {
             Some(&store),
             false, // background_delivery OFF
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
         assert_eq!(
             store.spool_count().unwrap(),
@@ -2364,6 +2402,7 @@ mod channel_post_tests {
             Some(&store),
             true, // bg ON — но group-meta всё равно не спулится
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
         assert_eq!(
             store.spool_count().unwrap(),
@@ -2420,6 +2459,7 @@ mod channel_post_tests {
             Some(&store),
             true, // bg ON ⇒ вложение спулится
             &no_stamp_gate(),
+            &mut NonceTracker::new(),
         );
         assert_eq!(
             store.spool_count().unwrap(),

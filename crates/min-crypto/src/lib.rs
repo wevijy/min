@@ -32,7 +32,7 @@ pub use group::{
     open_channel_message, open_group_message, seal_channel_message, seal_group_message,
     ChannelMsgError, GroupMessage, GroupSecret, GROUP_SECRET_LEN,
 };
-pub use identity_crypto::{decrypt, encrypt, IdentityCryptoError};
+pub use identity_crypto::{decrypt, encrypt, single_nonce_of, IdentityCryptoError};
 pub use link::{
     derive_session_key, link_nonce_of, open_link, seal_link, LINK_DIR_INITIATOR,
     LINK_DIR_RESPONDER, SESSION_KEY_LEN_AES256,

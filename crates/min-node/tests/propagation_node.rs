@@ -260,6 +260,7 @@ fn datapacket_not_our_dest_is_ignored() {
         Some(&store),
         true, // FT-net4: background_delivery (store не залочен)
         &no_stamp_gate(),
+        &mut min_node::nonce_cache::NonceTracker::new(),
     );
 
     assert!(out.proofs.is_empty(), "не наш dest → ноль PROOF");
@@ -309,6 +310,7 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
             Some(&store),
             true, // FT-net4: background_delivery (store не залочен)
             &no_stamp_gate(),
+            &mut min_node::nonce_cache::NonceTracker::new(),
         );
         assert_eq!(out.proofs.len(), 2, "verified → Packet-PROOF + Lxmf-PROOF");
         assert!(out.lxmf.is_some(), "delivery → LxmfReceived");
@@ -363,6 +365,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         Some(&store),
         true, // FT-net4: background_delivery (store не залочен)
         &no_stamp_gate(),
+        &mut min_node::nonce_cache::NonceTracker::new(),
     );
     let lxmf1 = out1.lxmf.expect("delivery → LxmfReceived");
     assert_eq!(
@@ -382,6 +385,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         Some(&store),
         true, // FT-net4: background_delivery (store не залочен)
         &no_stamp_gate(),
+        &mut min_node::nonce_cache::NonceTracker::new(),
     );
     assert_eq!(
         out2.lxmf.expect("delivery").reply_quote,

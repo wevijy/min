@@ -443,6 +443,9 @@ async fn run_client(
     );
 
     let mut path_table = PathTable::new();
+    // Replay-кэш живёт НАД циклом: пере-создание на каждой итерации обнулило
+    // бы память и сделало проверку бессмысленной.
+    let mut nonce_tracker = min_node::nonce_cache::NonceTracker::new();
     // `PKT-F10b`: политика приёма в propagation-очередь. У `run_client` нет
     // store'а ⇒ конверт дропается раньше самой проверки, но гейт строится из
     // того же конфига, что у узла: политика не должна расходиться по путям.
@@ -488,6 +491,7 @@ async fn run_client(
                     None,
                     true, // FT-net4: background_delivery (CLI без locked-store)
                     &gate,
+                    &mut nonce_tracker,
                 );
             }
             Ok(Some(IncomingPacket::LinkRequest(_))) => {

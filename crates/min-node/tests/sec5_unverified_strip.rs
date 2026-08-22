@@ -90,6 +90,7 @@ fn unverified_lxmf_strips_content_and_attachments() {
         Some(&store),
         true, // FT-net4: background_delivery (store не залочен в тесте)
         &no_stamp_gate(),
+        &mut min_node::nonce_cache::NonceTracker::new(),
     );
 
     let lxmf = out.lxmf.expect("LxmfOutcome эмитится и для unverified");

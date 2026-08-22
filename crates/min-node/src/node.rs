@@ -6939,6 +6939,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     &path_table, Some(&store),
                                     background_delivery,
                                     &propagation_gate,
+                                    &mut nonce_tracker,
                                 );
                                 for p in outcome.proofs {
                                     if let Err(e) = transport.send_to(from, p).await {
