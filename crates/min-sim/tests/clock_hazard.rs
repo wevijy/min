@@ -65,6 +65,8 @@
 // disallowed-methods) снят адресно на этот файл именно поэтому.
 #![allow(clippy::disallowed_methods)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Час виртуального времени: заведомо больше любой правдоподобной задержки
@@ -234,9 +236,27 @@ async fn control_raw_thread_wakeup_does_advance_virtual_clock() {
 #[tokio::test(start_paused = true)]
 async fn busy_runtime_does_not_advance_virtual_clock() {
     let far = arm_far_timer().await;
-    let spin = tokio::spawn(async {
-        for _ in 0..100_000 {
-            tokio::task::yield_now().await;
+
+    // `SIM-CLOCK-HAZARD-RELEASE-ONLY`: занятость рантайма держится ФЛАГОМ, а
+    // не отсчётом итераций.
+    //
+    // Прежняя редакция крутила ровно 100 000 `yield_now()` и молча полагалась
+    // на то, что они переживут `BLOCKING_WORK` (50 мс реального сна). Это
+    // гонка с оптимизатором и с быстротой машины: если витки успевают
+    // кончиться раньше сна, рантайм пустеет ДО прихода `rx`, tokio законно
+    // перематывает часы на дальний таймер — и тест краснеет, ничего не
+    // сломав. Ровно на это и была заведена строка бэклога («красный в
+    // release, зелёный в debug»).
+    //
+    // Флаг убирает посылку целиком: спиннер занят, пока мы не скажем стоп,
+    // сколько бы ни длился сон и как бы быстро ни исполнялись витки.
+    let spinning = Arc::new(AtomicBool::new(true));
+    let spin = tokio::spawn({
+        let spinning = Arc::clone(&spinning);
+        async move {
+            while spinning.load(Ordering::Relaxed) {
+                tokio::task::yield_now().await;
+            }
         }
     });
 
@@ -249,6 +269,7 @@ async fn busy_runtime_does_not_advance_virtual_clock() {
     let t0 = tokio::time::Instant::now();
     rx.await.unwrap();
     let jumped = t0.elapsed();
+    spinning.store(false, Ordering::Relaxed);
     far.abort();
     spin.abort();
 
