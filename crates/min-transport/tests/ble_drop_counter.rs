@@ -221,7 +221,11 @@ async fn ble_send_to_leaves_not_one_fragment_behind_when_the_packet_does_not_fit
         )
         .await
         .expect_err("пакет не помещается — send_to обязан отказать");
-    assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    // `BLE-SEND-ERROR-REASON-LOST`: здесь стоял `BrokenPipe` — не потому, что
+    // радио сломалось, а потому, что ВСЕ причины отказа сводились к нему.
+    // Радио в этой сцене живо, просто не сливает очередь ⇒ затор временный,
+    // и вызывающему это читается как «повторяй позже».
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     assert_eq!(
         h.dropped_frames(),
         1,

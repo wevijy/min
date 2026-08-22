@@ -181,6 +181,58 @@ pub fn start_ble_transport() -> (BleTransportHandle, BleRadioPort) {
     )
 }
 
+/// `BLE-SEND-ERROR-REASON-LOST`: почему кадр не уехал. Раньше
+/// `send_packet_to` возвращал голый `bool`, и все причины схлопывались у
+/// вызывающего в один `ErrorKind::BrokenPipe` — по ошибке было не отличить
+/// «повторяй позже» от «повторять бессмысленно», хотя лечатся они по-разному.
+///
+/// Строки причин живут здесь в единственном экземпляре: их читает и лог
+/// (`note_drop`), и текст `io::Error`, поэтому разъехаться они не могут.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SendFailure {
+    /// Пакет длиннее всей outbound-очереди. Мест больше, чем есть всего, не
+    /// освободится никогда ⇒ повтор бессмыслен, это свойство пакета.
+    TooLongForQueue,
+    /// Канал закрыт — радио отвалилось. До реконнекта повторять нечего.
+    RadioGone,
+    /// Очередь не слилась за `SEND_ENQUEUE_TIMEOUT`. Затор временный —
+    /// **единственная** причина, по которой повтор имеет смысл.
+    QueueStalled,
+    /// Broadcast: свободных мест не хватает на весь пакет целиком.
+    BroadcastQueueFull,
+    /// Broadcast: место было на проверке, но его забрали до `try_send`.
+    BroadcastRaceLost,
+}
+
+impl SendFailure {
+    fn why(self) -> &'static str {
+        match self {
+            Self::TooLongForQueue => "пакет длиннее всей outbound-очереди",
+            Self::RadioGone => "outbound-канал закрыт (радио отвалилось)",
+            Self::QueueStalled => "outbound-очередь не сливается",
+            Self::BroadcastQueueFull => "очередь не вмещает пакет целиком (broadcast)",
+            Self::BroadcastRaceLost => "try_send отказал после проверки ёмкости",
+        }
+    }
+
+    /// Различитель для вызывающего. `TimedOut` — «повторяй», остальное —
+    /// «повторять бессмысленно»; `InvalidInput` отделяет отказ по свойству
+    /// пакета от отказа по состоянию радио.
+    fn kind(self) -> io::ErrorKind {
+        match self {
+            Self::TooLongForQueue => io::ErrorKind::InvalidInput,
+            Self::RadioGone => io::ErrorKind::BrokenPipe,
+            Self::QueueStalled | Self::BroadcastQueueFull | Self::BroadcastRaceLost => {
+                io::ErrorKind::TimedOut
+            }
+        }
+    }
+
+    fn to_io_error(self) -> io::Error {
+        io::Error::new(self.kind(), self.why())
+    }
+}
+
 impl BleTransportHandle {
     /// Сколько BLE-пиров подключено.
     pub async fn peer_count(&self) -> usize {
@@ -229,33 +281,31 @@ impl BleTransportHandle {
     /// ([`Self::try_send_chunks_to`]) отказывает чаще. Сегодня это недостижимо:
     /// `node_loop` владеет транспортом единолично и зовёт `send_to` из одной
     /// задачи, то есть это свойство формы API, а не живой баг.
-    async fn send_packet_to(&self, peer: [u8; ADDRESS_LEN], mtu: u16, bytes: &[u8]) -> bool {
+    async fn send_packet_to(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        mtu: u16,
+        bytes: &[u8],
+    ) -> Result<(), SendFailure> {
         let chunks = BleFragmenter::new(mtu).fragment_packet(bytes);
         // Пакету, который не влез бы и в пустую очередь, ждать нечего: мест
         // больше, чем есть всего, не освободится никогда. Без этой ветки такой
         // пакет молча висел бы SEND_ENQUEUE_TIMEOUT и только потом отказывал.
         if chunks.len() > self.outbound_tx.max_capacity() {
-            self.note_drop(peer, "пакет длиннее всей outbound-очереди");
-            return false;
+            return Err(self.note_drop(peer, SendFailure::TooLongForQueue));
         }
         let mut permits = Vec::with_capacity(chunks.len());
         for _ in 0..chunks.len() {
             match tokio::time::timeout(SEND_ENQUEUE_TIMEOUT, self.outbound_tx.reserve()).await {
                 Ok(Ok(permit)) => permits.push(permit),
-                Ok(Err(_)) => {
-                    self.note_drop(peer, "outbound-канал закрыт (радио отвалилось)");
-                    return false;
-                }
-                Err(_) => {
-                    self.note_drop(peer, "outbound-очередь не сливается");
-                    return false;
-                }
+                Ok(Err(_)) => return Err(self.note_drop(peer, SendFailure::RadioGone)),
+                Err(_) => return Err(self.note_drop(peer, SendFailure::QueueStalled)),
             }
         }
         for (permit, chunk) in permits.into_iter().zip(chunks) {
             permit.send(BleOutbound { to: peer, chunk });
         }
-        true
+        Ok(())
     }
 
     /// `QUEUE-2`: кадр не уехал в эфир. Считаем и **называем пира** — сумма
@@ -265,7 +315,7 @@ impl BleTransportHandle {
     /// dev-зависимостях, и тянуть его в продакшн-граф ради строки лога
     /// несоразмерно. Поля `tracing` вычисляются лениво (только если уровень
     /// включён), поэтому аллокация не стоит ничего на горячем пути.
-    fn note_drop(&self, peer: [u8; ADDRESS_LEN], why: &str) {
+    fn note_drop(&self, peer: [u8; ADDRESS_LEN], why: SendFailure) -> SendFailure {
         self.dropped
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::debug!(
@@ -274,9 +324,10 @@ impl BleTransportHandle {
                 let _ = write!(s, "{b:02x}");
                 s
             }),
-            reason = why,
+            reason = why.why(),
             "ble: кадр дропнут, в эфир не ушёл"
         );
+        why
     }
 
     /// Best-effort вариант для broadcast'а: ждать writer'а нельзя вовсе.
@@ -291,7 +342,7 @@ impl BleTransportHandle {
     /// различный MTU, а не на каждого пира.
     fn try_send_chunks_to(&self, peer: [u8; ADDRESS_LEN], chunks: Vec<Vec<u8>>) -> bool {
         if self.outbound_tx.capacity() < chunks.len() {
-            self.note_drop(peer, "очередь не вмещает пакет целиком (broadcast)");
+            self.note_drop(peer, SendFailure::BroadcastQueueFull);
             return false;
         }
         for chunk in chunks {
@@ -300,7 +351,7 @@ impl BleTransportHandle {
                 .try_send(BleOutbound { to: peer, chunk })
                 .is_err()
             {
-                self.note_drop(peer, "try_send отказал после проверки ёмкости");
+                self.note_drop(peer, SendFailure::BroadcastRaceLost);
                 return false;
             }
         }
@@ -373,14 +424,9 @@ impl Transport for BleTransportHandle {
             *m.get(&peer)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "BLE peer не найден"))?
         };
-        if self.send_packet_to(peer, mtu, &bytes).await {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "BLE outbound закрыт",
-            ))
-        }
+        self.send_packet_to(peer, mtu, &bytes)
+            .await
+            .map_err(SendFailure::to_io_error)
     }
 
     async fn recv(&mut self) -> Option<TransportEvent> {
