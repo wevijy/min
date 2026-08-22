@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Cheap checks on every commit: formatting, plus every `mod X;` having a file
-# in the index. Neither compiles anything; measured at 1.8s together (1.6 of
-# that is rustfmt walking the tree, 0.2 the module check). These are
-# the two failures that happen most often — and the module one specifically
-# guards the discipline this project relies on: `git commit -- <explicit
-# paths>` will happily leave a brand-new file untracked.
+# Cheap checks on every commit: formatting, every `mod X;` having a file in the
+# index, and a gitleaks scan of the staged diff. None of them compiles
+# anything; measured at ~1.9s together (1.6 of that is rustfmt walking the
+# tree, 0.2 the module check, 0.1 gitleaks). These are the failures that happen
+# most often — the module one guards the discipline this project relies on
+# (`git commit -- <explicit paths>` will happily leave a brand-new file
+# untracked), and the secret scan is the only one whose failure is
+# irreversible: a credential that reaches a commit stays in the history.
 #
 # The heavy half (clippy + workspace tests) runs in pre-push. Run it yourself
 # with `scripts/gate.sh rust` before you consider work finished.

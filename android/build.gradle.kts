@@ -8,3 +8,21 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.0.21" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
 }
+
+// Транзитивные зависимости — та половина графа, где CVE и живут: прямых
+// Maven-координат 17, а разрешается их несколько сотен. Без lock-файла
+// «какая версия у нас на самом деле» отвечает только сборка, и ответ меняется
+// молча — репозиторий отдаёт новую ревизию, диффа нет.
+//
+// Замок фиксирует разрешённый граф в android/*/gradle.lockfile. С ним
+// проверка CVE (OSV.dev по координатам из lock-файла) становится
+// воспроизводимой, а подмена версии — видимой в диффе.
+//
+// Обновление после правки зависимостей:
+//   cd android && ./gradlew assembleDebug --write-locks
+allprojects {
+    dependencyLocking {
+        lockAllConfigurations()
+        lockMode.set(LockMode.STRICT)
+    }
+}

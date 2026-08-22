@@ -1,0 +1,124 @@
+# cargo-deny: машинная версия трёх правил, которые до сих пор держались
+# памятью автора и ручной сверкой.
+#
+#   1. zero-Beechat — политика позиционирования, а не лицензии (см. AGENTS.md
+#      и docs/threat-model-and-defense-layers.md). До этого файла её соблюдение
+#      ничем не проверялось: транзитивная зависимость затащила бы запрещённый
+#      крейт молча.
+#   2. Лицензионный инвентарь NOTICE — собран руками по 345 пакетам. Ручная
+#      сверка устаревает на первом же `cargo update`.
+#   3. RustSec-адвизори — до этого файла не проверялись вообще.
+#
+# Запуск:  cargo deny check
+# Только один класс:  cargo deny check bans | licenses | advisories | sources
+
+[graph]
+# Android-цели тоже входят в граф: у ring/openssl-sys набор зависимостей
+# отличается по платформам, и проверка только под хост их не увидит.
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-linux-android",
+  "x86_64-linux-android",
+]
+all-features = true
+
+[advisories]
+# Уязвимости и неподдерживаемые крейты роняют проверку. Исключения живут
+# здесь списком с RUSTSEC-идентификатором и причиной — не молча.
+ignore = [
+  # libcrux-sha3 0.0.8, «Potential Panic in AVX2 SHAKE-256». Тянется
+  # транзитивно: hpke-rs → openmls_rust_crypto → min-ratchet, и в графе он
+  # реально есть (rlib собирается) — в отличие от GHSA-hc3c-63hc-2r9f по
+  # libcrux-chacha20poly1305, которого в графе нет вовсе.
+  #
+  # Недостижимость установлена замером, а не доверием к тексту адвизори.
+  # Уязвим `libcrux_sha3::avx2::x4::shake256` при длине выходного буфера
+  # > 32 и не кратной 8. Единственный потребитель в дереве —
+  # hpke-rs-0.6.1/src/kem.rs:154,158, и он зовёт `libcrux_sha3::shake256`
+  # (портируемый вход, не avx2) с константными длинами 32 и 64: первая не
+  # больше 32, вторая кратна 8. Две независимые причины, по которым ветка
+  # недостижима.
+  #
+  # Апдейтом не чинится: 0.0.x, поэтому 0.0.10 semver-несовместим с 0.0.8, а
+  # `libcrux-sha3 = "0.0.8"` прибит в манифесте hpke-rs. `cargo update -p
+  # libcrux-sha3` даёт «Locking 0 packages». Снимать эту строку — когда
+  # hpke-rs поднимет свою границу.
+  "RUSTSEC-2026-0208",
+
+  # RUSTSEC-2026-0207, libcrux-sha3 0.0.8: инкрементальный портируемый SHAKE
+  # выдаёт неверный результат при нескольких вызовах squeeze. Инкрементальный
+  # API в крейте есть (`shake256_squeeze_first_block` /
+  # `shake256_squeeze_next_block`), но единственный потребитель в дереве зовёт
+  # одноразовый `shake256::<N>` ровно один раз. Второго squeeze не бывает.
+  "RUSTSEC-2026-0207",
+
+  # RUSTSEC-2026-0212, libcrux-secrets 0.0.5: constant-time swap/select на
+  # aarch64 сравнивает 8-битный селектор инструкцией `cmp`, работающей на
+  # 32-битном регистре, и старшие 24 бита не определены. Это наша основная
+  # платформа (Android arm64), поэтому проверено, а не отмахнулись:
+  # `grep -rn "ct_select|ct_swap|cmov" libcrux-sha3-0.0.8/src` — пусто.
+  # libcrux-secrets приезжает через libcrux-traits как типы, а не как
+  # constant-time примитивы; уязвимые операции по нашему единственному пути в
+  # крейт не исполняются.
+  "RUSTSEC-2026-0212",
+]
+
+# ⚠️ Открытыми остаются два адвизори, которые чинятся бампом lock-файла и
+# ждут решения: RUSTSEC-2026-0190 (anyhow 1.0.102 → 1.0.104, unsound
+# `Error::downcast_mut`) и RUSTSEC-2026-0204 (crossbeam-epoch 0.9.18 →
+# 0.9.20, разыменование невалидного указателя в `fmt::Pointer`). Оба
+# semver-совместимы — `cargo update -p anyhow -p crossbeam-epoch`. В ignore
+# они НЕ внесены намеренно: это чинится, а не оправдывается.
+
+[licenses]
+# Список сходится замером (`cargo deny check licenses`), а не угадыванием:
+# всё, что не перечислено, роняет проверку и требует явного решения.
+allow = [
+  "Apache-2.0",
+  "MIT",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "CC0-1.0",
+  "Unicode-3.0",
+  "MPL-2.0",
+  "Unlicense",
+  # libbz2-rs-sys — bz2-сжатие в min-channel (RNS Buffer). Лицензия
+  # BSD-подобная пермиссивная, но собственная у проекта bzip2, поэтому SPDX
+  # не сводит её ни к чему знакомому. Найдена этим конфигом: в NOTICE её нет,
+  # то есть ручной инвентарь по 345 пакетам её пропустил.
+  "bzip2-1.0.6",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Две версии одного крейта — это раздутый APK и два разных набора багов.
+# warn, а не deny: в дереве они есть, и разбор — отдельная задача.
+multiple-versions = "warn"
+# Крейт, взятый по "*", завтра приедет другой версии молча. Свои path-крейты
+# из этого выведены: у них версии нет по устройству workspace'а, и запрет
+# ловил бы 20 внутренних рёбер вместо внешней зависимости.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+# ── zero-Beechat ──────────────────────────────────────────────────────────
+# Крейты BeechatNetworkSystemsLtd. Причина — позиционирование, не лицензия:
+# они пермиссивные и юридически использовать их можно. Продукция вендора
+# частично нацелена на военное применение (тактическое mesh-радио Kaonic),
+# Min — гражданский мессенджер. Reticulum как протокол (Public Domain)
+# переизобретается локально, python-rns читается как спецификация.
+deny = [
+  { crate = "reticulum", reason = "zero-Beechat: реализуем протокол сами" },
+  { crate = "reticulum-rs", reason = "zero-Beechat" },
+  { crate = "kaonic", reason = "zero-Beechat: тактическое радио" },
+  { crate = "kaonic-commservice", reason = "zero-Beechat" },
+  { crate = "rns-vpn-rs", reason = "zero-Beechat" },
+  { crate = "rns-tun-rs", reason = "zero-Beechat" },
+]
+
+[sources]
+# Крейт из git-ветки или частного реестра не проходит ни аудит, ни NOTICE.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

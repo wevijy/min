@@ -4,12 +4,21 @@
 #
 #   scripts/gate.sh fmt      formatting only            (seconds)
 #   scripts/gate.sh mods     every `mod X;` has a tracked file  (instant)
-#   scripts/gate.sh fast     fmt + mods — compiles nothing, ~1.8s measured
+#   scripts/gate.sh secrets  gitleaks over the staged diff      (~0.1s)
+#   scripts/gate.sh history  gitleaks over the whole history    (~30s)
+#   scripts/gate.sh fast     fmt + mods + secrets — compiles nothing, ~1.9s
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo test --workspace
 #   scripts/gate.sh rust     all of the above, in that order   (default)
 #   scripts/gate.sh android  assembleDebug + unit tests + lintDebug
+#   scripts/gate.sh deny     cargo-deny: advisories/licenses/bans/sources
+#   scripts/gate.sh maven    CVE Android-зависимостей по OSV (из lock-файлов)
+#   scripts/gate.sh supply   deny + maven — supply-chain целиком
 #   scripts/gate.sh all      rust, then android
+#
+# `deny`, `maven` и `supply` НЕ входят в `rust`/`all`: обе стадии ходят в сеть
+# (advisory-база RustSec, api.osv.dev), и в оффлайне они краснели бы не по делу.
+# Их место — перед релизом и в CI, а не в pre-commit.
 #
 # Exit code is the result. Note it is captured directly and never through a
 # pipe: `cmd | tail` reports the status of `tail`, which turns a home-made
@@ -51,6 +60,38 @@ rust_test()   { step "cargo test"          cargo test --manifest-path "$MANIFEST
 # `git add`ed builds fine locally and breaks every fresh clone.
 rust_mods()   { step "check-mods"           python3 "$TREE/scripts/check-mods.py"; }
 
+# A missing gitleaks is a hard failure, not a skip. A scanner that quietly
+# does not run reads as "clean" in exactly the situation it exists for; the
+# cost of that lie is a committed credential. Install it, or --no-verify.
+need_gitleaks() {
+  command -v gitleaks >/dev/null 2>&1 && return 0
+  echo "gate: gitleaks not installed — the secret scan cannot run." >&2
+  echo "      Arch: pacman -S gitleaks | macOS: brew install gitleaks" >&2
+  echo "      https://github.com/gitleaks/gitleaks" >&2
+  return 127
+}
+# Staged diff only: measured 0.16s over 89 KB, so the pre-commit budget goes
+# 1.82s -> ~1.9s. --redact keeps a found secret out of the terminal scrollback.
+secrets_staged()  { need_gitleaks && step "gitleaks (staged)" \
+    gitleaks git "$TREE" --staged --no-banner --redact -c "$TREE/.gitleaks.toml"; }
+# Whole history. Baseline 2026-08-19 over 1035 commits: 29 findings, all
+# allowlisted by path in .gitleaks.toml, so anything reported now is new.
+secrets_history() { need_gitleaks && step "gitleaks (history)" \
+    gitleaks git "$TREE" --no-banner --redact -c "$TREE/.gitleaks.toml"; }
+
+cargo_deny() {
+  if ! command -v cargo-deny >/dev/null 2>&1; then
+    echo "gate: cargo-deny not installed — supply-chain checks cannot run." >&2
+    echo "      Arch: pacman -S cargo-deny | any: cargo install cargo-deny --locked" >&2
+    return 127
+  fi
+  step "cargo deny" cargo deny --manifest-path "$MANIFEST" check
+}
+# Читает разрешённый граф из android/**/gradle.lockfile. Без замка падает с
+# кодом 2, а не проверяет прямые координаты: «проверено 17 из 123» читается
+# как «проверено».
+maven_cve() { step "check-maven-cve" python3 "$TREE/scripts/check-maven-cve.py"; }
+
 android_gate() {
   if [ ! -x "$TREE/android/gradlew" ]; then
     echo "gate: no android/gradlew — skipping android" >&2
@@ -88,13 +129,18 @@ android_gate() {
 case "$MODE" in
   fmt)     rust_fmt ;;
   mods)    rust_mods ;;
-  fast)    rust_fmt && rust_mods ;;
+  secrets) secrets_staged ;;
+  history) secrets_history ;;
+  fast)    rust_fmt && rust_mods && secrets_staged ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
-  rust)    rust_fmt && rust_mods && rust_clippy && rust_test ;;
+  rust)    rust_fmt && rust_mods && secrets_staged && rust_clippy && rust_test ;;
   android) android_gate ;;
-  all)     rust_fmt && rust_mods && rust_clippy && rust_test && android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|mods|fast|clippy|test|rust|android|all}" >&2; exit 2 ;;
+  deny)    cargo_deny ;;
+  maven)   maven_cve ;;
+  supply)  cargo_deny && maven_cve ;;
+  all)     rust_fmt && rust_mods && secrets_staged && rust_clippy && rust_test && android_gate ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|all}" >&2; exit 2 ;;
 esac
 RC=$?
 
