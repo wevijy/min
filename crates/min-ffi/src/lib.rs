@@ -840,6 +840,25 @@ pub enum BleIdentityBinding {
     Mismatch,
 }
 
+/// `ONBOARD-PQ-BOUND-NOT-IN-UI`: получен ли постквантовый ключ пира.
+///
+/// **Исходов три, а не два, и это часть контракта** — тот же довод, что у
+/// [`BleIdentityBinding`]. Булев ответ схлопнул бы «ключ ещё не подтянут» и
+/// «мы про этого пира не знаем ничего» в одно `false`, а для человека это
+/// разные экраны и разные действия: в первом случае ждать, во втором —
+/// знакомиться заново.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PqBinding {
+    /// Гибридный ключ пира получен: адрес закоммичен PQ-частью.
+    Bound,
+    /// Путь знаем, запись core-only — PQ-бандл ещё НЕ подтянут (A3/A4).
+    /// Не «пир без PQ», а «пока нет»: состояние временное и само пройдёт.
+    CoreOnly,
+    /// Записи о пире нет вовсе. Отличается от [`Self::CoreOnly`] тем, что
+    /// ждать нечего — announce от него к нам не приходил.
+    Unknown,
+}
+
 /// Статус исходящего сообщения для history-readback. Зеркалит Android
 /// `MsgStatus` (Kotlin маппит как уже делает для `SendStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -3028,6 +3047,49 @@ impl NodeApi {
         Ok(hex::encode(self.saved_dest_hash(&identity)?))
     }
 
+    /// `ONBOARD-PQ-BOUND-NOT-IN-UI`: PQ-связанность одного пира.
+    ///
+    /// Read-only путь: живой узел НЕ нужен, ответ целиком лежит в
+    /// `known_destinations` (`KnownDest::is_pq_bound` различает
+    /// `HYBRID_PUBLIC_LEN` от `CORE_PUBLIC_LEN`), а третье состояние даёт
+    /// отсутствие строки. Синхронный — это чтение store, а не команда узлу.
+    pub fn pq_binding(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+    ) -> Result<PqBinding, FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let store = self.open_store(&identity)?;
+        binding_of(&store, peer_hash).map_err(|e| FfiError::Store(e.to_string()))
+    }
+
+    /// Пакетный вариант [`Self::pq_binding`] для списка контактов: один
+    /// переход через FFI и ОДНО открытие store'а на весь список вместо
+    /// открытия на строку.
+    ///
+    /// **Порядок ответа соответствует порядку входа, длина совпадает.**
+    /// Неизвестный пир даёт [`PqBinding::Unknown`], а не пропуск: пропуск
+    /// сдвинул бы индексы, и UI молча приписал бы состояние соседней строке.
+    ///
+    /// Битый hex — это ошибка ВЫЗЫВАЮЩЕГО, а не «неизвестный пир», поэтому
+    /// метод отказывает целиком, а не подменяет его на `Unknown`: подмена
+    /// спрятала бы опечатку в коде UI под видом легитимного состояния.
+    pub fn pq_bindings(
+        &self,
+        identity: String,
+        peer_hash_hexes: Vec<String>,
+    ) -> Result<Vec<PqBinding>, FfiError> {
+        let hashes: Vec<[u8; ADDRESS_LEN]> = peer_hash_hexes
+            .iter()
+            .map(|h| parse_dest_hash(h))
+            .collect::<Result<_, _>>()?;
+        let store = self.open_store(&identity)?;
+        hashes
+            .into_iter()
+            .map(|h| binding_of(&store, h).map_err(|e| FfiError::Store(e.to_string())))
+            .collect()
+    }
+
     /// Перестроить историю чатов из on-device `messages.db`. Node loop НЕ
     /// обязан работать — read-only путь, открывает Store напрямую. `limit` —
     /// кап на каждую таблицу (inbox/outbox) отдельно. Возвращает плоский
@@ -4952,6 +5014,20 @@ fn fmt_transport_addr(addr: &TransportAddr) -> String {
 }
 
 /// Распарсить hex-строку destination_hash в `[u8; ADDRESS_LEN]`. Ошибка → `InvalidArgument`.
+/// Одна точка, где `KnownDest` превращается в [`PqBinding`]. Обе публичные
+/// формы (одиночная и пакетная) обязаны отвечать ОДИНАКОВО, поэтому правило
+/// живёт здесь в единственном экземпляре.
+fn binding_of(
+    store: &min_store::Store,
+    peer_hash: [u8; ADDRESS_LEN],
+) -> Result<PqBinding, min_store::StoreError> {
+    Ok(match store.known_dest_get(peer_hash)? {
+        Some(kd) if kd.is_pq_bound() => PqBinding::Bound,
+        Some(_) => PqBinding::CoreOnly,
+        None => PqBinding::Unknown,
+    })
+}
+
 fn parse_dest_hash(hex_str: &str) -> Result<[u8; ADDRESS_LEN], FfiError> {
     let bytes = hex::decode(hex_str.trim())
         .map_err(|e| FfiError::InvalidArgument(format!("recipient_hash not valid hex: {e}")))?;
