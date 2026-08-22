@@ -433,6 +433,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         chatPinStore.pinned().takeIf { it.isNotEmpty() }?.let { pins ->
             _state.update { it.copy(pinnedChats = pins) }
         }
+        // RESTORE-HISTORY-NOT-LOADED-UNTIL-RESTART: запоминаем, была ли
+        // identity в момент init. Если её не было, ВСЕ гардированные
+        // загрузчики вышли пустыми, и восстановленная из бэкапа переписка
+        // осталась бы невидимой до перезапуска приложения.
+        val identityAtInit = getApplication<MinApp>().activeIdentity != null
         loadHistory()
         refreshGroups()
         loadGroupHistory()
@@ -448,10 +453,37 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // смоком). Появление binder'а = момент `bindNode()` после
                 // онбординга, повторяем ровно один раз.
                 if (_state.value.savedChatHash == null) loadMyDestHash()
+                // RESTORE-HISTORY-NOT-LOADED-UNTIL-RESTART: та же причина, что
+                // у «Единицы 12», но она была вылечена ТОЧЕЧНО — для одного
+                // загрузчика из четырёх. Гард `activeIdentity == null` стоит
+                // ещё в `loadHistory`, `loadGroupHistory` и `refreshRosters`
+                // (перечислено грепом, `refreshGroups` не в счёт — он читает
+                // локальный `groupStore` и identity не требует). После
+                // восстановления из бэкапа init отрабатывает раньше, чем
+                // появляется identity, поэтому переписка, ростеры и групповая
+                // история оставались пустыми до перезапуска.
+                //
+                // Чиним классом, а не сайтом: точечная правка на один
+                // загрузчик — это ровно то, из-за чего дефект дожил досюда.
+                if (!identityAtInit && !postBindReloadDone) {
+                    postBindReloadDone = true
+                    loadHistory()
+                    loadGroupHistory()
+                    refreshRosters()
+                }
                 binder.events.collect { ev -> reduce(ev) }
             }
         }
     }
+
+    /**
+     * Однократный флаг догрузки после появления binder'а
+     * (RESTORE-HISTORY-NOT-LOADED-UNTIL-RESTART). `collectLatest`
+     * перезапускается на каждом новом binder'е — без флага перезагрузка
+     * повторялась бы при каждом переподключении к сервису и стоила бы
+     * лишних запросов на ровном месте.
+     */
+    private var postBindReloadDone = false
 
     /**
      * UX-bug-2: rehydrate [pendingCreateNames] from sealed prefs so that a
