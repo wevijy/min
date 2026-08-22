@@ -11802,7 +11802,7 @@ async fn handle_command<T: Transport>(
                 };
                 let signed_lxmf =
                     min_lxmf::build_mls_app_msg(me, dest_hash, now_f64, &group_id, &ciphertext);
-                match send_opportunistic(
+                let outcome = send_opportunistic(
                     transport,
                     dest_hash,
                     &recipient_pub,
@@ -11810,8 +11810,8 @@ async fn handle_command<T: Transport>(
                     blocked_sends,
                     events_tx,
                 )
-                .await
-                {
+                .await;
+                match outcome {
                     OpportunisticSend::Sent => wire_sent += 1,
                     OpportunisticSend::Held => held += 1,
                     // `QUEUE-1`: до этой правки попадало в `held` и через него
@@ -11819,10 +11819,16 @@ async fn handle_command<T: Transport>(
                     // копия показывалась пользователю как «в очереди».
                     OpportunisticSend::Dropped => dropped += 1,
                 }
+                // `GROUP-FANOUT-LOG-SAYS-SENT-WHEN-HELD`: строка стояла ПОСЛЕ
+                // `match` и говорила «sent» одинаково для всех трёх исходов —
+                // придержанная и выброшенная копии в логе выглядели
+                // отправленными. Исход печатается фактический; три исхода
+                // заведены именно ради этого различения.
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
                     group = %hex::encode(&group_id),
-                    "GROUP-FS F5: app_msg sent opportunistic",
+                    ?outcome,
+                    "GROUP-FS F5: app_msg fanout",
                 );
             }
             let status = if wire_sent > 0 {
