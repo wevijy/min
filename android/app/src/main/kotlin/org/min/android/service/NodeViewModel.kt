@@ -2259,7 +2259,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val identity = getApplication<MinApp>().activeIdentity ?: return
         // MSGR-DELIVERY: тумблер «Отметки о прочтении» (default ON). Гейт стоит
         // здесь, а не в core: не отправить — надёжнее, чем отправить и просить
-        // получателя не показывать. Входящие отметки принимаем всегда.
+        // получателя не показывать.
+        //
+        // Входящие отметки по-прежнему ПРИНИМАЮТСЯ всегда — гасится только их
+        // показ, в `ChatScreen` (READ-RECEIPTS-OFF-STILL-SHOWS-THEIRS). Разница
+        // существенная: приняв, мы сохраняем факт в истории и можем показать
+        // его, если человек вернёт тумблер; отказавшись принимать, потеряли бы
+        // безвозвратно. Подпись тумблера обещает «не увидите», а не «не
+        // сохраним», и обещано ровно то, что делается.
         if (!getApplication<MinApp>().sendReadReceipts) return
         // PROD-ANDROID-CONC: метаданный fire-and-forget UniFFI-вызов → IO.
         viewModelScope.launchFfi("markChatRead") {

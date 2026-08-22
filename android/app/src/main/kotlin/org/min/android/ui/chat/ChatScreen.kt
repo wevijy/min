@@ -367,7 +367,18 @@ fun ChatScreen(
                         ephemeral = ttlSel != null,
                         // IFACE-BACKING: read-receipt видимость + детализация
                         // статуса доставки из персистентных настроек.
-                        showRead = iface.showRead,
+                        //
+                        // READ-RECEIPTS-OFF-STILL-SHOWS-THEIRS: взаимность
+                        // обещана подписью тумблера приватности («если
+                        // выключить, вы тоже не будете видеть отметки на
+                        // своих»), но управлял ею только `iface.showRead` —
+                        // другой тумблер на другом экране. Обещание, которое
+                        // человек уже прочитал, дороже кода, поэтому код
+                        // приведён к подписи, а не наоборот. `sendReadReceipts`
+                        // = строго более сильное условие: не шлёшь — не
+                        // видишь; `showRead` остаётся способом скрыть отметки,
+                        // продолжая их отправлять.
+                        showRead = iface.showRead && MinApp.from(ctx).sendReadReceipts,
                         deliveryDetailed = iface.deliveryDetailed,
                         // MSGR-ATTACH-progress: прогресс крупных вложений
                         // (Resource-over-Link). sender-side: `mine` ⇒
