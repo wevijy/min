@@ -540,4 +540,9 @@
     <string name="nfc_err_interrupted">The tap was interrupted. Tap again and hold.</string>
     <string name="nfc_err_rejected">The card failed verification — its keys do not match its address.</string>
     <string name="nfc_err_export">Could not build your card.</string>
+    <string name="image_send_title">Send photo</string>
+    <string name="image_send_body">Shrunk from %1$s to %2$s, so it travels in %3$d packets instead of %4$d. The original goes as-is and will occupy the air for a long time.</string>
+    <string name="image_send_compressed">Send shrunk</string>
+    <string name="image_send_original">Send original</string>
+    <string name="image_send_undecodable">This is not an image — nothing to send.</string>
 </resources>

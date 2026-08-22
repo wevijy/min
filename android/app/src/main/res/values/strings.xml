@@ -542,4 +542,9 @@
     <string name="nfc_err_interrupted">Касание прервалось. Приложите ещё раз и подержите.</string>
     <string name="nfc_err_rejected">Визитка не прошла проверку — ключи не сходятся с адресом.</string>
     <string name="nfc_err_export">Не удалось собрать визитку.</string>
+    <string name="image_send_title">Отправить фото</string>
+    <string name="image_send_body">Снимок ужат с %1$s до %2$s, чтобы уйти по сети за %3$d пакетов вместо %4$d. Оригинал уйдёт целиком и займёт эфир надолго.</string>
+    <string name="image_send_compressed">Отправить ужатое</string>
+    <string name="image_send_original">Отправить оригинал</string>
+    <string name="image_send_undecodable">Это не изображение — отправить нечего.</string>
 </resources>

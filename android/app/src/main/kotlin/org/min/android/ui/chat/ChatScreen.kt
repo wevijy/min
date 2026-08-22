@@ -57,6 +57,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import org.min.android.ConnStatus
+import org.min.android.ImageAttachment
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
@@ -128,23 +129,31 @@ fun ChatScreen(
     val guardedSend: (() -> Unit) -> Unit = { action ->
         if (nodeVm.needsUnverifiedConfirm(peerHashHex)) pendingSend = action else action()
     }
+    // MEDIA-IMAGE-RECOMPRESS: снимок больше не уходит байт-в-байт таким, каким
+    // его записала камера. Ужимаем до отправки (два порядка по числу пакетов),
+    // но выбор оставляем человеку — решение автора 2026-08-22: молчаливое
+    // ухудшение качества нечестно. Диалог показывает цену обоих вариантов.
+    var pendingImage by remember { mutableStateOf<Pair<ByteArray, ImageAttachment.Encoded>?>(null) }
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
-            val cr = ctx.contentResolver
-            val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             if (bytes != null) {
-                val mime = cr.getType(uri) ?: ""
-                val type = when {
-                    mime.contains("png") -> "png"
-                    mime.contains("webp") -> "webp"
-                    else -> "jpg"
-                }
-                guardedSend {
-                    nodeVm.send(peerHashHex, draft.trim(), pendingReply, image = type to bytes)
-                    draft = ""
-                    pendingReply = null
+                val encoded = ImageAttachment.recompress(bytes)
+                when {
+                    // Не изображение — честнее не отправить ничего, чем мусор.
+                    encoded == null -> Unit
+                    // Оригинал уже меньше ужатого: спрашивать не о чем.
+                    !encoded.recompressed -> guardedSend {
+                        nodeVm.send(
+                            peerHashHex, draft.trim(), pendingReply,
+                            image = encoded.type to encoded.bytes,
+                        )
+                        draft = ""
+                        pendingReply = null
+                    }
+                    else -> pendingImage = bytes to encoded
                 }
             }
         }
@@ -569,6 +578,24 @@ fun ChatScreen(
                     }
                 },
                 onDismiss = { showVoiceDialog = false },
+            )
+        }
+
+        // MEDIA-IMAGE-RECOMPRESS: выбор «ужатое или оригинал». Обе ветки идут
+        // через guardedSend — TOFU-подтверждение не обходится вложением.
+        pendingImage?.let { (original, encoded) ->
+            ImageSendDialog(
+                original = original,
+                encoded = encoded,
+                onSend = { type, bytes ->
+                    pendingImage = null
+                    guardedSend {
+                        nodeVm.send(peerHashHex, draft.trim(), pendingReply, image = type to bytes)
+                        draft = ""
+                        pendingReply = null
+                    }
+                },
+                onDismiss = { pendingImage = null },
             )
         }
 
