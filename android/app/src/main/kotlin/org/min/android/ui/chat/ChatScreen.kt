@@ -567,7 +567,7 @@ fun ChatScreen(
         }
 
         // MSGR-VOICE: модальный recorder. На «Отправить» — sendLxmf с .m4a
-        // вложением через R4d attach-base (filename voice_<ts>.m4a).
+        // вложением через R4d attach-base (filename voice_<ts>.ogg, откат .m4a).
         if (showVoiceDialog) {
             VoiceRecordDialog(
                 onSend = { filename, bytes ->

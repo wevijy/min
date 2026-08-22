@@ -31,7 +31,7 @@ import java.io.File
 /**
  * MSGR-VOICE: chip-плеер для входящего voice-note.
  *
- * Файл в SHARED-cache (`<cache>/voice_<hashcode>.m4a`) на время
+ * Файл в SHARED-cache (`<cache>/voice_<hashcode>.<ext>`) на время
  * composition'а; MediaPlayer держит open до dispose. Минимально:
  * ▶ / ⏸ переключатель + длительность (заменена размером KB —
  * MediaPlayer.duration требует prepared callback, оставляем
@@ -46,8 +46,13 @@ fun VoicePlayerChip(
 ) {
     val ctx = LocalContext.current
     var playing by remember { mutableStateOf(false) }
-    val tempFile = remember(bytes.contentHashCode()) {
-        File(ctx.cacheDir, "voice_${bytes.contentHashCode()}.m4a").apply {
+    // MEDIA-VOICE-OPUS: расширение берём из имени вложения, а не литералом.
+    // MediaPlayer определяет контейнер по содержимому, поэтому `.m4a` на
+    // ogg-файле проигрался бы и так — но имя, врущее о формате, переживает
+    // свой контекст и потом читается как факт.
+    val ext = filename.substringAfterLast('.', "m4a")
+    val tempFile = remember(bytes.contentHashCode(), ext) {
+        File(ctx.cacheDir, "voice_${bytes.contentHashCode()}.$ext").apply {
             if (!exists() || length() != bytes.size.toLong()) {
                 writeBytes(bytes)
             }
