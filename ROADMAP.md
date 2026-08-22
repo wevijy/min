@@ -97,6 +97,12 @@ other people. This is the milestone that gates publication.*
 - **Instrument debt** — the simulator cannot express groups as a class at all,
   and several gates are load-sensitive. A gate that goes green because nothing
   ran is worse than no gate.
+- **What the mesh can actually carry** — a photo leaves the phone exactly as
+  the camera wrote it, and a voice note is recorded at a bitrate chosen for
+  storage rather than for radio. On a network whose packet carries a few
+  hundred bytes, that is not slow delivery: it is a promise the interface
+  cannot keep. Pictures and speech get encoded for the link they are about to
+  cross, and the size of a message stops being a hint about what is in it.
 
 ### v0.3 — Meeting people without a computer in the middle
 
@@ -137,8 +143,10 @@ other people. This is the milestone that gates publication.*
 Linked devices (`MSGR-MULTIDEV`), an incognito privacy framework
 (`MSGR-INCOGNITO`), anonymous admission and rate limiting for public
 communities (`META-SPAM-MVP`), social recovery of an identity
-(`IDEXPORT #2`), and public channel discovery. Each is a design question
-before it is a coding one.
+(`IDEXPORT #2`), and public channel discovery. Codecs that buy bytes with
+computation belong here too, and they arrive with a rule: a decoder may lose
+detail, but it may never invent it. Each is a design question before it is a
+coding one.
 
 ## Red lines
 
@@ -170,3 +178,9 @@ These do not move without an explicit decision, recorded with a date.
   the product is.
 - **Link previews.** They tell a third-party server what the recipient reads
   and when.
+- **Codecs that reconstruct rather than record.** Generative compression can
+  put a photograph into a hundred bytes or a voice note into a few kilobytes,
+  and it does so by having the decoder invent plausible detail — faces, text,
+  numbers that were never sent. A decoder here may lose detail; it may not
+  make it up. Ordinary lossy codecs are unaffected: losing precision is not
+  the same as inventing content.
