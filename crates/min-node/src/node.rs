@@ -2629,6 +2629,23 @@ pub struct Metrics {
     /// `held`, обе возвращали `false`. Теряются ровно те потоки, у которых
     /// повтора нет вообще — `kp_req`, Welcome, первое app-сообщение группы.
     pub opportunistic_dropped_overflow: AtomicU64,
+    /// `OPPORTUNISTIC-OVERFLOW-COUNTER-CONFLATES-TWO-CAPS`: из какого КАПА
+    /// пришло переполнение. Сумма выше отвечает «сколько», но не «который» —
+    /// а капа два, и лечатся они по-разному:
+    ///
+    /// * этот — «мы захлебнулись АДРЕСАТАМИ» (`MAX_BLOCKED_SEND_PEERS`,
+    ///   `QUEUE-3`): слишком много разных пиров ждут PQ-бандла одновременно.
+    ///   Это про ёмкость узла в целом.
+    /// * [`Self::opportunistic_dropped_queue_full`] — «ЭТОТ собеседник шумит»
+    ///   (`MAX_BLOCKED_SENDS_PER_PEER`, `QUEUE-1`): глубина очереди к одному
+    ///   пиру. Это про одного пира.
+    ///
+    /// Разложение, а не замена: та же форма, что у `dropped_frames()` +
+    /// `dropped_frames_per_iface()` в `min-transport`. Сумма остаётся
+    /// сопоставимой с прежними прогонами кампаний.
+    pub opportunistic_dropped_peer_cap: AtomicU64,
+    /// Второе слагаемое разложения — см. [`Self::opportunistic_dropped_peer_cap`].
+    pub opportunistic_dropped_queue_full: AtomicU64,
     /// `QUEUE-1`: очередь придержанных к пиру уничтожена целиком, потому что
     /// путь к нему пропал (`PqReadiness::Unknown`).
     ///
@@ -2746,6 +2763,12 @@ impl Metrics {
             opportunistic_dropped_overflow: self
                 .opportunistic_dropped_overflow
                 .load(Ordering::Relaxed),
+            opportunistic_dropped_peer_cap: self
+                .opportunistic_dropped_peer_cap
+                .load(Ordering::Relaxed),
+            opportunistic_dropped_queue_full: self
+                .opportunistic_dropped_queue_full
+                .load(Ordering::Relaxed),
             opportunistic_dropped_no_path: self
                 .opportunistic_dropped_no_path
                 .load(Ordering::Relaxed),
@@ -2811,6 +2834,11 @@ pub struct MetricsSnapshot {
     pub offline_wait_surfaced: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_overflow: u64,
+    /// `OPPORTUNISTIC-OVERFLOW-COUNTER-CONFLATES-TWO-CAPS` (см. одноимённые
+    /// поля [`Metrics`]). Инвариант: `peer_cap + queue_full == overflow`.
+    pub opportunistic_dropped_peer_cap: u64,
+    /// См. [`Self::opportunistic_dropped_peer_cap`].
+    pub opportunistic_dropped_queue_full: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).
@@ -3050,9 +3078,24 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `QUEUE-1`: оппортунистическая отправка выброшена переполнением очереди
-    /// придержанных.
-    pub fn note_opportunistic_dropped_overflow(&self) {
+    /// `QUEUE-3`: отправка выброшена, потому что узел захлебнулся ЧИСЛОМ
+    /// АДРЕСАТОВ (`MAX_BLOCKED_SEND_PEERS`). Двигает и разложение, и сумму:
+    /// сумма остаётся сопоставимой с прежними прогонами.
+    pub fn note_opportunistic_dropped_peer_cap(&self) {
+        self.metrics
+            .opportunistic_dropped_peer_cap
+            .fetch_add(1, Ordering::Relaxed);
+        self.metrics
+            .opportunistic_dropped_overflow
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `QUEUE-1`: отправка выброшена глубиной очереди К ОДНОМУ пиру
+    /// (`MAX_BLOCKED_SENDS_PER_PEER`) — «этот собеседник шумит».
+    pub fn note_opportunistic_dropped_queue_full(&self) {
+        self.metrics
+            .opportunistic_dropped_queue_full
+            .fetch_add(1, Ordering::Relaxed);
         self.metrics
             .opportunistic_dropped_overflow
             .fetch_add(1, Ordering::Relaxed);
@@ -14744,7 +14787,7 @@ async fn send_opportunistic<T: Transport>(
         // принятую в работу очередь ради ещё не принятой.
         if !blocked.contains_key(&dest_hash) && blocked.len() >= MAX_BLOCKED_SEND_PEERS {
             if let Some(sink) = events_tx {
-                sink.note_opportunistic_dropped_overflow();
+                sink.note_opportunistic_dropped_peer_cap();
             }
             tracing::warn!(
                 dest_hash = %hex::encode(dest_hash),
@@ -14761,7 +14804,7 @@ async fn send_opportunistic<T: Transport>(
         // Кап осознан (`MAX_BLOCKED_SENDS_PER_PEER`), недостаёт различителя.
         if q.len() >= MAX_BLOCKED_SENDS_PER_PEER {
             if let Some(sink) = events_tx {
-                sink.note_opportunistic_dropped_overflow();
+                sink.note_opportunistic_dropped_queue_full();
             }
             tracing::warn!(
                 dest_hash = %hex::encode(dest_hash),
@@ -14924,7 +14967,7 @@ enum OpportunisticSend {
 mod queue1_blocked_send_drops {
     use super::{
         drive_blocked_sends, send_opportunistic, EventSink, Metrics, OpportunisticSend,
-        MAX_BLOCKED_SENDS_PER_PEER,
+        MAX_BLOCKED_SENDS_PER_PEER, MAX_BLOCKED_SEND_PEERS,
     };
     use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN};
     use min_path::PathTable;
@@ -15016,6 +15059,71 @@ mod queue1_blocked_send_drops {
             Some(MAX_BLOCKED_SENDS_PER_PEER),
             "выброшенная отправка не должна оказаться в очереди"
         );
+    }
+
+    /// `OPPORTUNISTIC-OVERFLOW-COUNTER-CONFLATES-TWO-CAPS`: капа два, и по
+    /// значению одного счётчика они были неразличимы — «этот собеседник шумит»
+    /// и «мы захлебнулись адресатами» лечатся по-разному, а читались одинаково.
+    ///
+    /// Обе руки в ОДНОМ тесте намеренно: врозь каждая прошла бы и на старом
+    /// коде, где оба капа двигали один и тот же счётчик. Различает их только
+    /// сравнение — «здесь вырос этот, а тот остался нулём».
+    #[tokio::test]
+    async fn the_two_overflow_caps_are_told_apart() {
+        let t = NullTransport;
+
+        // Рука 1: глубина очереди К ОДНОМУ пиру (`QUEUE-1`).
+        let (dest, peer) = core_only_peer();
+        let (events_tx, metrics) = sink_with_metrics();
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        for i in 0..=MAX_BLOCKED_SENDS_PER_PEER {
+            send_opportunistic(&t, dest, &peer, &[i as u8; 32], &mut blocked, &events_tx).await;
+        }
+        let m = metrics.snapshot();
+        assert_eq!(
+            (m.opportunistic_dropped_queue_full, m.opportunistic_dropped_peer_cap),
+            (1, 0),
+            "переполнение по ГЛУБИНЕ не имеет права выглядеть как переполнение              по числу адресатов"
+        );
+        assert_eq!(
+            m.opportunistic_dropped_overflow, 1,
+            "сумма обязана остаться сопоставимой с прежними прогонами кампаний"
+        );
+
+        // Рука 2: число РАЗНЫХ адресатов (`QUEUE-3`).
+        let (events_tx2, metrics2) = sink_with_metrics();
+        let mut blocked2: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        let mut peers = Vec::new();
+        for _ in 0..MAX_BLOCKED_SEND_PEERS {
+            peers.push(core_only_peer());
+        }
+        for (d, p) in &peers {
+            send_opportunistic(&t, *d, p, &[0u8; 32], &mut blocked2, &events_tx2).await;
+        }
+        assert_eq!(
+            blocked2.len(),
+            MAX_BLOCKED_SEND_PEERS,
+            "заготовка: кап по адресатам обязан быть ровно выбран"
+        );
+        let (extra_dest, extra_peer) = core_only_peer();
+        let outcome = send_opportunistic(
+            &t,
+            extra_dest,
+            &extra_peer,
+            &[0u8; 32],
+            &mut blocked2,
+            &events_tx2,
+        )
+        .await;
+        assert_eq!(outcome, OpportunisticSend::Dropped);
+
+        let m2 = metrics2.snapshot();
+        assert_eq!(
+            (m2.opportunistic_dropped_peer_cap, m2.opportunistic_dropped_queue_full),
+            (1, 0),
+            "переполнение по ЧИСЛУ АДРЕСАТОВ не имеет права выглядеть как              глубина очереди к одному пиру"
+        );
+        assert_eq!(m2.opportunistic_dropped_overflow, 1);
     }
 
     /// Второй сайт того же класса, этажом выше: путь к пиру пропал ⇒
