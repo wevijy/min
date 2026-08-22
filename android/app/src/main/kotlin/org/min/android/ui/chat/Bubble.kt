@@ -376,6 +376,10 @@ fun Bubble(
                         // транспорта: пузырь показывает ровно ту вещь, которую
                         // пользователю нужно включить, чтобы письмо уехало.
                         msg.status == MsgStatus.AWAITING_TRANSPORT -> MinIcons.Wifi
+                        // UI-STORED-ON-NODE-GLYPH: конверт на узле, адресат
+                        // не забрал. Глиф ретрансляции — он и означает «идёт
+                        // через посредника», а не «лежит у меня».
+                        msg.status == MsgStatus.STORED_ON_NODE -> MinIcons.ViaRelay
                         msg.status == MsgStatus.SENDING -> MinIcons.Clock
                         read -> MinIcons.Check2
                         else -> MinIcons.Check1
@@ -390,6 +394,9 @@ fun Bubble(
                         // транспорт. Нейтральный оттенок, разница — в глифе.
                         msg.status == MsgStatus.AWAITING_TRANSPORT ->
                             MaterialTheme.minColors.text2
+                        // Не ошибка и не доставка: письмо на полпути.
+                        msg.status == MsgStatus.STORED_ON_NODE ->
+                            MaterialTheme.minColors.text2
                         msg.status == MsgStatus.SENDING -> MaterialTheme.minColors.text2
                         read -> MaterialTheme.colorScheme.primary
                         deliveryDetailed -> MaterialTheme.minColors.ok
@@ -402,6 +409,8 @@ fun Bubble(
                             stringResource(R.string.msg_status_waiting)
                         msg.status == MsgStatus.AWAITING_TRANSPORT ->
                             stringResource(R.string.msg_status_awaiting_transport)
+                        msg.status == MsgStatus.STORED_ON_NODE ->
+                            stringResource(R.string.msg_status_stored_on_node)
                         msg.status == MsgStatus.SENDING ->
                             stringResource(R.string.msg_status_pending)
                         read -> stringResource(R.string.msg_status_read)

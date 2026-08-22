@@ -27,7 +27,16 @@ import androidx.compose.runtime.Immutable
  * прямо сейчас» и «сети нет вовсе» — разные вещи, и переживает рестарт (в
  * отличие от `WAITING`).
  */
-enum class MsgStatus { SENDING, WAITING, AWAITING_TRANSPORT, DELIVERED, FAILED, LOCAL }
+/**
+ * Состояние отправленного сообщения.
+ *
+ * `STORED_ON_NODE` (UI-STORED-ON-NODE-GLYPH) — конверт принят
+ * propagation-узлом, но адресат его ещё НЕ забрал. Это отдельное состояние, а
+ * не оттенок «в пути»: Rust различал его с самого начала, а Kotlin сводил к
+ * `SENDING`, и пользователь не мог отличить «письмо в очереди у меня» от
+ * «письмо уже на узле и ждёт адресата».
+ */
+enum class MsgStatus { SENDING, WAITING, AWAITING_TRANSPORT, STORED_ON_NODE, DELIVERED, FAILED, LOCAL }
 
 /**
  * Одно сообщение чата (in-memory, Phase 4e — не персистится между запусками).

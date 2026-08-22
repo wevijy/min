@@ -566,4 +566,5 @@
     <string name="verify_qr_hint">Ваш QR — пусть собеседник отсканирует при личной встрече (это подтвердит контакт автоматически):</string>
     <string name="verify_mark_verified">Отметить проверенным</string>
     <string name="verify_mark_verified_sub">После успешной сверки числа вручную</string>
+    <string name="msg_status_stored_on_node">На узле, адресат ещё не забрал</string>
 </resources>

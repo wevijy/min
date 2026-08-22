@@ -2626,9 +2626,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 internal fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
     uniffi.min_ffi.MsgStatus.SENDING -> MsgStatus.SENDING
     // PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF: конверт лежит на
-    // propagation-ноде, адресат его ещё не получал ⇒ НЕ DELIVERED. Своего
-    // значка («одна галочка») у этого состояния пока нет — 📱-остаток.
-    uniffi.min_ffi.MsgStatus.STORED_ON_NODE -> MsgStatus.SENDING
+    // propagation-ноде, адресат его ещё не получал ⇒ НЕ DELIVERED.
+    // UI-STORED-ON-NODE-GLYPH: и не SENDING — у состояния теперь свой глиф.
+    // Сводить его к «в пути» значило скрывать от пользователя ровно ту
+    // разницу, которую Rust честно доносил: письмо уже не у нас.
+    uniffi.min_ffi.MsgStatus.STORED_ON_NODE -> MsgStatus.STORED_ON_NODE
     uniffi.min_ffi.MsgStatus.DELIVERED -> MsgStatus.DELIVERED
     uniffi.min_ffi.MsgStatus.FAILED -> MsgStatus.FAILED
     // Единица 12: заметка «Избранного». Своё значение, а не DELIVERED —
