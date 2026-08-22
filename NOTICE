@@ -20,11 +20,33 @@ generate vectors from python-rns at test time (see tests/interop/).
 Third-party dependencies
 --------------------------------------------------------------------------
 
-The Rust dependency tree (345 packages) is permissive throughout. No crate
-imposes GPL or AGPL terms: every package is available under MIT, Apache-2.0,
-BSD, CC0, Zlib, or MPL-2.0. (One transitive UEFI-target crate, r-efi, offers
-LGPL-2.1 as an alternative among MIT and Apache-2.0; the permissive option is
-taken, and the crate is not built for any platform this project targets.)
+The Rust dependency tree is permissive throughout. No crate imposes GPL or
+AGPL terms on this project: every package is available under MIT, Apache-2.0,
+BSD, ISC, CC0, Zlib, Unicode-3.0, MPL-2.0, or the bzip2 licence. (One
+transitive UEFI-target crate, r-efi, offers LGPL-2.1 as an alternative among
+MIT and Apache-2.0; the permissive option is taken, and the crate is not built
+for any platform this project targets.)
+
+Two dependencies where the crate's own licence does not describe what is
+actually shipped, because they vendor C source that is statically linked into
+libmin_ffi.so:
+
+  zstd-sys bundles libzstd 1.5.7, which Meta dual-licenses BSD-3-Clause OR
+  GPL-2.0. This project takes the BSD-3-Clause option; no GPL-2.0 term applies
+  to it or to anything linked against it. The crate's own metadata says
+  "MIT/Apache-2.0", which covers the Rust bindings only.
+
+    Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+    Redistributed under the 3-clause BSD licence; see the full text in
+    zstd-sys/zstd/LICENSE in the crate source.
+
+  libsqlite3-sys bundles the SQLite amalgamation. SQLite itself is in the
+  Public Domain; the crate's "MIT" covers the Rust bindings only. See the
+  rusqlite entry below.
+
+This distinction is not something `cargo deny check licenses` can make: it
+reads crate metadata, not vendored sources. On `*-sys` crates its answer is
+structurally incomplete, and these entries are maintained by hand.
 
 Direct dependencies and their licenses:
 
@@ -43,6 +65,8 @@ Direct dependencies and their licenses:
     tracing, tracing-subscriber                MIT
     rusqlite (bundled SQLite)                  MIT / SQLite is Public Domain
     rmp (MessagePack)                          MIT
+    zstd, zstd-safe (bundled libzstd)          MIT / libzstd is BSD-3-Clause
+    bzip2, libbz2-rs-sys                       bzip2-1.0.6 (BSD-style)
     clap, anyhow, thiserror, hex, dirs, rand   MIT OR Apache-2.0
 
   FFI
