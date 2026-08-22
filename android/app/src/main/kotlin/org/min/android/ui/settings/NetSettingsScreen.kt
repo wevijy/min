@@ -39,7 +39,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.MinApp
+import org.min.android.NodeUri
 import org.min.android.R
+import org.min.android.nodeDisplayName
+import org.min.android.nodeEndpointOf
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
@@ -115,14 +118,22 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 nodes.forEach { addr ->
                     val connected = addr == activeNode
                     NodeRow(
-                        addr = addr,
+                        // Сырую ссылку в списке не показываем — она
+                        // нечитаема; метка «от кого» важнее (§3.8.4 п.7:
+                        // именно как подпись давшего, не как имя узла).
+                        addr = nodeDisplayName(addr),
                         connected = connected,
                         onConnect = {
                             if (connected) {
                                 nodeVm.disconnect()
                             } else {
-                                app.lastNodeAddress = addr
-                                nodeVm.connect(addr)
+                                // Транспорт ждёт `host:port`; ссылку
+                                // разворачиваем здесь.
+                                val ep = nodeEndpointOf(addr)
+                                if (ep != null) {
+                                    app.lastNodeAddress = ep
+                                    nodeVm.connect(ep)
+                                }
                             }
                         },
                         onDelete = {
@@ -159,7 +170,15 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             title = stringResource(R.string.net_node_add),
             hint = stringResource(R.string.net_peer_hint),
             keyboard = KeyboardType.Uri,
-            validate = { it.isNotBlank() && it !in nodes },
+            // NET-RENDEZVOUS: принимаем и ссылку `min://node?…` (§3.8), и
+            // старый `host:port`. Битую ссылку отвергаем ЗДЕСЬ, а не при
+            // подключении: «добавилось, но не работает» человек прочитает как
+            // поломку приложения, а не как опечатку в ссылке.
+            validate = {
+                val v = it.trim()
+                v.isNotBlank() && v !in nodes &&
+                    (!v.startsWith("min://") || NodeUri.parse(v) != null)
+            },
             onDismiss = { addNodeOpen = false },
             onConfirm = { v ->
                 nodes = nodes + v.trim()

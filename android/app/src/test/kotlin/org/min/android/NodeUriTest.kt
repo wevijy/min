@@ -236,4 +236,41 @@ class NodeUriTest {
         // значило бы соединиться с другим SNI, чем написано.
         assertNull(NodeUri.parse("min://node?h=203.0.113.7&p=443&s=-bad-"))
     }
+
+    // ── Хранение и показ (NetSettingsScreen) ─────────────────────────────
+
+    @Test
+    fun endpoint_keeps_ipv6_brackets() {
+        val r = NodeUri.parse("min://node?h=%5B2001%3Adb8%3A%3A1%5D&p=443")!!
+        assertEquals("[2001:db8::1]:443", r.endpoint())
+    }
+
+    @Test
+    fun legacy_host_port_passes_through_unchanged() {
+        // §3.8.7: запись без `min://` читается как старый формат — миграции
+        // хранилища не требуется, и она не должна ничего ломать.
+        assertEquals("203.0.113.7:4242", nodeEndpointOf("203.0.113.7:4242"))
+        assertEquals("203.0.113.7:4242", nodeDisplayName("203.0.113.7:4242"))
+    }
+
+    @Test
+    fun link_is_shown_by_label_not_raw_uri() {
+        // Сырая ссылка в списке нечитаема; метка «от кого» — то, по чему
+        // человек узнаёт узел. Но именно как подпись давшего (§3.8.4 п.7).
+        val link = "min://node?h=203.0.113.7&p=443&n=%D0%9A%D0%BE%D0%BB%D1%8F"
+        assertEquals("Коля · 203.0.113.7:443", nodeDisplayName(link))
+        assertEquals("203.0.113.7:443", nodeEndpointOf(link))
+    }
+
+    @Test
+    fun link_without_label_shows_endpoint() {
+        assertEquals("203.0.113.7:443", nodeDisplayName("min://node?h=203.0.113.7&p=443"))
+    }
+
+    @Test
+    fun broken_link_yields_no_endpoint() {
+        // Битую ссылку в список не пускает валидатор диалога; здесь это
+        // означает испорченные prefs — подключаться наугад нельзя.
+        assertNull(nodeEndpointOf("min://node?h=203.0.113.7"))
+    }
 }
