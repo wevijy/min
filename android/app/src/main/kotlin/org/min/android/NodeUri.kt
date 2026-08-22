@@ -1,0 +1,196 @@
+package org.min.android
+
+import java.net.URI
+import java.net.URLDecoder
+
+/**
+ * NET-RENDEZVOUS: парсер ссылки на узел, утверждённой в
+ * `plans/net-rendezvous.md` §3.8.
+ *
+ *     min://node?h=<host>&p=<port>&w=<профиль>&k=<pin-hex64>&s=<sni>&id=<hex>&n=<метка>
+ *
+ * Третья схема того же семейства после [ContactUri] (`min://contact`) и
+ * [InviteUri] (`min://invite`), поэтому написана зеркалом: `java.net.URI` +
+ * `URLDecoder`, а НЕ `android.net.Uri` (в unit-тестах последний = "stub!").
+ *
+ * **Одно отличие от двух соседей, и оно намеренное (§3.8.4 п.2).** При дубле
+ * ключа `ContactUri.parse:39` и `InviteUri.parse:44` молча берут первый
+ * (`if (key in params) continue`). Для контакта это косметика; для узла —
+ * уязвимость: `?h=good&h=evil` разные парсеры разрешат по-разному, и человек
+ * увидит один адрес, а соединение уйдёт на другой. Здесь **дубль любого
+ * ключа отвергает ссылку целиком**, включая дубль ключа неизвестного.
+ * Соседние два парсера не трогаем — правило заведено только для `node`.
+ *
+ * **Порт обязателен, дефолта нет** (§3.8.2 п.1). Это не упущение: общий дефолт
+ * сам стал бы сигнатурой — все узлы, чей оператор его не переопределил,
+ * оказались бы на одном порту, и блокировать Min можно было бы по номеру.
+ *
+ * **Что означает отсутствие `k`.** Не «канал не защищён» — тела закрыты
+ * PQ-гибридом всегда, независимо от пина. Пин отвечает за камуфляж и за
+ * подтверждение узла: TLS без CA и без пина есть шифрование без
+ * аутентификации, то есть любой на пути может терминировать соединение на
+ * себе. Переписку он не прочитает, но получит полную картину метаданных
+ * (кто, когда, сколько) — ту, которую иначе видел бы только оператор, кому
+ * человек доверился сознательно. Формулировку «канал не защищён» в UI не
+ * использовать: она ложная (§3.8.2 п.2).
+ *
+ * @return [NodeUri] либо `null` — по любому нарушению правил §3.8.4.
+ */
+data class NodeUri(
+    /** `h` — IPv4-литерал, IPv6 (в ссылке в `%5B…%5D`) или DNS-имя. */
+    val host: String,
+    /** `p` — 1..65535. Дефолта нет намеренно. */
+    val port: Int,
+    /** `w` — профиль обёртки с параметрами; `null` ⇒ открытый TCP. */
+    val wrapper: String?,
+    /** `k` — SHA-256 SPKI, ровно 64 hex в нижнем регистре. */
+    val pin: String?,
+    /** `s` — SNI; `null` ⇒ соединение без SNI. */
+    val sni: String?,
+    /** `id` — dest-hash узла ([AddressWidth.HEX_CHARS] hex). Только для почтового узла. */
+    val id: String?,
+    /** `n` — подпись давшего ссылку, **не** имя узла (§3.8.4 п.7). `""` если нет. */
+    val label: String,
+) {
+
+    companion object {
+        private const val SCHEME = "min"
+        private const val AUTHORITY = "node"
+
+        /**
+         * Длина пина в hex-символах. 64 = SHA-256 (32 Б) целиком, без усечения:
+         * ссылку копипастят, а не диктуют вслух, а усечение хэша — класс,
+         * который уже стоил трёх багов на ширине адреса (§3.8.4 п.5).
+         * Это константа алгоритма, а не ширина адреса, поэтому литерал здесь
+         * уместен — в отличие от [AddressWidth.HEX_CHARS] для `id`.
+         */
+        private const val PIN_HEX_CHARS = 64
+
+        /** Потолок метки. Длинная метка — материал для подмены UI, не удобство. */
+        private const val LABEL_MAX_CHARS = 32
+
+        /** RFC 1035: полное DNS-имя не длиннее 253 байт. */
+        private const val HOST_MAX_LEN = 253
+
+        private const val PORT_MIN = 1
+        private const val PORT_MAX = 65535
+
+        fun parse(raw: String): NodeUri? {
+            val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return null
+            if (uri.scheme != SCHEME) return null
+            if (uri.authority != AUTHORITY) return null
+            val query = uri.rawQuery ?: return null
+
+            // §3.8.4 п.2-3: дубль ЛЮБОГО ключа (в том числе неизвестного)
+            // отвергает ссылку целиком. Неизвестный ключ без дубля —
+            // игнорируется, иначе формат нерасширяем.
+            val params = HashMap<String, String>()
+            for (token in query.split("&")) {
+                if (token.isEmpty()) continue
+                val key = token.substringBefore("=")
+                if (key.isEmpty()) return null
+                if (key in params) return null
+                params[key] = token.substringAfter("=", "")
+            }
+
+            return runCatching {
+                val host = decode(params["h"] ?: return null)?.takeIf { isValidHost(it) }
+                    ?: return null
+
+                val port = (decode(params["p"] ?: return null) ?: return null)
+                    .toIntOrNull()
+                    ?.takeIf { it in PORT_MIN..PORT_MAX }
+                    ?: return null
+
+                val pin = params["k"]?.let { rawPin ->
+                    val v = decode(rawPin)?.lowercase() ?: return null
+                    if (!isHexOfLength(v, PIN_HEX_CHARS)) return null
+                    v
+                }
+
+                val id = params["id"]?.let { rawId ->
+                    val v = decode(rawId)?.lowercase() ?: return null
+                    if (!isHexOfLength(v, AddressWidth.HEX_CHARS)) return null
+                    v
+                }
+
+                // Пустой `w=`/`s=` — это «поля нет», а не «поле есть и пустое»:
+                // пустой профиль обёртки и пустой SNI не значат ничего, и
+                // хранить их как Some("") значило бы завести третье состояние.
+                val wrapper = params["w"]?.let { decode(it) ?: return null }?.takeIf { it.isNotEmpty() }
+                val sni = params["s"]?.let { decode(it) ?: return null }
+                    ?.takeIf { it.isNotEmpty() && isValidHost(it) }
+
+                // `s` задан, но невалиден — это ошибка ссылки, а не «SNI нет».
+                if (params["s"]?.let { decode(it)?.isNotEmpty() } == true && sni == null) return null
+
+                val label = params["n"]?.let { decode(it) ?: return null }.orEmpty()
+                if (label.length > LABEL_MAX_CHARS) return null
+
+                NodeUri(
+                    host = host,
+                    port = port,
+                    wrapper = wrapper,
+                    pin = pin,
+                    sni = sni,
+                    id = id,
+                    label = label,
+                )
+            }.getOrNull()
+        }
+
+        private fun decode(v: String): String? =
+            runCatching { URLDecoder.decode(v, "UTF-8") }.getOrNull()
+
+        private fun isHexOfLength(v: String, len: Int): Boolean =
+            v.length == len && v.all { it in '0'..'9' || it in 'a'..'f' }
+
+        /**
+         * §3.8.4 п.4: IPv4-литерал, IPv6-литерал в скобках, либо валидное
+         * DNS-имя. Длина по байтам, а не по символам — не-ASCII имя,
+         * уложившееся в 253 символа, может не уложиться в 253 байта.
+         */
+        private fun isValidHost(h: String): Boolean {
+            if (h.isEmpty() || h.toByteArray(Charsets.UTF_8).size > HOST_MAX_LEN) return false
+            if (h.startsWith("[")) return isBracketedIpv6(h)
+            if (isIpv4(h)) return true
+            return isDnsName(h)
+        }
+
+        private fun isBracketedIpv6(h: String): Boolean {
+            if (!h.endsWith("]")) return false
+            val inner = h.substring(1, h.length - 1)
+            if (inner.isEmpty()) return false
+            // Разбор адреса целиком не делаем — довольно того, что это
+            // подмножество символов IPv6 и есть хотя бы одно двоеточие.
+            // Финальное слово всё равно за resolver'ом при соединении.
+            if (!inner.contains(':')) return false
+            return inner.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+        }
+
+        private fun isIpv4(h: String): Boolean {
+            val parts = h.split(".")
+            if (parts.size != 4) return false
+            return parts.all { p ->
+                p.isNotEmpty() && p.length <= 3 && p.all { it in '0'..'9' } &&
+                    (p.toIntOrNull() ?: return false) in 0..255 &&
+                    // Ведущий ноль — путь к неоднозначности (inet_aton читает
+                    // «010» как восьмеричное), поэтому запрещаем явно.
+                    (p.length == 1 || p[0] != '0')
+            }
+        }
+
+        private fun isDnsName(h: String): Boolean {
+            val name = h.removeSuffix(".")
+            if (name.isEmpty()) return false
+            // Голое число без точек — это не имя, а обрубок IPv4 («203»):
+            // resolver его примет как адрес, и человек соединится не туда.
+            if (name.all { it in '0'..'9' || it == '.' }) return false
+            return name.split(".").all { label ->
+                label.isNotEmpty() && label.length <= 63 &&
+                    label.first() != '-' && label.last() != '-' &&
+                    label.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }
+            }
+        }
+    }
+}
