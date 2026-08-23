@@ -7,6 +7,7 @@
 
 use std::io;
 use std::net::Ipv6Addr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use if_addrs::{get_if_addrs, IfAddr};
@@ -79,6 +80,17 @@ fn iface_rank(name: &str) -> u8 {
     }
 }
 
+/// Годится ли кандидат в AutoInterface. Отдельным именем — потому что
+/// пригодность спрашивают ДВОЕ: сам выбор и сообщения о том, чего мы не
+/// слушаем. Разъехавшись, они начали бы называть «пригодным» разное, и
+/// диагноз «рядом есть рабочий интерфейс» перестал бы что-либо значить.
+pub fn is_suitable(c: &IfaceCandidate) -> bool {
+    !c.is_loopback
+        && !c.is_down
+        && !c.is_p2p
+        && !IGNORED_IFACE_PREFIXES.iter().any(|p| c.name.starts_with(p))
+}
+
 /// `IFACE-AUTO-LIMITS` п.2: выбрать интерфейс для AutoInterface из списка
 /// кандидатов. Чистая функция — часов, сокетов и системных вызовов внутри нет.
 ///
@@ -97,8 +109,7 @@ fn iface_rank(name: &str) -> u8 {
 pub fn select_auto_interface(candidates: &[IfaceCandidate]) -> Option<&IfaceCandidate> {
     candidates
         .iter()
-        .filter(|c| !c.is_loopback && !c.is_down && !c.is_p2p)
-        .filter(|c| !IGNORED_IFACE_PREFIXES.iter().any(|p| c.name.starts_with(p)))
+        .filter(|c| is_suitable(c))
         // Порядок детерминирован до последнего: сначала ранг, потом имя.
         // Иначе выбор зависел бы от порядка выдачи `getifaddrs(3)`, и один и
         // тот же узел на одной и той же машине мог бы выбрать разное.
@@ -265,6 +276,122 @@ impl LinkLocalWatcher {
     }
 }
 
+/// Статическая метка выбранного интерфейса — ТОЛЬКО для сообщений.
+///
+/// `SINGLE-IFACE-CHOICE-NOT-REVISITED`. Различие, на котором держится вся
+/// конструкция: supervisor'у и задаче обновления адреса нельзя **отслеживать**
+/// интерфейс (пере-резолвить, знать живое состояние, зависеть от него в
+/// логике) — на этом стоит [`spawn_address_refresh`]. Но НЕСТИ имя, снятое
+/// один раз в момент выбора, можно: оно не меняется за время жизни handle и
+/// ни на одно решение не влияет. Обнаружение по-прежнему у `peer_table`,
+/// здесь только фраза.
+///
+/// Не превращать в источник решений. Если понадобится живое состояние
+/// соседних интерфейсов — это другой механизм и другая строка.
+#[derive(Debug, Clone, Default)]
+pub struct InterfaceLabel {
+    /// Имя интерфейса, на котором мы работаем.
+    pub chosen: String,
+    /// Прочие ПРИГОДНЫЕ (по [`is_suitable`]) интерфейсы, которые мы не
+    /// слушаем. Пустой список и непустой дают РАЗНЫЙ диагноз, а не разный
+    /// хвост одной фразы.
+    pub others: Vec<String>,
+}
+
+impl InterfaceLabel {
+    /// Снять метку в момент старта: кто выбран и кто рядом остался.
+    ///
+    /// Тонкая обёртка над [`Self::from_candidates`] — ровно как
+    /// [`find_auto_interface`] над [`select_auto_interface`]. Системный вызов
+    /// здесь и только здесь, правило — там и проверяемо.
+    pub fn probe(chosen: &str) -> Self {
+        Self::from_candidates(chosen, &list_iface_candidates().unwrap_or_default())
+    }
+
+    /// Метка из готового списка кандидатов. Чистая функция.
+    ///
+    /// Пригодность спрашивается тем же [`is_suitable`], что и у выбора, и это
+    /// обязано оставаться так: «рядом есть пригодный» иначе начнёт называть
+    /// то, что [`select_auto_interface`] не взял бы никогда.
+    pub fn from_candidates(chosen: &str, candidates: &[IfaceCandidate]) -> Self {
+        let others = candidates
+            .iter()
+            .filter(|c| c.name != chosen && is_suitable(c))
+            .map(|c| c.name.clone())
+            .collect();
+        Self {
+            chosen: chosen.to_string(),
+            others,
+        }
+    }
+
+    /// Хвост «а рядом вот эти». Пусто, когда прочих нет — иначе фраза
+    /// оборвалась бы на двоеточии и обещала список, которого нет.
+    fn others_clause(&self) -> String {
+        if self.others.is_empty() {
+            return String::new();
+        }
+        format!(
+            "; рядом есть пригодные интерфейсы, которые мы НЕ слушаем: {}. \
+             Интерфейс выбирается один раз при старте и не пересматривается — \
+             чтобы взять другой, укажите --device и перезапустите узел",
+            self.others.join(", ")
+        )
+    }
+
+    /// Своё multicast-эхо не вернулось ни разу.
+    ///
+    /// Причина названа утвердительно ТОЛЬКО когда других кандидатов нет.
+    /// Иначе «режет железо или firewall» — это отправить человека искать
+    /// брандмауэр там, где рядом стоит рабочий интерфейс.
+    pub fn carrier_never_heard(&self) -> String {
+        let chosen = &self.chosen;
+        if self.others.is_empty() {
+            format!(
+                "auto_iface: собственный multicast на {chosen} не вернулся НИ РАЗУ — \
+                 похоже, его режет сетевое железо или firewall; соседи на этом \
+                 интерфейсе найдены не будут"
+            )
+        } else {
+            format!(
+                "auto_iface: собственный multicast на {chosen} не вернулся НИ РАЗУ. \
+                 Дело может быть в сетевом железе или firewall{}",
+                self.others_clause()
+            )
+        }
+    }
+
+    /// Эхо было и пропало.
+    pub fn carrier_lost(&self) -> String {
+        format!(
+            "auto_iface: несущая на {} потеряна (нет своего multicast-эха){}",
+            self.chosen,
+            self.others_clause()
+        )
+    }
+
+    /// Эхо вернулось.
+    pub fn carrier_recovered(&self) -> String {
+        format!("auto_iface: несущая на {} восстановлена", self.chosen)
+    }
+
+    /// У интерфейса не стало link-local адреса.
+    ///
+    /// Здесь важно сказать, что выбор НЕ пересматривается: иначе «анонсируем
+    /// последний известный» читается как временная мера, а на деле узел
+    /// останется на мёртвом интерфейсе до перезапуска.
+    pub fn address_vanished(&self) -> String {
+        format!(
+            "auto_iface: у {} больше нет link-local адреса (интерфейс в down или \
+             обновление в процессе); анонсируем последний известный. Интерфейс не \
+             пересматривается: если он не вернётся, узел останется глухим до \
+             перезапуска{}",
+            self.chosen,
+            self.others_clause()
+        )
+    }
+}
+
 /// Запустить фоновое обновление собственного link-local адреса.
 ///
 /// Возвращает `watch`-канал с ТЕКУЩИМ адресом (его читают анонс и оба фильтра
@@ -280,6 +407,7 @@ pub(crate) fn spawn_address_refresh(
     ifname: String,
     initial: Ipv6Addr,
     interval: Duration,
+    label: Arc<InterfaceLabel>,
 ) -> (watch::Receiver<Ipv6Addr>, JoinHandle<()>) {
     let (tx, rx) = watch::channel(initial);
     let task = tokio::spawn(async move {
@@ -308,11 +436,7 @@ pub(crate) fn spawn_address_refresh(
                     Some(to)
                 }
                 Some(AddressEvent::Vanished) => {
-                    warn!(
-                        %ifname,
-                        "auto_iface: у интерфейса больше нет link-local адреса \
-                         (интерфейс в down или обновление в процессе); анонсируем последний известный"
-                    );
+                    warn!("{}", label.address_vanished());
                     None
                 }
                 Some(AddressEvent::Restored { to }) => {
@@ -334,6 +458,164 @@ pub(crate) fn spawn_address_refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn label(chosen: &str, others: &[&str]) -> InterfaceLabel {
+        InterfaceLabel {
+            chosen: chosen.to_string(),
+            others: others.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// `SINGLE-IFACE-CHOICE-NOT-REVISITED`. Проверять «текст стал правильным»
+    /// бесполезно — он строка, он всегда правильный. Проверяется ПАРА:
+    /// при выбранном `eth0` слова Wi-Fi быть не должно, а при единственном
+    /// кандидате — не должно быть обещания списка, которого нет.
+    ///
+    /// Вторая половина зеленеет сама, если забыть про ветку «кандидат один»:
+    /// фраза честно назовёт интерфейс и оборвётся на двоеточии.
+    #[test]
+    fn the_carrier_diagnosis_names_the_chosen_interface_and_never_promises_an_empty_list() {
+        let alone = label("eth0", &[]);
+        let msg = alone.carrier_never_heard();
+
+        assert!(
+            msg.contains("eth0"),
+            "выбранный интерфейс обязан быть назван: {msg}"
+        );
+        assert!(
+            !msg.to_lowercase().contains("wi-fi"),
+            "выбран eth0, а фраза говорит про Wi-Fi: {msg}"
+        );
+        assert!(
+            !msg.contains("рядом"),
+            "прочих кандидатов нет — обещать их нечем: {msg}"
+        );
+        assert!(
+            !msg.trim_end().ends_with(':') && !msg.contains(": ."),
+            "фраза оборвалась на перечислении, которого нет: {msg}"
+        );
+        // Единственный кандидат — единственный случай, где утверждать причину
+        // можно: другого интерфейса, на который можно свалить, просто нет.
+        assert!(
+            msg.contains("firewall"),
+            "без прочих кандидатов гипотеза про железо/firewall уместна: {msg}"
+        );
+    }
+
+    /// Вторая половина той же пары: прочие кандидаты есть — их обязано быть
+    /// видно, и утвердительный диагноз про firewall обязан смягчиться. Иначе
+    /// человек уходит искать брандмауэр там, где рядом стоит рабочий NIC.
+    #[test]
+    fn the_carrier_diagnosis_names_the_interfaces_we_are_not_listening_on() {
+        let msg = label("eth0", &["wlan0", "enp3s0"]).carrier_never_heard();
+
+        assert!(msg.contains("eth0"), "{msg}");
+        assert!(msg.contains("wlan0") && msg.contains("enp3s0"), "{msg}");
+        assert!(
+            !msg.contains("похоже, его режет"),
+            "с рабочим соседом рядом утверждать причину нельзя: {msg}"
+        );
+        assert!(
+            msg.contains("не пересматривается"),
+            "человеку нужно знать, что перезапуск обязателен: {msg}"
+        );
+    }
+
+    /// `Lost` и `Vanished` несут тот же хвост — и ту же ветку «прочих нет».
+    /// Развести их было бы легко: три фразы, а забыть ветку можно в любой.
+    #[test]
+    fn every_phrase_that_can_list_others_also_survives_having_none() {
+        let alone = label("wlan0", &[]);
+        let crowded = label("wlan0", &["eth0"]);
+
+        for (empty, full, what) in [
+            (alone.carrier_lost(), crowded.carrier_lost(), "carrier_lost"),
+            (
+                alone.address_vanished(),
+                crowded.address_vanished(),
+                "address_vanished",
+            ),
+        ] {
+            assert!(empty.contains("wlan0"), "{what}: {empty}");
+            assert!(
+                !empty.contains("рядом"),
+                "{what}: обещан список при пустом списке: {empty}"
+            );
+            assert!(full.contains("eth0"), "{what}: {full}");
+            assert!(
+                full.contains("рядом"),
+                "{what}: прочие есть, а не названы: {full}"
+            );
+        }
+
+        assert!(
+            alone.address_vanished().contains("до перезапуска"),
+            "«анонсируем последний известный» без этого читается как временная мера"
+        );
+    }
+
+    /// Пригодность спрашивают ДВОЕ — выбор и фраза, — и они обязаны спрашивать
+    /// одно и то же. Разъехавшись, «рядом есть пригодный» начнёт называть то,
+    /// что `select_auto_interface` не взял бы никогда.
+    #[test]
+    fn what_counts_as_suitable_is_one_rule_for_the_choice_and_for_the_message() {
+        let candidates = vec![
+            IfaceCandidate {
+                name: "wlan0".into(),
+                addr: addr("fe80::1"),
+                index: 1,
+                is_p2p: false,
+                is_loopback: false,
+                is_down: false,
+            },
+            IfaceCandidate {
+                name: "amn0".into(),
+                addr: addr("fe80::2"),
+                index: 2,
+                is_p2p: true,
+                is_loopback: false,
+                is_down: false,
+            },
+            IfaceCandidate {
+                name: "tun9".into(),
+                addr: addr("fe80::3"),
+                index: 3,
+                is_p2p: false,
+                is_loopback: false,
+                is_down: false,
+            },
+        ];
+
+        let chosen = select_auto_interface(&candidates)
+            .expect("wlan0 пригоден")
+            .name
+            .clone();
+        assert_eq!(chosen, "wlan0");
+
+        // Список берётся ИЗ МЕТКИ, а не считается тестом заново: считая сам,
+        // страж сторожил бы `is_suitable` против `select_auto_interface` и
+        // проспал бы расхождение ровно там, где оно живёт — в `from_candidates`.
+        let label = InterfaceLabel::from_candidates(&chosen, &candidates);
+        assert!(
+            label.others.is_empty(),
+            "p2p-туннель и tun не пригодны ни для выбора, ни для фразы: {:?}",
+            label.others
+        );
+
+        // Контрольная рука: пригодный сосед в метку попадать ОБЯЗАН — иначе
+        // проверка выше зеленела бы на «метка всегда пуста».
+        let mut with_peer = candidates.clone();
+        with_peer.push(IfaceCandidate {
+            name: "eth0".into(),
+            addr: addr("fe80::4"),
+            index: 4,
+            is_p2p: false,
+            is_loopback: false,
+            is_down: false,
+        });
+        let label = InterfaceLabel::from_candidates(&chosen, &with_peer);
+        assert_eq!(label.others, vec!["eth0".to_string()]);
+    }
 
     /// `lo` (Linux) / `lo0` (macOS) обычно не имеют fe80::* — это loopback. Тест
     /// проверяет что мы корректно возвращаем NotFound, а не panic'аем.
@@ -520,6 +802,7 @@ mod tests {
             "definitely_not_real_iface_zzz9".to_string(),
             initial,
             Duration::from_millis(20),
+            Arc::new(InterfaceLabel::default()),
         );
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(

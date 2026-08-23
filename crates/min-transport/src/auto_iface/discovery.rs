@@ -28,7 +28,7 @@ use tracing::{debug, info, trace, warn};
 use super::group::{
     descope_link_local, peering_hash, unicast_discovery_port, PEERING_HASH_LEN, PEER_JOB_INTERVAL,
 };
-use super::iface::spawn_address_refresh;
+use super::iface::{spawn_address_refresh, InterfaceLabel};
 
 /// Параметры для запуска discovery socket'а.
 ///
@@ -289,7 +289,7 @@ async fn recv_loop(
 
 /// Запустить discovery: построить socket, рассчитать свой peering_hash, заспаунить
 /// announce_loop + recv_loop.
-pub fn start(cfg: DiscoveryConfig) -> io::Result<DiscoveryHandle> {
+pub fn start(cfg: DiscoveryConfig, label: Arc<InterfaceLabel>) -> io::Result<DiscoveryHandle> {
     let sock = Arc::new(build_socket(&cfg)?);
     let unicast_sock = Arc::new(build_unicast_socket(cfg.discovery_port)?);
     let dest = multicast_dest(&cfg);
@@ -307,8 +307,12 @@ pub fn start(cfg: DiscoveryConfig) -> io::Result<DiscoveryHandle> {
     let (tx, rx) = mpsc::channel(64);
 
     // `IFACE-AUTO-LIMITS` п.3: адрес перестаёт быть константой запуска.
-    let (own_addr, address_task) =
-        spawn_address_refresh(cfg.ifname.clone(), cfg.own_link_local, PEER_JOB_INTERVAL);
+    let (own_addr, address_task) = spawn_address_refresh(
+        cfg.ifname.clone(),
+        cfg.own_link_local,
+        PEER_JOB_INTERVAL,
+        label,
+    );
 
     let announce_task = {
         let sock = Arc::clone(&sock);
@@ -511,7 +515,7 @@ mod tests {
             discovery_port: base,
             announce_interval: Duration::from_secs(3600),
         };
-        let mut handle = match start(cfg) {
+        let mut handle = match start(cfg, Arc::new(InterfaceLabel::probe("lo"))) {
             Ok(h) => h,
             Err(e) => panic!("discovery не поднялся на lo: {e}"),
         };

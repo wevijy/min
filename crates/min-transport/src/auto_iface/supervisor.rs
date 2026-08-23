@@ -15,6 +15,7 @@
 //! `AutoInterface.py:365`).
 
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::sync::Arc;
 use std::time::Instant;
 
 use tokio::net::UdpSocket;
@@ -24,6 +25,7 @@ use tracing::{debug, info, warn};
 
 use super::discovery::{own_announce_token, DiscoveryHandle};
 use super::group::{unicast_discovery_port, PEERING_HASH_LEN, PEER_JOB_INTERVAL};
+use super::iface::InterfaceLabel;
 use super::peer_table::{CarrierEvent, PeerEvent, PeerTable};
 
 /// Handle на supervisor: события пир-таблицы наружу + JoinHandle на координатора.
@@ -43,6 +45,20 @@ pub struct SupervisorHandle {
     /// правилу «все background-задачи AutoInterface в одном handle».
     pub unicast_recv_task: JoinHandle<()>,
     pub coordinator_task: JoinHandle<()>,
+}
+
+/// Фраза для события несущей.
+///
+/// Отображение «событие → фраза» сведено в одно место нарочно: три отдельных
+/// сайта `warn!` невозможно проверить без сабскрайбера, а одна чистая функция
+/// проверяется прямо. Уровень (`warn` против `info`) остаётся у вызывающего —
+/// это его решение, а не свойство фразы.
+pub(super) fn carrier_phrase(label: &InterfaceLabel, event: CarrierEvent) -> String {
+    match event {
+        CarrierEvent::NeverHeard => label.carrier_never_heard(),
+        CarrierEvent::Lost => label.carrier_lost(),
+        CarrierEvent::Recovered => label.carrier_recovered(),
+    }
 }
 
 /// Куда уходит unicast реверс-анонс для пира.
@@ -111,6 +127,7 @@ pub fn start(
     mut discovery: DiscoveryHandle,
     group_id: Vec<u8>,
     discovery_port: u16,
+    label: Arc<InterfaceLabel>,
 ) -> SupervisorHandle {
     let (peer_tx, peer_rx) = mpsc::channel::<PeerEvent>(64);
     let announce_task = discovery.announce_task;
@@ -150,19 +167,12 @@ pub fn start(
                     // «наш multicast не ходит» было неотличимо от «соседей
                     // рядом нет» — а это ровно симптом `FT-net-1-discovery`,
                     // и лечится он в трёх случаях по-разному.
-                    match outcome.carrier {
-                        Some(CarrierEvent::NeverHeard) => warn!(
-                            "auto_iface: собственный multicast не вернулся НИ РАЗУ — \
-                             похоже, его режет сетевое железо или firewall; \
-                             обнаружение соседей по Wi-Fi работать не будет"
-                        ),
-                        Some(CarrierEvent::Lost) => {
-                            warn!("auto_iface: несущая потеряна (нет своего multicast-эха)")
+                    if let Some(event) = outcome.carrier {
+                        let phrase = carrier_phrase(&label, event);
+                        match event {
+                            CarrierEvent::Recovered => info!("{phrase}"),
+                            CarrierEvent::NeverHeard | CarrierEvent::Lost => warn!("{phrase}"),
                         }
-                        Some(CarrierEvent::Recovered) => {
-                            info!("auto_iface: несущая восстановлена")
-                        }
-                        None => {}
                     }
 
                     for addr in outcome.disconnected {
@@ -231,6 +241,41 @@ mod tests {
             "не нашли свободную пару соседних портов за 64 попытки — \
              либо машина забита, либо build_unicast_socket сел на занятый порт"
         );
+    }
+
+    /// Шов «событие несущей → фраза». Три сайта `warn!` тестом не увидеть,
+    /// поэтому отображение сведено в одну функцию — и вот она проверяется.
+    /// Перепутанные местами `NeverHeard` и `Lost` дали бы человеку диагноз
+    /// «эха не было ни разу» там, где оно было и пропало, а это разные
+    /// неисправности.
+    #[test]
+    fn each_carrier_event_renders_its_own_phrase() {
+        let label = InterfaceLabel {
+            chosen: "eth0".to_string(),
+            others: vec!["wlan0".to_string()],
+        };
+
+        assert_eq!(
+            carrier_phrase(&label, CarrierEvent::NeverHeard),
+            label.carrier_never_heard()
+        );
+        assert_eq!(
+            carrier_phrase(&label, CarrierEvent::Lost),
+            label.carrier_lost()
+        );
+        assert_eq!(
+            carrier_phrase(&label, CarrierEvent::Recovered),
+            label.carrier_recovered()
+        );
+
+        // И они действительно РАЗНЫЕ — иначе равенства выше держались бы на
+        // одной и той же строке и не значили бы ничего.
+        let never = carrier_phrase(&label, CarrierEvent::NeverHeard);
+        let lost = carrier_phrase(&label, CarrierEvent::Lost);
+        let back = carrier_phrase(&label, CarrierEvent::Recovered);
+        assert_ne!(never, lost);
+        assert_ne!(lost, back);
+        assert_ne!(never, back);
     }
 
     /// `IFACE-AUTO-REVERSE-PORT`, ради чего всё: реверс обязан уходить на

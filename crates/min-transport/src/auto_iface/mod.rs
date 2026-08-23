@@ -184,11 +184,14 @@ pub fn start_auto_interface(
     let discovery_port = cfg.discovery_port;
     let data_port = DEFAULT_DATA_PORT;
 
-    let discovery = start_discovery(cfg)?;
+    // `SINGLE-IFACE-CHOICE-NOT-REVISITED`: метку снимаем ОДИН раз, здесь, где
+    // выбор уже сделан. Дальше она только рендерит фразы — см. `InterfaceLabel`.
+    let label = Arc::new(iface::InterfaceLabel::probe(&cfg.ifname));
+    let discovery = start_discovery(cfg, Arc::clone(&label))?;
     // `IFACE-AUTO-LIMITS` п.3: адрес больше не константа запуска — data-плечо
     // должно фильтровать своё эхо по тому же значению, что и discovery.
     let own_addr = discovery.own_addr.clone();
-    let supervisor = start_supervisor(discovery, group_id, discovery_port);
+    let supervisor = start_supervisor(discovery, group_id, discovery_port, label);
 
     let data_sock = Arc::new(data::build_data_socket(data_port)?);
     // `ifac` в логе — по образцу `tcp_server::serve` (:260). Без него включённый
