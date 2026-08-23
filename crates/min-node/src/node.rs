@@ -3725,8 +3725,24 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
     ephemeral_tick.tick().await; // skip immediate (startup-sweep ниже)
 
-    let mut announce_limiter = AnnounceRateLimiter::new(
+    // `ANNOUNCE-CAP-BANDWIDTH`: бюджет лимитера — процент от полосы, и полосу
+    // теперь может назвать сам транспорт. Выбор именуем в логе: молчаливое
+    // «взяли откуда-то» — ровно та непрозрачность, из-за которой лимитер
+    // годами считал от подразумеваемого мегабита.
+    let transport_capacity = transport.capacity_bps();
+    let announce_capacity = crate::announce_rate::effective_capacity_bps(
+        transport_capacity,
         config.announce.capacity_bps,
+    );
+    info!(
+        from_transport = ?transport_capacity,
+        from_config = config.announce.capacity_bps,
+        effective = announce_capacity,
+        cap_percent = config.announce.rate_cap_percent,
+        "ANNOUNCE-CAP-BANDWIDTH: полоса для бюджета announce'ов"
+    );
+    let mut announce_limiter = AnnounceRateLimiter::new(
+        announce_capacity,
         config.announce.rate_cap_percent,
         Duration::from_secs(config.announce.window_secs),
     );

@@ -117,6 +117,27 @@ pub trait Transport: Send {
     fn dropped_frames(&self) -> u64 {
         0
     }
+
+    /// `ANNOUNCE-CAP-BANDWIDTH`: пропускная способность интерфейса, бит/с,
+    /// если транспорт её знает. `None` — не знает.
+    ///
+    /// Нужна лимитеру announce'ов: его бюджет — процент от полосы, и до этого
+    /// метода полоса бралась ТОЛЬКО из конфига узла
+    /// (`announce.capacity_bps`, дефолт 1 Мбит/с). На медленном интерфейсе
+    /// такой бюджет завышен на порядки, то есть лимитера там фактически нет,
+    /// — а знает полосу именно транспорт, не конфиг.
+    ///
+    /// `None`, а не «дефолт 1 Мбит/с»: неизвестную полосу нельзя выдавать за
+    /// измеренную (тот же довод, что у [`Transport::dropped_frames`], где
+    /// доставшийся по умолчанию ноль был неотличим от измеренного). Выбор
+    /// между ответом транспорта и значением конфига делает вызывающий, и он
+    /// же обязан этот выбор назвать в логе.
+    ///
+    /// Продакшн-транспорт реализует метод ЯВНО — включая случай «не знаю»,
+    /// чтобы «не реализовано» и «измерено: неизвестно» не сливались.
+    fn capacity_bps(&self) -> Option<u64> {
+        None
+    }
 }
 
 // ---- impls ----
@@ -128,6 +149,18 @@ use crate::tcp_server::{SendError, ServerEvent, ServerHandle};
 impl Transport for ServerHandle {
     fn dropped_frames(&self) -> u64 {
         self.sender().dropped_frames()
+    }
+
+    /// `ANNOUNCE-CAP-BANDWIDTH`: **не знаем.** У IP-сокета нет полосы — она
+    /// у среды под ним, а её сокет не видит (Wi-Fi, сотовая, туннель поверх
+    /// LoRa — всё это один и тот же `TcpStream`). Отвечать «1 Гбит/с, ведь
+    /// это Ethernet» значило бы выдать догадку за измерение; полосу здесь
+    /// задаёт оператор через `announce.capacity_bps`.
+    ///
+    /// Метод реализован ЯВНО, хотя ответ совпадает с дефолтом трейта: иначе
+    /// «не реализовано» и «измерено: неизвестно» стали бы одним ответом.
+    fn capacity_bps(&self) -> Option<u64> {
+        None
     }
 
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
@@ -208,6 +241,15 @@ impl Transport for AutoInterfaceHandle {
         0
     }
 
+    /// `ANNOUNCE-CAP-BANDWIDTH`: **не знаем.** `AutoInterface` — UDP поверх
+    /// произвольного link-local интерфейса (Wi-Fi, Ethernet, USB-tether); имя
+    /// интерфейса о полосе не говорит ничего, а ядро её не сообщает
+    /// переносимо. Догадка по имени была бы хуже честного «не знаю»: на ней
+    /// лимитер посчитал бы бюджет от несуществующей полосы.
+    fn capacity_bps(&self) -> Option<u64> {
+        None
+    }
+
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         let total = self.live_peer_count().await;
         let errors = AutoInterfaceHandle::broadcast(self, &bytes).await;
@@ -284,6 +326,13 @@ impl Transport for AutoInterfaceHandle {
 impl Transport for TcpClientHandle {
     fn dropped_frames(&self) -> u64 {
         self.sender().dropped_frames()
+    }
+
+    /// `ANNOUNCE-CAP-BANDWIDTH`: **не знаем** — та же причина, что у
+    /// [`ServerHandle::capacity_bps`]: полоса принадлежит среде под сокетом,
+    /// а сокет её не видит.
+    fn capacity_bps(&self) -> Option<u64> {
+        None
     }
 
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {

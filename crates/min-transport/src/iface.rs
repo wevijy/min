@@ -48,6 +48,17 @@ impl Transport for Iface {
         }
     }
 
+    /// `ANNOUNCE-CAP-BANDWIDTH`: чистая делегация — знание о полосе живёт
+    /// у конкретного плеча, а не у обёртки над вариантами.
+    fn capacity_bps(&self) -> Option<u64> {
+        match self {
+            Iface::Server(t) => t.capacity_bps(),
+            Iface::Client(t) => t.capacity_bps(),
+            Iface::Auto(t) => t.capacity_bps(),
+            Iface::Ble(t) => t.capacity_bps(),
+        }
+    }
+
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         match self {
             Iface::Server(h) => Transport::broadcast(h, bytes).await,
