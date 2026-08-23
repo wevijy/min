@@ -30,9 +30,24 @@ TREE="$(git rev-parse --show-toplevel 2>/dev/null)" || {
 MANIFEST="$TREE/Cargo.toml"
 MODE="${1:-rust}"
 
-# A shared CARGO_TARGET_DIR across worktrees was confirmed three times to link
-# tests against a foreign crate and to report foreign compile errors
-# (WAVE-SHARED-TARGET-CROSS-CONTAMINATION).
+# TWO independent things must hold for the target directory, and until
+# 2026-08-23 this guard knew only the first:
+#
+#   1. it must be THIS tree's own — a dir shared across worktrees links test
+#      binaries against a foreign crate (WAVE-SHARED-TARGET-CROSS-CONTAMINATION);
+#   2. it must live on DISK, not in tmpfs.
+#
+# Being this tree's own says nothing about being on disk: two pairs, two checks.
+# The second one was missing and cost 3.5 GB of RAM. /tmp on this machine is a
+# 16 GB tmpfs, so a worktree created under the session scratchpad defaults to a
+# target inside RAM, and one debug build of this workspace fills it. The damage
+# is not local either: the test fleet puts its SQLite databases in
+# std::env::temp_dir(), so a neighbouring session sees unexplained SQLite
+# failures rather than "out of space".
+#
+# Note WHICH branch caused it: the one for an UNSET variable, previously
+# commented "nothing to fix". It restated cargo's default correctly — and
+# cargo's default is exactly what puts the target in RAM here.
 #
 # The guard used to fire only when the variable was UNSET — which is the one
 # case that never needed guarding: with no variable, cargo already builds into
@@ -55,6 +70,33 @@ if [ -f "$TREE/.git" ]; then
       ;;
   esac
 fi
+
+# Half two, over the EFFECTIVE value — whether it was set, defaulted, or just
+# redirected above — and for the main tree as well as a linked worktree.
+effective_target="${CARGO_TARGET_DIR:-$TREE/target}"
+probe="$effective_target"
+while [ ! -e "$probe" ] && [ "$probe" != "/" ]; do probe="$(dirname "$probe")"; done
+case "$(stat -f -c %T "$probe" 2>/dev/null || echo unknown)" in
+  tmpfs | ramfs)
+    # Keyed by tree path, so two worktrees never share one — that would trade
+    # this bug for the cross-contamination bug above.
+    on_disk="${XDG_CACHE_HOME:-$HOME/.cache}/min-gate-target/$(printf '%s' "$TREE" \
+      | sha1sum | cut -c1-12)"
+    echo "gate: target directory is in RAM, not on disk" >&2
+    echo "gate:   was $effective_target (tmpfs)" >&2
+    if ! mkdir -p "$on_disk"; then
+      echo "gate:   cannot create $on_disk — refusing to build into RAM" >&2
+      exit 2
+    fi
+    # No silent fallback: if the cache is tmpfs too, say so instead of guessing.
+    if [ "$(stat -f -c %T "$on_disk" 2>/dev/null)" = tmpfs ]; then
+      echo "gate:   $on_disk is tmpfs as well — set XDG_CACHE_HOME to a disk" >&2
+      exit 2
+    fi
+    export CARGO_TARGET_DIR="$on_disk"
+    echo "gate:   now $CARGO_TARGET_DIR" >&2
+    ;;
+esac
 
 step() {
   local name="$1"; shift
