@@ -55,6 +55,11 @@ const UPLOAD_STAMP_COST: u32 = 4;
 /// временем, и поэтому файл идёт ~30 с.
 const VERDICT_WAIT: Duration = Duration::from_secs(25);
 
+/// Сколько наблюдаем сцену ПОСЛЕ терминального статуса. Шесть тиков очереди
+/// (`tick_interval_secs = 1`) — столько шансов даётся повторной заливке
+/// показаться. См. `Verdict::statuses`.
+const SETTLE_WAIT: Duration = Duration::from_secs(6);
+
 fn tmp_db(tag: &str) -> std::path::PathBuf {
     // Различитель пути — не только роль узла. Обе руки сцены живут в ОДНОМ
     // процессе и стартуют параллельно, поэтому `pid` у них общий, а `now_ms`
@@ -99,6 +104,29 @@ struct Verdict {
     /// UI-событии, потому что `outbox_mark_dead_unless_queued` берёт лишь
     /// `msg_hash IS NULL`, а secure-очередь его проставляет).
     outbox_status: Option<min_store::outbox::Status>,
+    /// Все статусы НАШЕЙ заливки в порядке появления, включая нетерминальные.
+    ///
+    /// `PROP-UPLOAD-REPEATS-STORED-ENVELOPE` различается ТОЛЬКО
+    /// последовательностью: повторная заливка уже принятого конверта — это
+    /// второй `Sending` ПОСЛЕ `StoredOnNode`. По одному терминальному статусу
+    /// (что и ловили обе руки до сих пор) она неотличима от нормы.
+    statuses: Vec<String>,
+}
+
+/// Стабильное имя статуса для последовательности. Причину `Failed` не
+/// разворачиваем: здесь важен вид события, а не его текст.
+fn status_name(status: &SendStatus) -> String {
+    match status {
+        SendStatus::Queued => "Queued",
+        SendStatus::Sending => "Sending",
+        SendStatus::StoredOnNode => "StoredOnNode",
+        SendStatus::Delivered { .. } => "Delivered",
+        SendStatus::Failed { .. } => "Failed",
+        other => {
+            return format!("{other:?}");
+        }
+    }
+    .to_string()
 }
 
 /// Обе руки целиком: единственный параметр — впущен ли ключ A оператором ноды.
@@ -240,29 +268,55 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
     // Ждём ПЕРВЫЙ терминальный статус, каким бы он ни был. Ловить только
     // `Failed` значило бы не увидеть главного дефекта: успешная рука отдавала
     // `Delivered`, и тест, который его не ищет, читает ложь как молчание.
-    let wait_terminal = async {
-        loop {
-            match eva_rx.recv().await {
-                Some(NodeEvent::SendReceipt {
-                    send_id: got,
-                    status,
-                }) if got == send_id => match status {
-                    SendStatus::Failed { reason } => break Terminal::Failed(reason),
-                    SendStatus::StoredOnNode => break Terminal::StoredOnNode,
-                    SendStatus::Delivered { .. } => break Terminal::Delivered,
-                    _ => continue,
-                },
-                Some(_) => continue,
-                None => panic!("A events закрыты до вердикта"),
+    let mut statuses: Vec<String> = Vec::new();
+    let terminal = {
+        let seen = &mut statuses;
+        let wait_terminal = async {
+            loop {
+                match eva_rx.recv().await {
+                    Some(NodeEvent::SendReceipt {
+                        send_id: got,
+                        status,
+                    }) if got == send_id => {
+                        seen.push(status_name(&status));
+                        match status {
+                            SendStatus::Failed { reason } => break Terminal::Failed(reason),
+                            SendStatus::StoredOnNode => break Terminal::StoredOnNode,
+                            SendStatus::Delivered { .. } => break Terminal::Delivered,
+                            _ => continue,
+                        }
+                    }
+                    Some(_) => continue,
+                    None => panic!("A events закрыты до вердикта"),
+                }
             }
-        }
+        };
+        tokio::time::timeout(VERDICT_WAIT, wait_terminal).await.ok()
     };
-    let terminal = tokio::time::timeout(VERDICT_WAIT, wait_terminal).await.ok();
 
-    // Дать книжке очереди улечься: событие эмитится рядом с записью, но не
-    // атомарно с ней, а читаем мы БД.
+    // Дать книжке очереди улечься — и увидеть, что происходит ПОСЛЕ
+    // терминального статуса: повторная заливка начинается именно там, а прежний
+    // `sleep` её только пережидал, ничего не записывая.
+    //
+    // Окно выбрано по частоте механизма, а не на глаз: тик очереди в сцене — 1 с
+    // (`tick_interval_secs = 1`), значит за `SETTLE_WAIT` повтор получает шесть
+    // попыток. Меньше одной попытки окно быть не имеет права — тогда «повтора не
+    // было» означало бы «не успели посмотреть».
     if terminal.is_some() {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        let seen = &mut statuses;
+        let settle = async {
+            loop {
+                match eva_rx.recv().await {
+                    Some(NodeEvent::SendReceipt {
+                        send_id: got,
+                        status,
+                    }) if got == send_id => seen.push(status_name(&status)),
+                    Some(_) => continue,
+                    None => break,
+                }
+            }
+        };
+        let _ = tokio::time::timeout(SETTLE_WAIT, settle).await;
     }
 
     cancel_a.cancel();
@@ -286,6 +340,7 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
         terminal,
         stored_for_bob,
         outbox_status,
+        statuses,
     }
 }
 
@@ -340,5 +395,21 @@ async fn the_same_unpaid_upload_is_accepted_when_the_operator_let_the_uploader_i
         verdict.outbox_status,
         Some(min_store::outbox::Status::StoredOnNode),
         "и в БД та же правда, иначе повтор пойдёт по ложному следу"
+    );
+
+    // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: конверт, который нода уже приняла
+    // на хранение, не имеет права уехать второй раз. Утверждение — про
+    // ПОСЛЕДОВАТЕЛЬНОСТЬ, а не про счётчик: `stored_for_bob == 1` выше не
+    // различает повтор, если нода дедуплицирует его у себя, а трафик и работа
+    // отправителя при этом потрачены.
+    let sendings = verdict
+        .statuses
+        .iter()
+        .filter(|s| s.as_str() == "Sending")
+        .count();
+    assert_eq!(
+        sendings, 1,
+        "конверт уезжает РОВНО один раз; вся последовательность: {:?}",
+        verdict.statuses
     );
 }

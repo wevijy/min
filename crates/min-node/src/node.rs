@@ -5166,6 +5166,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 store, ratchet_registry, &link_registry,
                 &transport, &events_tx, &mut resource_links,
                 &path_table, &config.propagation, &mut pending_links,
+                &tracked_uploads,
             )
             .await;
             store = st;
@@ -5347,7 +5348,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     store, ratchet_registry, &link_registry,
                     &transport, &events_tx, &mut resource_links,
                     &path_table, &config.propagation,
-                    &mut pending_links,
+                    &mut pending_links, &tracked_uploads,
                 )
                 .await;
                 store = st;
@@ -9350,6 +9351,10 @@ async fn delivery_tick<T: Transport>(
     path_table: &PathTable,
     propagation_cfg: &crate::config::PropagationConfig,
     pending_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
+    // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: заливки, чей транспорт уже
+    // закончился, а прикладной вердикт ноды ещё не пришёл. Третье состояние
+    // «передача идёт», и единственная карта, которая его помнит.
+    tracked_uploads: &HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)>,
 ) -> (min_store::Store, RatchetRegistry, Vec<[u8; ADDRESS_LEN]>) {
     let mut needs_establish: Vec<[u8; ADDRESS_LEN]> = Vec::new();
     let now_ms = clock.unix_ms_i64();
@@ -9433,8 +9438,22 @@ async fn delivery_tick<T: Transport>(
         let resource_in_flight = resource_links
             .values()
             .any(|rctx| rctx.has_outgoing_for_outbox(row.id));
-        let upload_in_flight =
-            resource_in_flight || pending_uploads.values().any(|p| p.outbox_id == row.id);
+        // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: состояний у заливки ТРИ, а
+        // гейт знал два. Третье начинается там, где заканчивается Resource:
+        // на proof'е привязка уходит из `resource_links`
+        // (`resource_session.rs:365,764`), а прикладной вердикт ноды придёт
+        // отдельным пакетом и сколь угодно позже. В этом окне строка ещё
+        // `in_flight` (в `stored_on_node` её переводит только вердикт), уже
+        // просрочена — и ничем не прикрыта: следующий тик заливал тот же
+        // конверт заново.
+        //
+        // Своего срока жизни у `tracked_uploads` нет, но и утечки нет:
+        // `forget_link_satellites` снимает запись на смерти Link'а, то есть
+        // «вердикт не придёт никогда» автоматически открывает гейт обратно.
+        let awaiting_upload_verdict = tracked_uploads.values().any(|(_, id)| *id == row.id);
+        let upload_in_flight = resource_in_flight
+            || pending_uploads.values().any(|p| p.outbox_id == row.id)
+            || awaiting_upload_verdict;
         if row.attempts >= delivery.offline_handoff_after_attempts
             && !upload_in_flight
             && !store.is_locked()
@@ -17801,6 +17820,7 @@ mod delivery_tick_establish_tests {
             &min_path::PathTable::new(),
             &crate::config::PropagationConfig::default(),
             &mut std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
         )
         .await;
         needs
@@ -17836,6 +17856,16 @@ mod delivery_tick_establish_tests {
     /// только store (`promote` ставит 1, `reschedule` инкрементит), и
     /// подгонять его из теста значило бы дублировать эту арифметику здесь.
     async fn uploads_after_tick(handoff_after: u32) -> usize {
+        uploads_after_tick_with_verdict_pending(handoff_after, false).await
+    }
+
+    /// То же, но с рычагом «по этой строке уже залит конверт, ждём вердикт
+    /// ноды» (`PROP-UPLOAD-REPEATS-STORED-ENVELOPE`). Ровно это состояние
+    /// живёт в `tracked_uploads` и ни в одной другой карте.
+    async fn uploads_after_tick_with_verdict_pending(
+        handoff_after: u32,
+        verdict_pending: bool,
+    ) -> usize {
         let me = PrivateIdentity::generate();
         let peer = PrivateIdentity::generate();
         let node = PrivateIdentity::generate();
@@ -17916,6 +17946,17 @@ mod delivery_tick_establish_tests {
             [u8; min_packet::LINK_ID_LEN],
             super::PendingResourceLink,
         > = std::collections::HashMap::new();
+        // Транспорт заливки уже отработал: привязки в `resource_links` нет
+        // (proof её снял), а запись «ждём вердикт» — есть. Ключ карты — link_id
+        // той заливки; какой именно, роли не играет, гейт смотрит на outbox_id.
+        let mut tracked: std::collections::HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)> =
+            std::collections::HashMap::new();
+        if verdict_pending {
+            tracked.insert(
+                [0x5A; min_packet::LINK_ID_LEN],
+                ("s-handoff".into(), outbox_id),
+            );
+        }
         let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
         let (_store, _registry, _needs) = delivery_tick(
             clock,
@@ -17934,9 +17975,41 @@ mod delivery_tick_establish_tests {
             &path_table,
             &propagation_cfg,
             &mut uploads,
+            &tracked,
         )
         .await;
         uploads.len()
+    }
+
+    /// `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: конверт уже уехал на ноду, и
+    /// нода ещё не сказала, взяла ли она его. Второй заливки в этом окне быть
+    /// не должно — она стоит отправителю целого повторного тела (а при
+    /// `upload_auth = "stamp"` ещё и второго PoW), и на ноде оседает вторым
+    /// конвертом того же сообщения.
+    ///
+    /// Окно не гипотетическое: `resource_links` теряет привязку на
+    /// Resource-proof'е, а `stored_on_node` строка получает только с приходом
+    /// вердикта — между этими двумя событиями строка `in_flight`, просрочена,
+    /// и до этой правки её брал каждый тик.
+    #[tokio::test]
+    async fn upload_awaiting_verdict_is_not_repeated() {
+        assert_eq!(
+            uploads_after_tick_with_verdict_pending(1, true).await,
+            0,
+            "пока нода не ответила по уже залитому конверту, второй заливки быть не должно"
+        );
+    }
+
+    /// Контрольная рука: тот же порог, та же строка, та же сцена — снят ровно
+    /// один рычаг (вердикта не ждём). Без неё «не заливать никогда» прошло бы
+    /// тест выше, и гейт молча превратился бы в запрет офлайн-плеча.
+    #[tokio::test]
+    async fn the_same_row_is_handed_off_when_no_verdict_is_pending() {
+        assert_eq!(
+            uploads_after_tick_with_verdict_pending(1, false).await,
+            1,
+            "без ожидающего вердикта строка обязана уехать — иначе гейт закрыл плечо целиком"
+        );
     }
 
     /// Молчание длиной в порог ⇒ сообщение дополнительно уезжает конвертом на
