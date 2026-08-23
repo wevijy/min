@@ -151,6 +151,66 @@ impl HeldInbound {
         }
     }
 
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: вернуть очередь отправителя из
+    /// долговечного зеркала при подъёме узла.
+    ///
+    /// Отдельный вход, а не [`Self::hold`] в цикле, по двум причинам, и обе
+    /// молчаливые:
+    ///
+    /// * `hold` датирует слот МОМЕНТОМ ВЫЗОВА — восстановление через него
+    ///   дарило бы пережившей рестарт очереди полный срок годности заново, и
+    ///   «пережило рестарт» стало бы неотличимо от «живёт вечно, если узел
+    ///   перезапускают чаще `HELD_INBOUND_TTL`»;
+    /// * отказ `hold` — это событие о ВХОДЯЩЕМ потоке, и вызывающий считает
+    ///   его в `note_held_inbound_refused`. Отказ на подъёме входящим потоком
+    ///   не является: посчитанный тем же счётчиком, он выдал бы «нас завалили
+    ///   незнакомцы» за «спул накопился за прошлые жизни процесса».
+    ///
+    /// Потолки соблюдаются те же, что на приёме: лишнее ОТБРАСЫВАЕТСЯ, а не
+    /// вытесняет уже принятое. Возвращает, сколько сообщений реально легло, —
+    /// и это число не для отчёта: им вызывающий усекает зеркало до ровно того
+    /// префикса, что оказался в ОЗУ.
+    pub fn restore(
+        &mut self,
+        sender: [u8; ADDRESS_LEN],
+        wires: Vec<Vec<u8>>,
+        since: Instant,
+    ) -> usize {
+        if wires.is_empty() || self.by_sender.contains_key(&sender) {
+            return 0;
+        }
+        if self.by_sender.len() >= MAX_HELD_SENDERS {
+            return 0;
+        }
+        // На первой не влезшей записи ОСТАНАВЛИВАЕМСЯ, а не перескакиваем её.
+        // Перескок оставил бы подмножество вместо начала, и зеркало стало бы
+        // нечем усечь: `held_inbound_trim_sender` умеет «оставить первые N по
+        // `id`», а «оставить вот эти пять из восьми» не умеет ни один
+        // `DELETE`, которому не передали список. Цена перескока — потерянное
+        // соответствие ОЗУ и диска; цена остановки — несколько мелких
+        // сообщений, не поднятых из-за крупного перед ними, и они остаются
+        // в зеркале до следующего подъёма.
+        let mut budget = MAX_HELD_BYTES.saturating_sub(self.bytes());
+        let mut kept: Vec<Vec<u8>> = Vec::new();
+        for wire in wires {
+            if kept.len() >= MAX_HELD_PER_SENDER || wire.len() > MAX_HELD_WIRE {
+                break;
+            }
+            let Some(left) = budget.checked_sub(wire.len()) else {
+                break;
+            };
+            budget = left;
+            kept.push(wire);
+        }
+        if kept.is_empty() {
+            return 0;
+        }
+        let n = kept.len();
+        self.by_sender
+            .insert(sender, HeldQueue { wires: kept, since });
+        n
+    }
+
     /// Забрать всё придержанное от `sender` в порядке поступления.
     pub fn take(&mut self, sender: &[u8; ADDRESS_LEN]) -> Vec<Vec<u8>> {
         self.by_sender
@@ -233,6 +293,61 @@ mod tests {
             "порядок поступления обязан сохраниться: Welcome разбирается первым"
         );
         assert!(held.is_empty(), "забранное не остаётся в карте");
+    }
+
+    /// Подъём соблюдает потолок глубины и возвращает ЧИСЛО легших: им
+    /// вызывающий усекает зеркало. Возврат проверяется вместе с содержимым —
+    /// `restore`, положивший восемь и сказавший «двенадцать», оставил бы в
+    /// зеркале четыре записи, которых нет в ОЗУ.
+    #[test]
+    fn restore_keeps_a_prefix_and_reports_its_length() {
+        let mut held = HeldInbound::default();
+        let wires: Vec<Vec<u8>> = (0..MAX_HELD_PER_SENDER + 4)
+            .map(|i| vec![i as u8; 4])
+            .collect();
+        let got = held.restore(addr(1), wires, Instant::now());
+        assert_eq!(got, MAX_HELD_PER_SENDER);
+        let taken = held.take(&addr(1));
+        assert_eq!(taken.len(), got, "сказано одно, положено другое");
+        assert_eq!(
+            taken[0],
+            vec![0u8; 4],
+            "уцелеть обязано НАЧАЛО очереди: усечь зеркало можно только по \
+             первым `id`, и подмножество вместо префикса нечем описать"
+        );
+    }
+
+    /// Не влезшее по байтовому бюджету ОБРЫВАЕТ очередь, а не пропускается:
+    /// иначе оставленное было бы подмножеством. Контроль — первая запись,
+    /// которая влезть обязана.
+    #[test]
+    fn restore_stops_at_the_first_wire_that_does_not_fit() {
+        let mut held = HeldInbound::default();
+        let big = vec![0u8; MAX_HELD_WIRE + 1];
+        let got = held.restore(
+            addr(1),
+            vec![b"small".to_vec(), big, b"tail".to_vec()],
+            Instant::now(),
+        );
+        assert_eq!(got, 1, "после негодной записи хвост браться не должен");
+        assert_eq!(held.take(&addr(1)), vec![b"small".to_vec()]);
+    }
+
+    /// Возраст восстановленной очереди — ЕЁ, а не момента подъёма. Иначе
+    /// «пережила рестарт» стало бы неотличимо от «живёт вечно, если узел
+    /// перезапускают чаще срока годности».
+    #[test]
+    fn restore_does_not_reset_the_expiry_clock() {
+        let mut held = HeldInbound::default();
+        let now = Instant::now();
+        let since = now.checked_sub(HELD_INBOUND_TTL).unwrap();
+        assert_eq!(held.restore(addr(1), vec![b"old".to_vec()], since), 1);
+        let expired = held.expire(now, HELD_INBOUND_TTL);
+        assert_eq!(
+            expired,
+            vec![(addr(1), 1)],
+            "восстановленная очередь пережила свой срок — отметка не перенесена"
+        );
     }
 
     /// Залп отправителя — ровно `MAX_BLOCKED_SENDS_PER_PEER`, поэтому влезать

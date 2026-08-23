@@ -295,7 +295,7 @@ const LR_ANNOUNCE_RESEND_MIN_GAP: Duration = Duration::from_millis(600);
 /// пока тянется его бандл. Первый контакт — это единицы сообщений (kp_req,
 /// Welcome, первое app-сообщение группы); потолок нужен, чтобы очередь не
 /// росла, если бандл так и не приедет.
-const MAX_BLOCKED_SENDS_PER_PEER: usize = 8;
+pub const MAX_BLOCKED_SENDS_PER_PEER: usize = 8;
 
 /// `QUEUE-3`: скольких АДРЕСАТОВ одновременно держим в очереди придержанных.
 ///
@@ -305,7 +305,7 @@ const MAX_BLOCKED_SENDS_PER_PEER: usize = 8;
 /// Сюда попадают адресаты нашего собственного fan-out'а (roster, группа),
 /// поэтому 64 — это «две крупные группы разом», с запасом над замеренным
 /// потолком Welcome'а (~32 члена, `GROUP-WIRE-RESOURCE-CUT`).
-const MAX_BLOCKED_SEND_PEERS: usize = 64;
+pub const MAX_BLOCKED_SEND_PEERS: usize = 64;
 
 /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: сколько ждём бандл адресата, прежде чем
 /// признать придержанные ему отправки потерянными.
@@ -424,14 +424,15 @@ fn handshake_rtt_secs(lr_sent: tokio::time::Instant) -> f64 {
 /// `PKT-F6b`: закрыть establish инициатора — записать измеренный RTT в сессию
 /// и отдать его пиру пакетом LRRTT (`Link.py:440`).
 ///
-/// **Почему функция, а не четыре инлайна:** до этой правки LRRTT существовал
+/// **Почему функция, а не шесть инлайнов:** до этой правки LRRTT существовал
 /// ровно в одном месте — на ветке PQ-Link'а (`PqDispatch::FinishAndEstablish`),
 /// у которой нет production-входа (`PKT-F4`). То есть механизм был написан,
 /// покрыт доками и НЕ РАБОТАЛ: `lrrtt` = 0 передач во всех 27 сценах
 /// симулятора (`SIM-COVERAGE-MATRIX`), а RTT линка оставался неизвестен
 /// ВСЕГДА, из-за чего Resource-ARQ всюду брал консервативную
 /// `ASSUMED_RTT`-константу вместо `2·RTT`. Инициаторских сайтов establish'а
-/// пять; четвёртая копия инлайна разошлась бы с остальными молча.
+/// **шесть** (последний добавил `b1eaa8f`); вторая копия инлайна разошлась бы
+/// с остальными молча, а шестая — молча и незаметно.
 ///
 /// Responder сюда не заходит намеренно: он получает RTT из входящего LRRTT
 /// (`handlers.rs`, арм `LRRTT_CONTEXT`), измерить его сам он не может.
@@ -902,6 +903,8 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                         &signed_lxmf,
                         blocked_sends,
                         tx,
+                        store,
+                        clock.unix_ms_i64(),
                     )
                     .await;
                     tracing::debug!(
@@ -1057,6 +1060,8 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                             &signed_lxmf,
                             blocked_sends,
                             tx,
+                            store,
+                            clock.unix_ms_i64(),
                         )
                         .await;
                         tracing::debug!(
@@ -1082,6 +1087,8 @@ pub async fn handle_incoming_group_meta<T: Transport>(
                             &signed_lxmf,
                             blocked_sends,
                             tx,
+                            store,
+                            clock.unix_ms_i64(),
                         )
                         .await;
                         tracing::debug!(
@@ -1374,6 +1381,8 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             &signed_lxmf,
             blocked_sends,
             tx,
+            store,
+            clock.unix_ms_i64(),
         )
         .await;
         tracing::debug!(
@@ -1722,6 +1731,8 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             &signed,
             blocked_sends,
             tx,
+            store,
+            clock.unix_ms_i64(),
         )
         .await;
         tracing::debug!(
@@ -2681,6 +2692,37 @@ pub struct Metrics {
     /// пропал» лечится маршрутом, «пир не отдаёт бандл» — самим пиром, и одним
     /// счётчиком они неразличимы.
     pub opportunistic_dropped_expired: AtomicU64,
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: сколько придержанных отправок
+    /// РЕАЛЬНО выпущено после привязки пира.
+    ///
+    /// Заведён потому, что у выпуска инструмента не было ни одного, а у
+    /// потери — четыре. Молчание всех четырёх читалось как «ничего не
+    /// терялось», хотя оно же означает «очередь исчезла вместе с процессом»:
+    /// рестарт уносит `blocked_sends` из ОЗУ, не пройдя ни через один
+    /// `dropped`-сайт. Без этого счётчика замер «пережила ли очередь
+    /// рестарт» неотличим от «сцена не сложилась».
+    ///
+    /// Считаются ОТПРАВКИ, а не пиры — по той же причине, что у
+    /// [`Self::opportunistic_dropped_no_path`].
+    pub opportunistic_released: AtomicU64,
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: сколько придержанных отправок
+    /// НЕ выпущено на событии привязки, потому что bound-identity не
+    /// собралась, — очередь при этом цела и ждёт двигателя.
+    ///
+    /// Отдельно от `released` и отдельно от всех `dropped_*`: это не выпуск и
+    /// не потеря, а отложенный выпуск, и слить его с любым из соседей значило
+    /// бы получить число, не отвечающее ни на один вопрос. Достижимость ветки
+    /// не доказана — счётчик и заведён, чтобы ответить на это замером.
+    pub opportunistic_release_deferred: AtomicU64,
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: сколько придержанных ОТКАЗАНО
+    /// потолком НА ПОДЪЁМЕ — по каждой очереди своё число.
+    ///
+    /// Счётчики, а не только строка в логе: ветка исполняется один раз за
+    /// жизнь процесса, и лог её видит лишь у того, кто в этот лог смотрит.
+    /// Ненулевой отказ при неизменном зеркале — единственный признак, по
+    /// которому расхождение ОЗУ и диска на подъёме вообще заметно замером.
+    pub opportunistic_restore_refused: AtomicU64,
+    pub held_inbound_restore_refused: AtomicU64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее НЕ придержано, потому что у
     /// этого отправителя уже полная очередь (`MAX_HELD_PER_SENDER`).
     pub held_inbound_refused_depth: AtomicU64,
@@ -2797,6 +2839,14 @@ impl Metrics {
             opportunistic_dropped_expired: self
                 .opportunistic_dropped_expired
                 .load(Ordering::Relaxed),
+            opportunistic_released: self.opportunistic_released.load(Ordering::Relaxed),
+            opportunistic_release_deferred: self
+                .opportunistic_release_deferred
+                .load(Ordering::Relaxed),
+            opportunistic_restore_refused: self
+                .opportunistic_restore_refused
+                .load(Ordering::Relaxed),
+            held_inbound_restore_refused: self.held_inbound_restore_refused.load(Ordering::Relaxed),
             held_inbound_refused_depth: self.held_inbound_refused_depth.load(Ordering::Relaxed),
             held_inbound_refused_senders: self.held_inbound_refused_senders.load(Ordering::Relaxed),
             held_inbound_refused_size: self.held_inbound_refused_size.load(Ordering::Relaxed),
@@ -2866,6 +2916,10 @@ pub struct MetricsSnapshot {
     pub opportunistic_dropped_no_path: u64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).
     pub opportunistic_dropped_expired: u64,
+    pub opportunistic_released: u64,
+    pub opportunistic_release_deferred: u64,
+    pub opportunistic_restore_refused: u64,
+    pub held_inbound_restore_refused: u64,
     pub held_inbound_refused_depth: u64,
     pub held_inbound_refused_senders: u64,
     pub held_inbound_refused_size: u64,
@@ -3203,6 +3257,50 @@ impl EventSink {
         }
         self.metrics
             .opportunistic_dropped_expired
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: придержанные отправки выпущены
+    /// после привязки пира. `count` — сколько отправок уехало.
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: потолок отказал придержанным
+    /// отправкам на подъёме. `count` — сколько отправок не поднято.
+    pub fn note_opportunistic_restore_refused(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .opportunistic_restore_refused
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// То же по входящей очереди.
+    pub fn note_held_inbound_restore_refused(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .held_inbound_restore_refused
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: выпуск отложен — bound-identity
+    /// не собралась, очередь осталась на месте. `count` — сколько отправок
+    /// ждёт дальше.
+    pub fn note_opportunistic_release_deferred(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .opportunistic_release_deferred
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    pub fn note_opportunistic_released(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .opportunistic_released
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
@@ -3880,6 +3978,117 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // трогать их все — цена без содержания. Ведёт её один
     // `drive_blocked_sends`, которому и без того видно всё множество ключей.
     let mut blocked_since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> = HashMap::new();
+
+    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: поднимаем обе очереди из
+    // долговечного зеркала (миграция 0027).
+    //
+    // Обе жили только в ОЗУ, и рестарт уносил их, не пройдя ни через один
+    // счётчик потери: у выпуска инструмента не было вовсе, а все четыре
+    // `dropped`-сайта молчали — «ничего не терялось» и «очередь исчезла
+    // вместе с процессом» читались одинаково. Мобильному узлу это стоило
+    // первого сообщения каждому новому собеседнику при каждом убийстве
+    // процесса системой.
+    //
+    // Отметки времени восстанавливаем ВМЕСТЕ с очередями: срок годности обеих
+    // отмеряется от `Instant`, которого после рестарта не существует, и без
+    // переноса отметки восстановленное либо жило бы вечно (`blocked_sends`:
+    // нет метки — `drive_blocked_sends` никогда не признает её протухшей),
+    // либо получало бы полный срок заново (`HeldInbound`).
+    let restore_now = tokio::time::Instant::now();
+    let restore_now_ms = clock.unix_ms_i64();
+    match store.blocked_send_load_all() {
+        Ok(spooled) => {
+            let mut wires = 0usize;
+            let mut refused = 0usize;
+            for mut q in spooled {
+                // Потолки держатся и на подъёме — теми же числами, что на
+                // приёме. Иначе зеркало обходило бы их: спул, накопленный за
+                // несколько жизней процесса, поднимал бы в ОЗУ больше пиров и
+                // больше отправок, чем `send_opportunistic` вообще допускает,
+                // и `QUEUE-1`/`QUEUE-3` сторожили бы только один из двух
+                // входов. Лишнее ОТБРАСЫВАЕМ (как на приёме), а не вытесняем.
+                let want = q.wires.len();
+                if blocked_sends.len() >= MAX_BLOCKED_SEND_PEERS {
+                    q.wires.clear();
+                } else {
+                    q.wires.truncate(MAX_BLOCKED_SENDS_PER_PEER);
+                }
+                let got = q.wires.len();
+                refused += want - got;
+                // Зеркало и ОЗУ обязаны совпадать: показанное пользователю
+                // `Queued` — это обещание, что копия ещё поедет, и после
+                // рестарта оно верно ровно настолько, насколько содержимое БД
+                // совпало с восстановленной очередью.
+                //
+                // Усекаем, а не снимаем очередь целиком: уцелевшие обратно НЕ
+                // пишутся, и полное снятие теряло бы долговечность ровно у тех
+                // очередей, ради которых зеркало и заведено. Дописывать их
+                // заново тоже нельзя — `blocked_send_push` ставит отметку
+                // `now_ms` и обнуляет возраст.
+                if got < want {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_opportunistic_restore_refused(want - got);
+                    }
+                    if let Err(e) = store.blocked_send_trim_peer(&q.peer, got) {
+                        warn!(source = %hex::encode(q.peer), error = %e,
+                            "A5-HOLD: зеркало не усечено по потолку — ОЗУ и диск разошлись");
+                    }
+                }
+                if got == 0 {
+                    continue;
+                }
+                wires += got;
+                blocked_since.insert(
+                    q.peer,
+                    wall_mark_as_instant(restore_now, restore_now_ms, q.since_ms),
+                );
+                blocked_sends.insert(q.peer, q.wires);
+            }
+            if wires > 0 || refused > 0 {
+                info!(
+                    peers = blocked_sends.len(),
+                    wires, refused, "A5-HOLD: придержанные отправки пережили рестарт"
+                );
+            }
+        }
+        Err(e) => warn!(error = %e, "A5-HOLD: зеркало придержанных отправок не прочитано"),
+    }
+    match store.held_inbound_load_all() {
+        Ok(spooled) => {
+            let mut restored = 0usize;
+            let mut refused = 0usize;
+            for q in spooled {
+                let want = q.wires.len();
+                let got = awaiting_sender_bundle.restore(
+                    q.peer,
+                    q.wires,
+                    wall_mark_as_instant(restore_now, restore_now_ms, q.since_ms),
+                );
+                restored += got;
+                refused += want - got;
+                // То же, что у исходящей: усечение до легшего префикса, а не
+                // снятие целиком. `restore` для этого и останавливается на
+                // первой не влезшей записи — оставленное обязано быть началом,
+                // иначе усекать зеркало нечем.
+                if got < want {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_held_inbound_restore_refused(want - got);
+                    }
+                    if let Err(e) = store.held_inbound_trim_sender(&q.peer, got) {
+                        warn!(source = %hex::encode(q.peer), error = %e,
+                            "A5-HOLD: зеркало входящих не усечено — ОЗУ и диск разошлись");
+                    }
+                }
+            }
+            if restored > 0 || refused > 0 {
+                info!(
+                    restored,
+                    refused, "A5-HOLD: придержанные входящие пережили рестарт"
+                );
+            }
+        }
+        Err(e) => warn!(error = %e, "A5-HOLD: зеркало придержанных входящих не прочитано"),
+    }
     // ANNOUNCE-A3b (сторона отвечающего): на каких Link'ах бандл уже отдан.
     // Повтор запроса на том же Link'е — идемпотентный no-op, а не вторая
     // передача 6.9 КБ: потерю чинит ARQ самого Resource'а, а не повторный
@@ -4328,7 +4537,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     min_lxmf::build_kp_request(&me, peer_hash, now_f64);
                 send_opportunistic(
                     &transport, peer_hash, &recipient_pub, &signed_lxmf, &mut blocked_sends,
-                    &events_tx,)
+                    &events_tx,
+                    &mut store,
+                    clock.unix_ms_i64(),
+                )
                 .await;
                 tracing::debug!(
                     peer = %hex::encode(peer_hash),
@@ -4395,6 +4607,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 &mut store,
                 &transport,
                 &events_tx,
+                clock.unix_ms_i64(),
                 &mut blocked_since,
                 tokio::time::Instant::now(),
             )
@@ -4540,7 +4753,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     }
                     }
                 };
-                send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends, &events_tx).await;
+                send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends, &events_tx, &mut store, clock.unix_ms_i64()).await;
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
                     group = %hex::encode(&retry.group_id),
@@ -6308,9 +6521,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // этому адресату (kp_req,
                                                     // Welcome, app-сообщения
                                                     // группы). Порядок сохранён.
-                                                    if let Some(queued) =
-                                                        blocked_sends.remove(&peer)
-                                                    {
+                                                    //
+                                                    // Ключ спрашиваем ДО того,
+                                                    // как очередь уйдёт из ОЗУ и
+                                                    // из зеркала. Порядок был
+                                                    // обратный, и ветка «ключа
+                                                    // нет» уничтожала очередь в
+                                                    // обоих местах, не сказав
+                                                    // НИЧЕГО: ни отправки, ни
+                                                    // счётчика, ни лога — тот же
+                                                    // молчаливый `remove`, что
+                                                    // дважды чинился на соседних
+                                                    // сайтах. Здесь он дороже:
+                                                    // сайт стоит на пути
+                                                    // различителя, и нулевой
+                                                    // `opportunistic_released`
+                                                    // читался бы как «очередь не
+                                                    // пережила рестарт» у
+                                                    // исправного механизма.
+                                                    if blocked_sends.contains_key(&peer) {
                                                         // Берём проверенную
                                                         // identity ОТКУДА УГОДНО
                                                         // (RAM либо диск): у пира
@@ -6319,11 +6548,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         // легла только в store, и
                                                         // чтение из RAM молча
                                                         // выбросило бы очередь.
-                                                        let bound_pub =
-                                                            crate::pq_bundle_session::bound_identity(
-                                                                &peer, &path_table, Some(&store),
-                                                            );
-                                                        if let Some(bp) = bound_pub {
+                                                        match crate::pq_bundle_session::bound_identity(
+                                                            &peer, &path_table, Some(&store),
+                                                        ) {
+                                                        Some(bp) => {
+                                                            let queued = blocked_sends
+                                                                .remove(&peer)
+                                                                .unwrap_or_default();
+                                                            // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`:
+                                                            // очередь ушла из ОЗУ —
+                                                            // снимаем и зеркало,
+                                                            // иначе рестарт
+                                                            // воскресит уже
+                                                            // отправленное.
+                                                            if let Err(e) = store.blocked_send_clear_peer(&peer) {
+                                                                tracing::warn!(
+                                                                    dest_hash = %hex::encode(peer),
+                                                                    error = %e,
+                                                                    "A5-HOLD: зеркало придержанных не снято — рестарт воскресит очередь"
+                                                                );
+                                                            }
                                                             let n = queued.len();
                                                             for wire in queued {
                                                                 send_opportunistic(
@@ -6331,14 +6575,55 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     &wire,
                                                                     &mut blocked_sends,
                                                                     &events_tx,
+                                                                    &mut store,
+                                                                    clock.unix_ms_i64(),
                                                                 )
                                                                 .await;
+                                                            }
+                                                            if let Some(sink) =
+                                                                events_tx.as_ref()
+                                                            {
+                                                                sink.note_opportunistic_released(n);
                                                             }
                                                             info!(
                                                                 peer = %hex::encode(peer),
                                                                 count = n,
                                                                 "A5: придержанные отправки выпущены после привязки"
                                                             );
+                                                        }
+                                                        None => {
+                                                            // Привязка только что
+                                                            // прошла, а bound-identity
+                                                            // не собралась ни в RAM,
+                                                            // ни на диске. Очередь
+                                                            // ОСТАВЛЯЕМ на месте — и
+                                                            // в ОЗУ, и в зеркале: её
+                                                            // подберёт
+                                                            // `drive_blocked_sends`,
+                                                            // который умеет все три
+                                                            // исхода `pq_readiness`.
+                                                            // Достижимость НЕ
+                                                            // доказана; счётчик стоит
+                                                            // именно поэтому — если
+                                                            // ветка мертва, он это и
+                                                            // покажет нулём, а не
+                                                            // молчанием.
+                                                            let n = blocked_sends
+                                                                .get(&peer)
+                                                                .map(Vec::len)
+                                                                .unwrap_or(0);
+                                                            if let Some(sink) =
+                                                                events_tx.as_ref()
+                                                            {
+                                                                sink.note_opportunistic_release_deferred(n);
+                                                            }
+                                                            warn!(
+                                                                peer = %hex::encode(peer),
+                                                                count = n,
+                                                                "A5: привязка прошла, а bound-identity не собралась — \
+                                                                 выпуск отложен до двигателя (очередь цела)"
+                                                            );
+                                                        }
                                                         }
                                                     }
                                                     // ANNOUNCE-A5: личность
@@ -6617,6 +6902,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     lxmf_bytes.clone(),
                                                     tokio::time::Instant::now(),
                                                 );
+                                                if held == crate::held_inbound::HoldOutcome::Held {
+                                                    mirror_held_inbound(
+                                                        &store,
+                                                        &lxmf.source_hash,
+                                                        &lxmf_bytes,
+                                                        clock.unix_ms_i64(),
+                                                    );
+                                                }
                                                 if held != crate::held_inbound::HoldOutcome::Held {
                                                     if let Some(sink) = &events_tx {
                                                         sink.note_held_inbound_refused(held);
@@ -7064,10 +7357,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // здесь попытка ОДНА, и для незнакомца она
                                 // заведомо пустая.
                                 if let Some((src, wire)) = outcome.needs_bundle {
+                                    // Копия — цена того, что `hold` забирает
+                                    // тело себе, а решение «легло ли» приходит
+                                    // после. Она ограничена `MAX_HELD_WIRE`
+                                    // (8 КБ) и делается только на пути
+                                    // удержания, а не на приёме вообще.
+                                    let mirror = wire.clone();
                                     let held = awaiting_sender_bundle.hold(
                                         src, wire,
                                         tokio::time::Instant::now(),
                                     );
+                                    if held == crate::held_inbound::HoldOutcome::Held {
+                                        mirror_held_inbound(
+                                            &store, &src, &mirror,
+                                            clock.unix_ms_i64(),
+                                        );
+                                    }
                                     if held != crate::held_inbound::HoldOutcome::Held {
                                         if let Some(sink) = &events_tx {
                                             sink.note_held_inbound_refused(held);
@@ -11343,6 +11648,8 @@ async fn handle_command<T: Transport>(
                 &signed_lxmf,
                 blocked_sends,
                 events_tx,
+                store,
+                clock.unix_ms_i64(),
             )
             .await;
             tracing::debug!(
@@ -11428,6 +11735,8 @@ async fn handle_command<T: Transport>(
                 &signed_lxmf,
                 blocked_sends,
                 events_tx,
+                store,
+                clock.unix_ms_i64(),
             )
             .await;
             tracing::debug!(
@@ -11460,6 +11769,8 @@ async fn handle_command<T: Transport>(
                 &signed_lxmf,
                 blocked_sends,
                 events_tx,
+                store,
+                clock.unix_ms_i64(),
             )
             .await;
             tracing::debug!(
@@ -11501,6 +11812,8 @@ async fn handle_command<T: Transport>(
                 &signed_lxmf,
                 blocked_sends,
                 events_tx,
+                store,
+                clock.unix_ms_i64(),
             )
             .await;
             tracing::debug!(
@@ -11537,6 +11850,8 @@ async fn handle_command<T: Transport>(
                 &signed_lxmf,
                 blocked_sends,
                 events_tx,
+                store,
+                clock.unix_ms_i64(),
             )
             .await;
             tracing::debug!(
@@ -11568,6 +11883,8 @@ async fn handle_command<T: Transport>(
                 &signed_lxmf,
                 blocked_sends,
                 events_tx,
+                store,
+                clock.unix_ms_i64(),
             )
             .await;
             tracing::debug!(
@@ -11658,6 +11975,8 @@ async fn handle_command<T: Transport>(
                         &signed,
                         blocked_sends,
                         events_tx,
+                        store,
+                        clock.unix_ms_i64(),
                     )
                     .await;
                     tracing::debug!(
@@ -11747,6 +12066,8 @@ async fn handle_command<T: Transport>(
                     &signed,
                     blocked_sends,
                     events_tx,
+                    store,
+                    clock.unix_ms_i64(),
                 )
                 .await;
                 tracing::debug!(
@@ -11810,6 +12131,8 @@ async fn handle_command<T: Transport>(
                     &signed_lxmf,
                     blocked_sends,
                     events_tx,
+                    store,
+                    clock.unix_ms_i64(),
                 )
                 .await;
                 tracing::debug!(
@@ -11937,6 +12260,8 @@ async fn handle_command<T: Transport>(
                     &signed_lxmf,
                     blocked_sends,
                     events_tx,
+                    store,
+                    clock.unix_ms_i64(),
                 )
                 .await;
                 match outcome {
@@ -12078,6 +12403,8 @@ async fn handle_command<T: Transport>(
                 &signed_lxmf,
                 blocked_sends,
                 events_tx,
+                store,
+                clock.unix_ms_i64(),
             )
             .await;
             tracing::debug!(
@@ -12145,6 +12472,8 @@ async fn handle_command<T: Transport>(
                     &signed_lxmf,
                     blocked_sends,
                     events_tx,
+                    store,
+                    clock.unix_ms_i64(),
                 )
                 .await;
                 tracing::debug!(
@@ -12186,6 +12515,8 @@ async fn handle_command<T: Transport>(
                     &signed_lxmf,
                     blocked_sends,
                     events_tx,
+                    store,
+                    clock.unix_ms_i64(),
                 )
                 .await;
                 tracing::debug!(
@@ -12249,6 +12580,8 @@ async fn handle_command<T: Transport>(
                     &signed_lxmf,
                     blocked_sends,
                     events_tx,
+                    store,
+                    clock.unix_ms_i64(),
                 )
                 .await;
                 tracing::debug!(
@@ -12348,6 +12681,8 @@ async fn handle_command<T: Transport>(
                 &signed,
                 blocked_sends,
                 events_tx,
+                store,
+                clock.unix_ms_i64(),
             )
             .await;
             // GROUP-ROLES S6b: TOFU-pin. Запоминаем inviter как доверенного
@@ -12437,6 +12772,8 @@ async fn handle_command<T: Transport>(
                             &signed_lxmf,
                             blocked_sends,
                             events_tx,
+                            store,
+                            clock.unix_ms_i64(),
                         )
                         .await;
                         tracing::debug!(
@@ -12606,6 +12943,8 @@ async fn dispatch_member_block<T: Transport>(
             &signed_lxmf,
             blocked_sends,
             events_tx,
+            store,
+            clock.unix_ms_i64(),
         )
         .await;
         tracing::debug!(
@@ -14566,6 +14905,16 @@ async fn replay_held_inbound<T: Transport>(
     blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     background_delivery: bool,
 ) {
+    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь забрана из ОЗУ — снимаем и
+    // зеркало. Здесь, а не у двух вызывающих: `take` и снятие зеркала обязаны
+    // ходить парой, а сайтов `take` два.
+    if let Err(e) = store.held_inbound_clear_sender(&peer) {
+        warn!(
+            source = %hex::encode(peer),
+            error = %e,
+            "A5-HOLD: зеркало придержанных входящих не снято — рестарт разберёт их повторно"
+        );
+    }
     if wires.is_empty() {
         return;
     }
@@ -14656,6 +15005,13 @@ async fn drive_held_inbound<T: Transport>(
         if let Some(sink) = events_tx {
             sink.note_held_inbound_expired(dropped);
         }
+        if let Err(e) = store.held_inbound_clear_sender(&peer) {
+            warn!(
+                source = %hex::encode(peer),
+                error = %e,
+                "A5-HOLD: зеркало протухшего входящего не снято — рестарт воскресит его"
+            );
+        }
         warn!(
             source = %hex::encode(peer),
             dropped,
@@ -14702,6 +15058,49 @@ async fn drive_held_inbound<T: Transport>(
     }
 }
 
+/// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: перевести отметку стенных часов в
+/// `Instant` текущего процесса, сохранив ВОЗРАСТ.
+///
+/// Сроки годности обеих очередей отмеряются от `Instant`, а он умирает вместе
+/// с процессом. Считать возраст по стенным часам и вычитать его из «сейчас» —
+/// единственный способ, при котором пережившая рестарт очередь доживает
+/// ровно свой остаток, а не получает срок заново.
+///
+/// Отметка из будущего (часы подкрутили назад) даёт возраст 0, а не панику:
+/// зеркало — не то место, где стоит падать из-за системного времени.
+fn wall_mark_as_instant(
+    now: tokio::time::Instant,
+    now_ms: i64,
+    mark_ms: i64,
+) -> tokio::time::Instant {
+    let age = std::time::Duration::from_millis(now_ms.saturating_sub(mark_ms).max(0) as u64);
+    now.checked_sub(age).unwrap_or(now)
+}
+
+/// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: положить придержанное входящее в
+/// долговечное зеркало.
+///
+/// Вынесено, а не вписано дважды, по причине, уже названной у
+/// [`replay_held_inbound`]: сайтов удержания два, и вторая инлайн-копия
+/// разошлась бы с первой молча. Отказ зеркала не отменяет удержания —
+/// сообщение переживёт ожидание визитки, но не рестарт, и лог говорит именно
+/// это, а не «потеряно».
+fn mirror_held_inbound(
+    store: &min_store::Store,
+    sender: &[u8; ADDRESS_LEN],
+    wire: &[u8],
+    now_ms: i64,
+) {
+    if let Err(e) = store.held_inbound_push(sender, wire, now_ms) {
+        warn!(
+            source = %hex::encode(sender),
+            error = %e,
+            "A5-HOLD: придержанное входящее не легло в долговечное зеркало — \
+             переживёт удержание, но не рестарт"
+        );
+    }
+}
+
 /// `A5-PULL-STARTS-ON-A-TIMER`: есть ли придержанный адресат, по которому
 /// подтяжка ещё НЕ идёт.
 ///
@@ -14744,6 +15143,10 @@ async fn drive_blocked_sends<T: Transport>(
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
+    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: стенные часы для зеркала. Двигатель
+    // своих не имел — TTL он меряет монотонным `now: Instant`, а метку в
+    // спуле надо переживать процесс, то есть она обязана быть стенной.
+    now_ms: i64,
     // `A5-OPPORTUNISTIC-HOLD-LIMITS`: когда по каждому адресату впервые
     // придержали. Ведётся ЗДЕСЬ, потому что это единственное место, которому
     // видно всё множество ключей разом: постановка в очередь живёт в
@@ -14768,6 +15171,15 @@ async fn drive_blocked_sends<T: Transport>(
             continue;
         }
         let dropped = blocked_sends.remove(&peer).map(|q| q.len()).unwrap_or(0);
+        // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь ушла из ОЗУ — снимаем
+        // и зеркало, иначе рестарт воскресит уже протухшее.
+        if let Err(e) = store.blocked_send_clear_peer(&peer) {
+            tracing::warn!(
+                dest_hash = %hex::encode(peer),
+                error = %e,
+                "A5-HOLD: зеркало придержанных не снято — рестарт воскресит очередь"
+            );
+        }
         if dropped > 0 {
             if let Some(sink) = events_tx {
                 sink.note_opportunistic_dropped_expired(dropped);
@@ -14799,6 +15211,22 @@ async fn drive_blocked_sends<T: Transport>(
             // здесь (арм `PqBundleBound` уже не сработает).
             PqReadiness::Bound(bound_pub) => {
                 if let Some(queued) = blocked_sends.remove(&peer) {
+                    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь ушла из ОЗУ — снимаем
+                    // и зеркало, иначе рестарт воскресит уже отправленное.
+                    if let Err(e) = store.blocked_send_clear_peer(&peer) {
+                        tracing::warn!(
+                            dest_hash = %hex::encode(peer),
+                            error = %e,
+                            "A5-HOLD: зеркало придержанных не снято — рестарт воскресит очередь"
+                        );
+                    }
+                    // Второй сайт выпуска, и до `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`
+                    // он молчал ЦЕЛИКОМ — ни счётчика, ни лога, в отличие от
+                    // арма `PqBundleBound`. Пара «выпущено здесь» и «выпущено
+                    // там» обязана считаться одним числом, иначе замер
+                    // «пережила ли очередь рестарт» зависит от того, каким из
+                    // двух путей пир оказался привязан.
+                    let n = queued.len();
                     for wire in queued {
                         send_opportunistic(
                             transport,
@@ -14807,8 +15235,13 @@ async fn drive_blocked_sends<T: Transport>(
                             &wire,
                             blocked_sends,
                             events_tx,
+                            store,
+                            now_ms,
                         )
                         .await;
+                    }
+                    if let Some(sink) = events_tx {
+                        sink.note_opportunistic_released(n);
                     }
                 }
             }
@@ -14820,6 +15253,15 @@ async fn drive_blocked_sends<T: Transport>(
             // считаем отправки, а не пиров.
             PqReadiness::Unknown => {
                 if let Some(queued) = blocked_sends.remove(&peer) {
+                    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь ушла из ОЗУ — снимаем
+                    // и зеркало, иначе рестарт воскресит уже выброшенное.
+                    if let Err(e) = store.blocked_send_clear_peer(&peer) {
+                        tracing::warn!(
+                            dest_hash = %hex::encode(peer),
+                            error = %e,
+                            "A5-HOLD: зеркало придержанных не снято — рестарт воскресит очередь"
+                        );
+                    }
                     if !queued.is_empty() {
                         if let Some(sink) = events_tx {
                             sink.note_opportunistic_dropped_no_path(queued.len());
@@ -14843,6 +15285,7 @@ async fn drive_blocked_sends<T: Transport>(
 /// `min_crypto::encrypt`), wraps in a `DataPacket{dest, CONTEXT_NONE}` and
 /// hands it to the transport for broadcast. Per-site tracing stays at the
 /// call-site so it can carry site-specific fields (group/peer/role/etc).
+#[allow(clippy::too_many_arguments)]
 async fn send_opportunistic<T: Transport>(
     transport: &T,
     dest_hash: [u8; ADDRESS_LEN],
@@ -14850,6 +15293,20 @@ async fn send_opportunistic<T: Transport>(
     signed_lxmf: &[u8],
     blocked: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     events_tx: &Option<EventSink>,
+    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: долговечное зеркало очереди.
+    //
+    // Протаскивание через все вызовы — осознанная цена, и соседний комментарий
+    // у `drive_blocked_sends` объясняет, почему для КАРТЫ ВРЕМЁН оно того не
+    // стоило, а здесь стоит: удержание случается ровно тут, и другого места,
+    // которому видно КАЖДУЮ придержанную отправку, в узле нет. Двигатель
+    // точкой синхронизации быть не может — его арм гаснет, как только подтяжка
+    // стартовала, и отправка, придержанная во время уже идущей подтяжки, не
+    // попала бы в зеркало никогда.
+    //
+    // `&mut`, а не `&`: `Store` не `Sync`, и разделяемая ссылка через `.await`
+    // сделала бы future узла не-`Send`.
+    store: &mut min_store::Store,
+    now_ms: i64,
 ) -> OpportunisticSend {
     // ANNOUNCE-A5, fail-closed: адресату, известному только по слим-визитке,
     // отправить нельзя ФИЗИЧЕСКИ, а не «нежелательно». `min_crypto::encrypt`
@@ -14867,9 +15324,10 @@ async fn send_opportunistic<T: Transport>(
         // `PqBundleBound`, когда шифровать станет чем.
         // `QUEUE-3`: глубина на пира была капнута с самого начала, а число
         // пиров — нет. Новому адресату отказываем, а не вытесняем старого:
-        // у придержанных отправок durable-двойника НЕТ (в отличие от
-        // `pending_secure_send`), поэтому вытеснение уничтожало бы уже
-        // принятую в работу очередь ради ещё не принятой.
+        // вытеснение меняло бы уже принятую в работу очередь на ещё не
+        // принятую. Довод «durable-двойника нет» здесь стоял до
+        // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART` и с появлением зеркала стал
+        // ложью — двойник есть, а решение не вытеснять от него не зависит.
         if !blocked.contains_key(&dest_hash) && blocked.len() >= MAX_BLOCKED_SEND_PEERS {
             if let Some(sink) = events_tx {
                 sink.note_opportunistic_dropped_peer_cap();
@@ -14901,6 +15359,19 @@ async fn send_opportunistic<T: Transport>(
             return OpportunisticSend::Dropped;
         }
         q.push(signed_lxmf.to_vec());
+        // Зеркало пишем ПОСЛЕ того, как очередь в ОЗУ приняла отправку: оба
+        // потолка выше уже сказали своё, и на диск не попадёт то, что в память
+        // не легло. Ошибка зеркала отправку НЕ роняет — рабочее множество
+        // по-прежнему в ОЗУ, теряется только долговечность, — но молчать о ней
+        // нельзя: залоченный Store здесь честно отдаёт `Locked`.
+        if let Err(e) = store.blocked_send_push(&dest_hash, signed_lxmf, now_ms) {
+            tracing::warn!(
+                dest_hash = %hex::encode(dest_hash),
+                error = %e,
+                "A5-HOLD: придержанная отправка не легла в долговечное зеркало — \
+                 переживёт удержание, но не рестарт"
+            );
+        }
         tracing::debug!(
             dest_hash = %hex::encode(dest_hash),
             held = q.len(),
@@ -15060,6 +15531,13 @@ mod queue1_blocked_send_drops {
     use std::collections::HashMap;
     use std::sync::Arc;
 
+    /// Store в памяти: этим тестам нужна не долговечность, а лишь адресат
+    /// для зеркала — они меряют потолки очереди, а не переживание рестарта.
+    /// Тот живёт в `tests/blocked_sends_restart.rs`, на настоящем файле.
+    fn mem_store() -> min_store::Store {
+        min_store::Store::open(":memory:", None).unwrap()
+    }
+
     struct NullTransport;
     impl Transport for NullTransport {
         async fn broadcast(&self, _b: Vec<u8>) -> usize {
@@ -15105,6 +15583,7 @@ mod queue1_blocked_send_drops {
     /// неотличим от счётчика переполнения.
     #[tokio::test]
     async fn overflow_is_counted_and_the_last_fitting_send_is_still_held() {
+        let mut store = mem_store();
         let (dest, peer) = core_only_peer();
         let (events_tx, metrics) = sink_with_metrics();
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
@@ -15113,8 +15592,17 @@ mod queue1_blocked_send_drops {
         let mut held = 0usize;
         let mut dropped = 0usize;
         for i in 0..=MAX_BLOCKED_SENDS_PER_PEER {
-            let outcome =
-                send_opportunistic(&t, dest, &peer, &[i as u8; 32], &mut blocked, &events_tx).await;
+            let outcome = send_opportunistic(
+                &t,
+                dest,
+                &peer,
+                &[i as u8; 32],
+                &mut blocked,
+                &events_tx,
+                &mut store,
+                0,
+            )
+            .await;
             // Контрольная рука: пока кап не выбран, исход обязан быть `Held`.
             if i < MAX_BLOCKED_SENDS_PER_PEER {
                 assert_eq!(
@@ -15155,6 +15643,7 @@ mod queue1_blocked_send_drops {
     /// сравнение — «здесь вырос этот, а тот остался нулём».
     #[tokio::test]
     async fn the_two_overflow_caps_are_told_apart() {
+        let mut store = mem_store();
         let t = NullTransport;
 
         // Рука 1: глубина очереди К ОДНОМУ пиру (`QUEUE-1`).
@@ -15162,7 +15651,17 @@ mod queue1_blocked_send_drops {
         let (events_tx, metrics) = sink_with_metrics();
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
         for i in 0..=MAX_BLOCKED_SENDS_PER_PEER {
-            send_opportunistic(&t, dest, &peer, &[i as u8; 32], &mut blocked, &events_tx).await;
+            send_opportunistic(
+                &t,
+                dest,
+                &peer,
+                &[i as u8; 32],
+                &mut blocked,
+                &events_tx,
+                &mut store,
+                0,
+            )
+            .await;
         }
         let m = metrics.snapshot();
         assert_eq!(
@@ -15183,7 +15682,17 @@ mod queue1_blocked_send_drops {
             peers.push(core_only_peer());
         }
         for (d, p) in &peers {
-            send_opportunistic(&t, *d, p, &[0u8; 32], &mut blocked2, &events_tx2).await;
+            send_opportunistic(
+                &t,
+                *d,
+                p,
+                &[0u8; 32],
+                &mut blocked2,
+                &events_tx2,
+                &mut store,
+                0,
+            )
+            .await;
         }
         assert_eq!(
             blocked2.len(),
@@ -15198,6 +15707,8 @@ mod queue1_blocked_send_drops {
             &[0u8; 32],
             &mut blocked2,
             &events_tx2,
+            &mut store,
+            0,
         )
         .await;
         assert_eq!(outcome, OpportunisticSend::Dropped);
@@ -15215,13 +15726,24 @@ mod queue1_blocked_send_drops {
     /// `drive_blocked_sends` уничтожал очередь `remove`'ом молча.
     #[tokio::test]
     async fn queue_death_by_lost_path_counts_sends_not_peers() {
+        let mut store = mem_store();
         let (dest, peer) = core_only_peer();
         let (events_tx, metrics) = sink_with_metrics();
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
         let t = NullTransport;
 
         for i in 0..3u8 {
-            send_opportunistic(&t, dest, &peer, &[i; 32], &mut blocked, &events_tx).await;
+            send_opportunistic(
+                &t,
+                dest,
+                &peer,
+                &[i; 32],
+                &mut blocked,
+                &events_tx,
+                &mut store,
+                0,
+            )
+            .await;
         }
         assert_eq!(blocked.get(&dest).map(Vec::len), Some(3));
 
@@ -15237,6 +15759,7 @@ mod queue1_blocked_send_drops {
             &mut store,
             &t,
             &events_tx,
+            0,
             &mut HashMap::new(),
             tokio::time::Instant::now(),
         )
@@ -15256,6 +15779,7 @@ mod queue1_blocked_send_drops {
     /// то есть реальная граница карты была `8 × |адресатов| × кадр`.
     #[tokio::test]
     async fn blocked_sends_is_capped_by_peer_count_too() {
+        let mut store = mem_store();
         let (events_tx, metrics) = sink_with_metrics();
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
         let t = NullTransport;
@@ -15264,7 +15788,17 @@ mod queue1_blocked_send_drops {
         for _ in 0..super::MAX_BLOCKED_SEND_PEERS {
             let (dest, peer) = core_only_peer();
             assert_eq!(
-                send_opportunistic(&t, dest, &peer, b"x", &mut blocked, &events_tx).await,
+                send_opportunistic(
+                    &t,
+                    dest,
+                    &peer,
+                    b"x",
+                    &mut blocked,
+                    &events_tx,
+                    &mut store,
+                    0
+                )
+                .await,
                 OpportunisticSend::Held
             );
         }
@@ -15276,7 +15810,17 @@ mod queue1_blocked_send_drops {
         // бы уже принятую очередь ради ещё не принятой.
         let (extra, extra_pub) = core_only_peer();
         assert_eq!(
-            send_opportunistic(&t, extra, &extra_pub, b"x", &mut blocked, &events_tx).await,
+            send_opportunistic(
+                &t,
+                extra,
+                &extra_pub,
+                b"x",
+                &mut blocked,
+                &events_tx,
+                &mut store,
+                0
+            )
+            .await,
             OpportunisticSend::Dropped
         );
         assert_eq!(blocked.len(), super::MAX_BLOCKED_SEND_PEERS);
@@ -15287,7 +15831,17 @@ mod queue1_blocked_send_drops {
         let existing = *blocked.keys().next().unwrap();
         let (_, some_pub) = core_only_peer();
         assert_eq!(
-            send_opportunistic(&t, existing, &some_pub, b"y", &mut blocked, &events_tx).await,
+            send_opportunistic(
+                &t,
+                existing,
+                &some_pub,
+                b"y",
+                &mut blocked,
+                &events_tx,
+                &mut store,
+                0
+            )
+            .await,
             OpportunisticSend::Held
         );
     }
@@ -15311,6 +15865,7 @@ mod queue1_blocked_send_drops {
             &mut store,
             &NullTransport,
             &events_tx,
+            0,
             &mut HashMap::new(),
             tokio::time::Instant::now(),
         )
@@ -15328,12 +15883,23 @@ mod queue1_blocked_send_drops {
     /// было бы неотличимо от «снята вообще любым проходом двигателя».
     #[tokio::test(start_paused = true)]
     async fn a_queue_whose_peer_never_binds_expires_and_says_so() {
+        let mut store = mem_store();
         let (dest, peer) = core_only_peer();
         let (events_tx, metrics) = sink_with_metrics();
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
         let t = NullTransport;
         for i in 0..3u8 {
-            send_opportunistic(&t, dest, &peer, &[i; 32], &mut blocked, &events_tx).await;
+            send_opportunistic(
+                &t,
+                dest,
+                &peer,
+                &[i; 32],
+                &mut blocked,
+                &events_tx,
+                &mut store,
+                0,
+            )
+            .await;
         }
 
         // Пир известен по core-ключам — то есть НЕ `Unknown`: путь на месте,
@@ -15370,6 +15936,7 @@ mod queue1_blocked_send_drops {
                 &mut store,
                 &t,
                 &events_tx,
+                0,
                 &mut since,
                 at,
             )
@@ -15389,6 +15956,7 @@ mod queue1_blocked_send_drops {
             &mut store,
             &t,
             &events_tx,
+            0,
             &mut since,
             t0 + BLOCKED_SEND_TTL,
         )
