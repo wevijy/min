@@ -62,4 +62,15 @@ impl Transport for SimInterface {
     async fn recv(&mut self) -> Option<TransportEvent> {
         self.inbox.recv().await
     }
+
+    /// `ANNOUNCE-CAP-BANDWIDTH`: **знаем** — сцена задаёт полосу явно.
+    ///
+    /// Это первое плечо, отвечающее не `None`: продакшн-транспорты полосы не
+    /// знают (у IP-сокета её нет вовсе, у BLE нет connection-interval'а), а
+    /// здесь она — параметр модели канала, то есть ровно измеренная величина
+    /// в терминах сцены. Берётся самая узкая среди рёбер узла: announce
+    /// уходит широковещательно и занимает эфир каждого плеча.
+    fn capacity_bps(&self) -> Option<u64> {
+        self.net.narrowest_bandwidth_bps(self.id)
+    }
 }

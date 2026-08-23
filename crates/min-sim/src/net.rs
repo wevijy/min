@@ -183,6 +183,26 @@ impl SimNet {
         }
     }
 
+    /// `ANNOUNCE-CAP-BANDWIDTH`: самая УЗКАЯ полоса среди рёбер узла, бит/с.
+    ///
+    /// `None`, если у узла нет ни одного ребра — «не знаю», а не ноль:
+    /// нулевая полоса означала бы «канала нет», и лимитер посчитал бы бюджет
+    /// нулевым, то есть запретил бы announce вовсе.
+    ///
+    /// Почему минимум, а не сумма и не среднее: announce уходит
+    /// **широковещательно**, он занимает эфир каждого плеча, и бюджет обязан
+    /// уважать самое тесное из них. Тот же довод, по которому `MultiTransport`
+    /// берёт минимум из известных полос.
+    pub fn narrowest_bandwidth_bps(&self, id: NodeId) -> Option<u64> {
+        let inner = self.inner.lock().expect("SimNet mutex poisoned");
+        inner
+            .links
+            .iter()
+            .filter(|((a, b), _)| *a == id || *b == id)
+            .map(|(_, link)| link.bandwidth_bps)
+            .min()
+    }
+
     /// Подключить sink NDJSON-трейса (S4). События до вызова не буферятся.
     pub fn set_trace(&self, sink: TraceSink) {
         self.inner.lock().expect("SimNet mutex poisoned").trace = Some(sink);
