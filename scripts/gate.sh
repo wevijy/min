@@ -115,6 +115,26 @@ step() {
 }
 
 rust_fmt()    { step "cargo fmt --check"   cargo fmt --manifest-path "$MANIFEST" --all -- --check; }
+# Форматирование ТОЛЬКО застейдженных .rs — область стража приравнена к области
+# коммита.
+#
+# Зачем отдельная функция. `cargo fmt --all --check` смотрит всё дерево, а
+# коммит здесь всегда ограничен путями (`git commit -- <пути>`, потому что
+# индекс один на несколько сессий). Из-за этого чужой НЕЗАКОНЧЕННЫЙ файл
+# блокировал чужой же коммит в совсем другую область — поймано 2026-08-23 на
+# правке двух `.md`, которую не пускал WIP соседней сессии в `min-resource`.
+# Это тот самый класс «страж сторожит не ту пару»: проверялось дерево,
+# коммитились пути.
+#
+# Ничего не теряется: неотформатированный файл всё равно не пройдёт pre-commit
+# у ТОГО, кто его коммитит, а `rust`/`all` по-прежнему смотрят дерево целиком.
+rust_fmt_staged() {
+  local files
+  files="$(git -C "$TREE" diff --cached --name-only --diff-filter=ACM -- '*.rs')" || return 1
+  [ -n "$files" ] || { echo "── ok: cargo fmt --check (нет .rs в стейдже)"; return 0; }
+  # shellcheck disable=SC2086
+  ( cd "$TREE" && step "cargo fmt --check (staged)" rustfmt --edition 2021 --check $files )
+}
 rust_clippy() { step "cargo clippy"        cargo clippy --manifest-path "$MANIFEST" --all-targets -- -D warnings; }
 rust_test()   { step "cargo test"          cargo test --manifest-path "$MANIFEST" --workspace; }
 # Checks the git INDEX, not the disk: a declared module whose file was never
@@ -202,7 +222,7 @@ case "$MODE" in
   mods)    rust_mods ;;
   secrets) secrets_staged ;;
   history) secrets_history ;;
-  fast)    rust_fmt && rust_mods && secrets_staged ;;
+  fast)    rust_fmt_staged && rust_mods && secrets_staged ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
   rust)    rust_fmt && rust_mods && secrets_staged && rust_clippy && rust_test ;;
