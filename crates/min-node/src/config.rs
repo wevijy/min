@@ -164,21 +164,15 @@ pub enum TransportMode {
     /// Никогда не форвардим чужой трафик (default, threat-model §Слой 2).
     #[default]
     Off,
-    /// **Сегодня неотличим от [`TransportMode::On`].** Условие Briar-паттерна
-    /// («на зарядке + Wi-Fi + battery > 50%») не реализовано нигде: режим
-    /// проверяется ровно двумя сравнениями `!= Off` в `node_loop`, батарейного
-    /// API узел не видит вовсе. Прежний докблок обещал ещё и «на Linux dev
-    /// behaves as Off» — замер единицы 10 (сцена `ble_relay_e2e`, три руки на
-    /// одной сцене): `on` доставляет за 1.82 с, `auto` — за те же 1.82 с,
-    /// `off` не доставляет (30 с таймаут, A не узнаёт C). То есть обещание
-    /// было ложным в обе стороны.
-    ///
-    /// Вариант оставлен принимаемым — конфиг с `mode = "auto"` не должен
-    /// внезапно перестать парситься, — но в UI НЕ выводится: тоггл предлагает
-    /// только два состояния, которые реально различаются. Само условие
-    /// заведено строкой `TRANSPORT-AUTO-NO-BATTERY-GATE`.
-    Auto,
     /// Всегда форвардим (явный opt-in).
+    ///
+    /// `"auto"` — исторический псевдоним этого же режима, батарейного условия
+    /// нет. Отдельный вариант обещал Briar-паттерн («на зарядке + Wi-Fi +
+    /// battery > 50%»), но условие не было реализовано нигде, а замер трёх рук
+    /// на одной сцене (`ble_relay_e2e`) показал `on` и `auto` неразличимыми
+    /// (1.82 с обе) при полном отсутствии доставки на `off`. Алиас оставлен,
+    /// чтобы существующий конфиг с `mode = "auto"` не перестал парситься.
+    #[serde(alias = "auto")]
     On,
 }
 
@@ -830,9 +824,15 @@ mod tests {
     }
 
     #[test]
-    fn transport_mode_auto_parses() {
-        let cfg: Config = toml::from_str(r#"transport.mode = "auto""#).unwrap();
-        assert_eq!(cfg.transport.mode, TransportMode::Auto);
+    fn transport_mode_auto_is_alias_for_on() {
+        // Отдельного варианта `Auto` больше нет, но старый конфиг обязан
+        // продолжать парситься: молчаливый отказ читать файл хуже, чем строка,
+        // означающая ровно тот режим, которым она и была на деле.
+        let aliased: Config = toml::from_str(r#"transport.mode = "auto""#).unwrap();
+        assert_eq!(aliased.transport.mode, TransportMode::On);
+
+        let explicit: Config = toml::from_str(r#"transport.mode = "on""#).unwrap();
+        assert_eq!(explicit.transport.mode, TransportMode::On);
     }
 
     #[test]
