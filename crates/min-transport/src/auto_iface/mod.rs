@@ -95,6 +95,11 @@ pub struct AutoInterfaceHandle {
     _coordinator_task: JoinHandle<()>,
     _peer_event_forwarder: JoinHandle<()>,
     _data_recv_task: JoinHandle<()>,
+    /// `IFAC-DROP-SILENT`. Публичного доступа сознательно НЕТ: числа здесь —
+    /// не телеметрия, а способ проверить одноразовость предупреждения тестом.
+    /// Отдать их наружу значило бы завести четвёртый прибор, в который никто
+    /// не смотрит, — ровно то, чем уже стали `dropped` у TCP и BLE.
+    _data_drops: Arc<data::DataDropCounts>,
 }
 
 impl AutoInterfaceHandle {
@@ -221,11 +226,16 @@ pub fn start_auto_interface(
     });
 
     let (data_tx, data_rx) = mpsc::channel::<(Ipv6Addr, u32, IncomingPacket)>(64);
+    // `IFAC-DROP-SILENT`: счётчики держим здесь, чтобы они жили ровно столько
+    // же, сколько сам цикл. Прибор при этом — `warn!` в цикле, а не эти числа;
+    // см. докблок `data::DataDropCounts`.
+    let data_drops = Arc::new(data::DataDropCounts::default());
     let data_recv_task = tokio::spawn(data::recv_loop(
         Arc::clone(&data_sock),
         own_addr,
         ifac.clone(),
         data_tx,
+        Arc::clone(&data_drops),
     ));
 
     Ok(AutoInterfaceHandle {
@@ -242,5 +252,6 @@ pub fn start_auto_interface(
         _coordinator_task: supervisor.coordinator_task,
         _peer_event_forwarder: peer_event_forwarder,
         _data_recv_task: data_recv_task,
+        _data_drops: data_drops,
     })
 }

@@ -7,6 +7,7 @@
 
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use socket2::{Domain, Protocol, Socket, Type};
@@ -23,6 +24,101 @@ use crate::tcp_client::{try_parse_packet, IncomingPacket};
 /// Берём 64 КБ (= TCP `MAX_PENDING_FRAME`; UDP datagram max 65507) — ни один
 /// валидный пакет не усекается.
 const RECV_BUF: usize = 64 * 1024;
+
+/// Почему кадр не доехал наверх.
+///
+/// Различать причины обязательно, и не ради красоты: они **меняются
+/// местами**. Сосед с IFAC-сегментом, говорящий на приёмник БЕЗ сегмента,
+/// даёт [`DataDrop::Unparseable`], а не [`DataDrop::IfacMismatch`] — потому
+/// что `ifac::apply_inbound` без контекста пропускает байты как есть, и
+/// падает уже разбор (пятый случай в
+/// `udp_data_plane_delivers_only_inside_one_ifac_segment`). Один счётчик «на
+/// IFAC» показал бы в этой конфигурации ноль и тем поставил бы НЕВЕРНЫЙ
+/// диагноз: «сегмент ни при чём», хотя дело ровно в нём.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataDrop {
+    /// Токен сегмента не сошёлся: мы в IFAC, а кадр — не наш.
+    IfacMismatch,
+    /// Байты пришли, но пакетом не оказались.
+    Unparseable,
+}
+
+/// Учёт молчаливых дропов data-плеча.
+///
+/// **Прибор здесь — `warn!`, а не число.** Полевой симптом «соседи видны, а
+/// трафик не ходит» человек читает в логе; счётчик, который никто не
+/// экспортирует, ему не помогает (ср. `tcp_server::dropped_frames` — есть,
+/// и за пределами крейта его не читает ничто). Числа живут здесь ради того,
+/// чтобы одноразовость предупреждения и его ПРИЧИНУ можно было проверить
+/// тестом, а не ради телеметрии; выдавать их за телеметрию не надо.
+#[derive(Debug, Default)]
+pub struct DataDropCounts {
+    ifac_mismatch: AtomicU64,
+    unparseable: AtomicU64,
+    ifac_mismatch_spoken: AtomicU64,
+    unparseable_spoken: AtomicU64,
+}
+
+impl DataDropCounts {
+    /// Учесть дроп и решить, говорить ли вслух. `Some(текст)` — сказать,
+    /// `None` — молчать, случай уже не первый.
+    ///
+    /// Решение живёт ЗДЕСЬ и больше нигде — единственным местом оно сделано
+    /// нарочно. У одноразового предупреждения две половины: «сказал на
+    /// первом» и «промолчал на втором», и вторая зеленеет сама, если мерить
+    /// её ростом счётчика (он растёт в обоих случаях). Различает их только
+    /// то, что решение можно позвать напрямую и посчитать `Some`'ы.
+    ///
+    /// `ifac_configured` меняет ТЕКСТ, а не решение: у [`DataDrop::Unparseable`]
+    /// диагноз противоположный в зависимости от того, есть ли сегмент у нас.
+    fn diagnose(&self, kind: DataDrop, ifac_configured: bool) -> Option<&'static str> {
+        let (seen, spoken) = match kind {
+            DataDrop::IfacMismatch => (&self.ifac_mismatch, &self.ifac_mismatch_spoken),
+            DataDrop::Unparseable => (&self.unparseable, &self.unparseable_spoken),
+        };
+        if seen.fetch_add(1, Ordering::Relaxed) != 0 {
+            return None;
+        }
+        spoken.fetch_add(1, Ordering::Relaxed);
+        Some(match (kind, ifac_configured) {
+            (DataDrop::IfacMismatch, _) => {
+                "auto_iface: кадр соседа не прошёл IFAC-сегмент — он в другом сегменте \
+                 сети, либо в другом сегменте мы. Сосед при этом остаётся ВИДЕН \
+                 (peering-плечо сегментом не закрывается), а данные от него будут \
+                 отбрасываться все до одного"
+            }
+            (DataDrop::Unparseable, true) => {
+                "auto_iface: кадр прошёл IFAC-сегмент, но пакетом не оказался — похоже \
+                 на повреждение или на чужую версию формата"
+            }
+            // Асимметрия не косметическая: без своего сегмента `apply_inbound`
+            // пропускает байты как есть, поэтому сосед С сегментом попадает
+            // СЮДА, а не в ветку `IfacMismatch`.
+            (DataDrop::Unparseable, false) => {
+                "auto_iface: кадр соседа не разобрался, а IFAC-сегмент у нас не \
+                 настроен — вероятнее всего сегмент настроен у СОСЕДА. Сосед будет \
+                 виден, а данные от него не дойдут ни одни"
+            }
+        })
+    }
+
+    /// Сколько дропов этой причины случилось.
+    pub fn count(&self, kind: DataDrop) -> u64 {
+        match kind {
+            DataDrop::IfacMismatch => self.ifac_mismatch.load(Ordering::Relaxed),
+            DataDrop::Unparseable => self.unparseable.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Сколько РАЗ по этой причине было сказано вслух. Пара к [`Self::count`]:
+    /// расхождение между ними и есть «предупредили один раз, а случилось N».
+    pub fn spoken(&self, kind: DataDrop) -> u64 {
+        match kind {
+            DataDrop::IfacMismatch => self.ifac_mismatch_spoken.load(Ordering::Relaxed),
+            DataDrop::Unparseable => self.unparseable_spoken.load(Ordering::Relaxed),
+        }
+    }
+}
 
 /// Построить unicast IPv6 UDP-сокет на `port` для приёма data-пакетов.
 ///
@@ -61,7 +157,9 @@ pub(crate) async fn recv_loop(
     own_addr: watch::Receiver<Ipv6Addr>,
     ifac: Option<IfacContext>,
     tx: mpsc::Sender<(Ipv6Addr, u32, IncomingPacket)>,
+    drops: Arc<DataDropCounts>,
 ) {
+    let ifac_configured = ifac.is_some();
     let mut buf = vec![0u8; RECV_BUF];
     loop {
         let (n, src) = match sock.recv_from(&mut buf).await {
@@ -86,6 +184,9 @@ pub(crate) async fn recv_loop(
         }
 
         let Some(raw) = apply_inbound(ifac.as_ref(), buf[..n].to_vec()) else {
+            if let Some(diag) = drops.diagnose(DataDrop::IfacMismatch, ifac_configured) {
+                warn!(%sender, len = n, "{diag}");
+            }
             trace!(%sender, len = n, "data: IFAC-токен не сошёлся, кадр не наш");
             continue;
         };
@@ -97,6 +198,9 @@ pub(crate) async fn recv_loop(
                 }
             }
             None => {
+                if let Some(diag) = drops.diagnose(DataDrop::Unparseable, ifac_configured) {
+                    warn!(%sender, len = n, "{diag}");
+                }
                 trace!(%sender, len = n, "data: unparseable packet dropped");
             }
         }
@@ -188,7 +292,13 @@ mod tests {
 
         let (_addr_tx, addr_rx) = watch::channel("fe80::dead".parse::<Ipv6Addr>().unwrap());
         let (packets_tx, mut packets_rx) = mpsc::channel(4);
-        let task = tokio::spawn(recv_loop(listener, addr_rx, rx_ifac, packets_tx));
+        let task = tokio::spawn(recv_loop(
+            listener,
+            addr_rx,
+            rx_ifac,
+            packets_tx,
+            Arc::new(DataDropCounts::default()),
+        ));
 
         let id = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
@@ -237,6 +347,144 @@ mod tests {
         assert!(
             !delivered_over_udp(Some(seg("alpha")), None).await,
             "IFAC-узел на приёмнике без IFAC: обёрнутые байты не распарсятся"
+        );
+    }
+
+    /// `IFAC-DROP-SILENT`. Одноразовое предупреждение состоит из ДВУХ
+    /// утверждений — «сказал на первом» и «промолчал на втором», — и вторая
+    /// половина зеленеет сама, если мерить её ростом счётчика: он растёт в
+    /// обоих случаях. Здесь считаются `Some`'ы решения, поэтому «говорит
+    /// каждый раз» отличимо от «сказал один раз».
+    #[test]
+    fn the_diagnosis_speaks_once_and_then_keeps_counting_silently() {
+        let counts = DataDropCounts::default();
+
+        assert!(
+            counts.diagnose(DataDrop::IfacMismatch, true).is_some(),
+            "первый случай обязан быть сказан вслух"
+        );
+        for i in 2..=5 {
+            assert!(
+                counts.diagnose(DataDrop::IfacMismatch, true).is_none(),
+                "случай {i} обязан молчать — иначе лог зашумит и его выключат"
+            );
+        }
+
+        assert_eq!(counts.count(DataDrop::IfacMismatch), 5, "случилось пять");
+        assert_eq!(counts.spoken(DataDrop::IfacMismatch), 1, "сказано один раз");
+
+        // Причины независимы: своя первая — своё предупреждение.
+        assert_eq!(counts.spoken(DataDrop::Unparseable), 0);
+        assert!(counts.diagnose(DataDrop::Unparseable, true).is_some());
+        assert_eq!(counts.spoken(DataDrop::Unparseable), 1);
+        assert_eq!(
+            counts.count(DataDrop::IfacMismatch),
+            5,
+            "чужая причина не смеет трогать этот счётчик"
+        );
+    }
+
+    /// Диагноз у `Unparseable` ПРОТИВОПОЛОЖНЫЙ в зависимости от того, есть ли
+    /// сегмент у нас: с сегментом это повреждение, без сегмента — почти
+    /// наверняка сегмент у соседа. Одинаковый текст увёл бы человека не туда.
+    #[test]
+    fn an_unparseable_frame_is_diagnosed_by_whether_we_have_a_segment() {
+        let with = DataDropCounts::default();
+        let without = DataDropCounts::default();
+
+        let a = with.diagnose(DataDrop::Unparseable, true).expect("сказано");
+        let b = without
+            .diagnose(DataDrop::Unparseable, false)
+            .expect("сказано");
+
+        assert_ne!(a, b, "диагнозы обязаны различаться");
+        assert!(a.contains("повреждение"), "с сегментом: {a}");
+        assert!(b.contains("СОСЕДА"), "без сегмента: {b}");
+    }
+
+    /// Прогнать `frames` кадров через настоящий `recv_loop` по UDP и вернуть
+    /// счётчики, дождавшись, пока цикл их досчитает.
+    async fn drops_over_udp(
+        tx_ifac: Option<IfacContext>,
+        rx_ifac: Option<IfacContext>,
+        frames: u64,
+    ) -> Arc<DataDropCounts> {
+        let sender = build_data_socket(0).expect("bind sender");
+        let listener = Arc::new(build_data_socket(0).expect("bind listener"));
+        let listener_port = listener.local_addr().unwrap().port();
+
+        let (_addr_tx, addr_rx) = watch::channel("fe80::dead".parse::<Ipv6Addr>().unwrap());
+        let (packets_tx, _packets_rx) = mpsc::channel(8);
+        let drops = Arc::new(DataDropCounts::default());
+        let task = tokio::spawn(recv_loop(
+            listener,
+            addr_rx,
+            rx_ifac,
+            packets_tx,
+            Arc::clone(&drops),
+        ));
+
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes();
+        let framed = apply_outbound(tx_ifac.as_ref(), &raw);
+        let loopback = "::1".parse::<Ipv6Addr>().unwrap();
+        for _ in 0..frames {
+            send_to(&sender, loopback, 0, listener_port, &framed)
+                .await
+                .expect("send");
+        }
+
+        // Ждём, пока цикл досчитает, а не спим наугад: иначе «не досчитал» и
+        // «не считает вовсе» были бы одним наблюдением.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+        while drops.count(DataDrop::IfacMismatch) + drops.count(DataDrop::Unparseable) < frames
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        task.abort();
+        drops
+    }
+
+    /// Шов: цикл обязан вести дропы ЧЕРЕЗ решение, а не мимо него. Если
+    /// перестанет — оба числа станут нулями, и это видно.
+    ///
+    /// И главное здесь — раскладка по причинам. Сосед С сегментом, говорящий
+    /// на приёмник БЕЗ сегмента, попадает в `Unparseable`, а не в
+    /// `IfacMismatch`: `apply_inbound` без контекста пропускает байты как
+    /// есть. Один счётчик «на IFAC» показал бы в этой конфигурации ноль и
+    /// сказал бы «сегмент ни при чём» — ровно наоборот.
+    #[tokio::test]
+    async fn the_loop_routes_drops_through_the_diagnosis_and_splits_them_by_cause() {
+        let mismatched = drops_over_udp(Some(seg("alpha")), Some(seg("beta")), 3).await;
+        assert_eq!(
+            mismatched.count(DataDrop::IfacMismatch),
+            3,
+            "три кадра чужого сегмента — три дропа"
+        );
+        assert_eq!(
+            mismatched.spoken(DataDrop::IfacMismatch),
+            1,
+            "сказать обязано один раз, а не три"
+        );
+        assert_eq!(
+            mismatched.count(DataDrop::Unparseable),
+            0,
+            "чужой сегмент до разбора не доходит"
+        );
+
+        let theirs_only = drops_over_udp(Some(seg("alpha")), None, 3).await;
+        assert_eq!(
+            theirs_only.count(DataDrop::Unparseable),
+            3,
+            "сегмент у соседа, а не у нас — это НЕ IfacMismatch"
+        );
+        assert_eq!(theirs_only.spoken(DataDrop::Unparseable), 1);
+        assert_eq!(
+            theirs_only.count(DataDrop::IfacMismatch),
+            0,
+            "без своего контекста токен не проверяется вовсе"
         );
     }
 }
