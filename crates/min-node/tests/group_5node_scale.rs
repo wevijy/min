@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 mod common;
-use common::{tmp_db, E2E_STAGE_TIMEOUT};
+use common::{discard_scene_dirs, tmp_db, E2E_SHUTDOWN_WAIT, E2E_STAGE_TIMEOUT};
 
 fn fast_announce(relay: bool) -> Config {
     let mut c = Config::default();
@@ -92,6 +92,16 @@ async fn five_node_group_fanout() {
 
     let cancels: Vec<CancellationToken> = (0..5).map(|_| CancellationToken::new()).collect();
 
+    // Пути держим отдельно: после успешного прогона каталоги надо убрать, а
+    // из `Store` путь обратно не достать.
+    let (db_a, db_b, db_c, db_d, db_e) = (
+        tmp_db("a"),
+        tmp_db("b"),
+        tmp_db("c"),
+        tmp_db("d"),
+        tmp_db("e"),
+    );
+
     // ===== Bob (hub-relay, mode=On) =====
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(512);
     let ctx_b = NodeContext {
@@ -100,7 +110,7 @@ async fn five_node_group_fanout() {
         me: bob,
         my_lxmf_dest: bob_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("b"), None).unwrap(),
+        store: Store::open(&db_b, None).unwrap(),
         seconds: 0,
         config: fast_announce(true),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
@@ -123,7 +133,7 @@ async fn five_node_group_fanout() {
         me: alice,
         my_lxmf_dest: alice_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("a"), None).unwrap(),
+        store: Store::open(&db_a, None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
         events_tx: Some(min_node::EventSink::test(eva_tx)),
@@ -146,7 +156,7 @@ async fn five_node_group_fanout() {
         me: carol,
         my_lxmf_dest: carol_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("c"), None).unwrap(),
+        store: Store::open(&db_c, None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
         events_tx: Some(min_node::EventSink::test(evc_tx)),
@@ -169,7 +179,7 @@ async fn five_node_group_fanout() {
         me: dave,
         my_lxmf_dest: dave_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("d"), None).unwrap(),
+        store: Store::open(&db_d, None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
         events_tx: Some(min_node::EventSink::test(evd_tx)),
@@ -192,7 +202,7 @@ async fn five_node_group_fanout() {
         me: eve,
         my_lxmf_dest: eve_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("e"), None).unwrap(),
+        store: Store::open(&db_e, None).unwrap(),
         seconds: 0,
         config: fast_announce(false),
         events_tx: Some(min_node::EventSink::test(eve_tx_)),
@@ -328,5 +338,16 @@ async fn five_node_group_fanout() {
     for c in cancels {
         c.cancel();
     }
-    let _ = tokio::join!(ja, jb, jc, jd, je);
+    // `E2E-5NODE-UNBOUNDED-JOIN`: ждём выхода петель ПОД ПОТОЛКОМ. Без него
+    // петля, переставшая слушать `cancel()`, вешала бы тест вместо того, чтобы
+    // его уронить, — а «CI завис» диагноза не содержит.
+    let joined = tokio::time::timeout(E2E_SHUTDOWN_WAIT, async {
+        let _ = tokio::join!(ja, jb, jc, jd, je);
+    })
+    .await;
+    assert!(
+        joined.is_ok(),
+        "узловые петли не вышли за {E2E_SHUTDOWN_WAIT:?} после cancel()"
+    );
+    discard_scene_dirs(&[db_a, db_b, db_c, db_d, db_e]);
 }
