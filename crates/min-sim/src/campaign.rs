@@ -345,6 +345,28 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         "node.responder_links_evicted",
         sum(|s| s.responder_links_evicted),
     );
+    // `RES-INCOMING-UNCAPPED`: три отказа входящего Resource'а, разложенные по
+    // причине. Разложение обязательно, а не украшение: три потолка закрывают
+    // РАЗНЫЕ нападения (объявленный размер / число сессий / бюджет байт), и
+    // сложенные в одно число они не отвечают ни на один вопрос — ровно
+    // ловушка 18. Разложенные — отвечают, какой из трёх сработал.
+    //
+    // Зачем в кампанию: сцена `prop_fanout_concurrency.toml` — единственная,
+    // где потолок числа сессий может сработать на ЧЕСТНОЙ нагрузке, а не на
+    // подложенной. Без этих трёх «доставка просела» неотличимо от «её срезал
+    // наш собственный кап», и разбор уходит в сеть вместо разбора потолка.
+    put(
+        "node.resource_rx_refused_oversize",
+        sum(|s| s.resource_rx_refused_oversize),
+    );
+    put(
+        "node.resource_rx_refused_sessions",
+        sum(|s| s.resource_rx_refused_sessions),
+    );
+    put(
+        "node.resource_rx_refused_bytes",
+        sum(|s| s.resource_rx_refused_bytes),
+    );
     // `COLD-START-STALL-UNDER-LOSS`: handshake'и, снятые по исчерпанию
     // ретрансмитов стадии, а не по 30-секундному TTL. Это и есть различитель
     // двух рук: с `handshake_fail_fast=false` счётчик обязан остаться нулём,
