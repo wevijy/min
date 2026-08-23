@@ -883,6 +883,21 @@ pub fn ingest_link_lxmf(
     // удаления placeholder'а прогресс-бара).
     outcome.resource_rhash_hex = resource_rhash_hex;
     outcome.duplicate = duplicate;
+    // `UX-D-3-resource-via-relay`: у одиночного пакета флаг берётся из
+    // `data.hops` — числа хопов, которые прошёл ИМЕННО этот пакет. У груза,
+    // собранного Resource'ом, такого числа нет вовсе: хопы стоят на пакетах
+    // Link'а, а собранное тело их не наследует. Поэтому крупное вложение,
+    // приехавшее ровно тем же маршрутом, что и текст, иконку «через релей»
+    // не получало — не потому, что маршрут другой, а потому, что мерить было
+    // нечем.
+    //
+    // Тот же вопрос («шло ли через чужие узлы») здесь отвечает расстояние до
+    // отправителя из path-table: оно записано из `hops` его announce, то есть
+    // это длина того самого маршрута, по которому поднят Link. Пути не знаем
+    // (`None`) — оставляем `false`: иконка обязана означать «точно через
+    // релей», а не «возможно».
+    outcome.via_relay = crate::link_budget::hops_to(&outcome.source_hash, Some(table), store)
+        .is_some_and(|h| h > 0);
     // FT-net4 bug-2/7: ушло в spool (locked, фон) ⇒ сигналим node.rs НЕ эмитить
     // LxmfReceived сейчас (drain эмитит на unlock), а отправить контент-less
     // `BackgroundMessageSpooled`. spool возможен только в verified-ветке ⇒
@@ -2277,6 +2292,93 @@ mod channel_post_tests {
             assert!(!out.duplicate);
         }
         assert_eq!(store.inbox_list(10).unwrap().len(), 2);
+    }
+
+    /// `UX-D-3-resource-via-relay`: крупное вложение, приехавшее Resource'ом
+    /// от пира за ретрансляторами, помечается `via_relay` — как и текст от
+    /// того же пира. Раньше флаг ставил только одиночный пакет, и одна и та же
+    /// переписка выглядела «через релей» ровно до первого вложения.
+    ///
+    /// Расстояние берётся из path-table (`hops` announce отправителя) —
+    /// собранный Resource'ом груз своего hop-счётчика не имеет.
+    #[test]
+    fn resource_lxmf_from_relayed_peer_is_marked_via_relay() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let mut relayed = make_announce(&alice);
+        relayed.hops = 2;
+        table.record(&relayed, alice.public());
+
+        let raw = min_lxmf::build_with_attachments(
+            &alice,
+            bob_lxmf.hash,
+            1750000000.5,
+            b"big attachment body",
+            None,
+            None,
+            None,
+            &[],
+        );
+        let out = ingest_link_lxmf(
+            Clock::real(),
+            &raw,
+            &table,
+            Some(&store),
+            &bob,
+            true,
+            Some("deadbeef".to_owned()),
+        )
+        .expect("разобрано");
+
+        assert!(out.verified, "предпосылка теста: отправитель проверяем");
+        assert!(
+            out.via_relay,
+            "вложение от пира за двумя хопами обязано нести ту же метку пути, \
+             что и текст от него же"
+        );
+    }
+
+    /// Контрольная рука к тесту выше. Без неё «ставим `true` всегда» прошло бы
+    /// проверку: сосед в одном хопе — не релей, и иконка у него означала бы
+    /// ровно ничего.
+    #[test]
+    fn resource_lxmf_from_direct_neighbour_is_not_via_relay() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        // `make_announce` даёт `hops = 0` — пир услышан напрямую.
+        table.record(&make_announce(&alice), alice.public());
+
+        let raw = min_lxmf::build_with_attachments(
+            &alice,
+            bob_lxmf.hash,
+            1750000000.5,
+            b"big attachment body",
+            None,
+            None,
+            None,
+            &[],
+        );
+        let out = ingest_link_lxmf(
+            Clock::real(),
+            &raw,
+            &table,
+            Some(&store),
+            &bob,
+            true,
+            Some("deadbeef".to_owned()),
+        )
+        .expect("разобрано");
+
+        assert!(out.verified, "предпосылка теста: отправитель проверяем");
+        assert!(!out.via_relay, "прямой сосед — не через релей");
     }
 
     /// FT-net4 bug-2/7 (Resource-over-Link follow-up): крупное вложение,
