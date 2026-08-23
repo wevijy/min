@@ -32,11 +32,28 @@ MODE="${1:-rust}"
 
 # A shared CARGO_TARGET_DIR across worktrees was confirmed three times to link
 # tests against a foreign crate and to report foreign compile errors
-# (WAVE-SHARED-TARGET-CROSS-CONTAMINATION). If this tree is a linked worktree
-# and no target dir was chosen, pick a distinct one instead of sharing.
-if [ -z "${CARGO_TARGET_DIR:-}" ] && [ -f "$TREE/.git" ]; then
-  export CARGO_TARGET_DIR="$TREE/target"
-  echo "gate: linked worktree — using its own $CARGO_TARGET_DIR"
+# (WAVE-SHARED-TARGET-CROSS-CONTAMINATION).
+#
+# The guard used to fire only when the variable was UNSET — which is the one
+# case that never needed guarding: with no variable, cargo already builds into
+# $TREE/target, so the branch only restated the default. The failure mode named
+# in the backlog is the opposite one: the variable IS set and points at a
+# directory shared with another worktree. That is what is caught here.
+#
+# A linked worktree has .git as a FILE (a gitdir pointer), the main tree has it
+# as a directory — that is the discriminator.
+if [ -f "$TREE/.git" ]; then
+  case "${CARGO_TARGET_DIR:-}" in
+    "") ;;                                  # default = $TREE/target, nothing to fix
+    "$TREE" | "$TREE"/*) ;;                 # already this tree's own
+    *)
+      echo "gate: linked worktree with a foreign CARGO_TARGET_DIR" >&2
+      echo "gate:   was ${CARGO_TARGET_DIR} — building there would link foreign" >&2
+      echo "gate:   test binaries (WAVE-SHARED-TARGET-CROSS-CONTAMINATION)" >&2
+      export CARGO_TARGET_DIR="$TREE/target"
+      echo "gate:   now $CARGO_TARGET_DIR" >&2
+      ;;
+  esac
 fi
 
 step() {
