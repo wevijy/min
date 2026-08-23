@@ -168,6 +168,55 @@ impl AutoInterfaceHandle {
     }
 }
 
+/// `IFACE-AUTO-CARRY-FOUR` п.3: фоновые задачи гасятся вместе с handle.
+///
+/// Дропнутый `JoinHandle` задачу ОТЦЕПЛЯЕТ, а не отменяет, и выйти сами оба
+/// discovery-цикла не умеют: ошибка сокета уводит их в `continue`, закрытый
+/// канал они глотают через `let _ = tx.send(..)`, а сам сокет лежит в `Arc`
+/// внутри задачи — закрыть его снаружи нечем. Без явного гашения они крутятся
+/// до конца процесса. (`data::recv_loop` — исключение, он выходит по
+/// `is_err()`; гасим и его, чтобы правило было одно.)
+impl Drop for AutoInterfaceHandle {
+    fn drop(&mut self) {
+        self.abort_all();
+    }
+}
+
+impl AutoInterfaceHandle {
+    /// Погасить все фоновые задачи.
+    ///
+    /// Разбор `self` поимённо и БЕЗ `..` — намеренно. Восьмая фоновая задача
+    /// обязана уронить сборку **здесь**: непривязанное поле — ошибка образца,
+    /// привязанное и не погашенное — неиспользованная переменная, а `clippy
+    /// -D warnings` в гейте делает её ошибкой. Страж на компиляторе, а не на
+    /// тесте: тест ловит только те задачи, что уже перечислены.
+    fn abort_all(&mut self) {
+        let Self {
+            peer_events: _,
+            incoming: _,
+            data_sock: _,
+            data_port: _,
+            ifac: _,
+            live_peers: _,
+            _announce_task: announce,
+            _discovery_recv_task: discovery_recv,
+            _unicast_recv_task: unicast_recv,
+            _address_task: address,
+            _coordinator_task: coordinator,
+            _peer_event_forwarder: forwarder,
+            _data_recv_task: data_recv,
+            _data_drops: _,
+        } = self;
+        announce.abort();
+        discovery_recv.abort();
+        unicast_recv.abort();
+        address.abort();
+        coordinator.abort();
+        forwarder.abort();
+        data_recv.abort();
+    }
+}
+
 /// Запустить полный AutoInterface: discovery + supervisor + data plane.
 ///
 /// `ifac` (`IFACE-AUTO-LIMITS` п.1) — IFAC-сегмент DATA-плеча; резолвится
@@ -257,4 +306,80 @@ pub fn start_auto_interface(
         _data_recv_task: data_recv_task,
         _data_drops: data_drops,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Сколько фоновых задач держит handle. Перечислены поимённо в
+    /// [`AutoInterfaceHandle::abort_all`]; здесь — только их число.
+    const BACKGROUND_TASKS: usize = 7;
+
+    /// Handle из семи задач, каждая из которых держит клон `alive` и сама
+    /// никогда не завершается. Живость задачи наблюдаема снаружи через
+    /// `Arc::strong_count`: снятая задача роняет свой клон.
+    async fn handle_with_pending_tasks(alive: &Arc<()>) -> AutoInterfaceHandle {
+        let spawn_pending = || {
+            let held = Arc::clone(alive);
+            tokio::spawn(async move {
+                let _held = held;
+                std::future::pending::<()>().await;
+            })
+        };
+        let (_peer_tx, peer_events) = mpsc::channel(1);
+        let (_data_tx, incoming) = mpsc::channel(1);
+        AutoInterfaceHandle {
+            peer_events,
+            incoming,
+            data_sock: Arc::new(data::build_data_socket(0).expect("bind data socket")),
+            data_port: 0,
+            ifac: None,
+            live_peers: Arc::new(RwLock::new(HashMap::new())),
+            _announce_task: spawn_pending(),
+            _discovery_recv_task: spawn_pending(),
+            _unicast_recv_task: spawn_pending(),
+            _address_task: spawn_pending(),
+            _coordinator_task: spawn_pending(),
+            _peer_event_forwarder: spawn_pending(),
+            _data_recv_task: spawn_pending(),
+            _data_drops: Arc::new(data::DataDropCounts::default()),
+        }
+    }
+
+    /// `IFACE-AUTO-CARRY-FOUR` п.3. Проверяется не «`abort` вызван», а
+    /// «задачи перестали существовать»: каждая держит клон `Arc`, и снятая
+    /// задача роняет его. Отцепленная (сегодняшнее поведение без `Drop`)
+    /// держит клон вечно, и рука краснеет по таймауту.
+    ///
+    /// Контрольная рука — `strong_count` ДО дропа. Без неё «клонов не
+    /// осталось» зеленело бы и на задачах, которые не запускались вовсе:
+    /// нулевая живость неотличима от погашенной, ср. `feedback_no_instrument`.
+    #[tokio::test]
+    async fn dropping_the_handle_stops_every_background_task() {
+        let alive = Arc::new(());
+        let handle = handle_with_pending_tasks(&alive).await;
+
+        assert_eq!(
+            Arc::strong_count(&alive),
+            BACKGROUND_TASKS + 1,
+            "контроль: все {BACKGROUND_TASKS} задач обязаны быть живы ДО дропа"
+        );
+
+        drop(handle);
+
+        // `abort` асинхронен — задача снимается на ближайшей точке
+        // планирования. Ждём СХОЖДЕНИЯ с потолком, а не спим фиксированно:
+        // фиксированный сон превращает медленную машину во флаки.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&alive) > 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "через 5 с после дропа живы ещё {} задач(и) — handle их отцепил, а не погасил",
+                Arc::strong_count(&alive) - 1
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
 }
