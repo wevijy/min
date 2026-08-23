@@ -249,6 +249,99 @@ const _: () = assert!(
 /// **число-якорь**, на которое та проверка ссылается.
 pub const TRANSIENT_ID_LEN_AT_MIGRATION_0026: usize = 16;
 
+/// Сторож литералов ширины ВНУТРИ SQL — вторая половина пары.
+///
+/// Компилятивный `const _: () = assert!(…)` выше связывает константу с
+/// `min_identity::ADDRESS_LEN`, то есть ловит смену ширины. Но с самим SQL
+/// константу не связывает ничто: правка литерала `<> 24` в миграции (или
+/// новая cutover-миграция под другое число) прошла бы мимо обеих проверок,
+/// потому что каждая сторожит СВОЮ пару, а третья сторона — текст SQL —
+/// не сверялась ни с чем.
+#[cfg(test)]
+mod migration_width_literal_tests {
+    use super::{ADDRESS_LEN_AT_MIGRATION_0021, TRANSIENT_ID_LEN_AT_MIGRATION_0026};
+
+    const SQL_0021: &str = include_str!("migrations/0021_address_width_cutover.sql");
+    const SQL_0026: &str = include_str!("migrations/0026_propagation_transient_id_cutover.sql");
+
+    /// Все числа из сравнений вида `length(<колонка>) <op> <N>`.
+    fn width_literals(sql: &str) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut rest = sql;
+        while let Some(i) = rest.find("length(") {
+            rest = &rest[i + "length(".len()..];
+            let Some(close) = rest.find(')') else { break };
+            let after = rest[close + 1..].trim_start();
+            let cmp = after
+                .strip_prefix("<>")
+                .or_else(|| after.strip_prefix("!="))
+                .or_else(|| after.strip_prefix('='));
+            if let Some(tail) = cmp {
+                let digits: String = tail
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                if let Ok(n) = digits.parse() {
+                    out.push(n);
+                }
+            }
+        }
+        out
+    }
+
+    /// Сначала прибор, потом замер: разборщик, который не находит НИЧЕГО,
+    /// сделал бы оба теста ниже вечно-зелёными.
+    #[test]
+    fn the_parser_itself_finds_what_is_there_and_nothing_where_there_is_none() {
+        assert_eq!(
+            width_literals("DELETE FROM t WHERE length(a) <> 24 OR length(b) = 7;"),
+            vec![24, 7]
+        );
+        assert!(width_literals("DELETE FROM t WHERE a IS NULL;").is_empty());
+        // Сравнение с колонкой, а не с числом, числом притвориться не должно.
+        assert!(width_literals("WHERE length(a) <> length(b)").is_empty());
+    }
+
+    #[test]
+    fn address_cutover_sql_says_the_same_width_as_the_constant() {
+        let found = width_literals(SQL_0021);
+        assert!(
+            found.len() >= 7,
+            "разборщик нашёл {} литералов в 0021 — миграция изменилась или сломан разбор",
+            found.len()
+        );
+        for n in found {
+            assert_eq!(
+                n, ADDRESS_LEN_AT_MIGRATION_0021,
+                "литерал ширины в 0021 разошёлся с ADDRESS_LEN_AT_MIGRATION_0021"
+            );
+        }
+    }
+
+    #[test]
+    fn transient_id_cutover_sql_says_the_same_width_as_the_constant() {
+        // 32 — старая ширина, строки с ней миграция ПЕРЕПИСЫВАЕТ; 16 — новая,
+        // всё остальное удаляется. Других чисел там быть не должно.
+        const OLD_WIDTH: usize = 32;
+        let found = width_literals(SQL_0026);
+        assert!(
+            !found.is_empty(),
+            "в 0026 не найдено ни одного литерала ширины"
+        );
+        assert!(
+            found.contains(&TRANSIENT_ID_LEN_AT_MIGRATION_0026),
+            "в 0026 нет литерала новой ширины {TRANSIENT_ID_LEN_AT_MIGRATION_0026}"
+        );
+        for n in found {
+            assert!(
+                n == OLD_WIDTH || n == TRANSIENT_ID_LEN_AT_MIGRATION_0026,
+                "неожиданный литерал ширины {n} в 0026"
+            );
+        }
+    }
+}
+
 /// (version, SQL) в порядке возрастания. Новая миграция = одна строка здесь
 /// (PROD-POLISH: было if-chain `if current < N { … }` на каждую).
 const MIGRATIONS: &[(i64, &str)] = &[
