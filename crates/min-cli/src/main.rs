@@ -897,7 +897,12 @@ async fn send(
         &me,
         &my_lxmf_dest,
         generate_random_hash(),
-        identity_name.as_bytes(),
+        // Четвёртый сайт того же класса, что закрыл `CLI-ANNOUNCE-RAW-NAME-NO-CAP`
+        // на путях `run_client`/`run_auto`: сырое имя мимо `profile::encode` не
+        // только обходит потолок, но и разбирается у приёмника ДРУГОЙ веткой
+        // (legacy-fallback), то есть визитка одного и того же узла зависела от
+        // того, каким подкомандой он представился.
+        &min_node::profile::encode(&identity_name, "", None),
     );
     client
         .send_announce(&initial_announce)
