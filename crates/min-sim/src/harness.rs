@@ -117,6 +117,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     let scenario = args.scenario.clone();
     let (net, ifaces) = scenario.build()?;
     let (agg_tx, agg_rx) = mpsc::unbounded_channel();
+    let groups: GroupIds = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
     // S1b: один виртуальный Clock на все узлы прогона — mono едет по paused
     // tokio-clock, wall = SIM_WALL_EPOCH_MS + виртуальный elapsed. Создаётся
     // до спавна (внутри runtime сценария) ⇒ нулевая точка едина.
@@ -183,8 +184,16 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         // общий агрегат. Завершается при закрытии любой из сторон.
         let agg = agg_tx.clone();
         let net_for_stamp = net.clone();
+        let groups_for_collector = groups.clone();
         tokio::spawn(async move {
             while let Some(ev) = ev_rx.recv().await {
+                // `SIM-GROUP-SCENE`: идентификатор группы виден только здесь.
+                if let NodeEvent::GroupCreated { ref group_id, .. } = ev {
+                    groups_for_collector
+                        .lock()
+                        .expect("groups mutex")
+                        .insert(id.0, group_id.clone());
+                }
                 if agg.send((id, net_for_stamp.now_ms(), ev)).is_err() {
                     break;
                 }
@@ -202,7 +211,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         });
     }
 
-    spawn_schedule_executor(&net, &scenario, &nodes)?;
+    spawn_schedule_executor(&net, &scenario, &nodes, groups)?;
     let metronome = spawn_clock_metronome(scenario.clock_step_ms);
 
     Ok(SimRun {
@@ -303,10 +312,18 @@ fn seed_known_peers(
 /// исчезает навсегда, и возвращение адресата не воскрешает прямой путь.
 ///
 /// `nodes` нужен из-за `MeetOverAir`: это команда узлу, а не правка сети.
+/// `SIM-GROUP-SCENE`: «какая группа у какого узла», заполняется на лету.
+///
+/// Идентификатор группы рождается ВНУТРИ узла (`GroupCreated`), поэтому
+/// расписание не может назвать его заранее — оно называет владельца, а
+/// харнес подставляет идентификатор в момент отправки.
+type GroupIds = std::sync::Arc<std::sync::Mutex<HashMap<u32, Vec<u8>>>>;
+
 fn spawn_schedule_executor(
     net: &SimNet,
     scenario: &Scenario,
     nodes: &[SimNodeHandle],
+    groups: GroupIds,
 ) -> anyhow::Result<()> {
     if scenario.schedule.is_empty() {
         return Ok(());
@@ -341,6 +358,38 @@ fn spawn_schedule_executor(
                         if (*a == id || *b == id) && !offline.contains(a) && !offline.contains(b) {
                             net.connect(*a, *b, *link);
                         }
+                    }
+                }
+                ScheduledAction::GroupCreate {
+                    owner,
+                    ref members,
+                    ref name,
+                } => {
+                    let initial_members = members
+                        .iter()
+                        .map(|m| dest[m.0 as usize])
+                        .collect::<Vec<_>>();
+                    let _ = cmd[owner.0 as usize]
+                        .send(NodeCommand::CreateGroup {
+                            name: name.clone(),
+                            initial_members,
+                        })
+                        .await;
+                }
+                ScheduledAction::GroupSend { who, payload_bytes } => {
+                    // Группы может ещё не быть: приглашение не сошлось к
+                    // этому моменту. Пропускаем молча — см. докблок действия.
+                    let gid = groups.lock().expect("groups mutex").get(&who.0).cloned();
+                    if let Some(group_id) = gid {
+                        let send_id = format!("g-{}-{}", who.0, ev.at_ms);
+                        let plaintext = marker_payload(&send_id, payload_bytes);
+                        let _ = cmd[who.0 as usize]
+                            .send(NodeCommand::SendGroupMessage {
+                                send_id,
+                                group_id,
+                                plaintext,
+                            })
+                            .await;
                     }
                 }
                 ScheduledAction::MeetOverAir { who, peer } => {

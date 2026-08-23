@@ -224,6 +224,27 @@ pub enum ScheduledAction {
     /// принципиальна для офлайн-плеча — конверт заваривается лишь тогда, когда
     /// адресат `!is_established` в момент истечения `SECURE_SEND_ESTABLISH_TTL`.
     MeetOverAir { who: NodeId, peer: NodeId },
+    /// `SIM-GROUP-SCENE`: узел `owner` создаёт MLS-группу и зовёт `members`.
+    ///
+    /// Одна команда `NodeCommand::CreateGroup` запускает всю цепочку
+    /// знакомства группы: `min:kp_req` каждому приглашённому → его
+    /// `min:kp_resp` → `add_member` → Welcome новому и Commit остальным.
+    /// До этого в симуляторе не исполнялся ни один из этих механизмов —
+    /// не потому, что сцену забыли, а потому что расписание не умело
+    /// говорить узлу «создай группу».
+    GroupCreate {
+        owner: NodeId,
+        members: Vec<NodeId>,
+        name: String,
+    },
+    /// `SIM-GROUP-SCENE`: `who` шлёт сообщение в свою группу.
+    ///
+    /// Группа берётся из события `GroupCreated`, которое харнес запоминает
+    /// на лету: идентификатор рождается внутри узла, и снаружи его иначе не
+    /// узнать. Если к моменту действия группы ещё нет (приглашение не
+    /// сошлось), действие **пропускается молча** — это состояние сцены, а не
+    /// ошибка расписания, и видно оно по нулю в счётчиках, а не по панике.
+    GroupSend { who: NodeId, payload_bytes: usize },
 }
 
 /// PKT-F9b: роли LXMF-propagation в сцене.
@@ -462,6 +483,18 @@ impl Scenario {
                         return Err(ScenarioError::SelfLoop { node: *who });
                     }
                 }
+                // Владелец в списке приглашённых — та же ошибка формы: узел
+                // приглашал бы сам себя, и `kp_req` ушёл бы по своему адресу.
+                ScheduledAction::GroupCreate { owner, members, .. } => {
+                    check(*owner)?;
+                    for m in members {
+                        check(*m)?;
+                        if m == owner {
+                            return Err(ScenarioError::SelfLoop { node: *owner });
+                        }
+                    }
+                }
+                ScheduledAction::GroupSend { who, .. } => check(*who)?,
             }
         }
         if let Some(roles) = &self.propagation {

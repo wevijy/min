@@ -361,6 +361,13 @@ struct ScheduleRepr {
     node: Option<u32>,
     /// `SIM-MEET-OVER-AIR`: второй участник знакомства (`meet_over_air`).
     peer: Option<u32>,
+    /// `SIM-GROUP-SCENE`: кого зовут в группу (`group_create`).
+    members: Option<Vec<u32>>,
+    /// `SIM-GROUP-SCENE`: имя группы (`group_create`); имя видно в LXMF-мете,
+    /// поэтому оно часть сцены, а не косметика.
+    name: Option<String>,
+    /// `SIM-GROUP-SCENE`: размер тела группового сообщения (`group_send`).
+    payload_bytes: Option<usize>,
     link: Option<LinkRepr>,
 }
 
@@ -693,6 +700,27 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                 "meet_over_air" => ScheduledAction::MeetOverAir {
                     who: NodeId(need(s.node, "node")?),
                     peer: NodeId(need(s.peer, "peer")?),
+                },
+                // `SIM-GROUP-SCENE`: `node` создаёт группу и зовёт `members`.
+                "group_create" => ScheduledAction::GroupCreate {
+                    owner: NodeId(need(s.node, "node")?),
+                    members: s
+                        .members
+                        .as_ref()
+                        .ok_or_else(|| {
+                            ScenarioFileError::Invalid(
+                                "schedule group_create: нужен members".into(),
+                            )
+                        })?
+                        .iter()
+                        .map(|m| NodeId(*m))
+                        .collect(),
+                    name: s.name.clone().unwrap_or_else(|| "sim-group".to_string()),
+                },
+                // `SIM-GROUP-SCENE`: `node` шлёт в свою группу.
+                "group_send" => ScheduledAction::GroupSend {
+                    who: NodeId(need(s.node, "node")?),
+                    payload_bytes: s.payload_bytes.unwrap_or(64),
                 },
                 other => return Err(ScenarioFileError::UnknownKind(format!("schedule: {other}"))),
             };
