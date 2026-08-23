@@ -2513,9 +2513,30 @@ pub struct Metrics {
     /// P0-ёмкость: announce, принятые с wire (до rate-лимитера и до
     /// Ed25519-verify). Базис для доли служебного трафика.
     pub announce_rx: AtomicU64,
-    /// P0-ёмкость: announce, погашенные SEC-10 rate-лимитером до verify.
-    /// Высокая доля = сеть плотнее, чем лимитер рассчитан пропускать.
-    pub announce_suppressed: AtomicU64,
+    /// P0-ёмкость: ЧУЖИЕ announce, погашенные SEC-10 per-source лимитером до
+    /// verify. Высокая доля = сеть плотнее, чем лимитер рассчитан пропускать.
+    ///
+    /// `ANNOUNCE-CAP-HIT-NOT-COUNTED`: поле звалось `announce_suppressed` —
+    /// имя обещало «подавленные announce» вообще, а считало ровно ВХОДЯЩИЕ и
+    /// ровно одним лимитером из двух. Второй (`AnnounceRateLimiter`, полоса)
+    /// гасит НАШИ СОБСТВЕННЫЕ визитки, и в замере это выглядело так: 621
+    /// срабатывание полосового капа при `announce_suppressed = 0`, а в
+    /// контрфакте зеркально — 0 срабатываний при 586. Прибор был, но отвечал
+    /// про другой механизм. Пара к нему — [`Self::announce_tx_capped`].
+    pub announce_rx_rate_limited: AtomicU64,
+    /// P0-ёмкость: НАШИ announce, не ушедшие в эфир из-за полосового капа
+    /// (`AnnounceRateLimiter::can_send` вернул `false`).
+    ///
+    /// Главный механизм `ANNOUNCE-CAP-BANDWIDTH`, и до этого счётчика он был
+    /// виден только в `warn!`/`debug!`. Растёт на ВСЕХ пяти сайтах, где мы
+    /// спрашиваем разрешения: self-tick, propagation-tick, ответ на чужой
+    /// path-request, ответ на path-request о себе и self-announce при
+    /// добавлении контакта.
+    ///
+    /// Читать вместе с доставкой, а не отдельно: подавленный announce — это не
+    /// сэкономленный эфир, а НЕ НАЙДЕННЫЙ путь, и цена этого в доставке пока
+    /// не измерена ни одной сценой.
+    pub announce_tx_capped: AtomicU64,
     /// P0-ёмкость: announce, ретранслированные дальше (флуд). Растёт как
     /// O(N·degree) — главный источник служебной нагрузки на среду.
     pub announce_relayed: AtomicU64,
@@ -2734,7 +2755,8 @@ impl Metrics {
             resource_proof_knocks: self.resource_proof_knocks.load(Ordering::Relaxed),
             resource_proof_echoes: self.resource_proof_echoes.load(Ordering::Relaxed),
             announce_rx: self.announce_rx.load(Ordering::Relaxed),
-            announce_suppressed: self.announce_suppressed.load(Ordering::Relaxed),
+            announce_rx_rate_limited: self.announce_rx_rate_limited.load(Ordering::Relaxed),
+            announce_tx_capped: self.announce_tx_capped.load(Ordering::Relaxed),
             announce_relayed: self.announce_relayed.load(Ordering::Relaxed),
             announce_relay_fanout: self.announce_relay_fanout.load(Ordering::Relaxed),
             path_evictions: self.path_evictions.load(Ordering::Relaxed),
@@ -2805,7 +2827,8 @@ pub struct MetricsSnapshot {
     pub resource_proof_echoes: u64,
     /// P0-ёмкость (см. одноимённые поля [`Metrics`]).
     pub announce_rx: u64,
-    pub announce_suppressed: u64,
+    pub announce_rx_rate_limited: u64,
+    pub announce_tx_capped: u64,
     pub announce_relayed: u64,
     pub announce_relay_fanout: u64,
     pub path_evictions: u64,
@@ -2978,10 +3001,18 @@ impl EventSink {
         self.metrics.announce_rx.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// P0: announce погашен SEC-10 rate-лимитером до verify.
-    pub fn note_announce_suppressed(&self) {
+    /// P0: ЧУЖОЙ announce погашен SEC-10 per-source лимитером до verify.
+    pub fn note_announce_rx_rate_limited(&self) {
         self.metrics
-            .announce_suppressed
+            .announce_rx_rate_limited
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// P0: НАШ announce не ушёл в эфир — полосовой кап
+    /// (`ANNOUNCE-CAP-HIT-NOT-COUNTED`).
+    pub fn note_announce_tx_capped(&self) {
+        self.metrics
+            .announce_tx_capped
             .fetch_add(1, Ordering::Relaxed);
     }
 
@@ -3988,6 +4019,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             let bytes = raw.len() as u64;
             let now = clock.now();
             if !announce_limiter.can_send(now, bytes) {
+                // `ANNOUNCE-CAP-HIT-NOT-COUNTED`: до этого срабатывание жило
+                // только в `warn!`, то есть в метриках механизма не было.
+                if let Some(sink) = &events_tx {
+                    sink.note_announce_tx_capped();
+                }
                 tracing::warn!(
                     bytes_in_window = announce_limiter.bytes_in_window(now),
                     "announce rate-cap hit, skipping self-announce"
@@ -4018,6 +4054,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 let pbytes = praw.len() as u64;
                 let pnow = clock.now();
                 if !announce_limiter.can_send(pnow, pbytes) {
+                    if let Some(sink) = &events_tx {
+                        sink.note_announce_tx_capped();
+                    }
                     tracing::warn!(
                         "announce rate-cap hit, skipping propagation self-announce"
                     );
@@ -4599,6 +4638,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 };
                 let bytes = wire.len() as u64;
                 if !announce_limiter.can_send(now_pa, bytes) {
+                    if let Some(sink) = &events_tx {
+                        sink.note_announce_tx_capped();
+                    }
                     tracing::debug!(
                         target = %hex::encode(target),
                         "F15: ответ на path-request скушан rate-cap'ом",
@@ -5481,7 +5523,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         ) {
                             tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
                             if let Some(sink) = &events_tx {
-                                sink.note_announce_suppressed();
+                                sink.note_announce_rx_rate_limited();
                             }
                             continue;
                         }
@@ -7398,6 +7440,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         "PathRequest for own dest → self-announce reply",
                                     );
                                 } else {
+                                    if let Some(sink) = &events_tx {
+                                        sink.note_announce_tx_capped();
+                                    }
                                     tracing::debug!(
                                         target = %hex::encode(pr.target_hash),
                                         "PathRequest answer skipped (announce rate-cap)",
@@ -11224,6 +11269,9 @@ async fn handle_command<T: Transport>(
                 announce_limiter.record_sent(now_rc, bytes);
                 n
             } else {
+                if let Some(sink) = &events_tx {
+                    sink.note_announce_tx_capped();
+                }
                 tracing::debug!("ResolveContact self-announce skipped (announce rate-cap)");
                 0
             };

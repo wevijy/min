@@ -154,7 +154,7 @@ fn main() -> anyhow::Result<()> {
     let ann_sup: u64 = summary
         .node_metrics
         .iter()
-        .map(|m| m.announce_suppressed)
+        .map(|m| m.announce_rx_rate_limited)
         .sum();
     let ann_fanout: u64 = summary
         .node_metrics

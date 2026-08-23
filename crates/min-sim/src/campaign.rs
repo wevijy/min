@@ -201,7 +201,11 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
     put("node.lxmf_rx", sum(|s| s.rx));
     put("node.events_dropped", sum(|s| s.dropped));
     put("node.announce_rx", sum(|s| s.announce_rx));
-    put("node.announce_suppressed", sum(|s| s.announce_suppressed));
+    put(
+        "node.announce_rx_rate_limited",
+        sum(|s| s.announce_rx_rate_limited),
+    );
+    put("node.announce_tx_capped", sum(|s| s.announce_tx_capped));
     put(
         "node.announce_relay_fanout",
         sum(|s| s.announce_relay_fanout),
