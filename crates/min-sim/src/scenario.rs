@@ -245,6 +245,22 @@ pub enum ScheduledAction {
     /// сошлось), действие **пропускается молча** — это состояние сцены, а не
     /// ошибка расписания, и видно оно по нулю в счётчиках, а не по панике.
     GroupSend { who: NodeId, payload_bytes: usize },
+    /// `SIM-OPPORTUNISTIC-SCENE`: `who` шлёт 1-1 сообщение узлу `to` в
+    /// назначенный момент.
+    ///
+    /// Отличие от [`Workload`] принципиально и ради него действие и заводится:
+    /// workload шлёт периодически и начинает, когда путь уже сошёлся, поэтому
+    /// продакшн всегда успевает поднять Link и едет secure-путём. Одиночная
+    /// отправка В МОМЕНТ, когда пути ещё нет, попадает в `PathWaiter`, и
+    /// доставку потом доделывает `resume_pending_send` — а он собирает
+    /// **opportunistic** пакет (`build_lxmf_datapacket`, адресован
+    /// destination'у, не `link_id`). Другого способа исполнить этот путь
+    /// сценой нет: во всех 27 прежних сценах он давал ноль.
+    Send {
+        who: NodeId,
+        to: NodeId,
+        payload_bytes: usize,
+    },
 }
 
 /// PKT-F9b: роли LXMF-propagation в сцене.
@@ -495,6 +511,13 @@ impl Scenario {
                     }
                 }
                 ScheduledAction::GroupSend { who, .. } => check(*who)?,
+                ScheduledAction::Send { who, to, .. } => {
+                    check(*who)?;
+                    check(*to)?;
+                    if who == to {
+                        return Err(ScenarioError::SelfLoop { node: *who });
+                    }
+                }
             }
         }
         if let Some(roles) = &self.propagation {

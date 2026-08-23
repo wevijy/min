@@ -722,6 +722,12 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                     who: NodeId(need(s.node, "node")?),
                     payload_bytes: s.payload_bytes.unwrap_or(64),
                 },
+                // `SIM-OPPORTUNISTIC-SCENE`: `node` шлёт 1-1 узлу `peer`.
+                "send" => ScheduledAction::Send {
+                    who: NodeId(need(s.node, "node")?),
+                    to: NodeId(need(s.peer, "peer")?),
+                    payload_bytes: s.payload_bytes.unwrap_or(64),
+                },
                 other => return Err(ScenarioFileError::UnknownKind(format!("schedule: {other}"))),
             };
             Ok(ScheduledEvent {

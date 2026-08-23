@@ -392,6 +392,18 @@ fn spawn_schedule_executor(
                             .await;
                     }
                 }
+                ScheduledAction::Send {
+                    who,
+                    to,
+                    payload_bytes,
+                } => {
+                    // Диапазон и `who != to` уже проверены `Scenario::validate`.
+                    let send_id = format!("s-{}-{}-{}", who.0, to.0, ev.at_ms);
+                    let payload = marker_payload(&send_id, payload_bytes);
+                    let _ = cmd[who.0 as usize]
+                        .send(plain_send_lxmf(&send_id, dest[to.0 as usize], payload))
+                        .await;
+                }
                 ScheduledAction::MeetOverAir { who, peer } => {
                     // Диапазон уже проверен `Scenario::validate`.
                     let _ = cmd[who.0 as usize]
