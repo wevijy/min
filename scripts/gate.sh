@@ -14,6 +14,7 @@
 #   scripts/gate.sh deny     cargo-deny: advisories/licenses/bans/sources
 #   scripts/gate.sh maven    CVE Android-зависимостей по OSV (из lock-файлов)
 #   scripts/gate.sh coverage нулевые клетки матрицы покрытия против живого замера
+#   scripts/gate.sh metrics  счётчики MetricsSnapshot, которых не читает ни один тест
 #   scripts/gate.sh supply   deny + maven — supply-chain целиком
 #   scripts/gate.sh all      rust, then android
 #
@@ -156,6 +157,11 @@ maven_cve() { step "check-maven-cve" python3 "$TREE/scripts/check-maven-cve.py";
 # тем как СОСЛАТЬСЯ на таблицу, и перед релизом. Таблица уже врала три недели
 # восемью клетками, и по ней был сделан неверный вывод (SIM-COVERAGE-MATRIX-STALE).
 sim_coverage() { step "check-sim-coverage" python3 "$TREE/scripts/check-sim-coverage.py"; }
+# Храповик на счётчики: поле MetricsSnapshot, которого нет в тестовом коде
+# ВООБЩЕ, молча отдаёт ноль, а ноль читается как «механизма не было». Список
+# нынешних непрочитанных зафиксирован в скрипте и вправе только сокращаться.
+# Не в `rust`: сканирование дерева, правится редко.
+metrics_asserted() { step "check-metrics-asserted" python3 "$TREE/scripts/check-metrics-asserted.py"; }
 
 android_gate() {
   if [ ! -x "$TREE/android/gradlew" ]; then
@@ -204,9 +210,10 @@ case "$MODE" in
   deny)    cargo_deny ;;
   maven)    maven_cve ;;
   coverage) sim_coverage ;;
+  metrics)  metrics_asserted ;;
   supply)  cargo_deny && maven_cve ;;
   all)     rust_fmt && rust_mods && secrets_staged && rust_clippy && rust_test && android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|mods|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|all}" >&2; exit 2 ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all}" >&2; exit 2 ;;
 esac
 RC=$?
 
