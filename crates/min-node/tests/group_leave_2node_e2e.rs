@@ -26,15 +26,8 @@ use min_transport::{connect_persistent, serve, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-group-f8-s2-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
 fn fast_announce(server: bool) -> Config {
     let mut c = Config::default();
@@ -121,14 +114,14 @@ async fn leave_group_2node_loopback() {
     let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
 
     // 1. Mutual discovery.
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::AnnounceReceived {
             destination_hash, ..
         } if *destination_hash == bob_dest => Some(()),
         _ => None,
     })
     .await;
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::AnnounceReceived {
             destination_hash, ..
         } if *destination_hash == alice_dest => Some(()),
@@ -144,12 +137,12 @@ async fn leave_group_2node_loopback() {
         })
         .await
         .unwrap();
-    let alice_gid = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    let alice_gid = wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
         _ => None,
     })
     .await;
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated { group_id, .. } if group_id == &alice_gid => Some(()),
         _ => None,
     })
@@ -164,7 +157,7 @@ async fn leave_group_2node_loopback() {
         .unwrap();
 
     // 3a. Alice: GroupLeft (self).
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupLeft { group_id } if group_id == &alice_gid => Some(()),
         _ => None,
     })
@@ -173,15 +166,14 @@ async fn leave_group_2node_loopback() {
     // 3b. Bob: GroupMemberLeft (UI hint, sender=alice identity hash).
     // NB: member_identity_hash != LXMF delivery dest_hash; см. event
     // doc-comment.
-    let (bob_seen_gid, bob_seen_member) =
-        wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
-            NodeEvent::GroupMemberLeft {
-                group_id,
-                member_identity_hash,
-            } if group_id == &alice_gid => Some((group_id.clone(), *member_identity_hash)),
-            _ => None,
-        })
-        .await;
+    let (bob_seen_gid, bob_seen_member) = wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
+        NodeEvent::GroupMemberLeft {
+            group_id,
+            member_identity_hash,
+        } if group_id == &alice_gid => Some((group_id.clone(), *member_identity_hash)),
+        _ => None,
+    })
+    .await;
     assert_eq!(bob_seen_gid, alice_gid);
     // member = delivery-dest ушедшего (source_hash, python-LXMF compat), не identity-hash.
     assert_eq!(bob_seen_member, alice_dest);

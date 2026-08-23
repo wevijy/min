@@ -27,15 +27,8 @@ use min_transport::{connect_persistent, serve, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-group-f12-mr-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
 fn fast_announce(relay: bool) -> Config {
     let mut c = Config::default();
@@ -174,7 +167,7 @@ async fn member_send_works_when_owner_offline() {
         wait_for_tag(
             "alice-discover",
             &mut eva_rx,
-            Duration::from_secs(60),
+            E2E_STAGE_TIMEOUT,
             |ev| match ev {
                 NodeEvent::AnnounceReceived {
                     destination_hash, ..
@@ -189,7 +182,7 @@ async fn member_send_works_when_owner_offline() {
         wait_for_tag(
             "bob-discover",
             &mut evb_rx,
-            Duration::from_secs(60),
+            E2E_STAGE_TIMEOUT,
             |ev| match ev {
                 NodeEvent::AnnounceReceived {
                     destination_hash, ..
@@ -208,25 +201,15 @@ async fn member_send_works_when_owner_offline() {
         })
         .await
         .unwrap();
-    let gid = wait_for_tag(
-        "alice-gid",
-        &mut eva_rx,
-        Duration::from_secs(60),
-        |ev| match ev {
-            NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
-            _ => None,
-        },
-    )
+    let gid = wait_for_tag("alice-gid", &mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
+        NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
+        _ => None,
+    })
     .await;
-    wait_for_tag(
-        "bob-gid",
-        &mut evb_rx,
-        Duration::from_secs(60),
-        |ev| match ev {
-            NodeEvent::GroupCreated { .. } => Some(()),
-            _ => None,
-        },
-    )
+    wait_for_tag("bob-gid", &mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
+        NodeEvent::GroupCreated { .. } => Some(()),
+        _ => None,
+    })
     .await;
     for (idx, target) in [carol_dest, dave_dest].into_iter().enumerate() {
         let expected_epoch = (idx as u64) + 2; // 2, 3
@@ -237,21 +220,15 @@ async fn member_send_works_when_owner_offline() {
             })
             .await
             .unwrap();
-        let got_epoch =
-            wait_for_tag(
-                "alice-add",
-                &mut eva_rx,
-                Duration::from_secs(60),
-                |ev| match ev {
-                    NodeEvent::GroupMemberAdded {
-                        member_dest_hash,
-                        new_epoch,
-                        ..
-                    } if *member_dest_hash == target => Some(*new_epoch),
-                    _ => None,
-                },
-            )
-            .await;
+        let got_epoch = wait_for_tag("alice-add", &mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
+            NodeEvent::GroupMemberAdded {
+                member_dest_hash,
+                new_epoch,
+                ..
+            } if *member_dest_hash == target => Some(*new_epoch),
+            _ => None,
+        })
+        .await;
         assert_eq!(got_epoch, expected_epoch);
     }
 
@@ -262,7 +239,7 @@ async fn member_send_works_when_owner_offline() {
     //    Dave (joined at epoch=3 через Welcome): GroupCreated — нет последующих
     //    Commit'ов, поэтому ждём именно его Welcome-event.
     for (rx, tag) in [(&mut evb_rx, "bob-e3"), (&mut evc_rx, "carol-e3")] {
-        wait_for_tag(tag, rx, Duration::from_secs(60), |ev| match ev {
+        wait_for_tag(tag, rx, E2E_STAGE_TIMEOUT, |ev| match ev {
             NodeEvent::GroupCommitApplied {
                 group_id,
                 new_epoch,
@@ -275,7 +252,7 @@ async fn member_send_works_when_owner_offline() {
     wait_for_tag(
         "dave-welcome",
         &mut evd_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         |ev| match ev {
             NodeEvent::GroupCreated { group_id, .. } if group_id == &gid => Some(()),
             _ => None,
@@ -333,7 +310,7 @@ async fn member_send_works_when_owner_offline() {
 
     // Carol + Dave должны декриптовать сообщение.
     for (rx, tag) in [(&mut evc_rx, "carol-recv"), (&mut evd_rx, "dave-recv")] {
-        let got = wait_for_tag(tag, rx, Duration::from_secs(60), |ev| match ev {
+        let got = wait_for_tag(tag, rx, E2E_STAGE_TIMEOUT, |ev| match ev {
             NodeEvent::GroupMessageReceived {
                 group_id,
                 plaintext,

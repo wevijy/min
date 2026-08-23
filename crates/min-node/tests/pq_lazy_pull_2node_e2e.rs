@@ -38,15 +38,8 @@ use min_transport::{mock_ble_pair, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-a4-lazy-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
 /// Узел, который не шлёт announce: cap = 0% полосы ⇒ `can_send` всегда false.
 fn silent_config() -> Config {
@@ -213,7 +206,7 @@ async fn run_lazy_pull_scene(tag: &str, bob_intent_age_ms: Option<i64>) -> Scene
         .unwrap();
 
     // Отправитель: подтяжка обязана случиться САМА, до сессии.
-    let bound = tokio::time::timeout(Duration::from_secs(60), async {
+    let bound = tokio::time::timeout(E2E_STAGE_TIMEOUT, async {
         loop {
             match eva_rx.recv().await {
                 Some(NodeEvent::PqBundleBound { dest_hash }) => break dest_hash,
@@ -245,7 +238,7 @@ async fn run_lazy_pull_scene(tag: &str, bob_intent_age_ms: Option<i64>) -> Scene
     // цикл ниже иначе съел бы её событие и рука «свежая отметка» читалась бы
     // как «не запрашивал».
     let mut bob_prekey_bound_event = false;
-    let received = tokio::time::timeout(Duration::from_secs(60), async {
+    let received = tokio::time::timeout(E2E_STAGE_TIMEOUT, async {
         loop {
             match evb_rx.recv().await {
                 Some(NodeEvent::PqPrekeyBound { dest_hash }) => {

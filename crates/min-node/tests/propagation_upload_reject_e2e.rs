@@ -42,6 +42,9 @@ use min_transport::{connect_persistent, serve};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+mod common;
+use common::tmp_db;
+
 /// Тестовая цена PoW. Ни одна рука её не платит (`upload_auth = identify`), но
 /// нода обязана быть настроена осмысленно: продуктовые 13 бит в e2e — налог.
 const UPLOAD_STAMP_COST: u32 = 4;
@@ -59,26 +62,6 @@ const VERDICT_WAIT: Duration = Duration::from_secs(25);
 /// (`tick_interval_secs = 1`) — столько шансов даётся повторной заливке
 /// показаться. См. `Verdict::statuses`.
 const SETTLE_WAIT: Duration = Duration::from_secs(6);
-
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    // Различитель пути — не только роль узла. Обе руки сцены живут в ОДНОМ
-    // процессе и стартуют параллельно, поэтому `pid` у них общий, а `now_ms`
-    // совпадает, стоит машине быть занятой: путь совпал ⇒ БД одна на двоих ⇒
-    // вторая рука падает на `UNIQUE constraint failed: outbox.send_id`
-    // (`send_id` в сцене — фиксированный литерал). Замерено: 0 падений из 4
-    // прогонов `cargo test -p min-node` без соседнего тест-бинарника и 2 из 3
-    // с ним. Счётчик уникален внутри процесса и потому чинит именно это, не
-    // полагаясь на разрешение часов.
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "min-f10b-reject-{tag}-{}-{}-{}",
-        std::process::id(),
-        min_store::now_ms(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
 
 /// Первый ТЕРМИНАЛЬНЫЙ статус, который клиент узнал про свою заливку.
 /// `Delivered` здесь — не успех, а именно та ложь, ради которой существует

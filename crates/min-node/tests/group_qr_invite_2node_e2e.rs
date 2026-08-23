@@ -27,15 +27,8 @@ use min_transport::{connect_persistent, serve, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-group-f10-s4-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
 fn fast_announce(server: bool) -> Config {
     let mut c = Config::default();
@@ -123,14 +116,14 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     let jb = tokio::spawn(async move { node_loop(tb, ctx_b).await });
 
     // 1. Mutual discovery.
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::AnnounceReceived {
             destination_hash, ..
         } if *destination_hash == bob_dest => Some(()),
         _ => None,
     })
     .await;
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::AnnounceReceived {
             destination_hash, ..
         } if *destination_hash == alice_dest => Some(()),
@@ -146,7 +139,7 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
         })
         .await
         .unwrap();
-    let alice_gid = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    let alice_gid = wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
         _ => None,
     })
@@ -159,7 +152,7 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
         })
         .await
         .unwrap();
-    let token = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    let token = wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::InviteTokenGenerated { group_id, token } if group_id == &alice_gid => {
             Some(*token)
         }
@@ -183,7 +176,7 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
 
     // 4a. Alice валидирует token и эмитит QrInviteAccepted (scanner_dest_hash
     // — это LXMF dest_hash Bob'а, resolved через path_table из его identity_hash).
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::QrInviteAccepted {
             group_id,
             scanner_dest_hash,
@@ -193,7 +186,7 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     .await;
 
     // 5. Bob получает GroupCreated (welcomed-path) — kp_req → kp_resp → Welcome.
-    let (gid_b, prev_b) = wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    let (gid_b, prev_b) = wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated {
             group_id,
             previous_membership,

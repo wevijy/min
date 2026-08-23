@@ -28,15 +28,8 @@ use min_transport::{connect_persistent, serve, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-group-f9-s3-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
 fn fast_announce(server: bool) -> Config {
     let mut c = Config::default();
@@ -126,14 +119,14 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
     let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
 
     // 1. Mutual discovery.
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::AnnounceReceived {
             destination_hash, ..
         } if *destination_hash == bob_dest => Some(()),
         _ => None,
     })
     .await;
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::AnnounceReceived {
             destination_hash, ..
         } if *destination_hash == alice_dest => Some(()),
@@ -149,12 +142,12 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
         })
         .await
         .unwrap();
-    let alice_gid = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    let alice_gid = wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
         _ => None,
     })
     .await;
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated { group_id, .. } if group_id == &alice_gid => Some(()),
         _ => None,
     })
@@ -170,14 +163,14 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
         .unwrap();
 
     // 3a. Alice: GroupMemberRemoved (epoch=2).
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupMemberRemoved { group_id, .. } if group_id == &alice_gid => Some(()),
         _ => None,
     })
     .await;
 
     // 3b. Bob: GroupKicked (F9 S3 new — incoming min:mls_kicked → tombstone).
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupKicked { group_id } if group_id == &alice_gid => Some(()),
         _ => None,
     })

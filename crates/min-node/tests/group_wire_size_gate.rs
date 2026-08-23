@@ -45,6 +45,9 @@ use min_transport::{connect_persistent, serve};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+mod common;
+use common::tmp_db;
+
 /// Общий буфер, куда пишет tracing-subscriber теста.
 #[derive(Clone, Default)]
 struct LogSink(Arc<Mutex<Vec<u8>>>);
@@ -70,16 +73,6 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
     fn make_writer(&'a self) -> Self::Writer {
         self.clone()
     }
-}
-
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-group-size-gate-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
 }
 
 fn fast_announce_config() -> Config {

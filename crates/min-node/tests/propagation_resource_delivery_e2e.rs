@@ -28,15 +28,8 @@ use min_transport::{connect_persistent, serve};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-p2a2-deliv-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::tmp_db;
 
 fn fast_announce_config() -> Config {
     let mut c = Config::default();

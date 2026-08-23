@@ -42,15 +42,8 @@ use min_transport::{connect_persistent, serve, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-group-f6-s2-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
 fn fast_announce(relay: bool) -> Config {
     let mut c = Config::default();
@@ -182,7 +175,7 @@ async fn add_member_3node_loopback() {
     //    attachment, и т.п.) тяжёлый для CI.
     wait_for_stage(
         &mut eva_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         "discovery-a-bob",
         |ev| match ev {
             NodeEvent::AnnounceReceived {
@@ -194,7 +187,7 @@ async fn add_member_3node_loopback() {
     .await;
     wait_for_stage(
         &mut eva_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         "discovery-a-carol",
         |ev| match ev {
             NodeEvent::AnnounceReceived {
@@ -206,7 +199,7 @@ async fn add_member_3node_loopback() {
     .await;
     wait_for_stage(
         &mut evc_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         "discovery-c-alice",
         |ev| match ev {
             NodeEvent::AnnounceReceived {
@@ -218,7 +211,7 @@ async fn add_member_3node_loopback() {
     .await;
     wait_for_stage(
         &mut evb_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         "discovery-b-alice",
         |ev| match ev {
             NodeEvent::AnnounceReceived {
@@ -240,7 +233,7 @@ async fn add_member_3node_loopback() {
 
     let alice_group_id = wait_for_stage(
         &mut eva_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         "GroupCreated on alice",
         |ev| match ev {
             NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
@@ -250,7 +243,7 @@ async fn add_member_3node_loopback() {
     .await;
     let bob_group_id = wait_for_stage(
         &mut evb_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         "GroupCreated on bob",
         |ev| match ev {
             NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
@@ -278,7 +271,7 @@ async fn add_member_3node_loopback() {
     // эмитится тоже, kp_resp arm = единая точка для обоих add'ов).
     let alice_added = wait_for_stage(
         &mut eva_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         "GroupMemberAdded(carol) on alice",
         |ev| match ev {
             NodeEvent::GroupMemberAdded {
@@ -298,7 +291,7 @@ async fn add_member_3node_loopback() {
 
     let carol_group_id = wait_for_stage(
         &mut evc_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         "GroupCreated on carol",
         |ev| match ev {
             NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
@@ -310,7 +303,7 @@ async fn add_member_3node_loopback() {
 
     let bob_committed = wait_for_stage(
         &mut evb_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         "GroupCommitApplied on bob",
         |ev| match ev {
             NodeEvent::GroupCommitApplied {
@@ -339,7 +332,7 @@ async fn add_member_3node_loopback() {
         .await
         .unwrap();
 
-    let alice_rx = wait_for_stage(&mut eva_rx, Duration::from_secs(60), "s9", |ev| match ev {
+    let alice_rx = wait_for_stage(&mut eva_rx, E2E_STAGE_TIMEOUT, "s9", |ev| match ev {
         NodeEvent::GroupMessageReceived {
             group_id,
             sender,
@@ -351,7 +344,7 @@ async fn add_member_3node_loopback() {
     assert_eq!(alice_rx.0, alice_group_id);
     assert_eq!(alice_rx.2, plaintext, "Alice byte-equal plaintext");
 
-    let bob_rx = wait_for_stage(&mut evb_rx, Duration::from_secs(60), "s10", |ev| match ev {
+    let bob_rx = wait_for_stage(&mut evb_rx, E2E_STAGE_TIMEOUT, "s10", |ev| match ev {
         NodeEvent::GroupMessageReceived {
             group_id,
             sender,

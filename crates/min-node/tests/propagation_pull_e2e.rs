@@ -44,15 +44,8 @@ use min_transport::{connect_persistent, serve};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-f10d-pull-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
 /// `transient_id` живого ingest'а: первые 16 байт `SHA-256(конверт)`
 /// (`propagation::ingest_propagation_envelope`). Синк адресует именно эту
@@ -504,7 +497,7 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(60), wait_recv)
+    tokio::time::timeout(E2E_STAGE_TIMEOUT, wait_recv)
         .await
         .unwrap_or_else(|_| {
             panic!(

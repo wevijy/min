@@ -37,15 +37,8 @@ use min_transport::{connect_persistent, serve, Iface, MultiTransport, Transport}
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-a5-hold-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::tmp_db;
 
 /// Визитку шлём часто: сцена меряет не период announce, а то, случится ли
 /// хоть что-нибудь после его прихода.

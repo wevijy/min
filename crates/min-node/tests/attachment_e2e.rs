@@ -27,6 +27,9 @@ use min_transport::{connect_persistent, serve};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+mod common;
+use common::tmp_db;
+
 /// ~200 KB детерминированное псевдослучайное «изображение» —
 /// заведомо > `SECURE_BODY_LXMF_MAX` (440) ⇒ в secure single-packet не лезет
 /// ⇒ `PKT-F12-mtu-policy` выбирает Resource поверх secure-Link'а.
@@ -38,16 +41,6 @@ fn make_image(seed: u32, len: usize) -> Vec<u8> {
         *x = (s >> 24) as u8;
     }
     v
-}
-
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-attach-e2e-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
 }
 
 fn fast_announce_config() -> Config {

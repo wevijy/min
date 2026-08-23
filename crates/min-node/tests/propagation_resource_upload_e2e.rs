@@ -28,20 +28,13 @@ use min_store::Store;
 use min_transport::{Iface, IncomingPacket, MultiTransport, TcpAnnounceClient};
 use tokio_util::sync::CancellationToken;
 
+mod common;
+use common::tmp_db;
+
 /// Стоимость PoW для этого прогона: и у отправителя, и у ноды. Продуктовые
 /// 13 бит стоят секунды (`stamp_cost_price_measured`) — в e2e это был бы налог,
 /// а не проверка.
 const UPLOAD_STAMP_COST: u32 = 4;
-
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-p2a-upload-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn propagation_upload_resource_multipart_opaque() {

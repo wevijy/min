@@ -40,15 +40,8 @@ use min_transport::{connect_persistent, serve};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-g1-silent-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::tmp_db;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn silent_node_ends_the_sync_with_failed_instead_of_hanging() {

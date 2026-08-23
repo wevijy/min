@@ -26,15 +26,8 @@ use min_transport::{mock_ble_pair, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-a3b-bundle-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::tmp_db;
 
 /// Узел, который не шлёт announce: cap = 0% полосы ⇒ `can_send` всегда false.
 fn silent_config() -> Config {

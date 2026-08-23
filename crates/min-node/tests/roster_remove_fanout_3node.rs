@@ -45,21 +45,14 @@ use min_transport::{connect_persistent, serve, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+mod common;
+use common::{tmp_db, E2E_STAGE_TIMEOUT};
+
 /// Фиксированный момент создания roster'а: `roster_id` контент-адресуем
 /// (`derive_roster_id(owner_identity, created_at_ms)`), поэтому одинаковый
 /// `created_at_ms` даёт всем трём узлам ОДИН и тот же `roster_id` без
 /// передачи его по проводу.
 const ROSTER_CREATED_AT_MS: i64 = 1_700_000_000_000;
-
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-roster-remove-fanout-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
 
 fn fast_announce(relay: bool) -> Config {
     let mut c = Config::default();
@@ -236,7 +229,7 @@ async fn roster_remove_reaches_third_member() {
     wait_for(
         "discovery: Alice видит announce Bob'а",
         &mut eva_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         |ev| match ev {
             NodeEvent::AnnounceReceived {
                 destination_hash, ..
@@ -260,7 +253,7 @@ async fn roster_remove_reaches_third_member() {
     let carol_saw = wait_for(
         "fan-out: Carol видит RosterMemberRemoved",
         &mut evc_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         |ev| match ev {
             NodeEvent::RosterMemberRemoved {
                 roster_id_hex,
@@ -280,7 +273,7 @@ async fn roster_remove_reaches_third_member() {
     wait_for(
         "regression: Bob видит RosterRemovedSelf",
         &mut evb_rx,
-        Duration::from_secs(60),
+        E2E_STAGE_TIMEOUT,
         |ev| match ev {
             NodeEvent::RosterRemovedSelf { roster_id_hex } if roster_id_hex == &rid_hex => Some(()),
             _ => None,

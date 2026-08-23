@@ -36,15 +36,8 @@ use min_transport::{connect_persistent, serve, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "min-group-f8-s1-{tag}-{}-{}",
-        std::process::id(),
-        min_store::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
+mod common;
+use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
 fn fast_announce(relay: bool) -> Config {
     let mut c = Config::default();
@@ -157,28 +150,28 @@ async fn remove_member_3node_loopback() {
     let jc = tokio::spawn(async move { node_loop(tc, ctx_c).await });
 
     // 1. Mutual discovery.
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::AnnounceReceived {
             destination_hash, ..
         } if *destination_hash == bob_dest => Some(()),
         _ => None,
     })
     .await;
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::AnnounceReceived {
             destination_hash, ..
         } if *destination_hash == carol_dest => Some(()),
         _ => None,
     })
     .await;
-    wait_for(&mut evc_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut evc_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::AnnounceReceived {
             destination_hash, ..
         } if *destination_hash == alice_dest => Some(()),
         _ => None,
     })
     .await;
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::AnnounceReceived {
             destination_hash, ..
         } if *destination_hash == carol_dest => Some(()),
@@ -194,12 +187,12 @@ async fn remove_member_3node_loopback() {
         })
         .await
         .unwrap();
-    let alice_gid = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    let alice_gid = wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
         _ => None,
     })
     .await;
-    let _bob_gid = wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    let _bob_gid = wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
         _ => None,
     })
@@ -214,13 +207,13 @@ async fn remove_member_3node_loopback() {
         .await
         .unwrap();
     // Alice/Carol/Bob эмитят add-events; ждём ключевой — Carol GroupCreated.
-    let _carol_gid = wait_for(&mut evc_rx, Duration::from_secs(60), |ev| match ev {
+    let _carol_gid = wait_for(&mut evc_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
         _ => None,
     })
     .await;
     // Bob применил Commit (epoch 1→2).
-    wait_for(&mut evb_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCommitApplied {
             group_id,
             new_epoch,
@@ -229,7 +222,7 @@ async fn remove_member_3node_loopback() {
     })
     .await;
     // Alice увидела GroupMemberAdded{Carol, epoch=2}.
-    wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupMemberAdded {
             group_id,
             member_dest_hash,
@@ -251,7 +244,7 @@ async fn remove_member_3node_loopback() {
         .unwrap();
 
     // 4a. Alice: GroupMemberRemoved{bob, epoch=3}.
-    let alice_removed = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    let alice_removed = wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupMemberRemoved {
             group_id,
             member_dest_hash,
@@ -264,7 +257,7 @@ async fn remove_member_3node_loopback() {
     assert_eq!(alice_removed.1, 3, "Alice epoch 2→3 после remove Bob");
 
     // 4b. Carol applied Commit (Bob удалён из её TreeKEM); epoch=3.
-    wait_for(&mut evc_rx, Duration::from_secs(60), |ev| match ev {
+    wait_for(&mut evc_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCommitApplied {
             group_id,
             new_epoch,
@@ -287,7 +280,7 @@ async fn remove_member_3node_loopback() {
         .await
         .unwrap();
 
-    let alice_rx = wait_for(&mut eva_rx, Duration::from_secs(60), |ev| match ev {
+    let alice_rx = wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupMessageReceived {
             group_id,
             plaintext,

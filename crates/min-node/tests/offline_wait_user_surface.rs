@@ -54,6 +54,9 @@ use min_transport::{connect_persistent, serve};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+mod common;
+use common::tmp_db;
+
 /// Окно наблюдения после команды отправки. Базовая рука укладывается в ~4 с
 /// (замер соседней сцены `propagation_upload_reject_e2e`), поэтому 12 с — ×3
 /// запаса для неё и одновременно больше десяти тиков очереди для отказных:
@@ -63,21 +66,6 @@ const OBSERVE: Duration = Duration::from_secs(12);
 /// Тестовая цена PoW. Ни одна рука её не платит (`upload_auth = identify`),
 /// но нода обязана быть настроена осмысленно.
 const UPLOAD_STAMP_COST: u32 = 4;
-
-fn tmp_db(tag: &str) -> std::path::PathBuf {
-    // `TEST-TMPDB-TAG-IS-ROLE-NOT-ARM`: роль узла — не различитель. Руки
-    // сцены живут в одном процессе, `pid` у них общий, `now_ms` совпадает под
-    // нагрузкой. Счётчик уникален внутри процесса и потому чинит именно это.
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "min-offline-surface-{tag}-{}-{}-{}",
-        std::process::id(),
-        min_store::now_ms(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("messages.db")
-}
 
 /// Положение единственного рычага сцены.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
