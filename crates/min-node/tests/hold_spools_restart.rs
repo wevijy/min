@@ -50,6 +50,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
+use min_node::held_inbound::MAX_HELD_PER_SENDER;
 use min_node::{
     node_loop, EventSink, Metrics, NodeCommand, NodeContext, NodeEvent, MAX_BLOCKED_SENDS_PER_PEER,
 };
@@ -522,7 +523,8 @@ async fn restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     let refused = snap.opportunistic_restore_refused;
     assert_eq!(
         snap.opportunistic_dropped_expired, 0,
-        "очередь протухла на подъёме — отметки в спуле должны быть свежими,          иначе рука мерит срок годности, а не усечение"
+        "очередь протухла на подъёме — значит отметки в спуле не свежие, и \
+         рука мерит срок годности, а не усечение"
     );
     bob2.cancel.cancel();
     let _ = bob2.join.await;
@@ -544,12 +546,117 @@ async fn restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     assert_eq!(
         mine[0].wires.len(),
         MAX_BLOCKED_SENDS_PER_PEER,
-        "в зеркале осталось не то, что легло в ОЗУ"
+        "в зеркале осталось не столько строк, сколько потолок пустил в ОЗУ"
     );
     assert_eq!(
         mine[0].wires[0],
         vec![0u8; 16],
         "уцелеть обязано НАЧАЛО очереди: в ОЗУ ушёл префикс"
+    );
+    assert_eq!(
+        mine[0].since_ms, base_ms,
+        "отметка свежая — значит уцелевших переписали заново, и усечённая \
+         очередь получила полный срок годности с нуля"
+    );
+}
+
+/// Шестая рука, и близнец пятой на ВХОДЯЩЕЙ очереди: **зеркало входящих,
+/// не влезшее в потолок, усекается, а не сносится целиком.**
+///
+/// Существует она потому, что близнеца оказалось недостаточно, и это главное,
+/// что стоит про неё знать. Подложенный ИСХОДНЫЙ дефект — `trim_sender` →
+/// `clear_sender`, то есть ровно «снести всё вместо усечения», — не покрасил
+/// НИ ОДНОГО из двадцати трёх прогонов: ни пяти рук этого файла, ни
+/// одиннадцати юнитов `held_inbound`, ни семи юнитов `hold_spool`. Тот же
+/// подлог на исходящей роняет пятую руку.
+///
+/// Причина пробела — не редкость ветки, а форма покрытия. У входящей очереди
+/// обе половины сторожатся ПОРОЗНЬ: юниты `held_inbound` держат ОЗУ-половину
+/// (`restore` возвращает префикс), юниты `hold_spool` держат SQL-половину
+/// (`trim_sender` оставляет первые N). Шов, где одна вызывает другую
+/// (`node.rs`, ветка `got < want` входящего подъёма), не держал никто, а две
+/// половины по отдельности читаются как покрытое целое.
+///
+/// Симптом того же, видимый механически: `held_inbound_restore_refused`
+/// заведён, проведён в снапшот — и не назван ни одним `assert`. Счётчик,
+/// который никто не читает, инструментом не является.
+///
+/// Отправитель здесь синтетический и заведомо НЕЗНАКОМЫЙ, в отличие от Алисы
+/// в пятой руке. Так и нужно: у входящей очереди «о пире не известно ничего»
+/// (`PqReadiness::Unknown`) — это состояние ПОКОЯ, двигатель в нём не тянет
+/// бандл и очередь не трогает. Знакомый отправитель, наоборот, немедленно
+/// увёл бы её в разбор, и рука померила бы выпуск вместо усечения.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inbound_restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
+    let tag = "trim-in";
+    let bob_lxmf =
+        Destination::single_input(&ident(tag, 2).public(), "lxmf", &["delivery"]).unwrap();
+    let stranger = Destination::single_input(&ident(tag, 1).public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let bob_db = tmp_db(&format!("bob-{tag}"));
+
+    // Спул сверх потолка кладём при погашенном узле — как в пятой руке, и по
+    // той же причине: сцена, накопившая бы тринадцать придержанных штатным
+    // путём, потребовала бы тринадцати неразобранных писем от незнакомца и
+    // мерила бы приёмные потолки, а не подъёмные.
+    //
+    // Отметки старые, но по НАСТОЯЩИМ стенным часам и РАЗНЫЕ: от эпохи они
+    // дают возраст в полвека, `HELD_INBOUND_TTL` срабатывает первым тиком, и
+    // рука меряет срок годности; одинаковые не отличили бы «уцелела первая»
+    // от «уцелела какая-то».
+    const EXTRA: usize = 5;
+    let overfull = MAX_HELD_PER_SENDER + EXTRA;
+    let base_ms = min_store::now_ms() - 60_000;
+    {
+        let s = Store::open(bob_db.clone(), None).unwrap();
+        for i in 0..overfull {
+            s.held_inbound_push(&stranger, &[i as u8; 16], base_ms + i as i64)
+                .unwrap();
+        }
+        assert_eq!(s.held_inbound_count().unwrap(), overfull as u64);
+    }
+
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let bob = spawn_bob(server, bob_db.clone(), ident(tag, 2), bob_lxmf).await;
+    // Подъём синхронен внутри `node_loop`; окно нужно только на то, чтобы
+    // цикл до него дошёл.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let snap = bob.metrics.snapshot();
+    let refused = snap.held_inbound_restore_refused;
+    assert_eq!(
+        snap.held_inbound_expired, 0,
+        "очередь протухла на подъёме — значит отметки в спуле не свежие, и \
+         рука мерит срок годности, а не усечение"
+    );
+    bob.cancel.cancel();
+    let _ = bob.join.await;
+
+    assert_eq!(
+        refused, EXTRA as u64,
+        "потолок на подъёме входящих обязан назвать отказ ЧИСЛОМ: без счётчика \
+         эта ветка не видна ни одному прогону"
+    );
+
+    let s = Store::open(bob_db, None).unwrap();
+    let left = s.held_inbound_load_all().unwrap();
+    let mine: Vec<_> = left.into_iter().filter(|q| q.peer == stranger).collect();
+    assert_eq!(
+        mine.len(),
+        1,
+        "очередь отправителя исчезла из зеркала целиком — усечение выродилось \
+         в снос"
+    );
+    assert_eq!(
+        mine[0].wires.len(),
+        MAX_HELD_PER_SENDER,
+        "в зеркале осталось не столько строк, сколько потолок пустил в ОЗУ"
+    );
+    assert_eq!(
+        mine[0].wires[0],
+        vec![0u8; 16],
+        "уцелеть обязано НАЧАЛО очереди: `restore` останавливается на первой \
+         не влезшей записи именно для того, чтобы остаток был префиксом"
     );
     assert_eq!(
         mine[0].since_ms, base_ms,
