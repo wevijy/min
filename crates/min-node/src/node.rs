@@ -3574,6 +3574,8 @@ async fn relay_packet<T: Transport>(
 }
 
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
+    let _blocking_probe = blocking_probe::Dump;
+
     let NodeContext {
         identity_name,
         me,
@@ -3616,7 +3618,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // replay (порядок purge-после-replay сохранён, см. ниже).
     let me_boot = Arc::clone(&me);
     let (store, mut path_table, nonce_load, mut group_registry, group_restore) =
-        tokio::task::spawn_blocking(move || {
+        blocking_probe::spawn_blocking::<0, _, _>(move || {
             let mut path_table = PathTable::new();
             warm_up_path_table(clock, &store, &mut path_table);
             let nonce_load = store
@@ -3926,7 +3928,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // BLOCKING-IO: DELETE-sweep в отдельном spawn_blocking (owned-Store-move) —
     // порядок purge-ПОСЛЕ-replay сохранён (истёкший pending-outbox
     // обрабатывается replay'ем до удаления, как в исходнике).
-    let (store_back, purge_res) = tokio::task::spawn_blocking(move || {
+    let (store_back, purge_res) = blocking_probe::spawn_blocking::<1, _, _>(move || {
         let r = store.purge_expired(clock.unix_ms_i64());
         (store, r)
     })
@@ -5744,7 +5746,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         let mut st = store;
                                         let mut reg = ratchet_registry;
                                         let (res, st_back, reg_back) =
-                                            tokio::task::spawn_blocking(move || {
+                                            blocking_probe::spawn_blocking::<2, _, _>(move || {
                                                 let r = reg.on_link_message(
                                                     link_id,
                                                     dk,
@@ -8990,7 +8992,7 @@ async fn handle_dek_unlock(
     // executor-потоке. Тяжёлый drain уходит в spawn_blocking ниже.
     store.unlock(dek);
     info!("SEC-9: Store unlocked — at-rest операции возобновлены");
-    let (store, events) = tokio::task::spawn_blocking(move || {
+    let (store, events) = blocking_probe::spawn_blocking::<3, _, _>(move || {
         let evs = drain_inbound_spool_sync(&store, &me);
         (store, evs)
     })
@@ -10060,7 +10062,7 @@ async fn send_delivery_acks<T: Transport>(
         }
         let ack_wire =
             min_lxmf::build_delivery_ack(me, peer_dest, clock.unix_secs_f64(), &msg_hash);
-        let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
+        let (res, st_back, reg_back) = blocking_probe::spawn_blocking::<4, _, _>(move || {
             let r = registry.encrypt_app(&peer_dest, &ack_wire, &mut store);
             (r, store, registry)
         })
@@ -10260,7 +10262,7 @@ async fn handle_send_secure<T: Transport>(
     // Длина подписанного тела — для лога после того, как `lxmf_wire` уедет
     // в blocking-задачу по значению.
     let lxmf_len = lxmf_wire.len();
-    let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
+    let (res, st_back, reg_back) = blocking_probe::spawn_blocking::<5, _, _>(move || {
         let r = registry.encrypt_app(&recipient_hash, &lxmf_wire, &mut store);
         (r, store, registry)
     })
@@ -12936,7 +12938,7 @@ async fn try_pq_offline_propagation<T: Transport>(
             );
         }
         let material = crate::stamp::envelope_stamp_material(&envelope);
-        let stamp = match tokio::task::spawn_blocking(move || {
+        let stamp = match blocking_probe::spawn_blocking::<6, _, _>(move || {
             crate::stamp::generate_envelope_stamp(&material, cost)
         })
         .await
@@ -17960,5 +17962,66 @@ mod delivery_tick_establish_tests {
             0,
             "порог не достигнут — рано платить эфиром за ноду"
         );
+    }
+}
+
+/// ВРЕМЕННАЯ инструментовка (`SIM-GATE-LOAD-SENSITIVITY` / `SIM-RELAY-STORM-
+/// GATE-FLAKY-AT-ZERO-CEILING`): сколько раз исполнился каждый
+/// `spawn_blocking`-сайт. Поведения не меняет — считает и делегирует.
+///
+/// Нужна, чтобы не инлайнить вслепую: ноль на сайте означает «до него не
+/// дошло», и инлайн такого сайта не может ни подтвердить, ни опровергнуть
+/// гипотезу про порядок возобновления задач.
+pub(crate) mod blocking_probe {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub const SITES: usize = 7;
+
+    /// Имена в порядке следования в файле — чтобы дамп читался без grep'а.
+    pub const NAMES: [&str; SITES] = [
+        "3619 boot-bulk-sqlite",
+        "3929 ephemeral-purge",
+        "5747 mls-state-save",
+        "8993 spool-drain",
+        "10063 delivery-ack-encrypt",
+        "10263 ratchet-tx-encrypt",
+        "12939 stamp-pow",
+    ];
+
+    pub static COUNTS: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+
+    /// Та же сигнатура, что у `tokio::task::spawn_blocking`, плюс индекс сайта.
+    pub fn spawn_blocking<const I: usize, F, R>(f: F) -> tokio::task::JoinHandle<R>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        COUNTS[I].fetch_add(1, Ordering::Relaxed);
+        tokio::task::spawn_blocking(f)
+    }
+
+    /// Дамп на выходе каждого `node_loop`. Счётчики глобальные и
+    /// накопительные, поэтому последний дамп прогона несёт итог по процессу.
+    pub struct Dump;
+
+    impl Drop for Dump {
+        fn drop(&mut self) {
+            // Пишем в файл, а не в stderr: `print_stderr` запрещён линтами
+            // воркспейса («No println! in library code»), и обходить их ради
+            // удобства пробы нельзя. Файл заодно машиночитаем и не требует
+            // инициализированного tracing-subscriber'а в тесте.
+            let Some(path) = std::env::var_os("MIN_BLOCKING_PROBE") else {
+                return;
+            };
+            let mut line = String::from("BLOCKING_PROBE");
+            for (i, name) in NAMES.iter().enumerate() {
+                let n = COUNTS[i].load(Ordering::Relaxed);
+                line.push_str(&format!(" {name}={n}"));
+            }
+            line.push('\n');
+            // Счётчики накопительные и глобальные ⇒ последняя запись несёт
+            // итог по процессу; перезапись здесь и нужна.
+            let _ = std::fs::write(&path, line);
+        }
     }
 }
