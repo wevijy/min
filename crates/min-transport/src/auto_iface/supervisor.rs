@@ -7,19 +7,23 @@
 //!   `PeerEvent::Disconnected` и шлёт unicast peering_hash к каждому
 //!   `reverse_target`.
 //!
-//! Reverse-target unicast уходит на `[addr%scope_id]:DISCOVERY_PORT` через **тот же**
-//! discovery-сокет (ядро различает по dest IP, нам важно лишь чтобы IPV6_MULTICAST_IF
-//! был выставлен на правильный ifindex — это уже сделано в `discovery::build_socket`).
+//! Reverse-target unicast уходит на `[addr%scope_id]:discovery_port+1` — на
+//! unicast-порт эталона, а не на multicast-порт; см.
+//! [`group::unicast_discovery_port`]. Отправка идёт через **тот же**
+//! discovery-сокет (ядро различает по dest IP, source-порт ни одна из сторон
+//! не смотрит: и мы, и эталон опознаём отправителя по адресу датаграммы —
+//! `AutoInterface.py:365`).
 
-use std::net::{SocketAddr, SocketAddrV6};
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::time::Instant;
 
+use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::discovery::{own_announce_token, DiscoveryHandle};
-use super::group::{PEERING_HASH_LEN, PEER_JOB_INTERVAL};
+use super::group::{unicast_discovery_port, PEERING_HASH_LEN, PEER_JOB_INTERVAL};
 use super::peer_table::{CarrierEvent, PeerEvent, PeerTable};
 
 /// Handle на supervisor: события пир-таблицы наружу + JoinHandle на координатора.
@@ -34,7 +38,66 @@ pub struct SupervisorHandle {
     /// Живёт в discovery, а сюда переносится по тому же правилу «все
     /// background-задачи AutoInterface в одном handle».
     pub address_task: JoinHandle<()>,
+    /// `IFACE-AUTO-REVERSE-PORT`: приёмное плечо реверса — отдельный сокет на
+    /// `discovery_port + 1`. Живёт в discovery, переносится сюда по тому же
+    /// правилу «все background-задачи AutoInterface в одном handle».
+    pub unicast_recv_task: JoinHandle<()>,
     pub coordinator_task: JoinHandle<()>,
+}
+
+/// Куда уходит unicast реверс-анонс для пира.
+///
+/// Арифметика порта живёт ЗДЕСЬ, рядом с отправкой, а не в конфиге и не в
+/// discovery: иначе «куда шлём» и «где слушаем» стали бы двумя утверждениями
+/// под раздельной охраной, а шов между ними — без охраны вовсе.
+///
+/// `None` — только при `discovery_port == 65535`, см.
+/// [`unicast_discovery_port`].
+pub(super) fn reverse_dest(
+    peer_addr: Ipv6Addr,
+    scope_id: u32,
+    discovery_port: u16,
+) -> Option<SocketAddr> {
+    let port = unicast_discovery_port(discovery_port)?;
+    Some(SocketAddr::V6(SocketAddrV6::new(
+        peer_addr, port, 0, scope_id,
+    )))
+}
+
+/// Разослать unicast реверс-анонсы; вернуть адреса, до которых отправка удалась.
+///
+/// Токен — НАШЕГО текущего адреса, а не адреса получателя: приёмная сторона
+/// сверяет hash с адресом отправителя датаграммы (`AutoInterface.py:365`).
+/// Реверс несёт тот же токен, что и multicast-анонс, только unicast'ом
+/// (`AutoInterface.py:480`).
+async fn send_reverse_announces(
+    sock: &UdpSocket,
+    targets: &[(Ipv6Addr, u32)],
+    group_id: &[u8],
+    own_addr: Ipv6Addr,
+    discovery_port: u16,
+) -> Vec<Ipv6Addr> {
+    let mut sent = Vec::new();
+    let hash = own_announce_token(group_id, own_addr);
+
+    for &(peer_addr, scope_id) in targets {
+        let Some(dest) = reverse_dest(peer_addr, scope_id, discovery_port) else {
+            warn!(
+                discovery_port,
+                "реверс-анонс невозможен: порта discovery_port+1 не существует"
+            );
+            return sent;
+        };
+        match sock.send_to(&hash, dest).await {
+            Ok(n) if n == PEERING_HASH_LEN => {
+                debug!(%peer_addr, port = dest.port(), "reverse announce sent");
+                sent.push(peer_addr);
+            }
+            Ok(n) => warn!(sent = n, "short send on reverse announce"),
+            Err(e) => warn!(error=?e, %peer_addr, "reverse announce send failed"),
+        }
+    }
+    sent
 }
 
 /// Запустить supervisor поверх готового [`DiscoveryHandle`].
@@ -53,6 +116,7 @@ pub fn start(
     let announce_task = discovery.announce_task;
     let recv_task = discovery.recv_task;
     let address_task = discovery.address_task;
+    let unicast_recv_task = discovery.unicast_recv_task;
     let own_addr = discovery.own_addr.clone();
     let sock = discovery.sock;
 
@@ -105,39 +169,18 @@ pub fn start(
                         let _ = peer_tx.send(PeerEvent::Disconnected(addr)).await;
                     }
 
-                    for (peer_addr, scope_id) in outcome.reverse_targets {
-                        // Токен НАШЕГО текущего адреса, а не адреса получателя:
-                        // приёмная сторона сверяет hash с адресом отправителя
-                        // датаграммы (`AutoInterface.py:365`). Реверс — тот же
-                        // токен, что и multicast-анонс, только unicast'ом
-                        // (`AutoInterface.py:480`).
-                        //
-                        // Расхождение с reference, ОСТАЁТСЯ открытым
-                        // (`IFACE-AUTO-REVERSE-PORT`): RNS шлёт реверс на
-                        // `unicast_discovery_port = discovery_port + 1`
-                        // (`AutoInterface.py:173,482`) и держит под него
-                        // отдельный сокет (`:255-269`), а свой multicast-сокет
-                        // биндит НА multicast-адрес (`:290-296`) — то есть
-                        // unicast на 29716 он не слышит вовсе. Мы шлём на
-                        // `discovery_port` и слушаем `[::]`, поэтому реверс
-                        // работает Min↔Min и не работает с `rnsd` в обе
-                        // стороны. Починка = второй сокет на 29717.
-
-                        let hash = own_announce_token(&group_id, *own_addr.borrow());
-                        let dest = SocketAddr::V6(SocketAddrV6::new(
-                            peer_addr,
-                            discovery_port,
-                            0,
-                            scope_id,
-                        ));
-                        match sock.send_to(&hash, dest).await {
-                            Ok(n) if n == PEERING_HASH_LEN => {
-                                debug!(%peer_addr, "reverse announce sent");
-                                table.mark_reverse_sent(peer_addr, Instant::now());
-                            }
-                            Ok(n) => warn!(sent = n, "short send on reverse announce"),
-                            Err(e) => warn!(error=?e, %peer_addr, "reverse announce send failed"),
-                        }
+                    // `borrow()` держит lock — снимаем значение ДО await.
+                    let own = *own_addr.borrow();
+                    let delivered = send_reverse_announces(
+                        &sock,
+                        &outcome.reverse_targets,
+                        &group_id,
+                        own,
+                        discovery_port,
+                    )
+                    .await;
+                    for peer_addr in delivered {
+                        table.mark_reverse_sent(peer_addr, Instant::now());
                     }
                 }
             }
@@ -149,15 +192,133 @@ pub fn start(
         announce_task,
         recv_task,
         address_task,
+        unicast_recv_task,
         coordinator_task,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv6Addr;
+    use std::time::Duration;
 
+    use super::super::discovery::build_unicast_socket;
+    use super::super::group::{DEFAULT_DISCOVERY_PORT, DEFAULT_GROUP_ID};
     use super::*;
+
+    /// Пара соседних портов: `base` держит «ловушка» (эксклюзивный сокет без
+    /// `SO_REUSEPORT`, поэтому он — надёжный свидетель того, что на
+    /// `discovery_port` НИЧЕГО не прилетело), `base + 1` отдан боевому
+    /// unicast-сокету. Порт ищется эфемерный, а не 29716: тест не имеет права
+    /// драться за боевой порт с работающим на машине узлом.
+    async fn decoy_and_listener() -> (UdpSocket, UdpSocket, u16) {
+        for _ in 0..64 {
+            let decoy = UdpSocket::bind("[::]:0").await.expect("bind decoy");
+            let base = decoy.local_addr().expect("decoy addr").port();
+            if let Ok(listener) = build_unicast_socket(base) {
+                // Порт приёмника проверяем ЧИСЛОМ, а не доверием к имени
+                // функции: сокет, севший не туда, иначе прикинулся бы
+                // «занятым портом» и увёл сцену в бесконечный retry.
+                let bound = listener.local_addr().expect("listener addr").port();
+                assert_eq!(
+                    bound,
+                    base + 1,
+                    "боевой unicast-сокет обязан слушать discovery_port+1"
+                );
+                return (decoy, listener, base);
+            }
+        }
+        panic!(
+            "не нашли свободную пару соседних портов за 64 попытки — \
+             либо машина забита, либо build_unicast_socket сел на занятый порт"
+        );
+    }
+
+    /// `IFACE-AUTO-REVERSE-PORT`, ради чего всё: реверс обязан уходить на
+    /// `discovery_port + 1` — туда, где эталон его слушает, — и обязан НЕ
+    /// уходить на `discovery_port`, где эталон глух (свой multicast-сокет он
+    /// биндит на multicast-адрес, `AutoInterface.py:290-296`).
+    ///
+    /// Различитель ловит ИМЕННО порт, а не факт отправки: приёмников два, и
+    /// требуются оба исхода сразу — на боевом токен пришёл, на ловушке за то
+    /// же время не пришло ничего. «Отправка была» на этой сцене не зеленит
+    /// ничего сама по себе: датаграмма, ушедшая не туда, красит вторую
+    /// половину, а не ушедшая вовсе — первую.
+    ///
+    /// Приёмник тут не самодельный, а боевой [`build_unicast_socket`] —
+    /// иначе «куда шлём» и «где слушаем» остались бы двумя утверждениями под
+    /// раздельной охраной, а шов между ними без охраны.
+    #[tokio::test]
+    async fn a_reverse_announce_lands_on_the_unicast_port_and_never_on_the_discovery_port() {
+        let (decoy, listener, base) = decoy_and_listener().await;
+        let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
+        let ours: Ipv6Addr = "fe80::1".parse().unwrap();
+
+        let delivered = send_reverse_announces(
+            &sender,
+            &[(Ipv6Addr::LOCALHOST, 0)],
+            DEFAULT_GROUP_ID,
+            ours,
+            base,
+        )
+        .await;
+        assert_eq!(
+            delivered,
+            vec![Ipv6Addr::LOCALHOST],
+            "заготовка: отправка обязана удаться, иначе сцена ничего не проверяет"
+        );
+
+        // Половина первая: пришло на `base + 1`, и это наш токен, а не мусор.
+        let mut buf = [0u8; PEERING_HASH_LEN];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), listener.recv_from(&mut buf))
+            .await
+            .expect("реверс не пришёл на discovery_port+1")
+            .expect("recv на unicast-сокете");
+        assert_eq!(n, PEERING_HASH_LEN);
+        assert_eq!(
+            buf,
+            own_announce_token(DEFAULT_GROUP_ID, ours),
+            "реверс несёт токен НАШЕГО адреса"
+        );
+
+        // Половина вторая: на `base` за то же время не прилетело ничего.
+        let mut stray = [0u8; PEERING_HASH_LEN];
+        let idle =
+            tokio::time::timeout(Duration::from_millis(300), decoy.recv_from(&mut stray)).await;
+        assert!(
+            idle.is_err(),
+            "на discovery_port прилетела датаграмма ({idle:?}) — реверс ушёл туда, где эталон глух"
+        );
+    }
+
+    /// Обратная половина того же: `discovery_port` подставлен на границу, где
+    /// следующего порта не существует. Отправки быть не должно, и падать тоже.
+    #[tokio::test]
+    async fn a_reverse_announce_refuses_the_port_that_has_no_successor() {
+        assert_eq!(reverse_dest(Ipv6Addr::LOCALHOST, 0, u16::MAX), None);
+
+        let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
+        let delivered = send_reverse_announces(
+            &sender,
+            &[(Ipv6Addr::LOCALHOST, 0)],
+            DEFAULT_GROUP_ID,
+            "fe80::1".parse().unwrap(),
+            u16::MAX,
+        )
+        .await;
+        assert!(delivered.is_empty(), "отправлять было некуда");
+    }
+
+    /// Дефолтная сцена, названная числом: от 29716 реверс идёт на 29717.
+    #[test]
+    fn the_default_reverse_destination_is_the_reference_unicast_port() {
+        let dest = reverse_dest("fe80::2".parse().unwrap(), 3, DEFAULT_DISCOVERY_PORT)
+            .expect("29716 + 1 существует");
+        assert_eq!(dest.port(), 29717, "`AutoInterface.py:173,482`");
+        let SocketAddr::V6(v6) = dest else {
+            panic!("реверс обязан быть v6: {dest:?}")
+        };
+        assert_eq!(v6.scope_id(), 3, "link-local без scope_id никуда не уедет");
+    }
 
     /// Токен реверса зависит от НАШЕГО адреса и ни от чего больше.
     ///

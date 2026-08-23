@@ -56,9 +56,10 @@ pub use discovery::{
     if_nametoindex, start as start_discovery, DiscoveryConfig, DiscoveryEvent, DiscoveryHandle,
 };
 pub use group::{
-    compute_multicast_group, descope_link_local, peering_hash, MulticastAddressType,
-    MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DATA_PORT, DEFAULT_DISCOVERY_PORT, DEFAULT_GROUP_ID,
-    PEERING_HASH_LEN, PEERING_TIMEOUT, PEER_JOB_INTERVAL, REVERSE_PEERING_INTERVAL,
+    compute_multicast_group, descope_link_local, peering_hash, unicast_discovery_port,
+    MulticastAddressType, MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DATA_PORT,
+    DEFAULT_DISCOVERY_PORT, DEFAULT_GROUP_ID, PEERING_HASH_LEN, PEERING_TIMEOUT, PEER_JOB_INTERVAL,
+    REVERSE_PEERING_INTERVAL,
 };
 pub use peer_table::{PeerEvent, PeerState, PeerTable, TickOutcome};
 pub use supervisor::{start as start_supervisor, SupervisorHandle};
@@ -88,6 +89,8 @@ pub struct AutoInterfaceHandle {
     // background tasks — храним handle'ы чтобы они не дропались.
     _announce_task: JoinHandle<()>,
     _discovery_recv_task: JoinHandle<()>,
+    /// `IFACE-AUTO-REVERSE-PORT`: приём реверсов на `discovery_port + 1`.
+    _unicast_recv_task: JoinHandle<()>,
     _address_task: JoinHandle<()>,
     _coordinator_task: JoinHandle<()>,
     _peer_event_forwarder: JoinHandle<()>,
@@ -234,6 +237,7 @@ pub fn start_auto_interface(
         live_peers,
         _announce_task: supervisor.announce_task,
         _discovery_recv_task: supervisor.recv_task,
+        _unicast_recv_task: supervisor.unicast_recv_task,
         _address_task: supervisor.address_task,
         _coordinator_task: supervisor.coordinator_task,
         _peer_event_forwarder: peer_event_forwarder,

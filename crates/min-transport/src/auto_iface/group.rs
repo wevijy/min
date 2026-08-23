@@ -20,6 +20,22 @@ pub const DEFAULT_DISCOVERY_PORT: u16 = 29716;
 /// `AutoInterface.DEFAULT_DATA_PORT = 42671` — unicast UDP для Reticulum packets.
 pub const DEFAULT_DATA_PORT: u16 = 42671;
 
+/// Unicast-порт реверс-анонса: `discovery_port + 1` (`AutoInterface.py:173`).
+///
+/// Это НЕ стилистика и не запас на будущее — реверс на `discovery_port`
+/// эталон не слышит физически. Свой multicast-сокет он биндит на САМ
+/// multicast-адрес (`AutoInterface.py:290-296`), поэтому unicast-датаграмму
+/// с чужим destination IP ядро ему не отдаёт вовсе; под unicast у него
+/// отдельный сокет на `link_local%ifname:discovery_port+1` (`:256-269`),
+/// и туда же он шлёт свои реверсы (`:482`). Оба сокета кормят один и тот же
+/// `discovery_handler` (`:300-305`), то есть валидация у них общая.
+///
+/// `None` только при `discovery_port == 65535`: следующего порта не существует.
+/// Эталон в этом случае падает внутри `getaddrinfo`, мы отказываемся вслух.
+pub fn unicast_discovery_port(discovery_port: u16) -> Option<u16> {
+    discovery_port.checked_add(1)
+}
+
 /// Длина peering hash = `Identity.HASHLENGTH // 8 = 32` байта (полный SHA-256).
 pub const PEERING_HASH_LEN: usize = 32;
 
@@ -152,6 +168,21 @@ pub fn peering_hash(group_id: &[u8], ipv6_addr_str: &str) -> [u8; PEERING_HASH_L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Трипвайр на ЧИСЛО. Отдельная рука нужна потому, что боевая проверка
+    /// («реверс уходит туда, где слушает unicast-сокет») привязана к смещению
+    /// ПО ИМЕНИ: смени `+1` на `+2` — и отправка, и приём уедут вместе, а
+    /// связь с эталоном порвётся молча. Здесь стоит литерал, и он краснеет.
+    #[test]
+    fn the_unicast_discovery_port_is_pinned_to_the_reference_number() {
+        assert_eq!(
+            unicast_discovery_port(DEFAULT_DISCOVERY_PORT),
+            Some(29717),
+            "эталон слушает реверс на 29717 (`AutoInterface.py:173,256-269,482`); \
+             если число меняется — оно перестаёт сходиться с rnsd"
+        );
+        assert_eq!(unicast_discovery_port(u16::MAX), None, "за 65535 порта нет");
+    }
 
     /// Golden — sha256("reticulum")[:32 hex] = первые 16 байт = eac4d70bfb1c16e45e39485e31e1f5cc.
     /// Сверено с `python-rns` (см. CONTINUITY.md "3d wire-format").

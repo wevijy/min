@@ -1,7 +1,11 @@
 //! Discovery socket: IPv6 multicast peer detection через peering hash.
 //!
-//! Один UDP-сокет делает и send (announce наш peering_hash на multicast group каждые
+//! Multicast-сокет делает и send (announce наш peering_hash на multicast group каждые
 //! ANNOUNCE_INTERVAL), и recv (валидация incoming hash'ей от пиров на том же mcast group).
+//! Рядом с ним — unicast-сокет на `discovery_port + 1`, единственная задача
+//! которого принимать реверс-анонсы (`IFACE-AUTO-REVERSE-PORT`). Валидация у
+//! обоих одна и та же ([`recv_loop`]) — ровно как в эталоне, где оба сокета
+//! кормят один `discovery_handler` (`AutoInterface.py:300-305`).
 //!
 //! Reference: `RNS/Interfaces/AutoInterface.py:peer_announce` + `discovery_handler`.
 //!
@@ -21,7 +25,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, trace, warn};
 
-use super::group::{descope_link_local, peering_hash, PEERING_HASH_LEN, PEER_JOB_INTERVAL};
+use super::group::{
+    descope_link_local, peering_hash, unicast_discovery_port, PEERING_HASH_LEN, PEER_JOB_INTERVAL,
+};
 use super::iface::spawn_address_refresh;
 
 /// Параметры для запуска discovery socket'а.
@@ -81,6 +87,10 @@ pub struct DiscoveryHandle {
     pub announce_task: JoinHandle<()>,
     pub recv_task: JoinHandle<()>,
     pub address_task: JoinHandle<()>,
+    /// `IFACE-AUTO-REVERSE-PORT`: recv-цикл unicast-сокета на
+    /// `discovery_port + 1`. Без него реверсы эталона не слышны: он шлёт их
+    /// только туда (`AutoInterface.py:482`).
+    pub unicast_recv_task: JoinHandle<()>,
 }
 
 /// `libc::if_nametoindex(3)` wrapper. Нужен потому что IPv6 multicast join работает
@@ -131,6 +141,38 @@ pub fn build_socket(cfg: &DiscoveryConfig) -> io::Result<UdpSocket> {
     sock.bind(&bind_addr.into())?;
 
     // socket2::Socket → std::net::UdpSocket → tokio::net::UdpSocket.
+    let std_sock: std::net::UdpSocket = sock.into();
+    UdpSocket::from_std(std_sock)
+}
+
+/// Построить unicast-сокет реверс-анонсов на `discovery_port + 1`.
+///
+/// `IFACE-AUTO-REVERSE-PORT`. Отличий от [`build_socket`] два, и оба по делу:
+/// никакого multicast (join/loop/if этому сокету не нужны — на него приходят
+/// только адресованные нам датаграммы) и другой порт.
+///
+/// Бинд на `[::]`, а не на `link_local%ifname` как в эталоне
+/// (`AutoInterface.py:268`) — сознательно: наш link-local меняется под нами
+/// (`IFACE-AUTO-LIMITS` п.3), и сокет, прибитый к конкретному адресу, после
+/// смены оглох бы молча. `[::]` — надмножество, оно переживает смену адреса.
+pub fn build_unicast_socket(discovery_port: u16) -> io::Result<UdpSocket> {
+    let port = unicast_discovery_port(discovery_port).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("discovery_port={discovery_port}: порта discovery_port+1 не существует"),
+        )
+    })?;
+
+    let sock = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    sock.set_only_v6(true)?;
+    sock.set_reuse_address(true)?;
+    #[cfg(unix)]
+    sock.set_reuse_port(true)?;
+    sock.set_nonblocking(true)?;
+
+    let bind_addr = SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, port, 0, 0);
+    sock.bind(&bind_addr.into())?;
+
     let std_sock: std::net::UdpSocket = sock.into();
     UdpSocket::from_std(std_sock)
 }
@@ -249,6 +291,7 @@ async fn recv_loop(
 /// announce_loop + recv_loop.
 pub fn start(cfg: DiscoveryConfig) -> io::Result<DiscoveryHandle> {
     let sock = Arc::new(build_socket(&cfg)?);
+    let unicast_sock = Arc::new(build_unicast_socket(cfg.discovery_port)?);
     let dest = multicast_dest(&cfg);
 
     info!(
@@ -256,6 +299,7 @@ pub fn start(cfg: DiscoveryConfig) -> io::Result<DiscoveryHandle> {
         ifindex = cfg.ifindex,
         mcast = %cfg.mcast_addr,
         port = cfg.discovery_port,
+        unicast_port = unicast_sock.local_addr().map(|a| a.port()).unwrap_or(0),
         own_addr = %cfg.own_link_local,
         "discovery started"
     );
@@ -282,7 +326,17 @@ pub fn start(cfg: DiscoveryConfig) -> io::Result<DiscoveryHandle> {
         let sock = Arc::clone(&sock);
         let group_id = cfg.group_id.clone();
         let own = own_addr.clone();
+        let tx = tx.clone();
         tokio::spawn(recv_loop(sock, group_id, own, tx))
+    };
+    // Второе приёмное плечо: тот же `recv_loop`, тот же канал событий, другой
+    // сокет. Эталон делает ровно это (`discovery_handler(unicast_socket, ...,
+    // announce=False)`), и по той же причине: валидация у реверса и у анонса
+    // одна, различается только порт, на который они приходят.
+    let unicast_recv_task = {
+        let group_id = cfg.group_id.clone();
+        let own = own_addr.clone();
+        tokio::spawn(recv_loop(unicast_sock, group_id, own, tx))
     };
 
     Ok(DiscoveryHandle {
@@ -292,6 +346,7 @@ pub fn start(cfg: DiscoveryConfig) -> io::Result<DiscoveryHandle> {
         announce_task,
         recv_task,
         address_task,
+        unicast_recv_task,
     })
 }
 
@@ -407,6 +462,96 @@ mod tests {
             assert_eq!(next_token(&receiver).await, expected, "анонс {i}");
         }
         task.abort();
+    }
+
+    /// `IFACE-AUTO-REVERSE-PORT`, входное плечо целиком: `start` обязан не
+    /// только ПОСТРОИТЬ unicast-сокет, но и повесить на него приём.
+    ///
+    /// Сцена бьёт по `discovery_port + 1` настоящей датаграммой и ждёт
+    /// `PeerAlive` из канала событий. Различитель ловит именно приём на
+    /// unicast-порту: та же датаграмма на `discovery_port` — вторая половина
+    /// теста — обязана дойти тоже (там multicast-сокет слушает `[::]`), а
+    /// снятый `unicast_recv_task` гасит первую и не трогает вторую.
+    ///
+    /// `lo` вместо боевого интерфейса и эфемерный порт вместо 29716: тест не
+    /// имеет права драться за 29716 с работающим на машине узлом.
+    #[tokio::test]
+    async fn start_listens_for_reverse_announces_on_the_unicast_port() {
+        let ifindex = match if_nametoindex("lo").or_else(|_| if_nametoindex("lo0")) {
+            Ok(i) => i,
+            Err(e) => panic!("нет loopback-интерфейса: {e}"),
+        };
+
+        // Свободная пара соседних портов: `start` займёт оба сам, поэтому
+        // здесь только проверяем доступность и сразу отпускаем.
+        let mut base = None;
+        for _ in 0..64 {
+            let probe = UdpSocket::bind("[::]:0").await.expect("bind probe");
+            let port = probe.local_addr().unwrap().port();
+            drop(probe);
+            let pair = (
+                UdpSocket::bind(format!("[::]:{port}")).await,
+                UdpSocket::bind(format!("[::]:{}", port + 1)).await,
+            );
+            if pair.0.is_ok() && pair.1.is_ok() {
+                base = Some(port);
+                break;
+            }
+        }
+        let base = base.expect("не нашли свободную пару соседних портов");
+
+        let cfg = DiscoveryConfig {
+            group_id: super::super::group::DEFAULT_GROUP_ID.to_vec(),
+            mcast_addr: "ff12:0:0:0:0:0:0:1".parse().unwrap(),
+            ifname: "lo".to_string(),
+            ifindex,
+            // НЕ `::1`: иначе датаграмма с loopback опознается как self-echo
+            // и `PeerAlive` не наступит по совершенно другой причине.
+            own_link_local: "fe80::dead".parse().unwrap(),
+            discovery_port: base,
+            announce_interval: Duration::from_secs(3600),
+        };
+        let mut handle = match start(cfg) {
+            Ok(h) => h,
+            Err(e) => panic!("discovery не поднялся на lo: {e}"),
+        };
+
+        let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
+        let token = own_announce_token(super::super::group::DEFAULT_GROUP_ID, Ipv6Addr::LOCALHOST);
+
+        // Половина первая: реверс на `base + 1` обязан быть услышан.
+        sender
+            .send_to(&token, format!("[::1]:{}", base + 1))
+            .await
+            .expect("send reverse");
+        let event = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
+            .await
+            .expect("реверс на discovery_port+1 не был услышан вовсе")
+            .expect("канал событий жив");
+        assert!(
+            matches!(event, DiscoveryEvent::PeerAlive { addr, .. } if addr == Ipv6Addr::LOCALHOST),
+            "получили {event:?}"
+        );
+
+        // Половина вторая, контрольная: mcast-порт при этом не оглох. Без неё
+        // «слушаем +1» было бы неотличимо от «переехали на +1».
+        sender
+            .send_to(&token, format!("[::1]:{base}"))
+            .await
+            .expect("send on discovery_port");
+        let event = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
+            .await
+            .expect("discovery_port перестал слышать")
+            .expect("канал событий жив");
+        assert!(
+            matches!(event, DiscoveryEvent::PeerAlive { addr, .. } if addr == Ipv6Addr::LOCALHOST),
+            "получили {event:?}"
+        );
+
+        handle.recv_task.abort();
+        handle.unicast_recv_task.abort();
+        handle.announce_task.abort();
+        handle.address_task.abort();
     }
 
     /// Что именно приёмник требует от токена — на настоящем UDP.
