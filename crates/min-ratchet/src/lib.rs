@@ -879,22 +879,31 @@ impl Session {
     /// (отправитель должен превратить каждый pub-key в LXMF dest_hash
     /// и broadcast'нуть по одному ciphertext'у на члена). Pre-Welcome
     /// группы (только owner) дают пустой Vec.
+    ///
+    /// `RATCHET-IDENTITY-NEW-SELF-IN-ROSTER`: «себя» определяет ИНДЕКС
+    /// собственного листа в дереве группы, а не сравнение credential'а с
+    /// [`Identity::credential_pubkey`]. Прежнее сравнение держалось на
+    /// конвенции `from_min_identity` («в credential лежат байты
+    /// Ed25519-pubkey») и молча ломалось у [`Identity::new`], который кладёт
+    /// туда произвольную метку: self-фильтр себя не узнавал и отдавал
+    /// собственную запись как чужую — то есть узел рассылал групповое
+    /// сообщение сам себе. Индекс листа этой конвенции не требует вовсе.
     pub fn other_members_credentials(&self) -> Vec<Vec<u8>> {
-        let me = self.identity.credential_pubkey();
+        let me = self.group.own_leaf_index();
         self.group
             .members()
-            .filter(|m| m.credential.serialized_content() != me)
+            .filter(|m| m.index != me)
             .map(|m| m.credential.serialized_content().to_vec())
             .collect()
     }
 
     /// 1:1 модель ⇒ ожидается ровно 2 члена (свой + чужой). Любое другое
     /// число членов = ошибка контракта (group N>2 вне scope A-S4).
+    ///
+    /// «Себя» определяет индекс листа — см. [`Session::other_members_credentials`].
     pub fn other_member_credential(&self) -> Result<Vec<u8>, RatchetError> {
-        let mut others = self
-            .group
-            .members()
-            .filter(|m| m.credential.serialized_content() != self.identity.credential_pubkey());
+        let me = self.group.own_leaf_index();
+        let mut others = self.group.members().filter(|m| m.index != me);
         let first = others.next().ok_or_else(|| {
             RatchetError::Library("other_member_credential: в группе только свой член".into())
         })?;

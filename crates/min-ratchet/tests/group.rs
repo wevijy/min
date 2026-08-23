@@ -234,3 +234,53 @@ fn commit_auth_info_removed_others_excludes_committer() {
     );
     assert!(!info.has_add());
 }
+
+/// `RATCHET-IDENTITY-NEW-SELF-IN-ROSTER`: в группе из троих каждый видит
+/// РОВНО двух других, и себя среди них нет.
+///
+/// Сцена намеренно собрана на [`Identity::new`], который кладёт в credential
+/// произвольную метку, а не байты Ed25519-pubkey. Прежний self-фильтр сравнивал
+/// credential с `credential_pubkey()` (то есть с pubkey подписанта) и на такой
+/// identity себя не узнавал: в списке рассылки оказывалась собственная запись,
+/// и групповое сообщение уходило в том числе самому себе. В production
+/// (`from_min_identity`) обе величины совпадают, поэтому дефект был не виден —
+/// но конвенция «в credential лежит pubkey» ниоткуда не следует, и держать на
+/// ней корректность рассылки нельзя.
+#[test]
+fn roster_excludes_self_even_when_credential_is_not_the_pubkey() {
+    let alice_id = Identity::new(b"alice").expect("alice");
+    let bob_id = Identity::new(b"bob").expect("bob");
+    let charlie_id = Identity::new(b"charlie").expect("charlie");
+
+    let bob_kp = bob_id.keypackage().expect("bob kp");
+    let charlie_kp = charlie_id.keypackage().expect("charlie kp");
+
+    let mut alice = Session::create_group(alice_id).expect("alice group");
+    let add_bob = alice.add_member(&bob_kp).expect("invite bob");
+    let mut bob = Session::join_from_welcome(bob_id, &add_bob.welcome).expect("bob joins");
+
+    let add_charlie = alice.add_member(&charlie_kp).expect("invite charlie");
+    bob.apply_commit(&add_charlie.commit)
+        .expect("bob applies Add(charlie)");
+    let charlie =
+        Session::join_from_welcome(charlie_id, &add_charlie.welcome).expect("charlie joins");
+
+    for (label, session) in [
+        (&b"alice"[..], &alice),
+        (&b"bob"[..], &bob),
+        (&b"charlie"[..], &charlie),
+    ] {
+        let others = session.other_members_credentials();
+        let shown = String::from_utf8_lossy(label).into_owned();
+        assert_eq!(
+            others.len(),
+            2,
+            "{shown}: в группе из троих других ровно двое, получено {others:?}"
+        );
+        assert!(
+            !others.contains(&label.to_vec()),
+            "{shown}: собственная запись не имеет права попасть в список рассылки, \
+             иначе сообщение уходит самому себе; получено {others:?}"
+        );
+    }
+}
