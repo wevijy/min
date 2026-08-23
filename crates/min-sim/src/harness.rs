@@ -339,7 +339,7 @@ fn spawn_schedule_executor(
     tokio::spawn(async move {
         let start = tokio::time::Instant::now();
         let mut offline: HashSet<NodeId> = HashSet::new();
-        for ev in schedule {
+        for (seq, ev) in schedule.into_iter().enumerate() {
             tokio::time::sleep_until(start + Duration::from_millis(ev.at_ms)).await;
             match ev.action {
                 ScheduledAction::LinkUp { a, b, link } => net.connect(a, b, link),
@@ -398,7 +398,11 @@ fn spawn_schedule_executor(
                     payload_bytes,
                 } => {
                     // Диапазон и `who != to` уже проверены `Scenario::validate`.
-                    let send_id = format!("s-{}-{}-{}", who.0, to.0, ev.at_ms);
+                    // `seq`, а не только `at_ms`: две отправки одной пары в
+                    // ОДИН момент — это и есть сцена конкурентности, а по
+                    // `who-to-at_ms` их идентификаторы совпали бы, и замер
+                    // молча считал бы одну вместо N.
+                    let send_id = format!("s-{}-{}-{}-{seq}", who.0, to.0, ev.at_ms);
                     let payload = marker_payload(&send_id, payload_bytes);
                     let _ = cmd[who.0 as usize]
                         .send(plain_send_lxmf(&send_id, dest[to.0 as usize], payload))

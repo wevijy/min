@@ -1,0 +1,121 @@
+# `PROP-SYNC-PIPELINE-UNMEASURED`: на какой конкурентности ломается выдача с
+# propagation-ноды.
+#
+# ЧТО МЕРИТСЯ И ПОЧЕМУ НЕ ТО, ЧТО БЫЛО ЗАПИСАНО. Строка спрашивала «сколько
+# параллельных передач переживает BLE-сцена» при потолке 144. Вопрос переписан
+# 2026-08-23, потому что 144 — это темп КЛИЕНТА
+# ((1 + MAX_SYNC_ROUNDS) x MAX_SYNC_IDS, `propagation_sync.rs:116`), а потолка
+# ПРИЁМА нет вовсе: `resource_session.rs:221` вставляет входящую сессию без
+# единой проверки `.len()`. Значит «144 выжило» не гарантирует ничего, и мерить
+# надо не выживание числа, а точку излома.
+#
+# ФОРМА. Та же тройка, что в `propagation_offline.toml`: A(0) отправитель,
+# C(1) propagation-нода, B(2) адресат, линия 0-1-2, C НЕ relay — значит
+# транспортного пути A<->B нет ни в один момент, и единственный мост между ними
+# propagation-плечо. N сообщений уходят В ОДИН И ТОТ ЖЕ МОМЕНТ (t=5 с), пока B
+# офлайн; каждое ждёт, истекает `SECURE_SEND_ESTABLISH_TTL`, запечатывается и
+# заливается на C. B возвращается на 90-й секунде — и C выдаёт всё разом:
+# `PROP-DELIVERY-FANOUT-UNCAPPED` говорит, что пуш делает отдельный Link+Resource
+# на КАЖДЫЙ конверт без потолка одновременных. Это и есть рычаг конкурентности.
+#
+# ⚠️ ОДНОМОМЕНТНОСТЬ ЗДЕСЬ СУЩЕСТВЕННА, а не косметика. Разнеси отправки по
+# времени — и сцена померит пропускную способность, а не конкурентность. Ровно
+# для неё в действии `send` пришлось чинить `send_id`: он собирался из
+# `who-to-at_ms`, и N отправок одной пары в один момент дали бы ОДИН
+# идентификатор, то есть замер молча посчитал бы одну вместо N.
+#
+# ⚠️ ПОРОГА В ЭТОМ ФАЙЛЕ НЕТ НАМЕРЕННО. Точка излома неизвестна до прогона;
+# записать её сюда заранее значило бы подогнать сцену под ожидание. Числа —
+# в `tests/prop_fanout_concurrency.rs`, снятые разверткой по N.
+schema_version = 1
+name = "prop_fanout_concurrency"
+seed = 1
+nodes = 3
+duration_ms = 240000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+
+# `workload` выключен: весь трафик сцены — запланированные отправки, иначе
+# периодические сообщения подняли бы сессию сами и офлайн-плечо не понадобилось
+# бы (класс «плотная сцена маскирует дефект»).
+[workload]
+kind = "none"
+
+[propagation]
+enabled = true
+node = 1
+clients = [0]
+
+[node_config]
+self_announce_interval_secs = 2
+known_peers = [[0, 2], [2, 0]]
+
+[[schedule]]
+at_ms = 1000
+action = "node_offline"
+node = 2
+
+[[schedule]]
+at_ms = 5000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 5000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 5000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 5000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 5000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 5000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 5000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 5000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 90000
+action = "node_online"
+node = 2
