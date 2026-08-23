@@ -13,6 +13,7 @@
 #   scripts/gate.sh android  assembleDebug + unit tests + lintDebug
 #   scripts/gate.sh deny     cargo-deny: advisories/licenses/bans/sources
 #   scripts/gate.sh maven    CVE Android-зависимостей по OSV (из lock-файлов)
+#   scripts/gate.sh coverage нулевые клетки матрицы покрытия против живого замера
 #   scripts/gate.sh supply   deny + maven — supply-chain целиком
 #   scripts/gate.sh all      rust, then android
 #
@@ -150,6 +151,11 @@ cargo_deny() {
 # кодом 2, а не проверяет прямые координаты: «проверено 17 из 123» читается
 # как «проверено».
 maven_cve() { step "check-maven-cve" python3 "$TREE/scripts/check-maven-cve.py"; }
+# Сверяет НУЛЕВЫЕ клетки docs/sim-coverage-matrix.md с живым замером всех сцен.
+# Не в `rust`: прогон всех сцен — минуты. Место то же, что у deny/maven — перед
+# тем как СОСЛАТЬСЯ на таблицу, и перед релизом. Таблица уже врала три недели
+# восемью клетками, и по ней был сделан неверный вывод (SIM-COVERAGE-MATRIX-STALE).
+sim_coverage() { step "check-sim-coverage" python3 "$TREE/scripts/check-sim-coverage.py"; }
 
 android_gate() {
   if [ ! -x "$TREE/android/gradlew" ]; then
@@ -196,10 +202,11 @@ case "$MODE" in
   rust)    rust_fmt && rust_mods && secrets_staged && rust_clippy && rust_test ;;
   android) android_gate ;;
   deny)    cargo_deny ;;
-  maven)   maven_cve ;;
+  maven)    maven_cve ;;
+  coverage) sim_coverage ;;
   supply)  cargo_deny && maven_cve ;;
   all)     rust_fmt && rust_mods && secrets_staged && rust_clippy && rust_test && android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|mods|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|all}" >&2; exit 2 ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|all}" >&2; exit 2 ;;
 esac
 RC=$?
 
