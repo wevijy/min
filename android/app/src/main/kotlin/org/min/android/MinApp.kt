@@ -193,9 +193,10 @@ class MinApp : Application() {
      * плюс перед рантайм-командой: настройка переживает рестарт сервиса сама,
      * без re-push (ср. [backgroundDelivery]).
      *
-     * Режим `auto` наружу НЕ выводим: в коде он неотличим от `on` (замер
-     * единицы 10), обещанного батарейного условия нет — см. докблок
-     * `TransportMode::Auto` и строку `TRANSPORT-AUTO-NO-BATTERY-GATE`.
+     * Состояний ровно два. Строка `mode = "auto"` в конфиге ещё парсится, но
+     * с 2026-08-23 это просто псевдоним `on`: вариант enum'а убран, обещанного
+     * батарейного условия в коде не было никогда (замер единицы 10). Сама
+     * фича заведена отдельно — `TRANSPORT-BATTERY-AWARE`.
      */
     var relayForwarding: Boolean
         get() = prefs.getBoolean(KEY_RELAY_FORWARDING, false)
