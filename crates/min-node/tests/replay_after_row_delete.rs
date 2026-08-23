@@ -235,3 +235,88 @@ fn replay_beyond_cache_ttl_resurrects_measured_boundary() {
         "за пределами TTL ({ttl} мс) механизм не действует — граница замерена,          а не предположена"
     );
 }
+
+/// ВТОРАЯ ГРАНИЦА ТОГО ЖЕ ОКНА. Строка обещает `min(1 час, 10k вытесняющих
+/// nonce'ов)` — границы ДВЕ. Выше замерена временная; здесь ёмкостная, и
+/// именно она на нагруженном узле срабатывает раньше.
+///
+/// Почему через `NonceTracker::new()`, а не `NonceCache::new(3, …)`: юнит
+/// `nonce_cache::tests::capacity_overflow_evicts_oldest` берёт ёмкость 3
+/// руками — он доказывает МЕХАНИЗМ вытеснения, но про ёмкость прод-пути не
+/// говорит ничего. Здесь кэш строит тот же конструктор, что зовёт `node_loop`.
+///
+/// Вытесняющие nonce'ы подаются прямо в tracker, а не пакетами: ключ кэша —
+/// 32-байтовый HMAC-tag Token'а, и откуда он взялся, кэшу безразлично.
+/// 10k настоящих доставок стоили бы 10k гибридных шифрований ради ровно того
+/// же состояния.
+#[test]
+fn replay_beyond_cache_capacity_resurrects_measured_boundary() {
+    let mut sc = scene();
+    let mut tracker = NonceTracker::new();
+    let pkt = sc.packet(b"once delivered", 1700.0);
+
+    let t0: u64 = 1_700_000_000_000;
+    let cap = min_node::nonce_cache::DEFAULT_CAPACITY;
+
+    sc.deliver_at(&pkt, &mut tracker, min_node::Clock::virtual_paused(t0));
+    assert_eq!(sc.inbox_len(), 1, "заготовка: сообщение обязано дойти");
+    expire_row(&mut sc);
+    assert_eq!(sc.inbox_len(), 0, "заготовка: строка обязана быть удалена");
+
+    // Пока nonce в кэше — режется. Часы почти не двигаем: мерим ЁМКОСТЬ, а
+    // не TTL, и обе руки не должны мерить одно и то же.
+    sc.deliver_at(&pkt, &mut tracker, min_node::Clock::virtual_paused(t0 + 1));
+    assert_eq!(sc.inbox_len(), 0, "внутри ёмкости replay обязан резаться");
+
+    // `cap` чужих nonce'ов вытесняют самый старый — а самый старый наш.
+    for i in 0..cap {
+        let mut other = [0u8; 32];
+        other[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        assert!(
+            tracker.check(other, t0 as i64 + 2),
+            "заготовка: вытесняющий nonce #{i} обязан быть новым"
+        );
+    }
+    assert_eq!(
+        tracker.len(),
+        cap,
+        "заготовка: кэш обязан стоять РОВНО на ёмкости — иначе вытеснения не было"
+    );
+
+    // За ёмкостью — проходит. Вторая половина дыры, названная числом.
+    sc.deliver_at(&pkt, &mut tracker, min_node::Clock::virtual_paused(t0 + 3));
+    assert_eq!(
+        sc.inbox_len(),
+        1,
+        "после {cap} вытесняющих nonce'ов механизм не действует — граница \
+         замерена, а не предположена"
+    );
+}
+
+/// ТРИПВАЙР НА ЦЕНУ — и единственная рука в файле, которая краснеет от смены
+/// САМОГО ЧИСЛА.
+///
+/// Обе руки выше берут константы ПО ИМЕНИ и потому переживают смену их
+/// значения: поменяй TTL или ёмкость — они пересчитают сцену под новое число
+/// и останутся зелёными. Это правильно, они сторожат МЕХАНИЗМ. Но тогда
+/// обещание «смена константы заставит назвать новую цену» не исполняет ни
+/// одна из них.
+///
+/// Исполняет эта: слева константа, справа литерал. Цена растёт на КАЖДЫЙ
+/// принятый пакет, поэтому «просто поднять» здесь нельзя — можно только
+/// поднять и назвать вслух.
+#[test]
+fn replay_window_bounds_are_pinned_by_number() {
+    assert_eq!(
+        min_node::nonce_cache::DEFAULT_CAPACITY,
+        10_000,
+        "ёмкость replay-кэша изменилась: назови новую цену (записей в памяти \
+         на каждый принятый пакет) в CONTINUITY §REPLAY-WINDOW-IS-CACHE-BOUNDED"
+    );
+    assert_eq!(
+        min_node::nonce_cache::DEFAULT_TTL_MS,
+        60 * 60 * 1_000,
+        "TTL replay-кэша изменился: назови новое окно в CONTINUITY \
+         §REPLAY-WINDOW-IS-CACHE-BOUNDED"
+    );
+}
