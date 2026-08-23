@@ -17,9 +17,9 @@
 //! (как S2c adaptive). Wire уже залочен R1 byte-exact.
 
 use crate::consts::{
-    AUTO_COMPRESS_MAX_SIZE, FAST_RATE_THRESHOLD, MAX_PARTS, MAX_RETRIES, PART_RTX_TIMEOUT,
-    PROOF_ECHO_TIME_WAIT, RATE_FAST, RATE_VERY_SLOW, VERY_SLOW_RATE_THRESHOLD, WINDOW,
-    WINDOW_FLEXIBILITY, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
+    AUTO_COMPRESS_MAX_SIZE, FAST_RATE_THRESHOLD, MAX_PARTS, MAX_RETRIES, MAX_TRANSFER_SIZE,
+    PART_RTX_TIMEOUT, PROOF_ECHO_TIME_WAIT, RATE_FAST, RATE_VERY_SLOW, VERY_SLOW_RATE_THRESHOLD,
+    WINDOW, WINDOW_FLEXIBILITY, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -213,6 +213,12 @@ pub struct ResourceReceiver {
     /// `resource.random_hash` (adv.r, 4B).
     random_hash: Vec<u8>,
     total_parts: usize,
+    /// `RES-INCOMING-UNCAPPED`: `adv.t` как он приехал. Хранится ради бюджета
+    /// Link'а: потолок «сколько объявленных байт принимаем одновременно»
+    /// считается обходом живых приёмников, а не полем-счётчиком, — у поля
+    /// было бы четыре сайта обновления на четыре места удаления, и оно
+    /// разошлось бы с картой молча.
+    declared_size: usize,
     received_count: usize,
     /// python `int` (может уйти в минус при дубле) → i64.
     outstanding_parts: i64,
@@ -268,10 +274,21 @@ impl ResourceReceiver {
         let (e, c, _s, _u, _p, x) = adv.flags();
         // total_parts = ceil(size / sdu); size = adv.t (transfer size).
         let size = adv.t as usize;
+        // `RES-INCOMING-UNCAPPED`: первичный потолок — на ОБЪЯВЛЕННЫЙ размер, и
+        // стоит он раньше любой арифметики. Честный отправитель больше
+        // `MAX_TRANSFER_SIZE` не производит (сегментация), а нечестный обязан
+        // получить отказ до того, как мы что-либо выделим.
+        if size > MAX_TRANSFER_SIZE {
+            return Err(ReceiverError::InvalidAdvertisement(
+                "transfer size exceeds maximum",
+            ));
+        }
         let total_parts = size.div_ceil(sdu);
-        // P0: a crafted advertisement (large `t`, tiny `sdu`) would force a
-        // huge `vec![None; total_parts]` allocation before any byte arrives.
-        // Cap against MAX_PARTS so an untrusted peer cannot trigger OOM.
+        // Вторичный потолок, и он про ДРУГОЕ. `t` уже ограничен, но нарезка
+        // считается от `sdu` вызывающего: при крошечном `sdu` ограниченный `t`
+        // всё равно даёт необъятный `vec![None; total_parts]`. Противник сюда
+        // не дотягивается (`sdu` — локальный Link MDU), а неправильное
+        // употребление sans-io API — дотягивается.
         if total_parts > MAX_PARTS {
             return Err(ReceiverError::InvalidAdvertisement(
                 "total_parts exceeds maximum",
@@ -285,6 +302,7 @@ impl ResourceReceiver {
             hash: adv.h.clone(),
             random_hash: adv.r.clone(),
             total_parts,
+            declared_size: size,
             received_count: 0,
             outstanding_parts: 0,
             parts: vec![None; total_parts],
@@ -310,6 +328,11 @@ impl ResourceReceiver {
         // accept → resource.hashmap_update(0, resource.hashmap_raw)
         r.absorb_hashmap(0, &adv.m);
         Ok(r)
+    }
+
+    /// `RES-INCOMING-UNCAPPED`: объявленный размер этого Resource'а (`adv.t`).
+    pub fn declared_size(&self) -> usize {
+        self.declared_size
     }
 
     /// RNS-C2-S3b: переопределить part-rtx-таймаут (с) из измеренного link-RTT
@@ -1337,5 +1360,108 @@ mod tests {
         );
         assert_eq!(rx.progress_marker, progress_before);
         assert_eq!(rx.received_count, 0);
+    }
+
+    // ─────────────── RES-INCOMING-UNCAPPED: потолок на adv.t ───────────────
+
+    /// Отправитель ровно на границе сегментации. Возвращает его
+    /// advertisement — тот самый, который приём обязан принять.
+    ///
+    /// Строится настоящим `min_crypto::Token`, а не заглушкой: весь смысл
+    /// границы в том, СКОЛЬКО поток набирает поверх полезной нагрузки, и
+    /// заглушка отвечала бы на этот вопрос за криптографию.
+    fn advertisement_at_the_segmentation_boundary() -> ResourceAdvertisement {
+        let payload = vec![0xA5u8; crate::consts::MAX_EFFICIENT_SIZE];
+        let token = min_crypto::Token::from_derived_key_256(&[0x11u8; 64]);
+        let (_tx, adv) = crate::sender::ResourceSender::new(
+            &payload,
+            &payload,
+            false,
+            &[1, 2, 3, 4],
+            &[5, 6, 7, 8],
+            crate::consts::SDU,
+            None,
+            |p| token.encrypt(p),
+        )
+        .expect("на самой границе отправитель обязан собраться");
+        adv
+    }
+
+    /// Страж потолка, и сторожит он ПАРУ величин, а не одну.
+    ///
+    /// Наивное `adv.t <= MAX_EFFICIENT_SIZE` выглядит очевидно правильным и
+    /// отвергает наш собственный честный максимум: сегментация смотрит
+    /// `original.len()`, а в advertisement едет `t = stream.len()` — уже
+    /// зашифрованный поток. Разошлись бы они молча, а симптом был бы «крупные
+    /// вложения не доходят», и искали бы его в шифровании.
+    ///
+    /// Поэтому здесь два утверждения сразу: что граница ПРОХОДИТ и что она
+    /// проходит НЕ с запасом (`t` действительно больше `MAX_EFFICIENT_SIZE`).
+    /// Второе обязательно: без него юнит остался бы зелёным и в том случае,
+    /// если бы расширение потока однажды стало нулевым, — то есть перестал бы
+    /// сторожить ровно то, ради чего заведён.
+    #[test]
+    fn the_largest_honest_transfer_is_still_accepted() {
+        let adv = advertisement_at_the_segmentation_boundary();
+        let t = adv.t as usize;
+        assert!(
+            t > crate::consts::MAX_EFFICIENT_SIZE,
+            "поток не набрал ничего поверх нагрузки ({t} <= {}) — значит эта \
+             рука больше не сторожит расхождение двух величин, ради которого \
+             написана",
+            crate::consts::MAX_EFFICIENT_SIZE
+        );
+        assert!(
+            t <= crate::consts::MAX_TRANSFER_SIZE,
+            "честный максимум {t} перерос собственный потолок {} — сюита \
+             сменилась, слагаемые STREAM_OVERHEAD_MAX устарели",
+            crate::consts::MAX_TRANSFER_SIZE
+        );
+        ResourceReceiver::accept(&adv, crate::consts::SDU)
+            .expect("честный максимум обязан приниматься");
+    }
+
+    /// Один байт сверх потолка — отказ. Пара к руке выше: она держит нижнюю
+    /// границу окна допуска, эта — верхнюю, и порознь ни одна из них не
+    /// отличила бы «потолок на месте» от «потолка нет вовсе».
+    #[test]
+    fn a_transfer_one_byte_over_the_cap_is_refused() {
+        let mut adv = advertisement_at_the_segmentation_boundary();
+        adv.t = (crate::consts::MAX_TRANSFER_SIZE + 1) as u64;
+        let err = ResourceReceiver::accept(&adv, crate::consts::SDU)
+            .expect_err("размер сверх потолка обязан быть отвергнут");
+        assert!(
+            matches!(err, ReceiverError::InvalidAdvertisement(w) if w.contains("transfer size")),
+            "отказ обязан назвать ПРИЧИНУ: {err}"
+        );
+    }
+
+    /// Цена одного принятого приёмника ДО первого байта — числом, а не на
+    /// словах.
+    ///
+    /// Считается по размерам типов, а не замером RSS: аллокатор округляет, и
+    /// замер отвечал бы про него. Смысл руки — зафиксировать, что потолок на
+    /// `t` действительно СНИЖАЕТ цену, и назвать во сколько раз: пока это
+    /// число не названо, «кап завышен вшестеро» остаётся мнением.
+    #[test]
+    fn the_cap_names_the_price_of_one_receiver_before_the_first_byte() {
+        let per_part =
+            std::mem::size_of::<Option<Vec<u8>>>() + std::mem::size_of::<Option<[u8; 4]>>();
+
+        let honest_parts = crate::consts::MAX_TRANSFER_SIZE.div_ceil(crate::consts::SDU);
+        let honest = honest_parts * per_part;
+        let widest = crate::consts::MAX_PARTS * per_part;
+
+        assert_eq!(honest_parts, 2533, "честный максимум частей при SDU = 414");
+        assert!(
+            widest / honest >= 6,
+            "вторичный потолок перестал быть шире первичного ({widest} против \
+             {honest}) — значит роли стражей смешались"
+        );
+        assert!(
+            honest < 128 * 1024,
+            "приёмник до первого байта стоит {honest} Б — потолок на `t` \
+             больше не держит цену"
+        );
     }
 }

@@ -35,17 +35,60 @@
 /// Класс-дефолт `Resource.SDU = RNS.Packet.MDU` (когда нет Link).
 pub const SDU_DEFAULT: usize = 464;
 
-/// Minimum acceptable SDU in `ResourceReceiver::accept`.
-/// Legitimate links use 431 (Min↔Min Link.MDU) or 464 (class default);
-/// values below this are either misconfigured or adversarial.
-/// Enforced before buffer allocation to bound `total_parts`.
+/// Делитель, от которого считается [`MAX_PARTS`].
+///
+/// `RES-INCOMING-UNCAPPED`: раньше doc-комментарий здесь обещал «Enforced
+/// before buffer allocation to bound `total_parts`» — и это было неправдой.
+/// В `ResourceReceiver::accept` проверяется только `sdu == 0`; `SDU_MIN`
+/// живёт исключительно как делитель в [`MAX_PARTS`], а enforcement'а нет
+/// нигде.
+///
+/// Вводить его и не надо, и это не откладывание: `sdu` приходит от
+/// вызывающего (Link MDU), а не из advertisement, то есть противником не
+/// управляется, а sans-io API законно употребляется с маленьким `sdu`
+/// (юнит на `sdu = 4`). Сторожить здесь нечего — сторожить надо `adv.t`,
+/// см. [`MAX_TRANSFER_SIZE`].
 pub const SDU_MIN: usize = 64;
 
 /// Hard cap on `total_parts` derived from advertisement fields.
-/// `MAX_EFFICIENT_SIZE / SDU_MIN` = upper bound when both caps are applied.
+/// `MAX_TRANSFER_SIZE / SDU_MIN` = upper bound when both caps are applied.
 /// Allocating beyond this before any byte arrives enables OOM on constrained
 /// devices (Android); advertisements exceeding this cap are rejected.
-pub const MAX_PARTS: usize = MAX_EFFICIENT_SIZE / SDU_MIN;
+///
+/// `RES-INCOMING-UNCAPPED`: это **вторичный** страж, и он остался широким
+/// намеренно. Первичный — [`MAX_TRANSFER_SIZE`] на `adv.t`, и он тугой:
+/// при рабочем [`SDU`] = 414 честный максимум — 2533 части, а здесь их
+/// 16 385. Разница в 6.5 раза не дефект, а разделение ролей: `sdu` приходит
+/// НЕ из advertisement, а от вызывающего (Link MDU), то есть противником не
+/// управляется. `MAX_PARTS` сторожит не противника, а неправильное
+/// употребление sans-io API — вызов с крошечным `sdu`, при котором
+/// ограниченный `t` всё равно даёт необъятную нарезку.
+pub const MAX_PARTS: usize = MAX_TRANSFER_SIZE / SDU_MIN;
+
+/// `RES-INCOMING-UNCAPPED`: потолок `adv.t` — объявленного размера ОДНОГО
+/// входящего Resource'а.
+///
+/// Ставить его равным [`MAX_EFFICIENT_SIZE`] — ошибка, и дорогая: сегментация
+/// у отправителя смотрит `original.len()` (`sender.rs`), а в advertisement
+/// едет `t = stream.len()`, то есть УЖЕ зашифрованный поток. Величины разные,
+/// и наш собственный честный максимум оказался бы отвергнут ровно на границе
+/// — с симптомом «крупные вложения не доходят» и без единого повода
+/// заподозрить кап.
+///
+/// Поэтому потолок = полезная нагрузка плюс всё, что поток набирает поверх
+/// неё: [`STREAM_OVERHEAD_MAX`].
+pub const MAX_TRANSFER_SIZE: usize = MAX_EFFICIENT_SIZE + STREAM_OVERHEAD_MAX;
+
+/// Максимум, который поток Resource'а набирает поверх полезной нагрузки:
+/// 4 Б `prefix_random` + шифрование Link-Token'ом (IV 16 + паддинг PKCS#7
+/// ≤ 16 + HMAC 32).
+///
+/// Сложение здесь, а не в [`MAX_TRANSFER_SIZE`], чтобы слагаемые были видны
+/// поимённо, — и оно НЕ доказательство: доказательство в
+/// `the_largest_honest_transfer_is_still_accepted`, который строит отправителя
+/// ровно на границе настоящим `Token`'ом и требует, чтобы приём его принял.
+/// Сменится сюита — покраснеет юнит, а не проект.
+pub const STREAM_OVERHEAD_MAX: usize = min_packet::resource::RANDOM_HASH_SIZE + 16 + 16 + 32;
 
 /// Рабочий `sdu` для Min↔Min Link. Якорь нарезки part'ов:
 /// `data[i*SDU..(i+1)*SDU]`, `total_parts = ceil(size/SDU)`.

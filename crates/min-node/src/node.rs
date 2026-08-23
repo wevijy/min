@@ -2634,6 +2634,20 @@ pub struct Metrics {
     /// Расхождение с парным счётчиком = RCL потерялся по дороге (он
     /// «выстрелил и забыл», ретраев у него нет).
     pub resource_tx_rejected: AtomicU64,
+    /// `RES-INCOMING-UNCAPPED`: входящие Resource'ы, которые мы ОТКАЗАЛИСЬ
+    /// принимать, разложенные по причине отказа. Причин три, и они не
+    /// синонимы: `oversize` — объявленный размер больше того, что вообще
+    /// способен произвести честный отправитель; `sessions` — на Link'е уже
+    /// `MAX_INCOMING_RESOURCES` живых приёмников; `bytes` — исчерпан бюджет
+    /// `MAX_INCOMING_BYTES` объявленных байт.
+    ///
+    /// Складывать их в один счётчик значило бы получить число, не отвечающее
+    /// ни на один вопрос: у «нас заливают крошечными объявлениями» и «нам
+    /// объявили десяток по мегабайту» разные лечения, и один потолок ловит не
+    /// то, что другой.
+    pub resource_rx_refused_oversize: AtomicU64,
+    pub resource_rx_refused_sessions: AtomicU64,
+    pub resource_rx_refused_bytes: AtomicU64,
     /// `BUNDLE-B-LAZY-PULL`: попытки собрать офлайн-конверт, отклонённые
     /// ИМЕННО отсутствием пре-ключа адресата (`OfflineDecline::NoPrekey`), а не
     /// отсутствием ноды или пути к ней.
@@ -2820,6 +2834,9 @@ impl Metrics {
             resource_rx_window_requests: self.resource_rx_window_requests.load(Ordering::Relaxed),
             resource_rx_gave_up: self.resource_rx_gave_up.load(Ordering::Relaxed),
             resource_tx_rejected: self.resource_tx_rejected.load(Ordering::Relaxed),
+            resource_rx_refused_oversize: self.resource_rx_refused_oversize.load(Ordering::Relaxed),
+            resource_rx_refused_sessions: self.resource_rx_refused_sessions.load(Ordering::Relaxed),
+            resource_rx_refused_bytes: self.resource_rx_refused_bytes.load(Ordering::Relaxed),
             resource_tx_started: self.resource_tx_started.load(Ordering::Relaxed),
             resource_tx_readvertised: self.resource_tx_readvertised.load(Ordering::Relaxed),
             offline_seal_no_prekey: self.offline_seal_no_prekey.load(Ordering::Relaxed),
@@ -2900,6 +2917,9 @@ pub struct MetricsSnapshot {
     pub resource_rx_window_requests: u64,
     pub resource_rx_gave_up: u64,
     pub resource_tx_rejected: u64,
+    pub resource_rx_refused_oversize: u64,
+    pub resource_rx_refused_sessions: u64,
+    pub resource_rx_refused_bytes: u64,
     pub resource_tx_started: u64,
     pub resource_tx_readvertised: u64,
     /// `BUNDLE-B-LAZY-PULL` (см. одноимённое поле [`Metrics`]).
@@ -3017,6 +3037,24 @@ impl EventSink {
                 .resource_rx_gave_up
                 .fetch_add(gave_up, Ordering::Relaxed);
         }
+    }
+
+    /// `RES-INCOMING-UNCAPPED`: отказы принять входящий Resource, по причинам.
+    /// Три числа одним вызовом ровно потому, что приходят они из одного
+    /// `RouterOut` и врозь разъехались бы по сайтам.
+    pub fn note_resource_rx_refused(&self, oversize: u64, sessions: u64, bytes: u64) {
+        if oversize == 0 && sessions == 0 && bytes == 0 {
+            return;
+        }
+        self.metrics
+            .resource_rx_refused_oversize
+            .fetch_add(oversize, Ordering::Relaxed);
+        self.metrics
+            .resource_rx_refused_sessions
+            .fetch_add(sessions, Ordering::Relaxed);
+        self.metrics
+            .resource_rx_refused_bytes
+            .fetch_add(bytes, Ordering::Relaxed);
     }
 
     /// `PKT-F20`: наш исходящий Resource убит пришедшим `RESOURCE_RCL` ⇒
@@ -6251,6 +6289,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         if let Some(sink) = &events_tx {
                                             sink.note_resource_proof_echo();
                                         }
+                                    }
+                                    // RES-INCOMING-UNCAPPED: отказы принять
+                                    // входящий Resource. Считаются ЗДЕСЬ, а не
+                                    // в самом потолке: `ResourceLinkState` —
+                                    // sans-io и метрик не знает, а без
+                                    // проводки до снапшота потолок был бы
+                                    // виден только по отсутствию передачи.
+                                    if let Some(sink) = &events_tx {
+                                        sink.note_resource_rx_refused(
+                                            r.refused_oversize,
+                                            r.refused_sessions,
+                                            r.refused_bytes,
+                                        );
                                     }
                                     // PKT-F20: оконные REQ рождаются здесь
                                     // (ход приёма), таймаутные — в тике.
@@ -18343,6 +18394,60 @@ mod outbox_replay_resource_tests {
             sent.lock().unwrap().len(),
             1,
             "DataPacket-строка должна replay'нуться одним broadcast'ом"
+        );
+    }
+}
+
+#[cfg(test)]
+mod resource_refusal_metric_tests {
+    use super::{EventSink, Metrics};
+    use std::sync::Arc;
+
+    /// `RES-INCOMING-UNCAPPED`: три причины отказа доезжают до снапшота ПО
+    /// СВОИМ полям.
+    ///
+    /// Рука на первый взгляд лишняя — проводка счётчика механическая. Но у
+    /// трёх однотипных полей, заполняемых одним вызовом, отказ ровно один и
+    /// тот же: перепутать их местами, и каждое по отдельности продолжит расти,
+    /// а диагноз станет обратным («нас заливают крошечными» вместо «нам
+    /// объявили по мегабайту»). Различаются они только несовпадающими
+    /// числами, поэтому числа здесь заведомо разные.
+    ///
+    /// Вторая причина её существования названа прямо: поле снапшота, которого
+    /// не называет ни один `assert`, — украшение, а не прибор. Механизменные
+    /// руки живут в `resource_session` и читают `RouterOut`; до снапшота они
+    /// не дотягиваются.
+    #[test]
+    fn the_three_refusal_reasons_reach_the_snapshot_each_in_its_own_field() {
+        let metrics = Arc::new(Metrics::default());
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let sink = EventSink::test(tx).with_metrics(metrics.clone());
+
+        sink.note_resource_rx_refused(2, 30, 400);
+        let snap = metrics.snapshot();
+
+        assert_eq!(snap.resource_rx_refused_oversize, 2);
+        assert_eq!(snap.resource_rx_refused_sessions, 30);
+        assert_eq!(snap.resource_rx_refused_bytes, 400);
+    }
+
+    /// Ноль по всем трём причинам не должен трогать счётчики: сайт зовётся на
+    /// КАЖДЫЙ входящий Resource-пакет, и без этой отсечки «отказов не было»
+    /// было бы неотличимо от «вызов не дошёл».
+    #[test]
+    fn a_packet_without_refusals_leaves_the_counters_alone() {
+        let metrics = Arc::new(Metrics::default());
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let sink = EventSink::test(tx).with_metrics(metrics.clone());
+
+        sink.note_resource_rx_refused(0, 0, 0);
+        let snap = metrics.snapshot();
+
+        assert_eq!(
+            snap.resource_rx_refused_oversize
+                + snap.resource_rx_refused_sessions
+                + snap.resource_rx_refused_bytes,
+            0
         );
     }
 }

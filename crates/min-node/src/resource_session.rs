@@ -32,6 +32,38 @@ use zeroize::Zeroizing;
 /// Token-шифрует payload и шлёт `DataPacket::new_for_link`.
 pub type OutPacket = (u8, Vec<u8>);
 
+/// `RES-INCOMING-UNCAPPED`: сколько входящих Resource'ов Link принимает
+/// ОДНОВРЕМЕННО.
+///
+/// Число не выбрано, а взято с того конца провода, где одновременность
+/// порождается. Единственная сцена, где её много, — синк почты: клиент
+/// запрашивает следующую страницу по ответу на `want`, НЕ дожидаясь тел
+/// (сопоставить входящий Resource со страницей нечем — `transient_id` в нём
+/// не написан), поэтому в худшем случае на Link'е живёт
+/// `(1 + MAX_SYNC_ROUNDS) × MAX_SYNC_IDS` передач. Это число уже выведено и
+/// объяснено у [`crate::propagation_sync::MAX_SYNC_ROUNDS`]; берём его
+/// оттуда, а не переписываем сюда литералом.
+///
+/// Меньше — сломало бы синк почты; больше — не нужно ни одной честной сцене.
+pub const MAX_INCOMING_RESOURCES: usize =
+    (1 + crate::propagation_sync::MAX_SYNC_ROUNDS as usize) * crate::propagation_sync::MAX_SYNC_IDS;
+
+/// `RES-INCOMING-UNCAPPED`: потолок суммарно ОБЪЯВЛЕННЫХ байт одновременных
+/// входящих Resource'ов Link'а.
+///
+/// Без него потолок на число не закрывает исчерпание: 144 приёмника по
+/// `MAX_TRANSFER_SIZE` — это 144 МиБ на один Link, то есть «кап есть, а
+/// исчерпание осталось». Два потолка закрывают РАЗНЫЕ нападения и порознь не
+/// заменяют друг друга: на число — поток крошечных объявлений (бюджет их не
+/// замечает), на байты — десяток огромных (число их не замечает).
+///
+/// Величина — вдвое от `config::DEFAULT_MAX_QUEUE_BYTES_PER_DEST` = 4 МиБ:
+/// столько почты отдающая сторона вообще хранит на одного получателя, то есть
+/// столько синк и способен привезти за сессию. Удвоение — на то, чтобы
+/// обычная передача того же Link'а (вложение, PQ-бандл) не соревновалась с
+/// синком за бюджет.
+pub const MAX_INCOMING_BYTES: usize = 2 * 4 * 1024 * 1024;
+
 /// Завершённый входящий Resource: `(original_hash, data)`.
 pub type CompletedResource = (Vec<u8>, Vec<u8>);
 
@@ -74,6 +106,17 @@ pub struct RouterOut {
     /// потому что много ретрансмитов» неотличимо от «дорого, потому что
     /// простаиваем», а лечения у них разные.
     pub window_requests: u64,
+    /// `RES-INCOMING-UNCAPPED`: отказы принять входящий Resource, РАЗЛОЖЕННЫЕ
+    /// по причинам. Одним счётчиком они неразличимы, а лечатся разным:
+    /// «объявление больше потолка» — чужой или битый отправитель, «мест нет» —
+    /// поток объявлений, «бюджет исчерпан» — поток крупных объявлений.
+    ///
+    /// Разложение здесь не роскошь: до этой правки отказ `accept` вообще
+    /// проглатывался молча (`let Ok(rx) = … else { return }`), то есть уже
+    /// стоявший потолок на `total_parts` не был виден ни одному прогону.
+    pub refused_oversize: u64,
+    pub refused_sessions: u64,
+    pub refused_bytes: u64,
 }
 
 /// Per-Link Resource-состояние. `outgoing`/`incoming` keyed by
@@ -209,7 +252,28 @@ impl ResourceLinkState {
         if self.incoming.contains_key(&rhash) {
             return; // уже принимаем (RNS: ignore dup adv)
         }
+        // `RES-INCOMING-UNCAPPED`: потолки Link'а — ДО `accept`, потому что
+        // `accept` и есть то место, где выделяются буферы под ещё не пришедшие
+        // байты.
+        //
+        // Отказ говорится вслух `RESOURCE_RCL`'ом, а не молчанием. Путь не
+        // новый — им же приёмник отвергает передачу, сдавшуюся по
+        // retry-timeout (`tick`), — и отправитель узнаёт об отказе сразу,
+        // вместо того чтобы выяснять его ретрансмитами. Усиления здесь нет:
+        // RCL короче объявления, на которое отвечает.
+        if self.incoming.len() >= MAX_INCOMING_RESOURCES {
+            out.refused_sessions += 1;
+            out.sends.push((RESOURCE_RCL_CONTEXT, rhash));
+            return;
+        }
+        if self.incoming_declared_bytes() + adv.t as usize > MAX_INCOMING_BYTES {
+            out.refused_bytes += 1;
+            out.sends.push((RESOURCE_RCL_CONTEXT, rhash));
+            return;
+        }
         let Ok(mut rx) = ResourceReceiver::accept(&adv, SDU) else {
+            out.refused_oversize += 1;
+            out.sends.push((RESOURCE_RCL_CONTEXT, rhash));
             return;
         };
         // RNS-C2-S3b: part-rtx-таймаут из измеренного link-RTT (fallback default).
@@ -402,6 +466,26 @@ impl ResourceLinkState {
     /// Нужен замеру брошенных передач: снаружи (`node_loop`) виден только
     /// `link_id`, а состояние приёма живёт здесь. Суммируем, потому что поверх
     /// одного Link'а Resource'ов может быть несколько (демультиплексор по
+    /// `RES-INCOMING-UNCAPPED`: сколько входящих Resource'ов сейчас живо.
+    ///
+    /// Нужен как ПОЛОЖИТЕЛЬНЫЙ различитель. Считать принятые «по отсутствию
+    /// отказа» нельзя: пакет, не прошедший внешний Link-слой, отказа тоже не
+    /// даёт, и молчание читалось бы как приём (ровно на этом первая версия
+    /// руки насчитала 149 принятых из 149).
+    pub fn incoming_count(&self) -> usize {
+        self.incoming.len()
+    }
+
+    /// `RES-INCOMING-UNCAPPED`: сколько байт суммарно ОБЪЯВЛЕНО живыми
+    /// входящими Resource'ами.
+    ///
+    /// Обходом, а не полем-счётчиком: приёмники удаляются из карты в четырёх
+    /// разных местах (сборка, отмена, срок годности, ICL), и поле разошлось бы
+    /// с картой на первом же из них, которое кто-нибудь добавит пятым.
+    fn incoming_declared_bytes(&self) -> usize {
+        self.incoming.values().map(|rx| rx.declared_size()).sum()
+    }
+
     /// resource-hash); у подтяжки бандла он ровно один.
     pub fn incoming_parts(&self) -> (usize, usize) {
         self.incoming
@@ -570,6 +654,11 @@ pub struct ResourceRouteOutcome {
     /// нашлась ли к ней строка очереди, — иначе счётчик показывал бы ноль там,
     /// где передача всё-таки поедет заново.
     pub rejected_any: bool,
+    /// `RES-INCOMING-UNCAPPED`: отказы принять входящий Resource, по причинам
+    /// (см. одноимённые поля [`RouterOut`]).
+    pub refused_oversize: u64,
+    pub refused_sessions: u64,
+    pub refused_bytes: u64,
 }
 
 /// R4b-integ production-обёртка над proven [`ResourceLinkState`]:
@@ -791,7 +880,16 @@ impl ResourceLinkContext {
         }
         out.proof_echo = r.proof_echo;
         out.window_requests = r.window_requests;
+        out.refused_oversize = r.refused_oversize;
+        out.refused_sessions = r.refused_sessions;
+        out.refused_bytes = r.refused_bytes;
         out
+    }
+
+    /// `RES-INCOMING-UNCAPPED`: сколько входящих Resource'ов сейчас живо
+    /// (см. [`ResourceLinkState::incoming_count`]).
+    pub fn incoming_count(&self) -> usize {
+        self.state.incoming_count()
     }
 
     /// `(принято, всего)` part'ов входящих Resource'ов (см.
@@ -1788,6 +1886,179 @@ mod tests {
         assert!(
             a.has_outgoing_for_outbox(77),
             "передача пошла — гейт тем более закрыт"
+        );
+    }
+
+    // ──────────── RES-INCOMING-UNCAPPED: потолки входящих ────────────
+
+    /// Объявление с ЗАДАННЫМ объявленным размером и уникальным
+    /// resource-hash'ем.
+    ///
+    /// Размер подделывается, а не набирается настоящей нагрузкой, и это не
+    /// срезание угла: потолок проверяет `adv.t`, то есть ровно ту величину,
+    /// которую противник и пишет от руки. Собирать под неё восемь мегабайт
+    /// значило бы мерить аллокатор вместо потолка.
+    fn advertisement_declaring(size: usize, tag: u8) -> ResourceAdvertisement {
+        let token = min_crypto::Token::from_derived_key_256(&[0x11u8; 64]);
+        let (_tx, mut adv) = min_resource::sender::ResourceSender::new(
+            &[0xC3u8; 8],
+            &[0xC3u8; 8],
+            false,
+            &[1, 2, 3, 4],
+            &[tag, tag, tag, tag],
+            SDU,
+            None,
+            |p| token.encrypt(p),
+        )
+        .expect("крошечный отправитель обязан собраться");
+        adv.t = size as u64;
+        adv.n = (size.div_ceil(SDU)) as u64;
+        adv.h = vec![tag; min_packet::resource::RESOURCE_HASH_LEN];
+        adv.o = adv.h.clone();
+        adv
+    }
+
+    /// Поток объявлений упирается в потолок ЧИСЛА, а не в бюджет байт.
+    ///
+    /// Объявления здесь крошечные намеренно: бюджет `MAX_INCOMING_BYTES` их
+    /// не замечает, поэтому остановить поток может только счётчик сессий. Без
+    /// этого разделения две руки мерили бы один и тот же потолок и вторая
+    /// была бы украшением — а закрывают они разные нападения.
+    #[test]
+    fn a_flood_of_tiny_advertisements_stops_at_the_session_cap() {
+        let dk = [0x71u8; 64];
+        let link_id = [0xB2u8; 16];
+        let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+
+        const EXTRA: usize = 5;
+        let mut refused_sessions = 0u64;
+        let mut refused_other = 0u64;
+        let mut rcls = 0usize;
+        for i in 0..(MAX_INCOMING_RESOURCES + EXTRA) {
+            let adv = advertisement_declaring(64, i as u8);
+            let sealed = a.outer_seal(&adv.pack(0));
+            let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
+            refused_sessions += r.refused_sessions;
+            refused_other += r.refused_bytes + r.refused_oversize;
+            rcls += r
+                .sends
+                .iter()
+                .filter(|(c, _)| *c == RESOURCE_RCL_CONTEXT)
+                .count();
+        }
+        let accepted = b.incoming_count();
+
+        assert_eq!(
+            accepted, MAX_INCOMING_RESOURCES,
+            "принято не столько, сколько разрешает потолок"
+        );
+        assert_eq!(
+            refused_sessions, EXTRA as u64,
+            "отказ обязан быть назван ЧИСЛОМ: без счётчика потолок виден только \
+             по отсутствию передачи, а это неотличимо от потери пакета"
+        );
+        assert_eq!(
+            refused_other, 0,
+            "остановил поток НЕ тот потолок: крошечные объявления не должны \
+             упираться ни в бюджет байт, ни в размер"
+        );
+        assert_eq!(
+            rcls, EXTRA,
+            "на каждый отказ обязан уехать RESOURCE_RCL: молчаливый отказ \
+             отправитель выясняет ретрансмитами"
+        );
+    }
+
+    /// Десяток КРУПНЫХ объявлений упирается в бюджет байт, а не в число.
+    ///
+    /// Пара к руке выше и её различитель: принятых здесь заведомо МЕНЬШЕ
+    /// потолка сессий, то есть остановил поток именно бюджет. Без этой руки
+    /// потолок на число выглядел бы достаточным — а 144 приёмника по мегабайту
+    /// это 144 МиБ на один Link, то есть «кап есть, исчерпание осталось».
+    #[test]
+    fn a_few_huge_advertisements_stop_at_the_byte_budget() {
+        let dk = [0x72u8; 64];
+        let link_id = [0xB3u8; 16];
+        let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+
+        let huge = min_resource::consts::MAX_TRANSFER_SIZE;
+        let fits = MAX_INCOMING_BYTES / huge;
+        let attempts = fits + 3;
+        assert!(
+            attempts < MAX_INCOMING_RESOURCES,
+            "сцена обязана оставаться ниже потолка сессий, иначе руки мерят \
+             один и тот же потолок"
+        );
+
+        let mut refused_bytes = 0u64;
+        let mut refused_other = 0u64;
+        for i in 0..attempts {
+            let adv = advertisement_declaring(huge, i as u8);
+            let sealed = a.outer_seal(&adv.pack(0));
+            let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
+            refused_bytes += r.refused_bytes;
+            refused_other += r.refused_sessions + r.refused_oversize;
+        }
+        let accepted = b.incoming_count();
+
+        assert_eq!(
+            accepted, fits,
+            "бюджет пустил не столько, сколько в него влезает"
+        );
+        assert!(
+            accepted * huge <= MAX_INCOMING_BYTES && (accepted + 1) * huge > MAX_INCOMING_BYTES,
+            "принято {accepted} × {huge} Б — это не край бюджета {MAX_INCOMING_BYTES}"
+        );
+        assert_eq!(
+            refused_bytes,
+            (attempts - fits) as u64,
+            "отказ по бюджету обязан быть назван числом"
+        );
+        assert_eq!(
+            refused_other, 0,
+            "остановил поток НЕ бюджет: крупные объявления не должны упираться \
+             ни в число сессий, ни в размер одного"
+        );
+    }
+
+    /// Объявление больше того, что вообще способен произвести честный
+    /// отправитель, отвергается — и отказ ВИДЕН.
+    ///
+    /// До этой правки `accept` отказывал молча (`let Ok(rx) = … else
+    /// { return }`), то есть уже стоявший потолок на `total_parts` не был
+    /// виден ни одному прогону: ноль в отчёте значил «не видно», а не «не
+    /// было».
+    #[test]
+    fn an_oversized_advertisement_is_refused_out_loud() {
+        let dk = [0x73u8; 64];
+        let link_id = [0xB4u8; 16];
+        let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+
+        let adv = advertisement_declaring(min_resource::consts::MAX_TRANSFER_SIZE + 1, 0x5C);
+        let sealed = a.outer_seal(&adv.pack(0));
+        let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
+
+        assert_eq!(
+            b.incoming_count(),
+            0,
+            "отвергнутый Resource не должен занять место"
+        );
+        assert_eq!(r.refused_oversize, 1, "отказ по размеру не назван числом");
+        assert_eq!(
+            r.refused_sessions + r.refused_bytes,
+            0,
+            "отказ приписан не той причине — счётчики перепутаны местами"
+        );
+        assert_eq!(
+            r.sends
+                .iter()
+                .filter(|(c, _)| *c == RESOURCE_RCL_CONTEXT)
+                .count(),
+            1,
+            "отказ по размеру тоже обязан уехать RESOURCE_RCL"
         );
     }
 }
