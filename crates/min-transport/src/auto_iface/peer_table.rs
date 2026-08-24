@@ -234,6 +234,11 @@ impl PeerTable {
             // `carrier_lost = true` — ветка выше, а она снимает подозрение в
             // том же движении. Пара (подозреваем И потеряна) недостижима.
             (false, true) => {
+                debug_assert!(
+                    !self.loss_suspected,
+                    "инвариант carrier_lost ⇒ !loss_suspected сломан: доклад о \
+                     потере оставил подозрение живым"
+                );
                 self.carrier_lost = false;
                 Some(CarrierEvent::Recovered)
             }
