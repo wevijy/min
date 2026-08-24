@@ -402,8 +402,16 @@ mod tests {
         assert!(b.contains("СОСЕДА"), "без сегмента: {b}");
     }
 
+    /// Сколько ждать, пока цикл досчитает кадры. Полторы секунды на единицы
+    /// кадров по loopback — с запасом; при этом истечение дедлайна означает
+    /// сломанный прибор, а не медленную машину, и трактуется именно так.
+    const COUNT_DEADLINE: Duration = Duration::from_millis(1500);
+
     /// Прогнать `frames` кадров через настоящий `recv_loop` по UDP и вернуть
     /// счётчики, дождавшись, пока цикл их досчитает.
+    ///
+    /// Не дождавшись — ПАДАЕТ, а не отдаёт что успело: частичный счёт
+    /// неотличим от неверной раскладки причин, и вызывающий об этом не знает.
     async fn drops_over_udp(
         tx_ifac: Option<IfacContext>,
         rx_ifac: Option<IfacContext>,
@@ -437,13 +445,32 @@ mod tests {
 
         // Ждём, пока цикл досчитает, а не спим наугад: иначе «не досчитал» и
         // «не считает вовсе» были бы одним наблюдением.
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
-        while drops.count(DataDrop::IfacMismatch) + drops.count(DataDrop::Unparseable) < frames
-            && tokio::time::Instant::now() < deadline
-        {
+        let deadline = tokio::time::Instant::now() + COUNT_DEADLINE;
+        let mut counted = 0;
+        while tokio::time::Instant::now() < deadline {
+            counted = drops.count(DataDrop::IfacMismatch) + drops.count(DataDrop::Unparseable);
+            if counted >= frames {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         task.abort();
+
+        // `IFAC-DROP-TEST-DEADLINE-INDISTINGUISHABLE`: выход по счёту и выход
+        // по дедлайну обязаны различаться ЗДЕСЬ, а не в вызывающем.
+        //
+        // Раньше хелпер отдавал частичный счёт, и ноль недождавшегося прибора
+        // приезжал в `assert_eq!` вызывающего — красный гейт говорил «раскладка
+        // по причинам неверна» там, где цикл просто не успел. Один такой прогон
+        // под полной нагрузкой workspace'а чуть не стоил объявленной регрессии
+        // в чужом коммите: инструмент, врущий диагнозом, портит все замеры
+        // после себя, а не только свой.
+        assert!(
+            counted >= frames,
+            "ПРИБОР НЕ ДОЖДАЛСЯ: {counted} кадров из {frames} за {COUNT_DEADLINE:?}. \
+             Это НЕ про раскладку причин — цикл не успел досчитать, и любые числа \
+             ниже читать нельзя"
+        );
         drops
     }
 
