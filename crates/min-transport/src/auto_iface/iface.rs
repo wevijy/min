@@ -276,6 +276,36 @@ impl LinkLocalWatcher {
     }
 }
 
+/// `IFACE-AUTO-CARRY-FOUR` п.2: сменился ли ifindex интерфейса.
+///
+/// Отдельная неисправность от «адрес пропал», и путать их нельзя. Индекс не
+/// закреплён за именем: пере-создание линка (`ip link delete` + добавление),
+/// пере-втык USB-NIC, перенос в другой netns, перезагрузка драйвера — всё это
+/// даёт ТО ЖЕ имя и ТОТ ЖЕ link-local (он выводится из MAC по EUI-64), но
+/// новый индекс. [`LinkLocalWatcher`] на таком зонде молчит совершенно
+/// законно: адрес и правда не менялся.
+///
+/// А сокеты закреплены за индексом — `set_multicast_if_v6(cfg.ifindex)` и
+/// `join_multicast_v6(.., cfg.ifindex)` в `discovery::build_socket` берут его
+/// один раз при старте. После смены индекса multicast продолжает уходить в
+/// интерфейс, которого больше нет, и узел на этом интерфейсе нем и глух —
+/// молча, потому что ни один существующий детектор такого не видит.
+///
+/// Здесь ТОЛЬКО обнаружение и фраза. Пересоздание сокетов под новый индекс —
+/// отдельная строка: оно трогает `Arc<UdpSocket>`, лежащий внутри задачи, а
+/// это другой объём и другая приёмка.
+///
+/// Чистая функция, а не ветка внутри `tokio::spawn`: решение, живущее только
+/// в задаче, тестом не берётся — тем же уроком, что перестроил `IFAC-DROP-SILENT`.
+pub fn ifindex_change(known: u32, probe: &io::Result<(Ipv6Addr, u32)>) -> Option<u32> {
+    match probe {
+        Ok((_, index)) if *index != known => Some(*index),
+        // Тот же порядок разбора, что у [`LinkLocalWatcher::observe`]: ошибка
+        // зонда — это отсутствие факта, а не факт о смене индекса.
+        _ => None,
+    }
+}
+
 /// Статическая метка выбранного интерфейса — ТОЛЬКО для сообщений.
 ///
 /// `SINGLE-IFACE-CHOICE-NOT-REVISITED`. Различие, на котором держится вся
@@ -390,6 +420,20 @@ impl InterfaceLabel {
             self.others_clause()
         )
     }
+    /// У интерфейса сменился ifindex.
+    ///
+    /// Своя фраза, а не хвост к [`Self::address_vanished`]: там адреса нет и
+    /// анонсировать нечем, здесь адрес на месте, анонс уходит — но в сокет,
+    /// привязанный к индексу, которого больше нет. Симптом человеку виден
+    /// один и тот же («соседи пропали»), причина и проверка — разные, и в
+    /// логе они обязаны различаться.
+    pub fn ifindex_changed(&self, from: u32, to: u32) -> String {
+        format!(
+            "auto_iface: у {} сменился ifindex ({from} → {to}) при том же адресе —              интерфейс пере-создан (re-plug, пере-подъём линка, netns). Сокеты              привязаны к старому индексу при старте и не пересоздаются: на этом              интерфейсе узел нем и глух до перезапуска{}",
+            self.chosen,
+            self.others_clause()
+        )
+    }
 }
 
 /// Запустить фоновое обновление собственного link-local адреса.
@@ -406,12 +450,14 @@ impl InterfaceLabel {
 pub(crate) fn spawn_address_refresh(
     ifname: String,
     initial: Ipv6Addr,
+    initial_index: u32,
     interval: Duration,
     label: Arc<InterfaceLabel>,
 ) -> (watch::Receiver<Ipv6Addr>, JoinHandle<()>) {
     let (tx, rx) = watch::channel(initial);
     let task = tokio::spawn(async move {
         let mut watcher = LinkLocalWatcher::new(initial);
+        let mut known_index = initial_index;
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Первый tick у tokio мгновенный, а сверять на нём нечего: адрес
@@ -426,6 +472,12 @@ pub(crate) fn spawn_address_refresh(
             else {
                 return; // runtime гасится
             };
+            // Раньше адресного разбора и независимо от него: адрес при смене
+            // индекса чаще всего тот же, и `observe` вернёт `None`.
+            if let Some(new_index) = ifindex_change(known_index, &probe) {
+                warn!("{}", label.ifindex_changed(known_index, new_index));
+                known_index = new_index;
+            }
             let new_addr = match watcher.observe(&probe) {
                 Some(AddressEvent::Changed { from, to }) => {
                     warn!(
@@ -726,6 +778,10 @@ mod tests {
         Ok((addr(s), 2))
     }
 
+    fn found_at(s: &str, index: u32) -> io::Result<(Ipv6Addr, u32)> {
+        Ok((addr(s), index))
+    }
+
     fn absent() -> io::Result<(Ipv6Addr, u32)> {
         Err(io::Error::new(io::ErrorKind::NotFound, "no link-local"))
     }
@@ -801,6 +857,7 @@ mod tests {
         let (rx, task) = spawn_address_refresh(
             "definitely_not_real_iface_zzz9".to_string(),
             initial,
+            7,
             Duration::from_millis(20),
             Arc::new(InterfaceLabel::default()),
         );
@@ -812,5 +869,89 @@ mod tests {
         );
         drop(rx);
         task.abort();
+    }
+
+    /// `IFACE-AUTO-CARRY-FOUR` п.2, тот исход, ради которого он берётся:
+    /// интерфейс пере-создан, адрес ТОТ ЖЕ (EUI-64 от того же MAC), индекс
+    /// новый. Проверяется пара: детектор индекса докладывает, а адресный
+    /// наблюдатель на том же зонде обязан молчать — иначе фраза в логе была
+    /// бы про смену адреса, которой не было.
+    #[test]
+    fn a_new_ifindex_under_the_same_address_is_reported_and_is_not_an_address_change() {
+        let probe = found_at("fe80::1", 7);
+        assert_eq!(ifindex_change(3, &probe), Some(7));
+
+        let mut watcher = LinkLocalWatcher::new(addr("fe80::1"));
+        assert_eq!(
+            watcher.observe(&probe),
+            None,
+            "адрес не менялся — обвинять в смене адреса нечего"
+        );
+    }
+
+    /// Контрольная рука. Без неё детектор, который докладывает на КАЖДЫЙ зонд,
+    /// и правильный дают одинаково зелёный результат: рука выше зеленеет у
+    /// обоих.
+    #[test]
+    fn an_unchanged_ifindex_never_reports_anything() {
+        for _ in 0..15 {
+            assert_eq!(ifindex_change(3, &found_at("fe80::1", 3)), None);
+            assert_eq!(ifindex_change(3, &found_at("fe80::2", 3)), None);
+        }
+    }
+
+    /// Провалившийся зонд — отсутствие факта, а не смена индекса. Свалить его
+    /// в `Some` значило бы объявлять интерфейс пере-созданным на каждый чих
+    /// `getifaddrs(3)`, да ещё и подставлять в фразу индекс, которого зонд не
+    /// приносил.
+    #[test]
+    fn a_failed_probe_is_not_an_ifindex_change() {
+        assert_eq!(ifindex_change(3, &absent()), None);
+        let broken: io::Result<(Ipv6Addr, u32)> = Err(io::Error::other("getifaddrs exploded"));
+        assert_eq!(ifindex_change(3, &broken), None);
+    }
+
+    /// Фраза проверяется ПАРОЙ, как и все остальные здесь. Первое: она обязана
+    /// отличаться от `address_vanished` — иначе разведение причин существует
+    /// только в коде, а человек в логе видит одно и то же. Второе: она обязана
+    /// СЛЕДОВАТЬ ЗА ЧИСЛАМИ — привязка по имени сторожила бы механизм, а не
+    /// значение, и фраза с зашитыми индексами прошла бы обе половины.
+    #[test]
+    fn the_ifindex_diagnosis_differs_from_a_vanished_address_and_follows_the_numbers() {
+        let alone = label("wlan0", &[]);
+        let msg = alone.ifindex_changed(3, 7);
+
+        assert!(msg.contains("wlan0"), "{msg}");
+        assert!(msg.contains('3') && msg.contains('7'), "оба индекса: {msg}");
+        assert_ne!(
+            msg,
+            alone.address_vanished(),
+            "две разные неисправности обязаны идти разными фразами"
+        );
+        assert!(
+            !msg.contains("нет link-local"),
+            "адрес на месте — фраза про пропавший адрес здесь ложь: {msg}"
+        );
+        assert!(
+            msg.contains("до перезапуска"),
+            "сокеты не пересоздаются, человеку нужно знать цену: {msg}"
+        );
+        assert_ne!(
+            alone.ifindex_changed(3, 7),
+            alone.ifindex_changed(3, 8),
+            "фраза обязана нести ЧИСЛА, а не факт события"
+        );
+        assert_ne!(alone.ifindex_changed(3, 7), alone.ifindex_changed(4, 7));
+
+        // Та же ветка «прочих нет / прочие есть», что у всех фраз с хвостом.
+        assert!(
+            !msg.contains("рядом"),
+            "обещан список при пустом списке: {msg}"
+        );
+        let crowded = label("wlan0", &["eth0"]).ifindex_changed(3, 7);
+        assert!(
+            crowded.contains("eth0") && crowded.contains("рядом"),
+            "{crowded}"
+        );
     }
 }

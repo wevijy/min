@@ -310,6 +310,7 @@ pub fn start(cfg: DiscoveryConfig, label: Arc<InterfaceLabel>) -> io::Result<Dis
     let (own_addr, address_task) = spawn_address_refresh(
         cfg.ifname.clone(),
         cfg.own_link_local,
+        cfg.ifindex,
         PEER_JOB_INTERVAL,
         label,
     );
