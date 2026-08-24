@@ -84,6 +84,27 @@ pub struct PeerTable {
     /// Отдельно от `last_self_echo`, потому что «ни разу» и «перестало» —
     /// разные диагнозы с разным лечением.
     carrier_lost: bool,
+    /// `IFACE-AUTO-CARRY-FOUR` п.1: молчание замечено, но ещё не доложено.
+    ///
+    /// Вердикт `Lost` выносится не по одному тику, а по двум подряд. Причина —
+    /// смена собственного link-local адреса: пока задача обновления её не
+    /// заметила, наши же датаграммы приходят с НОВОГО источника, фильтр
+    /// self-echo в `discovery::recv_loop` сверяет источник со СТАРЫМ значением
+    /// `watch`, эхо перестаёт узнаваться — и молчание тут выглядит ровно как
+    /// зарезанный firewall'ом multicast. Арифметика при рабочих константах:
+    /// молчание фиксируется через `MCAST_ECHO_TIMEOUT − ANNOUNCE_INTERVAL`
+    /// = 4.9 с после смены, а узнаваться эхо снова начинает через
+    /// `PEER_JOB_INTERVAL + латентность зонда + ANNOUNCE_INTERVAL` = 5.6 с при
+    /// латентности, принятой за ноль. Окно ложного вердикта — 0.7 с, и
+    /// попадает в него тик по фазе.
+    ///
+    /// Подтверждающий тик сдвигает доклад на `PEER_JOB_INTERVAL` вперёд: 8.9
+    /// против 5.6, запас 3.3 с вместо дефицита. Соотношение констант сторожит
+    /// `the_confirming_tick_is_what_makes_the_constants_add_up`.
+    ///
+    /// Цена — настоящая потеря несущей называется на один тик позже. Это
+    /// строка в логе, 4 с задержки ничего не стоят.
+    loss_suspected: bool,
     /// `NeverHeard` эмитится один раз, иначе он забил бы лог каждые 4 с.
     never_heard_reported: bool,
     /// Момент первого тика. Часов у модуля нет намеренно (весь смысл —
@@ -101,6 +122,7 @@ impl PeerTable {
             reverse_interval,
             last_self_echo: None,
             carrier_lost: false,
+            loss_suspected: false,
             never_heard_reported: false,
             first_tick_at: None,
             mcast_echo_timeout: super::group::MCAST_ECHO_TIMEOUT,
@@ -195,17 +217,32 @@ impl PeerTable {
 
         let silent = now.duration_since(last) > self.mcast_echo_timeout;
         match (silent, self.carrier_lost) {
+            // `IFACE-AUTO-CARRY-FOUR` п.1: первый молчаливый тик только
+            // подозревает. Эхо, пришедшее до следующего, подозрение снимает —
+            // и ровно так выглядит смена собственного адреса (см.
+            // `loss_suspected`).
+            (true, false) if !self.loss_suspected => {
+                self.loss_suspected = true;
+                None
+            }
             (true, false) => {
+                self.loss_suspected = false;
                 self.carrier_lost = true;
                 Some(CarrierEvent::Lost)
             }
+            // `loss_suspected` здесь заведомо `false`: единственный путь к
+            // `carrier_lost = true` — ветка выше, а она снимает подозрение в
+            // том же движении. Пара (подозреваем И потеряна) недостижима.
             (false, true) => {
                 self.carrier_lost = false;
                 Some(CarrierEvent::Recovered)
             }
             // Состояние не менялось — молчим. Событие на каждый тик забило бы
             // лог и сделало бы редкий настоящий переход незаметным.
-            _ => None,
+            _ => {
+                self.loss_suspected = false;
+                None
+            }
         }
     }
 
@@ -232,7 +269,7 @@ impl PeerTable {
 
 #[cfg(test)]
 mod tests {
-    use super::super::group::MCAST_ECHO_TIMEOUT;
+    use super::super::group::{ANNOUNCE_INTERVAL, MCAST_ECHO_TIMEOUT, PEER_JOB_INTERVAL};
     use super::*;
 
     fn alive(addr: &str, scope_id: u32, at: Instant) -> DiscoveryEvent {
@@ -282,7 +319,9 @@ mod tests {
 
         // И вот чего раньше не было: эхо услышано, значит несущая жива, и
         // через окно молчания это станет `Lost`, а не `NeverHeard`.
-        let out = table.tick(t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1));
+        let t_silent = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
+        assert_eq!(table.tick(t_silent).carrier, None, "первый тик подозревает");
+        let out = table.tick(t_silent + PEER_JOB_INTERVAL);
         assert_eq!(out.carrier, Some(CarrierEvent::Lost));
     }
 
@@ -316,7 +355,13 @@ mod tests {
         let t0 = Instant::now();
         table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
 
-        let t_lost = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
+        let t_silent = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
+        assert_eq!(
+            table.tick(t_silent).carrier,
+            None,
+            "первый молчаливый тик только подозревает"
+        );
+        let t_lost = t_silent + PEER_JOB_INTERVAL;
         assert_eq!(table.tick(t_lost).carrier, Some(CarrierEvent::Lost));
         // Состояние не менялось — второго события быть не должно.
         assert_eq!(
@@ -346,6 +391,189 @@ mod tests {
                 "несущая жива на тике {i}, жаловаться не на что"
             );
         }
+    }
+
+    /// `IFACE-AUTO-CARRY-FOUR` п.1, та самая сцена. Сменился собственный
+    /// link-local адрес — своё эхо перестало узнаваться, потом снова начало.
+    /// Числа взяты по худшей фазе, а не от балды:
+    ///
+    /// * эхо в 0, смена адреса в 1.6 (эхо состарилось на `ANNOUNCE_INTERVAL`)
+    /// * тик в 6.6 — молчание уже больше `MCAST_ECHO_TIMEOUT`, и это ЛОЖЬ:
+    ///   несущая цела, у нас просто другой адрес
+    /// * эхо снова узнаётся в 7.2 = 1.6 + `PEER_JOB_INTERVAL` +
+    ///   `ANNOUNCE_INTERVAL` (задача обновления заметила, анонс ушёл с новым
+    ///   токеном)
+    /// * подтверждающий тик в 10.6 видит эхо возрастом 3.4 с — жаловаться не
+    ///   на что
+    ///
+    /// Снять подтверждение — тик в 6.6 доложит `Lost`, и человек уйдёт искать
+    /// firewall, которого нет.
+    #[test]
+    fn an_address_change_does_not_read_as_a_lost_carrier() {
+        let mut table = PeerTable::with_default_timings();
+        let t0 = Instant::now();
+        table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+
+        let suspect_at = t0 + Duration::from_millis(6600);
+        assert!(
+            suspect_at.duration_since(t0) > MCAST_ECHO_TIMEOUT,
+            "сцена обязана ДОХОДИТЬ до шва: без этого тест зелен по недосмотру"
+        );
+        assert_eq!(
+            table.tick(suspect_at).carrier,
+            None,
+            "молчание замечено, но адрес мог смениться — доклад преждевременен"
+        );
+
+        // Задача обновления заметила смену, анонс ушёл с новым токеном, эхо
+        // снова узнаётся.
+        let echo_back = t0 + Duration::from_millis(7200);
+        table.apply_event(DiscoveryEvent::SelfEcho { at: echo_back });
+
+        assert_eq!(
+            table.tick(suspect_at + PEER_JOB_INTERVAL).carrier,
+            None,
+            "эхо вернулось до подтверждения — несущая не терялась"
+        );
+    }
+
+    /// Контрольная рука к предыдущей: та же сцена, но эхо НЕ возвращается.
+    /// Без неё «подтверждение», которое не докладывает никогда, был бы
+    /// неотличим от правильного.
+    #[test]
+    fn a_carrier_that_stays_silent_is_still_reported_one_tick_later() {
+        let mut table = PeerTable::with_default_timings();
+        let t0 = Instant::now();
+        table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+
+        let suspect_at = t0 + Duration::from_millis(6600);
+        assert_eq!(table.tick(suspect_at).carrier, None);
+        assert_eq!(
+            table.tick(suspect_at + PEER_JOB_INTERVAL).carrier,
+            Some(CarrierEvent::Lost),
+            "эхо так и не вернулось — это настоящая потеря, её обязаны назвать"
+        );
+    }
+
+    /// Подозрение не имеет права накапливаться. Иначе после первой же потери
+    /// и восстановления следующая доложится с ОДНОГО тика — то есть ровно тем
+    /// дефектом, который мы чиним, только через раз.
+    #[test]
+    fn the_suspicion_does_not_survive_a_recovery() {
+        let mut table = PeerTable::with_default_timings();
+        let t0 = Instant::now();
+        table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+
+        let first = t0 + Duration::from_millis(6600);
+        assert_eq!(table.tick(first).carrier, None);
+        assert_eq!(
+            table.tick(first + PEER_JOB_INTERVAL).carrier,
+            Some(CarrierEvent::Lost)
+        );
+
+        let back = first + Duration::from_secs(20);
+        table.apply_event(DiscoveryEvent::SelfEcho { at: back });
+        assert_eq!(table.tick(back).carrier, Some(CarrierEvent::Recovered));
+
+        // Вторая потеря обязана снова стоить двух тиков.
+        let second = back + MCAST_ECHO_TIMEOUT + Duration::from_millis(100);
+        assert_eq!(
+            table.tick(second).carrier,
+            None,
+            "подозрение пережило восстановление — второй раз доложили с одного тика"
+        );
+        assert_eq!(
+            table.tick(second + PEER_JOB_INTERVAL).carrier,
+            Some(CarrierEvent::Lost)
+        );
+    }
+
+    /// Вторая половина той же пары, и её отсутствие поймал контрфакт: рука
+    /// «подозрение не снимается вернувшимся эхом» проходила приёмку зелёной.
+    /// Путь через `Lost → Recovered` был покрыт, путь «подозревали, эхо
+    /// вернулось» — нет, а состояние после него ровно то же: подозрение,
+    /// оставшееся жить. Следующее молчание тогда докладывается с ОДНОГО тика,
+    /// то есть чинимый дефект возвращается через раз.
+    #[test]
+    fn the_suspicion_does_not_survive_a_returning_echo() {
+        let mut table = PeerTable::with_default_timings();
+        let t0 = Instant::now();
+        table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+
+        // Смена адреса: подозрение возникло и было снято вернувшимся эхом.
+        assert_eq!(table.tick(t0 + Duration::from_millis(6600)).carrier, None);
+        let echo_back = t0 + Duration::from_millis(7200);
+        table.apply_event(DiscoveryEvent::SelfEcho { at: echo_back });
+        assert_eq!(table.tick(t0 + Duration::from_millis(10600)).carrier, None);
+
+        // А теперь несущая теряется по-настоящему — и это снова стоит двух тиков.
+        let silent = echo_back + MCAST_ECHO_TIMEOUT + Duration::from_millis(100);
+        assert_eq!(
+            table.tick(silent).carrier,
+            None,
+            "подозрение пережило снятие — следующее молчание доложено с одного тика"
+        );
+        assert_eq!(
+            table.tick(silent + PEER_JOB_INTERVAL).carrier,
+            Some(CarrierEvent::Lost)
+        );
+    }
+
+    /// Трипвайр на КОНСТАНТЫ, а не на механизм.
+    ///
+    /// Сцена выше проверяет поведение при сегодняшних числах. Но подтверждение
+    /// спасает не «всегда», а пока держится соотношение, и держится оно с
+    /// запасом 3.3 с, который нигде больше не записан. Числа здесь литералами
+    /// НАМЕРЕННО: привязка по именам констант следовала бы за их подкруткой и
+    /// от неё не покраснела бы — это тот же класс, что «страж сторожит не ту
+    /// пару».
+    ///
+    /// Что чинить, если покраснело: пересчитать неравенство и, если запас ушёл
+    /// в минус, добавить второй подтверждающий тик — не править число здесь.
+    #[test]
+    fn the_confirming_tick_is_what_makes_the_constants_add_up() {
+        assert_eq!(MCAST_ECHO_TIMEOUT, Duration::from_millis(6500));
+        assert_eq!(ANNOUNCE_INTERVAL, Duration::from_millis(1600));
+        assert_eq!(PEER_JOB_INTERVAL, Duration::from_secs(4));
+
+        // Латентность зонда адреса. Стоит слагаемым НЕ для красоты: тикер в
+        // `spawn_address_refresh` — `MissedTickBehavior::Delay`, а сам зонд
+        // netlink round-trip через `spawn_blocking`, так что граница
+        // обнаружения нового адреса = интервал ПЛЮС это. Значение принято за
+        // ноль, и это ДОПУЩЕНИЕ, а не измерение: netlink на живой машине
+        // отвечает за доли миллисекунды, но под нагрузкой пул blocking-потоков
+        // может задержать вызов надолго. Запас ниже — разность с этим членом,
+        // а не константа; зонд, отстающий дольше запаса, вернёт ложный `Lost`
+        // — тот же дефект, только реже и невоспроизводимо.
+        let probe_latency_assumed = Duration::ZERO;
+
+        // Когда молчание будет замечено после смены адреса.
+        let noticed = MCAST_ECHO_TIMEOUT - ANNOUNCE_INTERVAL;
+        // Когда эхо снова начнёт узнаваться: зонд адреса + анонс новым токеном.
+        let recovered = PEER_JOB_INTERVAL + probe_latency_assumed + ANNOUNCE_INTERVAL;
+        // Один подтверждающий тик peer_jobs.
+        let confirm_delay = PEER_JOB_INTERVAL;
+
+        assert!(
+            noticed + confirm_delay >= recovered,
+            "подтверждение больше не покрывает окно смены адреса: замечаем в \
+             {noticed:?}, докладываем через {confirm_delay:?}, а эхо возвращается \
+             только в {recovered:?}"
+        );
+        assert!(
+            noticed < recovered,
+            "без подтверждения доклад приходится на {noticed:?}, а эхо возвращается \
+             в {recovered:?} — ровно тот дефект, ради которого подтверждение и есть"
+        );
+
+        // Запас назван числом, а не словом: следующий читатель обязан видеть,
+        // сколько именно у него есть и с чем он это делит.
+        let slack = (noticed + confirm_delay) - recovered;
+        assert_eq!(
+            slack,
+            Duration::from_millis(3300),
+            "запас изменился — пересчитать допущение о латентности зонда"
+        );
     }
 
     #[test]
