@@ -215,7 +215,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 27;
+pub const LATEST_SCHEMA_VERSION: i64 = 28;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -382,6 +382,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("migrations/0026_propagation_transient_id_cutover.sql"),
     ),
     (27, include_str!("migrations/0027_hold_spools.sql")),
+    (28, include_str!("migrations/0028_outbox_waiting_peer.sql")),
 ];
 
 impl Store {

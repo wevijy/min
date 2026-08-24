@@ -45,6 +45,23 @@ class StatusMappingTest {
         )
     }
 
+    /**
+     * OFFLINE-WAIT-NOT-DURABLE: «ждём адресата», поднятое ИЗ БАЗЫ.
+     *
+     * Значение то же, что у живого `SendStatus.WaitingForPeer`, и это
+     * проверяется намеренно: пузырь после рестарта обязан выглядеть ровно
+     * так же, как до него. Разойдись эти два пути — дефект вернулся бы в
+     * виде «после перезапуска значок другой», что читается как новая ошибка,
+     * а не как та же самая.
+     */
+    @Test
+    fun waiting_for_peer_from_the_database_maps_to_the_live_value() {
+        assertEquals(
+            MsgStatus.WAITING,
+            mapStatus(FfiMsgStatus.WAITING_FOR_PEER),
+        )
+    }
+
     @Test
     fun every_ffi_variant_is_covered() {
         // when() в mapStatus exhaustive — упадёт компиляцией при новом
@@ -59,6 +76,9 @@ class StatusMappingTest {
         // Пятый вариант — `Local` (заметка «Избранного», единица 12).
         // Шестой — `AwaitingTransport` (написано при выключенных транспортах,
         // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`).
-        assertEquals(6, FfiMsgStatus.entries.size)
+        // Седьмой — `WaitingForPeer` (адресат недостижим, сдать письмо
+        // некому; `OFFLINE-WAIT-NOT-DURABLE`). Литерал ниже — трипвайр, а не
+        // счёт: он сработал на этом варианте ровно как задуман.
+        assertEquals(7, FfiMsgStatus.entries.size)
     }
 }

@@ -2654,9 +2654,15 @@ internal fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
     // доставки не было, и пузырь обязан промолчать (см. Bubble).
     uniffi.min_ffi.MsgStatus.LOCAL -> MsgStatus.LOCAL
     // SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: написано при выключенных
-    // транспортах, ждёт их включения. В отличие от WAITING — переживает
-    // рестарт, потому что это статус строки в БД, а не живое событие.
+    // транспортах, ждёт их включения. Статус строки в БД, а не живое событие.
     uniffi.min_ffi.MsgStatus.AWAITING_TRANSPORT -> MsgStatus.AWAITING_TRANSPORT
+    // OFFLINE-WAIT-NOT-DURABLE: адресат недостижим, сдать письмо некому.
+    // То же значение, что у живого SendStatus.WaitingForPeer выше, и это
+    // намеренно: рисуется оно одинаково, а разница была только в том, что
+    // живое событие рестарт не переживало. Теперь переживает — оговорка
+    // «в отличие от WAITING» стояла здесь до этой правки и была верна ровно
+    // до неё.
+    uniffi.min_ffi.MsgStatus.WAITING_FOR_PEER -> MsgStatus.WAITING
 }
 
 /**

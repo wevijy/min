@@ -35,7 +35,7 @@ const OUTBOX_COLS: &str = "id, dest_hash, payload, status, attempts, created_at_
     next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, \
     read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, \
     reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, \
-    file_name, file_bytes, expires_at_ms";
+    file_name, file_bytes, expires_at_ms, waiting_peer_since_ms";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -186,6 +186,18 @@ pub struct OutboxEntry {
     /// wire (иначе у сообщения сменился бы хэш, а у адресата пропал бы срок
     /// жизни). `None` в lite-выборке и в claim_due — там он не нужен.
     pub expires_at_ms: Option<i64>,
+    /// `OFFLINE-WAIT-NOT-DURABLE`: момент, когда офлайн-плечо ПЕРВЫЙ раз
+    /// отказалось собрать hand-off для этой строки («адресат недостижим, и
+    /// сдать письмо некому»). `None` = такого отказа не было.
+    ///
+    /// Читать его в отрыве от [`Self::status`] нельзя, и это не оговорка, а
+    /// конструкция: отметка НЕ снимается при переходе строки в терминальное
+    /// состояние. Доставленная строка вправе унести с собой непустую
+    /// отметку — именно поэтому «ждём адресата» выводится из ПАРЫ (статус не
+    /// терминален И отметка есть), а не из одной отметки. Единственный
+    /// переход, обязанный снять её на месте, — «hand-off теперь собирается»,
+    /// и он ровно один.
+    pub waiting_peer_since_ms: Option<i64>,
 }
 
 /// PROD-STORE-TX: аргументы [`Store::outbox_insert_full`] (RORO; одним вызовом
@@ -1066,6 +1078,12 @@ impl Store {
                 image_size: None,
                 file_size: None,
                 expires_at_ms: None,
+                // Отметку НЕ снимаем на взятии попытки, хотя соблазн есть.
+                // Снятие здесь дало бы окно между «попытка началась» и
+                // «офлайн-плечо снова отказало» — короткое, но того же рода
+                // враньё, что и чинит слайс. Снимает её ровно один переход:
+                // hand-off собрался (`outbox_clear_waiting_peer`).
+                waiting_peer_since_ms: raw.waiting_peer_since_ms,
             });
         }
         tx.commit()?;
@@ -1222,7 +1240,7 @@ impl Store {
             // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — см. `outbox_list`.
             let mut stmt = self.conn.prepare(
                 "SELECT * FROM ( \
-                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_type, file_name, length(image_bytes), length(file_bytes) \
+                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_type, file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms \
                  FROM outbox \
                  WHERE content IS NOT NULL \
                  ORDER BY created_at_ms DESC, id DESC \
@@ -1235,6 +1253,35 @@ impl Store {
             rows
         };
         self.finalize_outbox_rows(raws)
+    }
+
+    /// `OFFLINE-WAIT-NOT-DURABLE`: отметить строку как ждущую адресата.
+    ///
+    /// Идемпотентна и НЕ переписывает уже стоящую отметку (`IS NULL` в
+    /// `WHERE`): офлайн-плечо отказывает на каждом тике, и перезапись
+    /// превращала бы «ждём с 14:03» в «ждём с сейчас» — то есть в
+    /// «ждём нисколько», навсегда.
+    pub fn outbox_mark_waiting_peer(&self, id: i64, now_ms: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET waiting_peer_since_ms = ?1              WHERE id = ?2 AND waiting_peer_since_ms IS NULL",
+            params![now_ms, id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// `OFFLINE-WAIT-NOT-DURABLE`: снять отметку ожидания.
+    ///
+    /// Единственный переход, который обязан её снять, — «hand-off теперь
+    /// собирается»: строка остаётся нетерминальной, поэтому оставленная
+    /// отметка продолжила бы говорить «ждём адресата» у письма, которое уже
+    /// поехало. Все прочие выходы из ожидания терминальны, и их отсекает
+    /// чтение по ПАРЕ (статус + отметка), а не эта функция.
+    pub fn outbox_clear_waiting_peer(&self, id: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET waiting_peer_since_ms = NULL WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(n > 0)
     }
 
     /// PROD-ANDROID-ATTACH-RAM: лениво загрузить байты вложения ОДНОЙ outbox-
@@ -1359,6 +1406,7 @@ impl Store {
                 image_size,
                 file_size,
                 expires_at_ms: raw.expires_at_ms,
+                waiting_peer_since_ms: raw.waiting_peer_since_ms,
             },
             pl || cl || tl || ql,
         ))
@@ -1444,6 +1492,8 @@ struct RawOutbox {
     /// чтобы повтор отправки мог восстановить исходный `ttl_secs` и собрать
     /// байт-идентичный wire.
     expires_at_ms: Option<i64>,
+    /// `OFFLINE-WAIT-NOT-DURABLE`: см. [`OutboxEntry::waiting_peer_since_ms`].
+    waiting_peer_since_ms: Option<i64>,
 }
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -1492,6 +1542,7 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         image_size: None,
         file_size: None,
         expires_at_ms: row.get(25)?,
+        waiting_peer_since_ms: row.get(26)?,
     })
 }
 
@@ -1500,7 +1551,7 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
 /// `length(...)` в `image_size`/`file_size`. `file_name`/`image_type`/
 /// `payload`/`content` остаются (малые либо требуются для decrypt/migrate).
 /// Колонки 0..20 идентичны `row_to_raw`; 21=image_type, 22=file_name,
-/// 23=length(image_bytes), 24=length(file_bytes).
+/// 23=length(image_bytes), 24=length(file_bytes), 25=waiting_peer_since_ms.
 fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
     let dest_blob: Vec<u8> = row.get(1)?;
     let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
@@ -1549,6 +1600,9 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         // Lite-путь обслуживает список истории — срок истечения ему не нужен
         // (его читает только повтор отправки, а тот идёт полным `outbox_get`).
         expires_at_ms: None,
+        // А эта отметка lite-пути НУЖНА: именно он обслуживает историю чата,
+        // ради пузыря которой колонка и заведена.
+        waiting_peer_since_ms: row.get(25)?,
     })
 }
 

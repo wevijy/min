@@ -883,6 +883,19 @@ pub enum MsgStatus {
     /// запущен. Не `Failed`: письмо живо и уедет само, как только появится
     /// хоть один транспорт.
     AwaitingTransport,
+    /// `OFFLINE-WAIT-NOT-DURABLE`: адресат недостижим, и сдать письмо
+    /// некому — ни пре-ключа, ни propagation-ноды. Зеркало живого
+    /// [`SendStatus::WaitingForPeer`], но поднятое из БД, а не из события.
+    ///
+    /// Заведено потому, что до него это состояние существовало ТОЛЬКО в
+    /// живом событии: история чата собирается из `outbox`, где ждущая строка
+    /// неотличима от отправляемой (обе `in_flight`), и после рестарта пузырь
+    /// показывал «отправляется» весь остаток backoff'а — до часа.
+    ///
+    /// Выводится из ПАРЫ (статус не терминален И `waiting_peer_since_ms`
+    /// стоит), а не из одной отметки: доставленная строка вправе унести
+    /// отметку с собой, и чтение по одной колонке соврало бы у неё.
+    WaitingForPeer,
 }
 
 /// F5-group-history-ffi: одна строка истории группы из `group_inbox`
@@ -992,9 +1005,19 @@ pub struct AttachmentBlob {
 
 /// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet и
 /// delivered_lxmf схлопываются в Delivered (как live-receipt в NodeViewModel).
-fn map_status(s: min_store::outbox::Status) -> MsgStatus {
+///
+/// `OFFLINE-WAIT-NOT-DURABLE`: берёт ПАРУ, а не один статус. «Ждём адресата»
+/// в `outbox.status` не записано и записано быть не может — строка при этом
+/// честно `in_flight`/`pending`; отличает её отметка `waiting_peer_since_ms`.
+/// Пара обязательна в обе стороны: без статуса доставленная строка с
+/// оставшейся отметкой заявила бы ожидание, без отметки ждущая неотличима от
+/// отправляемой — то есть ровно исходный дефект.
+fn map_status(s: min_store::outbox::Status, waiting_peer_since_ms: Option<i64>) -> MsgStatus {
     use min_store::outbox::Status;
     match s {
+        Status::Pending | Status::InFlight if waiting_peer_since_ms.is_some() => {
+            MsgStatus::WaitingForPeer
+        }
         Status::Pending | Status::InFlight => MsgStatus::Sending,
         Status::DeliveredPacket | Status::DeliveredLxmf => MsgStatus::Delivered,
         Status::StoredOnNode => MsgStatus::StoredOnNode,
@@ -3150,7 +3173,7 @@ impl NodeApi {
                 text: String::from_utf8_lossy(&content).into_owned(),
                 title: e.title.map(|t| String::from_utf8_lossy(&t).into_owned()),
                 timestamp_ms: e.created_at_ms,
-                status: map_status(e.status),
+                status: map_status(e.status, e.waiting_peer_since_ms),
                 send_id: e.send_id,
                 verified: true,
                 read: true,
@@ -5463,5 +5486,52 @@ mod roster_dest_hash_tests {
             min_identity::CORE_PUBLIC_LEN * 2,
         );
         assert!(wire_member_identity_hex("aabb").is_err());
+    }
+}
+
+#[cfg(test)]
+mod waiting_peer_pair_tests {
+    //! `OFFLINE-WAIT-NOT-DURABLE`: чтение по ПАРЕ (статус + отметка).
+    //!
+    //! Отметка `waiting_peer_since_ms` снимается ровно на одном переходе —
+    //! hand-off собрался. На терминальных выходах (доставлено, легло на ноду,
+    //! умерло) её никто не чистит: лишний UPDATE на каждом успехе стоил бы
+    //! дороже, чем условие в одной функции. Значит, статус без отметки лжёт
+    //! так же, как отметка без статуса, и обе половины нужны здесь.
+    use super::*;
+    use min_store::outbox::Status;
+
+    #[test]
+    fn a_waiting_row_is_told_apart_from_a_sending_one() {
+        // Собственно дефект: обе строки `in_flight`, различает только отметка.
+        assert_eq!(map_status(Status::InFlight, None), MsgStatus::Sending);
+        assert_eq!(
+            map_status(Status::InFlight, Some(1)),
+            MsgStatus::WaitingForPeer
+        );
+        // `pending` — та же пара по ту сторону тика очереди.
+        assert_eq!(map_status(Status::Pending, None), MsgStatus::Sending);
+        assert_eq!(
+            map_status(Status::Pending, Some(1)),
+            MsgStatus::WaitingForPeer
+        );
+    }
+
+    #[test]
+    fn a_stale_mark_never_outvotes_a_terminal_status() {
+        // Именно этот случай наступает в реальности: письмо ждало адресата,
+        // потом доехало, а отметка осталась лежать.
+        for terminal in [
+            Status::DeliveredPacket,
+            Status::DeliveredLxmf,
+            Status::StoredOnNode,
+            Status::Dead,
+        ] {
+            assert_eq!(
+                map_status(terminal, Some(1)),
+                map_status(terminal, None),
+                "отметка пережила терминальный статус и перебила его"
+            );
+        }
     }
 }
