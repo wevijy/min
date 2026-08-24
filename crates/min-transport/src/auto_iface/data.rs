@@ -445,15 +445,17 @@ mod tests {
 
         // Ждём, пока цикл досчитает, а не спим наугад: иначе «не досчитал» и
         // «не считает вовсе» были бы одним наблюдением.
+        // Счёт снимается ПЕРЕД проверкой дедлайна, а не только внутри цикла:
+        // иначе истёкший к первой же проверке дедлайн доложил бы ноль, ничего
+        // не прочитав, — та же неразличимость, только на один уровень глубже.
         let deadline = tokio::time::Instant::now() + COUNT_DEADLINE;
-        let mut counted = 0;
-        while tokio::time::Instant::now() < deadline {
-            counted = drops.count(DataDrop::IfacMismatch) + drops.count(DataDrop::Unparseable);
-            if counted >= frames {
-                break;
+        let counted = loop {
+            let counted = drops.count(DataDrop::IfacMismatch) + drops.count(DataDrop::Unparseable);
+            if counted >= frames || tokio::time::Instant::now() >= deadline {
+                break counted;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        };
         task.abort();
 
         // `IFAC-DROP-TEST-DEADLINE-INDISTINGUISHABLE`: выход по счёту и выход
