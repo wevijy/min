@@ -2657,6 +2657,31 @@ pub struct Metrics {
     /// бывает», а не как «различить нечем»
     /// (`feedback_no_instrument_reads_as_coverage`).
     pub offline_seal_no_prekey: AtomicU64,
+    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: остальные четыре причины
+    /// отказа офлайн-плеча, каждая своим числом.
+    ///
+    /// Считал их до этого никто. Врал при этом счётчик выше: его ноль читается
+    /// как «плечо не отказывало», хотя отказать оно умеет пятью способами, и на
+    /// свежей установке стоит вовсе не пре-ключ, а [`Self::offline_seal_no_node`].
+    ///
+    /// **Считается ПЕРВАЯ блокирующая причина, а не все отсутствующие
+    /// пререквизиты.** `offline_target` — линейная цепочка `?`: один вход
+    /// уходит ровно в один вариант (сумма пяти равна числу отказов без
+    /// остатка), но ранний пререквизит МАСКИРУЕТ поздние. На руке без ноды
+    /// `offline_seal_no_prekey == 0` даже когда пре-ключа тоже нет, и читать
+    /// этот ноль как «с пре-ключами порядок» нельзя.
+    ///
+    /// С [`Self::offline_wait_surfaced`] сумма пяти сходиться НЕ обязана, и
+    /// расхождение — не дефект: наружу «письмо ждёт адресата» выдаёт только
+    /// delivery-тик, а отказ на истечении establish-TTL считается здесь и
+    /// молчит снаружи. Сумма пяти ≥ того числа.
+    pub offline_seal_no_node: AtomicU64,
+    /// См. [`Self::offline_seal_no_node`].
+    pub offline_seal_node_unreachable: AtomicU64,
+    /// См. [`Self::offline_seal_no_node`].
+    pub offline_seal_node_declines: AtomicU64,
+    /// См. [`Self::offline_seal_no_node`].
+    pub offline_seal_recipient_unknown: AtomicU64,
     /// `PREKEY-NO-USER-SURFACE`: сколько раз наружу ушло «письмо ждёт
     /// адресата» (`SendStatus::WaitingForPeer`).
     ///
@@ -2840,6 +2865,14 @@ impl Metrics {
             resource_tx_started: self.resource_tx_started.load(Ordering::Relaxed),
             resource_tx_readvertised: self.resource_tx_readvertised.load(Ordering::Relaxed),
             offline_seal_no_prekey: self.offline_seal_no_prekey.load(Ordering::Relaxed),
+            offline_seal_no_node: self.offline_seal_no_node.load(Ordering::Relaxed),
+            offline_seal_node_unreachable: self
+                .offline_seal_node_unreachable
+                .load(Ordering::Relaxed),
+            offline_seal_node_declines: self.offline_seal_node_declines.load(Ordering::Relaxed),
+            offline_seal_recipient_unknown: self
+                .offline_seal_recipient_unknown
+                .load(Ordering::Relaxed),
             offline_wait_surfaced: self.offline_wait_surfaced.load(Ordering::Relaxed),
             opportunistic_dropped_overflow: self
                 .opportunistic_dropped_overflow
@@ -2924,6 +2957,17 @@ pub struct MetricsSnapshot {
     pub resource_tx_readvertised: u64,
     /// `BUNDLE-B-LAZY-PULL` (см. одноимённое поле [`Metrics`]).
     pub offline_seal_no_prekey: u64,
+    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY` (см. одноимённые поля
+    /// [`Metrics`]). Инвариант: сумма пяти равна числу отказов плеча, и на
+    /// одном отказе ненулевой ровно один — причина считается ПЕРВАЯ
+    /// блокирующая.
+    pub offline_seal_no_node: u64,
+    /// См. [`Self::offline_seal_no_node`].
+    pub offline_seal_node_unreachable: u64,
+    /// См. [`Self::offline_seal_no_node`].
+    pub offline_seal_node_declines: u64,
+    /// См. [`Self::offline_seal_no_node`].
+    pub offline_seal_recipient_unknown: u64,
     pub offline_wait_surfaced: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_overflow: u64,
@@ -3153,13 +3197,26 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `SIM-FIND-13-S3`: подтяжка доехала — ключи проверены и привязаны.
-    /// `BUNDLE-B-LAZY-PULL`: офлайн-конверт не собрался из-за отсутствия
-    /// пре-ключа адресата — и только из-за него.
-    pub fn note_offline_seal_no_prekey(&self) {
-        self.metrics
-            .offline_seal_no_prekey
-            .fetch_add(1, Ordering::Relaxed);
+    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: офлайн-плечо не собралось —
+    /// записать ПРИЧИНУ.
+    ///
+    /// Один метод на все пять намеренно, а не пять методов: вызывающих у
+    /// `offline_target` двое (истечение establish-TTL и delivery-тик), и
+    /// разложение, собранное на каждом из них отдельно, разъехалось бы на
+    /// первой новой причине — ровно как разъехались бы две копии самого
+    /// `offline_target`, о чём сказано в его доке.
+    ///
+    /// `pub(crate)`, а не `pub`: [`OfflineDecline`] — внутренний тип узла, и
+    /// снаружи причина отказа читается из снапшота числами, а не вариантом.
+    pub(crate) fn note_offline_decline(&self, why: OfflineDecline) {
+        let field = match why {
+            OfflineDecline::NoNode => &self.metrics.offline_seal_no_node,
+            OfflineDecline::NodeUnreachable => &self.metrics.offline_seal_node_unreachable,
+            OfflineDecline::NodeDeclines => &self.metrics.offline_seal_node_declines,
+            OfflineDecline::RecipientUnknown => &self.metrics.offline_seal_recipient_unknown,
+            OfflineDecline::NoPrekey => &self.metrics.offline_seal_no_prekey,
+        };
+        field.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn note_pq_bundle_pull_bound(&self) {
@@ -5587,18 +5644,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     // Известен статич. ML-KEM пре-ключ + настроена propagation-
                     // нода? → PQ офлайн-конверт на ноду (fail-closed PQ, НЕ
                     // classic opportunistic).
-                    let target = offline_target(dest, &path_table, &store, &config.propagation);
+                    let target =
+                        offline_target(dest, &path_table, &store, &config.propagation, &events_tx);
                     // `BUNDLE-B-LAZY-PULL`: отказ офлайн-плеча теперь
                     // НАЗВАН. Раньше все причины схлопывались в `None`
                     // и наружу выходил один `debug!` «establish не
                     // успел» — по нему нельзя было отличить «ноды нет»
                     // от «пре-ключа нет», а лечения у них разные.
                     if let Err(why) = target.as_ref() {
-                        if *why == OfflineDecline::NoPrekey {
-                            if let Some(sink) = events_tx.as_ref() {
-                                sink.note_offline_seal_no_prekey();
-                            }
-                        }
                         info!(
                             peer = %hex::encode(dest),
                             reason = why.as_str(),
@@ -9877,16 +9930,17 @@ async fn delivery_tick<T: Transport>(
         {
             // Читаем всё до `.await` (Store не `Sync`); обе функции отдают
             // owned-данные.
-            let target = offline_target(row.dest_hash, path_table, &store, propagation_cfg);
+            let target = offline_target(
+                row.dest_hash,
+                path_table,
+                &store,
+                propagation_cfg,
+                events_tx,
+            );
             if let Err(why) = &target {
                 // `BUNDLE-B-LAZY-PULL`: тот же различитель, что и на
                 // establish-таймауте. `debug!`, а не `info!`: сюда мы попадаем
                 // на КАЖДОМ delivery-тике, пока строка жива.
-                if *why == OfflineDecline::NoPrekey {
-                    if let Some(sink) = events_tx.as_ref() {
-                        sink.note_offline_seal_no_prekey();
-                    }
-                }
                 tracing::debug!(
                     outbox_id = row.id,
                     peer = %hex::encode(row.dest_hash),
@@ -13200,7 +13254,7 @@ struct OfflineTarget {
 /// Нерасщеплённый счётчик не отвечает ни на один из двух вопросов
 /// (`feedback_split_the_counter_before_reading_code`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OfflineDecline {
+pub(crate) enum OfflineDecline {
     /// Propagation-нода не настроена либо совпала с адресатом.
     NoNode,
     /// Нода настроена, но пути к ней сейчас нет.
@@ -13239,6 +13293,27 @@ impl OfflineDecline {
 /// `known_dest_prekey` (P3-C.1). `Err` = запечатать нечем либо заливать
 /// некуда: caller обязан оставить сообщение на прямом пути, а не терять.
 fn offline_target(
+    dest: [u8; ADDRESS_LEN],
+    path_table: &PathTable,
+    store: &min_store::Store,
+    propagation_cfg: &crate::config::PropagationConfig,
+    events_tx: &Option<EventSink>,
+) -> Result<OfflineTarget, OfflineDecline> {
+    let out = offline_target_inner(dest, path_table, store, propagation_cfg);
+    // `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: считаем ЗДЕСЬ, а не у
+    // вызывающих. Причина ровно та же, по которой сам подбор пререквизитов
+    // живёт в одной функции (см. док выше): вызывающих двое, и счёт,
+    // расставленный по ним, забывается на третьем. Так «каждый отказ
+    // посчитан» — свойство конструкции, а не соглашения.
+    if let Err(why) = &out {
+        if let Some(sink) = events_tx.as_ref() {
+            sink.note_offline_decline(*why);
+        }
+    }
+    out
+}
+
+fn offline_target_inner(
     dest: [u8; ADDRESS_LEN],
     path_table: &PathTable,
     store: &min_store::Store,
@@ -17655,7 +17730,7 @@ mod tests {
             entry(crate::pn_announce::encode(false, 1, 10, "c")),
         );
         assert_eq!(
-            offline_target(peer_dest, &off, &store, &cfg).unwrap_err(),
+            offline_target(peer_dest, &off, &store, &cfg, &None).unwrap_err(),
             OfflineDecline::NodeDeclines,
             "узел сказал, что не пропагирует — заливать туда нечего"
         );
@@ -17687,8 +17762,119 @@ mod tests {
             },
         );
         assert_eq!(
-            offline_target(peer_dest, &on, &store, &cfg).unwrap_err(),
+            offline_target(peer_dest, &on, &store, &cfg, &None).unwrap_err(),
             OfflineDecline::NoPrekey
+        );
+    }
+
+    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: **все пять причин достижимы,
+    /// и ни один вход не уходит в две.**
+    ///
+    /// Барьер к разложенному счётчику. Сцена `offline_wait_user_surface`
+    /// меряет то же самое живым узлом, но по одной руке на прогон; здесь
+    /// таблица целиком, и стоит она миллисекунды.
+    ///
+    /// Вторая половина теста — про то, что разложение отвечает НЕ на тот
+    /// вопрос, на который его тянет прочитать. `offline_target` — линейная
+    /// цепочка `?`, поэтому классифицируется ПЕРВЫЙ непройденный пререквизит,
+    /// а поздние маскируются. Ноль в клетке значит «до этой проверки не
+    /// дошли», а не «этот пререквизит в порядке».
+    #[test]
+    fn every_decline_reason_is_reachable_and_the_first_one_wins() {
+        use super::{offline_target, OfflineDecline};
+        use min_identity::{Destination, PrivateIdentity};
+        use min_path::{PathEntry, PathTable};
+
+        let node = PrivateIdentity::generate();
+        let peer = PrivateIdentity::generate();
+        let node_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"])
+            .unwrap()
+            .hash;
+        let peer_dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let store = min_store::Store::open_in_memory().unwrap();
+
+        let no_node = crate::config::PropagationConfig::default();
+        let with_node = crate::config::PropagationConfig {
+            node_dest_hex: Some(hex::encode(node_prop)),
+            ..Default::default()
+        };
+        let seed = |table: &mut PathTable, hash, id: min_identity::PublicIdentity, app_data| {
+            table.seed(
+                hash,
+                PathEntry {
+                    public_identity: id,
+                    hops: 0,
+                    transport_id: None,
+                    app_data,
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+        };
+
+        // (1) Ноды в конфиге нет — дефолт свежей установки.
+        assert_eq!(
+            offline_target(peer_dest, &PathTable::new(), &store, &no_node, &None).unwrap_err(),
+            OfflineDecline::NoNode
+        );
+
+        // (2) Нода названа, но её визитки мы не слышали.
+        assert_eq!(
+            offline_target(peer_dest, &PathTable::new(), &store, &with_node, &None).unwrap_err(),
+            OfflineDecline::NodeUnreachable
+        );
+
+        // (3) Слышали, и она сказала «почту не храню».
+        let mut declines = PathTable::new();
+        seed(
+            &mut declines,
+            node_prop,
+            node.public(),
+            crate::pn_announce::encode(false, 1, 10, "c"),
+        );
+        assert_eq!(
+            offline_target(peer_dest, &declines, &store, &with_node, &None).unwrap_err(),
+            OfflineDecline::NodeDeclines
+        );
+
+        // (4) Нода в порядке, а об адресате не известно ключей. Пустой
+        // `app_data` = визитки PN нет вовсе; проверку «не пропагирует» это
+        // проходит, и отказ обязан наступить дальше по цепочке.
+        let mut node_ok = PathTable::new();
+        seed(&mut node_ok, node_prop, node.public(), Vec::new());
+        assert_eq!(
+            offline_target(peer_dest, &node_ok, &store, &with_node, &None).unwrap_err(),
+            OfflineDecline::RecipientUnknown
+        );
+
+        // (5) Адресат известен, пре-ключа нет.
+        let mut known = PathTable::new();
+        seed(&mut known, node_prop, node.public(), Vec::new());
+        seed(&mut known, peer_dest, peer.public(), Vec::new());
+        assert_eq!(
+            offline_target(peer_dest, &known, &store, &with_node, &None).unwrap_err(),
+            OfflineDecline::NoPrekey
+        );
+
+        // --- Маскирование: у входа отсутствуют СРАЗУ несколько -------------
+        // Тот же вход, что в (5), но ноды в конфиге нет. Пре-ключа по-прежнему
+        // нет — и всё-таки причина названа `NoNode`, потому что до пре-ключа
+        // проверка не дошла. Отсюда и оговорка в доке счётчиков: нулевая
+        // клетка не отвечает «этот пререквизит в порядке».
+        assert_eq!(
+            offline_target(peer_dest, &known, &store, &no_node, &None).unwrap_err(),
+            OfflineDecline::NoNode,
+            "маскирование сломано: поздняя причина перебила раннюю"
+        );
+        // И то же на шаг глубже. Вход отличается от (2) тем, что адресат
+        // ЗДЕСЬ известен: маскирует не пустота таблицы, а порядок проверок.
+        let mut peer_only = PathTable::new();
+        seed(&mut peer_only, peer_dest, peer.public(), Vec::new());
+        assert_eq!(
+            offline_target(peer_dest, &peer_only, &store, &with_node, &None).unwrap_err(),
+            OfflineDecline::NodeUnreachable
         );
     }
 

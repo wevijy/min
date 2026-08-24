@@ -1,4 +1,5 @@
-//! `PREKEY-NO-USER-SURFACE`: **что видно СНАРУЖИ, пока письмо ждёт адресата.**
+//! `PREKEY-NO-USER-SURFACE` + `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`:
+//! **что видно СНАРУЖИ, пока письмо ждёт адресата, и ПОЧЕМУ оно ждёт.**
 //!
 //! Запись бэклога говорит: «пре-ключа нет, письмо ждёт возвращения адресата»
 //! видно только в логе и счётчике `offline_seal_no_prekey`, а наружу это
@@ -13,29 +14,38 @@
 //! Единственный путь сообщения — офлайн-плечо, и оно либо собирается, либо
 //! честно отказывается.
 //!
-//! # Одна ось на три положения
+//! # Одна ось на шесть положений
 //!
-//! Базовая рука [`Arm::Ready`] — плечо собирается. Каждая из двух других
-//! убирает из неё РОВНО ОДИН пререквизит:
+//! Базовая рука [`Arm::Ready`] — плечо собирается. Каждая из пяти остальных
+//! убирает из неё РОВНО ОДИН пререквизит, и вместе они перечисляют все пять
+//! причин отказа (`OfflineDecline`):
 //!
 //! * [`Arm::NoNode`] — нет propagation-ноды в конфиге. Это **дефолт свежего
 //!   телефона**: `node_dest_hex` по умолчанию `None`
 //!   (`config.rs`), а Android пишет его в `config.toml` только когда
 //!   пользователь вручную вставил адрес узла (`NodeConfig.toml`).
+//! * [`Arm::NodeUnreachable`] — нода названа адресом, который никто не анонсит.
+//! * [`Arm::NodeDeclines`] — нода слышна и сказала визиткой «почту не храню».
+//! * [`Arm::RecipientUnknown`] — об адресате не известно ключей.
 //! * [`Arm::NoPrekey`] — нода есть, а офлайн пре-ключа адресата нет. Это
 //!   случай, который называет запись.
 //!
-//! Всё остальное у трёх рук совпадает, включая TCP-соединение A→C и ожидание
-//! propagation-визитки C: снимается конфиг клиента, а не сцена.
+//! Всё остальное у шести рук совпадает, включая TCP-соединение A→C и ожидание
+//! propagation-визитки C: снимается один рычаг, а не сцена.
+//!
+//! Порядок рук — порядок проверок в `offline_target`, и он существен. Причины
+//! проверяются цепочкой, ранняя маскирует поздние: чтобы рука `NoPrekey`
+//! мерила пре-ключ, все предыдущие пререквизиты обязаны быть на месте.
 //!
 //! # Что именно меряется
 //!
 //! Не «дошло ли», а **что узнал наблюдатель за окном** [`OBSERVE`]: полный
 //! список `SendStatus`, доехавших до UI-канала по нашему `send_id`; статус
-//! строки в БД; значение счётчика `offline_seal_no_prekey`. Ноль без
-//! различителя читался бы как «такого не бывает», поэтому базовая рука в
-//! наборе обязательна: она показывает, что канал вообще способен доносить
-//! разные исходы.
+//! строки в БД; **все пять** счётчиков причин отказа. Пять, а не один: ноль в
+//! чужой клетке отвечает на вопрос «какая причина» ровно столько же, сколько
+//! ненулевое число в своей, и приёмка — «ненулевой ровно один» — без остальных
+//! четырёх не формулируется. Базовая рука в наборе обязательна: она
+//! показывает, что канал вообще способен доносить разные исходы.
 
 // Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
 // отладочный след. Правило «в библиотеке только tracing» (workspace-линт
@@ -68,23 +78,74 @@ const OBSERVE: Duration = Duration::from_secs(12);
 const UPLOAD_STAMP_COST: u32 = 4;
 
 /// Положение единственного рычага сцены.
+///
+/// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: рук стало шесть, по одной на
+/// каждую причину отказа плюс базовая. Порядок вариантов — порядок проверок в
+/// `offline_target`, и он существен: ранняя причина маскирует поздние, так что
+/// «убрать ровно один пререквизит» для поздней руки значит оставить все ранние
+/// на месте.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Arm {
-    /// Базовая: нода настроена и слышна, офлайн пре-ключ адресата известен.
+    /// Базовая: нода настроена, слышна, принимает почту; адресат известен, и
+    /// офлайн пре-ключ у него есть.
     Ready,
     /// Из базовой убрана нода — дефолт свежей установки.
     NoNode,
+    /// Нода названа адресом, который в сети никто не анонсит.
+    NodeUnreachable,
+    /// Нода слышна и объявила в визитке, что почту не хранит.
+    NodeDeclines,
+    /// Об адресате не известно даже ключей — записи в адресной книге нет.
+    RecipientUnknown,
     /// Из базовой убран пре-ключ — случай, который называет запись.
     NoPrekey,
 }
 
 impl Arm {
-    fn node_configured(self) -> bool {
-        self != Arm::NoNode
+    /// Имя счётчика, который рука обязана поднять. `None` у базовой: у неё
+    /// плечо собирается, и подниматься не должно ничему.
+    fn expected(self) -> Option<&'static str> {
+        match self {
+            Arm::Ready => None,
+            Arm::NoNode => Some("no_node"),
+            Arm::NodeUnreachable => Some("node_unreachable"),
+            Arm::NodeDeclines => Some("node_declines"),
+            Arm::RecipientUnknown => Some("recipient_unknown"),
+            Arm::NoPrekey => Some("no_prekey"),
+        }
+    }
+    /// Адрес ноды в конфиге A: настоящий C, никем не анонсированный или никакой.
+    fn node_dest_hex(self, real: &str, unheard: &str) -> Option<String> {
+        match self {
+            Arm::NoNode => None,
+            Arm::NodeUnreachable => Some(unheard.to_string()),
+            _ => Some(real.to_string()),
+        }
+    }
+    /// Хранит ли C чужую почту. Флаг едет в её PN-визитке, поэтому A узнаёт
+    /// отказ из эфира, а не из своего конфига.
+    fn node_stores_mail(self) -> bool {
+        self != Arm::NodeDeclines
+    }
+    fn recipient_known(self) -> bool {
+        self != Arm::RecipientUnknown
     }
     fn prekey_known(self) -> bool {
         self != Arm::NoPrekey
     }
+}
+
+/// Пять счётчиков причин на конец окна — в порядке проверок `offline_target`.
+type Declines = [(&'static str, u64); 5];
+
+fn declines_of(s: &min_node::MetricsSnapshot) -> Declines {
+    [
+        ("no_node", s.offline_seal_no_node),
+        ("node_unreachable", s.offline_seal_node_unreachable),
+        ("node_declines", s.offline_seal_node_declines),
+        ("recipient_unknown", s.offline_seal_recipient_unknown),
+        ("no_prekey", s.offline_seal_no_prekey),
+    ]
 }
 
 /// Что узнал наблюдатель за окном.
@@ -94,8 +155,10 @@ struct Seen {
     statuses: Vec<&'static str>,
     /// Статус строки очереди у A после окна — то, что переживёт перезапуск.
     outbox_status: Option<min_store::outbox::Status>,
-    /// Счётчик `offline_seal_no_prekey` на конец окна.
-    no_prekey_counter: u64,
+    /// Все пять счётчиков причин на конец окна. Пятью, а не одним, потому
+    /// что вопрос руки — «какая причина», и ноль в чужой клетке отвечает на
+    /// него ровно столько же, сколько ненулевое число в своей.
+    declines: Declines,
     /// Сколько конвертов для B легло в очередь ноды C.
     stored_for_bob: usize,
 }
@@ -128,11 +191,22 @@ async fn observe(arm: Arm) -> Seen {
         .unwrap()
         .hash();
 
-    // --- C: propagation-нода, одинаковая во всех трёх руках ---
+    // Адрес, который в сети не анонсит никто: рычаг руки `NodeUnreachable`.
+    // Личность настоящая, просто её узел не поднят — так путь к ней не
+    // появится ни от кого, включая релеи.
+    let unheard = Destination::single_input(
+        &PrivateIdentity::generate().public(),
+        "lxmf",
+        &["propagation"],
+    )
+    .unwrap()
+    .hash;
+
+    // --- C: propagation-нода. Рычаг у неё один — хранит ли она почту ---
     let c_db = tmp_db("c");
     let mut c_config = Config::default();
     c_config.announce.self_interval_secs = 1;
-    c_config.propagation.enabled = true;
+    c_config.propagation.enabled = arm.node_stores_mail();
     c_config.propagation.enforce_stamps = true;
     c_config.propagation.stamp_cost = UPLOAD_STAMP_COST;
     c_config.propagation.allow_unstamped_from = vec![hex::encode(alice_core_hash)];
@@ -157,7 +231,7 @@ async fn observe(arm: Arm) -> Seen {
 
     // --- A: клиент. Знает B по визитке; пре-ключ — рычаг. ---
     let a_db = tmp_db("a");
-    {
+    if arm.recipient_known() {
         let s = Store::open(&a_db, None).unwrap();
         let (_bob_dk, bob_ek) =
             min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
@@ -173,7 +247,8 @@ async fn observe(arm: Arm) -> Seen {
     }
     let mut a_config = Config::default();
     a_config.announce.self_interval_secs = 1;
-    a_config.propagation.node_dest_hex = arm.node_configured().then(|| hex::encode(c_prop.hash));
+    a_config.propagation.node_dest_hex =
+        arm.node_dest_hex(&hex::encode(c_prop.hash), &hex::encode(unheard));
     a_config.propagation.upload_auth = UploadAuth::Identify;
     a_config.outbox.tick_interval_secs = 1;
     a_config.outbox.unacked_deadline_secs = 1;
@@ -201,8 +276,10 @@ async fn observe(arm: Arm) -> Seen {
         .expect("A connect to C");
     let ja = tokio::spawn(async move { node_loop(a_client, ctx_a).await });
 
-    // Ждём визитку C во ВСЕХ руках, включая ту, где нода не в конфиге:
-    // снимается конфиг клиента, а не готовность сцены.
+    // Ждём визитку C во ВСЕХ руках, включая те, где A на неё не смотрит:
+    // снимается рычаг руки, а не готовность сцены. Визитку C шлёт по
+    // `my_propagation_dest`, а флаг «храню почту» кладёт в неё содержимым, —
+    // поэтому рука `NodeDeclines` ждёт её ровно так же, как базовая.
     let wait_prop_announce = async {
         loop {
             match eva_rx.recv().await {
@@ -257,7 +334,7 @@ async fn observe(arm: Arm) -> Seen {
         }
     }
 
-    let no_prekey_counter = metrics.snapshot().offline_seal_no_prekey;
+    let declines = declines_of(&metrics.snapshot());
 
     cancel_a.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), ja).await;
@@ -279,26 +356,59 @@ async fn observe(arm: Arm) -> Seen {
     Seen {
         statuses,
         outbox_status,
-        no_prekey_counter,
+        declines,
         stored_for_bob,
     }
 }
 
-/// Три руки одним блоком: их надо сравнивать друг с другом, а не с числом
+/// Ровно один счётчик причин ненулевой, и это тот, который назвала рука.
+///
+/// Обязательная приёмка разложения: остаток означал бы, что отказ ушёл мимо
+/// разложения или попал сразу в две клетки. Проверяется на КАЖДОЙ руке,
+/// включая базовую, где ненулевых не должно быть вовсе.
+fn only_reason(arm: Arm, seen: &Seen) {
+    let hot: Vec<&str> = seen
+        .declines
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(k, _)| *k)
+        .collect();
+    match arm.expected() {
+        None => assert!(
+            hot.is_empty(),
+            "{arm:?}: плечо собралось, а причины отказа посчитаны: {:?}",
+            seen.declines
+        ),
+        Some(want) => assert_eq!(
+            hot,
+            vec![want],
+            "{arm:?}: ожидалась ровно одна причина `{want}`, счётчики {:?}",
+            seen.declines
+        ),
+    }
+}
+
+/// Шесть рук одним блоком: их надо сравнивать друг с другом, а не с числом
 /// в голове, поэтому наблюдения печатаются целиком.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
     let ready = observe(Arm::Ready).await;
     let no_node = observe(Arm::NoNode).await;
+    let unreachable = observe(Arm::NodeUnreachable).await;
+    let declines = observe(Arm::NodeDeclines).await;
+    let unknown = observe(Arm::RecipientUnknown).await;
     let no_prekey = observe(Arm::NoPrekey).await;
 
-    println!("рука Ready     : {ready:?}");
-    println!("рука NoNode    : {no_node:?}");
-    println!("рука NoPrekey  : {no_prekey:?}");
+    println!("рука Ready            : {ready:?}");
+    println!("рука NoNode           : {no_node:?}");
+    println!("рука NodeUnreachable  : {unreachable:?}");
+    println!("рука NodeDeclines     : {declines:?}");
+    println!("рука RecipientUnknown : {unknown:?}");
+    println!("рука NoPrekey         : {no_prekey:?}");
 
     // --- Контроль: канал доносит РАЗНЫЕ исходы --------------------------
-    // Без этой руки совпадение двух отказных читалось бы как «прибор не
-    // смотрит», а не как «состояния одинаковы».
+    // Без этой руки совпадение отказных читалось бы как «прибор не смотрит»,
+    // а не как «состояния одинаковы».
     assert!(
         ready.statuses.contains(&"StoredOnNode"),
         "базовая рука обязана донести исход собравшегося плеча: {ready:?}"
@@ -312,7 +422,7 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
         "плечо собралось — ждать нечего; иначе статус выдавался бы всем подряд: {ready:?}"
     );
 
-    // --- Собственно правка ---------------------------------------------
+    // --- `PREKEY-NO-USER-SURFACE`: состояние выходит наружу -------------
     // Рука, которую называет запись бэклога.
     assert!(
         no_prekey.statuses.contains(&"WaitingForPeer"),
@@ -327,30 +437,48 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
         "«ноды нет» — дефолт установки, и ждёт письмо ровно так же: {no_node:?}"
     );
 
-    // --- Что осталось прежним, и это названо честно ---------------------
-    // Счётчик именной: он по-прежнему отвечает ровно за свою причину, и
-    // новый статус его не размывает.
-    assert!(
-        no_prekey.no_prekey_counter > 0,
-        "счётчик причины цел: {no_prekey:?}"
-    );
-    assert_eq!(
-        no_node.no_prekey_counter, 0,
-        "и не срабатывает на чужой причине: {no_node:?}"
-    );
-    // Долговременная часть НЕ изменилась: в БД обе руки — `in_flight`,
-    // неотличимо от отправляемой строки. Статус транзиентен, историю чата UI
-    // поднимает из БД ⇒ после перезапуска пузырь до первого отказа
-    // офлайн-плеча снова покажет «в пути». Это граница правки, а не её
-    // недосмотр, и она пришпилена здесь, чтобы её нельзя было проглядеть.
+    // --- `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: причина названа -------
+    // До разложения ноль в единственном счётчике читался как «плечо не
+    // отказывало», хотя отказать оно умеет пятью способами. Теперь у каждой
+    // руки своя клетка, и чужие обязаны молчать: ноль в клетке `no_prekey`
+    // на руке `NoNode` — это «до пре-ключа не дошли», и перепутать его с
+    // «с пре-ключами порядок» нельзя, только если считать все пять.
+    only_reason(Arm::Ready, &ready);
+    only_reason(Arm::NoNode, &no_node);
+    only_reason(Arm::NodeUnreachable, &unreachable);
+    only_reason(Arm::NodeDeclines, &declines);
+    only_reason(Arm::RecipientUnknown, &unknown);
+    only_reason(Arm::NoPrekey, &no_prekey);
+
+    // Ни одна отказная рука не должна донести конверт до ноды — иначе рычаг
+    // снял не то, что назван, и счётчик считал бы отказ несостоявшегося плеча.
+    for (arm, seen) in [
+        ("NoNode", &no_node),
+        ("NodeUnreachable", &unreachable),
+        ("NodeDeclines", &declines),
+        ("RecipientUnknown", &unknown),
+        ("NoPrekey", &no_prekey),
+    ] {
+        assert_eq!(
+            seen.stored_for_bob, 0,
+            "{arm}: плечо отказало, а конверт всё-таки лёг на ноду: {seen:?}"
+        );
+    }
+
+    // --- Долговременная половина ----------------------------------------
+    // Строка остаётся `in_flight` — статуса «ждём адресата» в `outbox.status`
+    // нет и быть не может. Отличает её отметка `waiting_peer_since_ms`,
+    // заведённая `OFFLINE-WAIT-NOT-DURABLE`; здесь пришпилен именно статус,
+    // потому что рука меряет наружную поверхность, а пару «статус + отметка»
+    // разбирают юниты `min-ffi`.
     assert_eq!(
         no_node.outbox_status,
         Some(min_store::outbox::Status::InFlight),
-        "durable-половина не тронута — см. OFFLINE-WAIT-NOT-DURABLE"
+        "статус строки не тот, на котором держится чтение по паре"
     );
     assert_eq!(
         no_prekey.outbox_status,
         Some(min_store::outbox::Status::InFlight),
-        "durable-половина не тронута — см. OFFLINE-WAIT-NOT-DURABLE"
+        "статус строки не тот, на котором держится чтение по паре"
     );
 }
