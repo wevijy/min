@@ -407,6 +407,92 @@ mod tests {
     /// сломанный прибор, а не медленную машину, и трактуется именно так.
     const COUNT_DEADLINE: Duration = Duration::from_millis(1500);
 
+    /// Один announce от узла с сегментом `tx_ifac`, уже в том виде, в каком
+    /// он уходит на провод. Каждый вызов — новая identity, поэтому и байты
+    /// каждый раз другие.
+    fn wrapped_announce(tx_ifac: Option<&IfacContext>) -> Vec<u8> {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes();
+        apply_outbound(tx_ifac, &raw).into_owned()
+    }
+
+    /// Что сделает с кадром приёмник с сегментом `rx_ifac`: `Some` — кадр
+    /// уедет наверх пакетом, `None` — будет посчитан дропом. Тот же
+    /// водопровод, что в [`recv_loop`], только без сети.
+    fn receiver_outcome(rx_ifac: Option<&IfacContext>, framed: &[u8]) -> Option<IncomingPacket> {
+        apply_inbound(rx_ifac, framed.to_vec()).and_then(|raw| try_parse_packet(&raw))
+    }
+
+    /// Сколько раз перестраивать кадр, пока приёмник не станет его дропать.
+    /// Отвергается ~7% кадров ⇒ 64 подряд отвергнутых — это 1e-72:
+    /// исчерпание бюджета означает сломанную посылку, а не невезение.
+    const DROP_SCENE_ATTEMPTS: u32 = 64;
+
+    /// Кадр, который приёмник с `rx_ifac` ГАРАНТИРОВАННО дропнет, и число
+    /// потраченных на его поиск попыток.
+    ///
+    /// `DATA-TEST-SOCKETS-SHARE-A-PORT`: наугад построенный кадр этого не
+    /// гарантирует, и дефект был именно здесь — не в сокетах и не в цикле.
+    /// IFAC-обёртка маскирует байт `flags` (`ifac.rs`), а приёмник БЕЗ
+    /// своего сегмента отдаёт кадр парсеру как есть, вместе с
+    /// замаскированным байтом. Замер на 25000 кадрах: 1731 (6.9%)
+    /// разбираются как валидный пакет — почти все как `Data`, изредка как
+    /// `PreauthFragment` (`flags == 0xFF`) — и уезжают НАВЕРХ, в счётчик
+    /// дропов не попадая. Все кадры сцены — одни и те же байты, поэтому
+    /// счёт получался «0 из 3», а не «2 из 3»: подпись «не поехало» при
+    /// полностью исправном приборе.
+    fn droppable_frame(
+        tx_ifac: Option<&IfacContext>,
+        rx_ifac: Option<&IfacContext>,
+    ) -> (Vec<u8>, u32) {
+        for attempt in 1..=DROP_SCENE_ATTEMPTS {
+            let framed = wrapped_announce(tx_ifac);
+            if receiver_outcome(rx_ifac, &framed).is_none() {
+                return (framed, attempt);
+            }
+        }
+        panic!(
+            "сцена не построилась за {DROP_SCENE_ATTEMPTS} попыток: посылка о кадре \
+             неверна, и любые числа после этого читать нельзя"
+        );
+    }
+
+    /// Приёмка `DATA-TEST-SOCKETS-SHARE-A-PORT`. Обе половины со счётчиком
+    /// рассмотренного: зелёная рука обязана утверждать, что ИСПОЛНИЛА
+    /// переход, а не что не упала.
+    ///
+    /// Первая: всё, что отдаёт [`droppable_frame`], приёмник дропает —
+    /// иначе счёт кадров выйдет нулём, как оно и выходило.
+    /// Вторая: отбраковка СРАБОТАЛА хотя бы раз. Наивная сцена (просто
+    /// [`wrapped_announce`], как было до лечения) даёт кадр, который
+    /// приёмник разбирает, в 6.9% случаев (1731 из 25000 замеренных), так
+    /// что на 200 сценах ноль отбраковок выпадает с вероятностью 6e-7.
+    /// Ноль здесь читается как «прибор не исполнил переход», а не как
+    /// «отбраковывать было нечего».
+    #[test]
+    fn the_drop_scene_refuses_a_frame_the_receiver_would_parse() {
+        const SCENES: u32 = 200;
+        let theirs = seg("alpha");
+
+        let mut attempts_spent = 0u32;
+        for _ in 0..SCENES {
+            let (framed, attempts) = droppable_frame(Some(&theirs), None);
+            attempts_spent += attempts;
+            assert!(
+                receiver_outcome(None, &framed).is_none(),
+                "сцена отдала кадр, который приёмник разберёт: он уедет наверх \
+                 пакетом, и счёт дропов выйдет нулём"
+            );
+        }
+
+        assert!(
+            attempts_spent > SCENES,
+            "{SCENES} сцен построились с первой попытки: отбраковка ни разу не \
+             исполнилась, и эта рука ничего не сторожит"
+        );
+    }
+
     /// Прогнать `frames` кадров через настоящий `recv_loop` по UDP и вернуть
     /// счётчики, дождавшись, пока цикл их досчитает.
     ///
@@ -421,6 +507,10 @@ mod tests {
         let listener = Arc::new(build_data_socket(0).expect("bind listener"));
         let listener_port = listener.local_addr().unwrap().port();
 
+        // Сцена строится ДО цикла: кадр обязан БЫТЬ дропом на этом приёмнике,
+        // иначе хелпер меряет не то (`DATA-TEST-SOCKETS-SHARE-A-PORT`).
+        let (framed, _) = droppable_frame(tx_ifac.as_ref(), rx_ifac.as_ref());
+
         let (_addr_tx, addr_rx) = watch::channel("fe80::dead".parse::<Ipv6Addr>().unwrap());
         let (packets_tx, _packets_rx) = mpsc::channel(8);
         let drops = Arc::new(DataDropCounts::default());
@@ -432,10 +522,6 @@ mod tests {
             Arc::clone(&drops),
         ));
 
-        let id = PrivateIdentity::generate();
-        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
-        let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes();
-        let framed = apply_outbound(tx_ifac.as_ref(), &raw);
         let loopback = "::1".parse::<Ipv6Addr>().unwrap();
         for _ in 0..frames {
             send_to(&sender, loopback, 0, listener_port, &framed)
