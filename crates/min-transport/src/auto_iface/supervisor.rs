@@ -30,12 +30,13 @@ use super::peer_table::{CarrierEvent, PeerEvent, PeerTable};
 
 /// Handle на supervisor: события пир-таблицы наружу + JoinHandle на координатора.
 ///
-/// Background `announce_task` и `recv_task` discovery'я мы сюда же переносим — все
+/// Background-задачи discovery'я мы сюда же переносим — все
 /// background задачи AutoInterface'а удобно держать в одном handle.
 pub struct SupervisorHandle {
     pub peer_events: mpsc::Receiver<PeerEvent>,
-    pub announce_task: JoinHandle<()>,
-    pub recv_task: JoinHandle<()>,
+    /// `IFACE-AUTO-CARRY-2b`: одна задача на всё multicast-плечо — она им
+    /// владеет и пересобирает при смене `ifindex`.
+    pub mcast_leg_task: JoinHandle<()>,
     /// `IFACE-AUTO-LIMITS` п.3: фоновое обновление собственного link-local.
     /// Живёт в discovery, а сюда переносится по тому же правилу «все
     /// background-задачи AutoInterface в одном handle».
@@ -130,8 +131,7 @@ pub fn start(
     label: Arc<InterfaceLabel>,
 ) -> SupervisorHandle {
     let (peer_tx, peer_rx) = mpsc::channel::<PeerEvent>(64);
-    let announce_task = discovery.announce_task;
-    let recv_task = discovery.recv_task;
+    let mcast_leg_task = discovery.mcast_leg_task;
     let address_task = discovery.address_task;
     let unicast_recv_task = discovery.unicast_recv_task;
     let own_addr = discovery.own_addr.clone();
@@ -199,8 +199,7 @@ pub fn start(
 
     SupervisorHandle {
         peer_events: peer_rx,
-        announce_task,
-        recv_task,
+        mcast_leg_task,
         address_task,
         unicast_recv_task,
         coordinator_task,

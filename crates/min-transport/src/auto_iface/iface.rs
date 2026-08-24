@@ -319,6 +319,13 @@ impl LinkLocalWatcher {
 /// в задаче, тестом не берётся — тем же уроком, что перестроил `IFAC-DROP-SILENT`.
 pub fn ifindex_change(known: u32, probe: &io::Result<(Ipv6Addr, u32)>) -> Option<u32> {
     match probe {
+        // Ноль — не индекс, а «не знаю». Отвергается ЗДЕСЬ, до всех
+        // потребителей, и это не защита от невозможного: замерено, что ядро
+        // принимает `join_multicast_v6(.., 0)` и выбирает интерфейс САМО. На
+        // машине с одним NIC оно при этом работает — то есть прячет дефект
+        // ровно там, где его удобнее всего тестировать. Один страж, а не два:
+        // второй, в цикле пересборки, был бы недостижим и сторожил бы воздух.
+        Ok((_, 0)) => None,
         Ok((_, index)) if *index != known => Some(*index),
         // Тот же порядок разбора, что у [`LinkLocalWatcher::observe`]: ошибка
         // зонда — это отсутствие факта, а не факт о смене индекса.
@@ -473,8 +480,13 @@ pub(crate) fn spawn_address_refresh(
     initial_index: u32,
     interval: Duration,
     label: Arc<InterfaceLabel>,
-) -> (watch::Receiver<Ipv6Addr>, JoinHandle<()>) {
+) -> (
+    watch::Receiver<Ipv6Addr>,
+    watch::Receiver<u32>,
+    JoinHandle<()>,
+) {
     let (tx, rx) = watch::channel(initial);
+    let (index_tx, index_rx) = watch::channel(initial_index);
     let task = tokio::spawn(async move {
         let mut watcher = LinkLocalWatcher::new(initial);
         let mut known_index = initial_index;
@@ -497,6 +509,11 @@ pub(crate) fn spawn_address_refresh(
             if let Some(new_index) = ifindex_change(known_index, &probe) {
                 warn!("{}", label.ifindex_changed(known_index, new_index));
                 known_index = new_index;
+                // `IFACE-AUTO-CARRY-2b`: обнаружение больше не заканчивается
+                // фразой — новый индекс уезжает тому, кто пересоберёт сокет.
+                if index_tx.send(new_index).is_err() {
+                    return; // discovery остановлен
+                }
             }
             let new_addr = match watcher.observe(&probe) {
                 Some(AddressEvent::Changed { from, to }) => {
@@ -524,7 +541,7 @@ pub(crate) fn spawn_address_refresh(
             }
         }
     });
-    (rx, task)
+    (rx, index_rx, task)
 }
 
 #[cfg(test)]
@@ -874,7 +891,7 @@ mod tests {
     #[tokio::test]
     async fn refresh_task_keeps_the_last_known_address_when_probes_find_nothing() {
         let initial = addr("fe80::1");
-        let (rx, task) = spawn_address_refresh(
+        let (rx, _index_rx, task) = spawn_address_refresh(
             "definitely_not_real_iface_zzz9".to_string(),
             initial,
             7,
@@ -929,6 +946,23 @@ mod tests {
         assert_eq!(ifindex_change(3, &absent()), None);
         let broken: io::Result<(Ipv6Addr, u32)> = Err(io::Error::other("getifaddrs exploded"));
         assert_eq!(ifindex_change(3, &broken), None);
+    }
+
+    /// Рука с нулём. Она сторожит НАШ отказ, а не возврат сисколла: ядро
+    /// `join_multicast_v6(.., 0)` принимает и выбирает интерфейс само —
+    /// замерено. Значит без этого отказа сцена на одно-NIC машине прошла бы
+    /// зелёной, а узел молча уехал бы на интерфейс, которого никто не выбирал.
+    #[test]
+    fn ifindex_zero_is_not_an_index_and_is_refused_by_us() {
+        assert_eq!(
+            ifindex_change(3, &found_at("fe80::1", 0)),
+            None,
+            "ноль означает «не знаю», а не «сменился на ноль»"
+        );
+        // И он не должен читаться как смена даже когда известный индекс сам 0.
+        assert_eq!(ifindex_change(0, &found_at("fe80::1", 0)), None);
+        // Контроль: настоящий индекс на том же месте по-прежнему проходит.
+        assert_eq!(ifindex_change(0, &found_at("fe80::1", 7)), Some(7));
     }
 
     /// Фраза проверяется ПАРОЙ, как и все остальные здесь. Первое: она обязана

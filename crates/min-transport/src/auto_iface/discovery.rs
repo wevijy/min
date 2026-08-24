@@ -84,8 +84,10 @@ pub struct DiscoveryHandle {
     /// нами. Клонируется в data-плечо (фильтр self-echo) — оно должно судить
     /// о «своём» по тому же адресу, что и анонс.
     pub own_addr: watch::Receiver<Ipv6Addr>,
-    pub announce_task: JoinHandle<()>,
-    pub recv_task: JoinHandle<()>,
+    /// `IFACE-AUTO-CARRY-2b`: ОДНА задача вместо прежних двух. Она владеет
+    /// парой циклов multicast-плеча и пересобирает их при смене `ifindex`;
+    /// гашение её гасит и их (`McastLeg::drop`).
+    pub mcast_leg_task: JoinHandle<()>,
     pub address_task: JoinHandle<()>,
     /// `IFACE-AUTO-REVERSE-PORT`: recv-цикл unicast-сокета на
     /// `discovery_port + 1`. Без него реверсы эталона не слышны: он шлёт их
@@ -287,13 +289,100 @@ async fn recv_loop(
     }
 }
 
+/// Оба цикла multicast-плеча, живущие и гаснущие ОДНОЙ вещью.
+///
+/// `IFACE-AUTO-CARRY-2b`. Пересборка сокета обязана погасить ровно те задачи,
+/// что держат старый, и ни одной чужой. Держать их россыпью `JoinHandle`'ов
+/// значит однажды забыть одну: аборт задачи-владельца детей НЕ убивает —
+/// дропнутый `JoinHandle` отцепляет, а не отменяет (`IFACE-AUTO-CARRY-FOUR`
+/// п.3, тот же урок). Здесь владение явное, а `Drop` — страж на языке, а не
+/// на внимательности.
+struct McastLeg {
+    announce: JoinHandle<()>,
+    recv: JoinHandle<()>,
+}
+
+impl Drop for McastLeg {
+    fn drop(&mut self) {
+        self.announce.abort();
+        self.recv.abort();
+    }
+}
+
+/// Поднять оба цикла поверх готового сокета.
+fn spawn_mcast_leg(
+    sock: Arc<UdpSocket>,
+    cfg: &DiscoveryConfig,
+    own_addr: watch::Receiver<Ipv6Addr>,
+    tx: mpsc::Sender<DiscoveryEvent>,
+) -> McastLeg {
+    let announce = tokio::spawn(announce_loop(
+        Arc::clone(&sock),
+        multicast_dest(cfg),
+        cfg.group_id.clone(),
+        own_addr.clone(),
+        cfg.announce_interval,
+    ));
+    let recv = tokio::spawn(recv_loop(sock, cfg.group_id.clone(), own_addr, tx));
+    McastLeg { announce, recv }
+}
+
+/// `IFACE-AUTO-CARRY-2b`: пересобрать multicast-плечо, когда интерфейс сменил
+/// ifindex.
+///
+/// Что при этом ломается — замерено в netns, а не выведено: членство в группе
+/// уходит вместе с устройством (`/proc/net/igmp6` пуст), а отправка на
+/// устаревший индекс отдаёт `ENETUNREACH`. Лечится только новым сокетом:
+/// `IPV6_MULTICAST_IF` и `IPV6_JOIN_GROUP` берут индекс при создании, менять
+/// их у живущего сокета нечем.
+///
+/// Порядок «сначала построить, потом гасить» держится на `SO_REUSEADDR` +
+/// `SO_REUSEPORT` в [`build_socket`]: порт занимать некому, конфликта нет.
+/// Обратный порядок оставил бы узел совсем без плеча, если сборка не удалась.
+async fn rebuild_mcast_leg_on_ifindex_change(
+    mut cfg: DiscoveryConfig,
+    mut ifindex_rx: watch::Receiver<u32>,
+    own_addr: watch::Receiver<Ipv6Addr>,
+    tx: mpsc::Sender<DiscoveryEvent>,
+    mut leg: McastLeg,
+) {
+    while ifindex_rx.changed().await.is_ok() {
+        let new_index = *ifindex_rx.borrow_and_update();
+        // Ноль сюда не доезжает: его отвергает `ifindex_change`, и там же
+        // стоит рука. Второй страж здесь был бы недостижим — а недостижимый
+        // страж не сторожит ничего, зато читается как защита.
+        cfg.ifindex = new_index;
+        match build_socket(&cfg) {
+            Ok(sock) => {
+                // Гашение старого плеча — отдельным `drop`, а не побочным
+                // эффектом присваивания: порядок «новое поднято, потом старое
+                // погашено» тут единственное, что держит отсутствие окна
+                // немоты, и он обязан быть виден.
+                let previous = std::mem::replace(
+                    &mut leg,
+                    spawn_mcast_leg(Arc::new(sock), &cfg, own_addr.clone(), tx.clone()),
+                );
+                drop(previous);
+                info!(
+                    ifindex = new_index,
+                    "auto_iface: multicast-плечо пересобрано на новом ifindex"
+                );
+            }
+            Err(e) => warn!(
+                error = ?e,
+                ifindex = new_index,
+                "auto_iface: пересобрать multicast-сокет не удалось; плечо осталось на \
+                 старом индексе и останется глухим до следующей смены"
+            ),
+        }
+    }
+}
+
 /// Запустить discovery: построить socket, рассчитать свой peering_hash, заспаунить
 /// announce_loop + recv_loop.
 pub fn start(cfg: DiscoveryConfig, label: Arc<InterfaceLabel>) -> io::Result<DiscoveryHandle> {
     let sock = Arc::new(build_socket(&cfg)?);
     let unicast_sock = Arc::new(build_unicast_socket(cfg.discovery_port)?);
-    let dest = multicast_dest(&cfg);
-
     info!(
         ifname = %cfg.ifname,
         ifindex = cfg.ifindex,
@@ -307,7 +396,7 @@ pub fn start(cfg: DiscoveryConfig, label: Arc<InterfaceLabel>) -> io::Result<Dis
     let (tx, rx) = mpsc::channel(64);
 
     // `IFACE-AUTO-LIMITS` п.3: адрес перестаёт быть константой запуска.
-    let (own_addr, address_task) = spawn_address_refresh(
+    let (own_addr, own_ifindex, address_task) = spawn_address_refresh(
         cfg.ifname.clone(),
         cfg.own_link_local,
         cfg.ifindex,
@@ -315,25 +404,14 @@ pub fn start(cfg: DiscoveryConfig, label: Arc<InterfaceLabel>) -> io::Result<Dis
         label,
     );
 
-    let announce_task = {
-        let sock = Arc::clone(&sock);
-        let group_id = cfg.group_id.clone();
-        let own = own_addr.clone();
-        tokio::spawn(announce_loop(
-            sock,
-            dest,
-            group_id,
-            own,
-            cfg.announce_interval,
-        ))
-    };
-    let recv_task = {
-        let sock = Arc::clone(&sock);
-        let group_id = cfg.group_id.clone();
-        let own = own_addr.clone();
-        let tx = tx.clone();
-        tokio::spawn(recv_loop(sock, group_id, own, tx))
-    };
+    let leg = spawn_mcast_leg(Arc::clone(&sock), &cfg, own_addr.clone(), tx.clone());
+    let mcast_leg_task = tokio::spawn(rebuild_mcast_leg_on_ifindex_change(
+        cfg.clone(),
+        own_ifindex,
+        own_addr.clone(),
+        tx.clone(),
+        leg,
+    ));
     // Второе приёмное плечо: тот же `recv_loop`, тот же канал событий, другой
     // сокет. Эталон делает ровно это (`discovery_handler(unicast_socket, ...,
     // announce=False)`), и по той же причине: валидация у реверса и у анонса
@@ -348,8 +426,7 @@ pub fn start(cfg: DiscoveryConfig, label: Arc<InterfaceLabel>) -> io::Result<Dis
         events: rx,
         sock,
         own_addr,
-        announce_task,
-        recv_task,
+        mcast_leg_task,
         address_task,
         unicast_recv_task,
     })
@@ -553,9 +630,8 @@ mod tests {
             "получили {event:?}"
         );
 
-        handle.recv_task.abort();
+        handle.mcast_leg_task.abort();
         handle.unicast_recv_task.abort();
-        handle.announce_task.abort();
         handle.address_task.abort();
     }
 

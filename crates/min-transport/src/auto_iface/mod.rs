@@ -87,8 +87,10 @@ pub struct AutoInterfaceHandle {
     pub(crate) live_peers: LivePeers,
 
     // background tasks — храним handle'ы чтобы они не дропались.
-    _announce_task: JoinHandle<()>,
-    _discovery_recv_task: JoinHandle<()>,
+    /// `IFACE-AUTO-CARRY-2b`: прежние `_announce_task` и
+    /// `_discovery_recv_task` схлопнулись в одну — она ими владеет и
+    /// пересобирает их при смене `ifindex`.
+    _mcast_leg_task: JoinHandle<()>,
     /// `IFACE-AUTO-REVERSE-PORT`: приём реверсов на `discovery_port + 1`.
     _unicast_recv_task: JoinHandle<()>,
     _address_task: JoinHandle<()>,
@@ -198,8 +200,7 @@ impl AutoInterfaceHandle {
             data_port: _,
             ifac: _,
             live_peers: _,
-            _announce_task: announce,
-            _discovery_recv_task: discovery_recv,
+            _mcast_leg_task: mcast_leg,
             _unicast_recv_task: unicast_recv,
             _address_task: address,
             _coordinator_task: coordinator,
@@ -207,8 +208,7 @@ impl AutoInterfaceHandle {
             _data_recv_task: data_recv,
             _data_drops: _,
         } = self;
-        announce.abort();
-        discovery_recv.abort();
+        mcast_leg.abort();
         unicast_recv.abort();
         address.abort();
         coordinator.abort();
@@ -297,8 +297,7 @@ pub fn start_auto_interface(
         data_port,
         ifac,
         live_peers,
-        _announce_task: supervisor.announce_task,
-        _discovery_recv_task: supervisor.recv_task,
+        _mcast_leg_task: supervisor.mcast_leg_task,
         _unicast_recv_task: supervisor.unicast_recv_task,
         _address_task: supervisor.address_task,
         _coordinator_task: supervisor.coordinator_task,
@@ -315,7 +314,7 @@ mod tests {
 
     /// Сколько фоновых задач держит handle. Перечислены поимённо в
     /// [`AutoInterfaceHandle::abort_all`]; здесь — только их число.
-    const BACKGROUND_TASKS: usize = 7;
+    const BACKGROUND_TASKS: usize = 6;
 
     /// Handle из семи задач, каждая из которых держит клон `alive` и сама
     /// никогда не завершается. Живость задачи наблюдаема снаружи через
@@ -337,8 +336,7 @@ mod tests {
             data_port: 0,
             ifac: None,
             live_peers: Arc::new(RwLock::new(HashMap::new())),
-            _announce_task: spawn_pending(),
-            _discovery_recv_task: spawn_pending(),
+            _mcast_leg_task: spawn_pending(),
             _unicast_recv_task: spawn_pending(),
             _address_task: spawn_pending(),
             _coordinator_task: spawn_pending(),
