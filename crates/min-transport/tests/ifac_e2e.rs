@@ -17,18 +17,36 @@ fn seg(name: &str) -> IfacContext {
     IfacContext::new(Some(name), Some("pw"), 16)
 }
 
-/// Поднять сервер на `127.0.0.1:0`, отправить один announce клиентом,
-/// вернуть `true` если сервер доставил **Announce** (искомая позитивная
-/// сторона); `false` — таймаут / закрытый канал / parsed-как-не-Announce.
+/// Сколько ждать события от сервера. Loopback-доставка — суб-100мс, и обе
+/// стороны исхода теперь приезжают СОБЫТИЕМ, а не молчанием: полторы секунды
+/// здесь с запасом. Истечение дедлайна означает сломанный прибор, а не
+/// «дропнуто», и трактуется именно так.
+const EVENT_DEADLINE: Duration = Duration::from_millis(1500);
+
+/// Поднять сервер на `127.0.0.1:0`, отправить один announce клиентом и
+/// закрыть запись; вернуть `true` если сервер доставил **Announce**,
+/// `false` если сервер дочитал соединение до конца, Announce не эмитив.
+///
+/// **Дроп доказывается положительным признаком, а не отсутствием события.**
+/// После `send_announce` клиент делает half-close: сервер дочитывает всё
+/// присланное, дренирует кадры в `events` и лишь ПОТОМ эмитит
+/// `PeerDisconnected` — тот же task и тот же канал, значит порядок FIFO.
+/// Поэтому `PeerDisconnected` без предшествующего Announce — свидетельство,
+/// что membership-gate пакет съел, а не что прибор не успел.
+///
+/// Не дождавшись ни того, ни другого — ПАДАЕТ, а не отдаёт `false`:
+/// `IFAC-E2E-TIMEOUT-IS-A-FALSE-GREEN`. Раньше таймаут возвращался как
+/// «дропнут», и для трёх `!delivered`-утверждений файла это был ЛОЖНЫЙ
+/// ЗЕЛЁНЫЙ: под нагрузкой тест переставал проверять что-либо, оставаясь
+/// зелёным. Это хуже падения — ложный красный видно, ложный зелёный нет.
 ///
 /// **NOTE-IFAC-E2E-FLAKE (closed 2026-05-28):** assert-on-non-Announce
 /// раньше panic'ал на mangled-IFAC байтах, которые под parallel-load
 /// изредка `try_parse_packet`'ятся в DataPacket/LinkRequest вместо
 /// clean-drop (root = `[NOTE-HDR-IFAC-BIT]` — явный IFAC_FLAG=0x80, не
 /// в этом слайсе). Здесь сужаем семантику: «доставлено» = Announce, всё
-/// прочее = «не доставлено как ожидаемое». Инвариант asymmetric-drop
-/// (false ожидается) при этом сохранён — non-Announce mangled parse не
-/// нарушит false-ответ.
+/// прочее = «не доставлено как ожидаемое» — ждём дальше, до
+/// `PeerDisconnected`.
 async fn delivered(server_ifac: Option<IfacContext>, client_ifac: Option<IfacContext>) -> bool {
     let mut server = serve("127.0.0.1:0", server_ifac).await.expect("serve bind");
     let addr = server.local_addr.to_string();
@@ -41,30 +59,48 @@ async fn delivered(server_ifac: Option<IfacContext>, client_ifac: Option<IfacCon
         .await
         .expect("client connect");
     client.send_announce(&packet).await.expect("send announce");
+    // Half-close ПОСЛЕ flush'а: FIN идёт следом за уже отправленными байтами,
+    // сервер успевает дренировать кадры. Это и делает дроп наблюдаемым.
+    client.close().await.expect("client half-close");
 
-    // Loopback-доставка — суб-100мс; 1.5с с запасом покрывает доставку и
-    // надёжно ловит «дроп» (для дропнутых кейсов придёт только PeerConnected).
-    let outcome = tokio::time::timeout(Duration::from_millis(1500), async {
+    let outcome = tokio::time::timeout(EVENT_DEADLINE, async {
         loop {
             match server.events.recv().await {
                 Some(ServerEvent::Packet { packet, .. }) => {
                     if matches!(*packet, IncomingPacket::Announce(_)) {
-                        return true;
+                        return Some(true);
                     }
                     // Mangled IFAC bytes occasionally parse as non-Announce
-                    // под parallel-load; для asymmetric-drop теста это всё
-                    // равно «не та доставка» — продолжаем ждать (taймаут
-                    // → false). Ловим [NOTE-HDR-IFAC-BIT] как видимое
-                    // событие, не панику.
+                    // под parallel-load; это «не та доставка» — ждём дальше,
+                    // исход закроет PeerDisconnected. Ловим
+                    // [NOTE-HDR-IFAC-BIT] как видимое событие, не панику.
                     continue;
                 }
-                Some(_) => continue,  // PeerConnected / PeerDisconnected — игнор
-                None => return false, // канал закрыт
+                // Соединение дочитано до конца, Announce не приходил ⇒ дроп.
+                Some(ServerEvent::PeerDisconnected { .. }) => return Some(false),
+                Some(_) => continue, // PeerConnected — игнор
+                None => return None, // канал закрыт: тоже НЕ дроп, а сломанный прибор
             }
         }
     })
     .await;
-    outcome.unwrap_or(false) // таймаут ⇒ дропнут
+
+    // `IFAC-E2E-TIMEOUT-IS-A-FALSE-GREEN`: исчерпание канала, таймаут и
+    // настоящий дроп обязаны различаться ЗДЕСЬ, а не сливаться в один `false`
+    // у вызывающего.
+    match outcome {
+        Ok(Some(delivered)) => delivered,
+        Ok(None) => panic!(
+            "ПРИБОР СЛОМАН: канал событий сервера закрылся раньше любого исхода. \
+             Это НЕ про membership-gate — ни доставка, ни дроп не наблюдались, \
+             и любые выводы ниже читать нельзя"
+        ),
+        Err(_) => panic!(
+            "ПРИБОР НЕ ДОЖДАЛСЯ: ни Announce, ни PeerDisconnected за {EVENT_DEADLINE:?}. \
+             Это НЕ про membership-gate — сервер не отдал ни одного исхода, \
+             и любые выводы ниже читать нельзя"
+        ),
+    }
 }
 
 #[tokio::test]
