@@ -14,7 +14,7 @@ experience on top of a mesh that needs no carrier, no server, and no account.
 Encryption always on; metadata minimised, and where it cannot be minimised,
 documented honestly.
 
-## Where we are — 2026-08-19
+## Where we are — 2026-08-24
 
 The foundation is built and tested end to end: the Reticulum protocol
 (identity, packet, transport, Link, AutoInterface, IFAC, propagation nodes,
@@ -25,16 +25,24 @@ ephemeral messages, reactions, blocking, backup.
 
 The v1 release cut was worked through as a closed loop of 18 units in
 August 2026, and the last of them shipped avatars over the wire. **What
-remains before v1 is not more features.** It is three defects and a human
-acceptance run on real hardware.
+remains before v1 is not more features, and it is no longer a defect list.**
+Every blocking line is closed or accepted; what is left is the human
+acceptance run on real hardware, plus the final UI pass held back on purpose.
+
+`CONTINUITY.md` → §Open backlog now carries a milestone label on every line
+(`→v0.1` / `→v0.2` / `→v0.3` / `→v1.0` / `→post-v1`), so the split below can be
+checked against it name by name instead of inferred.
 
 There is no git remote and no public repository yet, and that is a decision
 rather than an omission: the project goes public when its basic quality is
 something to stand behind.
 
 Honest limits as of today: no external audit, no published build, no field
-validation, and group traffic distinguishable from one-to-one traffic by
-packet size alone.
+validation, and group traffic distinguishable from one-to-one traffic — by the
+frame class in byte `[0]`, not by packet size. The earlier wording here ("by
+packet size alone") was wrong, and it is corrected rather than quietly
+dropped: 189-byte and 388-byte frames fall in the same class, so length is not
+the discriminator and padding alone would never have closed it.
 
 ## Milestones
 
@@ -49,10 +57,11 @@ The gates that catch regressions run locally in the meantime.
 *Goal: two phones and a node run the whole scenario list without a developer
 in the loop.*
 
-1. **`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED` (P1, data loss).** With no
-   transport enabled the node never starts, and a sent message is stored
-   nowhere at all while the UI promises it will go later. This is the one
-   blocking defect that loses user data; it goes first.
+1. ~~**`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`**~~ — **done** (`66c68d6`).
+   With no transport enabled the node never started, and a sent message was
+   stored nowhere at all while the UI promised it would go later. A message
+   now lands in the outbox as a row without a frame and is re-issued under the
+   same send id once transport starts.
 2. ~~**`GROUP-BURST-SORTS-RECIPIENTS`**~~ — **done.** An add-member burst now
    sends every recipient the same payload, so the role is read by the
    recipient rather than inferred by an observer from packet counts.
@@ -72,31 +81,47 @@ in the loop.*
 *Goal: enough confidence that the thing is correct to consider showing it to
 other people. This is the milestone that gates publication.*
 
-- **A local pre-push gate** — `fmt` + `clippy -D warnings` + `test --workspace`
-  running automatically, so a regression cannot reach the branch by being
-  forgotten. No remote is needed for this.
-- **Supply-chain checks locally** — `cargo audit`, `cargo deny`, and the secret
-  scan (`.gitleaks.toml` is in place and verified to distinguish a real secret
-  from the project's own test vectors).
+- **A local pre-push gate** — written and in place: `.githooks/pre-push` runs
+  `scripts/gate.sh rust` (`fmt`, module check, secret scan, `clippy -D
+  warnings`, `test --workspace`). It has never fired: `git remote -v` is
+  empty, so the hook waits on exactly the remote CI waits on. What is left of
+  this item is `.github/workflows/**` (`PROD-CI-GATE`), not the local gate.
+- **Supply-chain checks locally** — partly done. `deny.toml` is in place and
+  `scripts/gate.sh deny` / `supply` run `cargo deny` and the Maven CVE check;
+  the secret scan runs on every commit, and `.gitleaks.toml` is verified to
+  distinguish a real secret from the project's own test vectors. Two gaps
+  remain: there is no `cargo audit` step at all, and neither `deny` nor
+  `supply` is wired into `pre-push`, which runs `gate.sh rust` only.
 - **Depth of the protocol** — the reliability layer stops being shallower than
   the reference:
   - **`PKT-F2`** — port `cache_request`: today, when an expected packet does
     not arrive, the only remedy is repeating the whole request.
-  - **`PKT-F3`** — adaptive Resource window (the reference scales 4 → 75; we
-    sit at 10 forever, leaving six constants dead).
-  - **`PKT-F17` / `PKT-F1b`** — RTT adaptation that survives only the first
-    window, and a proof echo that answers any duplicate part.
   - **`PKT-F13`** — `min-channel` is byte-exact against the reference and
     wired to nothing.
   - **`GROUP-WIRE-RESOURCE-CUT`** — group text longer than ~63 bytes leaves as
     one oversized packet.
-- **AutoInterface interop** — `IFACE-AUTO-REVERSE-PORT` (reverse announce does
-  not work with `rnsd` in either direction) and `IFACE-AUTO-IFAC-NOT-PER-IFACE`
-  (an IFAC meant for TCP silently wraps Wi-Fi, so neighbours are visible but
-  traffic does not flow).
-- **Instrument debt** — the simulator cannot express groups as a class at all,
-  and several gates are load-sensitive. A gate that goes green because nothing
-  ran is worse than no gate.
+  - **`PROP-PEER-SYNC-ABSENT`** — propagation nodes neither peer nor sync, so
+    a message uploaded to node A cannot be fetched by a recipient who talks to
+    node B. Blocked on a metadata-privacy decision, not on code.
+
+  `PKT-F3`, `PKT-F17` and `PKT-F1b` were listed here until 2026-08-24 and are
+  closed — the adaptive-window constants came alive with `PKT-F3`.
+- **AutoInterface interop** — `IFACE-AUTO-SINGLE-INTERFACE-ONLY` (only one
+  interface is ever carried), `IFAC-SEGMENT-CHOSEN-AT-RANDOM`, and
+  `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` (a node without a segment hands the
+  parser a segmented neighbour's frame together with its masked `flags` byte;
+  measured offline, 6.9% of such frames parse as valid packets and travel
+  upward, so the `Unparseable` counter under-reports by that share).
+  `IFACE-AUTO-REVERSE-PORT` closed in `5e03f5e`;
+  `IFACE-AUTO-IFAC-NOT-PER-IFACE` split into three lines, and its live half is
+  `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
+- **Instrument debt** — the simulator cannot express groups as a class at all
+  (`SIM-GROUP-SCENE`, which was named here and in no backlog line until
+  2026-08-24), and several gates are load-sensitive. A gate that goes green
+  because nothing ran is worse than no gate. Two such gates were repaired on
+  2026-08-24: a timeout that a helper read as a drop, which turned three of
+  five assertions in one file into no assertion at all (`22bfd15`), and a drop
+  scene that was assumed rather than checked (`670b398`).
 - **What the mesh can actually carry** — a photo leaves the phone exactly as
   the camera wrote it, and a voice note is recorded at a bitrate chosen for
   storage rather than for radio. On a network whose packet carries a few
@@ -113,10 +138,12 @@ other people. This is the milestone that gates publication.*
   work.
 - **`ONBOARD-1-NFC`** — exchange by tapping phones. Code-complete since
   2026-08-05, waiting on two devices with NFC hardware to verify.
-- **`ONBOARD-2`** — meeting through a propagation node is currently
-  **impossible by design**: the offline envelope needs the recipient's ML-KEM
-  prekey, and that only travels in a bundle from a live peer. This needs a
-  design decision, not code.
+- ~~**`ONBOARD-2`**~~ — **withdrawn as a task** by decision. Meeting
+  through a propagation node needs the recipient's ML-KEM prekey, and that
+  only travels in a bundle from a live peer; the case "one side is attached to
+  a node, the other is not, and a stranger can still write" is out of scope.
+  No mainstream messenger does it either, and Min's "offline" is narrower
+  still, because BLE already covers the nearby case.
 - **`ONBOARD-3`** — open channels: joining by link does not send a join request
   to the owner, so a joiner sees the channel and receives none of its posts.
 - **`NET-RENDEZVOUS`** — there is no mechanism to reach across an L2 boundary;
