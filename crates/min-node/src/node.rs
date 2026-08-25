@@ -2849,6 +2849,34 @@ pub struct Metrics {
     /// всей сцене означает, что руки на ней неотличимы, — а не что широкая
     /// рука безвредна.
     pub delivery_redrive_ack_window: AtomicU64,
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: data-пакет погашен адресным
+    /// гейтом приёмника — он адресован НЕ нашему delivery- и не нашему
+    /// propagation-destination'у ([`crate::handlers::handle_incoming_data`]).
+    ///
+    /// Гейт молчал целиком: ни счётчика, ни строки лога, поэтому «пакет погас
+    /// здесь» было неотличимо от «пакета не было». `DataDropCounts` в
+    /// `min-transport` до этой ветки не достаёт по построению — она выше по
+    /// стеку и считает только то, что не разобралось.
+    pub data_dropped_not_our_dest: AtomicU64,
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: Link-адресованный data-пакет
+    /// погашен потому, что живой сессии с таким `link_id` у нас нет (чужой
+    /// либо истёкший Link).
+    ///
+    /// Строка лога тут была (`debug!`), числа не было: отличить «сосед шлёт в
+    /// мёртвый Link» от «трафика нет» можно было только грепом лога.
+    pub link_data_dropped_no_session: AtomicU64,
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: pre-Link PQ-фрагмент отвергнут
+    /// DoS-guard'ом (per-source cap / TTL / dedup).
+    ///
+    /// Считается ровно ветка ОТКАЗА, а не всякий незавершённый handshake:
+    /// нормальное «ждём ещё фрагментов» через этот счётчик не проходит.
+    pub preauth_fragment_dropped_guard: AtomicU64,
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: data-пакет не ретранслирован —
+    /// исчерпан счётчик хопов ([`crate::relay::prepare_relayed_data`]).
+    ///
+    /// Гейт молчал; у announce на том же месте строка есть
+    /// (`AnnounceRelay::HopLimit`), у data не было ни строки, ни числа.
+    pub relay_data_dropped_hop_limit: AtomicU64,
 }
 
 impl Metrics {
@@ -2940,6 +2968,12 @@ impl Metrics {
             ratchet_hs_exhausted: self.ratchet_hs_exhausted.load(Ordering::Relaxed),
             delivery_redrive_backoff: self.delivery_redrive_backoff.load(Ordering::Relaxed),
             delivery_redrive_ack_window: self.delivery_redrive_ack_window.load(Ordering::Relaxed),
+            data_dropped_not_our_dest: self.data_dropped_not_our_dest.load(Ordering::Relaxed),
+            link_data_dropped_no_session: self.link_data_dropped_no_session.load(Ordering::Relaxed),
+            preauth_fragment_dropped_guard: self
+                .preauth_fragment_dropped_guard
+                .load(Ordering::Relaxed),
+            relay_data_dropped_hop_limit: self.relay_data_dropped_hop_limit.load(Ordering::Relaxed),
         }
     }
 }
@@ -3038,6 +3072,17 @@ pub struct MetricsSnapshot {
     /// `DELIVERY-REDRIVE-POLICY` (см. одноимённые поля [`Metrics`]).
     pub delivery_redrive_backoff: u64,
     pub delivery_redrive_ack_window: u64,
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` — четыре молчавших гейта
+    /// (см. одноимённые поля [`Metrics`]). Ноль на любом из них читается как
+    /// «через гейт ничего не проходило» только там, где рука УТВЕРЖДАЕТ, что
+    /// исполнила путь; иначе это «не видно».
+    pub data_dropped_not_our_dest: u64,
+    /// См. [`Self::data_dropped_not_our_dest`].
+    pub link_data_dropped_no_session: u64,
+    /// См. [`Self::data_dropped_not_our_dest`].
+    pub preauth_fragment_dropped_guard: u64,
+    /// См. [`Self::data_dropped_not_our_dest`].
+    pub relay_data_dropped_hop_limit: u64,
 }
 
 #[derive(Clone)]
@@ -3385,6 +3430,38 @@ impl EventSink {
         }
     }
 
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: адресный гейт приёмника погасил
+    /// data-пакет (адресован не нам).
+    pub fn note_data_dropped_not_our_dest(&self) {
+        self.metrics
+            .data_dropped_not_our_dest
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: Link-data погашена — живой
+    /// сессии с таким `link_id` нет.
+    pub fn note_link_data_dropped_no_session(&self) {
+        self.metrics
+            .link_data_dropped_no_session
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: pre-Link PQ-фрагмент отвергнут
+    /// DoS-guard'ом.
+    pub fn note_preauth_fragment_dropped_guard(&self) {
+        self.metrics
+            .preauth_fragment_dropped_guard
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: data-пакет не ретранслирован,
+    /// исчерпан счётчик хопов.
+    pub fn note_relay_data_dropped_hop_limit(&self) {
+        self.metrics
+            .relay_data_dropped_hop_limit
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// `QUEUE-2`: снять текущие показания транспорта. Значение монотонное,
     /// поэтому зеркалим его целиком (`store`), а не накапливаем — так метрика
     /// не разъедется с источником, даже если тик пропустит несколько срабатываний.
@@ -3621,6 +3698,12 @@ async fn relay_packet<T: Transport>(
             }
         }
         IncomingPacket::Data(d) => {
+            // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: `None` у
+            // `prepare_relayed_data` имеет РОВНО ОДНУ причину — `hops >=
+            // MAX_HOPS` (`relay.rs:604`). Считаем здесь, а не внутри функции:
+            // она чистая, и это её единственный боевой вызывающий (второй —
+            // `#[test]` в `relay.rs`). Появится второй боевой — счётчик
+            // придётся переносить внутрь, иначе он начнёт занижать.
             if let Some(r) = prepare_relayed_data(d, relay.our_transport_id) {
                 let wire = r.to_bytes();
                 // SIM-FIND-10: identity пакета
@@ -3699,6 +3782,11 @@ async fn relay_packet<T: Transport>(
                     }
                 } else {
                     tracing::trace!(?from, "SIM-FIND-10: duplicate Data in relay window, drop");
+                }
+            } else {
+                tracing::trace!(?from, hops = d.hops, "data исчерпал счётчик хопов, drop");
+                if let Some(sink) = events_tx {
+                    sink.note_relay_data_dropped_hop_limit();
                 }
             }
         }
@@ -7307,6 +7395,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         clock.unix_ms_i64(),
                                         &propagation_gate,
                                     );
+                                    // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`:
+                                    // гейт `handlers.rs` «нет live link».
+                                    if ld_outcome.no_live_link {
+                                        if let Some(sink) = &events_tx {
+                                            sink.note_link_data_dropped_no_session();
+                                        }
+                                    }
                                     if let Some((link_id, pubkey64)) =
                                         ld_outcome.identified
                                     {
@@ -7575,6 +7670,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     &propagation_gate,
                                     &mut nonce_tracker,
                                 );
+                                // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`:
+                                // адресный гейт `handlers.rs` — пакет не нам.
+                                if outcome.not_our_destination {
+                                    if let Some(sink) = &events_tx {
+                                        sink.note_data_dropped_not_our_dest();
+                                    }
+                                }
                                 for p in outcome.proofs {
                                     if let Err(e) = transport.send_to(from, p).await {
                                         tracing::debug!(error = %e, ?from,
@@ -8903,6 +9005,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     });
                                 }
                                 crate::pq_link::PqDispatch::Pending => {}
+                                crate::pq_link::PqDispatch::GuardRejected => {
+                                    // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`:
+                                    // поведение то же, что у `Pending`
+                                    // (no-op), считается только факт отказа.
+                                    if let Some(sink) = &events_tx {
+                                        sink.note_preauth_fragment_dropped_guard();
+                                    }
+                                }
                             }
                         }
                     }

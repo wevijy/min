@@ -331,6 +331,12 @@ pub enum PqDispatch {
     },
     /// Фрагмент принят, ждём ещё / пакет нерелевантен (no-op для caller'а).
     Pending,
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: фрагмент ОТВЕРГНУТ DoS-guard'ом
+    /// (per-source cap / TTL / dedup). Для caller'а — такой же no-op, как
+    /// [`Self::Pending`]: поведение дропа не меняется, отделён только исход,
+    /// чтобы его можно было посчитать. Зеркало `AnnounceRelay::HopLimit`,
+    /// где отказ релея давно назван отдельным вариантом.
+    GuardRejected,
 }
 
 /// Состояние pre-Link PQ-handshake'а одного узла. Держит DoS-guard
@@ -420,7 +426,7 @@ impl PqLinkState {
             Ok(GuardOutcome::Pending) => return PqDispatch::Pending,
             Err(e) => {
                 tracing::trace!(error = %e, ?from, "preauth guard отверг фрагмент");
-                return PqDispatch::Pending;
+                return PqDispatch::GuardRejected;
             }
         };
 
@@ -620,6 +626,7 @@ mod tests {
                     resp_out = Some((link_id, base, framed_lp_fragments));
                 }
                 PqDispatch::Pending => {}
+                PqDispatch::GuardRejected => panic!("guard отверг собственный LR-фрагмент"),
                 PqDispatch::FinishAndEstablish { .. } => panic!("responder не finish'ит"),
             }
         }
@@ -643,6 +650,7 @@ mod tests {
                     init_out = Some((link_id, base));
                 }
                 PqDispatch::Pending => {}
+                PqDispatch::GuardRejected => panic!("guard отверг собственный LP-фрагмент"),
                 PqDispatch::RespondAndEstablish { .. } => panic!("initiator не respond'ит"),
             }
         }

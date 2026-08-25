@@ -394,6 +394,10 @@ pub fn handle_incoming_data(
     let dest_is_delivery = dest_hash == my_lxmf_dest_hash;
     let dest_is_propagation = my_propagation_dest_hash.is_some_and(|h| dest_hash == h);
     if !dest_is_delivery && !dest_is_propagation {
+        // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: гейт молчал целиком.
+        // Поведение не меняется — пакет по-прежнему гасится здесь и сейчас,
+        // наружу уходит только отметка о том, что он погашен ЗДЕСЬ.
+        out.not_our_destination = true;
         return out;
     }
 
@@ -924,6 +928,13 @@ pub fn ingest_link_lxmf(
 // можно, но только через `PartialEq`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LinkDataOutcome {
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: пакет погашен потому, что живой
+    /// сессии с таким `link_id` нет (чужой либо истёкший Link). Строка лога
+    /// на этой ветке была, числа не было.
+    ///
+    /// Флаг, а не счёт на месте: см. [`crate::events::DataOutcome::
+    /// not_our_destination`] — та же причина (сигнатура обработчика).
+    pub no_live_link: bool,
     /// G7: initiator успешно идентифицировался по LINK_IDENTIFY proof'у
     /// (signature над `link_id ‖ pubkey64` валидна). pubkey64 = X25519_pub(32)
     /// ‖ Ed25519_pub(32) — mirror RNS `Identity.get_public_key()`.
@@ -1000,7 +1011,10 @@ pub fn handle_incoming_link_data(
             link_id = %hex::encode(link_id),
             "DataPacket-over-Link: нет live link (чужой или истёкший), игнор"
         );
-        return LinkDataOutcome::default();
+        return LinkDataOutcome {
+            no_live_link: true,
+            ..Default::default()
+        };
     };
     // S4 (WIRE-CRYPTO-2): non-Resource Link-data расшифровывается через
     // `open_link` (XChaCha20-Poly1305). `expected_dir` = наш rx_dir
