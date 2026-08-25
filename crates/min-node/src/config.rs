@@ -7,9 +7,8 @@
 
 use min_identity::ADDRESS_LEN;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
 use min_transport::IfacContext;
 use serde::Deserialize;
 
@@ -621,21 +620,62 @@ impl InterfaceConfig {
     }
 }
 
+/// Отказ загрузки `config.toml`.
+///
+/// Три варианта — не таксономия «на будущее», а три РАЗНЫХ ответа
+/// пользователю: среда не отдала файл; в файле опечатка, которую надо
+/// поправить буквой; файл написан без единой опечатки и просит того, чего
+/// узел не умеет. Прежний `anyhow::Error` эту разницу нёс только текстом,
+/// поэтому вызывающая сторона различала случаи либо никак, либо подстрокой.
+///
+/// Различитель нужен раньше выбора поведения: `min-ffi` сегодня гасит ЛЮБОЙ
+/// отказ дефолтом (`NodeApi::load_config_at`), и решить «блокировать запуск
+/// или нет» можно только зная, какой это из трёх случаев.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// Файл есть, но не прочитался: права, битый носитель, не-UTF-8.
+    /// Отвечает среде, а не содержимому конфига.
+    #[error("read config {}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// TOML не лёг на схему: опечатка в имени секции или поля, неизвестное
+    /// значение enum-поля, не тот тип. Пользователь промахнулся пальцами —
+    /// лечится правкой буквы.
+    #[error("parse config {}", path.display())]
+    Malformed {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+    /// Файл разобран целиком, опечаток в нём нет — он просит
+    /// функциональности, которой в узле не существует (сегодня: несколько
+    /// IFAC-сегментов при node-global IFAC-контексте, см.
+    /// [`Config::validate_ifac`]). Правкой буквы не лечится.
+    #[error("config {}: {detail}", path.display())]
+    Unsupported { path: PathBuf, detail: String },
+}
+
 impl Config {
     /// Загрузить конфиг из произвольного пути. Если файла нет — вернуть дефолты.
     ///
     /// Путь приходит снаружи: CLI резолвит XDG (`$XDG_CONFIG_HOME/min/config.toml`),
     /// Android FFI передаёт `Context.getFilesDir()/config.toml`.
-    pub fn load_or_default(path: &Path) -> Result<Self> {
+    pub fn load_or_default(path: &Path) -> Result<Self, ConfigError> {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("read config {}", path.display()))?;
-        let cfg: Self =
-            toml::from_str(&text).with_context(|| format!("parse config {}", path.display()))?;
-        cfg.validate_ifac()
-            .with_context(|| format!("config {}", path.display()))?;
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let cfg: Self = toml::from_str(&text).map_err(|source| ConfigError::Malformed {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        cfg.validate_ifac(path)?;
         Ok(cfg)
     }
 
@@ -678,7 +718,7 @@ impl Config {
     /// сегодняшнем. Прибор, показания которого не воспроизводятся, хуже отказа.
     /// Отказ с названием обоих сегментов — единственная форма, одинаково
     /// читаемая при каждом старте.
-    fn validate_ifac(&self) -> Result<()> {
+    fn validate_ifac(&self, path: &Path) -> Result<(), ConfigError> {
         let names = self.ifac_segment_names();
         if names.len() <= Self::MAX_IFAC_SEGMENTS {
             return Ok(());
@@ -695,15 +735,18 @@ impl Config {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        bail!(
-            "IFAC segments: {} configured, at most {} supported. \
-             The node holds a single node-global IFAC context and per-interface \
-             IFAC routing does not exist yet, so a config naming several segments \
-             has no answer. Segments: {}. Leave exactly one.",
-            names.len(),
-            Self::MAX_IFAC_SEGMENTS,
-            listed
-        )
+        Err(ConfigError::Unsupported {
+            path: path.to_path_buf(),
+            detail: format!(
+                "IFAC segments: {} configured, at most {} supported. \
+                 The node holds a single node-global IFAC context and per-interface \
+                 IFAC routing does not exist yet, so a config naming several segments \
+                 has no answer. Segments: {}. Leave exactly one.",
+                names.len(),
+                Self::MAX_IFAC_SEGMENTS,
+                listed
+            ),
+        })
     }
 
     /// Резолвит node-global IFAC-контекст из единственного IFAC-сегмента.
@@ -1229,7 +1272,11 @@ passphrase = "SECRET-BRAVO"
             for _ in 0..64 {
                 let cfg: Config = toml::from_str(&body).unwrap();
                 assert_eq!(cfg.interface.len(), 6);
-                let msg = format!("{:#}", cfg.validate_ifac().expect_err("шесть сегментов"));
+                let msg = format!(
+                    "{:#}",
+                    cfg.validate_ifac(Path::new("scene.toml"))
+                        .expect_err("шесть сегментов")
+                );
                 seen.push(msg);
             }
             println!("ARM stability compared={} distinct={}", seen.len(), {

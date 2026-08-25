@@ -4942,10 +4942,31 @@ impl NodeApi {
         match min_node::config::Config::load_or_default(path) {
             Ok(cfg) => cfg,
             Err(e) => {
-                tracing::warn!(error = %e, path = %path.display(),
+                tracing::warn!(error = %e, kind = Self::config_error_kind(&e),
+                    path = %path.display(),
                     "failed to parse config.toml, falling back to defaults");
                 min_node::config::Config::default()
             }
+        }
+    }
+
+    /// `NODE-CONFIG-ERRORS-UNTYPED`: короткое имя причины отказа — различитель
+    /// «опечатка в файле» против «файл просит неподдержанного», взятый по
+    /// ЗНАЧЕНИЮ ошибки, а не по подстроке в её тексте.
+    ///
+    /// Разбор исчерпывающий намеренно: новый вариант `ConfigError` не уедет
+    /// молча в ветку «прочее» — он здесь не соберётся.
+    ///
+    /// ⚠️ Посадку НЕ меняет. `load_config_at` как подменял конфиг дефолтом,
+    /// так и подменяет; различитель кладётся в лог, чтобы развилку
+    /// `FFI-CONFIG-ERRORS-SWALLOWED` (fail-closed / `warn`+default / проброс
+    /// в UI) решали, глядя на причину, а не на все отказы разом.
+    fn config_error_kind(err: &min_node::config::ConfigError) -> &'static str {
+        use min_node::config::ConfigError;
+        match err {
+            ConfigError::Read { .. } => "read",
+            ConfigError::Malformed { .. } => "malformed",
+            ConfigError::Unsupported { .. } => "unsupported",
         }
     }
 
@@ -5656,6 +5677,117 @@ passphrase = "SECRET-BRAVO"
         assert!(
             delivered.resolve_ifac().is_none(),
             "IFAC-контекст на подменённом дефолте обязан быть None"
+        );
+    }
+}
+
+#[cfg(test)]
+// Печать здесь — справка об ИСПОЛНЕНИИ различителя (какую ветку вернул
+// загрузчик на каждом входе), а не отладочный след в библиотеке;
+// workspace-линт `print_stdout` снят адресно на этот модуль.
+#[allow(clippy::print_stdout)]
+mod config_error_kind_tests {
+    //! `NODE-CONFIG-ERRORS-UNTYPED`: может ли ВЫЗЫВАЮЩАЯ сторона отличить
+    //! бытовую опечатку в `config.toml` от конфига, который просит
+    //! неподдержанного, — по ЗНАЧЕНИЮ ошибки, а не по подстроке в её тексте.
+    //!
+    //! Различитель нужен РАНЬШЕ развилки `FFI-CONFIG-ERRORS-SWALLOWED`:
+    //! fail-closed на всех ошибках сразу упирается в «бытовая опечатка не
+    //! должна блокировать запуск узла», а `warn`+default оставляет замеренный
+    //! регресс (`ifac_two_segment_android_path_tests`). Развилку эта рука НЕ
+    //! решает и посадку НЕ трогает — она показывает ровно то, что решать
+    //! теперь есть чем.
+    //!
+    //! Прибор ставится на `NodeApi::config_error_kind` — ту же функцию, через
+    //! которую боевой `load_config_at` печатает `kind` в свой `warn!`. То есть
+    //! рука меряет боевой разбор, а не свою копию `match`.
+    use super::*;
+    use min_node::config::ConfigError;
+
+    /// Вход 1 — **опечатка**: секция названа `[trasnport]`. Файл валидный
+    /// TOML, но `deny_unknown_fields` его отвергает: ровно бытовой промах
+    /// пальцами, из-за которого узел стартовать не обязан отказываться.
+    const TYPO_SCENE: &str = "[trasnport]\nmode = \"on\"\n";
+
+    /// Вход 2 — **неподдержанное**: два IFAC-сегмента. Ни одной опечатки,
+    /// файл разбирается целиком, но просит того, чего узел не умеет
+    /// (`Config::validate_ifac`, `3c56ab7`).
+    const UNSUPPORTED_SCENE: &str = r#"
+[interface.wlan0]
+mode = "full"
+network_name = "alpha"
+
+[interface.eth0]
+mode = "full"
+network_name = "bravo"
+"#;
+
+    /// Контроль — валидный конфиг. Без него «оба входа дали Err» не отличается
+    /// от сломанного прибора (например промах путём: несуществующий путь
+    /// `load_or_default` возвращает `Ok(default)`).
+    const VALID_SCENE: &str = "[transport]\nmode = \"on\"\n";
+
+    fn write_scene(tag: &str, body: &str) -> std::path::PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "min-ffi-cfgkind-{tag}-{}-{}.toml",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::write(&path, body).expect("write scene");
+        path
+    }
+
+    /// Прогнать сцену боевым загрузчиком и классифицировать боевым
+    /// различителем. `Ok` отдаётся как `"ok"`, чтобы контроль считался тем же
+    /// счётчиком, что и отказы.
+    fn kind_of(tag: &str, body: &str) -> &'static str {
+        let path = write_scene(tag, body);
+        let loaded = min_node::config::Config::load_or_default(&path);
+        let _ = std::fs::remove_file(&path);
+        match loaded {
+            Ok(_) => "ok",
+            Err(e) => NodeApi::config_error_kind(&e),
+        }
+    }
+
+    #[test]
+    fn caller_tells_typo_from_unsupported() {
+        let typo = kind_of("typo", TYPO_SCENE);
+        let unsupported = kind_of("unsupported", UNSUPPORTED_SCENE);
+        let control = kind_of("valid", VALID_SCENE);
+
+        println!("ARM cfg-kind scenes=3 typo={typo} unsupported={unsupported} control={control}");
+
+        assert_eq!(
+            control, "ok",
+            "контроль: валидный конфиг обязан загрузиться"
+        );
+        assert_eq!(typo, "malformed", "опечатка в файле");
+        assert_eq!(
+            unsupported, "unsupported",
+            "файл просит того, чего узел не умеет"
+        );
+        assert_ne!(
+            typo, unsupported,
+            "различителя нет: два разных случая неотличимы на вызывающей стороне"
+        );
+    }
+
+    /// Различитель обязан работать по ЗНАЧЕНИЮ, а не по тексту. Рука берёт
+    /// вариант напрямую: смена формулировки сообщения её не трогает.
+    #[test]
+    fn discriminator_is_the_variant_not_the_text() {
+        let path = write_scene("variant", UNSUPPORTED_SCENE);
+        let err = min_node::config::Config::load_or_default(&path)
+            .expect_err("два IFAC-сегмента обязаны быть отвергнуты");
+        let _ = std::fs::remove_file(&path);
+
+        let matched = matches!(err, ConfigError::Unsupported { .. });
+        println!("ARM cfg-kind variant matched={matched}");
+        assert!(
+            matched,
+            "вариант `Unsupported` не достаётся вызывающей стороне: {err}"
         );
     }
 }
