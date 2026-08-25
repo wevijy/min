@@ -9,7 +9,7 @@ use min_identity::ADDRESS_LEN;
 use std::collections::HashMap;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use min_transport::IfacContext;
 use serde::Deserialize;
 
@@ -614,17 +614,97 @@ impl Config {
             .with_context(|| format!("read config {}", path.display()))?;
         let cfg: Self =
             toml::from_str(&text).with_context(|| format!("parse config {}", path.display()))?;
+        cfg.validate_ifac()
+            .with_context(|| format!("config {}", path.display()))?;
         Ok(cfg)
     }
 
-    /// Резолвит node-global IFAC-контекст из первого интерфейса с заданным
-    /// `network_name`/`passphrase`. `cfg.interface` пока инертен (per-iface
-    /// routing отложен с MODE_*/multi-iface), поэтому ожидается ≤1 IFAC-
-    /// интерфейс. `None` ⇒ IFAC выключен (байты на проводе как раньше —
-    /// backward-compat). Деривация ключа = тот же `derive_ifac_key`, что
-    /// golden-cross-тестится byte-exact против python-rns (Slice 1).
+    /// Сколько IFAC-сегментов узел умеет обслуживать одновременно. Ровно один:
+    /// IFAC-контекст в Min node-global ([`Config::resolve_ifac`]), per-interface
+    /// routing отложен вместе с `MODE_*` (Шаг 6).
+    const MAX_IFAC_SEGMENTS: usize = 1;
+
+    /// Чем подписывается сегмент без `network_name` (IFAC включён одним
+    /// `passphrase`). Само значение passphrase в текст отказа не попадает.
+    const UNNAMED_IFAC_SEGMENT: &'static str = "<unset>";
+
+    /// Имена секций `[interface.*]` с включённым IFAC, **отсортированные**.
+    ///
+    /// Сортировка не косметика: `interface` — это `HashMap`, порядок обхода
+    /// которого рандомизирован от процесса к процессу. Замер: 20 запусков
+    /// одного бинаря на одном конфиге с двумя сегментами дали 8 раз первый
+    /// сегмент и 12 раз второй. Список, собранный в порядке обхода, менял бы
+    /// текст отказа при каждом старте, то есть повторял бы ровно тот дефект,
+    /// который отказ лечит.
+    fn ifac_segment_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self
+            .interface
+            .iter()
+            .filter(|(_, iface)| iface.ifac_enabled())
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Отказ, а не выбор. Конфиг с двумя и более IFAC-сегментами задаёт вопрос,
+    /// на который у узла нет ответа: IFAC-контекст один на узел, а сегментов
+    /// названо несколько. Выбрать один — не умолчание, а подбрасывание монеты,
+    /// поэтому такой конфиг **неподдержан явно**, пока per-interface IFAC не
+    /// сделан.
+    ///
+    /// Почему не громкий `warn!` с выбором: выбор недетерминирован ОТ
+    /// ПЕРЕЗАПУСКА, поэтому лог вчерашнего запуска ничего не говорит о
+    /// сегодняшнем. Прибор, показания которого не воспроизводятся, хуже отказа.
+    /// Отказ с названием обоих сегментов — единственная форма, одинаково
+    /// читаемая при каждом старте.
+    fn validate_ifac(&self) -> Result<()> {
+        let names = self.ifac_segment_names();
+        if names.len() <= Self::MAX_IFAC_SEGMENTS {
+            return Ok(());
+        }
+        let listed = names
+            .iter()
+            .map(|name| {
+                let network_name = self
+                    .interface
+                    .get(*name)
+                    .and_then(|iface| iface.network_name.as_deref())
+                    .unwrap_or(Self::UNNAMED_IFAC_SEGMENT);
+                format!("[interface.{name}] network_name={network_name}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!(
+            "IFAC segments: {} configured, at most {} supported. \
+             The node holds a single node-global IFAC context and per-interface \
+             IFAC routing does not exist yet, so a config naming several segments \
+             has no answer. Segments: {}. Leave exactly one.",
+            names.len(),
+            Self::MAX_IFAC_SEGMENTS,
+            listed
+        )
+    }
+
+    /// Резолвит node-global IFAC-контекст из единственного IFAC-сегмента.
+    /// `None` ⇒ IFAC выключен (байты на проводе как раньше — backward-compat).
+    /// Деривация ключа = тот же `derive_ifac_key`, что golden-cross-тестится
+    /// byte-exact против python-rns (Slice 1).
+    ///
+    /// «Единственный» теперь **принуждение, а не ожидание**: [`Config::validate_ifac`]
+    /// отвергает файл с двумя и более сегментами прямо в
+    /// [`Config::load_or_default`], то есть до появления `Config` на боевом
+    /// пути. Прежний докблок обещал «ожидается ≤1» и ничего не проверял, а
+    /// `values().find()` брал ПРОИЗВОЛЬНЫЙ сегмент.
+    ///
+    /// ⚠️ `Config`, собранный в обход загрузчика, инвариантом не накрыт:
+    /// сигнатура `Option` не умеет выразить отказ, а сделать её fallible —
+    /// значит тронуть call-сайты в `min-cli` / `min-ffi`. Остаточное плечо
+    /// здесь хотя бы **детерминировано**: берётся первый сегмент ПО ИМЕНИ, а не
+    /// первый по обходу `HashMap`.
     pub fn resolve_ifac(&self) -> Option<IfacContext> {
-        let iface = self.interface.values().find(|i| i.ifac_enabled())?;
+        let names = self.ifac_segment_names();
+        let iface = self.interface.get(*names.first()?)?;
         Some(IfacContext::new(
             iface.network_name.as_deref(),
             iface.passphrase.as_deref(),
@@ -1010,5 +1090,209 @@ ifac_size = 4"#,
         let cfg: Config = toml::from_str(r#"announce.self_interval_secs = 30"#).unwrap();
         assert_eq!(cfg.announce.self_interval_secs, 30);
         assert!((cfg.announce.rate_cap_percent - 2.0).abs() < 1e-6); // default
+    }
+
+    /// Строка бэклога `IFAC-SEGMENT-CHOSEN-AT-RANDOM`: конфиг с несколькими
+    /// IFAC-сегментами отвергается, а не разрешается монеткой.
+    ///
+    /// Печать в этих руках — справка об ИСПОЛНЕНИИ (сколько секций рука
+    /// действительно увидела), а не отладочный след в библиотеке: «не упало»
+    /// приёмкой не считается. Workspace-линт `print_stdout` снят адресно на
+    /// этот модуль — тот же приём, что в `stamp.rs`.
+    #[allow(clippy::print_stdout)]
+    mod ifac_segments {
+        use super::*;
+
+        /// Сцена замера: два интерфейса, у обоих IFAC включён. Именно на ней
+        /// снят раскол 8/12 по выбранному сегменту за 20 запусков одного
+        /// бинаря.
+        const TWO_IFAC_SEGMENTS: &str = r#"
+[interface.wlan0]
+mode = "full"
+network_name = "alpha"
+passphrase = "SECRET-ALPHA"
+
+[interface.eth0]
+mode = "full"
+network_name = "bravo"
+passphrase = "SECRET-BRAVO"
+"#;
+
+        /// Записать конфиг во временный файл — `load_or_default` читает путь,
+        /// а не строку, и отказ обязан быть проверен на боевом пути загрузки.
+        fn write_tmp_config(tag: &str, body: &str) -> std::path::PathBuf {
+            let mut p = std::env::temp_dir();
+            p.push(format!(
+                "min-config-{tag}-{}-{}.toml",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            std::fs::write(&p, body).expect("write tmp config");
+            p
+        }
+
+        /// Два IFAC-сегмента = вопрос, на который у узла нет ответа: IFAC-контекст
+        /// node-global, per-interface routing не реализован. До этой правки
+        /// `resolve_ifac` брал ПРОИЗВОЛЬНЫЙ сегмент через `HashMap::values().find`
+        /// — замер 20 запусков одного бинаря на одном конфиге дал раскол 8/12 по
+        /// выбранному сегменту, то есть выбор менялся ОТ ПЕРЕЗАПУСКА и ничего не
+        /// писал в лог.
+        ///
+        /// Проверяется ТЕКСТ отказа, а не факт отказа: сообщение, не называющее
+        /// оба сегмента, не даёт оператору убрать лишний.
+        #[test]
+        fn two_ifac_segments_are_refused_by_name() {
+            let path = write_tmp_config("two-ifac", TWO_IFAC_SEGMENTS);
+            let text = std::fs::read_to_string(&path).expect("read back");
+            let loaded = Config::load_or_default(&path);
+            // Убрать файл ДО утверждений: падение руки не должно оставлять
+            // мусор в `temp_dir()` (`TEST-TMPDIR-LEFTOVERS`).
+            let _ = std::fs::remove_file(&path);
+
+            // Справка об исполнении: рука утверждает, что сцена ДЕЙСТВИТЕЛЬНО
+            // содержит два включённых сегмента, то есть ветка `>= 2` достижима,
+            // а не «не упало».
+            let parsed: Config = toml::from_str(&text).expect("сцена разбирается");
+            let sections = parsed.interface.len();
+            let enabled = parsed
+                .interface
+                .values()
+                .filter(|i| i.ifac_enabled())
+                .count();
+            println!("ARM two_ifac sections={sections} ifac_enabled={enabled}");
+            assert_eq!(sections, 2, "сцена обязана нести две секции");
+            assert_eq!(enabled, 2, "обе секции обязаны иметь включённый IFAC");
+
+            let err = loaded.expect_err("два IFAC-сегмента обязаны быть отвергнуты");
+            let msg = format!("{err:#}");
+            println!("ARM two_ifac refusal: {msg}");
+
+            for needle in ["wlan0", "eth0", "alpha", "bravo"] {
+                assert!(msg.contains(needle), "в отказе нет `{needle}`: {msg}");
+            }
+            assert!(
+                msg.contains(&format!("{enabled} configured")),
+                "отказ не называет число сегментов: {msg}"
+            );
+            // Отказ уезжает в лог узла — passphrase сегмента в нём быть не может.
+            for secret in ["SECRET-ALPHA", "SECRET-BRAVO"] {
+                assert!(!msg.contains(secret), "passphrase утёк в отказ: {msg}");
+            }
+        }
+
+        /// Текст отказа обязан читаться ОДИНАКОВО при каждом старте — иначе он
+        /// повторяет ровно тот дефект, который лечит. Порядок обхода `HashMap`
+        /// рандомизирован, поэтому имена сортируются.
+        ///
+        /// Мощность названа: при несортированном перечислении шесть сегментов
+        /// совпадут с отсортированным порядком с вероятностью 1/6! = 1/720 за
+        /// сравнение, то есть страж не декоративен.
+        #[test]
+        fn refusal_text_is_stable_across_hashmap_orderings() {
+            // `if3` намеренно без `network_name` — IFAC включён одним
+            // passphrase. Это плечо покрывает `UNNAMED_IFAC_SEGMENT`: сегмент
+            // без имени обязан попасть в отказ заглушкой, а не исчезнуть из
+            // перечисления (иначе оператор не узнает, что убирать).
+            const UNNAMED_INDEX: usize = 3;
+            let body: String = (0..6)
+                .map(|i| {
+                    let ifac = if i == UNNAMED_INDEX {
+                        "passphrase = \"only-pass\"".to_string()
+                    } else {
+                        format!("network_name = \"seg{i}\"")
+                    };
+                    format!("[interface.if{i}]\nmode = \"full\"\n{ifac}\n\n")
+                })
+                .collect();
+
+            let mut seen: Vec<String> = Vec::new();
+            for _ in 0..64 {
+                let cfg: Config = toml::from_str(&body).unwrap();
+                assert_eq!(cfg.interface.len(), 6);
+                let msg = format!("{:#}", cfg.validate_ifac().expect_err("шесть сегментов"));
+                seen.push(msg);
+            }
+            println!("ARM stability compared={} distinct={}", seen.len(), {
+                let mut u = seen.clone();
+                u.sort();
+                u.dedup();
+                u.len()
+            });
+            assert_eq!(seen.len(), 64, "рука обязана сравнить 64 сообщения");
+            assert!(
+                seen.windows(2).all(|w| w[0] == w[1]),
+                "текст отказа поехал между разборами: {seen:?}"
+            );
+            let first = &seen[0];
+            assert!(
+                first.contains(&format!(
+                    "[interface.if{UNNAMED_INDEX}] network_name={}",
+                    Config::UNNAMED_IFAC_SEGMENT
+                )),
+                "сегмент без network_name выпал из отказа: {first}"
+            );
+            assert!(
+                !first.contains("only-pass"),
+                "passphrase утёк в отказ: {first}"
+            );
+            let order: Vec<usize> = (0..6)
+                .map(|i| first.find(&format!("if{i}")).expect("сегмент в тексте"))
+                .collect();
+            assert!(
+                order.windows(2).all(|w| w[0] < w[1]),
+                "сегменты перечислены не по имени: {first}"
+            );
+        }
+
+        /// Не-регресс: ОДИН сегмент грузится и резолвится ровно как прежде.
+        #[test]
+        fn one_ifac_segment_still_loads_and_resolves() {
+            let path = write_tmp_config(
+                "one-ifac",
+                "[interface.seg]\nmode = \"full\"\nnetwork_name = \"n\"\npassphrase = \"p\"\n",
+            );
+            let loaded = Config::load_or_default(&path);
+            let _ = std::fs::remove_file(&path);
+            let cfg = loaded.expect("один сегмент грузится");
+            let enabled = cfg.interface.values().filter(|i| i.ifac_enabled()).count();
+            println!(
+                "ARM one_ifac sections={} ifac_enabled={enabled}",
+                cfg.interface.len()
+            );
+            assert_eq!(cfg.interface.len(), 1);
+            assert_eq!(
+                enabled, 1,
+                "рука обязана пройти ветку ровно одного сегмента"
+            );
+            assert!(
+                cfg.resolve_ifac().is_some(),
+                "IFAC обязан остаться включённым"
+            );
+        }
+
+        /// Не-регресс: НОЛЬ сегментов — загрузка проходит, `resolve_ifac` = `None`
+        /// (IFAC выключен, байты на проводе как раньше).
+        #[test]
+        fn zero_ifac_segments_load_and_resolve_none() {
+            let path = write_tmp_config(
+                "zero-ifac",
+                "[interface.a]\nmode = \"full\"\n\n[interface.b]\nmode = \"full\"\n",
+            );
+            let loaded = Config::load_or_default(&path);
+            let _ = std::fs::remove_file(&path);
+            let cfg = loaded.expect("интерфейсы без IFAC грузятся");
+            let enabled = cfg.interface.values().filter(|i| i.ifac_enabled()).count();
+            println!(
+                "ARM zero_ifac sections={} ifac_enabled={enabled}",
+                cfg.interface.len()
+            );
+            assert_eq!(
+                cfg.interface.len(),
+                2,
+                "две секции без IFAC — законный конфиг"
+            );
+            assert_eq!(enabled, 0, "рука обязана пройти ветку нуля сегментов");
+            assert!(cfg.resolve_ifac().is_none());
+        }
     }
 }

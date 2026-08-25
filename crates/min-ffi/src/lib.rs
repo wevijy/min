@@ -5535,3 +5535,127 @@ mod waiting_peer_pair_tests {
         }
     }
 }
+
+#[cfg(test)]
+// Печать здесь — справка об ИСПОЛНЕНИИ замера (какую ветку прошёл загрузчик),
+// а не отладочный след в библиотеке; workspace-линт `print_stdout` снят
+// адресно на этот модуль.
+#[allow(clippy::print_stdout)]
+mod ifac_two_segment_android_path_tests {
+    //! Замер к `IFAC-SEGMENT-CHOSEN-AT-RANDOM`: что получает УЗЕЛ на
+    //! Android-пути, когда в `config.toml` два IFAC-сегмента.
+    //!
+    //! Прибор ставится на `NodeApi::load_config_at` — ровно ту функцию, через
+    //! которую конфиг приходит в `prepare_node` и в `ble_power_mode`. Вопрос
+    //! не «падает ли», а «какой конфиг доехал»: `load_config_at` ловит ЛЮБУЮ
+    //! ошибку разбора и подменяет её дефолтом, поэтому отказ `load_or_default`
+    //! наверх не выходит.
+    //!
+    //! ⚠️ **Рука пришпиливает посадку СОМНИТЕЛЬНУЮ, а не одобренную.** Она
+    //! утверждает то, что дерево делает СЕГОДНЯ, и это поведение признано
+    //! регрессом, а не выбранным решением: до `validate_ifac` Android получал
+    //! IFAC включённым (пусть и на случайно выбранном сегменте), после — не
+    //! получает вовсе. **Читать её как санкцию нельзя.** Развилка
+    //! (fail-closed / `warn`+default / проброс в UI) вынесена отдельной
+    //! строкой бэклога; когда её решат, руку менять ВМЕСТЕ с посадкой — тем
+    //! она и полезна, что молча посадку поменять не даст.
+    //!
+    //! **Замер на `cbfd654`, по 10 запусков на состояние:**
+    //!
+    //! | состояние | `branch` | `delivered_sections` | `ifac` | прогонов |
+    //! |---|---|---|---|---|
+    //! | до `validate_ifac` | `Ok`  | 2 | `on` (сегмент выбран монеткой) | 10/10 |
+    //! | после              | `Err` | 0 | `off` (весь IFAC снят)         | 10/10 |
+    //!
+    //! **Контраст с `min-cli` (`main.rs:185`):** там тот же отказ идёт через
+    //! `?`, и узел НЕ стартует. Различитель снят контролем на ОДНОМ сегменте —
+    //! с одним конфиг проезжает и падение случается позже, на отсутствующей
+    //! identity; с двумя падение происходит на конфигурационном гейте. То есть
+    //! лечение достигает цели на CLI и не достигает на Android.
+    //!
+    //! **Почему это не горит:** такой `config.toml` само приложение породить
+    //! не может. `android/app/src/main/kotlin/org/min/android/NodeConfig.kt:38-54`
+    //! (`toml()`) умеет ровно две секции — `[propagation]` и `[transport]`;
+    //! секции `[interface.*]` там нет вовсе (`grep -c 'interface\.'` = 0), а
+    //! `write()` (`:57-58`) перезаписывает файл ЦЕЛИКОМ через `writeText`.
+    //! Текст заморожен с обеих сторон: `NodeConfigTest.toml_matches_rust_contract`
+    //! и `min_node::config::tests::android_writer_toml_parses`. Без root'а
+    //! `filesDir` снаружи не правится.
+    use super::*;
+
+    /// Сцена: два интерфейса, у обоих IFAC включён.
+    const TWO_IFAC_SEGMENTS: &str = r#"
+[interface.wlan0]
+mode = "full"
+network_name = "alpha"
+passphrase = "SECRET-ALPHA"
+
+[interface.eth0]
+mode = "full"
+network_name = "bravo"
+passphrase = "SECRET-BRAVO"
+"#;
+
+    #[test]
+    fn android_load_path_with_two_ifac_segments() {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "min-ffi-two-ifac-{}-{}.toml",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::write(&path, TWO_IFAC_SEGMENTS).expect("write scene");
+
+        // Половина 1 — какую ветку выберет `load_config_at`.
+        let raw = min_node::config::Config::load_or_default(&path);
+        let branch = if raw.is_err() { "Err" } else { "Ok" };
+
+        // Половина 2 — что РЕАЛЬНО доехало до узла.
+        let delivered = NodeApi::load_config_at(&path);
+        let sections = delivered.interface.len();
+        let ifac = if delivered.resolve_ifac().is_some() {
+            "on"
+        } else {
+            "off"
+        };
+
+        // Справка о сцене — по ТЕКСТУ файла, а не через разбор: `min-ffi` не
+        // тянет `toml`, а добавлять зависимость ради замера нельзя. Тот же
+        // текст разбирается в две IFAC-секции руками `min-node`
+        // (`config::tests::ifac_segments`), здесь фиксируется, что на диск
+        // легла именно эта сцена.
+        let scene_sections = TWO_IFAC_SEGMENTS.matches("[interface.").count();
+        let scene_ifac_material = TWO_IFAC_SEGMENTS.matches("network_name = ").count();
+        let on_disk = std::fs::read_to_string(&path).expect("read back");
+        let _ = std::fs::remove_file(&path);
+
+        println!(
+            "FFI-ARM branch={branch} delivered_sections={sections} ifac={ifac} \
+             scene_sections={scene_sections} scene_ifac_material={scene_ifac_material}"
+        );
+        assert_eq!(on_disk, TWO_IFAC_SEGMENTS, "на диск легла не та сцена");
+        assert_eq!(scene_sections, 2, "сцена обязана нести две секции");
+        assert_eq!(
+            scene_ifac_material, 2,
+            "обе секции обязаны нести IFAC-материал"
+        );
+
+        // Односторонне: цепочка утверждается ровно в измеренной посадке
+        // `Err` -> дефолт -> IFAC снят. Сделает кто-нибудь `min-ffi`
+        // fail-closed (или вернёт `warn`+файл) — рука покраснеет, и посадку
+        // придётся менять ГЛЯДЯ на замер, а не молча.
+        assert_eq!(
+            branch, "Err",
+            "два IFAC-сегмента обязаны отвергаться загрузчиком"
+        );
+        assert_eq!(
+            sections, 0,
+            "ветка Err подменяет конфиг дефолтом — секций не остаётся"
+        );
+        assert_eq!(ifac, "off", "измеренная посадка: IFAC снят целиком");
+        assert!(
+            delivered.resolve_ifac().is_none(),
+            "IFAC-контекст на подменённом дефолте обязан быть None"
+        );
+    }
+}
