@@ -94,10 +94,27 @@ impl DataDropCounts {
             // Асимметрия не косметическая: без своего сегмента `apply_inbound`
             // пропускает байты как есть, поэтому сосед С сегментом попадает
             // СЮДА, а не в ветку `IfacMismatch`.
+            //
+            // `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES`: и по той же причине
+            // отсечка НЕ полная. Байт `flags` у чужого кадра замаскирован
+            // HKDF-потоком, то есть случаен, и часть кадров случайно проходит
+            // `try_parse_packet` — 1732 из 25000 (6.93%), замер в
+            // `tests/ifac_foreign_frames.rs`. Они уезжают наверх мусорным
+            // пакетом и в этот счётчик не попадают, а при `transport.mode = on`
+            // узел рассылает часть из них дальше в свою сеть (155 фактических
+            // `broadcast_except` на 715 разобранных). Прежний текст обещал
+            // оператору «не дойдут ни одни» — это было неверно, и трипвайр
+            // `the_operator_is_not_told_that_nothing_gets_through` держит фразу
+            // мёртвой по литералу.
             (DataDrop::Unparseable, false) => {
                 "auto_iface: кадр соседа не разобрался, а IFAC-сегмент у нас не \
-                 настроен — вероятнее всего сегмент настроен у СОСЕДА. Сосед будет \
-                 виден, а данные от него не дойдут ни одни"
+                 настроен — вероятнее всего сегмент настроен у СОСЕДА. Сосед \
+                 останется ВИДЕН, а его сообщения не дойдут; настройте сегмент \
+                 так же, как у него, либо снимите у обоих. Сам этот счётчик при \
+                 этом ЗАНИЖЕН: у чужого кадра замаскирован байт flags, поэтому \
+                 примерно каждый четырнадцатый проходит разбор, уезжает наверх \
+                 мусорным пакетом и сюда не попадает — а при transport.mode=on \
+                 узел рассылает такой мусор дальше в свою сеть"
             }
         })
     }
@@ -286,6 +303,20 @@ mod tests {
         tx_ifac: Option<IfacContext>,
         rx_ifac: Option<IfacContext>,
     ) -> bool {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes();
+        delivered_over_udp_raw(tx_ifac, rx_ifac, raw).await
+    }
+
+    /// То же, но кадр задаётся вызывающим. Нужно там, где сцена обязана быть
+    /// ВОСПРОИЗВОДИМОЙ: случайный announce на редком исходе неразличим с
+    /// «не выпало» (`IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES`).
+    async fn delivered_over_udp_raw(
+        tx_ifac: Option<IfacContext>,
+        rx_ifac: Option<IfacContext>,
+        raw: Vec<u8>,
+    ) -> bool {
         let sender = build_data_socket(0).expect("bind sender");
         let listener = Arc::new(build_data_socket(0).expect("bind listener"));
         let listener_port = listener.local_addr().unwrap().port();
@@ -300,12 +331,7 @@ mod tests {
             Arc::new(DataDropCounts::default()),
         ));
 
-        let id = PrivateIdentity::generate();
-        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
-        let packet = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac");
-
         // Обёртка — там же, где её делает `AutoInterfaceHandle`: до `send_to`.
-        let raw = packet.to_bytes();
         let framed = apply_outbound(tx_ifac.as_ref(), &raw);
         let loopback = "::1".parse::<Ipv6Addr>().unwrap();
         send_to(&sender, loopback, 0, listener_port, &framed)
@@ -320,6 +346,120 @@ mod tests {
         let outcome = tokio::time::timeout(DELIVERY_WINDOW, packets_rx.recv()).await;
         task.abort();
         matches!(outcome, Ok(Some((_, _, IncomingPacket::Announce(_)))))
+    }
+
+    /// Семя, при котором кадр соседа С сегментом маскируется в СТРУКТУРНО
+    /// ВАЛИДНЫЙ `Announce` на приёмнике БЕЗ сегмента.
+    ///
+    /// Найдено перебором (`search_a_seed_that_masks_into_an_announce` ниже):
+    /// рассмотрено 15300 семян, у 937 из них замаскированный байт `flags` дал
+    /// «Announce+Single», и ровно одно прошло `AnnouncePacket::from_bytes`
+    /// целиком. Само значение в имени не зашито — имя переживёт значение.
+    const ANNOUNCE_MASK_SEED: u64 = 15_299;
+
+    /// Кадр соседа, ПОЛНОСТЬЮ определяемый семенем. Случайности в цепочке не
+    /// остаётся: identity выводится из семени, `AnnouncePacket::build`
+    /// детерминирован при фиксированных `random_hash`/`app_data`,
+    /// Ed25519-подпись детерминирована, `derive_ifac_key` — тоже.
+    fn seeded_announce_raw(seed: u64) -> Vec<u8> {
+        let mut secret = [0u8; 64];
+        let mut enc = Vec::from(&b"min-ifac-search-enc"[..]);
+        enc.extend_from_slice(&seed.to_le_bytes());
+        let mut sig = Vec::from(&b"min-ifac-search-sig"[..]);
+        sig.extend_from_slice(&seed.to_le_bytes());
+        secret[..32].copy_from_slice(&min_identity::full_hash(&enc));
+        secret[32..].copy_from_slice(&min_identity::full_hash(&sig));
+
+        let id = PrivateIdentity::from_private_bytes(&secret);
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes()
+    }
+
+    /// Чем найдено [`ANNOUNCE_MASK_SEED`]. Не проверка — инструмент: держится
+    /// рядом с константой, чтобы её можно было пере-найти после любой правки
+    /// формата announce'а или IFAC-обёртки (тогда прежнее семя перестанет
+    /// давать `Announce`, и это увидит `a_constructed_frame_...` выше).
+    // Печать здесь — НАЗНАЧЕНИЕ этой функции (поиск отдаёт семя человеку), а
+    // не отладочный след. Правило «в библиотеке только tracing»
+    // (workspace-линт print_stdout) к ней не относится, поэтому снято адресно.
+    #[allow(clippy::print_stdout)]
+    #[test]
+    #[ignore = "поиск, не проверка: печатает семя для ANNOUNCE_MASK_SEED"]
+    fn search_a_seed_that_masks_into_an_announce() {
+        const BUDGET: u64 = 200_000;
+        let theirs = seg("alpha");
+        let mut flags_hit = 0u64;
+        let mut any_parse = 0u64;
+        for seed in 0..BUDGET {
+            let framed = apply_outbound(Some(&theirs), &seeded_announce_raw(seed)).into_owned();
+            let f = framed[0];
+            // Счётчик рассмотренного по ПРОМЕЖУТОЧНОМУ переходу: сколько кадров
+            // дали flags-байт «Announce+Single». Ноль здесь означал бы, что
+            // перебор ищет не то, а не что искомого нет.
+            if f != 0xFF && (f & 0b11) == 0b01 && ((f >> 2) & 0b11) == 0b00 {
+                flags_hit += 1;
+            }
+            match try_parse_packet(&framed) {
+                Some(IncomingPacket::Announce(_)) => {
+                    println!("НАЙДЕНО: seed = {seed}, flags = 0x{f:02x}");
+                    println!("рассмотрено семян: {}", seed + 1);
+                    println!("из них flags Announce+Single: {flags_hit}");
+                    println!("из них разобралось чем-либо: {any_parse}");
+                    return;
+                }
+                Some(_) => any_parse += 1,
+                None => {}
+            }
+        }
+        panic!(
+            "на {BUDGET} семян ни одного Announce: flags-попаданий {flags_hit}, \
+             разборов {any_parse}"
+        );
+    }
+
+    /// Посылка [`ANNOUNCE_MASK_SEED`]: семя вообще что-то определяет, и
+    /// определяет однозначно. Без этой пары найденное семя было бы не
+    /// константой, а совпадением одного прогона.
+    #[test]
+    fn the_seeded_frame_is_byte_stable() {
+        for seed in [0u64, 1, ANNOUNCE_MASK_SEED] {
+            assert_eq!(
+                seeded_announce_raw(seed),
+                seeded_announce_raw(seed),
+                "семя {seed} дало два разных кадра — константа ничего не значит"
+            );
+        }
+        assert_ne!(
+            seeded_announce_raw(0),
+            seeded_announce_raw(1),
+            "разные семена дали один кадр — семя ни на что не влияет"
+        );
+    }
+
+    /// Приёмник БЕЗ сегмента чужие кадры НЕ отбраковывает — гейта в эту
+    /// сторону нет. Доказывается построенным кадром, а не частотой: на
+    /// случайном кадре исход выпадает ~1 на 2500, и зелёное на нём означало бы
+    /// «не видно», а не «нет».
+    #[tokio::test]
+    async fn a_constructed_frame_crosses_into_a_receiver_without_a_segment() {
+        let raw = seeded_announce_raw(ANNOUNCE_MASK_SEED);
+        // Половина первая, без сокетов: кадр действительно маскируется в
+        // `Announce`. Красная здесь = семя протухло (сменился формат), и это
+        // ДРУГОЙ диагноз, чем «приёмник починили».
+        let framed = apply_outbound(Some(&seg("alpha")), &raw).into_owned();
+        assert!(
+            matches!(
+                try_parse_packet(&apply_inbound(None, framed).expect("без сегмента — как есть")),
+                Some(IncomingPacket::Announce(_))
+            ),
+            "семя {ANNOUNCE_MASK_SEED} перестало давать Announce — пере-найдите \
+             его `search_a_seed_that_masks_into_an_announce`"
+        );
+        // Половина вторая, через настоящий UDP и настоящий `recv_loop`.
+        assert!(
+            delivered_over_udp_raw(Some(seg("alpha")), None, raw).await,
+            "построенный кадр обязан доехать наверх `Announce`'ом"
+        );
     }
 
     /// `IFACE-AUTO-LIMITS` п.1 на data-плече AutoInterface: та же матрица
@@ -344,9 +484,29 @@ mod tests {
             !delivered_over_udp(None, Some(seg("alpha"))).await,
             "узел без IFAC на IFAC-приёмнике: нет 0x80-флага — дроп"
         );
+        // Пятое утверждение переписано по замеру
+        // (`IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES`). Здесь стояло `!delivered`
+        // с объяснением «обёрнутые байты не распарсятся» — и это НЕВЕРНО:
+        // гейта в эту сторону нет вовсе. `apply_inbound(None, ..)` отдаёт байты
+        // как есть, и кадр гаснет лишь потому, что замаскированный байт `flags`
+        // ОБЫЧНО не разбирается. Обычно — не всегда: 1732 из 25000 (6.93%)
+        // разбираются, единицы из них как `Announce`
+        // (`tests/ifac_foreign_frames.rs`). Прежнее утверждение поэтому было
+        // флейком примерно 1 на 2500 и не сторожило ничего — при такой частоте
+        // зелёное означает «не видно», а не «нет».
+        //
+        // Заменено на ПОСТРОЕННЫЙ кадр: отсутствие гейта видно детерминированно.
         assert!(
-            !delivered_over_udp(Some(seg("alpha")), None).await,
-            "IFAC-узел на приёмнике без IFAC: обёрнутые байты не распарсятся"
+            delivered_over_udp_raw(
+                Some(seg("alpha")),
+                None,
+                seeded_announce_raw(ANNOUNCE_MASK_SEED)
+            )
+            .await,
+            "гейта в эту сторону НЕТ, и построенный кадр обязан доехать наверх \
+             `Announce`'ом. Красный здесь значит, что приёмник БЕЗ сегмента \
+             научился отбраковывать чужие кадры, — тогда это лечение, и правится \
+             замер, а не тест"
         );
     }
 
@@ -400,6 +560,40 @@ mod tests {
         assert_ne!(a, b, "диагнозы обязаны различаться");
         assert!(a.contains("повреждение"), "с сегментом: {a}");
         assert!(b.contains("СОСЕДА"), "без сегмента: {b}");
+    }
+
+    /// Литерал-трипвайр на текст, который БОЕВОЙ УЗЕЛ говорит оператору.
+    ///
+    /// `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES`: фраза «данные от него не
+    /// дойдут ни одни» замерена и оказалась ложной — 1732 кадра из 25000
+    /// (6.93%) разбираются как валидный пакет и уезжают НАВЕРХ, а при
+    /// `transport.mode = on` узел рассылает часть из них дальше в свою сеть
+    /// (155 фактических `broadcast_except` на 715 разобранных).
+    ///
+    /// Проверка идёт по ЛИТЕРАЛУ, а не по имени константы: тест, который
+    /// следует за значением, от смены значения не краснеет и потому ничего
+    /// не сторожит.
+    #[test]
+    fn the_operator_is_not_told_that_nothing_gets_through() {
+        let counts = DataDropCounts::default();
+        let text = counts
+            .diagnose(DataDrop::Unparseable, false)
+            .expect("первый случай обязан быть сказан вслух");
+
+        assert!(
+            !text.contains("не дойдут ни одни"),
+            "узел обещает оператору полную отсечку, которой ЗАМЕРЕНО нет \
+             (6.93% чужих кадров разбираются и уезжают наверх): {text}"
+        );
+        assert!(
+            text.contains("ЗАНИЖЕН"),
+            "текст обязан назвать последствие — что этот счётчик неполон: {text}"
+        );
+        assert!(
+            text.contains("transport.mode=on"),
+            "текст обязан назвать вторую половину последствия — рассылку \
+             чужого мусора дальше при включённом релее: {text}"
+        );
     }
 
     /// Сколько ждать, пока цикл досчитает кадры. Полторы секунды на единицы
