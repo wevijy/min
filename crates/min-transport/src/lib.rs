@@ -20,8 +20,9 @@ pub use ble::{
     BleRadioPort, BleTransportHandle, MockBlePair, DEFAULT_BLE_MTU, MOCK_PEER_A, MOCK_PEER_B,
 };
 pub use ifac::{
-    apply_inbound, apply_outbound, derive_ifac_key, unwrap_inbound, wrap_outbound, IfacContext,
-    IFAC_SALT,
+    apply_inbound, apply_outbound, derive_ifac_key, foreign_segment_frames_dropped,
+    foreign_segment_frames_spoken, has_ifac_wrapped_bit, unwrap_inbound, wrap_outbound,
+    IfacContext, IFAC_SALT, IFAC_WRAPPED_BIT,
 };
 pub use iface::Iface;
 pub use multi::{MultiTransport, TunnelTable};

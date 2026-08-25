@@ -232,6 +232,11 @@ pub enum IncomingPacket {
 /// Dispatch'ит по байту `flags` (packet_type + destination_type), а затем
 /// делегирует конкретному парсеру. Это быстрее и устойчивее, чем
 /// каскад "пробуем парсер за парсером" (избегаем TooShort / mismatch'ей).
+///
+/// Здесь же стоит гейт чужого IFAC-сегмента
+/// ([`crate::ifac::has_ifac_wrapped_bit`]): это единственное место в
+/// библиотеке, где конструируется [`IncomingPacket`], поэтому один гейт
+/// закрывает все приёмные пути сразу.
 pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
     if raw.is_empty() {
         return None;
@@ -241,6 +246,31 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
     // ⇒ проверяем ДО unpack flags. Снимаем marker, отдаём сырой фрагмент.
     if raw[0] == PREAUTH_FRAG_MARKER {
         return Some(IncomingPacket::PreauthFragment(raw[1..].to_vec()));
+    }
+    // `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`: кадр чужого IFAC-сегмента,
+    // дошедший до разбора необёрнутым. `wrap_outbound` форсит
+    // `IFAC_WRAPPED_BIT` безусловно, а законный `flags` его не несёт никогда,
+    // поэтому бит и есть признак. Гейт стоит ЗДЕСЬ, а не на двух приёмных
+    // конвейерах, потому что `IncomingPacket` конструируется в этой функции и
+    // больше нигде в библиотеке — значит закрыты TCP, UDP-плоскость
+    // AutoInterface и BLE разом, а не по одному.
+    //
+    // Порядок веток несущий: у `PREAUTH_FRAG_MARKER` бит стоит законно, и
+    // ветка маркера обязана быть выше.
+    //
+    // Узла С сегментом это не касается: `unwrap_inbound` снимает бит
+    // (`unmasked[0] & 0x7F`), поэтому его собственный трафик сюда с битом не
+    // приходит, а чужой отбрасывается раньше, по несовпадению токена.
+    if crate::ifac::has_ifac_wrapped_bit(raw) {
+        if let Some(diag) = crate::ifac::note_foreign_segment_frame() {
+            warn!(first_byte = raw[0], len = raw.len(), "{diag}");
+        }
+        trace!(
+            first_byte = raw[0],
+            len = raw.len(),
+            "кадр чужого IFAC-сегмента погашен"
+        );
+        return None;
     }
     let flags = PacketFlags::unpack(raw[0]);
     match (flags.packet_type, flags.destination_type) {

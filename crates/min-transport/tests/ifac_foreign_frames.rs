@@ -1,13 +1,20 @@
-//! `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` — ЗАМЕР, лечения здесь нет.
+//! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — тот же прибор, теперь приёмка.
 //!
-//! Прибор №1: перепись кадров. Узел БЕЗ IFAC-сегмента получает кадр соседа
-//! С сегментом; `apply_inbound(None, ..)` отдаёт байты как есть, и разбор
-//! идёт по ЗАМАСКИРОВАННОМУ байту `flags`. Считаем, сколько кадров из N
-//! разбираются и ЧЕМ они оказываются — от этого зависит, какие ветки узла
-//! вообще достижимы.
+//! Прибор строился как ЗАМЕР: узел БЕЗ IFAC-сегмента получает кадр соседа
+//! С сегментом, `apply_inbound(None, ..)` отдаёт байты как есть, разбор идёт
+//! по ЗАМАСКИРОВАННОМУ байту `flags`, и 6.93% кадров уезжают наверх мусорным
+//! пакетом. После лечения (гейт `ifac::has_ifac_wrapped_bit` в
+//! `try_parse_packet`) тому же прибору задаётся ТОТ ЖЕ вопрос — сколько
+//! кадров из N уезжает наверх и чем они оказываются.
 //!
-//! Счётчик рассмотренного печатается: N скормлено, K разобрано, разбивка по
-//! вариантам. Ноль разборов читался бы как «прибор не исполнил переход».
+//! Ожидаемый остаток назван до прогона и не «примерно»: наверх обязаны
+//! уезжать РОВНО те кадры, у которых замаскированный первый байт совпал с
+//! `PREAUTH_FRAG_MARKER` (у него бит обёртки стоит законно), то есть 1 из 128
+//! по построению маски. Ни одного релеемого пакета.
+//!
+//! Счётчик рассмотренного печатается: N скормлено, K уехало наверх, разбивка
+//! по вариантам, плюс счётчик гашений. Ноль без этой пары читался бы как
+//! «прибор не исполнил переход».
 
 // Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (замерный стенд), а не
 // отладочный след. Правило «в библиотеке только tracing» (workspace-линт
@@ -16,8 +23,9 @@
 
 use min_identity::{Destination, PrivateIdentity};
 use min_packet::{AnnouncePacket, DataTarget};
+use min_transport::foreign_segment_frames_dropped;
 use min_transport::ifac::{apply_inbound, apply_outbound, IfacContext};
-use min_transport::tcp_client::{try_parse_packet, IncomingPacket};
+use min_transport::tcp_client::{try_parse_packet, IncomingPacket, PREAUTH_FRAG_MARKER};
 
 /// Сколько кадров скормить прибору. То же N, что в исходном офлайн-замере
 /// (1731 из 25000), чтобы числа были сравнимы напрямую.
@@ -49,14 +57,23 @@ struct Census {
     data_transport_id_some: usize,
     data_hops_under_max: usize,
     data_ratchet_context: usize,
+    /// Кадры, чей замаскированный первый байт совпал с `PREAUTH_FRAG_MARKER`.
+    /// Остаток обязан состоять РОВНО из них — не «примерно столько же».
+    marker_first_byte: usize,
+    /// Прирост счётчика гашений за перепись.
+    gated: u64,
 }
 
 fn census(frames: usize) -> Census {
     let theirs = IfacContext::new(Some("alpha"), Some("pw"), 16);
     let mut c = Census::default();
+    let before = foreign_segment_frames_dropped();
     for _ in 0..frames {
         let framed = wrapped_announce(&theirs);
         c.fed += 1;
+        if framed[0] == PREAUTH_FRAG_MARKER {
+            c.marker_first_byte += 1;
+        }
         // Приёмник БЕЗ своего сегмента: байты как есть.
         let Some(raw) = apply_inbound(None, framed) else {
             continue;
@@ -93,44 +110,36 @@ fn census(frames: usize) -> Census {
             }
         }
     }
+    c.gated = foreign_segment_frames_dropped() - before;
     c
 }
 
-/// Перепись. Печатает счётчик рассмотренного; сами утверждения — только те,
-/// что отличают «прибор исполнился» от «прибор молчит».
+/// Перепись. Печатает счётчик рассмотренного; утверждения — те, что отличают
+/// «гейт работает» от «прибор молчит».
 ///
-/// **Замер 2026-08-25** (`FRAMES` кадров, сборка PQ-announce'а — 2.7 мс на
-/// кадр, отсюда ~70 с прогона):
+/// **Замер ДО лечения 2026-08-25** (`FRAMES` кадров): разобралось 1732 (6.93%),
+/// из них `Data` 1523, `PreauthFragment` 199, `Announce` 10; `transport_id`
+/// был у всех 1523 (`wrap_outbound` форсит бит обёртки, и чужой кадр всегда
+/// читался как HEADER_2 «уже отрелеенный»), `hops < MAX_HOPS` у 788 —
+/// замаскированный байт `hops` равномерно случаен, отсюда ровно половина.
 ///
-/// | что | сколько |
-/// |---|---|
-/// | скормлено кадров | 25000 |
-/// | разобралось как пакет | 1732 (6.93%) |
-/// | из них `Data` | 1523 |
-/// | из них `PreauthFragment` | 199 |
-/// | из них `Announce` | 10 |
-/// | `PathRequest` / `LinkRequest` / `LinkProof` / `Proof` | 0 |
-/// | `Data` → `target=Link` / `target=Single` | 762 / 761 |
-/// | `Data` → `transport_id=Some` | 1523 из 1523 |
-/// | `Data` → `hops < MAX_HOPS` | 788 |
-/// | `Data` → `context=RATCHET` | 4 |
-///
-/// `transport_id` есть у ВСЕХ: `wrap_outbound` форсит бит `0x80`, поэтому
-/// чужой кадр всегда читается как HEADER_2 «уже отрелеенный». `hops` берётся
-/// из замаскированного байта, то есть равномерно случаен, — отсюда ровно
-/// половина под `MAX_HOPS`.
+/// **После лечения** наверх обязаны уезжать только `PreauthFragment`'ы, и их
+/// число обязано СОВПАСТЬ с числом кадров, у которых первый байт равен
+/// `PREAUTH_FRAG_MARKER`. Это не оценка доли, а тождество: остаток разложен
+/// без остатка.
 ///
 /// `#[ignore]` из-за цены: перепись — стенд, а сторожит явление обычный тест
-/// [`foreign_frames_reach_a_real_socket`] (9 с). Запуск:
+/// [`foreign_frames_no_longer_reach_a_real_socket`]. Запуск:
 /// `cargo test -p min-transport --test ifac_foreign_frames -- --ignored --nocapture`.
 #[test]
-#[ignore = "стенд ~70 с; сторожит явление foreign_frames_reach_a_real_socket"]
+#[ignore = "стенд ~70 с; сторожит явление foreign_frames_no_longer_reach_a_real_socket"]
 fn foreign_frames_census() {
     let c = census(FRAMES);
     println!("== IFAC foreign-frame census ==");
     println!("скормлено кадров           : {}", c.fed);
+    println!("  первый байт == 0xFF      : {}", c.marker_first_byte);
     println!(
-        "разобрано как пакет        : {} ({:.2}%)",
+        "уехало наверх пакетом      : {} ({:.2}%)",
         c.parsed,
         100.0 * c.parsed as f64 / c.fed as f64
     );
@@ -146,100 +155,159 @@ fn foreign_frames_census() {
     println!("  Data → transport_id=Some : {}", c.data_transport_id_some);
     println!("  Data → hops < MAX_HOPS   : {}", c.data_hops_under_max);
     println!("  Data → context=RATCHET   : {}", c.data_ratchet_context);
+    println!("погашено гейтом (счётчик)  : {}", c.gated);
 
     assert!(c.fed == FRAMES, "прибор не скормил заявленное число кадров");
+    assert_eq!(
+        c.parsed, c.preauth_fragment,
+        "наверх уехало что-то кроме preauth-фрагмента: гейт дырявый"
+    );
+    assert_eq!(
+        c.preauth_fragment, c.marker_first_byte,
+        "остаток не сошёлся с кадрами, у которых первый байт == PREAUTH_FRAG_MARKER"
+    );
+    assert_eq!(
+        c.gated as usize,
+        c.fed - c.marker_first_byte,
+        "счётчик гашений не сошёлся с числом погашенных кадров"
+    );
     assert!(
-        c.parsed > 0,
-        "ноль разборов на {FRAMES} кадрах: прибор не исполнил переход, \
-         числа после этого читать нельзя"
+        c.gated > 0,
+        "ноль гашений на {FRAMES} кадрах: прибор не исполнил переход, \
+         числа выше читать нельзя"
     );
 }
 
 /// Прибор №1b: тот же вопрос на НАСТОЯЩИХ сокетах.
 ///
-/// Исход 3 пред-регистрации — «6.9% есть артефакт офлайн-стенда» — проверяется
-/// здесь и только здесь: полный боевой водопровод TCP (`serve` ↔
-/// `TcpAnnounceClient`), настоящий сокет, HDLC-кадрирование,
-/// `apply_inbound`/`try_parse_packet`, канал событий сервера. Сервер БЕЗ
-/// сегмента, клиент С сегментом.
+/// Полный боевой водопровод TCP (`serve` ↔ `TcpAnnounceClient`), настоящий
+/// сокет, HDLC-кадрирование, `apply_inbound`/`try_parse_packet`, канал
+/// событий сервера. Сервер БЕЗ сегмента, клиент С сегментом.
 ///
-/// TCP взят намеренно: на нём достижимость не зависит от discovery вообще —
-/// клиент просто соединяется. Ноль доставленных пакетов здесь означал бы, что
-/// офлайн-число не переносится на боевой слой.
+/// До лечения сервер отдавал наверх 151 пакет из 2000 (7.55%). После — обязан
+/// отдавать только `PreauthFragment`'ы.
+///
+/// **Положительный контроль в той же руке**: второй клиент, БЕЗ сегмента,
+/// шлёт на тот же сервер и обязан быть услышан весь. Без него «ноль пакетов»
+/// было бы неотличимо от мёртвого водопровода.
 #[tokio::test]
-async fn foreign_frames_reach_a_real_socket() {
+async fn foreign_frames_no_longer_reach_a_real_socket() {
     use min_transport::{serve, ServerEvent, TcpAnnounceClient};
 
-    /// Сколько announce'ов отправить. При доле ≈6.9% ждём ≈138 разборов;
-    /// ноль при такой базе невозможен случайно (p ≈ 0.931^2000 ≈ 1e-63).
+    /// Сколько обёрнутых кадров отправить. При остатке 1/128 ждём ≈16
+    /// preauth-фрагментов — но утверждение стоит не на этом числе, а на
+    /// тождестве «уехало наверх == погашено гейтом + уехало, всего SENT».
     const SENT: usize = 2000;
+    /// Сколько кадров пошлёт положительный контроль.
+    const CONTROL: usize = 20;
+
+    fn announce_for(app_data: &[u8]) -> AnnouncePacket {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        AnnouncePacket::build(&id, &dest, [3u8; 10], app_data)
+    }
+
+    /// Собрать пакеты одного клиента до его отключения. `None` — канал
+    /// событий сервера умер раньше исхода.
+    async fn collect(server: &mut min_transport::ServerHandle) -> Option<[usize; 7]> {
+        let mut by_kind = [0usize; 7];
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            loop {
+                match server.events.recv().await {
+                    Some(ServerEvent::Packet { packet, .. }) => {
+                        by_kind[match *packet {
+                            IncomingPacket::Announce(_) => 0,
+                            IncomingPacket::Data(_) => 1,
+                            IncomingPacket::PathRequest(_) => 2,
+                            IncomingPacket::LinkRequest(_) => 3,
+                            IncomingPacket::LinkProof(_) => 4,
+                            IncomingPacket::Proof(_) => 5,
+                            IncomingPacket::PreauthFragment(_) => 6,
+                        }] += 1;
+                    }
+                    Some(ServerEvent::PeerDisconnected { .. }) => return Some(by_kind),
+                    Some(_) => continue,
+                    None => return None,
+                }
+            }
+        })
+        .await;
+        outcome.ok().flatten()
+    }
 
     let mut server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let addr = server.local_addr.to_string();
 
+    // --- рука: клиент С сегментом на сервер БЕЗ сегмента
+    let before = foreign_segment_frames_dropped();
     let theirs = IfacContext::new(Some("alpha"), Some("pw"), 16);
     let mut client = TcpAnnounceClient::connect(&addr, Some(theirs))
         .await
         .expect("client connect");
-
     for _ in 0..SENT {
-        let id = PrivateIdentity::generate();
-        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
-        let packet = AnnouncePacket::build(&id, &dest, [3u8; 10], b"s3c");
-        client.send_announce(&packet).await.expect("send announce");
+        client
+            .send_announce(&announce_for(b"s3c"))
+            .await
+            .expect("send announce");
     }
     client.close().await.expect("client half-close");
+    let foreign = collect(&mut server).await.expect(
+        "ПРИБОР СЛОМАН: сервер не отдал PeerDisconnected обёрнутого клиента — \
+         числа читать нельзя",
+    );
+    let gated = foreign_segment_frames_dropped() - before;
+    let passed_up: usize = foreign.iter().sum();
 
-    let mut parsed = 0usize;
-    let mut by_kind = [0usize; 7];
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(120), async {
-        loop {
-            match server.events.recv().await {
-                Some(ServerEvent::Packet { packet, .. }) => {
-                    parsed += 1;
-                    by_kind[match *packet {
-                        IncomingPacket::Announce(_) => 0,
-                        IncomingPacket::Data(_) => 1,
-                        IncomingPacket::PathRequest(_) => 2,
-                        IncomingPacket::LinkRequest(_) => 3,
-                        IncomingPacket::LinkProof(_) => 4,
-                        IncomingPacket::Proof(_) => 5,
-                        IncomingPacket::PreauthFragment(_) => 6,
-                    }] += 1;
-                }
-                Some(ServerEvent::PeerDisconnected { .. }) => return Some(()),
-                Some(_) => continue,
-                None => return None,
-            }
-        }
-    })
-    .await;
+    // --- положительный контроль: клиент БЕЗ сегмента на тот же сервер
+    let mut plain = TcpAnnounceClient::connect(&addr, None)
+        .await
+        .expect("control connect");
+    for _ in 0..CONTROL {
+        plain
+            .send_announce(&announce_for(b"ctl"))
+            .await
+            .expect("send control announce");
+    }
+    plain.close().await.expect("control half-close");
+    let control = collect(&mut server).await.expect(
+        "ПРИБОР СЛОМАН: сервер не отдал PeerDisconnected контрольного клиента — \
+         числа читать нельзя",
+    );
 
     println!("== IFAC foreign frames over a REAL TCP socket ==");
-    println!("отправлено кадров клиентом С сегментом : {SENT}");
+    println!("отправлено клиентом С сегментом        : {SENT}");
     println!(
-        "сервер БЕЗ сегмента отдал наверх пакетов: {parsed} ({:.2}%)",
-        100.0 * parsed as f64 / SENT as f64
+        "сервер БЕЗ сегмента отдал наверх       : {passed_up} ({:.2}%)",
+        100.0 * passed_up as f64 / SENT as f64
     );
     println!(
         "  Announce {} · Data {} · PathRequest {} · LinkRequest {} · \
          LinkProof {} · Proof {} · PreauthFragment {}",
-        by_kind[0], by_kind[1], by_kind[2], by_kind[3], by_kind[4], by_kind[5], by_kind[6]
+        foreign[0], foreign[1], foreign[2], foreign[3], foreign[4], foreign[5], foreign[6]
     );
-    match outcome {
-        Ok(Some(())) => {}
-        Ok(None) => panic!(
-            "ПРИБОР СЛОМАН: канал событий сервера закрылся раньше исхода — \
-             числа выше читать нельзя"
-        ),
-        Err(_) => panic!(
-            "ПРИБОР НЕ ДОЖДАЛСЯ: сервер не отдал PeerDisconnected — \
-             числа выше читать нельзя"
-        ),
-    }
+    println!("погашено гейтом (счётчик)              : {gated}");
+    println!(
+        "положительный контроль: отправлено {CONTROL}, принято Announce {}",
+        control[0]
+    );
+
+    assert_eq!(
+        control[0], CONTROL,
+        "ПРИБОР СЛОМАН либо ГЕЙТ ЗАДЕЛ ЗАКОННЫЙ ТРАФИК: клиент БЕЗ сегмента \
+         не доставил свои announce'ы тому же серверу"
+    );
+    assert_eq!(
+        passed_up, foreign[6],
+        "наверх уехал релеемый пакет чужого сегмента: {foreign:?}"
+    );
+    assert_eq!(
+        gated as usize + passed_up,
+        SENT,
+        "кадры не сошлись без остатка: погашено {gated}, уехало наверх {passed_up}, \
+         отправлено {SENT}"
+    );
     assert!(
-        parsed > 0,
-        "ноль пакетов на {SENT} кадрах через настоящий сокет: либо посылка мертва, \
-         либо прибор не исполнился — различить обязан следующий заход"
+        gated > 0,
+        "ноль гашений на {SENT} кадрах через настоящий сокет: гейт не исполнился"
     );
 }
