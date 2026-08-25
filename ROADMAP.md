@@ -108,18 +108,23 @@ other people. This is the milestone that gates publication.*
   closed — the adaptive-window constants came alive with `PKT-F3`.
 - **AutoInterface interop** — `IFACE-AUTO-SINGLE-INTERFACE-ONLY` (only one
   interface is ever carried) and
-  `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` (measured 2026-08-25, and renamed
-  from `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` once the consequence was known:
-  a node without a segment does not merely parse a segmented neighbour's frame,
-  it **relays it onward**. About 7% of such frames parse as valid packets —
-  reproduced across three instruments and 47 000 frames — and with
-  `transport.mode = on` the node forwards 1.54% of everything the neighbour
-  sends into its own network, stripped of the IFAC wrapper. The cure is
-  deliberately not chosen yet: the mesh amplification factor is unmeasured, and
-  it is what decides whether this is a defect or dust) and
-  `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` (all four gates that do drop such a
-  frame drop it without a counter, two of them without a log line at all, so
-  "the frame died at gate X" is indistinguishable from "there was no frame").
+  `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` (the gates that drop such a frame drop
+  it without a counter, so "the frame died at gate X" is indistinguishable from
+  "there was no frame"; four gates gained counters in `1b8e26c`, four silent
+  drops remain).
+  `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` closed in `70d8767`. It was measured
+  first: a node without a segment did not merely parse a segmented neighbour's
+  frame, it **relayed it onward** — about 7% of such frames parsed, and with
+  `transport.mode = on` the node forwarded them into its own network stripped of
+  the IFAC wrapper. The amplification factor was then measured and turned out
+  **linear in the number of nodes**, which decided defect over dust. The cure is
+  one comparison: `wrap_outbound` forces bit 7 of the leading byte
+  unconditionally and no legal `flags` byte carries it (exhaustive enumeration
+  of all 128 legal combinations), so the bit is the signature. One gate suffices
+  because `IncomingPacket` is constructed in exactly one function, which also
+  covers BLE — a third receive path the original brief had missed. Parsing fell
+  6.99% → 0.83% and relayed `Data` 610 → 0; the remainder is `PreauthFragment`,
+  which is never relayed.
   `IFAC-SEGMENT-CHOSEN-AT-RANDOM` closed in `3c56ab7`: a config naming two
   IFAC segments is now refused by name rather than settled by a coin flip
   (20 runs of one binary split 8/12 before the fix, 20/20 byte-identical
