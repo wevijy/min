@@ -125,8 +125,12 @@ other people. This is the milestone that gates publication.*
   (20 runs of one binary split 8/12 before the fix, 20/20 byte-identical
   refusal after). The refusal fires on the CLI and **not** on Android, where
   `min-ffi` swallows every config error into defaults — measured, and carried
-  as `FFI-CONFIG-ERRORS-SWALLOWED`, which waits on typed config errors
-  (`NODE-CONFIG-ERRORS-UNTYPED`) before its fork can be decided.
+  as `FFI-CONFIG-ERRORS-SWALLOWED`. Its precondition is now met: config errors
+  are typed (`ec37f48` — `ConfigError::{Read, Malformed, Unsupported}`, and
+  `load_or_default` returns a `Result`), and the discriminator is printed as a
+  `kind` field by the production `warn!`, not only by tests. The fork itself —
+  refuse to start on `Unsupported`, keep warn-and-default, or surface the error
+  to the UI — is not decided here and stays open.
   `IFACE-AUTO-REVERSE-PORT` closed in `5e03f5e`;
   `IFACE-AUTO-IFAC-NOT-PER-IFACE` split into three lines, and its live half is
   `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
