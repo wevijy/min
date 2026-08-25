@@ -525,6 +525,15 @@ pub enum AnnounceRelay {
     Unverified(min_packet::AnnounceVerifyError),
     /// Копию этой визитки мы уже отрелеили — петля.
     Duplicate,
+    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: хеш кадра не посчитался.
+    ///
+    /// Прежде этот случай возвращал [`Self::Duplicate`] — **буквально тот же
+    /// вариант**, что настоящий повтор, и одно значение отвечало на два разных
+    /// вопроса. Замером установлено, что на боевом пути случай недостижим
+    /// (корпус 65 визиток, ноль срабатываний при рабочем положительном
+    /// контроле), поэтому счётчика у него нет: он есть нарушенный инвариант
+    /// длины, а не событие сети.
+    Unhashable,
     /// Счётчик хопов исчерпан.
     HopLimit,
     /// Это ответ на чей-то path-request (`context = 0x0B`) — адресный по
@@ -585,7 +594,7 @@ pub fn relay_announce(
     // Решение по `hops` ПРИНЯТОГО пакета: петля всегда прошла больше хопов,
     // чем кратчайший путь, по которому мы уже видели эту визитку.
     let Some(key) = min_packet::compute_packet_hash(&wire) else {
-        return AnnounceRelay::Duplicate;
+        return AnnounceRelay::Unhashable;
     };
     if !dedup.try_record(key, src.hops, now) {
         return AnnounceRelay::Duplicate;

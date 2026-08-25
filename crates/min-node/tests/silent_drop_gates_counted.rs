@@ -63,7 +63,7 @@ impl Gates {
             not_our_dest: s.data_dropped_not_our_dest,
             no_live_link: s.link_data_dropped_no_session,
             preauth_guard: s.preauth_fragment_dropped_guard,
-            relay_hop_limit: s.relay_data_dropped_hop_limit,
+            relay_hop_limit: s.relay_hop_limit_data,
         }
     }
 

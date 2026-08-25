@@ -2871,12 +2871,42 @@ pub struct Metrics {
     /// Считается ровно ветка ОТКАЗА, а не всякий незавершённый handshake:
     /// нормальное «ждём ещё фрагментов» через этот счётчик не проходит.
     pub preauth_fragment_dropped_guard: AtomicU64,
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: data-пакет не ретранслирован —
-    /// исчерпан счётчик хопов ([`crate::relay::prepare_relayed_data`]).
+    /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: кадр не ретранслирован — исчерпан
+    /// счётчик хопов. **Шесть полей, по одному на релеируемый тип**, и это
+    /// решение, а не вкус: «шторм визиток» и «шторм данных» — разные диагнозы,
+    /// а один общий счётчик не отличил бы их (тот же довод, что у
+    /// `PKT-F20`: значение, отвечающее на два вопроса, не отвечает ни на один).
     ///
-    /// Гейт молчал; у announce на том же месте строка есть
-    /// (`AnnounceRelay::HopLimit`), у data не было ни строки, ни числа.
-    pub relay_data_dropped_hop_limit: AtomicU64,
+    /// Гейт стоит шесть раз (`relay.rs:505/604/618/721/783/918`), все шесть —
+    /// чистые функции без лога; наблюдение живёт у единственного вызывающего
+    /// [`relay_packet`] и у всех шести теперь ОДНО.
+    pub relay_hop_limit_announce: AtomicU64,
+    /// См. [`Self::relay_hop_limit_announce`].
+    pub relay_hop_limit_data: AtomicU64,
+    /// См. [`Self::relay_hop_limit_announce`].
+    pub relay_hop_limit_path_request: AtomicU64,
+    /// См. [`Self::relay_hop_limit_announce`].
+    pub relay_hop_limit_link_request: AtomicU64,
+    /// См. [`Self::relay_hop_limit_announce`].
+    pub relay_hop_limit_link_proof: AtomicU64,
+    /// См. [`Self::relay_hop_limit_announce`].
+    pub relay_hop_limit_proof: AtomicU64,
+    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: кадр не ретранслирован, потому
+    /// что это ПОВТОР в окне дедупа. Четыре поля — по одному на тип, у которого
+    /// дедуп вообще есть; у `Proof`/`LinkProof` его нет, они идут unicast'ом по
+    /// обратному пути.
+    ///
+    /// До этой правки у повтора не было числа вовсе, только `trace!`, а у Data
+    /// и визитки в ту же ветку сливался ВТОРОЙ случай — «хеш не посчитался».
+    /// Слитое значение не отвечало ни на «сколько петель», ни на «сколько битых
+    /// кадров» (тот же довод, что у `PKT-F20`).
+    pub relay_duplicate_announce: AtomicU64,
+    /// См. [`Self::relay_duplicate_announce`].
+    pub relay_duplicate_data: AtomicU64,
+    /// См. [`Self::relay_duplicate_announce`].
+    pub relay_duplicate_path_request: AtomicU64,
+    /// См. [`Self::relay_duplicate_announce`].
+    pub relay_duplicate_link_request: AtomicU64,
 }
 
 impl Metrics {
@@ -2973,7 +3003,16 @@ impl Metrics {
             preauth_fragment_dropped_guard: self
                 .preauth_fragment_dropped_guard
                 .load(Ordering::Relaxed),
-            relay_data_dropped_hop_limit: self.relay_data_dropped_hop_limit.load(Ordering::Relaxed),
+            relay_hop_limit_announce: self.relay_hop_limit_announce.load(Ordering::Relaxed),
+            relay_hop_limit_data: self.relay_hop_limit_data.load(Ordering::Relaxed),
+            relay_hop_limit_path_request: self.relay_hop_limit_path_request.load(Ordering::Relaxed),
+            relay_hop_limit_link_request: self.relay_hop_limit_link_request.load(Ordering::Relaxed),
+            relay_hop_limit_link_proof: self.relay_hop_limit_link_proof.load(Ordering::Relaxed),
+            relay_hop_limit_proof: self.relay_hop_limit_proof.load(Ordering::Relaxed),
+            relay_duplicate_announce: self.relay_duplicate_announce.load(Ordering::Relaxed),
+            relay_duplicate_data: self.relay_duplicate_data.load(Ordering::Relaxed),
+            relay_duplicate_path_request: self.relay_duplicate_path_request.load(Ordering::Relaxed),
+            relay_duplicate_link_request: self.relay_duplicate_link_request.load(Ordering::Relaxed),
         }
     }
 }
@@ -3081,8 +3120,28 @@ pub struct MetricsSnapshot {
     pub link_data_dropped_no_session: u64,
     /// См. [`Self::data_dropped_not_our_dest`].
     pub preauth_fragment_dropped_guard: u64,
-    /// См. [`Self::data_dropped_not_our_dest`].
-    pub relay_data_dropped_hop_limit: u64,
+    /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS` — шесть релеируемых типов, шесть
+    /// счётчиков одного гейта (см. одноимённые поля [`Metrics`]).
+    pub relay_hop_limit_announce: u64,
+    /// См. [`Self::relay_hop_limit_announce`].
+    pub relay_hop_limit_data: u64,
+    /// См. [`Self::relay_hop_limit_announce`].
+    pub relay_hop_limit_path_request: u64,
+    /// См. [`Self::relay_hop_limit_announce`].
+    pub relay_hop_limit_link_request: u64,
+    /// См. [`Self::relay_hop_limit_announce`].
+    pub relay_hop_limit_link_proof: u64,
+    /// См. [`Self::relay_hop_limit_announce`].
+    pub relay_hop_limit_proof: u64,
+    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES` — повтор в окне дедупа, по одному
+    /// счётчику на тип (см. одноимённые поля [`Metrics`]).
+    pub relay_duplicate_announce: u64,
+    /// См. [`Self::relay_duplicate_announce`].
+    pub relay_duplicate_data: u64,
+    /// См. [`Self::relay_duplicate_announce`].
+    pub relay_duplicate_path_request: u64,
+    /// См. [`Self::relay_duplicate_announce`].
+    pub relay_duplicate_link_request: u64,
 }
 
 #[derive(Clone)]
@@ -3454,12 +3513,34 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: data-пакет не ретранслирован,
-    /// исчерпан счётчик хопов.
-    pub fn note_relay_data_dropped_hop_limit(&self) {
-        self.metrics
-            .relay_data_dropped_hop_limit
-            .fetch_add(1, Ordering::Relaxed);
+    /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: кадр не ретранслирован, исчерпан
+    /// счётчик хопов. **Один метод на все шесть типов** — тип приходит
+    /// параметром, а не именем метода: иначе седьмой тип потребовал бы седьмого
+    /// имени, и способов наблюдения снова стало бы больше одного.
+    pub(crate) fn note_relay_hop_limit(&self, kind: RelayHopKind) {
+        let counter = match kind {
+            RelayHopKind::Announce => &self.metrics.relay_hop_limit_announce,
+            RelayHopKind::Data => &self.metrics.relay_hop_limit_data,
+            RelayHopKind::PathRequest => &self.metrics.relay_hop_limit_path_request,
+            RelayHopKind::LinkRequest => &self.metrics.relay_hop_limit_link_request,
+            RelayHopKind::LinkProof => &self.metrics.relay_hop_limit_link_proof,
+            RelayHopKind::Proof => &self.metrics.relay_hop_limit_proof,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: кадр не ретранслирован как
+    /// повтор. Один метод на все типы — по той же причине, что у
+    /// [`Self::note_relay_hop_limit`]: иначе четвёртому типу понадобилось бы
+    /// четвёртое имя.
+    pub(crate) fn note_relay_duplicate(&self, kind: RelayDupKind) {
+        let counter = match kind {
+            RelayDupKind::Announce => &self.metrics.relay_duplicate_announce,
+            RelayDupKind::Data => &self.metrics.relay_duplicate_data,
+            RelayDupKind::PathRequest => &self.metrics.relay_duplicate_path_request,
+            RelayDupKind::LinkRequest => &self.metrics.relay_duplicate_link_request,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
     }
 
     /// `QUEUE-2`: снять текущие показания транспорта. Значение монотонное,
@@ -3640,6 +3721,120 @@ fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
 ///
 /// Вызывается ТОЛЬКО при `transport.mode != Off` — гейт остался у
 /// вызывающего, чтобы имя функции не врало про условие.
+/// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: какой тип кадра упёрся в потолок
+/// хопов. Существует ради того, чтобы шесть мест наблюдения были ОДНИМ
+/// вызовом с разным аргументом, а не шестью разными конструкциями.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RelayHopKind {
+    Announce,
+    Data,
+    PathRequest,
+    LinkRequest,
+    LinkProof,
+    Proof,
+}
+
+impl RelayHopKind {
+    /// Имя типа для строки лога. Строкой, а не `Debug`: формат лога — контракт
+    /// для оператора, и он не должен ехать за именем варианта.
+    fn as_str(self) -> &'static str {
+        match self {
+            RelayHopKind::Announce => "announce",
+            RelayHopKind::Data => "data",
+            RelayHopKind::PathRequest => "path_request",
+            RelayHopKind::LinkRequest => "link_request",
+            RelayHopKind::LinkProof => "link_proof",
+            RelayHopKind::Proof => "proof",
+        }
+    }
+}
+
+/// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: какой тип кадра оказался повтором.
+/// Типов четыре, а не шесть: у `Proof` и `LinkProof` дедупа нет — они идут
+/// unicast'ом по обратному пути, и повторяться там нечему.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RelayDupKind {
+    Announce,
+    Data,
+    PathRequest,
+    LinkRequest,
+}
+
+impl RelayDupKind {
+    /// Имя типа для строки лога — строкой, а не `Debug` (см. [`RelayHopKind`]).
+    fn as_str(self) -> &'static str {
+        match self {
+            RelayDupKind::Announce => "announce",
+            RelayDupKind::Data => "data",
+            RelayDupKind::PathRequest => "path_request",
+            RelayDupKind::LinkRequest => "link_request",
+        }
+    }
+}
+
+/// Ключ дедупа, если у типа он есть и оператору его стоит видеть: сегодня это
+/// только `PathRequest` — `(target_hash, tag)`. Больше этих байтов из
+/// погашенного кадра не достать нигде, а повторы `PathRequest` это как раз
+/// сценарий шторма, где «один адрес много раз» и «много адресов» — разные
+/// диагнозы.
+///
+/// Единообразие от этого не страдает: способ наблюдения у всех четырёх один
+/// (общий счётчик, общий вызов, общая строка), различается только полезная
+/// нагрузка `trace!`. Пятый тип позовёт то же самое с `None` и просто не
+/// принесёт лишних полей — невидимым он не останется.
+type DupKey<'a> = Option<(&'a [u8], &'a [u8])>;
+
+/// Единственное место наблюдения повтора в окне дедупа. Зеркало
+/// [`note_relay_hop_limit`]: четыре одинаковых вызова, отличающихся аргументом.
+///
+/// `hex::encode` стоит внутри `trace!` — ровно там же, где стоял в прежней
+/// строке `PathRequest`, — поэтому цена по сравнению с до-правочным кодом не
+/// изменилась.
+fn note_relay_duplicate(
+    events_tx: &Option<EventSink>,
+    from: TransportAddr,
+    kind: RelayDupKind,
+    key: DupKey<'_>,
+) {
+    match key {
+        Some((target, tag)) => tracing::trace!(
+            ?from,
+            kind = kind.as_str(),
+            target = %hex::encode(target),
+            tag = %hex::encode(tag),
+            "релей: повтор в окне дедупа, drop"
+        ),
+        None => tracing::trace!(
+            ?from,
+            kind = kind.as_str(),
+            "релей: повтор в окне дедупа, drop"
+        ),
+    }
+    if let Some(sink) = events_tx {
+        sink.note_relay_duplicate(kind);
+    }
+}
+
+/// Единственное место наблюдения потолка хопов. Все шесть гейтов
+/// (`relay.rs:505/604/618/721/783/918`) зовут ровно это и отличаются одним
+/// аргументом.
+///
+/// Почему здесь, а не внутри самих гейтов: гейты — чистые функции без
+/// окружения, и протаскивать в них [`EventSink`] значило бы менять шесть
+/// `pub`-сигнатур вместе со всеми их вызовами в `crates/*/tests`. Вызывающий
+/// у всех шести один и тот же — [`relay_packet`], поэтому наблюдение
+/// централизуется здесь бесплатно.
+fn note_relay_hop_limit(events_tx: &Option<EventSink>, from: TransportAddr, kind: RelayHopKind) {
+    tracing::trace!(
+        ?from,
+        kind = kind.as_str(),
+        "релей: исчерпан счётчик хопов, drop"
+    );
+    if let Some(sink) = events_tx {
+        sink.note_relay_hop_limit(kind);
+    }
+}
+
 async fn relay_packet<T: Transport>(
     relay: &mut RelayState<TransportAddr>,
     transport: &T,
@@ -3686,10 +3881,20 @@ async fn relay_packet<T: Transport>(
                 AnnounceRelay::Unverified(e) => tracing::debug!(?from, error = %e,
                     "A6: announce не прошёл verify — не ретранслируем"),
                 AnnounceRelay::Duplicate => {
-                    tracing::trace!(?from, "A6: дубль announce в окне релея, drop")
+                    note_relay_duplicate(events_tx, from, RelayDupKind::Announce, None)
                 }
+                // `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: этот вариант
+                // ЗАМЕРЕН недостижимым на боевом пути (корпус в
+                // `tests/relay_dedup_causes_are_separable.rs`), поэтому у
+                // него намеренно нет счётчика: счётчик, который никогда не
+                // сдвинется, неотличим от отсутствующего. `warn!` стоит
+                // здесь как сигнал, что замер устарел.
+                AnnounceRelay::Unhashable => tracing::warn!(
+                    ?from,
+                    "релей: хеш визитки не посчитался — путь считался недостижимым"
+                ),
                 AnnounceRelay::HopLimit => {
-                    tracing::trace!(?from, "announce исчерпал счётчик хопов, drop")
+                    note_relay_hop_limit(events_tx, from, RelayHopKind::Announce)
                 }
                 AnnounceRelay::PathResponse => tracing::trace!(
                     ?from,
@@ -3715,21 +3920,30 @@ async fn relay_packet<T: Transport>(
                 // `r.hops`): петля всегда прошла
                 // больше хопов, ретрансмит — столько
                 // же, сколько оригинал.
-                let id = min_packet::compute_packet_hash(&wire);
-                let fresh = match id {
-                    Some(h) => relay.data_dedup.try_record(h, d.hops, now),
-                    // Хеш не считается только на
-                    // битом буфере — не релеим.
-                    None => false,
+                //
+                // `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: до этой правки
+                // `None` здесь сливался с настоящим дублем в одну ветку и
+                // один `trace!`. Сливать было нечего: корпус
+                // (`tests/relay_dedup_causes_are_separable.rs`) не нашёл ни
+                // одного боевого кадра, на котором хеш не считается, —
+                // порог внутри `compute_packet_hash` ниже обязательного
+                // AEAD-хвоста. Ветка разведена структурно, счётчика у неё
+                // нет (сдвинуться нечему), остаётся `warn!` на случай, если
+                // замер устареет.
+                let Some(id) = min_packet::compute_packet_hash(&wire) else {
+                    tracing::warn!(
+                        ?from,
+                        len = wire.len(),
+                        "релей: хеш Data не посчитался — путь считался недостижимым"
+                    );
+                    return;
                 };
-                if fresh {
+                if relay.data_dedup.try_record(id, d.hops, now) {
                     // Обратный путь для будущего
                     // PROOF: он адресован
                     // packet_hash'ем и иначе
                     // маршрутизируется только флудом.
-                    if let Some(h) = id {
-                        relay.reverse_table.record(h, from, now);
-                    }
+                    relay.reverse_table.record(id, from, now);
                     // SIM-FIND-13 S2: пакет Link'а идёт
                     // по проложенному handshake'ом
                     // пути. Это 96% эфира плотной
@@ -3781,13 +3995,10 @@ async fn relay_packet<T: Transport>(
                         }
                     }
                 } else {
-                    tracing::trace!(?from, "SIM-FIND-10: duplicate Data in relay window, drop");
+                    note_relay_duplicate(events_tx, from, RelayDupKind::Data, None);
                 }
             } else {
-                tracing::trace!(?from, hops = d.hops, "data исчерпал счётчик хопов, drop");
-                if let Some(sink) = events_tx {
-                    sink.note_relay_data_dropped_hop_limit();
-                }
+                note_relay_hop_limit(events_tx, from, RelayHopKind::Data)
             }
         }
         IncomingPacket::PathRequest(pr) => {
@@ -3799,12 +4010,15 @@ async fn relay_packet<T: Transport>(
                         hops = r.hops, recipients = n,
                         "relayed PathRequest"
                     );
+                } else {
+                    note_relay_hop_limit(events_tx, from, RelayHopKind::PathRequest)
                 }
             } else {
-                tracing::trace!(
-                    ?from, target = %hex::encode(pr.target_hash),
-                    tag = %hex::encode(pr.tag),
-                    "PathRequest duplicate in tag-cache window, drop"
+                note_relay_duplicate(
+                    events_tx,
+                    from,
+                    RelayDupKind::PathRequest,
+                    Some((&pr.target_hash, &pr.tag)),
                 );
             }
         }
@@ -3846,10 +4060,10 @@ async fn relay_packet<T: Transport>(
                     tracing::debug!(?from, hops = r.hops, recipients = n, "relayed LinkRequest");
                 }
                 LinkRequestRelay::Duplicate => {
-                    tracing::trace!(?from, "SIM-FIND-13: копия LinkRequest по петле, drop")
+                    note_relay_duplicate(events_tx, from, RelayDupKind::LinkRequest, None)
                 }
                 LinkRequestRelay::HopLimit => {
-                    tracing::trace!(?from, "LinkRequest исчерпал счётчик хопов, drop")
+                    note_relay_hop_limit(events_tx, from, RelayHopKind::LinkRequest)
                 }
             }
         }
@@ -3918,7 +4132,7 @@ async fn relay_packet<T: Transport>(
                     link_id = %hex::encode(lp.link_id),
                     "F14: подпись LinkProof не сошлась — подделка, drop"),
                 LinkProofRelay::HopLimit => {
-                    tracing::trace!(?from, "LinkProof исчерпал счётчик хопов, drop")
+                    note_relay_hop_limit(events_tx, from, RelayHopKind::LinkProof)
                 }
             }
         }
@@ -3935,6 +4149,8 @@ async fn relay_packet<T: Transport>(
                         Err(e) => tracing::debug!(?via, error = %e,
                                 "Proof reverse-path send failed"),
                     }
+                } else {
+                    note_relay_hop_limit(events_tx, from, RelayHopKind::Proof)
                 }
             }
             None => tracing::trace!(?from,
