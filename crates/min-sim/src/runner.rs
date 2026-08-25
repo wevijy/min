@@ -80,6 +80,12 @@ pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     if let Some(after) = loaded.offline_handoff_after_attempts {
         config.outbox.offline_handoff_after_attempts = after;
     }
+    // `PROP-DELIVERY-FANOUT-UNCAPPED`: контрфактная рука —
+    // `--set node_config.prop_max_concurrent_deliveries=0` снимает потолок,
+    // возвращая пуш «Link на каждый конверт разом», тем же бинарём.
+    if let Some(cap) = loaded.prop_max_concurrent_deliveries {
+        config.propagation.max_concurrent_deliveries = cap;
+    }
     // `DELIVERY-REDRIVE-POLICY`: три руки одной политики —
     // `--set node_config.redrive_on_announce=all|retried|off`.
     if let Some(policy) = loaded.redrive_on_announce {

@@ -105,6 +105,10 @@ pub struct LoadedScenario {
     /// `DELIVERY-REDRIVE-POLICY`: `[outbox] redrive_on_announce` узла. Три
     /// руки одной политики, включая контрфакт `off`.
     pub redrive_on_announce: Option<min_node::config::RedriveOnAnnounce>,
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: `[propagation]
+    /// max_concurrent_deliveries` ноды. `0` = контрфактная рука «потолка нет»,
+    /// то есть поведение до строки: N конвертов = N одновременных `LinkRequest`.
+    pub prop_max_concurrent_deliveries: Option<usize>,
     /// `COLD-START-STALL-UNDER-LOSS`: `[ratchet] handshake_fail_fast` узла.
     /// `false` = контрфактная рука: handshake досиживает 30-секундный TTL.
     pub handshake_fail_fast: Option<bool>,
@@ -475,6 +479,9 @@ struct NodeConfigRepr {
     /// (ACK-окно неприкосновенно) | `off` (контрфакт: announce очередь не
     /// трогает).
     redrive_on_announce: Option<min_node::config::RedriveOnAnnounce>,
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: сколько конвертов доставки нода ведёт
+    /// одновременно. `0` = контрфакт «потолка нет».
+    prop_max_concurrent_deliveries: Option<usize>,
     /// `COLD-START-STALL-UNDER-LOSS`: снимать handshake по исчерпанию
     /// ретрансмитов стадии (дефолт `true`) либо досиживать TTL (`false` —
     /// контрфактная рука замера).
@@ -779,6 +786,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         announce_interval_secs: repr.node_config.self_announce_interval_secs,
         resource_proof_knocks: repr.node_config.resource_proof_knocks,
         offline_handoff_after_attempts: repr.node_config.offline_handoff_after_attempts,
+        prop_max_concurrent_deliveries: repr.node_config.prop_max_concurrent_deliveries,
         redrive_on_announce: repr.node_config.redrive_on_announce,
         handshake_fail_fast: repr.node_config.handshake_fail_fast,
         handshake_stage_grace_secs: repr.node_config.handshake_stage_grace_secs,

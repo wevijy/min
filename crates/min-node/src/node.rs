@@ -2808,6 +2808,34 @@ pub struct Metrics {
     /// исчерпанный потолок на большой сцене, и различает их только величина.
     /// Без счётчика оба выглядели бы как «у пира почему-то отвалился Link».
     pub responder_links_evicted: AtomicU64,
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: **максимум** конвертов, которые нода
+    /// вела одновременно, — обе фазы (Link ждёт `LinkProof` + начатый по нему
+    /// Resource). Это и есть величина, которую держит
+    /// `propagation.max_concurrent_deliveries`.
+    ///
+    /// Отдельно от [`Self::prop_delivery_links_inflight_max`] намеренно:
+    /// фаза-1 пустеет раньше, чем доезжает фаза-2, и слитые в одно число они
+    /// не отвечают ни на «сколько ушло разом», ни на «сколько узел ведёт».
+    pub prop_delivery_inflight_max: AtomicU64,
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: самый глубокий остаток, который
+    /// потолок придержал за один проход.
+    ///
+    /// Пик, а не сумма, и это выбор замера, а не вкус: добор остатка идёт
+    /// тиком в 500 мс, поэтому накопительный счётчик считал бы ТИКИ, а не
+    /// конверты, и рос бы от одного лишь того, что очередь глубокая. Пик
+    /// отвечает на оба вопроса сразу — сработал ли потолок (`> 0`) и насколько
+    /// очередь была глубже него.
+    pub prop_delivery_deferred_max: AtomicU64,
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: **максимум** одновременно ожидающих
+    /// `LinkProof` Link'ов доставки с propagation-ноды за жизнь узла.
+    ///
+    /// Не счётчик, а пиковый датчик (`fetch_max`): вопрос строки — «сколько
+    /// LinkRequest'ов уходит в эфир РАЗОМ», и сумма на него не отвечает, потому
+    /// что не отличает N последовательных от N одновременных. Снимается в
+    /// [`deliver_propagation_queue`] сразу после вставки, то есть по состоянию
+    /// карты `pending_delivery_links` — единственному месту, где «отправлен и
+    /// ещё не подтверждён» существует явно.
+    pub prop_delivery_links_inflight_max: AtomicU64,
     /// `DELIVERY-REDRIVE-POLICY`: строки очереди, снятые с backoff'а announce'ом
     /// пира и УЖЕ провалившие хотя бы один дедлайн ACK'а (`attempts > 1`).
     /// Их подтягивают обе руки политики — это цена, общая для любой из них.
@@ -2904,6 +2932,11 @@ impl Metrics {
             transport_dropped_frames: self.transport_dropped_frames.load(Ordering::Relaxed),
             pending_secure_send_evicted: self.pending_secure_send_evicted.load(Ordering::Relaxed),
             responder_links_evicted: self.responder_links_evicted.load(Ordering::Relaxed),
+            prop_delivery_links_inflight_max: self
+                .prop_delivery_links_inflight_max
+                .load(Ordering::Relaxed),
+            prop_delivery_inflight_max: self.prop_delivery_inflight_max.load(Ordering::Relaxed),
+            prop_delivery_deferred_max: self.prop_delivery_deferred_max.load(Ordering::Relaxed),
             ratchet_hs_exhausted: self.ratchet_hs_exhausted.load(Ordering::Relaxed),
             delivery_redrive_backoff: self.delivery_redrive_backoff.load(Ordering::Relaxed),
             delivery_redrive_ack_window: self.delivery_redrive_ack_window.load(Ordering::Relaxed),
@@ -2994,6 +3027,12 @@ pub struct MetricsSnapshot {
     pub pending_secure_send_evicted: u64,
     /// `LINK-COUNT-UNCAPPED` (см. одноимённое поле [`Metrics`]).
     pub responder_links_evicted: u64,
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED` (см. одноимённое поле [`Metrics`]).
+    pub prop_delivery_links_inflight_max: u64,
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED` (см. одноимённые поля [`Metrics`]).
+    pub prop_delivery_inflight_max: u64,
+    /// См. [`Self::prop_delivery_inflight_max`].
+    pub prop_delivery_deferred_max: u64,
     /// `COLD-START-STALL-UNDER-LOSS` (см. одноимённое поле [`Metrics`]).
     pub ratchet_hs_exhausted: u64,
     /// `DELIVERY-REDRIVE-POLICY` (см. одноимённые поля [`Metrics`]).
@@ -3217,6 +3256,29 @@ impl EventSink {
             OfflineDecline::NoPrekey => &self.metrics.offline_seal_no_prekey,
         };
         field.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: зафиксировать текущее число Link'ов
+    /// доставки, ждущих `LinkProof`, как кандидата в пик.
+    ///
+    /// `fetch_max`, а не `store`: снимок в конце прогона иначе показал бы
+    /// последнее значение (обычно ноль — очередь слилась), то есть отвечал бы
+    /// не на тот вопрос. Пик переживает слив.
+    pub(crate) fn note_prop_delivery_inflight(&self, links: usize, total: usize) {
+        self.metrics
+            .prop_delivery_links_inflight_max
+            .fetch_max(links as u64, Ordering::Relaxed);
+        self.metrics
+            .prop_delivery_inflight_max
+            .fetch_max(total as u64, Ordering::Relaxed);
+    }
+
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: столько конвертов проход не начал —
+    /// упёрся в потолок.
+    pub(crate) fn note_prop_delivery_deferred(&self, n: u64) {
+        self.metrics
+            .prop_delivery_deferred_max
+            .fetch_max(n, Ordering::Relaxed);
     }
 
     pub fn note_pq_bundle_pull_bound(&self) {
@@ -4027,6 +4089,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // ждём LP получателя. Отдельно от `pending_links` (delete-on-proof, не outbox).
     let mut pending_delivery_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink> =
         HashMap::new();
+    // `PROP-DELIVERY-FANOUT-UNCAPPED`: адресаты, у которых потолок придержал
+    // остаток очереди. Двигатель добора — `path_retry_tick`, а не следующий
+    // announce получателя: у announce'а продовый период 240 с
+    // (`DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`), и потолок, ждущий его, из
+    // лечения превращается в регресс доставки — замерено, 12 конвертов из 50
+    // против 50 из 50 без потолка на одном и том же окне.
+    let mut delivery_backlog: std::collections::HashSet<[u8; ADDRESS_LEN]> =
+        std::collections::HashSet::new();
     // `PKT-F10d` G1: клиентское плечо синка — Link'и к propagation-ноде,
     // поднятые ради «забери мою почту». Ждут LP; после него переезжают в
     // `sync_links` (реестр незакрытого запроса на этом Link'е).
@@ -5020,6 +5090,54 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         waited_s = dl.lp_wait.as_secs(),
                         "P2-A.2: delivery LinkProof timeout → drop Link (envelope retained)"
                     );
+                }
+            }
+            // `PROP-DELIVERY-FANOUT-UNCAPPED`: добор придержанного потолком
+            // остатка. Стоит СРАЗУ за подметанием просроченных Link'ов —
+            // это и есть второе место, где слот освобождается (первое —
+            // proof получателя, снимающий строку очереди).
+            //
+            // Двигатель обязан быть свой: без него остаток ждал бы следующего
+            // announce адресата, и потолок оказался бы не лечением, а
+            // регрессом (замер `prop_fanout_cap.rs`: при продовой каденции
+            // announce 240 с доставка 12/50 против 50/50 без потолка).
+            if config.propagation.enabled && !delivery_backlog.is_empty() {
+                let cap = config.propagation.max_concurrent_deliveries;
+                let busy = delivery_in_flight_transient_ids(
+                    &pending_delivery_links, &resource_links,
+                )
+                .len();
+                if cap == 0 || busy < cap {
+                    let dests: Vec<[u8; ADDRESS_LEN]> =
+                        delivery_backlog.iter().copied().collect();
+                    for dest in dests {
+                        // Путь к адресату мог протухнуть, пока очередь ждала:
+                        // тогда конверту некуда ехать, а строка цела — вернётся
+                        // на его следующем announce.
+                        let Some(recipient_pub) = path_table
+                            .get(&dest)
+                            .map(|e| e.public_identity.clone())
+                        else {
+                            continue;
+                        };
+                        let in_flight = delivery_in_flight_transient_ids(
+                            &pending_delivery_links, &resource_links,
+                        );
+                        let more = deliver_propagation_queue(
+                            dest,
+                            &recipient_pub,
+                            &mut store,
+                            &transport,
+                            &mut pending_delivery_links,
+                            in_flight,
+                            &config.propagation,
+                            &events_tx,
+                        )
+                        .await;
+                        if !more {
+                            delivery_backlog.remove(&dest);
+                        }
+                    }
                 }
             }
             // `PKT-F10d` G1: sync-Link не поднялся за `lp_wait`.
@@ -6042,14 +6160,29 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     {
                                         let recipient_pub =
                                             entry.public_identity.clone();
-                                        deliver_propagation_queue(
+                                        let in_flight =
+                                            delivery_in_flight_transient_ids(
+                                                &pending_delivery_links,
+                                                &resource_links,
+                                            );
+                                        let more = deliver_propagation_queue(
                                             outcome.destination_hash,
                                             &recipient_pub,
                                             &mut store,
                                             &transport,
                                             &mut pending_delivery_links,
+                                            in_flight,
+                                            &config.propagation,
+                                            &events_tx,
                                         )
                                         .await;
+                                        if more {
+                                            delivery_backlog
+                                                .insert(outcome.destination_hash);
+                                        } else {
+                                            delivery_backlog
+                                                .remove(&outcome.destination_hash);
+                                        }
                                     }
                                 }
                                 emit(&events_tx, NodeEvent::AnnounceReceived {
@@ -13811,6 +13944,28 @@ async fn resume_pending_send<T: Transport>(
     .await;
 }
 
+/// `PROP-DELIVERY-FANOUT-UNCAPPED`: `transient_id` конвертов, которые нода
+/// ведёт прямо сейчас, — ОБЕ фазы: Link, ждущий `LinkProof`, и начатый по нему
+/// Resource.
+///
+/// Обе, а не первая: хранимую строку сносит только proof получателя, поэтому
+/// конверт, уже едущий Resource'ом, всё ещё стоит в очереди — и по одной лишь
+/// первой фазе выглядел бы неначатым.
+fn delivery_in_flight_transient_ids(
+    pending_delivery_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
+    resource_links: &HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+) -> std::collections::HashSet<Vec<u8>> {
+    pending_delivery_links
+        .values()
+        .map(|p| p.transient_id.clone())
+        .chain(
+            resource_links
+                .values()
+                .flat_map(|r| r.delivery_in_flight_ids().map(|t| t.to_vec())),
+        )
+        .collect()
+}
+
 /// Доставить очередённые propagation-сообщения получателю `dest_hash`
 /// (вызывается при его Announce, если узел — propagation-нода).
 ///
@@ -13826,19 +13981,40 @@ async fn resume_pending_send<T: Transport>(
 /// `0xC0`). Дедуп: пропускаем `transient_id`, уже находящиеся в полёте
 /// (`pending_delivery_links` или `resource_links`-delivery), чтобы повторный
 /// Announce не плодил дубль-Link'и.
+///
+/// `PROP-DELIVERY-FANOUT-UNCAPPED`: за раз начинается не вся очередь, а
+/// столько, сколько разрешает `propagation.max_concurrent_deliveries`.
+/// Возвращает **есть ли придержанный остаток** — вызывающий держит по этому
+/// признаку `delivery_backlog` и добирает остаток тиком, не дожидаясь
+/// следующего announce адресата. Отсюда и второй вызывающий, кроме
+/// announce-арма.
+// Восьмой аргумент против семи разрешённых. Собирать их в структуру здесь
+// дороже, чем терпеть: три из восьми — `&mut` заимствования состояния
+// `node_loop`, и объединяющий тип пришлось бы параметризовать и транспортом,
+// и тремя временами жизни ради одного вызова с двух сайтов. Соседи по файлу
+// (`handlers.rs`, `sender.rs`) решают это тем же `allow`.
+#[allow(clippy::too_many_arguments)]
 async fn deliver_propagation_queue<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     recipient_pub: &min_identity::PublicIdentity,
     store: &mut min_store::Store,
     transport: &T,
     pending_delivery_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
-) {
+    // Снимок обеих фаз, снятый ВЫЗЫВАЮЩИМ. Ссылку на `resource_links` сюда
+    // передать нельзя: `ResourceLinkContext` не `Sync` (`Cell` внутри
+    // `ProofEcho`), и удержанная через `.await` она делает весь `node_loop`
+    // не-`Send`. Снимок ничего не теряет: пополняет множество только этот
+    // цикл, и он же его и ведёт.
+    mut in_flight: std::collections::HashSet<Vec<u8>>,
+    propagation_cfg: &crate::config::PropagationConfig,
+    events_tx: &Option<EventSink>,
+) -> bool {
     let queued = match store.propagation_list_for_dest(&dest_hash) {
         Ok(q) if !q.is_empty() => q,
-        Ok(_) => return,
+        Ok(_) => return false,
         Err(e) => {
             warn!(error = %e, "propagation_list_for_dest failed");
-            return;
+            return false;
         }
     };
     info!(
@@ -13846,14 +14022,25 @@ async fn deliver_propagation_queue<T: Transport>(
         n = queued.len(),
         "propagation delivery: recipient online, initiating Link+Resource per envelope"
     );
+    // `PROP-DELIVERY-FANOUT-UNCAPPED`: одно множество на дедуп и на потолок.
+    //
+    // Обе фазы конверта, а не только ждущий `LinkProof` Link. Прежний дедуп
+    // смотрел лишь `pending_delivery_links`, и это была не осторожность, а
+    // дыра: хранимую строку сносит только proof, поэтому конверт, уже едущий
+    // Resource'ом, всё ещё стоит в `propagation_list_for_dest` — следующий
+    // announce поднимал бы ему ВТОРОЙ Link. С потолком это стало бы вдвойне
+    // дорого: дубль занимал бы слот, которого ждёт неотправленный конверт.
+    let cap = propagation_cfg.max_concurrent_deliveries;
+    let mut deferred = 0u64;
     for entry in queued {
-        // Дедуп: конверт уже в полёте (Link ждёт LP) → не плодим второй Link
-        // на повторный Announce. resource_links-фаза не под этой картой, но
-        // TTL коротка и повторный Announce редок относительно передачи.
-        if pending_delivery_links
-            .values()
-            .any(|p| p.transient_id == entry.transient_id)
-        {
+        if in_flight.contains(&entry.transient_id) {
+            continue;
+        }
+        // `0` = потолка нет (поведение до строки). Иначе — конверт ждёт
+        // освободившегося слота; строка очереди при этом цела (её сносит
+        // только proof), а добор идёт своим тиком, см. `delivery_backlog`.
+        if cap > 0 && in_flight.len() >= cap {
+            deferred += 1;
             continue;
         }
         // Direct-Link к delivery-dest получателя (тот же инициатор, что
@@ -13878,6 +14065,20 @@ async fn deliver_propagation_queue<T: Transport>(
                 ),
             },
         );
+        in_flight.insert(entry.transient_id.clone());
+        // `PROP-DELIVERY-FANOUT-UNCAPPED`: пик снимается ВНУТРИ цикла, а не
+        // после него. Снаружи он совпал бы с пиком только пока в карте нет
+        // чужих записей, — а она общая на все адресаты, и такое совпадение
+        // было бы свойством сцены, не кода.
+        //
+        // Две величины, а не одна: `links` отвечает на вопрос строки («сколько
+        // LinkRequest'ов ушло разом»), `inflight` — на вопрос потолка («сколько
+        // конвертов узел ведёт»). Слитые в одно число они не отвечают ни на
+        // один: LinkProof возвращается быстрее, чем едет Resource, и фаза-1
+        // пустеет, пока фаза-2 растёт.
+        if let Some(sink) = events_tx.as_ref() {
+            sink.note_prop_delivery_inflight(pending_delivery_links.len(), in_flight.len());
+        }
         info!(
             dest = %hex::encode(dest_hash),
             tid = %hex::encode(&entry.transient_id),
@@ -13885,6 +14086,18 @@ async fn deliver_propagation_queue<T: Transport>(
             "P2-A.2: propagation delivery → direct-Link initiated (Resource, delete-on-proof)"
         );
     }
+    if deferred > 0 {
+        if let Some(sink) = events_tx.as_ref() {
+            sink.note_prop_delivery_deferred(deferred);
+        }
+        info!(
+            dest = %hex::encode(dest_hash),
+            deferred,
+            cap,
+            "PROP-DELIVERY-FANOUT-UNCAPPED: очередь глубже потолка — остаток ждёт слота"
+        );
+    }
+    deferred > 0
 }
 
 /// `PKT-F10d` **G6**: `app_data` для announce propagation-destination'а.

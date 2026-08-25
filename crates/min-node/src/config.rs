@@ -481,6 +481,19 @@ pub struct PropagationConfig {
     /// клиент пушит LXMF для оффлайн-получателя (Шаг 4.5 Phase 3 client-side).
     /// `None` = клиент не использует propagation (fail как раньше).
     pub node_dest_hex: Option<String>,
+    /// **Нода:** сколько конвертов доставки узел ведёт ОДНОВРЕМЕННО, когда
+    /// получатель вернулся к непустой очереди.
+    ///
+    /// Считаются обе фазы одного конверта — Link, ждущий `LinkProof`, и
+    /// начатый по нему Resource, — потому что фаза-1 сама по себе не потолок:
+    /// на быстром канале `LinkProof` возвращается за миллисекунды, слот
+    /// освобождается, и следующий announce поставил бы столько же передач
+    /// поверх ещё не доехавших.
+    ///
+    /// `0` = без потолка (поведение до `PROP-DELIVERY-FANOUT-UNCAPPED`:
+    /// N конвертов = N одновременных `LinkRequest` в эфир — измерено
+    /// `prop_fanout_cap.rs`, M = N при N до 50 включительно).
+    pub max_concurrent_deliveries: usize,
 }
 
 /// Стоимость PoW по умолчанию. **Не** reference-минимум LXMF (13) — см.
@@ -491,6 +504,12 @@ pub const DEFAULT_STAMP_COST: u32 = 10;
 pub const DEFAULT_MAX_QUEUE_BYTES: i64 = 64 * 1024 * 1024;
 /// Потолок на получателя по умолчанию: 4 МиБ.
 pub const DEFAULT_MAX_QUEUE_BYTES_PER_DEST: i64 = 4 * 1024 * 1024;
+/// Сколько конвертов доставки нода ведёт одновременно по умолчанию — см.
+/// [`PropagationConfig::max_concurrent_deliveries`].
+///
+/// Числа в имени нет намеренно: значение переживёт не всякую сцену, а имя
+/// переживает значение.
+pub const DEFAULT_MAX_CONCURRENT_DELIVERIES: usize = 4;
 
 impl Default for PropagationConfig {
     fn default() -> Self {
@@ -503,6 +522,7 @@ impl Default for PropagationConfig {
             max_queue_bytes: DEFAULT_MAX_QUEUE_BYTES,
             max_queue_bytes_per_dest: DEFAULT_MAX_QUEUE_BYTES_PER_DEST,
             node_dest_hex: None,
+            max_concurrent_deliveries: DEFAULT_MAX_CONCURRENT_DELIVERIES,
         }
     }
 }
