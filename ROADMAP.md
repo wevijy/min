@@ -108,10 +108,18 @@ other people. This is the milestone that gates publication.*
   closed — the adaptive-window constants came alive with `PKT-F3`.
 - **AutoInterface interop** — `IFACE-AUTO-SINGLE-INTERFACE-ONLY` (only one
   interface is ever carried), `IFAC-SEGMENT-CHOSEN-AT-RANDOM`, and
-  `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` (a node without a segment hands the
-  parser a segmented neighbour's frame together with its masked `flags` byte;
-  measured offline, 6.9% of such frames parse as valid packets and travel
-  upward, so the `Unparseable` counter under-reports by that share).
+  `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` (measured 2026-08-25, and renamed
+  from `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` once the consequence was known:
+  a node without a segment does not merely parse a segmented neighbour's frame,
+  it **relays it onward**. About 7% of such frames parse as valid packets —
+  reproduced across three instruments and 47 000 frames — and with
+  `transport.mode = on` the node forwards 1.54% of everything the neighbour
+  sends into its own network, stripped of the IFAC wrapper. The cure is
+  deliberately not chosen yet: the mesh amplification factor is unmeasured, and
+  it is what decides whether this is a defect or dust) and
+  `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` (all four gates that do drop such a
+  frame drop it without a counter, two of them without a log line at all, so
+  "the frame died at gate X" is indistinguishable from "there was no frame").
   `IFACE-AUTO-REVERSE-PORT` closed in `5e03f5e`;
   `IFACE-AUTO-IFAC-NOT-PER-IFACE` split into three lines, and its live half is
   `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
