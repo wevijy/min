@@ -107,7 +107,7 @@ other people. This is the milestone that gates publication.*
   `PKT-F3`, `PKT-F17` and `PKT-F1b` were listed here until 2026-08-24 and are
   closed — the adaptive-window constants came alive with `PKT-F3`.
 - **AutoInterface interop** — `IFACE-AUTO-SINGLE-INTERFACE-ONLY` (only one
-  interface is ever carried), `IFAC-SEGMENT-CHOSEN-AT-RANDOM`, and
+  interface is ever carried) and
   `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` (measured 2026-08-25, and renamed
   from `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` once the consequence was known:
   a node without a segment does not merely parse a segmented neighbour's frame,
@@ -120,6 +120,13 @@ other people. This is the milestone that gates publication.*
   `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` (all four gates that do drop such a
   frame drop it without a counter, two of them without a log line at all, so
   "the frame died at gate X" is indistinguishable from "there was no frame").
+  `IFAC-SEGMENT-CHOSEN-AT-RANDOM` closed in `3c56ab7`: a config naming two
+  IFAC segments is now refused by name rather than settled by a coin flip
+  (20 runs of one binary split 8/12 before the fix, 20/20 byte-identical
+  refusal after). The refusal fires on the CLI and **not** on Android, where
+  `min-ffi` swallows every config error into defaults — measured, and carried
+  as `FFI-CONFIG-ERRORS-SWALLOWED`, which waits on typed config errors
+  (`NODE-CONFIG-ERRORS-UNTYPED`) before its fork can be decided.
   `IFACE-AUTO-REVERSE-PORT` closed in `5e03f5e`;
   `IFACE-AUTO-IFAC-NOT-PER-IFACE` split into three lines, and its live half is
   `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
