@@ -4646,7 +4646,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // опросе раз в секунду: тик реже периода лишь округляет
             // дедлайн ВВЕРХ до кратного себе.
             let res_now = clock.unix_secs_f64();
+            // LINK-BUDGET-PRODUCT: пики разметки и объявленных тел снимаются
+            // ЗДЕСЬ — это единственное место, где узел видит ВСЕ Link'ы разом.
+            // Считать на приёме нельзя: там виден один Link, а нападение
+            // берётся произведением.
+            let mut declared_all = 0usize;
             for (link_id, rctx) in resource_links.iter_mut() {
+                declared_all += rctx.incoming_declared_bytes();
                 // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
                 // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
                 // part-rtx-таймаут вместо консервативного ASSUMED_RTT.
@@ -4688,6 +4694,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         "Resource transfer timed out (no proof)",
                     );
                 }
+            }
+            // LINK-BUDGET-PRODUCT: два «толстых» числа снимаются вместе и
+            // одним вызовом. Порознь они разъехались бы по сайтам, а строка
+            // бэклога требует читать их рядом: имея только байты тел,
+            // следующий читатель померит бюджет по телам и не заметит, что
+            // разметка съедена на два порядка раньше.
+            if let Some(sink) = &events_tx {
+                sink.note_resource_rx_footprint(
+                    crate::resource_session::markup_bytes_for(
+                        declared_all,
+                        min_resource::consts::SDU,
+                    ),
+                    declared_all,
+                );
             }
         }
 
@@ -5575,6 +5595,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             r.refused_sessions,
                                             r.refused_bytes,
                                         );
+                                        // LINK-BUDGET-PRODUCT: приёмная пара
+                                        // к трём отказам. Ноль отказов сам по
+                                        // себе не отличает «потолок не
+                                        // сработал» от «никто не дошёл».
+                                        sink.note_resource_rx_accepted(r.accepted);
                                     }
                                     // PKT-F20: оконные REQ рождаются здесь
                                     // (ход приёма), таймаутные — в тике.

@@ -105,6 +105,37 @@ impl EventSink {
             .fetch_add(bytes, Ordering::Relaxed);
     }
 
+    /// `LINK-BUDGET-PRODUCT`: входящие Resource'ы, ДОШЕДШИЕ до `accept`.
+    ///
+    /// Пара к [`Self::note_resource_rx_refused`]: без неё ноль отказов не
+    /// отличить от «до потолка никто не дошёл».
+    pub fn note_resource_rx_accepted(&self, accepted: u64) {
+        if accepted == 0 {
+            return;
+        }
+        self.metrics
+            .resource_rx_accepted
+            .fetch_add(accepted, Ordering::Relaxed);
+    }
+
+    /// `LINK-BUDGET-PRODUCT`: зафиксировать текущие суммы по ВСЕМ Link'ам как
+    /// кандидатов в пики.
+    ///
+    /// `fetch_max`, а не `store`, по той же причине, что у
+    /// [`Self::note_prop_delivery_inflight`]: снимок в конце прогона показал
+    /// бы последнее значение — обычно ноль, сессии разошлись.
+    ///
+    /// Оба числа сразу и одним вызовом: врозь они разъехались бы по сайтам, а
+    /// смысл строки бэклога именно в том, что их надо читать рядом.
+    pub fn note_resource_rx_footprint(&self, markup_bytes: usize, declared_bytes: usize) {
+        self.metrics
+            .resource_rx_markup_bytes_max
+            .fetch_max(markup_bytes as u64, Ordering::Relaxed);
+        self.metrics
+            .resource_rx_declared_bytes_max
+            .fetch_max(declared_bytes as u64, Ordering::Relaxed);
+    }
+
     /// `PKT-F20`: наш исходящий Resource убит пришедшим `RESOURCE_RCL` ⇒
     /// тело поедет заново целиком (resume нет).
     pub fn note_resource_tx_rejected(&self) {

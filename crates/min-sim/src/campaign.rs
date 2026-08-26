@@ -191,6 +191,12 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
     let sum = |f: fn(&min_node::MetricsSnapshot) -> u64| -> f64 {
         summary.node_metrics.iter().map(f).sum::<u64>() as f64
     };
+    // `LINK-BUDGET-PRODUCT`: у пикового датчика агрегат по узлам — МАКСИМУМ,
+    // а не сумма. Сумма пиков разных узлов не является ничьим пиком и растёт
+    // просто от числа узлов в сцене, то есть отвечала бы на другой вопрос.
+    let peak = |f: fn(&min_node::MetricsSnapshot) -> u64| -> f64 {
+        summary.node_metrics.iter().map(f).max().unwrap_or(0) as f64
+    };
     // `SIM-GATE-LOAD-SENSITIVITY`: различитель «потеряла сеть» ↔ «потерял
     // прибор». `e2e.delivered` считает харнес, сматчив маркер; `node.lxmf_rx`
     // считает САМ узел в `emit()` до `try_send`. Расхождение пары означает,
@@ -408,6 +414,20 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
     put(
         "node.resource_rx_refused_bytes",
         sum(|s| s.resource_rx_refused_bytes),
+    );
+    // `LINK-BUDGET-PRODUCT`: приёмная пара к трём отказам выше и два «толстых»
+    // числа. Ноль отказов сам по себе не отличает «потолок не сработал» от
+    // «до потолка никто не дошёл», а имея только байты тел, читатель померит
+    // бюджет по телам и не заметит, что разметка съедена на два порядка
+    // раньше (замер: 154.9 МиБ разметки против 2 ГиБ тел на 256 Link'ах).
+    put("node.resource_rx_accepted", sum(|s| s.resource_rx_accepted));
+    put(
+        "node.resource_rx_markup_bytes_max",
+        peak(|s| s.resource_rx_markup_bytes_max),
+    );
+    put(
+        "node.resource_rx_declared_bytes_max",
+        peak(|s| s.resource_rx_declared_bytes_max),
     );
     // `COLD-START-STALL-UNDER-LOSS`: handshake'и, снятые по исчерпанию
     // ретрансмитов стадии, а не по 30-секундному TTL. Это и есть различитель

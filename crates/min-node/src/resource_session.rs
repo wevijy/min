@@ -64,6 +64,38 @@ pub const MAX_INCOMING_RESOURCES: usize =
 /// синком за бюджет.
 pub const MAX_INCOMING_BYTES: usize = 2 * 4 * 1024 * 1024;
 
+/// `LINK-BUDGET-PRODUCT`: во что обходится РАЗМЕТКА объявленных байт.
+///
+/// `ResourceReceiver::accept` выделяет `vec![None; total_parts]` дважды —
+/// под части (`Option<Vec<u8>>`) и под hashmap (`Option<[u8;4]>`) — то есть
+/// платит за объявление ДО единого байта тела. Замер
+/// `min-node/tests/link_markup_budget.rs` на боевом `SDU`: **31.2 Б на
+/// часть**, 619.5 КиБ на полный бюджет Link'а.
+///
+/// `sdu` берётся параметром, а не константой, намеренно: связь «разметка —
+/// линейная функция объявленных байт» держится только при фиксированном SDU,
+/// и при интеропе с чужим MTU порвётся. Параметр делает это видимым.
+///
+/// ⚠️ **Это НИЖНЯЯ граница, и промах в опасную сторону.** Формула считает
+/// только два вектора и не видит ни самой структуры `ResourceReceiver`, ни
+/// её `hash`/`random_hash`. Сверка с аллокатором
+/// (`tests/link_markup_budget.rs`, рука «формула против аллокатора»): **99.6%**
+/// от факта на крупных объявлениях и **92.6%** на мелких, то есть занижение
+/// до 7.4%. Бюджет поверх неё считает нападение дешевле, чем оно есть;
+/// сверка держит расхождение в полосе ±15% и покраснеет, если оно уедет.
+pub fn markup_bytes_for(declared_bytes: usize, sdu: usize) -> usize {
+    if sdu == 0 {
+        return 0;
+    }
+    let parts = declared_bytes.div_ceil(sdu);
+    parts * (PART_SLOT_BYTES + MAPHASH_SLOT_BYTES)
+}
+
+/// `Option<Vec<u8>>` — ниша указателя, поэтому размер равен `Vec`.
+const PART_SLOT_BYTES: usize = std::mem::size_of::<Option<Vec<u8>>>();
+/// `Option<[u8; MAPHASH_LEN]>` — ниши нет, выравнивание 1, отсюда +1 байт.
+const MAPHASH_SLOT_BYTES: usize = std::mem::size_of::<Option<[u8; 4]>>();
+
 /// Завершённый входящий Resource: `(original_hash, data)`.
 pub type CompletedResource = (Vec<u8>, Vec<u8>);
 
@@ -117,6 +149,13 @@ pub struct RouterOut {
     pub refused_oversize: u64,
     pub refused_sessions: u64,
     pub refused_bytes: u64,
+    /// `LINK-BUDGET-PRODUCT`: входящие Resource'ы, ДОШЕДШИЕ до `accept`.
+    ///
+    /// Пара к трём `refused_*` и без неё они неполны: ноль отказов значит
+    /// «потолок не сработал» и «до потолка никто не дошёл» одновременно, а
+    /// это разные состояния. Замер `link_markup_budget.rs` говорит, во что
+    /// обходится состояние; этот счётчик — сколько раз до него дошли.
+    pub accepted: u64,
 }
 
 /// Per-Link Resource-состояние. `outgoing`/`incoming` keyed by
@@ -282,6 +321,7 @@ impl ResourceLinkState {
         if let Some(w) = self.last_incoming_window {
             rx.set_start_window(w);
         }
+        out.accepted += 1;
         self.incoming.insert(rhash.clone(), rx);
         // первый REQ
         if let Some(req) = self.incoming.get_mut(&rhash).unwrap().take_request_at(now) {
@@ -482,7 +522,7 @@ impl ResourceLinkState {
     /// Обходом, а не полем-счётчиком: приёмники удаляются из карты в четырёх
     /// разных местах (сборка, отмена, срок годности, ICL), и поле разошлось бы
     /// с картой на первом же из них, которое кто-нибудь добавит пятым.
-    fn incoming_declared_bytes(&self) -> usize {
+    pub fn incoming_declared_bytes(&self) -> usize {
         self.incoming.values().map(|rx| rx.declared_size()).sum()
     }
 
@@ -659,6 +699,8 @@ pub struct ResourceRouteOutcome {
     pub refused_oversize: u64,
     pub refused_sessions: u64,
     pub refused_bytes: u64,
+    /// `LINK-BUDGET-PRODUCT`: см. [`RouterOut::accepted`].
+    pub accepted: u64,
 }
 
 /// R4b-integ production-обёртка над proven [`ResourceLinkState`]:
@@ -883,6 +925,7 @@ impl ResourceLinkContext {
         out.refused_oversize = r.refused_oversize;
         out.refused_sessions = r.refused_sessions;
         out.refused_bytes = r.refused_bytes;
+        out.accepted = r.accepted;
         out
     }
 
@@ -890,6 +933,12 @@ impl ResourceLinkContext {
     /// (см. [`ResourceLinkState::incoming_count`]).
     pub fn incoming_count(&self) -> usize {
         self.state.incoming_count()
+    }
+
+    /// `LINK-BUDGET-PRODUCT`: сколько байт ОБЪЯВЛЕНО живыми входящими
+    /// (см. [`ResourceLinkState::incoming_declared_bytes`]).
+    pub fn incoming_declared_bytes(&self) -> usize {
+        self.state.incoming_declared_bytes()
     }
 
     /// `(принято, всего)` part'ов входящих Resource'ов (см.
@@ -1934,6 +1983,7 @@ mod tests {
         const EXTRA: usize = 5;
         let mut refused_sessions = 0u64;
         let mut refused_other = 0u64;
+        let mut accepted_counter = 0u64;
         let mut rcls = 0usize;
         for i in 0..(MAX_INCOMING_RESOURCES + EXTRA) {
             let adv = advertisement_declaring(64, i as u8);
@@ -1941,6 +1991,7 @@ mod tests {
             let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
             refused_sessions += r.refused_sessions;
             refused_other += r.refused_bytes + r.refused_oversize;
+            accepted_counter += r.accepted;
             rcls += r
                 .sends
                 .iter()
@@ -1968,6 +2019,14 @@ mod tests {
             "на каждый отказ обязан уехать RESOURCE_RCL: молчаливый отказ \
              отправитель выясняет ретрансмитами"
         );
+        // `LINK-BUDGET-PRODUCT`: справка об исполнении для приёмного счётчика.
+        // Без неё его ноль в снапшоте читался бы как «нападения не было», а не
+        // как «счётчик не проведён».
+        assert_eq!(
+            accepted_counter, accepted as u64,
+            "счётчик `accepted` разошёлся с картой приёмников ({accepted_counter} \
+             против {accepted}) — проводка считает не то, что происходит"
+        );
     }
 
     /// Десяток КРУПНЫХ объявлений упирается в бюджет байт, а не в число.
@@ -1994,14 +2053,27 @@ mod tests {
 
         let mut refused_bytes = 0u64;
         let mut refused_other = 0u64;
+        let mut accepted_counter = 0u64;
         for i in 0..attempts {
             let adv = advertisement_declaring(huge, i as u8);
             let sealed = a.outer_seal(&adv.pack(0));
             let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
             refused_bytes += r.refused_bytes;
             refused_other += r.refused_sessions + r.refused_oversize;
+            accepted_counter += r.accepted;
         }
         let accepted = b.incoming_count();
+        assert_eq!(
+            accepted_counter, accepted as u64,
+            "счётчик `accepted` разошёлся с картой приёмников"
+        );
+        // `LINK-BUDGET-PRODUCT`: та же сцена отвечает и за объявленные байты —
+        // величину, поверх которой встанет глобальный бюджет.
+        assert_eq!(
+            b.incoming_declared_bytes(),
+            accepted * huge,
+            "объявленные байты разошлись с тем, что приняли"
+        );
 
         assert_eq!(
             accepted, fits,

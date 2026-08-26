@@ -170,6 +170,30 @@ pub struct Metrics {
     pub resource_rx_refused_oversize: AtomicU64,
     pub resource_rx_refused_sessions: AtomicU64,
     pub resource_rx_refused_bytes: AtomicU64,
+    /// `LINK-BUDGET-PRODUCT`: входящие Resource'ы, ДОШЕДШИЕ до `accept`.
+    ///
+    /// Пара к трём `refused_*` выше, и без неё они неполны: ноль отказов
+    /// значит «потолок не сработал» и «до потолка никто не дошёл»
+    /// одновременно. Приёмной пары у `resource_tx_started` до этой правки не
+    /// существовало вовсе.
+    pub resource_rx_accepted: AtomicU64,
+    /// `LINK-BUDGET-PRODUCT`: **пик** байт РАЗМЕТКИ, занятых входящими
+    /// Resource'ами по всем Link'ам разом.
+    ///
+    /// Не счётчик, а пиковый датчик (`fetch_max` по образцу
+    /// [`Self::prop_delivery_links_inflight_max`]): снимок в конце прогона
+    /// показал бы последнее значение — обычно ноль, потому что сессии
+    /// разошлись, — то есть отвечал бы не на тот вопрос.
+    ///
+    /// Разметка — то, что выделено под ещё НЕ пришедшие части
+    /// (`resource_session::markup_bytes_for`). Держать её рядом с пиком тел
+    /// обязательно: имея только байты тел, следующий читатель померит бюджет
+    /// по телам и не заметит, что разметка съедена на два порядка раньше
+    /// (замер: 154.9 МиБ разметки против 2 ГиБ тел на тех же 256 Link'ах).
+    pub resource_rx_markup_bytes_max: AtomicU64,
+    /// `LINK-BUDGET-PRODUCT`: **пик** ОБЪЯВЛЕННЫХ байт тел по всем Link'ам.
+    /// Второе из двух «толстых» чисел; см. [`Self::resource_rx_markup_bytes_max`].
+    pub resource_rx_declared_bytes_max: AtomicU64,
     /// `BUNDLE-B-LAZY-PULL`: попытки собрать офлайн-конверт, отклонённые
     /// ИМЕННО отсутствием пре-ключа адресата (`OfflineDecline::NoPrekey`), а не
     /// отсутствием ноды или пути к ней.
@@ -470,6 +494,11 @@ impl Metrics {
             resource_rx_refused_oversize: self.resource_rx_refused_oversize.load(Ordering::Relaxed),
             resource_rx_refused_sessions: self.resource_rx_refused_sessions.load(Ordering::Relaxed),
             resource_rx_refused_bytes: self.resource_rx_refused_bytes.load(Ordering::Relaxed),
+            resource_rx_accepted: self.resource_rx_accepted.load(Ordering::Relaxed),
+            resource_rx_markup_bytes_max: self.resource_rx_markup_bytes_max.load(Ordering::Relaxed),
+            resource_rx_declared_bytes_max: self
+                .resource_rx_declared_bytes_max
+                .load(Ordering::Relaxed),
             resource_tx_started: self.resource_tx_started.load(Ordering::Relaxed),
             resource_tx_readvertised: self.resource_tx_readvertised.load(Ordering::Relaxed),
             offline_seal_no_prekey: self.offline_seal_no_prekey.load(Ordering::Relaxed),
@@ -581,6 +610,10 @@ pub struct MetricsSnapshot {
     pub resource_rx_refused_oversize: u64,
     pub resource_rx_refused_sessions: u64,
     pub resource_rx_refused_bytes: u64,
+    /// `LINK-BUDGET-PRODUCT` (см. одноимённые поля [`Metrics`]).
+    pub resource_rx_accepted: u64,
+    pub resource_rx_markup_bytes_max: u64,
+    pub resource_rx_declared_bytes_max: u64,
     pub resource_tx_started: u64,
     pub resource_tx_readvertised: u64,
     /// `BUNDLE-B-LAZY-PULL` (см. одноимённое поле [`Metrics`]).
