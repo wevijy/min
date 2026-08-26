@@ -8,8 +8,6 @@
 //! **RNS-2 (wired):** node_loop шлёт initiator-probe `0xFF` по `TickAction::
 //! SendKeepalive` (+`note_keepalive_sent`), responder отвечает echo `0xFE`
 //! (`LinkDataOutcome::keepalive_reply` → `build_keepalive_reply_packet`).
-//! `#[allow(dead_code)]` остался для CLI-only хелперов (`min link` one-shot).
-#![allow(dead_code)]
 //!
 //! Reference: `RNS/Link.py::__watchdog_job` (строки ~750-810).
 //!

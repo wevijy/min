@@ -13,33 +13,11 @@ use min_transport::TransportAddr;
 /// Адресная информация peer'а, привязанная к транспорту (TCP socket, UDP fe80::*).
 pub type PeerAddr = TransportAddr;
 
-/// Сторона Link-сессии. Сейчас (Шаг 4 Phase 2d) узел эмитит только Responder —
-/// initiator-side keepalive не wired (см. CONTINUITY: Task #31 known limit).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkRole {
-    Initiator,
-    Responder,
-}
-
-impl LinkRole {
-    /// `dir`-байт AAD для пакета, который ОТПРАВЛЯЕМ МЫ (WIRE-CRYPTO-2 S4
-    /// anti-reflection). См. `min_crypto::seal_link`. Зеркало
-    /// `link_state::LinkRole::tx_dir` для high-level роли (resource-ctx).
-    pub fn tx_dir(self) -> u8 {
-        match self {
-            LinkRole::Initiator => min_crypto::LINK_DIR_INITIATOR,
-            LinkRole::Responder => min_crypto::LINK_DIR_RESPONDER,
-        }
-    }
-
-    /// Ожидаемый `dir`-байт ВХОДЯЩЕГО пакета (= роль ПИРА, противоположная нашей).
-    pub fn rx_dir(self) -> u8 {
-        match self {
-            LinkRole::Initiator => min_crypto::LINK_DIR_RESPONDER,
-            LinkRole::Responder => min_crypto::LINK_DIR_INITIATOR,
-        }
-    }
-}
+/// Сторона Link-сессии. Тип один на весь крейт и живёт в [`crate::link_state`]:
+/// направленный AAD (WIRE-CRYPTO-2 S4, anti-reflection) обязан считаться по
+/// ОДНОЙ роли на обоих слоях — вторая копия разъезжается с первой молча, а
+/// цена расхождения — не открывшийся у пира пакет.
+pub use crate::link_state::LinkRole;
 
 /// Высокоуровневое событие узла.
 #[derive(Debug, Clone)]

@@ -11309,20 +11309,11 @@ async fn handle_send_secure<T: Transport>(
     // контекста — одним lookup'ом, а не вторым. AAD внешнего слоя направленный
     // (anti-reflection), угаданная роль означала бы, что пир не откроет ни
     // одной части; отдельная проверка «а есть ли сессия» была бы недостижимой
-    // веткой — её уже сделал этот guard. В крейте два одноимённых `LinkRole`
-    // (`link_state` — транспортный, `events` — тот, что принимает
-    // Resource-контекст) без конверсии между ними; мэппим по месту.
+    // веткой — её уже сделал этот guard.
     let link_alive = link_registry.derived_key(&link_id).zip(
         link_registry
             .get(&link_id)
-            .map(|s| (s.role.tx_dir(), s.role))
-            .map(|(dir, role)| {
-                let ev_role = match role {
-                    crate::link_state::LinkRole::Initiator => crate::events::LinkRole::Initiator,
-                    crate::link_state::LinkRole::Responder => crate::events::LinkRole::Responder,
-                };
-                (dir, ev_role)
-            }),
+            .map(|s| (s.role.tx_dir(), s.role)),
     );
     let Some((link_key, (my_dir, link_role))) = link_alive else {
         let status = if outbox_id.is_some() {
@@ -14632,10 +14623,7 @@ async fn serve_sync_request<T: Transport>(
         return;
     };
     let dir = session.role.tx_dir();
-    let our_role = match session.role {
-        crate::link_state::LinkRole::Initiator => crate::events::LinkRole::Initiator,
-        crate::link_state::LinkRole::Responder => crate::events::LinkRole::Responder,
-    };
+    let our_role = session.role;
     let payload = req.data.clone().unwrap_or_default();
 
     let respond = |resp: SyncResponse| {
