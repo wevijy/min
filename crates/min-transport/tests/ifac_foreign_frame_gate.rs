@@ -283,7 +283,12 @@ fn a_network_without_ifac_is_untouched() {
 
     let announce = plain_announce();
     let data = DataPacket::new([7u8; ADDRESS_LEN], vec![0x5Au8; 160], 0).to_bytes();
+    // Настоящий фрагмент, а не заглушка: различитель pre-auth стал двойным
+    // (маркер И структурные нули заголовка) — см. `PREAUTH_FRAG_MARKER`.
     let mut fragment = vec![PREAUTH_FRAG_MARKER];
+    fragment.extend_from_slice(&[0x11u8; 16]); // hs_id
+    fragment.extend_from_slice(&0u16.to_be_bytes()); // seq = 0
+    fragment.extend_from_slice(&1u16.to_be_bytes()); // total = 1
     fragment.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
 
     let cases: [(&str, &[u8]); 3] = [

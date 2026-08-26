@@ -57,6 +57,32 @@ pub const MAX_REASSEMBLY_BYTES: usize = 8 * 1024;
 /// числа hs_id-ключей.
 pub const DEFAULT_MAX_BUFFERS: usize = 256;
 
+/// Смещение старшего байта `seq` внутри фрагмента.
+const SEQ_HIGH_OFFSET: usize = HS_ID_LEN;
+/// Смещение старшего байта `total` внутри фрагмента.
+const TOTAL_HIGH_OFFSET: usize = HS_ID_LEN + 2;
+
+/// Структурный признак pre-auth фрагмента: оба старших байта `seq`/`total`
+/// нулевые.
+///
+/// Это НЕ эвристика, а следствие клампов приёмника: `total > MAX_FRAGMENTS`
+/// отвергается ([`FragError::TooManyFragments`]), `seq >= total` тоже
+/// ([`FragError::SeqOutOfRange`]), а `MAX_FRAGMENTS` = 64 ⇒ оба значения
+/// всегда влезают в младший байт. Фрагмент с занятым старшим байтом до буфера
+/// не доходит ни при каком входе, поэтому проверка не отбрасывает ничего
+/// законного.
+///
+/// Зачем наружу: с тех пор как marker-байт перестал быть структурно
+/// невозможным `flags`-байтом (см. `PREAUTH_FRAG_MARKER`), различитель стал
+/// двойным — маркер И эта проверка. Живёт она здесь, рядом с форматом, а не у
+/// вызывающего: предсказатель, оторванный от предсказываемого, разъезжается с
+/// ним на первой же правке заголовка.
+pub fn header_high_bytes_are_free(fragment: &[u8]) -> bool {
+    fragment.len() >= HEADER_SIZE
+        && fragment[SEQ_HIGH_OFFSET] == 0
+        && fragment[TOTAL_HIGH_OFFSET] == 0
+}
+
 /// Прочитать `hs_id` из заголовка фрагмента без полного приёма. `None`,
 /// если фрагмент короче заголовка. Используется guard-слоем (A2) для
 /// per-source/dedup-учёта до делегации в [`PreauthReassembler`].

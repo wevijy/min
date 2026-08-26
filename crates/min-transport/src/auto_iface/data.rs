@@ -696,8 +696,19 @@ mod tests {
             );
         }
 
+        // Кадр, который приёмник РАЗБЕРЁТ: маркер плюс структурно валидный
+        // заголовок фрагмента. Одного маркера мало — различитель двойной
+        // (`IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`).
         let mut parseable = wrapped_announce(Some(&theirs));
+        assert!(
+            parseable.len() > crate::preauth_frag::HEADER_SIZE,
+            "сцена короче заголовка фрагмента — проверять нечего"
+        );
         parseable[0] = crate::tcp_client::PREAUTH_FRAG_MARKER;
+        parseable[1 + crate::preauth_frag::HS_ID_LEN] = 0; // старший байт seq
+        parseable[1 + crate::preauth_frag::HS_ID_LEN + 1] = 0; // seq = 0
+        parseable[1 + crate::preauth_frag::HS_ID_LEN + 2] = 0; // старший байт total
+        parseable[1 + crate::preauth_frag::HS_ID_LEN + 3] = 1; // total = 1
         assert!(
             receiver_outcome(None, &parseable).is_some(),
             "предикат сцены не отличает кадр, который приёмник РАЗБЕРЁТ, — \

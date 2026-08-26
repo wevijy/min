@@ -1,9 +1,23 @@
-//! `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` — ЗАМЕР №2, лечения здесь нет.
+//! `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` — СТРАЖ закрытой дыры.
 //!
-//! Прибор №1 (`min-transport/tests/ifac_foreign_frames.rs`) показал, что 6.93%
-//! кадров соседа С IFAC-сегментом разбираются на узле БЕЗ сегмента. Вопрос
-//! этого прибора один: **какой путь исполняется дальше**, в настоящем
-//! `node_loop`.
+//! **Чем файл был.** Замером №2: прибор №1
+//! (`min-transport/tests/ifac_foreign_frames.rs`) показал, что 6.93% кадров
+//! соседа С IFAC-сегментом разбираются на узле БЕЗ сегмента, и вопрос был —
+//! какой путь исполняется дальше в настоящем `node_loop`. Гейт чужого сегмента
+//! (`IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`, `d2ff9ff`) срезал почти всё, но
+//! **не всё**: ветка маркера pre-auth стояла ВЫШЕ гейта и была его безусловным
+//! обходом для кадров, чей замаскированный первый байт совпал с `0xFF`
+//! (≈1 из 256, замер — 55 из 8000). Такие кадры уезжали наверх
+//! `PreauthFragment`'ом и попадали в pre-auth сборку.
+//!
+//! **Что изменилось.** `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` увёл маркер на
+//! `0x0A` (бита 7 нет) и поставил гейт ПЕРВЫМ. Обхода не осталось: замер на
+//! 10 000 кадрах даёт **0 разборов**. Побочно закрыт и вход в pre-auth сборку
+//! для чужого мусора — это не было целью лечения и обнаружилось прогоном.
+//!
+//! Ноль здесь обязан быть отличим от «прибор не исполнился», поэтому рядом
+//! стоит положительный контроль: тот же конвейер на СВОИХ кадрах обязан
+//! разбирать их все.
 //!
 //! Прибор — гистограмма `tracing`-событий узла плюс счётчики вызовов
 //! транспорта. Он видит ЛЮБУЮ ветку, которая что-нибудь пишет или шлёт, а не
@@ -137,6 +151,24 @@ fn parsable_foreign_frames(frames: usize) -> (usize, Vec<Vec<u8>>) {
         }
     }
     (frames, out)
+}
+
+/// Положительный контроль прибора: СВОИ кадры через тот же конвейер.
+///
+/// Строится тем же `wrapped_announce`, но БЕЗ чужого сегмента, поэтому байты
+/// идут как есть и обязаны разбираться все до одного.
+fn own_frames_that_parse(frames: usize) -> usize {
+    let mut parsed = 0usize;
+    for _ in 0..frames {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes();
+        let passed = apply_inbound(None, raw).expect("без сегмента байты идут как есть");
+        if try_parse_packet(&passed).is_some() {
+            parsed += 1;
+        }
+    }
+    parsed
 }
 
 /// Из чего состоит сцена. Печатается, чтобы счёт веток ниже сходился без
@@ -307,7 +339,7 @@ fn dump(title: &str, arm: &ArmOutcome) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn what_the_node_does_with_foreign_ifac_frames() {
+async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
     let hist: Histogram = Arc::new(Mutex::new(BTreeMap::new()));
     let subscriber = tracing_subscriber::registry()
         .with(MessageCollector(Arc::clone(&hist)))
@@ -322,35 +354,59 @@ async fn what_the_node_does_with_foreign_ifac_frames() {
         raws.len(),
         100.0 * raws.len() as f64 / fed_frames as f64
     );
+    // Положительный контроль: тот же `apply_inbound(None, …)` + тот же
+    // `try_parse_packet` на СВОИХ кадрах. Без него ноль выше неотличим от
+    // «сцена ничего не построила» или «парсер сломан».
+    let control = own_frames_that_parse(64);
+    println!("контроль (свои кадры)    : {control} из 64 разобралось");
+    assert_eq!(
+        control, 64,
+        "ПРИБОР СЛОМАН: свои же кадры не разбираются ({control} из 64) — \
+         ноль на чужих кадрах ничего не значит"
+    );
+
+    // Руки Off/On существуют затем, чтобы при РЕГРЕССЕ отчёт называл ветку —
+    // диспетчер это или релей. В норме кормить их нечем, и гонять их вхолостую
+    // значило бы держать в гейте полторы минуты ради нулей. Порядок такой:
+    // сначала диагностика, потом вердикт, — иначе стенд стал бы мёртвым кодом,
+    // который сам себя не проверит.
+    if raws.is_empty() {
+        println!("\nдо узла не доходит ни один чужой кадр — диагностировать нечего");
+    } else {
+        println!("\n⚠️ РЕГРЕСС: гоняю руки, чтобы назвать ветку");
+
+        println!("-- состав сцены --");
+        for (k, v) in classify(&raws) {
+            println!("{v:>6}  {k}");
+        }
+
+        let off = run_arm(&raws, TransportMode::Off, Arc::clone(&hist)).await;
+        dump("рука A: transport.mode = Off (только диспетчер)", &off);
+
+        let on = run_arm(&raws, TransportMode::On, Arc::clone(&hist)).await;
+        dump(
+            "рука B: transport.mode = On (диспетчер + relay_packet)",
+            &on,
+        );
+
+        println!("\n=== разность рук (ветки, принадлежащие релею) ===");
+        for (k, v) in &on.hist {
+            let base = off.hist.get(k).copied().unwrap_or(0);
+            if *v > base {
+                println!("{:>6}  {k}", *v - base);
+            }
+        }
+        for (k, v) in &off.hist {
+            if !on.hist.contains_key(k) {
+                println!("{:>6}  ТОЛЬКО В Off: {k}", v);
+            }
+        }
+    }
+
     assert!(
-        !raws.is_empty(),
-        "ноль разборов на {fed_frames} кадрах — прибор не исполнился"
+        raws.is_empty(),
+        "чужие кадры снова доходят до разбора ({} из {fed_frames}) — это регресс: \
+         ветка маркера опять обходит гейт чужого сегмента",
+        raws.len()
     );
-
-    println!("-- состав сцены --");
-    for (k, v) in classify(&raws) {
-        println!("{v:>6}  {k}");
-    }
-
-    let off = run_arm(&raws, TransportMode::Off, Arc::clone(&hist)).await;
-    dump("рука A: transport.mode = Off (только диспетчер)", &off);
-
-    let on = run_arm(&raws, TransportMode::On, Arc::clone(&hist)).await;
-    dump(
-        "рука B: transport.mode = On (диспетчер + relay_packet)",
-        &on,
-    );
-
-    println!("\n=== разность рук (ветки, принадлежащие релею) ===");
-    for (k, v) in &on.hist {
-        let base = off.hist.get(k).copied().unwrap_or(0);
-        if *v > base {
-            println!("{:>6}  {k}", *v - base);
-        }
-    }
-    for (k, v) in &off.hist {
-        if !on.hist.contains_key(k) {
-            println!("{:>6}  ТОЛЬКО В Off: {k}", v);
-        }
-    }
 }

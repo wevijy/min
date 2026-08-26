@@ -195,13 +195,30 @@ impl TcpAnnounceClient {
 }
 
 /// S6-A4c marker-байт pre-Link фрагмента PQ-handshake'а. Префиксует КАЖДЫЙ
-/// generic-фрагмент ([`crate::preauth_frag`]) на wire. Значение `0xFF` =
-/// верхние 2 бита `11`, что НЕ может быть валидным RNS `flags`-байтом
-/// (`header_type` ∈ {00, 01}) ⇒ нулевая коллизия с классическим
-/// SINGLE/announce/Data/LinkRequest/Proof framing'ом. Marker снимается на
+/// generic-фрагмент ([`crate::preauth_frag`]) на wire. Marker снимается на
 /// парсе; `IncomingPacket::PreauthFragment` несёт сырой фрагмент
 /// (`[hs_id|seq|total|payload]`).
-pub const PREAUTH_FRAG_MARKER: u8 = 0xFF;
+///
+/// ⚠️ **Значение сменено с `0xFF` на `0x0A` (`IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`).**
+/// Прежнее опиралось на верхние биты `11`, невозможные у `flags`, — и ровно
+/// этим ломалось об IFAC: обёртка форсит бит 7 (`ifac.rs:154`), а снимает его
+/// безусловно (`:213`), так что подписанный `0xFF` возвращался как `0x7F` и
+/// кадр гибнул на несовпадении токена. Замер: с одним сегментом доходило
+/// 0 фрагментов из 3, без сегмента — 3 из 3.
+///
+/// `0x0A` = `(packet_type = LinkRequest, destination_type = Plain)`, бит 7
+/// снят. Пара законная по `PacketFlags`, но **не собирается ни одним нашим
+/// строителем** (`LinkRequest` строится только с `Single` —
+/// `min-packet/src/link.rs:187,454`; `Plain` — только с `Data`) и не
+/// обслуживается ни одним армом `try_parse_packet` ⇒ сегодня падала бы в
+/// дефолтный арм.
+///
+/// Свободного значения без бита 7 не существует в принципе: `PacketFlags::pack`
+/// биективно накрывает все 128 байт `0x00..0x7F` (рука
+/// `all_128_legal_flags_bytes_are_free_of_the_wrapped_bit`). Поэтому маркер
+/// перестал быть структурно невозможным и различитель стал **двойным**: маркер
+/// И [`crate::preauth_frag::header_high_bytes_are_free`].
+pub const PREAUTH_FRAG_MARKER: u8 = 0x0A;
 
 // Variant sizes are inherently large and skewed by post-quantum wire material
 // (ML-KEM ct / ML-DSA sig in Announce and LinkProof). This is a parse-dispatch
@@ -236,12 +253,6 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
     if raw.is_empty() {
         return None;
     }
-    // S6-A4c: pre-Link PQ-handshake фрагмент. Marker `0xFF` структурно
-    // отличим от любого валидного RNS `flags`-байта (см. PREAUTH_FRAG_MARKER)
-    // ⇒ проверяем ДО unpack flags. Снимаем marker, отдаём сырой фрагмент.
-    if raw[0] == PREAUTH_FRAG_MARKER {
-        return Some(IncomingPacket::PreauthFragment(raw[1..].to_vec()));
-    }
     // `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`: кадр чужого IFAC-сегмента,
     // дошедший до разбора необёрнутым. `wrap_outbound` форсит
     // `IFAC_WRAPPED_BIT` безусловно, а законный `flags` его не несёт никогда,
@@ -250,8 +261,12 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
     // больше нигде в библиотеке — значит закрыты TCP, UDP-плоскость
     // AutoInterface и BLE разом, а не по одному.
     //
-    // Порядок веток несущий: у `PREAUTH_FRAG_MARKER` бит стоит законно, и
-    // ветка маркера обязана быть выше.
+    // ⚠️ Порядок веток сменён вместе с `PREAUTH_FRAG_MARKER`: раньше ветка
+    // маркера обязана была стоять ВЫШЕ, потому что у `0xFF` бит 7 стоял
+    // законно. Теперь у маркера бита нет, и гейт идёт первым — а значит
+    // «кадр с битом» больше не имеет ни одного законного исключения. Это не
+    // косметика: прежний порядок был единственным местом, где бит 7 означал
+    // две разные вещи.
     //
     // Узла С сегментом это не касается: `unwrap_inbound` снимает бит
     // (`unmasked[0] & 0x7F`), поэтому его собственный трафик сюда с битом не
@@ -266,6 +281,14 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
             "кадр чужого IFAC-сегмента погашен"
         );
         return None;
+    }
+    // S6-A4c: pre-Link PQ-handshake фрагмент. Различитель ДВОЙНОЙ — маркер и
+    // структурная проверка заголовка, — потому что маркер после смены значения
+    // сам по себе больше не невозможен для `flags` (см. PREAUTH_FRAG_MARKER).
+    // Вторая половина ничего законного не отбрасывает: старшие байты
+    // `seq`/`total` у принимаемого фрагмента нулевые по клампам приёмника.
+    if raw[0] == PREAUTH_FRAG_MARKER && crate::preauth_frag::header_high_bytes_are_free(&raw[1..]) {
+        return Some(IncomingPacket::PreauthFragment(raw[1..].to_vec()));
     }
     let flags = PacketFlags::unpack(raw[0]);
     match (flags.packet_type, flags.destination_type) {
@@ -601,16 +624,67 @@ async fn drain_client_frames(
 mod tests {
     use super::*;
 
-    /// S6-A4c: marker `0xFF` распознаётся как PreauthFragment, marker снят.
+    /// S6-A4c: marker распознаётся как PreauthFragment, marker снят.
+    ///
+    /// Тело обязано быть настоящим фрагментом: различитель двойной, и кадр из
+    /// четырёх произвольных байт фрагментом больше не считается.
     #[test]
     fn preauth_marker_recognized_and_stripped() {
-        let frag = [PREAUTH_FRAG_MARKER, 0xAA, 0xBB, 0xCC];
+        let body = real_fragment_body();
+        let mut frag = vec![PREAUTH_FRAG_MARKER];
+        frag.extend_from_slice(&body);
         match try_parse_packet(&frag) {
-            Some(IncomingPacket::PreauthFragment(body)) => {
-                assert_eq!(body, vec![0xAA, 0xBB, 0xCC], "marker снят, тело сохранено");
+            Some(IncomingPacket::PreauthFragment(got)) => {
+                assert_eq!(got, body, "marker снят, тело сохранено");
             }
             other => panic!("ожидался PreauthFragment, получено {other:?}"),
         }
+    }
+
+    /// Кадр под маркером, но с занятым старшим байтом `total`, фрагментом НЕ
+    /// считается: это вторая половина различителя, и без неё маркер `0x0A`
+    /// перехватывал бы чужой мусор.
+    #[test]
+    fn the_marker_alone_is_not_enough_to_be_a_preauth_fragment() {
+        let mut body = real_fragment_body();
+        body[crate::preauth_frag::HS_ID_LEN + 2] = 0x01; // total ≥ 256 > MAX_FRAGMENTS
+        let mut frag = vec![PREAUTH_FRAG_MARKER];
+        frag.extend_from_slice(&body);
+        assert!(
+            !matches!(
+                try_parse_packet(&frag),
+                Some(IncomingPacket::PreauthFragment(_))
+            ),
+            "структурная половина различителя не работает"
+        );
+    }
+
+    /// Пара `(packet_type, destination_type)` маркера не обслуживается ни
+    /// одним армом разбора — трипвайр на случай, если такой арм заведут.
+    ///
+    /// Привязка к МЕХАНИЗМУ, а не к списку арм'ов: если пара станет
+    /// разбираемой, кадр под маркером без структурных нулей вернёт `Some`, и
+    /// рука покраснеет.
+    #[test]
+    fn the_marker_pair_is_parsed_by_no_arm() {
+        let mut body = real_fragment_body();
+        body[crate::preauth_frag::HS_ID_LEN + 2] = 0x01;
+        let mut frag = vec![PREAUTH_FRAG_MARKER];
+        frag.extend_from_slice(&body);
+        assert!(
+            try_parse_packet(&frag).is_none(),
+            "пару маркера кто-то начал разбирать — выбор значения больше не безопасен"
+        );
+    }
+
+    /// Минимальное валидное тело фрагмента: `[hs_id:16][seq:2][total:2][data]`,
+    /// `seq = 0`, `total = 1`.
+    fn real_fragment_body() -> Vec<u8> {
+        let mut body = vec![0x11u8; crate::preauth_frag::HS_ID_LEN];
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+        body
     }
 
     /// Классический announce-flags-байт (0x01) НЕ перехватывается marker'ом.
