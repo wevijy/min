@@ -555,7 +555,7 @@ mod queue1_blocked_send_drops {
 }
 
 #[cfg(test)]
-mod tests {
+mod node_helper_tests {
     use super::ttl_deadline;
     use crate::clock::Clock;
     use min_identity::ADDRESS_LEN;
