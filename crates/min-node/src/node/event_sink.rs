@@ -1,0 +1,570 @@
+//! Полосы событий узла (`EventSink`) и отправка в них.
+//!
+//! Вынесено из `node.rs`. Единственное расширение видимости здесь — `emit`:
+//! родитель и его тест-модуль зовут её снаружи этого модуля.
+
+use super::*;
+
+#[derive(Clone)]
+pub struct EventSink {
+    events: mpsc::Sender<NodeEvent>,
+    receipts: Option<mpsc::UnboundedSender<NodeEvent>>,
+    /// PROD-OBS-CRASH Part 2: общие счётчики. По умолчанию свежий Arc
+    /// (тесты/CLI его игнорируют); production инъектит общий из `NodeApi`
+    /// через [`EventSink::with_metrics`] ⇒ FFI snapshot'ит те же значения.
+    metrics: Arc<Metrics>,
+}
+
+impl EventSink {
+    /// Production-конструктор: обе полосы (bounded events + unbounded receipts).
+    pub fn new(
+        events: mpsc::Sender<NodeEvent>,
+        receipts: mpsc::UnboundedSender<NodeEvent>,
+    ) -> Self {
+        Self {
+            events,
+            receipts: Some(receipts),
+            metrics: Arc::new(Metrics::default()),
+        }
+    }
+
+    /// Test/CLI-конструктор: одна наблюдаемая полоса. Reliable-события
+    /// падают в неё же ⇒ существующие ассерты на `SendReceipt` целы.
+    pub fn test(events: mpsc::Sender<NodeEvent>) -> Self {
+        Self {
+            events,
+            receipts: None,
+            metrics: Arc::new(Metrics::default()),
+        }
+    }
+
+    /// Инъекция общих счётчиков (production: один Arc на процесс из `NodeApi`).
+    /// Builder, чтобы не менять сигнатуры `new`/`test` (тест-конструкции целы).
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
+    /// SIM-1 S1b: учёт Resource-переотправок (re-REQ/re-send из watchdog-
+    /// tick'а). Отдельный метод, а не event-вариант: повторы не событие UI.
+    pub fn note_resource_retransmits(&self, n: u64) {
+        if n > 0 {
+            self.metrics
+                .resource_retransmits
+                .fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// `PKT-F1`: учёт стуков по молчащему proof'у (сторона отправителя).
+    pub fn note_resource_proof_knocks(&self, n: u64) {
+        if n > 0 {
+            self.metrics
+                .resource_proof_knocks
+                .fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// `PKT-F20`: разложение Resource-REQ на «по таймауту» и «по ходу приёма»
+    /// плюс отказы обеих сторон. Один метод на весь набор: счётчики
+    /// снимаются в одних и тех же точках (tick драйвера и маршрутизация), и
+    /// раздельные вызовы только плодили бы шум на call-сайтах.
+    pub fn note_resource_arq(&self, timeout_requests: u64, window_requests: u64, gave_up: u64) {
+        if timeout_requests > 0 {
+            self.metrics
+                .resource_rx_timeout_requests
+                .fetch_add(timeout_requests, Ordering::Relaxed);
+        }
+        if window_requests > 0 {
+            self.metrics
+                .resource_rx_window_requests
+                .fetch_add(window_requests, Ordering::Relaxed);
+        }
+        if gave_up > 0 {
+            self.metrics
+                .resource_rx_gave_up
+                .fetch_add(gave_up, Ordering::Relaxed);
+        }
+    }
+
+    /// `RES-INCOMING-UNCAPPED`: отказы принять входящий Resource, по причинам.
+    /// Три числа одним вызовом ровно потому, что приходят они из одного
+    /// `RouterOut` и врозь разъехались бы по сайтам.
+    pub fn note_resource_rx_refused(&self, oversize: u64, sessions: u64, bytes: u64) {
+        if oversize == 0 && sessions == 0 && bytes == 0 {
+            return;
+        }
+        self.metrics
+            .resource_rx_refused_oversize
+            .fetch_add(oversize, Ordering::Relaxed);
+        self.metrics
+            .resource_rx_refused_sessions
+            .fetch_add(sessions, Ordering::Relaxed);
+        self.metrics
+            .resource_rx_refused_bytes
+            .fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// `PKT-F20`: наш исходящий Resource убит пришедшим `RESOURCE_RCL` ⇒
+    /// тело поедет заново целиком (resume нет).
+    pub fn note_resource_tx_rejected(&self) {
+        self.metrics
+            .resource_tx_rejected
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `PKT-F20`: начат исходящий Resource под строку очереди.
+    pub fn note_resource_tx_started(&self) {
+        self.metrics
+            .resource_tx_started
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `PKT-F20`: повторено объявление (`TxTick::Readvertise`).
+    pub fn note_resource_tx_readvertised(&self, n: u64) {
+        if n > 0 {
+            self.metrics
+                .resource_tx_readvertised
+                .fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// `PKT-F1`: учёт повторных proof'ов из TIME_WAIT (сторона получателя).
+    pub fn note_resource_proof_echo(&self) {
+        self.metrics
+            .resource_proof_echoes
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// P0: announce принят с wire (до rate-лимитера и до verify).
+    pub fn note_announce_rx(&self) {
+        self.metrics.announce_rx.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// P0: ЧУЖОЙ announce погашен SEC-10 per-source лимитером до verify.
+    pub fn note_announce_rx_rate_limited(&self) {
+        self.metrics
+            .announce_rx_rate_limited
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// P0: НАШ announce не ушёл в эфир — полосовой кап
+    /// (`ANNOUNCE-CAP-HIT-NOT-COUNTED`).
+    pub fn note_announce_tx_capped(&self) {
+        self.metrics
+            .announce_tx_capped
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// P0: announce ретранслирован; `recipients` — сколько соседей его
+    /// получило (цена флуда в передачах).
+    pub fn note_announce_relayed(&self, recipients: u64) {
+        self.metrics
+            .announce_relayed
+            .fetch_add(1, Ordering::Relaxed);
+        self.metrics
+            .announce_relay_fanout
+            .fetch_add(recipients, Ordering::Relaxed);
+    }
+
+    /// P0: текущее суммарное число вытеснений из `PathTable` (значение
+    /// монотонно, поэтому пишем, а не инкрементим).
+    pub fn note_path_evictions(&self, total: u64) {
+        self.metrics.path_evictions.store(total, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: начата подтяжка бандла.
+    pub fn note_pq_bundle_pull_started(&self) {
+        self.metrics
+            .pq_bundle_pull_started
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: Link под подтяжку поднялся, запрос бандла ушёл.
+    pub fn note_pq_bundle_pull_requested(&self) {
+        self.metrics
+            .pq_bundle_pull_requested
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: до нас дошёл чужой запрос бандла (до всех проверок).
+    pub fn note_pq_bundle_request_rx(&self) {
+        self.metrics
+            .pq_bundle_request_rx
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: мы ответили на чужой запрос бандла (ADV ушёл в эфир).
+    pub fn note_pq_bundle_request_served(&self) {
+        self.metrics
+            .pq_bundle_request_served
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: офлайн-плечо не собралось —
+    /// записать ПРИЧИНУ.
+    ///
+    /// Один метод на все пять намеренно, а не пять методов: вызывающих у
+    /// `offline_target` двое (истечение establish-TTL и delivery-тик), и
+    /// разложение, собранное на каждом из них отдельно, разъехалось бы на
+    /// первой новой причине — ровно как разъехались бы две копии самого
+    /// `offline_target`, о чём сказано в его доке.
+    ///
+    /// `pub(crate)`, а не `pub`: [`OfflineDecline`] — внутренний тип узла, и
+    /// снаружи причина отказа читается из снапшота числами, а не вариантом.
+    pub(crate) fn note_offline_decline(&self, why: OfflineDecline) {
+        let field = match why {
+            OfflineDecline::NoNode => &self.metrics.offline_seal_no_node,
+            OfflineDecline::NodeUnreachable => &self.metrics.offline_seal_node_unreachable,
+            OfflineDecline::NodeDeclines => &self.metrics.offline_seal_node_declines,
+            OfflineDecline::RecipientUnknown => &self.metrics.offline_seal_recipient_unknown,
+            OfflineDecline::NoPrekey => &self.metrics.offline_seal_no_prekey,
+        };
+        field.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: зафиксировать текущее число Link'ов
+    /// доставки, ждущих `LinkProof`, как кандидата в пик.
+    ///
+    /// `fetch_max`, а не `store`: снимок в конце прогона иначе показал бы
+    /// последнее значение (обычно ноль — очередь слилась), то есть отвечал бы
+    /// не на тот вопрос. Пик переживает слив.
+    pub(crate) fn note_prop_delivery_inflight(&self, links: usize, total: usize) {
+        self.metrics
+            .prop_delivery_links_inflight_max
+            .fetch_max(links as u64, Ordering::Relaxed);
+        self.metrics
+            .prop_delivery_inflight_max
+            .fetch_max(total as u64, Ordering::Relaxed);
+    }
+
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: столько конвертов проход не начал —
+    /// упёрся в потолок.
+    pub(crate) fn note_prop_delivery_deferred(&self, n: u64) {
+        self.metrics
+            .prop_delivery_deferred_max
+            .fetch_max(n, Ordering::Relaxed);
+    }
+
+    pub fn note_pq_bundle_pull_bound(&self) {
+        self.metrics
+            .pq_bundle_pull_bound
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `SIM-FIND-13-S3`: подтяжка умерла по TTL. `parts` = `Some((принято,
+    /// всего))`, если умирала УЖЕ на передаче бандла, и `None`, если Link даже
+    /// не поднялся. Один метод на оба исхода намеренно: снаружи это одна
+    /// смерть, и разводить её по двум вызовам значило бы позволить им
+    /// разъехаться.
+    pub fn note_pq_bundle_pull_timeout(&self, parts: Option<(usize, usize)>) {
+        match parts {
+            Some((received, total)) => {
+                self.metrics
+                    .pq_bundle_pull_timeout_transfer
+                    .fetch_add(1, Ordering::Relaxed);
+                self.metrics
+                    .pq_bundle_parts_discarded
+                    .fetch_add(received as u64, Ordering::Relaxed);
+                self.metrics
+                    .pq_bundle_parts_expected
+                    .fetch_add(total as u64, Ordering::Relaxed);
+            }
+            None => {
+                self.metrics
+                    .pq_bundle_pull_timeout_handshake
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// `PKT-F16`: окно ожидания `LinkProof` истекло впустую.
+    pub fn note_link_proof_timeout(&self) {
+        self.metrics
+            .link_proof_timeout
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `QUEUE-3`: отправка выброшена, потому что узел захлебнулся ЧИСЛОМ
+    /// АДРЕСАТОВ (`MAX_BLOCKED_SEND_PEERS`). Двигает и разложение, и сумму:
+    /// сумма остаётся сопоставимой с прежними прогонами.
+    pub fn note_opportunistic_dropped_peer_cap(&self) {
+        self.metrics
+            .opportunistic_dropped_peer_cap
+            .fetch_add(1, Ordering::Relaxed);
+        self.metrics
+            .opportunistic_dropped_overflow
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `QUEUE-1`: отправка выброшена глубиной очереди К ОДНОМУ пиру
+    /// (`MAX_BLOCKED_SENDS_PER_PEER`) — «этот собеседник шумит».
+    pub fn note_opportunistic_dropped_queue_full(&self) {
+        self.metrics
+            .opportunistic_dropped_queue_full
+            .fetch_add(1, Ordering::Relaxed);
+        self.metrics
+            .opportunistic_dropped_overflow
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `QUEUE-3`: `count` сообщений вытеснено из быстрой очереди 1-1 на
+    /// durable-путь.
+    pub fn note_pending_secure_send_evicted(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .pending_secure_send_evicted
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `COLD-START-STALL-UNDER-LOSS`: опубликовать накопленное реестром число
+    /// handshake'ов, снятых по исчерпанию ретрансмитов. Счётчик кумулятивный,
+    /// поэтому `store`, а не `fetch_add`: реестр — его единственный владелец.
+    pub fn set_ratchet_hs_exhausted(&self, total: u64) {
+        self.metrics
+            .ratchet_hs_exhausted
+            .store(total, Ordering::Relaxed);
+    }
+
+    /// `LINK-COUNT-UNCAPPED`: непрошеная Link-сессия вытеснена по капу.
+    pub fn note_responder_link_evicted(&self) {
+        self.metrics
+            .responder_links_evicted
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `DELIVERY-REDRIVE-POLICY`: announce пира снял backoff с его строк —
+    /// разложение по тому, было ли ACK-окно строки ещё открыто.
+    pub fn note_delivery_redrive(&self, backoff: usize, ack_window: usize) {
+        if backoff > 0 {
+            self.metrics
+                .delivery_redrive_backoff
+                .fetch_add(backoff as u64, Ordering::Relaxed);
+        }
+        if ack_window > 0 {
+            self.metrics
+                .delivery_redrive_ack_window
+                .fetch_add(ack_window as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: адресный гейт приёмника погасил
+    /// data-пакет (адресован не нам).
+    pub fn note_data_dropped_not_our_dest(&self) {
+        self.metrics
+            .data_dropped_not_our_dest
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: Link-data погашена — живой
+    /// сессии с таким `link_id` нет.
+    pub fn note_link_data_dropped_no_session(&self) {
+        self.metrics
+            .link_data_dropped_no_session
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: pre-Link PQ-фрагмент отвергнут
+    /// DoS-guard'ом.
+    pub fn note_preauth_fragment_dropped_guard(&self) {
+        self.metrics
+            .preauth_fragment_dropped_guard
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: кадр не ретранслирован, исчерпан
+    /// счётчик хопов. **Один метод на все шесть типов** — тип приходит
+    /// параметром, а не именем метода: иначе седьмой тип потребовал бы седьмого
+    /// имени, и способов наблюдения снова стало бы больше одного.
+    pub(crate) fn note_relay_hop_limit(&self, kind: RelayHopKind) {
+        let counter = match kind {
+            RelayHopKind::Announce => &self.metrics.relay_hop_limit_announce,
+            RelayHopKind::Data => &self.metrics.relay_hop_limit_data,
+            RelayHopKind::PathRequest => &self.metrics.relay_hop_limit_path_request,
+            RelayHopKind::LinkRequest => &self.metrics.relay_hop_limit_link_request,
+            RelayHopKind::LinkProof => &self.metrics.relay_hop_limit_link_proof,
+            RelayHopKind::Proof => &self.metrics.relay_hop_limit_proof,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: кадр не ретранслирован как
+    /// повтор. Один метод на все типы — по той же причине, что у
+    /// [`Self::note_relay_hop_limit`]: иначе четвёртому типу понадобилось бы
+    /// четвёртое имя.
+    pub(crate) fn note_relay_duplicate(&self, kind: RelayDupKind) {
+        let counter = match kind {
+            RelayDupKind::Announce => &self.metrics.relay_duplicate_announce,
+            RelayDupKind::Data => &self.metrics.relay_duplicate_data,
+            RelayDupKind::PathRequest => &self.metrics.relay_duplicate_path_request,
+            RelayDupKind::LinkRequest => &self.metrics.relay_duplicate_link_request,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `QUEUE-2`: снять текущие показания транспорта. Значение монотонное,
+    /// поэтому зеркалим его целиком (`store`), а не накапливаем — так метрика
+    /// не разъедется с источником, даже если тик пропустит несколько срабатываний.
+    pub fn note_transport_dropped_frames(&self, total: u64) {
+        self.metrics
+            .transport_dropped_frames
+            .store(total, Ordering::Relaxed);
+    }
+
+    /// `QUEUE-1`: очередь придержанных выброшена целиком по потере пути.
+    /// `count` — сколько отправок в ней лежало; ноль не считаем, иначе
+    /// «путь пропал, а держать было нечего» попало бы в счётчик потерь.
+    pub fn note_opportunistic_dropped_no_path(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .opportunistic_dropped_no_path
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: очередь придержанных отправок выброшена
+    /// по сроку годности. `count` — сколько отправок в ней лежало.
+    pub fn note_opportunistic_dropped_expired(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .opportunistic_dropped_expired
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: придержанные отправки выпущены
+    /// после привязки пира. `count` — сколько отправок уехало.
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: потолок отказал придержанным
+    /// отправкам на подъёме. `count` — сколько отправок не поднято.
+    pub fn note_opportunistic_restore_refused(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .opportunistic_restore_refused
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// То же по входящей очереди.
+    pub fn note_held_inbound_restore_refused(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .held_inbound_restore_refused
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: выпуск отложен — bound-identity
+    /// не собралась, очередь осталась на месте. `count` — сколько отправок
+    /// ждёт дальше.
+    pub fn note_opportunistic_release_deferred(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .opportunistic_release_deferred
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    pub fn note_opportunistic_released(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .opportunistic_released
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее не удалось придержать.
+    pub fn note_held_inbound_refused(&self, outcome: crate::held_inbound::HoldOutcome) {
+        use crate::held_inbound::HoldOutcome as H;
+        let counter = match outcome {
+            H::Held => return,
+            H::RefusedDepth => &self.metrics.held_inbound_refused_depth,
+            H::RefusedSenders => &self.metrics.held_inbound_refused_senders,
+            // Обе причины размерные, и лечатся они одним — «кто-то шлёт
+            // слишком много»; какая именно, говорит `?held` в логе.
+            H::RefusedTooBig | H::RefusedBytes => &self.metrics.held_inbound_refused_size,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: придержанные входящие выброшены по сроку
+    /// годности. `count` — СООБЩЕНИЯ, не отправители.
+    pub fn note_held_inbound_expired(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.metrics
+            .held_inbound_expired
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+}
+
+/// `true` для событий, потеря которых недопустима (reliable-полоса
+/// `EventSink.receipts`): статус доставки и фоновый spool.
+fn is_reliable(ev: &NodeEvent) -> bool {
+    matches!(
+        ev,
+        NodeEvent::SendReceipt { .. } | NodeEvent::BackgroundMessageSpooled { .. }
+    )
+}
+
+/// Push event в sink, если он есть. Reliable-события → unbounded receipts-
+/// полоса (никогда не дропаются); остальные → bounded events-полоса с
+/// `try_send` (overflow = warn+drop, loop никогда не блокируется).
+pub(super) fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
+    let Some(sink) = tx.as_ref() else { return };
+    // PROD-OBS-CRASH Part 2: считаем по варианту в едином choke-point.
+    // rx считается до try_send ⇒ «received & обработано», независимо от того,
+    // переполнена ли UI-полоса (overflow тогда даст ещё и dropped++).
+    match &ev {
+        NodeEvent::LxmfReceived { .. } => {
+            sink.metrics.rx.fetch_add(1, Ordering::Relaxed);
+        }
+        NodeEvent::SendReceipt {
+            status: SendStatus::Sending,
+            ..
+        } => {
+            sink.metrics.tx.fetch_add(1, Ordering::Relaxed);
+        }
+        NodeEvent::SendReceipt {
+            status: SendStatus::WaitingForPeer,
+            ..
+        } => {
+            sink.metrics
+                .offline_wait_surfaced
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        NodeEvent::BackgroundMessageSpooled { .. } => {
+            sink.metrics.spooled.fetch_add(1, Ordering::Relaxed);
+        }
+        _ => {}
+    }
+    if is_reliable(&ev) {
+        if let Some(receipts) = sink.receipts.as_ref() {
+            // Unbounded: ошибка только если receiver закрыт (consumer ушёл).
+            if receipts.send(ev).is_err() {
+                tracing::trace!("receipts_tx closed (consumer dropped receiver)");
+            }
+            return;
+        }
+        // receipts-полосы нет (test/CLI) → best-effort в events-полосу.
+    }
+    if let Err(e) = sink.events.try_send(ev) {
+        match e {
+            mpsc::error::TrySendError::Full(_) => {
+                sink.metrics.dropped.fetch_add(1, Ordering::Relaxed);
+                warn!("events_tx overflow — dropping NodeEvent (consumer is slow)");
+            }
+            mpsc::error::TrySendError::Closed(_) => {
+                tracing::trace!("events_tx closed (consumer dropped receiver)");
+            }
+        }
+    }
+}
