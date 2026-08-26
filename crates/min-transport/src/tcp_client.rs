@@ -83,11 +83,6 @@ impl TcpAnnounceClient {
         self.send_raw(&packet.to_bytes()).await
     }
 
-    /// Отправить LRPROOF (responder side).
-    pub async fn send_link_proof(&mut self, packet: &LinkProof) -> Result<(), ClientError> {
-        self.send_raw(&packet.to_bytes()).await
-    }
-
     /// Отправить PATH_REQUEST (PLAIN-data к фиксированному `rnstransport.path.request` адресу).
     pub async fn send_path_request(&mut self, packet: &PathRequest) -> Result<(), ClientError> {
         self.send_raw(&packet.to_bytes()).await

@@ -130,14 +130,6 @@ impl NonceTracker {
         }
     }
 
-    /// Создать tracker с заданным кэшем (тесты, кастом конфиг).
-    pub fn with_cache(cache: NonceCache) -> Self {
-        Self {
-            cache,
-            pending: Vec::new(),
-        }
-    }
-
     /// Проверить nonce и записать. `true` — впервые видим, caller продолжает
     /// decrypt; `false` — replay, caller должен дропнуть пакет.
     pub fn check(&mut self, nonce: [u8; 32], now_ms: i64) -> bool {

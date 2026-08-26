@@ -22,7 +22,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use min_packet::{hdlc_encode, AnnouncePacket, DataPacket, LinkProof, PathRequest};
+use min_packet::hdlc_encode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -218,35 +218,6 @@ impl ServerHandle {
     /// Получить клонируемый [`ServerSender`] (cheap Arc clone).
     pub fn sender(&self) -> ServerSender {
         self.sender.clone()
-    }
-
-    /// Удобный shortcut для self-announce — broadcast на всех.
-    pub async fn broadcast_announce(&self, packet: &AnnouncePacket) -> usize {
-        self.sender.broadcast(packet.to_bytes()).await
-    }
-
-    /// Удобный shortcut для path-request — broadcast (не знаем кто relay).
-    pub async fn broadcast_path_request(&self, packet: &PathRequest) -> usize {
-        self.sender.broadcast(packet.to_bytes()).await
-    }
-
-    /// Послать data-пакет ОДНОМУ peer'у. Используется в transport=on relay-логике (Task #35).
-    pub async fn send_data_to(
-        &self,
-        addr: SocketAddr,
-        packet: &DataPacket,
-    ) -> Result<(), SendError> {
-        self.sender.send_to_peer(addr, packet.to_bytes()).await
-    }
-
-    /// Послать LinkProof автору LinkRequest (точечная доставка).
-    /// Закрывает 3b known limit — раньше LP broadcast'ился всем.
-    pub async fn send_link_proof_to(
-        &self,
-        addr: SocketAddr,
-        packet: &LinkProof,
-    ) -> Result<(), SendError> {
-        self.sender.send_to_peer(addr, packet.to_bytes()).await
     }
 }
 

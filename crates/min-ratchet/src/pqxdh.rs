@@ -320,8 +320,6 @@ pub fn link_handshake_context(link_id: &[u8; 16], suite_tag: u8, lr_wire: &[u8])
 /// ОБЯЗАН отличаться от [`PQXDH_INFO`] (изоляция от Link-handshake).
 pub const OFFLINE_SEAL_INFO: &[u8] = b"min-offline-seal-v1";
 
-/// Статический ML-KEM-1024 encapsulation-ключ получателя (публичный пре-ключ).
-pub type OfflineEncapKey = MlkemEk;
 /// Статический ML-KEM-1024 decapsulation-ключ получателя (приватный, at-rest).
 pub type OfflineDecapKey = MlkemDk;
 

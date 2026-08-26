@@ -56,7 +56,6 @@
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
-use min_packet::CONTEXT_PQ_BUNDLE_REQ;
 use min_path::{PathEntry, PathTable};
 use min_ratchet::pq_bundle::{
     encode_split_bundle_request, PqBundleError, PqBundlePartA, PqBundlePartB, PqBundleWant,
@@ -279,12 +278,6 @@ fn bound_of(
         .filter(|id| id.is_pq_bound())
         .or_else(|| from_disk.as_ref().filter(|id| id.is_pq_bound()))
         .cloned()
-}
-
-/// Peek по context-байту входящего `DataPacket-over-Link`. Mirror
-/// `is_ratchet_context` / `is_resource_context`.
-pub fn is_pq_bundle_request_context(ctx: u8) -> bool {
-    ctx == CONTEXT_PQ_BUNDLE_REQ
 }
 
 // ─────────── SIM-FIND-13 S4: тот же шов, но по частям ───────────

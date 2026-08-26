@@ -37,7 +37,7 @@ pub const KEEPALIVE_REPLY: u8 = 0xFE;
 /// `Link.py::STALE_FACTOR = 2`.
 pub const STALE_FACTOR: u32 = 2;
 /// `STALE_TIME = STALE_FACTOR * KEEPALIVE` = 720 s.
-pub const STALE_TIME: Duration = Duration::from_secs(360 * 2);
+pub const STALE_TIME: Duration = Duration::from_secs(KEEPALIVE.as_secs() * STALE_FACTOR as u64);
 /// `Link.py::STALE_GRACE = 5`.
 pub const STALE_GRACE: Duration = Duration::from_secs(5);
 /// `Link.py::WATCHDOG_MAX_SLEEP = 5`.
