@@ -68,9 +68,6 @@ pub enum ChannelError {
     /// поток; это характеристика upstream RNS, воспроизведена точно).
     #[error("msgtype {0:#06x} not registered")]
     NotRegistered(u16),
-    /// `RegisterableMessage::decode` упал (тело Envelope битое).
-    #[error("message decode (msgtype {msgtype:#06x}): {reason}")]
-    MessageDecode { msgtype: u16, reason: String },
     /// Регистрация НЕ-системного типа с `MSGTYPE >= 0xF000`
     /// (`Channel._register_message_type` :335-337).
     #[error("msgtype {0:#06x} is system-reserved (>= 0xF000)")]
@@ -259,7 +256,7 @@ impl<O: ChannelOutlet> Channel<O> {
 
     /// `_receive(raw)` (:421-465). Возвращает доставленные in-order
     /// сообщения (0..N). `Err` = пакет дропнут (severity-mapping:
-    /// `NotRegistered`/`MessageDecode` — python LOG_ERROR; stale/dup —
+    /// `NotRegistered` — python LOG_ERROR; stale/dup —
     /// LOG_EXTREME → здесь `Ok(vec![])`, не ошибка протокола).
     pub fn receive(&mut self, raw: &[u8]) -> Result<Vec<Box<dyn ChannelMessage>>, ChannelError> {
         // Envelope.unpack (:180-186): decode + поиск конструктора.

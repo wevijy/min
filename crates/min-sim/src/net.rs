@@ -345,10 +345,6 @@ impl SimNet {
         }
     }
 
-    pub(crate) fn addr_of(&self, id: NodeId) -> TransportAddr {
-        synth_addr_transport(id)
-    }
-
     pub(crate) fn resolve_addr(&self, addr: TransportAddr) -> Option<NodeId> {
         id_of_addr(addr)
     }

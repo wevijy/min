@@ -27,16 +27,6 @@ impl SimInterface {
     ) -> Self {
         Self { id, net, inbox }
     }
-
-    /// Собственный синтетический адрес узла в этом `SimNet`.
-    pub fn addr(&self) -> TransportAddr {
-        self.net.addr_of(self.id)
-    }
-
-    /// [`NodeId`] узла внутри владеющего [`SimNet`].
-    pub fn node_id(&self) -> NodeId {
-        self.id
-    }
 }
 
 impl Transport for SimInterface {
