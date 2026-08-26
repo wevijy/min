@@ -16,7 +16,7 @@ wire-payload).
 rmp_serde) — иначе рассинхрон. Это проектный wire red-line (урок SEC-2:
 self-consistent Rust-тестов мало; авторитет = реальный python-rns).
 
-Запуск: /home/user/.local/share/uv/tools/rns/bin/python \
+Запуск: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_lrrtt_vectors.py > tests/interop/lrrtt_vectors.json
 """
 import json

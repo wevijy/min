@@ -22,7 +22,7 @@ ground-truth из РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг 6.5 G8 (gap-G8
 `<data>`/`<response>` — opaque msgpack-сериализуемое (None/bytes; полные dict/list
 вне scope codec'а — see honest-boundary в Rust doc).
 
-Запуск: /home/user/.local/share/uv/tools/rns/bin/python \
+Запуск: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_request_response_vectors.py \
             > tests/interop/request_response_vectors.json
 """

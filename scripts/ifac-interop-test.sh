@@ -19,7 +19,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 MIN_BIN="${MIN_BIN:-$REPO_ROOT/target/debug/min}"   # debug = свежий (IFAC-activated)
-RNS_BIN="${RNS_BIN:-/home/user/.local/bin/rnsd}"
+RNS_BIN="${RNS_BIN:-$HOME/.local/bin/rnsd}"
 
 WORK="$(mktemp -d /tmp/min-ifac-interop.XXXXXX)"
 RNSD_CFG="$WORK/reticulum"

@@ -7,7 +7,7 @@
     bz2.compress(chunk)            # compresslevel=9 (дефолт, проверено)
 
 Запуск (тем же интерпретатором, где установлен python-rns):
-    /home/user/.local/share/uv/tools/rns/bin/python \
+    ~/.local/share/uv/tools/rns/bin/python \
         tests/interop/gen_buffer_vectors.py > tests/interop/buffer_vectors.json
 
 Red-line: Rust `compress_chunk` (bzip2/libbz2) обязан давать ровно

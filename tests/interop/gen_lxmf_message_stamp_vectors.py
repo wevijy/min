@@ -27,7 +27,7 @@ per-message stamp, который живёт ВНУТРИ msgpack-payload пят
 `LXMessage.unpack_from_bytes` на своём же wire (после `Identity.remember`,
 чтобы `recall` нашёл source) и требует `signature_validated == True`.
 
-Запуск: /home/user/.local/share/uv/tools/lxmf/bin/python \
+Запуск: ~/.local/share/uv/tools/lxmf/bin/python \
             tests/interop/gen_lxmf_message_stamp_vectors.py \
             > tests/interop/lxmf_message_stamp_vectors.json
 """

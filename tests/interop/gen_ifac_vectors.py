@@ -9,7 +9,7 @@ TX/RX masking-loop'ы транскрибированы байт-в-байт из
 — фиксированный golden, против которого Rust `min-transport::ifac`
 cross-тестится byte-exact (проект red-line; урок SEC-2: не self-consistent).
 
-Запуск: /home/user/.local/share/uv/tools/rns/bin/python \
+Запуск: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_ifac_vectors.py > tests/interop/ifac_vectors.json
 """
 import json

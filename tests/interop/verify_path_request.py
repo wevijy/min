@@ -9,7 +9,7 @@
 - общую длину пакета.
 
 Запуск:
-    /home/user/.local/share/uv/tools/rns/bin/python verify_path_request.py < dump.txt
+    ~/.local/share/uv/tools/rns/bin/python verify_path_request.py < dump.txt
 """
 
 from __future__ import annotations

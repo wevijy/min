@@ -10,7 +10,7 @@
 RTT — non-wire I/O драйвера, опускаем).
 
 Запуск (тем же интерпретатором, где python-rns):
-    /home/user/.local/share/uv/tools/rns/bin/python \
+    ~/.local/share/uv/tools/rns/bin/python \
         tests/interop/gen_buffer_writer_vectors.py \
         > tests/interop/buffer_writer_vectors.json
 

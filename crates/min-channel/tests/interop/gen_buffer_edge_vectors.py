@@ -15,7 +15,7 @@
 ПОЛНЫМ hex'ом — Rust ничего не переизобретает и ничего не досочиняет.
 
 Запуск:
-  /home/user/.local/share/uv/tools/rns/bin/python \
+  ~/.local/share/uv/tools/rns/bin/python \
       crates/min-channel/tests/interop/gen_buffer_edge_vectors.py \
       > crates/min-channel/tests/interop/buffer_edge_vectors.json
 """

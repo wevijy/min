@@ -20,7 +20,7 @@ self-consistent Rust-тесты недостаточны). workblock (256KB/ве
 сериализуется — только `workblock_sha256` как tripwire (Rust регенерит wb
 локально, сверяет хеш ДО accept/reject — narrow→wide).
 
-Запуск: /home/user/.local/share/uv/tools/lxmf/bin/python \
+Запуск: ~/.local/share/uv/tools/lxmf/bin/python \
             tests/interop/gen_lxmf_stamp_vectors.py > tests/interop/lxmf_stamp_vectors.json
 """
 import hashlib

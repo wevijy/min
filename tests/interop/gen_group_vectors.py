@@ -32,7 +32,7 @@ ground-truth из РЕАЛЬНОГО установленного python-rns (1.
 против которого Rust `min-crypto::Token` cross-тестится byte-exact
 (проектный wire red-line; урок SEC-2: self-consistent Rust-тестов мало).
 
-Запуск: /home/user/.local/share/uv/tools/rns/bin/python \
+Запуск: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_group_vectors.py > tests/interop/group_vectors.json
 """
 import json

@@ -25,7 +25,7 @@ sha256 seed (не реальные secrets; OK для golden).
 Проектный wire red-line: авторитет = реальный python-rns, не self-consistent
 Rust (урок SEC-2 / Channel/LRRTT/Resource/Buffer).
 
-Запуск: /home/user/.local/share/uv/tools/rns/bin/python \
+Запуск: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_identify_vectors.py > tests/interop/identify_vectors.json
 """
 import hashlib

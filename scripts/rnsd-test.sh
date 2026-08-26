@@ -7,7 +7,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CFG_DIR="${SCRIPT_DIR}/../.reticulum-test"
-RNS_BIN="${RNS_BIN:-/home/user/.local/bin/rnsd}"
+RNS_BIN="${RNS_BIN:-$HOME/.local/bin/rnsd}"
 LISTEN_HOST="${LISTEN_HOST:-127.0.0.1}"
 LISTEN_PORT="${LISTEN_PORT:-4242}"
 

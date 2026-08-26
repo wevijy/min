@@ -17,7 +17,7 @@ bz2-(де)компрессия StreamDataMessage НЕ покрывается S1 
 `StreamDataMessage.pack` сам НЕ жмёт (компрессия в RawChannelWriter.write),
 так что эти векторы валидны как чистый framing.
 
-Запуск: /home/user/.local/share/uv/tools/rns/bin/python \
+Запуск: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_channel_vectors.py > tests/interop/channel_vectors.json
 """
 import json

@@ -14,7 +14,7 @@ golden, против которого Rust `min-packet::resource` cross-тест
 byte-exact (проектный wire red-line; урок SEC-2: self-consistent
 Rust-тестов мало).
 
-Запуск: /home/user/.local/share/uv/tools/rns/bin/python \
+Запуск: ~/.local/share/uv/tools/rns/bin/python \
    tests/interop/gen_resource_vectors.py > tests/interop/resource_vectors.json
 """
 import json

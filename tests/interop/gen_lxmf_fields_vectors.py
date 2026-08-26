@@ -24,7 +24,7 @@ Rust-тесты недостаточны — нужен реальный python-
   - `umsgpack_uint` tripwire — `rmp::encode::write_uint` обязан совпасть с
     umsgpack на каждой границе ДО payload-теста (narrow→wide де-риск).
 
-Запуск: /home/user/.local/share/uv/tools/lxmf/bin/python \
+Запуск: ~/.local/share/uv/tools/lxmf/bin/python \
             tests/interop/gen_lxmf_fields_vectors.py \
             > tests/interop/lxmf_fields_vectors.json
 """
