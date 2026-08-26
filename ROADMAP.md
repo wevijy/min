@@ -57,7 +57,7 @@ The gates that catch regressions run locally in the meantime.
 *Goal: two phones and a node run the whole scenario list without a developer
 in the loop.*
 
-1. ~~**`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`**~~ — **done** (`33b7fac`).
+1. ~~**`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`**~~ — **done** (`f12e92d`).
    With no transport enabled the node never started, and a sent message was
    stored nowhere at all while the UI promised it would go later. A message
    now lands in the outbox as a row without a frame and is re-issued under the
@@ -110,9 +110,9 @@ other people. This is the milestone that gates publication.*
   interface is ever carried) and
   `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` (the gates that drop such a frame drop
   it without a counter, so "the frame died at gate X" is indistinguishable from
-  "there was no frame"; four gates gained counters in `10a2888`, four silent
+  "there was no frame"; four gates gained counters in `68d8e09`, four silent
   drops remain).
-  `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` closed in `8dc68ce`. It was measured
+  `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` closed in `1d169da`. It was measured
   first: a node without a segment did not merely parse a segmented neighbour's
   frame, it **relayed it onward** — about 7% of such frames parsed, and with
   `transport.mode = on` the node forwarded them into its own network stripped of
@@ -125,18 +125,18 @@ other people. This is the milestone that gates publication.*
   covers BLE — a third receive path the original brief had missed. Parsing fell
   6.99% → 0.83% and relayed `Data` 610 → 0; the remainder is `PreauthFragment`,
   which is never relayed.
-  `IFAC-SEGMENT-CHOSEN-AT-RANDOM` closed in `be5e0a0`: a config naming two
+  `IFAC-SEGMENT-CHOSEN-AT-RANDOM` closed in `b0afa32`: a config naming two
   IFAC segments is now refused by name rather than settled by a coin flip
   (20 runs of one binary split 8/12 before the fix, 20/20 byte-identical
   refusal after). The refusal fires on the CLI and **not** on Android, where
   `min-ffi` swallows every config error into defaults — measured, and carried
   as `FFI-CONFIG-ERRORS-SWALLOWED`. Its precondition is now met: config errors
-  are typed (`7f04f7b` — `ConfigError::{Read, Malformed, Unsupported}`, and
+  are typed (`d2750e9` — `ConfigError::{Read, Malformed, Unsupported}`, and
   `load_or_default` returns a `Result`), and the discriminator is printed as a
   `kind` field by the production `warn!`, not only by tests. The fork itself —
   refuse to start on `Unsupported`, keep warn-and-default, or surface the error
   to the UI — is not decided here and stays open.
-  `IFACE-AUTO-REVERSE-PORT` closed in `3cf9413`;
+  `IFACE-AUTO-REVERSE-PORT` closed in `2f36b69`;
   `IFACE-AUTO-IFAC-NOT-PER-IFACE` split into three lines, and its live half is
   `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
 - **Instrument debt** — the simulator cannot express groups as a class at all
@@ -144,8 +144,8 @@ other people. This is the milestone that gates publication.*
   2026-08-24), and several gates are load-sensitive. A gate that goes green
   because nothing ran is worse than no gate. Two such gates were repaired on
   2026-08-24: a timeout that a helper read as a drop, which turned three of
-  five assertions in one file into no assertion at all (`c2aff50`), and a drop
-  scene that was assumed rather than checked (`857f225`).
+  five assertions in one file into no assertion at all (`abb5303`), and a drop
+  scene that was assumed rather than checked (`7f22e6c`).
 - **What the mesh can actually carry** — a photo leaves the phone exactly as
   the camera wrote it, and a voice note is recorded at a bitrate chosen for
   storage rather than for radio. On a network whose packet carries a few
