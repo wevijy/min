@@ -436,6 +436,25 @@ pub enum UploadAuth {
     Identify,
 }
 
+/// `PROP-NO-ADMISSION-NO-THROTTLE`: кого нода вообще пускает заливать/синкать.
+///
+/// Ортогонально [`PropagationConfig::allow_unstamped_from`]: тот — список
+/// ПРИВИЛЕГИЙ (можно без оплаты), а этот — список ДОПУСКА (можно вообще).
+/// Повесить допуск на список привилегий значило бы молча сменить смысл
+/// настройки у всех, кто её задал.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PropagationAdmission {
+    /// Пускать всех (сегодняшнее поведение). Дефолт ⇒ нулевая регрессия и
+    /// честная контрфактная рука.
+    #[default]
+    Open,
+    /// Пускать только тех, чей хеш ядра ключей стоит в
+    /// [`PropagationConfig::allowed_uploaders`] (приватная нода). Незнакомец
+    /// получает отказ по обоим плечам, Link при этом жив.
+    AllowList,
+}
+
 /// LXMF Propagation Node (Шаг 4.5) + анти-спам `PKT-F10b`.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields, default)]
@@ -482,6 +501,15 @@ pub struct PropagationConfig {
     /// назначения: адрес PQ-привязанной identity считается с ML-DSA-ключом,
     /// которого в LINKIDENTIFY нет (см. `PublicIdentity::hash`).
     pub allow_unstamped_from: Vec<String>,
+    /// **Нода:** политика допуска (`PROP-NO-ADMISSION-NO-THROTTLE`). `Open`
+    /// (дефолт) — пускать всех; `AllowList` — только
+    /// [`Self::allowed_uploaders`] (приватная нода).
+    pub admission: PropagationAdmission,
+    /// **Нода:** при [`PropagationAdmission::AllowList`] — кому вообще можно
+    /// заливать и синкать. Элемент — hex-хеш ЯДРА ключей (48 симв), тот же
+    /// формат, что [`Self::allow_unstamped_from`]; отдельный список, потому
+    /// что «пущен» и «пущен без оплаты» — разные решения оператора.
+    pub allowed_uploaders: Vec<String>,
     /// **Клиент:** чем платим за заливку — работой или именем.
     pub upload_auth: UploadAuth,
     /// **Нода:** потолок очереди в байтах (сумма размеров сообщений).
@@ -533,6 +561,8 @@ impl Default for PropagationConfig {
             enforce_stamps: true,
             stamp_cost: DEFAULT_STAMP_COST,
             allow_unstamped_from: Vec::new(),
+            admission: PropagationAdmission::default(),
+            allowed_uploaders: Vec::new(),
             upload_auth: UploadAuth::default(),
             max_queue_bytes: DEFAULT_MAX_QUEUE_BYTES,
             max_queue_bytes_per_dest: DEFAULT_MAX_QUEUE_BYTES_PER_DEST,
@@ -574,6 +604,36 @@ impl PropagationConfig {
                 Err(e) => {
                     tracing::warn!(entry = %h, error = %e,
                         "propagation.allow_unstamped_from: не hex — запись игнорируется");
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Разобранный `allowed_uploaders` (`PROP-NO-ADMISSION-NO-THROTTLE`).
+    /// Копия разбора [`Self::allow_unstamped_hashes`] — тот же формат ядра, но
+    /// отдельный список: нечитаемый элемент отбрасывается с warn'ом, потому
+    /// что молча сузить/расширить круг допущенных значило бы либо запереть
+    /// оператора снаружи собственной ноды, либо впустить лишнего.
+    pub fn allowed_uploader_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
+        self.allowed_uploaders
+            .iter()
+            .filter_map(|h| match hex::decode(h) {
+                Ok(b) => match <[u8; ADDRESS_LEN]>::try_from(b) {
+                    Ok(arr) => Some(arr),
+                    Err(b) => {
+                        tracing::warn!(
+                            entry = %h,
+                            got = b.len(),
+                            want = ADDRESS_LEN,
+                            "propagation.allowed_uploaders: не та ширина хеша — запись игнорируется"
+                        );
+                        None
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(entry = %h, error = %e,
+                        "propagation.allowed_uploaders: не hex — запись игнорируется");
                     None
                 }
             })

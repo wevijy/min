@@ -110,12 +110,18 @@ pub enum UploadReject {
     /// байт взят из НАШЕГО диапазона, рядом с [`UploadVerdict::Accepted`]
     /// (`0x01`) и ниже всей таблицы ошибок LXMF.
     QueueFull,
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: приватная нода (`AllowList`) не пускает
+    /// этого загружающего вовсе. **Не** `InvalidStamp`: платить незачем, его
+    /// не примут ни за какую работу; и **не** `Throttled`: «сюда не пускают» ≠
+    /// «слишком частишь». Код из НАШЕГО диапазона (у LXMF допуска нет).
+    NotAdmitted,
 }
 
 impl UploadReject {
     pub fn to_byte(self) -> u8 {
         match self {
             UploadReject::QueueFull => 0x02,
+            UploadReject::NotAdmitted => 0x03,
             UploadReject::InvalidData => 0xF4,
             UploadReject::InvalidStamp => 0xF5,
         }
@@ -124,6 +130,7 @@ impl UploadReject {
     pub fn from_byte(b: u8) -> Option<Self> {
         match b {
             0x02 => Some(UploadReject::QueueFull),
+            0x03 => Some(UploadReject::NotAdmitted),
             0xF4 => Some(UploadReject::InvalidData),
             0xF5 => Some(UploadReject::InvalidStamp),
             _ => None,
@@ -142,6 +149,9 @@ impl UploadReject {
                 "propagation node rejected the upload: envelope stamp not paid"
             }
             UploadReject::QueueFull => "propagation node dropped the upload: its queue is full",
+            UploadReject::NotAdmitted => {
+                "propagation node rejected the upload: this node does not admit you"
+            }
         }
     }
 }
@@ -296,6 +306,11 @@ pub struct IngestPolicy {
     /// `allow_unstamped_from` ⇒ работу с него не требуем. Считает вызывающий:
     /// у этого модуля нет ни Link'а, ни реестра сессий.
     pub uploader_allowed_unstamped: bool,
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: загружающий вообще допущен на ноду.
+    /// При [`crate::config::PropagationAdmission::Open`] — всегда `true`; при
+    /// `AllowList` — только если хеш ядра стоит в `allowed_uploaders`.
+    /// Проверяется РАНЬШЕ оплаты: «сюда не пускают» ≠ «не оплачено».
+    pub admitted: bool,
     /// Потолок очереди в байтах; `0` = выключен.
     pub max_queue_bytes: i64,
     /// Потолок на одного получателя; `0` = выключен.
@@ -310,6 +325,9 @@ impl IngestPolicy {
             enforce_stamps: cfg.enforce_stamps,
             stamp_cost: cfg.stamp_cost,
             uploader_allowed_unstamped: false,
+            // Путь без Link'а не может доказать личность, поэтому при
+            // `AllowList` он не допущен: приватная нода анонимных не пускает.
+            admitted: cfg.admission == crate::config::PropagationAdmission::Open,
             max_queue_bytes: cfg.max_queue_bytes,
             max_queue_bytes_per_dest: cfg.max_queue_bytes_per_dest,
         }
@@ -320,6 +338,12 @@ impl IngestPolicy {
         self.uploader_allowed_unstamped = allowed;
         self
     }
+
+    /// Та же политика с явным вердиктом допуска.
+    pub fn with_admitted(mut self, admitted: bool) -> Self {
+        self.admitted = admitted;
+        self
+    }
 }
 
 /// Конфиг ноды + разобранный allow-список в одном месте: чтобы «кто впущен»
@@ -328,6 +352,8 @@ impl IngestPolicy {
 pub struct PropagationGate {
     base: IngestPolicy,
     allow_unstamped: Vec<[u8; min_identity::ADDRESS_LEN]>,
+    admission: crate::config::PropagationAdmission,
+    allowed_uploaders: Vec<[u8; min_identity::ADDRESS_LEN]>,
 }
 
 impl PropagationGate {
@@ -335,10 +361,30 @@ impl PropagationGate {
         Self {
             base: IngestPolicy::anonymous(cfg),
             allow_unstamped: cfg.allow_unstamped_hashes(),
+            admission: cfg.admission,
+            allowed_uploaders: cfg.allowed_uploader_hashes(),
         }
     }
 
-    /// Путь без Link'а: загружающий неизвестен, значит платит.
+    /// Пущен ли доказанный ключ. `Open` — всегда; `AllowList` — только из
+    /// списка. Общая половина обоих плеч (заливка и синк).
+    fn admits(&self, core_hash: Option<[u8; min_identity::ADDRESS_LEN]>) -> bool {
+        match self.admission {
+            crate::config::PropagationAdmission::Open => true,
+            crate::config::PropagationAdmission::AllowList => {
+                core_hash.is_some_and(|h| self.allowed_uploaders.contains(&h))
+            }
+        }
+    }
+
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: пущен ли на синк тот, кто доказал
+    /// `verified_identity`. Синк-плечо зовёт это до проверки владения адресом.
+    pub fn admits_sync(&self, verified_identity: Option<[u8; 64]>) -> bool {
+        self.admits(core_hash_of(verified_identity))
+    }
+
+    /// Путь без Link'а: загружающий неизвестен, значит платит (и при
+    /// `AllowList` — не допущен, см. [`IngestPolicy::anonymous`]).
     pub fn anonymous(&self) -> IngestPolicy {
         self.base
     }
@@ -351,11 +397,22 @@ impl PropagationGate {
     /// (`PublicIdentity::hash` считает его с ML-DSA). Хеш ядра однозначен
     /// ровно настолько, насколько однозначно доказанное — сам ключ.
     pub fn for_uploader(&self, verified_identity: Option<[u8; 64]>) -> IngestPolicy {
-        let allowed = verified_identity
-            .and_then(|pk| min_identity::PublicIdentity::from_bytes(&pk).ok())
-            .is_some_and(|id| self.allow_unstamped.contains(&id.hash()));
-        self.base.with_allowed_uploader(allowed)
+        let core = core_hash_of(verified_identity);
+        let allowed_unstamped = core.is_some_and(|h| self.allow_unstamped.contains(&h));
+        self.base
+            .with_allowed_uploader(allowed_unstamped)
+            .with_admitted(self.admits(core))
     }
+}
+
+/// Хеш ЯДРА ключей из 64 байт `LINKIDENTIFY` (`X25519_pub ‖ Ed25519_pub`).
+/// `None` — личность не доказана или байты не разобрались. Общий для допуска
+/// и для allow-списка: оба сверяют один и тот же хеш ядра, а не адрес (в
+/// `LINKIDENTIFY` нет ML-DSA-ключа, из которого считается адрес).
+fn core_hash_of(verified_identity: Option<[u8; 64]>) -> Option<[u8; min_identity::ADDRESS_LEN]> {
+    verified_identity
+        .and_then(|pk| min_identity::PublicIdentity::from_bytes(&pk).ok())
+        .map(|id| id.hash())
 }
 
 /// C-S2 SEC-3: сохранить propagation envelope в очередь opaque (без decrypt'а).
@@ -384,6 +441,17 @@ pub fn ingest_propagation_envelope(
             return IngestOutcome::Rejected(UploadReject::InvalidData);
         }
     };
+
+    // `PROP-NO-ADMISSION-NO-THROTTLE`: допуск — РАНЬШЕ оплаты. «Сюда не
+    // пускают» отвергается до любой работы над штампом, и своим кодом:
+    // незнакомцу при приватной ноде платить незачем — его всё равно не примут.
+    if !policy.admitted {
+        tracing::warn!(
+            dest = %hex::encode(outer.dest_hash),
+            "propagation ingest: загружающий не в allow-списке допуска — drop (NotAdmitted)"
+        );
+        return IngestOutcome::Rejected(UploadReject::NotAdmitted);
+    }
 
     // Оплата требуется, только если оператор не впустил этого загружающего.
     let must_pay = policy.enforce_stamps && !policy.uploader_allowed_unstamped;
@@ -834,6 +902,78 @@ mod ingest_policy_tests {
                 gate.for_uploader(Some(stranger.public_bytes()))
             ),
             IngestOutcome::Rejected(UploadReject::InvalidStamp)
+        );
+    }
+
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: приватная нода (`AllowList`) отвергает
+    /// незнакомца ДО оплаты, а `Open` тот же ОПЛАЧЕННЫЙ конверт принимает —
+    /// рычаг сцены ровно один (членство в списке), оплата снята с уравнения.
+    #[test]
+    fn admission_allowlist_refuses_the_unlisted_before_payment() {
+        let store_open = Store::open_in_memory().unwrap();
+        let store_priv = Store::open_in_memory().unwrap();
+        let (bob, dest, _ek) = recipient();
+
+        let member = PrivateIdentity::generate();
+        let member_core = hex::encode(
+            min_identity::PublicIdentity::from_bytes(&member.public_bytes())
+                .unwrap()
+                .hash(),
+        );
+        let stranger = PrivateIdentity::generate();
+        // Конверт ОПЛАЧЕН: если бы отказ был InvalidStamp, он бы не сработал —
+        // значит красное «NotAdmitted» отвечает за допуск, а не за оплату.
+        let envelope = stamped_envelope(&bob, dest, b"paid but unlisted", COST);
+
+        // Контрфакт — Open: тот же незнакомец с тем же конвертом принят.
+        let open = PropagationGate::from_config(&enforcing_config());
+        assert_eq!(
+            ingest_propagation_envelope(
+                &store_open,
+                &envelope,
+                1000,
+                open.for_uploader(Some(stranger.public_bytes()))
+            ),
+            IngestOutcome::Stored,
+            "Open пускает всех — оплаченный конверт незнакомца сохранён"
+        );
+
+        // Продукт — AllowList с одним членом.
+        let private = PropagationGate::from_config(&PropagationConfig {
+            admission: crate::config::PropagationAdmission::AllowList,
+            allowed_uploaders: vec![member_core],
+            ..enforcing_config()
+        });
+        assert_eq!(
+            ingest_propagation_envelope(
+                &store_priv,
+                &envelope,
+                1000,
+                private.for_uploader(Some(stranger.public_bytes()))
+            ),
+            IngestOutcome::Rejected(UploadReject::NotAdmitted),
+            "приватная нода не пускает незнакомца, хотя конверт оплачен"
+        );
+        // Анонимный путь (Link'а нет ⇒ личности нет) — тоже не допущен.
+        assert_eq!(
+            ingest_propagation_envelope(&store_priv, &envelope, 1000, private.anonymous()),
+            IngestOutcome::Rejected(UploadReject::NotAdmitted),
+            "приватная нода не пускает анонима"
+        );
+        // Член списка — допущен; оплаченный конверт сохранён.
+        assert_eq!(
+            ingest_propagation_envelope(
+                &store_priv,
+                &envelope,
+                1000,
+                private.for_uploader(Some(member.public_bytes()))
+            ),
+            IngestOutcome::Stored,
+            "член списка проходит допуск"
+        );
+        assert_eq!(
+            store_priv.propagation_list_for_dest(&dest).unwrap().len(),
+            1
         );
     }
 

@@ -1781,8 +1781,10 @@ mod node_helper_tests {
     #[test]
     fn sync_authorization_needs_both_a_name_and_a_binding() {
         use super::authorize_sync_dest;
+        use crate::config::{PropagationAdmission, PropagationConfig};
+        use crate::propagation::PropagationGate;
         use crate::propagation_sync::SyncStatus;
-        use min_identity::{Destination, PrivateIdentity};
+        use min_identity::{Destination, PrivateIdentity, PublicIdentity};
         use min_path::PathTable;
         use min_store::known_dest::KnownDest;
 
@@ -1793,16 +1795,24 @@ mod node_helper_tests {
         let stranger = PrivateIdentity::generate();
         let path_table = PathTable::new();
         let store = min_store::Store::open_in_memory().unwrap();
+        // Дефолт — Open: допуск никого не отсекает, все прежние исходы прежние.
+        let open = PropagationGate::from_config(&PropagationConfig::default());
 
         // (1) Не назвался — отказ раньше всех прочих проверок.
         assert_eq!(
-            authorize_sync_dest(bob_dest, None, &path_table, &store),
+            authorize_sync_dest(bob_dest, None, &path_table, &store, &open),
             SyncStatus::NoIdentity
         );
         // (2) Назвался, но связки «адрес ↔ ключи» узел не знает: визитки не
         // слышал. Проверить владение нечем ⇒ NotFound, а не «ладно, верю».
         assert_eq!(
-            authorize_sync_dest(bob_dest, Some(bob.public_bytes()), &path_table, &store),
+            authorize_sync_dest(
+                bob_dest,
+                Some(bob.public_bytes()),
+                &path_table,
+                &store,
+                &open
+            ),
             SyncStatus::NotFound
         );
 
@@ -1819,14 +1829,64 @@ mod node_helper_tests {
 
         // (3) Связка есть и ядро ключей совпало — свой адрес.
         assert_eq!(
-            authorize_sync_dest(bob_dest, Some(bob.public_bytes()), &path_table, &store),
+            authorize_sync_dest(
+                bob_dest,
+                Some(bob.public_bytes()),
+                &path_table,
+                &store,
+                &open
+            ),
             SyncStatus::Ok
         );
         // (4) Чужак доказал СВОЙ ключ, но просит почту Боба — отказ.
         assert_eq!(
-            authorize_sync_dest(bob_dest, Some(stranger.public_bytes()), &path_table, &store),
+            authorize_sync_dest(
+                bob_dest,
+                Some(stranger.public_bytes()),
+                &path_table,
+                &store,
+                &open
+            ),
             SyncStatus::NoAccess,
             "доказать свой ключ ≠ владеть чужим адресом"
+        );
+
+        // (5) `PROP-NO-ADMISSION-NO-THROTTLE`: приватная нода (`AllowList`) с
+        // Бобом в списке. Рычаг сцены — членство: владелец адреса, НО не
+        // допущенный, отвергается ДО проверки владения; допущенный проходит.
+        let bob_core = hex::encode(
+            PublicIdentity::from_bytes(&bob.public_bytes())
+                .unwrap()
+                .hash(),
+        );
+        let private = PropagationGate::from_config(&PropagationConfig {
+            admission: PropagationAdmission::AllowList,
+            allowed_uploaders: vec![bob_core],
+            ..PropagationConfig::default()
+        });
+        // Боб допущен и владеет адресом ⇒ Ok (та же связка, что в (3)).
+        assert_eq!(
+            authorize_sync_dest(
+                bob_dest,
+                Some(bob.public_bytes()),
+                &path_table,
+                &store,
+                &private
+            ),
+            SyncStatus::Ok
+        );
+        // Чужак доказал свой ключ, но НЕ в списке допуска ⇒ NoAccess раньше
+        // проверки владения (у него и так чужой адрес, но отказ — по допуску).
+        assert_eq!(
+            authorize_sync_dest(
+                bob_dest,
+                Some(stranger.public_bytes()),
+                &path_table,
+                &store,
+                &private
+            ),
+            SyncStatus::NoAccess,
+            "приватная нода не пускает того, кого нет в allowed_uploaders"
         );
     }
 

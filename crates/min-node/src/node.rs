@@ -6665,6 +6665,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 &link_registry,
                                                 &mut resource_links,
                                                 &mut store, &path_table, &transport,
+                                                &propagation_gate,
                                             )
                                             .await;
                                         } else {
@@ -11310,11 +11311,18 @@ fn authorize_sync_dest(
     verified_identity: Option<[u8; 64]>,
     path_table: &PathTable,
     store: &min_store::Store,
+    gate: &crate::propagation::PropagationGate,
 ) -> crate::propagation_sync::SyncStatus {
     use crate::propagation_sync::SyncStatus;
     let Some(proven) = verified_identity else {
         return SyncStatus::NoIdentity;
     };
+    // `PROP-NO-ADMISSION-NO-THROTTLE`: приватная нода отдаёт почту только
+    // допущенным. Проверяется до владения адресом: «сюда не пускают» —
+    // отдельная причина от «этот адрес не ваш», лечится списком, не анонсом.
+    if !gate.admits_sync(verified_identity) {
+        return SyncStatus::NoAccess;
+    }
     let known: Option<[u8; 64]> = path_table
         .get(&claimed)
         .map(|e| e.public_identity.to_bytes())
@@ -11352,6 +11360,7 @@ async fn serve_sync_request<T: Transport>(
     store: &mut min_store::Store,
     path_table: &PathTable,
     transport: &T,
+    gate: &crate::propagation::PropagationGate,
 ) {
     use crate::propagation_sync::{
         SyncEntry, SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, TRANSIENT_ID_LEN,
@@ -11389,6 +11398,7 @@ async fn serve_sync_request<T: Transport>(
         link_registry.verified_identity(&link_id),
         path_table,
         store,
+        gate,
     );
     if auth != SyncStatus::Ok {
         warn!(
