@@ -3195,8 +3195,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // `LINK-BUDGET-PRODUCT`: глобальный потолок объявленных байт входящих
     // Resource'ов, поверх per-Link. `let mut`, без `Arc`/атомиков — node_loop
     // однопоточен, а обёртка спрятала бы связь, которую слайс делает видимой.
-    let mut resource_budget =
-        crate::resource_budget::GlobalRxBudget::new(config.resource.max_incoming_bytes_global);
+    let mut resource_budget = crate::resource_budget::GlobalRxBudget::with_refill(
+        config.resource.max_incoming_bytes_global,
+        config.resource.max_incoming_bytes_per_sec,
+    );
     // `PKT-F10b-UPLOAD-REJECT-SILENT`: чья отправка ушла Resource'ом по этому
     // Link'у — `(send_id, outbox_id)`.
     //

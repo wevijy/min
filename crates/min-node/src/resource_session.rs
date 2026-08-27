@@ -921,6 +921,7 @@ impl ResourceLinkContext {
             && self.role == crate::events::LinkRole::Responder
         {
             if let Ok(adv) = ResourceAdvertisement::unpack(&plain) {
+                budget.refill(now);
                 if !budget.can_admit(adv.t as usize) {
                     out.refused_global += 1;
                     out.sends

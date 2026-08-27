@@ -199,6 +199,14 @@ pub struct ResourceConfig {
     /// [`crate::resource_budget::DEFAULT_MAX_INCOMING_BYTES_GLOBAL`] (64 МиБ);
     /// **не** `0`, потому что Android живёт на `Config::default()`.
     pub max_incoming_bytes_global: usize,
+    /// `PROP-TRANSFER-LIMITS-UNPORTED` (накопительная половина): ставка
+    /// впитывания объявленных байт входящих Resource'ов, байт/с — token
+    /// bucket поверх [`Self::max_incoming_bytes_global`]. Ограничивает
+    /// повторные завершённые передачи (N × 8 МиБ подряд), которые
+    /// одновременный потолок не видит. `0` — ставка снята (контрфакт). Дефолт
+    /// — [`crate::resource_budget::DEFAULT_MAX_INCOMING_BYTES_PER_SEC`]
+    /// (1 МиБ/с); **не** `0` по той же причине, что и потолок.
+    pub max_incoming_bytes_per_sec: u64,
 }
 
 impl Default for ResourceConfig {
@@ -206,6 +214,7 @@ impl Default for ResourceConfig {
         Self {
             proof_knocks: DEFAULT_RESOURCE_PROOF_KNOCKS,
             max_incoming_bytes_global: crate::resource_budget::DEFAULT_MAX_INCOMING_BYTES_GLOBAL,
+            max_incoming_bytes_per_sec: crate::resource_budget::DEFAULT_MAX_INCOMING_BYTES_PER_SEC,
         }
     }
 }
