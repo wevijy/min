@@ -194,6 +194,17 @@ pub struct Metrics {
     /// `LINK-BUDGET-PRODUCT`: **пик** ОБЪЯВЛЕННЫХ байт тел по всем Link'ам.
     /// Второе из двух «толстых» чисел; см. [`Self::resource_rx_markup_bytes_max`].
     pub resource_rx_declared_bytes_max: AtomicU64,
+    /// `LINK-BUDGET-PRODUCT`: входящие Resource'ы, отклонённые ГЛОБАЛЬНЫМ
+    /// бюджетом узла (`GlobalRxBudget`). Отдельно от `resource_rx_refused_bytes`
+    /// (per-Link): «бюджет узла исчерпан» означает нагрузку или нападение и
+    /// лечится иначе, чем «бюджет одного Link'а исчерпан».
+    pub resource_rx_refused_global: AtomicU64,
+    /// `LINK-BUDGET-PRODUCT`: сколько раз инкрементальный `level` бюджета
+    /// разошёлся с фактической суммой по карте (страж честности поля). Не
+    /// счётчик событий, а **последнее** значение `GlobalRxBudget::drift` —
+    /// `store`, а не `fetch_add`: важно текущее число расхождений, а не сумма.
+    /// Его ноль на всех руках замера и есть доказательство, что поле не соврало.
+    pub resource_rx_budget_drift: AtomicU64,
     /// `BUNDLE-B-LAZY-PULL`: попытки собрать офлайн-конверт, отклонённые
     /// ИМЕННО отсутствием пре-ключа адресата (`OfflineDecline::NoPrekey`), а не
     /// отсутствием ноды или пути к ней.
@@ -499,6 +510,8 @@ impl Metrics {
             resource_rx_declared_bytes_max: self
                 .resource_rx_declared_bytes_max
                 .load(Ordering::Relaxed),
+            resource_rx_refused_global: self.resource_rx_refused_global.load(Ordering::Relaxed),
+            resource_rx_budget_drift: self.resource_rx_budget_drift.load(Ordering::Relaxed),
             resource_tx_started: self.resource_tx_started.load(Ordering::Relaxed),
             resource_tx_readvertised: self.resource_tx_readvertised.load(Ordering::Relaxed),
             offline_seal_no_prekey: self.offline_seal_no_prekey.load(Ordering::Relaxed),
@@ -614,6 +627,8 @@ pub struct MetricsSnapshot {
     pub resource_rx_accepted: u64,
     pub resource_rx_markup_bytes_max: u64,
     pub resource_rx_declared_bytes_max: u64,
+    pub resource_rx_refused_global: u64,
+    pub resource_rx_budget_drift: u64,
     pub resource_tx_started: u64,
     pub resource_tx_readvertised: u64,
     /// `BUNDLE-B-LAZY-PULL` (см. одноимённое поле [`Metrics`]).

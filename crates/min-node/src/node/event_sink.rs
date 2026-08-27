@@ -90,8 +90,8 @@ impl EventSink {
     /// `RES-INCOMING-UNCAPPED`: отказы принять входящий Resource, по причинам.
     /// Три числа одним вызовом ровно потому, что приходят они из одного
     /// `RouterOut` и врозь разъехались бы по сайтам.
-    pub fn note_resource_rx_refused(&self, oversize: u64, sessions: u64, bytes: u64) {
-        if oversize == 0 && sessions == 0 && bytes == 0 {
+    pub fn note_resource_rx_refused(&self, oversize: u64, sessions: u64, bytes: u64, global: u64) {
+        if oversize == 0 && sessions == 0 && bytes == 0 && global == 0 {
             return;
         }
         self.metrics
@@ -103,6 +103,18 @@ impl EventSink {
         self.metrics
             .resource_rx_refused_bytes
             .fetch_add(bytes, Ordering::Relaxed);
+        self.metrics
+            .resource_rx_refused_global
+            .fetch_add(global, Ordering::Relaxed);
+    }
+
+    /// `LINK-BUDGET-PRODUCT`: последнее значение `GlobalRxBudget::drift`.
+    /// `store`, не `fetch_add`: интересно текущее число расхождений поля с
+    /// картой, а не их сумма за жизнь узла.
+    pub fn note_resource_budget_drift(&self, drift: u64) {
+        self.metrics
+            .resource_rx_budget_drift
+            .store(drift, Ordering::Relaxed);
     }
 
     /// `LINK-BUDGET-PRODUCT`: входящие Resource'ы, ДОШЕДШИЕ до `accept`.

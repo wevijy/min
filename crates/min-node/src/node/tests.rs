@@ -3028,12 +3028,13 @@ mod resource_refusal_metric_tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         let sink = EventSink::test(tx).with_metrics(metrics.clone());
 
-        sink.note_resource_rx_refused(2, 30, 400);
+        sink.note_resource_rx_refused(2, 30, 400, 7);
         let snap = metrics.snapshot();
 
         assert_eq!(snap.resource_rx_refused_oversize, 2);
         assert_eq!(snap.resource_rx_refused_sessions, 30);
         assert_eq!(snap.resource_rx_refused_bytes, 400);
+        assert_eq!(snap.resource_rx_refused_global, 7);
     }
 
     /// Ноль по всем трём причинам не должен трогать счётчики: сайт зовётся на
@@ -3045,13 +3046,14 @@ mod resource_refusal_metric_tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         let sink = EventSink::test(tx).with_metrics(metrics.clone());
 
-        sink.note_resource_rx_refused(0, 0, 0);
+        sink.note_resource_rx_refused(0, 0, 0, 0);
         let snap = metrics.snapshot();
 
         assert_eq!(
             snap.resource_rx_refused_oversize
                 + snap.resource_rx_refused_sessions
-                + snap.resource_rx_refused_bytes,
+                + snap.resource_rx_refused_bytes
+                + snap.resource_rx_refused_global,
             0
         );
     }

@@ -701,6 +701,11 @@ pub struct ResourceRouteOutcome {
     pub refused_bytes: u64,
     /// `LINK-BUDGET-PRODUCT`: см. [`RouterOut::accepted`].
     pub accepted: u64,
+    /// `LINK-BUDGET-PRODUCT`: отказы по ГЛОБАЛЬНОМУ бюджету узла. Отдельно от
+    /// `refused_bytes` (per-Link) намеренно: «бюджет этого Link'а исчерпан»
+    /// ждёт, «бюджет узла исчерпан» означает нагрузку или нападение — лечатся
+    /// разным. Ставится в узловой обёртке, не в sans-io `route`.
+    pub refused_global: u64,
 }
 
 /// R4b-integ production-обёртка над proven [`ResourceLinkState`]:
@@ -876,12 +881,58 @@ impl ResourceLinkContext {
         encrypted_token: &[u8],
         now: f64,
     ) -> ResourceRouteOutcome {
+        // Делегат с СНЯТЫМ глобальным бюджетом: sans-io тесты per-Link слоя и
+        // все не-node-loop сайты видят прежнее поведение без правки.
+        self.on_link_packet_budgeted(
+            context,
+            encrypted_token,
+            now,
+            &mut crate::resource_budget::GlobalRxBudget::unlimited(),
+        )
+    }
+
+    /// `LINK-BUDGET-PRODUCT`: [`Self::on_link_packet`] с глобальным потолком.
+    ///
+    /// Глобальный допуск живёт ЗДЕСЬ, в узловой обёртке, а не в sans-io
+    /// [`ResourceLinkState::route`]: `budget` — узловое состояние, и тащить
+    /// его в чистый слой (23 сайта, из них 21 в его же тестах) значило бы
+    /// сцепить чистый слой с глобалью. Проверка — ПЕРЕД `route`, потому что
+    /// `accept` внутри `route` и выделяет буферы; учёт — дельтой
+    /// `incoming_declared_bytes()` до/после, что разом покрывает и списание
+    /// (accept растит), и возврат (сборка/отмена/таймаут уменьшают), не трогая
+    /// четыре sans-io места удаления приёмника.
+    pub fn on_link_packet_budgeted(
+        &mut self,
+        context: u8,
+        encrypted_token: &[u8],
+        now: f64,
+        budget: &mut crate::resource_budget::GlobalRxBudget,
+    ) -> ResourceRouteOutcome {
         let mut out = ResourceRouteOutcome::default();
         // S4: внешний Link-слой → XChaCha20-Poly1305 (open входящего, seal ответов).
         let Ok(plain) = self.outer_open(encrypted_token) else {
             return out;
         };
+        // Глобальный допуск — только на responder-линках (непрошеные; тот же
+        // аргумент, что у `MAX_RESPONDER_LINKS`) и только для ADV, ПЕРЕД
+        // `route`. Отказ говорится вслух `RESOURCE_RCL`'ом — тем же путём, что
+        // оба per-Link отказа; усиления нет (RCL короче ADV с картой хешей).
+        if context == min_packet::RESOURCE_ADV_CONTEXT
+            && self.role == crate::events::LinkRole::Responder
+        {
+            if let Ok(adv) = ResourceAdvertisement::unpack(&plain) {
+                if !budget.can_admit(adv.t as usize) {
+                    out.refused_global += 1;
+                    out.sends
+                        .push((min_packet::RESOURCE_RCL_CONTEXT, self.outer_seal(&adv.h)));
+                    return out;
+                }
+            }
+        }
+        let declared_before = self.state.incoming_declared_bytes();
         let r = self.state.route(context, &plain, now);
+        let declared_after = self.state.incoming_declared_bytes();
+        budget.apply_delta(declared_after as i64 - declared_before as i64);
         for (ctx, pl) in r.sends {
             out.sends.push((ctx, self.outer_seal(&pl)));
         }

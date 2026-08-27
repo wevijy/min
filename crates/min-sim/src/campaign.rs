@@ -429,6 +429,17 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         "node.resource_rx_declared_bytes_max",
         peak(|s| s.resource_rx_declared_bytes_max),
     );
+    // `LINK-BUDGET-PRODUCT`: отказы глобального бюджета и страж честности
+    // поля. `drift` агрегируем МАКСИМУМОМ (peak): любой узел с ненулевым
+    // drift — сигнал бага, и сумма размыла бы его среди нулей соседей.
+    put(
+        "node.resource_rx_refused_global",
+        sum(|s| s.resource_rx_refused_global),
+    );
+    put(
+        "node.resource_rx_budget_drift",
+        peak(|s| s.resource_rx_budget_drift),
+    );
     // `COLD-START-STALL-UNDER-LOSS`: handshake'и, снятые по исчерпанию
     // ретрансмитов стадии, а не по 30-секундному TTL. Это и есть различитель
     // двух рук: с `handshake_fail_fast=false` счётчик обязан остаться нулём,

@@ -31,6 +31,7 @@ use min_node::events::LinkRole;
 use min_node::handlers::handle_incoming_link_request;
 use min_node::link_initiator::build_direct_link_request;
 use min_node::link_state::{LinkRegistry, MAX_RESPONDER_LINKS};
+use min_node::resource_budget::GlobalRxBudget;
 use min_node::resource_session::{
     markup_bytes_for, ResourceLinkContext, MAX_INCOMING_BYTES, MAX_INCOMING_RESOURCES,
 };
@@ -233,5 +234,155 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
     assert!(
         declared <= live_links * MAX_INCOMING_BYTES,
         "объявленные байты превысили сумму per-Link бюджетов — сцена сломана"
+    );
+}
+
+/// Кап держит произведение И не течёт при вытеснении.
+///
+/// Две руки, различающиеся ОДНИМ рычагом — возвращается ли бюджет на смерти
+/// Link'а (то, что `node.rs` делает в `forget_link_satellites`). Это
+/// исполняемая пред-регистрация самого опасного места слайса:
+///
+/// · **рука `with_release`** (боевая) — `level` бюджета отслеживает живую
+///   карту: принято ≈ cap, и `level == Σ живых declared`;
+/// · **рука `without_release`** (контрфакт) — бюджет НЕ возвращается на
+///   вытеснение. `level` НЕ уходит выше капа (его держит `can_admit` ПЕРЕД
+///   списанием), а **застревает НА капе**, пока живая карта пустеет: байты
+///   вытесненных Link'ов остаются занятыми навсегда, и новые легитимные Link'и
+///   голодают — их ADV отвергаются полным бюджетом. Ровно та утечка, что
+///   превратила бы потолок в постоянный отказ ценой 256 пакетов по 94 Б.
+///
+/// Контрфакт обязан показать утечку — иначе рука `with_release` ничего не
+/// доказывает (оба зелёных значили бы, что возврат ни на что не влияет).
+/// ⚠️ Пред-регистрация была переписана замером: сначала ждал `level > cap`,
+/// но `can_admit` гейтит до списания — `level` физически не превышает cap.
+/// Утечка не в «поле выше капа», а в «поле застряло, карта голодает».
+#[tokio::test]
+async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
+    // Кап заведомо ниже произведения (2 ГиБ) и ниже даже одного полного Link'а
+    // × 8, чтобы вытеснение реально происходило под нагрузкой.
+    const CAP: usize = 64 * 1024 * 1024;
+
+    async fn run_arm(cap: usize, release_on_evict: bool) -> (usize, usize, u64) {
+        let clock = Clock::real();
+        let responder = PrivateIdentity::generate();
+        let dest = Destination::single_input(&responder.public(), "lxmf", &["delivery"]).unwrap();
+        let sent = Arc::new(Mutex::new(0usize));
+        let transport = MockTransport { sent: sent.clone() };
+        let mut registry = LinkRegistry::new();
+        let mut resource_links: HashMap<[u8; 16], ResourceLinkContext> = HashMap::new();
+        let mut keys: HashMap<[u8; 16], [u8; 64]> = HashMap::new();
+        let mut budget = GlobalRxBudget::new(cap);
+
+        let each = MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES;
+        let flood = MAX_RESPONDER_LINKS + 64;
+        let mut refused_global = 0u64;
+
+        for link_no in 0..flood {
+            let built = build_direct_link_request(dest.hash, responder.public().to_bytes());
+            let outcome = handle_incoming_link_request(
+                clock,
+                &built.lr,
+                &responder,
+                &dest,
+                None,
+                &transport,
+                from_addr(),
+                &mut registry,
+            )
+            .await
+            .expect("LR наш");
+
+            if let Some(ev) = outcome.evicted_link_id {
+                if let Some(victim) = resource_links.remove(&ev) {
+                    // node.rs делает это в forget_link_satellites; контрфакт —
+                    // «забыли вернуть».
+                    if release_on_evict {
+                        budget.release(victim.incoming_declared_bytes());
+                    }
+                    let _ = victim.incoming_count();
+                }
+                keys.remove(&ev);
+            }
+
+            let dk = registry.derived_key(&outcome.link_id).expect("ключ сессии");
+            keys.insert(outcome.link_id, dk);
+            let mut rctx = ResourceLinkContext::new(dk, outcome.link_id, LinkRole::Responder);
+            // Набить бюджет этого Link'а мелкими объявлениями через боевой
+            // budgeted-путь: глобальный кап решает, сколько из них примут.
+            for adv_no in 0..MAX_INCOMING_RESOURCES {
+                let adv = advertisement(each, link_no as u8, adv_no as u8);
+                let sealed = min_crypto::seal_link(
+                    &dk,
+                    &outcome.link_id,
+                    LinkRole::Initiator.tx_dir(),
+                    0,
+                    &adv.pack(0),
+                );
+                let r =
+                    rctx.on_link_packet_budgeted(RESOURCE_ADV_CONTEXT, &sealed, 0.0, &mut budget);
+                refused_global += r.refused_global;
+            }
+            resource_links.insert(outcome.link_id, rctx);
+        }
+
+        let live_declared: usize = resource_links
+            .values()
+            .map(|c| c.incoming_declared_bytes())
+            .sum();
+        (budget.level(), live_declared, refused_global)
+    }
+
+    let (with_level, with_declared, with_refused) = run_arm(CAP, true).await;
+    let (without_level, without_declared, _without_refused) = run_arm(CAP, false).await;
+
+    println!("== кап держит и не течёт ==");
+    println!("cap                          : {CAP}");
+    println!("рука with_release  level     : {with_level}");
+    println!("рука with_release  живьём    : {with_declared}");
+    println!("рука with_release  отказов   : {with_refused}");
+    println!("рука without_release level   : {without_level}");
+    println!("рука without_release живьём  : {without_declared}");
+
+    // Боевая рука: `level` бюджета НЕ выше капа (его держит `can_admit`) и
+    // сошёлся с фактической суммой по карте — инкрементальное поле не
+    // разошлось (тот же инвариант, что стережёт `reconcile` в node.rs).
+    assert!(
+        with_level <= CAP,
+        "бюджет выше капа ({with_level} > {CAP}) — учёт сломан"
+    );
+    assert_eq!(
+        with_level, with_declared,
+        "level {with_level} разошёлся с картой {with_declared} — поле соврало"
+    );
+    // Кап реально срезал произведение: живьём принято на два порядка меньше
+    // 2 ГиБ, и узел ПРОДОЛЖАЕТ обслуживать (живая нагрузка ≈ cap, не ноль).
+    assert!(
+        with_declared <= CAP,
+        "живьём {with_declared} > cap {CAP}: кап не сработал"
+    );
+    assert!(
+        with_declared >= CAP / 2,
+        "с возвратом узел обязан держать живую нагрузку ≈ cap, а держит {with_declared}"
+    );
+    assert!(
+        with_refused > 0,
+        "ни одного отказа по глобальному бюджету — кап не включился"
+    );
+
+    // Контрфакт: `level` НЕ выше капа (can_admit), но ЗАСТРЯЛ на нём при
+    // пустеющей карте — поле разошлось с картой ВВЕРХ. Это и есть утечка,
+    // которую чинит release в forget_link_satellites.
+    assert!(
+        without_level > without_declared,
+        "контрфакт не показал утечку: поле {without_level} = карта {without_declared}, \
+         значит возврат ни на что не влияет и рука with_release ничего не доказывает"
+    );
+    // Следствие утечки — голод: новые легитимные Link'и почти ничего не
+    // принимают, потому что бюджет застрял на байтах давно вытесненных.
+    assert!(
+        without_declared < with_declared,
+        "без возврата живая нагрузка обязана быть МЕНЬШЕ ({without_declared} \
+         не меньше {with_declared}) — узел голодает от застрявшего бюджета"
     );
 }

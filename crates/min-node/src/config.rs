@@ -193,12 +193,19 @@ pub struct ResourceConfig {
     /// быть ограничена эфиром — тумблер это и рука замера (контрфакт), и
     /// способ отключить механизм там, где он вредит.
     pub proof_knocks: u32,
+    /// `LINK-BUDGET-PRODUCT`: глобальный потолок ОДНОВРЕМЕННО объявленных байт
+    /// входящих Resource'ов узла, поверх per-Link `MAX_INCOMING_BYTES`. `0` —
+    /// потолок снят (контрфактная рука замера). Дефолт —
+    /// [`crate::resource_budget::DEFAULT_MAX_INCOMING_BYTES_GLOBAL`] (64 МиБ);
+    /// **не** `0`, потому что Android живёт на `Config::default()`.
+    pub max_incoming_bytes_global: usize,
 }
 
 impl Default for ResourceConfig {
     fn default() -> Self {
         Self {
             proof_knocks: DEFAULT_RESOURCE_PROOF_KNOCKS,
+            max_incoming_bytes_global: crate::resource_budget::DEFAULT_MAX_INCOMING_BYTES_GLOBAL,
         }
     }
 }

@@ -34,6 +34,7 @@ pub mod propagation;
 pub mod propagation_sync;
 pub mod ratchet_session;
 pub mod relay;
+pub mod resource_budget;
 pub mod resource_session;
 pub mod roles;
 pub mod sender;

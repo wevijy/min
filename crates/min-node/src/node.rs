@@ -3192,6 +3192,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState> = HashMap::new();
     let mut resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
         HashMap::new();
+    // `LINK-BUDGET-PRODUCT`: глобальный потолок объявленных байт входящих
+    // Resource'ов, поверх per-Link. `let mut`, без `Arc`/атомиков — node_loop
+    // однопоточен, а обёртка спрятала бы связь, которую слайс делает видимой.
+    let mut resource_budget =
+        crate::resource_budget::GlobalRxBudget::new(config.resource.max_incoming_bytes_global);
     // `PKT-F10b-UPLOAD-REJECT-SILENT`: чья отправка ушла Resource'ом по этому
     // Link'у — `(send_id, outbox_id)`.
     //
@@ -4621,6 +4626,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         forget_link_satellites(
                             &link_id,
                             &mut resource_links,
+                            &mut resource_budget,
                             &mut bundle_served,
                             &mut sync_links,
                             &mut tracked_uploads,
@@ -4646,13 +4652,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // опросе раз в секунду: тик реже периода лишь округляет
             // дедлайн ВВЕРХ до кратного себе.
             let res_now = clock.unix_secs_f64();
-            // LINK-BUDGET-PRODUCT: пики разметки и объявленных тел снимаются
-            // ЗДЕСЬ — это единственное место, где узел видит ВСЕ Link'ы разом.
-            // Считать на приёме нельзя: там виден один Link, а нападение
-            // берётся произведением.
+            // LINK-BUDGET-PRODUCT: `watchdog_tick` — единственное место, где узел
+            // видит ВСЕ Link'и разом. Здесь и только здесь считаем фактическую
+            // сумму объявленных байт и сверяем с инкрементальным `level`
+            // бюджета: расхождение растит `drift`, и его ноль на замере есть
+            // доказательство, что поле не соврало.
             let mut declared_all = 0usize;
             for (link_id, rctx) in resource_links.iter_mut() {
-                declared_all += rctx.incoming_declared_bytes();
                 // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
                 // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
                 // part-rtx-таймаут вместо консервативного ASSUMED_RTT.
@@ -4661,7 +4667,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 // (тем же путём, что RTT: единственные две точки, где
                 // драйвер вообще говорит с Resource-сессией).
                 rctx.set_proof_knocks(config.resource.proof_knocks);
+                // `tick` освобождает приёмники (RxTick::Failed) — учитываем
+                // дельтой, иначе `reconcile` счёл бы штатное освобождение за
+                // расхождение и `drift` перестал бы быть сигналом бага.
+                let declared_before = rctx.incoming_declared_bytes();
                 let rt = rctx.tick(res_now);
+                let declared_after = rctx.incoming_declared_bytes();
+                resource_budget
+                    .apply_delta(declared_after as i64 - declared_before as i64);
+                declared_all += declared_after;
                 // S1b: всё, что tick шлёт — timeout-повтор (re-REQ /
                 // re-send), считаем в retransmit-метрику.
                 if let Some(sink) = &events_tx {
@@ -4695,19 +4709,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     );
                 }
             }
-            // LINK-BUDGET-PRODUCT: два «толстых» числа снимаются вместе и
-            // одним вызовом. Порознь они разъехались бы по сайтам, а строка
-            // бэклога требует читать их рядом: имея только байты тел,
-            // следующий читатель померит бюджет по телам и не заметит, что
-            // разметка съедена на два порядка раньше.
+            // Сверка «вместо надежды»: `level` бюджета против фактической
+            // суммы. Расходится ⇒ `drift += 1` и коррекция к факту.
+            resource_budget.reconcile(declared_all);
             if let Some(sink) = &events_tx {
-                sink.note_resource_rx_footprint(
-                    crate::resource_session::markup_bytes_for(
-                        declared_all,
-                        min_resource::consts::SDU,
-                    ),
-                    declared_all,
-                );
+                sink.note_resource_budget_drift(resource_budget.drift());
             }
         }
 
@@ -5573,11 +5579,28 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     rctx.set_proof_knocks(
                                         config.resource.proof_knocks,
                                     );
-                                    let r = rctx.on_link_packet(
+                                    let r = rctx.on_link_packet_budgeted(
                                         data.context,
                                         &data.encrypted_token,
                                         clock.unix_secs_f64(),
+                                        &mut resource_budget,
                                     );
+                                    // LINK-BUDGET-PRODUCT: пик разметки/тел
+                                    // снимаем ЗДЕСЬ, за O(1) по `level`
+                                    // бюджета, — не обходом карты. Обход на
+                                    // каждый пакет был бы заменой памяти-DoS на
+                                    // процессорный; `watchdog_tick` его делает
+                                    // раз в секунду ради сверки, не чаще.
+                                    if let Some(sink) = &events_tx {
+                                        let lvl = resource_budget.level();
+                                        sink.note_resource_rx_footprint(
+                                            crate::resource_session::markup_bytes_for(
+                                                lvl,
+                                                min_resource::consts::SDU,
+                                            ),
+                                            lvl,
+                                        );
+                                    }
                                     if r.proof_echo {
                                         if let Some(sink) = &events_tx {
                                             sink.note_resource_proof_echo();
@@ -5594,11 +5617,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             r.refused_oversize,
                                             r.refused_sessions,
                                             r.refused_bytes,
+                                            r.refused_global,
                                         );
                                         // LINK-BUDGET-PRODUCT: приёмная пара
-                                        // к трём отказам. Ноль отказов сам по
-                                        // себе не отличает «потолок не
-                                        // сработал» от «никто не дошёл».
+                                        // к отказам. Ноль отказов сам по себе
+                                        // не отличает «потолок не сработал» от
+                                        // «никто не дошёл».
                                         sink.note_resource_rx_accepted(r.accepted);
                                     }
                                     // PKT-F20: оконные REQ рождаются здесь
@@ -6458,6 +6482,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         forget_link_satellites(
                                             &closed,
                                             &mut resource_links,
+                                            &mut resource_budget,
                                             &mut bundle_served,
                                             &mut sync_links,
                                             &mut tracked_uploads,
@@ -6913,6 +6938,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             forget_link_satellites(
                                                 &ev,
                                                 &mut resource_links,
+                                                &mut resource_budget,
                                                 &mut bundle_served,
                                                 &mut sync_links,
                                                 &mut tracked_uploads,
@@ -7017,6 +7043,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     forget_link_satellites(
                                         &ev,
                                         &mut resource_links,
+                                        &mut resource_budget,
                                         &mut bundle_served,
                                         &mut sync_links,
                                         &mut tracked_uploads,
@@ -7931,6 +7958,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         forget_link_satellites(
                                             &ev.link_id,
                                             &mut resource_links,
+                                            &mut resource_budget,
                                             &mut bundle_served,
                                             &mut sync_links,
                                             &mut tracked_uploads,
@@ -8111,6 +8139,7 @@ fn note_ratchet_link_closed(
 fn forget_link_satellites(
     link_id: &[u8; min_packet::LINK_ID_LEN],
     resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    resource_budget: &mut crate::resource_budget::GlobalRxBudget,
     bundle_served: &mut std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], u8)>,
     sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
     tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)>,
@@ -8137,6 +8166,16 @@ fn forget_link_satellites(
         );
     }
     if let Some(mut rctx) = resource_links.remove(link_id) {
+        // `LINK-BUDGET-PRODUCT`: вернуть глобальный бюджет, занятый входящими
+        // этого Link'а. САМОЕ опасное место слайса: без этого возврата
+        // атакующий 256 раз занимает бюджет, 256 раз даёт себя вытеснить, и
+        // узел навсегда остаётся с исчерпанным глобальным бюджетом при пустой
+        // карте — новый потолок превратился бы в постоянный отказ ценой
+        // 256 пакетов по 94 Б. Возврат — здесь, а не в `route`: вытеснение
+        // сносит весь контекст мимо sans-io пути. Сторож —
+        // `GlobalRxBudget::reconcile` на тике: пропущенный возврат покраснеет
+        // как `drift`.
+        resource_budget.release(rctx.incoming_declared_bytes());
         for (sid, oid) in rctx.drain_outgoing() {
             // PKT-F9: строка очереди переживает обрыв Link'а, но молчать
             // нельзя — иначе отправка висит в UI «в пути» вечно.
