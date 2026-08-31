@@ -173,6 +173,9 @@ pub enum SyncStatus {
     InvalidData,
     /// Нода не знает такого адреса (визитки не было) ⇒ проверить владение нечем.
     NotFound,
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: слишком много отказов подряд от этой
+    /// личности — нода временно отвечает `0xF6`. `LXMPeer.ERROR_THROTTLED`.
+    Throttled,
 }
 
 impl SyncStatus {
@@ -182,6 +185,7 @@ impl SyncStatus {
             SyncStatus::NoIdentity => 0xF0,
             SyncStatus::NoAccess => 0xF1,
             SyncStatus::InvalidData => 0xF4,
+            SyncStatus::Throttled => 0xF6,
             SyncStatus::NotFound => 0xFD,
         }
     }
@@ -192,6 +196,7 @@ impl SyncStatus {
             0xF0 => Some(SyncStatus::NoIdentity),
             0xF1 => Some(SyncStatus::NoAccess),
             0xF4 => Some(SyncStatus::InvalidData),
+            0xF6 => Some(SyncStatus::Throttled),
             0xFD => Some(SyncStatus::NotFound),
             _ => None,
         }
@@ -222,6 +227,9 @@ impl SyncStatus {
             }
             SyncStatus::NotFound => {
                 "нода не знает вашего адреса: анонсируйтесь (announce) и повторите синк"
+            }
+            SyncStatus::Throttled => {
+                "нода временно ограничила вас за частые отказы — подождите и повторите"
             }
         }
     }

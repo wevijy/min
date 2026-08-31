@@ -537,6 +537,22 @@ pub struct PropagationConfig {
     /// N конвертов = N одновременных `LinkRequest` в эфир — измерено
     /// `prop_fanout_cap.rs`, M = N при N до 50 включительно).
     pub max_concurrent_deliveries: usize,
+    /// `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): после скольких отказов
+    /// подряд от ОДНОЙ доказанной личности (в окне [`Self::throttle_secs`])
+    /// нода начинает отвечать ей `0xF6` по обоим плечам. `0` = выключено
+    /// (дефолт).
+    ///
+    /// **Честная граница, названная до кода:** троттл по личности обходится
+    /// генерацией новой личности (она бесплатна), поэтому это инструмент
+    /// оператора против конкретного злоупотребляющего клиента, а НЕ защита от
+    /// DoS. Защиту от DoS держат штампы и глобальный бюджет. Дефолт `0`,
+    /// потому что «включено по умолчанию» читалось бы как анти-DoS, которым
+    /// троттл не является.
+    pub throttle_after_rejects: u32,
+    /// Окно троттла в секундах: отказы старше окна забываются, и по истечении
+    /// окна троттл снимается. Смысл имеет только при
+    /// [`Self::throttle_after_rejects`] > 0.
+    pub throttle_secs: u64,
 }
 
 /// Стоимость PoW по умолчанию. **Не** reference-минимум LXMF (13) — см.
@@ -553,6 +569,9 @@ pub const DEFAULT_MAX_QUEUE_BYTES_PER_DEST: i64 = 4 * 1024 * 1024;
 /// Числа в имени нет намеренно: значение переживёт не всякую сцену, а имя
 /// переживает значение.
 pub const DEFAULT_MAX_CONCURRENT_DELIVERIES: usize = 4;
+/// Окно троттла по умолчанию, секунды. Значимо только когда оператор включил
+/// троттл (`throttle_after_rejects` > 0); сам троттл по умолчанию выключен.
+pub const DEFAULT_THROTTLE_SECS: u64 = 60;
 
 impl Default for PropagationConfig {
     fn default() -> Self {
@@ -568,6 +587,8 @@ impl Default for PropagationConfig {
             max_queue_bytes_per_dest: DEFAULT_MAX_QUEUE_BYTES_PER_DEST,
             node_dest_hex: None,
             max_concurrent_deliveries: DEFAULT_MAX_CONCURRENT_DELIVERIES,
+            throttle_after_rejects: 0,
+            throttle_secs: DEFAULT_THROTTLE_SECS,
         }
     }
 }

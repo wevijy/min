@@ -3060,6 +3060,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // время жизни цикла не меняется, а hex-разбор на каждый конверт был бы
     // работой на входящем пакете — ровно то, чего анти-спам избегает.
     let propagation_gate = crate::propagation::PropagationGate::from_config(&config.propagation);
+    // `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): счётчик отказов на доказанную
+    // личность. `let mut`, живёт в node_loop рядом с бюджетом; по умолчанию
+    // выключен (`throttle_after_rejects = 0`).
+    let mut propagation_throttle =
+        crate::propagation::PropagationThrottle::from_config(&config.propagation);
 
     let deadline =
         (seconds > 0).then(|| tokio::time::Instant::now() + Duration::from_secs(seconds));
@@ -6089,8 +6094,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 .map(|s| s.target_kind)
                                                 == Some(link_state::LinkTargetKind::Propagation)
                                         {
-                                            let policy = propagation_gate
-                                                .for_uploader(link_registry.verified_identity(&link_id));
+                                            let vi = link_registry.verified_identity(&link_id);
+                                            let now_s = clock.unix_secs_f64();
+                                            // `PROP-NO-ADMISSION-NO-THROTTLE`:
+                                            // затроттленная личность получает `0xF6`
+                                            // ДО ingest'а — конверт не разбираем и не
+                                            // считаем PoW, отказ дешёв.
+                                            if propagation_throttle.is_throttled(vi, now_s) {
+                                                send_upload_verdict(
+                                                    &link_registry, &transport, link_id,
+                                                    crate::propagation::UploadVerdict::Rejected(
+                                                        crate::propagation::UploadReject::Throttled,
+                                                    ),
+                                                )
+                                                .await;
+                                            } else {
+                                            let policy = propagation_gate.for_uploader(vi);
                                             let ingest = crate::propagation::ingest_propagation_envelope(
                                                 &store, &raw, clock.unix_ms_i64(), policy,
                                             );
@@ -6098,6 +6117,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 outcome = ?ingest,
                                                 "P2-A: propagation envelope via Resource ingested (opaque)"
                                             );
+                                            // `PROP-NO-ADMISSION-NO-THROTTLE`: отказ
+                                            // кормит счётчик троттла (по доказанной
+                                            // личности; аноним — no-op).
+                                            if ingest.reject().is_some() {
+                                                propagation_throttle.record_reject(vi, now_s);
+                                            }
                                             // `PKT-F10b-UPLOAD-REJECT-SILENT`: живой
                                             // прод-путь заливки. Resource-proof выше
                                             // честен (байты приняты), но он про
@@ -6110,6 +6135,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     link_id, verdict,
                                                 )
                                                 .await;
+                                            }
                                             }
                                         }
                                         // `PKT-F12-mtu-policy`: длинное 1-1 тело,
@@ -6666,6 +6692,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 &mut resource_links,
                                                 &mut store, &path_table, &transport,
                                                 &propagation_gate,
+                                                &propagation_throttle,
+                                                clock.unix_secs_f64(),
                                             )
                                             .await;
                                         } else {
@@ -11361,6 +11389,8 @@ async fn serve_sync_request<T: Transport>(
     path_table: &PathTable,
     transport: &T,
     gate: &crate::propagation::PropagationGate,
+    throttle: &crate::propagation::PropagationThrottle,
+    now: f64,
 ) {
     use crate::propagation_sync::{
         SyncEntry, SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, TRANSIENT_ID_LEN,
@@ -11393,13 +11423,21 @@ async fn serve_sync_request<T: Transport>(
         }
     };
 
-    let auth = authorize_sync_dest(
-        parsed.dest_hash,
-        link_registry.verified_identity(&link_id),
-        path_table,
-        store,
-        gate,
-    );
+    // `PROP-NO-ADMISSION-NO-THROTTLE`: затроттленной личности синк тоже
+    // отвечает `0xF6` (тем же счётчиком, что кормят отказы заливки).
+    let vi = link_registry.verified_identity(&link_id);
+    if throttle.is_throttled(vi, now) {
+        warn!(
+            link_id = %hex::encode(link_id),
+            "PROP throttle: /get отклонён — личность временно ограничена"
+        );
+        transport
+            .broadcast(respond(SyncResponse::error(parsed.op, SyncStatus::Throttled)).to_bytes())
+            .await;
+        return;
+    }
+
+    let auth = authorize_sync_dest(parsed.dest_hash, vi, path_table, store, gate);
     if auth != SyncStatus::Ok {
         warn!(
             link_id = %hex::encode(link_id),

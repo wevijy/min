@@ -72,10 +72,9 @@ const PROP_VERDICT_LEN: usize = 2;
 ///
 /// **Почему не из диапазона LXMF.** `LXMPeer.py:24-30` — таблица ОШИБОК
 /// (`0xF4`/`0xF5`/`0xF6`), и свободного «всё хорошо» в ней нет: у LXMF успех
-/// заливки тоже молчалив. Занять `0xF6` нельзя — он зарезервирован под
-/// `ERROR_THROTTLED`, механизма которого у нас нет (см. [`UploadReject`]), и
-/// переиспользовать его под противоположный по знаку смысл значило бы
-/// поставить мину под будущий порт троттлинга. Поэтому код взят из НАШЕГО
+/// заливки тоже молчалив. В частности `0xF6` теперь занят под
+/// `ERROR_THROTTLED` ([`UploadReject::Throttled`]), и переиспользовать его под
+/// противоположный по знаку смысл нельзя. Поэтому код успеха взят из НАШЕГО
 /// диапазона, ниже всей таблицы ошибок.
 ///
 /// **Совместимость держится сама.** Старый клиент разбирает тело
@@ -90,10 +89,10 @@ const PROP_VERDICT_ACCEPTED: u8 = 0x01;
 /// Числа — те же, что у LXMF (`LXMPeer.py:24-30`), по той же причине, что и у
 /// [`crate::propagation_sync::SyncStatus`]: при расхождении реализаций один и
 /// тот же отказ читался бы двумя разными кодами, а сверять их было бы не с чем.
-/// Портированы ровно те два, которые нода умеет вынести, — `ERROR_INVALID_DATA`
-/// и `ERROR_INVALID_STAMP`; `ERROR_THROTTLED` (`0xF6`) требует
-/// `throttled_peers` (`LXMRouter.py:60,2280-2286`), которых у нас нет, и
-/// заводить код без механизма значило бы обещать поведение, которого нет.
+/// Портированы `ERROR_INVALID_DATA`, `ERROR_INVALID_STAMP` и — с приходом
+/// [`PropagationThrottle`] — `ERROR_THROTTLED` (`0xF6`,
+/// `LXMRouter.py:60,2280-2286`): раньше кода не было, потому что не было
+/// механизма; `PROP-NO-ADMISSION-NO-THROTTLE` его завёл.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadReject {
     /// Байты не разобрались как конверт. `LXMPeer.ERROR_INVALID_DATA`.
@@ -115,6 +114,10 @@ pub enum UploadReject {
     /// не примут ни за какую работу; и **не** `Throttled`: «сюда не пускают» ≠
     /// «слишком частишь». Код из НАШЕГО диапазона (у LXMF допуска нет).
     NotAdmitted,
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: слишком много отказов подряд от этой
+    /// личности ([`PropagationThrottle`]). `LXMPeer.ERROR_THROTTLED` (`0xF6`).
+    /// **Не** `NotAdmitted`: допущен, но частит; лечится ожиданием, не списком.
+    Throttled,
 }
 
 impl UploadReject {
@@ -124,6 +127,7 @@ impl UploadReject {
             UploadReject::NotAdmitted => 0x03,
             UploadReject::InvalidData => 0xF4,
             UploadReject::InvalidStamp => 0xF5,
+            UploadReject::Throttled => 0xF6,
         }
     }
 
@@ -133,6 +137,7 @@ impl UploadReject {
             0x03 => Some(UploadReject::NotAdmitted),
             0xF4 => Some(UploadReject::InvalidData),
             0xF5 => Some(UploadReject::InvalidStamp),
+            0xF6 => Some(UploadReject::Throttled),
             _ => None,
         }
     }
@@ -151,6 +156,9 @@ impl UploadReject {
             UploadReject::QueueFull => "propagation node dropped the upload: its queue is full",
             UploadReject::NotAdmitted => {
                 "propagation node rejected the upload: this node does not admit you"
+            }
+            UploadReject::Throttled => {
+                "propagation node throttled the upload: too many rejects, try later"
             }
         }
     }
@@ -413,6 +421,95 @@ fn core_hash_of(verified_identity: Option<[u8; 64]>) -> Option<[u8; min_identity
     verified_identity
         .and_then(|pk| min_identity::PublicIdentity::from_bytes(&pk).ok())
         .map(|id| id.hash())
+}
+
+/// Ёмкость карты троттла: за ней при вставке новой личности выметаются
+/// протухшие вёдра. Личность попадает в карту только доказанной
+/// (`LINKIDENTIFY` над установленным Link'ом), так что заполнение стоит
+/// рукопожатий, а не бесплатно; но карту всё равно ограничиваем, чтобы
+/// включённый троттл сам не стал утечкой памяти.
+const THROTTLE_MAP_CAP: usize = 4096;
+
+#[derive(Debug, Clone, Copy)]
+struct ThrottleBucket {
+    rejects: u32,
+    window_start: f64,
+}
+
+/// `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): счётчик отказов на **доказанную
+/// личность** со скользящим окном. После `after` отказов в окне `window`
+/// секунд личность считается затроттленной, и оба плеча (заливка и синк)
+/// отвечают ей `0xF6`, пока окно не истечёт.
+///
+/// Кормится отказами заливки; проверяется на обоих плечах. Ключ — хеш ЯДРА
+/// ключей: анонимный путь (без Link'а) не троттлится вовсе — у него нет
+/// личности, и его сдерживают штампы и глобальный бюджет.
+///
+/// ⚠️ Это **инструмент оператора**, не анти-DoS: новая личность бесплатна и
+/// обнуляет счётчик (см. [`crate::config::PropagationConfig::
+/// throttle_after_rejects`]). `after == 0` — выключено.
+#[derive(Debug)]
+pub struct PropagationThrottle {
+    after: u32,
+    window: f64,
+    seen: std::collections::HashMap<[u8; min_identity::ADDRESS_LEN], ThrottleBucket>,
+}
+
+impl PropagationThrottle {
+    /// `after` отказов в окне `window_secs` секунд ⇒ троттл. `after == 0` —
+    /// выключено.
+    pub fn new(after: u32, window_secs: f64) -> Self {
+        Self {
+            after,
+            window: window_secs,
+            seen: std::collections::HashMap::new(),
+        }
+    }
+
+    pub fn from_config(cfg: &crate::config::PropagationConfig) -> Self {
+        Self::new(cfg.throttle_after_rejects, cfg.throttle_secs as f64)
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.after == 0
+    }
+
+    /// Записать отказ доказанной личности. No-op при выключенном троттле или
+    /// недоказанной личности. Окно скользит: отказ старше окна обнуляет счёт.
+    pub fn record_reject(&mut self, verified_identity: Option<[u8; 64]>, now: f64) {
+        if self.is_disabled() {
+            return;
+        }
+        let Some(core) = core_hash_of(verified_identity) else {
+            return;
+        };
+        if self.seen.len() >= THROTTLE_MAP_CAP && !self.seen.contains_key(&core) {
+            let w = self.window;
+            self.seen.retain(|_, b| now - b.window_start <= w);
+        }
+        let bucket = self.seen.entry(core).or_insert(ThrottleBucket {
+            rejects: 0,
+            window_start: now,
+        });
+        if now - bucket.window_start > self.window {
+            bucket.rejects = 0;
+            bucket.window_start = now;
+        }
+        bucket.rejects = bucket.rejects.saturating_add(1);
+    }
+
+    /// Затроттлена ли личность сейчас: ≥ `after` отказов в живом окне.
+    pub fn is_throttled(&self, verified_identity: Option<[u8; 64]>, now: f64) -> bool {
+        if self.is_disabled() {
+            return false;
+        }
+        let Some(core) = core_hash_of(verified_identity) else {
+            return false;
+        };
+        self.seen
+            .get(&core)
+            .is_some_and(|b| now - b.window_start <= self.window && b.rejects >= self.after)
+    }
 }
 
 /// C-S2 SEC-3: сохранить propagation envelope в очередь opaque (без decrypt'а).
@@ -977,6 +1074,67 @@ mod ingest_policy_tests {
         );
     }
 
+    /// `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): N отказов подряд от одной
+    /// личности → `0xF6`, а по истечении окна троттл снимается. Композиция
+    /// ровно та, что в `node_loop`: ingest-отказ кормит счётчик, следующий
+    /// запрос его читает.
+    #[test]
+    fn throttle_after_n_rejects_then_clears_after_window() {
+        let store = Store::open_in_memory().unwrap();
+        let (bob, dest, _ek) = recipient();
+        let uploader = PrivateIdentity::generate();
+        let vi = Some(uploader.public_bytes());
+        let gate = PropagationGate::from_config(&enforcing_config());
+
+        // after=3, окно 60 с.
+        let mut throttle = PropagationThrottle::new(3, 60.0);
+
+        // Три неоплаченных заливки подряд: каждая отвергается и кормит счётчик.
+        for i in 0..3 {
+            assert!(
+                !throttle.is_throttled(vi, 0.0),
+                "до порога ({i}) ещё не затроттлен"
+            );
+            let envelope = unstamped_envelope(&bob, dest, b"free ride");
+            let ingest =
+                ingest_propagation_envelope(&store, &envelope, 1000, gate.for_uploader(vi));
+            assert!(ingest.reject().is_some(), "неоплаченный конверт отвергнут");
+            throttle.record_reject(vi, 0.0);
+        }
+
+        // Порог достигнут — следующий запрос затроттлен (оба плеча читают это).
+        assert!(throttle.is_throttled(vi, 0.0), "3 отказа в окне ⇒ 0xF6");
+        // Окно истекло — троттл снят.
+        assert!(
+            !throttle.is_throttled(vi, 61.0),
+            "за окном троттл снимается (TTL)"
+        );
+    }
+
+    /// Выключенный троттл и анонимный путь — no-op: `after = 0` не троттлит
+    /// никогда, а без доказанной личности троттлить нечего (аноним сдержан
+    /// штампами и бюджетом).
+    #[test]
+    fn throttle_disabled_and_anonymous_are_noops() {
+        let uploader = PrivateIdentity::generate();
+        let vi = Some(uploader.public_bytes());
+
+        // Выключен (after=0): сколько ни корми — не троттлит.
+        let mut off = PropagationThrottle::new(0, 60.0);
+        assert!(off.is_disabled());
+        for _ in 0..100 {
+            off.record_reject(vi, 0.0);
+        }
+        assert!(!off.is_throttled(vi, 0.0), "after=0 не троттлит никогда");
+
+        // Включён, но личности нет — record и is_throttled оба no-op.
+        let mut on = PropagationThrottle::new(1, 60.0);
+        for _ in 0..100 {
+            on.record_reject(None, 0.0);
+        }
+        assert!(!on.is_throttled(None, 0.0), "аноним не троттлится");
+    }
+
     /// `enforce_stamps = false` — нода без анти-спама. Валидная конфигурация
     /// (и ровно то, что было до `PKT-F10b`), поэтому проверяется явно.
     #[test]
@@ -1082,8 +1240,10 @@ mod upload_verdict_tests {
             UploadReject::from_byte(0xF5),
             Some(UploadReject::InvalidStamp)
         );
-        // `ERROR_THROTTLED` не портирован — механизма нет, и код не принимаем.
-        assert_eq!(UploadReject::from_byte(0xF6), None);
+        // `ERROR_THROTTLED` (`0xF6`) теперь портирован — механизм завёл
+        // `PROP-NO-ADMISSION-NO-THROTTLE`.
+        assert_eq!(UploadReject::Throttled.to_byte(), 0xF6);
+        assert_eq!(UploadReject::from_byte(0xF6), Some(UploadReject::Throttled));
     }
 
     #[test]
@@ -1109,9 +1269,8 @@ mod upload_verdict_tests {
     }
 
     /// Код приёма обязан не совпасть ни с одним кодом таблицы ошибок LXMF —
-    /// включая `ERROR_THROTTLED` (`0xF6`), который у нас не портирован, но
-    /// зарезервирован. Без этой руки «принято» и «придержано» когда-нибудь
-    /// приехали бы одним байтом.
+    /// включая `ERROR_THROTTLED` (`0xF6`), теперь портированный. Без этой руки
+    /// «принято» и «придержано» когда-нибудь приехали бы одним байтом.
     #[test]
     fn the_accept_code_cannot_collide_with_any_lxmf_error_code() {
         for err in [0xF4u8, 0xF5, 0xF6] {
@@ -1120,20 +1279,21 @@ mod upload_verdict_tests {
                 "код приёма занял место кода ошибки LXMF"
             );
         }
-        // И обратно: разбор кода ошибки не должен давать «принято».
+        // `ERROR_THROTTLED` теперь разбирается как отказ, а не «принято».
         assert_eq!(
             UploadVerdict::from_byte(0xF6),
-            None,
-            "непортированный ERROR_THROTTLED обязан остаться неразобранным"
+            Some(UploadVerdict::Rejected(UploadReject::Throttled)),
         );
-        // Наш собственный диапазон тесен (`0x01` приём, `0x02` очередь полна),
-        // и столкновение внутри него читалось бы как «принято» на отказе.
-        // Список — по вариантам енума, а не по литералам: новый отказ обязан
-        // попасть под эту руку сам, без правки теста.
+        // Наш собственный диапазон тесен (`0x01` приём, `0x02` очередь полна,
+        // `0x03` не допущен), и столкновение внутри него читалось бы как
+        // «принято» на отказе. Список — все варианты отказа; новый обязан
+        // попасть под эту руку.
         for reject in [
             UploadReject::QueueFull,
+            UploadReject::NotAdmitted,
             UploadReject::InvalidData,
             UploadReject::InvalidStamp,
+            UploadReject::Throttled,
         ] {
             assert_ne!(
                 PROP_VERDICT_ACCEPTED,
