@@ -362,6 +362,7 @@ pub struct PropagationGate {
     allow_unstamped: Vec<[u8; min_identity::ADDRESS_LEN]>,
     admission: crate::config::PropagationAdmission,
     allowed_uploaders: Vec<[u8; min_identity::ADDRESS_LEN]>,
+    stamp_work: std::sync::Arc<std::sync::Mutex<StampWorkBudget>>,
 }
 
 impl PropagationGate {
@@ -371,7 +372,24 @@ impl PropagationGate {
             allow_unstamped: cfg.allow_unstamped_hashes(),
             admission: cfg.admission,
             allowed_uploaders: cfg.allowed_uploader_hashes(),
+            stamp_work: std::sync::Arc::new(std::sync::Mutex::new(StampWorkBudget::default())),
         }
+    }
+
+    /// Ведро проверок штампа этой ноды
+    /// ([`StampWorkBudget`], `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`).
+    ///
+    /// Живёт в гейте, а не отдельным аргументом трёх путей приёма, по той же
+    /// причине, по которой в гейте живёт допуск: рычаг один на ноду, и три
+    /// его копии разошлись бы. Клон гейта разделяет то же ведро — ядро у ноды
+    /// одно, сколько бы копий политики ни собрали.
+    ///
+    /// Отравленный замок читается через `into_inner`: ведро — счётчик, а не
+    /// инвариант, и падать из-за чужой паники ему не за что.
+    pub fn stamp_work(&self) -> std::sync::MutexGuard<'_, StampWorkBudget> {
+        self.stamp_work
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Пущен ли доказанный ключ. `Open` — всегда; `AllowList` — только из
@@ -421,6 +439,139 @@ fn core_hash_of(verified_identity: Option<[u8; 64]>) -> Option<[u8; min_identity
     verified_identity
         .and_then(|pk| min_identity::PublicIdentity::from_bytes(&pk).ok())
         .map(|id| id.hash())
+}
+
+/// Доля ОДНОГО ядра, которую нода готова отдать проверке чужой, ещё не
+/// подтверждённой работы. Знаменатель, а не проценты: величина смысловая —
+/// «одна шестнадцатая ядра», и в этом виде она читается на любой машине.
+const STAMP_WORK_CPU_SHARE_DENOM: f64 = 16.0;
+
+/// Номинальная цена одной проверки envelope-штампа, мс — **замер, не оценка**.
+///
+/// `tests/envelope_stamp_cost_asymmetry.rs` (release, N=200, конверт 90 Б):
+/// p50 = **1.20 мс** на машине этой правки, **3.02 мс** на машине, снявшей
+/// строку. Берётся БОЛЬШЕЕ из двух: заниженный номинал даёт завышенную
+/// ставку, то есть ошибку в сторону атакующего.
+const STAMP_CHECK_NOMINAL_MS: f64 = 3.0;
+
+/// `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: ставка ведра — сколько
+/// проверок штампа нода готова посчитать в секунду. `1000 мс / доля ядра /
+/// цена одной проверки` ≈ 20.8 шт/с.
+pub const STAMP_WORK_CHECKS_PER_SEC: f64 =
+    1000.0 / STAMP_WORK_CPU_SHARE_DENOM / STAMP_CHECK_NOMINAL_MS;
+
+/// Ёмкость ведра, в секундах ставки (≈62 проверки). Якорь — пачка заливок
+/// после реконнекта: клиент, простоявший офлайн, заливает накопленное
+/// всплеском, и ставка без burst'а растянула бы его на минуты.
+pub const STAMP_WORK_BURST_SECS: f64 = 3.0;
+
+/// `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: token bucket на **число
+/// проверок envelope-штампа**, а не на байты.
+///
+/// # Что именно лечится
+///
+/// Проверка штампа считает 256 000-байтный workblock **до** того, как станет
+/// известно, платил ли отправитель ([`crate::stamp::validate_envelope_stamp`]),
+/// и стоимость не зависит от размера конверта — тело сворачивается в 32 байта.
+/// Значит 90 байт мусора от анонима стоят ноде целую проверку: асимметрия
+/// PoW, ради которой штамп и заводился, против НЕПЛАТИВШЕГО развёрнута.
+/// Замер: 160 конвертов мусора — 160 workblock'ов, 183 мс ядра
+/// (`tests/envelope_stamp_work_budget.rs`).
+///
+/// Дешёвого полного лечения нет и быть не может: пока вердикт выносится
+/// после работы, цену ОДНОЙ проверки не срезать. Ограничить можно только
+/// **частоту**, и ведро ограничивает её так, что поток любой длины покупает
+/// не больше всплеска.
+///
+/// # Почему ведро, а не ключ по источнику
+///
+/// Ключ по адресу источника дешевле, но деградирует под ротацией — граница,
+/// уже поданная `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`: на
+/// `auto_iface` адрес выбирает атакующий. Ведро глобальное именно потому,
+/// что защищает ресурс, которого у ноды один — ядро.
+///
+/// # Цена лечения, названная честно
+///
+/// Под потоком честная анонимная заливка получает `0xF6`
+/// ([`UploadReject::Throttled`], «частишь, попробуй позже») вместо приёма.
+/// Это отказ, а не потеря: код терминальным не является, повтор законен.
+/// Впущенный оператором загружающий (`allow_unstamped_from`) не платит вовсе
+/// и ведра не касается — `must_pay` для него `false`.
+///
+/// `per_sec == 0.0` — ставка снята ([`Self::unlimited`]): контрфактная рука
+/// замера и аварийный тумблер, тем же приёмом, что у
+/// [`crate::resource_budget::GlobalRxBudget`].
+#[derive(Debug, Clone, Copy)]
+pub struct StampWorkBudget {
+    tokens: f64,
+    per_sec: f64,
+    cap: f64,
+    /// `None` — ведро ещё не видело часов: первая заливка задаёт отсчёт.
+    last_ms: Option<i64>,
+    refused: u64,
+}
+
+impl Default for StampWorkBudget {
+    fn default() -> Self {
+        Self::new(STAMP_WORK_CHECKS_PER_SEC, STAMP_WORK_BURST_SECS)
+    }
+}
+
+impl StampWorkBudget {
+    /// Ведро со ставкой `per_sec` проверок/с и ёмкостью `burst_secs` секунд
+    /// этой ставки. Стартует полным — узел загружается готовым впитать пачку.
+    pub fn new(per_sec: f64, burst_secs: f64) -> Self {
+        let cap = per_sec * burst_secs;
+        Self {
+            tokens: cap,
+            per_sec,
+            cap,
+            last_ms: None,
+            refused: 0,
+        }
+    }
+
+    /// Ведро снято: проверка штампа считается всегда.
+    pub fn unlimited() -> Self {
+        Self::new(0.0, 0.0)
+    }
+
+    pub fn is_unlimited(&self) -> bool {
+        self.per_sec == 0.0
+    }
+
+    /// Взять право посчитать ОДИН workblock. `false` ⇒ права нет, и вызывающий
+    /// обязан отказать ДО работы, иначе ведро бессмысленно.
+    ///
+    /// Часы здесь — `unix_ms` вызывающего, то есть НЕ монотонные: шаг назад
+    /// пополнения не даёт (`max(0)`), а не отматывает ведро.
+    pub fn try_spend(&mut self, now_ms: i64) -> bool {
+        if self.is_unlimited() {
+            return true;
+        }
+        let last = *self.last_ms.get_or_insert(now_ms);
+        let elapsed_secs = (now_ms - last).max(0) as f64 / 1000.0;
+        self.last_ms = Some(now_ms);
+        self.tokens = (self.tokens + elapsed_secs * self.per_sec).min(self.cap);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            return true;
+        }
+        self.refused = self.refused.saturating_add(1);
+        false
+    }
+
+    /// Сколько проверок ведро отвергло за свою жизнь. Счётчик рассмотренного:
+    /// ноль отказов при живом ведре значит «потока не было», а не «ведро
+    /// не работает», — и различить это можно только этим числом.
+    pub fn refused(&self) -> u64 {
+        self.refused
+    }
+
+    /// Остаток права, в проверках.
+    pub fn tokens(&self) -> f64 {
+        self.tokens
+    }
 }
 
 /// Ёмкость карты троттла: за ней при вставке новой личности выметаются
@@ -522,11 +673,17 @@ impl PropagationThrottle {
 /// Порядок проверок — от дешёвых к дорогим: разбор заголовка (микросекунды) →
 /// оплата (один workblock, единицы мс) → запись. Обратный порядок дал бы
 /// бесплатный CPU-DoS: заставить ноду считать PoW-проверку мусора.
+///
+/// `work` — ведро [`StampWorkBudget`]: порядок «дешёвое раньше дорогого»
+/// сам по себе бесплатного CPU-DoS не закрывает, потому что дорогое всё
+/// равно считается на КАЖДОМ конверте, который дошёл до оплаты
+/// (`ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`).
 pub fn ingest_propagation_envelope(
     store: &Store,
     envelope_bytes: &[u8],
     now_ms: i64,
     policy: IngestPolicy,
+    work: &mut StampWorkBudget,
 ) -> IngestOutcome {
     use min_crypto::propagation::parse_envelope_outer;
     use sha2::{Digest, Sha256};
@@ -570,14 +727,28 @@ pub fn ingest_propagation_envelope(
 
     // Оплата требуется, только если оператор не впустил этого загружающего.
     let must_pay = policy.enforce_stamps && !policy.uploader_allowed_unstamped;
-    if must_pay && !crate::stamp::validate_envelope_stamp(envelope_bytes, policy.stamp_cost) {
-        tracing::warn!(
-            version = outer.version,
-            stamped = outer.stamp.is_some(),
-            cost = policy.stamp_cost,
-            "propagation ingest: конверт без валидного envelope-штампа — drop (PKT-F10b)"
-        );
-        return IngestOutcome::Rejected(UploadReject::InvalidStamp);
+    if must_pay {
+        // `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: право посчитать
+        // workblock берётся ДО самого workblock'а. Иначе порядок «дешёвое
+        // раньше дорогого» защищает только от повторов: у свежего мусора
+        // свой хеш, дедуп его пропускает, и дорогое считается на каждом.
+        if !work.try_spend(now_ms) {
+            tracing::warn!(
+                refused = work.refused(),
+                per_sec = STAMP_WORK_CHECKS_PER_SEC,
+                "propagation ingest: бюджет проверок штампа исчерпан — 0xF6 до работы"
+            );
+            return IngestOutcome::Rejected(UploadReject::Throttled);
+        }
+        if !crate::stamp::validate_envelope_stamp(envelope_bytes, policy.stamp_cost) {
+            tracing::warn!(
+                version = outer.version,
+                stamped = outer.stamp.is_some(),
+                cost = policy.stamp_cost,
+                "propagation ingest: конверт без валидного envelope-штампа — drop (PKT-F10b)"
+            );
+            return IngestOutcome::Rejected(UploadReject::InvalidStamp);
+        }
     }
 
     let stored = match store.propagation_store(&tid, &outer.dest_hash, envelope_bytes, now_ms, None)
@@ -871,7 +1042,13 @@ mod ingest_policy_tests {
         let gate = PropagationGate::from_config(&enforcing_config());
 
         assert_eq!(
-            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                gate.anonymous(),
+                &mut StampWorkBudget::unlimited()
+            ),
             IngestOutcome::Rejected(UploadReject::InvalidStamp),
             "ver=3 от незнакомца = вход без оплаты, и причина названа"
         );
@@ -886,7 +1063,13 @@ mod ingest_policy_tests {
         let gate = PropagationGate::from_config(&enforcing_config());
 
         assert_eq!(
-            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                gate.anonymous(),
+                &mut StampWorkBudget::unlimited()
+            ),
             IngestOutcome::Stored
         );
         let q = store.propagation_list_for_dest(&dest).unwrap();
@@ -920,7 +1103,13 @@ mod ingest_policy_tests {
         });
 
         assert_eq!(
-            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                gate.anonymous(),
+                &mut StampWorkBudget::unlimited()
+            ),
             IngestOutcome::Rejected(UploadReject::QueueFull),
             "конверта в очереди нет — значит и `Stored` быть не может"
         );
@@ -944,7 +1133,13 @@ mod ingest_policy_tests {
         });
 
         assert_eq!(
-            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                gate.anonymous(),
+                &mut StampWorkBudget::unlimited()
+            ),
             IngestOutcome::Stored
         );
         assert_eq!(store.propagation_list_for_dest(&dest).unwrap().len(), 1);
@@ -964,7 +1159,13 @@ mod ingest_policy_tests {
         });
 
         assert_eq!(
-            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                gate.anonymous(),
+                &mut StampWorkBudget::unlimited()
+            ),
             IngestOutcome::Rejected(UploadReject::InvalidStamp)
         );
     }
@@ -988,7 +1189,13 @@ mod ingest_policy_tests {
         });
 
         assert_eq!(
-            ingest_propagation_envelope(&store, &envelope, 1000, gate.for_uploader(Some(pubkey64))),
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                gate.for_uploader(Some(pubkey64)),
+                &mut StampWorkBudget::unlimited()
+            ),
             IngestOutcome::Stored,
             "впущенный оператором грузит без работы"
         );
@@ -1011,7 +1218,8 @@ mod ingest_policy_tests {
                 &store,
                 &envelope,
                 1000,
-                gate.for_uploader(Some(stranger.public_bytes()))
+                gate.for_uploader(Some(stranger.public_bytes())),
+                &mut StampWorkBudget::unlimited(),
             ),
             IngestOutcome::Rejected(UploadReject::InvalidStamp)
         );
@@ -1044,7 +1252,8 @@ mod ingest_policy_tests {
                 &store_open,
                 &envelope,
                 1000,
-                open.for_uploader(Some(stranger.public_bytes()))
+                open.for_uploader(Some(stranger.public_bytes())),
+                &mut StampWorkBudget::unlimited(),
             ),
             IngestOutcome::Stored,
             "Open пускает всех — оплаченный конверт незнакомца сохранён"
@@ -1061,14 +1270,21 @@ mod ingest_policy_tests {
                 &store_priv,
                 &envelope,
                 1000,
-                private.for_uploader(Some(stranger.public_bytes()))
+                private.for_uploader(Some(stranger.public_bytes())),
+                &mut StampWorkBudget::unlimited(),
             ),
             IngestOutcome::Rejected(UploadReject::NotAdmitted),
             "приватная нода не пускает незнакомца, хотя конверт оплачен"
         );
         // Анонимный путь (Link'а нет ⇒ личности нет) — тоже не допущен.
         assert_eq!(
-            ingest_propagation_envelope(&store_priv, &envelope, 1000, private.anonymous()),
+            ingest_propagation_envelope(
+                &store_priv,
+                &envelope,
+                1000,
+                private.anonymous(),
+                &mut StampWorkBudget::unlimited()
+            ),
             IngestOutcome::Rejected(UploadReject::NotAdmitted),
             "приватная нода не пускает анонима"
         );
@@ -1078,7 +1294,8 @@ mod ingest_policy_tests {
                 &store_priv,
                 &envelope,
                 1000,
-                private.for_uploader(Some(member.public_bytes()))
+                private.for_uploader(Some(member.public_bytes())),
+                &mut StampWorkBudget::unlimited(),
             ),
             IngestOutcome::Stored,
             "член списка проходит допуск"
@@ -1111,8 +1328,13 @@ mod ingest_policy_tests {
                 "до порога ({i}) ещё не затроттлен"
             );
             let envelope = unstamped_envelope(&bob, dest, b"free ride");
-            let ingest =
-                ingest_propagation_envelope(&store, &envelope, 1000, gate.for_uploader(vi));
+            let ingest = ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                gate.for_uploader(vi),
+                &mut StampWorkBudget::unlimited(),
+            );
             assert!(ingest.reject().is_some(), "неоплаченный конверт отвергнут");
             throttle.record_reject(vi, 0.0);
         }
@@ -1163,7 +1385,13 @@ mod ingest_policy_tests {
         });
 
         assert_eq!(
-            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                gate.anonymous(),
+                &mut StampWorkBudget::unlimited()
+            ),
             IngestOutcome::Stored
         );
     }
@@ -1184,7 +1412,13 @@ mod ingest_policy_tests {
 
         for i in 0..5u8 {
             let envelope = unstamped_envelope(&bob, dest, &[b'a' + i; 32]);
-            ingest_propagation_envelope(&store, &envelope, 1000 + i as i64, gate.anonymous());
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000 + i as i64,
+                gate.anonymous(),
+                &mut StampWorkBudget::unlimited(),
+            );
         }
 
         let total: i64 = store
@@ -1214,10 +1448,22 @@ mod ingest_policy_tests {
         let gate = PropagationGate::from_config(&enforcing_config());
 
         assert_eq!(
-            ingest_propagation_envelope(&store, &envelope, 1000, gate.anonymous()),
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                gate.anonymous(),
+                &mut StampWorkBudget::unlimited()
+            ),
             IngestOutcome::Stored
         );
-        let second = ingest_propagation_envelope(&store, &envelope, 1001, gate.anonymous());
+        let second = ingest_propagation_envelope(
+            &store,
+            &envelope,
+            1001,
+            gate.anonymous(),
+            &mut StampWorkBudget::unlimited(),
+        );
         assert_eq!(second, IngestOutcome::Duplicate);
         assert!(second.accepted(), "дубликат принят, а не отвергнут");
         assert_eq!(second.reject(), None, "дубликату отказывать не за что");
@@ -1231,7 +1477,13 @@ mod ingest_policy_tests {
         let store = Store::open_in_memory().unwrap();
         let gate = PropagationGate::from_config(&enforcing_config());
         assert_eq!(
-            ingest_propagation_envelope(&store, &[0xC0, 0x00, 0x01], 1000, gate.anonymous()),
+            ingest_propagation_envelope(
+                &store,
+                &[0xC0, 0x00, 0x01],
+                1000,
+                gate.anonymous(),
+                &mut StampWorkBudget::unlimited()
+            ),
             IngestOutcome::Rejected(UploadReject::InvalidData)
         );
     }

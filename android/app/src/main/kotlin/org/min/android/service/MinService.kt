@@ -19,8 +19,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -55,8 +56,11 @@ class MinService : Service() {
 
     private lateinit var nodeApi: NodeApi
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val _events = MutableSharedFlow<NodeEvent>(replay = 0, extraBufferCapacity = 256)
-    private val events = _events.asSharedFlow()
+    // GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND (Kotlin-половина): раньше здесь
+    // стоял голый MutableSharedFlow(replay = 0) — без подписчика эмиты молча
+    // пропадали, а подписчика нет всё время, пока Activity в onStop.
+    private val eventFanout = EventFanout<NodeEvent>(EVENT_BACKLOG_CAPACITY)
+    private val events = eventFanout.flow
     private val peers = mutableSetOf<String>()
     private val missed = MissedTracker()
 
@@ -339,7 +343,7 @@ class MinService : Service() {
                 else -> {}
             }
             updateNotification()
-            _events.emit(ev)
+            eventFanout.emit(ev)
         }
         return false
     }
@@ -710,5 +714,79 @@ class MinService : Service() {
         // MSGR-NOTIFY N2: single-sender deep-link → конкретный чат.
         const val EXTRA_OPEN_CHAT_HASH = "open_chat_hash"
         const val EXTRA_OPEN_CHAT_NAME = "open_chat_name"
+
+        // GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND: сколько событий держим,
+        // пока подписчика нет. Совпадает с extraBufferCapacity живого потока —
+        // второго порога заводить не за что.
+        internal const val EVENT_BACKLOG_CAPACITY = 256
+    }
+}
+
+/**
+ * Fan-out узловых событий с парковкой на время, пока подписчиков нет.
+ *
+ * `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND` (Kotlin-половина): состав группы
+ * в UI собирается только из событий (`GroupMemberAdded`/`GroupMemberRemoved` →
+ * [org.min.android.GroupReducer] → `GroupStore`), а `MainActivity.onStop`
+ * снимает биндер, и подписчика у потока не остаётся вовсе. При `replay = 0`
+ * `SharedFlow` в этот момент выбрасывает эмиты молча (замер:
+ * `EventFanoutTest.rawSharedFlowWithoutSubscriberLosesEverything` — 3 эмита,
+ * 0 доставлено). Парковка держит их до возвращения подписчика.
+ *
+ * Порядок в [emit] — «сначала припарковать, потом слить», а не «проверить
+ * подписчика → эмитить»: подписчик, появившийся между проверкой и `emit`,
+ * заберёт событие своим [onSubscription], и потери в гонке нет.
+ *
+ * Очередь ограничена [backlogCapacity] с вытеснением САМОГО СТАРОГО:
+ * неограниченная парковка в FGS — это рост на сутки фона. Сколько выброшено,
+ * считает [dropped]: молчаливый ноль неотличим от «ничего не терялось».
+ *
+ * Рустовая половина находки (переполнение `EVENTS_BUFFER` в
+ * `min-node/src/node/event_sink.rs`) и отсутствие авторитетного снимка
+ * членства в FFI этим НЕ закрыты — см. строку бэклога.
+ */
+internal class EventFanout<T>(private val backlogCapacity: Int) {
+
+    // Живой буфер и парковка — про одно и то же «сколько событий держим»,
+    // поэтому один порог, а не литерал рядом с константой.
+    private val shared = MutableSharedFlow<T>(replay = 0, extraBufferCapacity = backlogCapacity)
+    private val parkedLock = Mutex()
+    private val parked = ArrayDeque<T>()
+
+    /** Сколько событий вытеснено переполнением парковки. */
+    @Volatile
+    var dropped: Int = 0
+        private set
+
+    /** Поток для подписчиков: на подписке первым делом отдаёт парковку. */
+    val flow: SharedFlow<T> = shared.onSubscription {
+        takeParked().forEach { emit(it) }
+    }
+
+    /** Опубликовать событие: парковка, затем слив, если есть кому. */
+    suspend fun emit(event: T) {
+        parkedLock.withLock {
+            if (parked.size >= backlogCapacity) {
+                parked.removeFirst()
+                dropped++
+            }
+            parked.addLast(event)
+        }
+        if (shared.subscriptionCount.value > 0) {
+            takeParked().forEach { shared.emit(it) }
+        }
+    }
+
+    /** Число событий, ждущих подписчика (диагностика и тесты). */
+    suspend fun parkedCount(): Int = parkedLock.withLock { parked.size }
+
+    private suspend fun takeParked(): List<T> = parkedLock.withLock {
+        if (parked.isEmpty()) {
+            emptyList()
+        } else {
+            val batch = parked.toList()
+            parked.clear()
+            batch
+        }
     }
 }

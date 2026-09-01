@@ -12,6 +12,8 @@ pub(crate) struct MinFields {
     pub(crate) reply_quote: Option<String>,
     pub(crate) image: Option<(String, Vec<u8>)>,
     pub(crate) files: Vec<(String, Vec<u8>)>,
+    /// Сколько вложений отправитель приложил, а разбор не отдал.
+    pub(crate) attachments_dropped: u32,
     /// MSGR-DELIVERY: хэш подтверждаемого сообщения (`min:ack`).
     pub(crate) delivery_ack: Option<[u8; DELIVERY_ACK_LEN]>,
     pub(crate) read_to: Option<f64>,
@@ -114,12 +116,20 @@ pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
             out = MinFields {
                 image: out.image,
                 files: out.files,
+                attachments_dropped: out.attachments_dropped,
                 ..extract_min_fields(slice)
             };
         } else if key == u64::from(FIELD_IMAGE) {
-            out.image = parse_image_field(slice);
+            // Поле 0x06 на проводе было; ничего не отдали ⇒ это потеря, а не
+            // «картинки не приложили». См. `MinFields::attachments_dropped`.
+            match parse_image_field(slice) {
+                Some(image) => out.image = Some(image),
+                None => out.attachments_dropped += 1,
+            }
         } else if key == u64::from(FIELD_FILE_ATTACHMENTS) {
-            out.files = parse_files_field(slice);
+            let ParsedFiles { files, dropped } = parse_files_field(slice);
+            out.files = files;
+            out.attachments_dropped += dropped;
         }
     }
     out
@@ -137,30 +147,49 @@ pub(crate) fn parse_image_field(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
     Some((String::from_utf8(itype).ok()?, idata))
 }
 
+/// Разбор `fields[0x05]` (RORO): что доехало и сколько записей **не**
+/// доехало. Второе поле существует затем, чтобы отказ был выразим —
+/// см. [`LxmfMessage::attachments_dropped`].
+pub(crate) struct ParsedFiles {
+    pub(crate) files: Vec<(String, Vec<u8>)>,
+    pub(crate) dropped: u32,
+}
+
 /// `fields[0x05]` = `[[fname:str, bytes], …]` → `Vec<(fname, bytes)>`.
 /// Толерантно: битый элемент прерывает разбор (возвращаем собранное).
-pub(crate) fn parse_files_field(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut out = Vec::new();
+/// Прерванный хвост при этом **сосчитан**: раньше вложение за капом
+/// [`MAX_BIN_OR_STR_BYTES`] исчезало без единого следа.
+pub(crate) fn parse_files_field(bytes: &[u8]) -> ParsedFiles {
+    let mut files = Vec::new();
     let mut c = Cursor::new(bytes);
     let Ok(n) = rmp::decode::read_array_len(&mut c) else {
-        return out;
+        // Заголовок массива не читается ⇒ сколько записей приложил
+        // отправитель, неизвестно; но поле 0x05 на проводе было, то есть
+        // приложил хотя бы одну.
+        return ParsedFiles { files, dropped: 1 };
+    };
+    // `files.len() <= n` по построению (не более одного push за итерацию),
+    // поэтому разность — это ровно объявленный, но не отданный хвост.
+    let give_up = |files: Vec<(String, Vec<u8>)>| {
+        let dropped = n - files.len() as u32;
+        ParsedFiles { files, dropped }
     };
     for _ in 0..n {
         if rmp::decode::read_array_len(&mut c).ok() != Some(2) {
-            return out;
+            return give_up(files);
         }
         let Ok(name) = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES) else {
-            return out;
+            return give_up(files);
         };
         let Ok(data) = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES) else {
-            return out;
+            return give_up(files);
         };
         let Ok(name) = String::from_utf8(name) else {
-            return out;
+            return give_up(files);
         };
-        out.push((name, data));
+        files.push((name, data));
     }
-    out
+    ParsedFiles { files, dropped: 0 }
 }
 
 /// Прочитать длину map-маркера (`fixmap`/`map16`/`map32`), продвинув
@@ -198,6 +227,15 @@ pub(crate) fn extract_min_fields(bytes: &[u8]) -> MinFields {
         let Some(val) = bytes.get(start..end) else {
             return out;
         };
+        if key == MIN_PAD_KEY.as_bytes() {
+            // `META-PADDING-POLICY`: набивка — добор длины кадра, а не поле;
+            // читать в ней нечего. Ветка стоит ЯВНО, чтобы «ключ не
+            // разбирается» было решением, а не пропуском: пропуск здесь
+            // молчалив по построению (сообщение разберётся, поля просто не
+            // будет), и ровно на это стоит
+            // `every_min_key_is_both_written_and_read`.
+            continue;
+        }
         if key == MIN_TTL_KEY.as_bytes() {
             out.ttl_secs = parse_uint_slice(val)
                 .and_then(|v| u32::try_from(v).ok())

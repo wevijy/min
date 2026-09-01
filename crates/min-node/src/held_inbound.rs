@@ -79,6 +79,68 @@ pub const MAX_HELD_WIRE: usize = 8 * 1024;
 /// сценой, ради которой очередь заведена.
 pub const MAX_HELD_BYTES: usize = 1024 * 1024;
 
+/// `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE`: доля карты, доступная
+/// отправителям, чей адрес мы **не видели ни в одной визитке**.
+///
+/// # Зачем доля, а не общий потолок
+///
+/// Ключ карты — `lxmf.source_hash`, прочитанный из wire'а, чью подпись
+/// проверить не удалось (именно поэтому и придерживаем). Значит ключ выбирает
+/// **отправитель**, и цена подделки нулевая: замер
+/// (`tests/held_inbound_forged_source_flood.rs`) — **64 различных ключа карты
+/// от ОДНОГО ключа атакующего**, 64 пакетами, без единой пересчитанной
+/// подписи; хватает знать наш адрес, а он в каждой визитке. После этого
+/// карта полна на `HELD_INBOUND_TTL` = 480 с, и лог узла сам называет цену:
+/// «входящее НЕ придержано — сообщение ПОТЕРЯНО».
+///
+/// # Что доля защищает, а что нет — честно
+///
+/// Различитель здесь ровно один и он дешёвый: **есть ли у нас путь к этому
+/// адресу**, то есть слышали ли мы его визитку. Подделать это дороже, чем
+/// подделать `source_hash`: визитка проверяется подписью и ограничена
+/// `PER_ORIGINATOR_ANNOUNCE_CAPACITY`, тогда как `source_hash` — просто байты
+/// в пакете.
+///
+/// Отправитель, чей адрес нам **вовсе неизвестен**, этой долей не защищён, и
+/// защищён быть не может: от анонима его не отличает ничто. Строка лечится
+/// в той части, в какой лечится, — поток подделанных `source_hash` больше не
+/// съедает слоты тех, чью визитку мы слышали.
+pub const MAX_HELD_UNKNOWN_SENDERS: usize = 48;
+
+/// Та же доля для байтового бюджета.
+///
+/// Одних слотов мало: `hold` проверяет байты ПЕРВЫМ, и на Resource-плече
+/// (тело до [`MAX_HELD_WIRE`]) 128 сообщений выбирают весь
+/// [`MAX_HELD_BYTES`] раньше, чем кончатся 64 слота. Разделять поэтому надо
+/// обе оси, иначе вторая обходит первую.
+pub const MAX_HELD_UNKNOWN_BYTES: usize = MAX_HELD_BYTES / 4 * 3;
+
+/// Известен ли нам адрес отправителя — то есть слышали ли мы его визитку.
+///
+/// Отдельный тип, а не `bool`: у вызывающего рядом стоят другие булевы флаги
+/// («придержать», «проверен»), и перепутанный аргумент компилятор не поймал
+/// бы (`feedback_guardrail_watches_wrong_pair` — страж, привязанный не к той
+/// половине).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SenderKnowledge {
+    /// Путь к адресу есть: визитку этого отправителя мы слышали и проверили.
+    /// Не значит «проверен» — PQ-бандла у нас всё ещё нет, потому и держим.
+    PathKnown,
+    /// Об адресе не известно ничего. Ровно тот случай, в котором ключ карты
+    /// выбирает отправитель.
+    Unknown,
+}
+
+impl SenderKnowledge {
+    /// Потолки, действующие для этого отправителя: `(отправителей, байт)`.
+    fn caps(self) -> (usize, usize) {
+        match self {
+            SenderKnowledge::PathKnown => (MAX_HELD_SENDERS, MAX_HELD_BYTES),
+            SenderKnowledge::Unknown => (MAX_HELD_UNKNOWN_SENDERS, MAX_HELD_UNKNOWN_BYTES),
+        }
+    }
+}
+
 /// Что стало с попыткой придержать. Отличать отказы обязательно: «полна
 /// очередь этого отправителя» и «полна карта отправителей» лечатся разным, а
 /// одним счётчиком неразличимы (`QUEUE-1`).
@@ -120,11 +182,21 @@ impl HeldInbound {
     /// ни на уровне карты. Вытеснение меняло бы уже принятое в работу
     /// сообщение на ещё не принятое, и под потоком незнакомцев приём вырождался
     /// бы в «доходит только последнее».
-    pub fn hold(&mut self, sender: [u8; ADDRESS_LEN], wire: Vec<u8>, now: Instant) -> HoldOutcome {
+    pub fn hold(
+        &mut self,
+        sender: [u8; ADDRESS_LEN],
+        wire: Vec<u8>,
+        now: Instant,
+        known: SenderKnowledge,
+    ) -> HoldOutcome {
+        // `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE`: потолки — не одни на всех.
+        // Ключ карты выбирает отправитель, поэтому тому, о чьём адресе не
+        // известно ничего, доступна лишь ДОЛЯ обеих осей.
+        let (sender_cap, byte_cap) = known.caps();
         if wire.len() > MAX_HELD_WIRE {
             return HoldOutcome::RefusedTooBig;
         }
-        if self.bytes() + wire.len() > MAX_HELD_BYTES {
+        if self.bytes() + wire.len() > byte_cap {
             return HoldOutcome::RefusedBytes;
         }
         match self.by_sender.get_mut(&sender) {
@@ -136,7 +208,7 @@ impl HeldInbound {
                 HoldOutcome::Held
             }
             None => {
-                if self.by_sender.len() >= MAX_HELD_SENDERS {
+                if self.by_sender.len() >= sender_cap {
                     return HoldOutcome::RefusedSenders;
                 }
                 self.by_sender.insert(
@@ -299,11 +371,11 @@ mod tests {
         let mut held = HeldInbound::default();
         let t0 = Instant::now();
         assert_eq!(
-            held.hold(addr(1), b"welcome".to_vec(), t0),
+            held.hold(addr(1), b"welcome".to_vec(), t0, SenderKnowledge::Unknown),
             HoldOutcome::Held
         );
         assert_eq!(
-            held.hold(addr(1), b"app-msg".to_vec(), t0),
+            held.hold(addr(1), b"app-msg".to_vec(), t0, SenderKnowledge::Unknown),
             HoldOutcome::Held
         );
         assert_eq!(
@@ -377,12 +449,15 @@ mod tests {
         let t0 = Instant::now();
         for i in 0..MAX_HELD_PER_SENDER {
             assert_eq!(
-                held.hold(addr(1), vec![i as u8], t0),
+                held.hold(addr(1), vec![i as u8], t0, SenderKnowledge::Unknown),
                 HoldOutcome::Held,
                 "залп отправителя обязан влезать целиком"
             );
         }
-        assert_eq!(held.hold(addr(1), vec![99], t0), HoldOutcome::RefusedDepth);
+        assert_eq!(
+            held.hold(addr(1), vec![99], t0, SenderKnowledge::Unknown),
+            HoldOutcome::RefusedDepth
+        );
         let taken = held.take(&addr(1));
         assert_eq!(taken.len(), MAX_HELD_PER_SENDER);
         assert_eq!(taken[0], vec![0], "отказ не тронул уже придержанное");
@@ -391,19 +466,25 @@ mod tests {
     /// Контрольная рука к потолку отправителей: он обязан отказывать НОВОМУ,
     /// но не тому, кто уже в карте, — иначе «карта полна» читалось бы как
     /// «приём умер целиком».
+    ///
+    /// Плечо `PathKnown` — это потолок КАРТЫ целиком; долю неизвестных
+    /// проверяет `tests/held_inbound_forged_source_flood.rs`.
     #[test]
     fn the_sender_cap_refuses_a_newcomer_but_not_a_held_one() {
         let mut held = HeldInbound::default();
         let t0 = Instant::now();
         for i in 0..MAX_HELD_SENDERS {
-            assert_eq!(held.hold(addr(i as u8), vec![0], t0), HoldOutcome::Held);
+            assert_eq!(
+                held.hold(addr(i as u8), vec![0], t0, SenderKnowledge::PathKnown),
+                HoldOutcome::Held
+            );
         }
         assert_eq!(
-            held.hold(addr(200), vec![0], t0),
+            held.hold(addr(200), vec![0], t0, SenderKnowledge::PathKnown),
             HoldOutcome::RefusedSenders
         );
         assert_eq!(
-            held.hold(addr(0), vec![1], t0),
+            held.hold(addr(0), vec![1], t0, SenderKnowledge::PathKnown),
             HoldOutcome::Held,
             "уже придержанный отправитель не должен упираться в потолок КАРТЫ"
         );
@@ -411,26 +492,35 @@ mod tests {
     }
 
     /// Тот самый тупик: незнакомец, который так и не показал визитку, держал
-    /// слот до конца процесса. Шестьдесят четыре таких — и приём переставал
-    /// придерживать что-либо от новых собеседников НАВСЕГДА.
+    /// слот до конца процесса. Достаточно занять долю незнакомцев — и приём
+    /// переставал придерживать что-либо от новых собеседников НАВСЕГДА.
+    ///
+    /// Рука мерит именно долю неизвестных: доля и есть то, что забивает поток
+    /// с подделанным `source_hash`, а срок годности — единственное, что её
+    /// освобождает.
     #[test]
     fn a_sender_who_never_shows_up_stops_holding_the_slot() {
         let mut held = HeldInbound::default();
         let t0 = Instant::now();
-        for i in 0..MAX_HELD_SENDERS {
-            held.hold(addr(i as u8), vec![0], t0);
+        for i in 0..MAX_HELD_UNKNOWN_SENDERS {
+            held.hold(addr(i as u8), vec![0], t0, SenderKnowledge::Unknown);
         }
         assert_eq!(
-            held.hold(addr(200), vec![0], t0),
+            held.hold(addr(200), vec![0], t0, SenderKnowledge::Unknown),
             HoldOutcome::RefusedSenders,
-            "контроль: до срока годности карта действительно полна"
+            "контроль: до срока годности доля незнакомцев действительно полна"
         );
 
         let expired = held.expire(t0 + HELD_INBOUND_TTL, HELD_INBOUND_TTL);
-        assert_eq!(expired.len(), MAX_HELD_SENDERS);
+        assert_eq!(expired.len(), MAX_HELD_UNKNOWN_SENDERS);
         assert!(held.is_empty());
         assert_eq!(
-            held.hold(addr(200), vec![0], t0 + HELD_INBOUND_TTL),
+            held.hold(
+                addr(200),
+                vec![0],
+                t0 + HELD_INBOUND_TTL,
+                SenderKnowledge::Unknown
+            ),
             HoldOutcome::Held,
             "после срока годности приём обязан снова придерживать"
         );
@@ -442,9 +532,9 @@ mod tests {
     fn the_deadline_is_measured_from_the_first_message_not_the_last() {
         let mut held = HeldInbound::default();
         let t0 = Instant::now();
-        held.hold(addr(1), vec![0], t0);
+        held.hold(addr(1), vec![0], t0, SenderKnowledge::Unknown);
         let late = t0 + HELD_INBOUND_TTL - Duration::from_secs(1);
-        held.hold(addr(1), vec![1], late);
+        held.hold(addr(1), vec![1], late, SenderKnowledge::Unknown);
         assert!(
             held.expire(late, HELD_INBOUND_TTL).is_empty(),
             "контроль: до срока ничего не выбрасывается"
@@ -466,21 +556,34 @@ mod tests {
         let mut held = HeldInbound::default();
         let t0 = Instant::now();
         assert_eq!(
-            held.hold(addr(1), vec![0u8; MAX_HELD_WIRE + 1], t0),
+            held.hold(
+                addr(1),
+                vec![0u8; MAX_HELD_WIRE + 1],
+                t0,
+                SenderKnowledge::Unknown
+            ),
             HoldOutcome::RefusedTooBig
         );
         assert!(held.is_empty());
         // Контроль: ровно потолок — влезает. Иначе тест мерил бы «не держим
         // ничего», а не «не держим вложения».
         assert_eq!(
-            held.hold(addr(1), vec![0u8; MAX_HELD_WIRE], t0),
+            held.hold(
+                addr(1),
+                vec![0u8; MAX_HELD_WIRE],
+                t0,
+                SenderKnowledge::Unknown
+            ),
             HoldOutcome::Held
         );
         assert_eq!(held.bytes(), MAX_HELD_WIRE);
     }
 
-    /// Поштучного потолка мало: `MAX_HELD_WIRE × 64 × 8` = 4 МБ, и все четыре
-    /// занимает поток незнакомцев.
+    /// Поштучного потолка мало: `MAX_HELD_WIRE × 64 × 8` = 4 МБ заявки против
+    /// мегабайта бюджета.
+    ///
+    /// Плечо `PathKnown` — бюджет КАРТЫ целиком; долю неизвестных (3/4)
+    /// проверяет `tests/held_inbound_forged_source_flood.rs`.
     #[test]
     fn the_whole_map_has_a_byte_budget_too() {
         let mut held = HeldInbound::default();
@@ -488,7 +591,13 @@ mod tests {
         let mut n = 0usize;
         for i in 0..MAX_HELD_SENDERS {
             for _ in 0..MAX_HELD_PER_SENDER {
-                if held.hold(addr(i as u8), vec![0u8; MAX_HELD_WIRE], t0) == HoldOutcome::Held {
+                if held.hold(
+                    addr(i as u8),
+                    vec![0u8; MAX_HELD_WIRE],
+                    t0,
+                    SenderKnowledge::PathKnown,
+                ) == HoldOutcome::Held
+                {
                     n += 1;
                 }
             }
@@ -500,7 +609,12 @@ mod tests {
             "влезть обязано ровно столько, сколько помещается в бюджет"
         );
         assert_eq!(
-            held.hold(addr(0), vec![0u8; MAX_HELD_WIRE], t0),
+            held.hold(
+                addr(0),
+                vec![0u8; MAX_HELD_WIRE],
+                t0,
+                SenderKnowledge::PathKnown
+            ),
             HoldOutcome::RefusedBytes
         );
     }
@@ -511,8 +625,8 @@ mod tests {
     fn senders_lists_everyone_waiting() {
         let mut held = HeldInbound::default();
         let t0 = Instant::now();
-        held.hold(addr(1), vec![0], t0);
-        held.hold(addr(2), vec![0], t0);
+        held.hold(addr(1), vec![0], t0, SenderKnowledge::Unknown);
+        held.hold(addr(2), vec![0], t0, SenderKnowledge::Unknown);
         let mut got = held.senders();
         got.sort();
         assert_eq!(got, vec![addr(1), addr(2)]);

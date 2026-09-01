@@ -1408,4 +1408,95 @@ mod tests {
         let (_, max_fast, _) = drive_deliveries(0.05, FAST_RATE_THRESHOLD);
         assert_eq!(max_fast, WINDOW_MAX_FAST, "различитель жив");
     }
+
+    // ────────────── CHAN-FAILMESSAGE-STALLS-PEER-RX ─────────────────
+
+    /// ЗАМЕР ПРИНИМАЮЩЕЙ половины девиации `FailMessageKeepLink`.
+    ///
+    /// Отправляющая половина была замерена
+    /// (`s2b_fail_message_policy_on_exhaustion`: tx_ring пуст, Link жив),
+    /// принимающая — нет: отказавший отправитель ни разу не был сведён с
+    /// живым [`Channel::receive`]. Номер последовательности уже израсходован
+    /// ([`Channel::send`] инкрементит `next_sequence` до отправки), а на
+    /// проводе сигнала «пропусти номер» нет ⇒ приёмник пира встаёт на дыре.
+    ///
+    /// Четыре плеча на одной сцене, каждое со своим различителем:
+    /// 1. отказ ⇒ **0** доставок наверх при 60 дошедших кадрах;
+    /// 2. кольцо упирается в окно ([`WINDOW_MAX`] − 1 = 47) — то есть это не
+    ///    «сообщения подождут», а потеря всего, что за окном;
+    /// 3. закрой дыру — кольцо сливается разом: 48 из 61, тринадцать
+    ///    потеряны насовсем. Так видно цену, а не факт;
+    /// 4. контроль сцены: тот же поток с дошедшим кадром 0 отдаёт все 61 ⇒
+    ///    причина именно дыра, а не сломанный стенд.
+    #[test]
+    fn s2b_failed_message_stalls_the_peer_receiver() {
+        /// Кадров ПОСЛЕ отказавшего. Больше [`WINDOW_MAX`], чтобы в тот же
+        /// прогон попал и потолок кольца.
+        const AFTER: u16 = 60;
+
+        // Дефолт политики — FailMessageKeepLink (см. `Channel::new`).
+        let mut tx = Channel::new(SeqOutlet::new());
+        let t0 = Instant::now();
+
+        // (1) Первое сообщение отказывает: Link жив, номер 0 сожжён.
+        let lost = tx.send(&msg(b"lost"), t0).unwrap();
+        assert_eq!(
+            drive_to_exhaustion(&mut tx, t0),
+            vec![ChannelEvent::DeliveryFailed(lost)],
+            "сцена: политика обязана быть FailMessageKeepLink"
+        );
+        assert_eq!(tx.tx_len(), 0, "отправитель свободен — это и есть девиация");
+
+        // (2) Дальше отправитель шлёт как ни в чём не бывало, и всё доходит.
+        //     Кадр с sequence 0 пиру не отдаём: он не доставлен, а
+        //     переотправить его больше некому — envelope снят с tx_ring.
+        let mut rx = ch();
+        let mut fed = 0u16;
+        let mut delivered = 0usize;
+        for i in 0..AFTER {
+            let id = tx.send(&msg(&[i as u8]), t0).unwrap();
+            let raw = tx
+                .outlet()
+                .sent_raw
+                .last()
+                .expect("кадр сериализован")
+                .clone();
+            tx.on_delivered(id); // пир подтвердил — окно освободилось
+            delivered += rx.receive(&raw).unwrap().len();
+            fed += 1;
+        }
+        assert_eq!(fed, AFTER, "справка об исполнении: скормлено кадров {fed}");
+        assert_eq!(delivered, 0, "приёмник не отдал наверх ни одного сообщения");
+        assert_eq!(
+            rx.rx_len(),
+            WINDOW_MAX as usize - 1,
+            "кольцо упёрлось в окно: всё, что за ним, потеряно"
+        );
+
+        // (3) Цена дыры в кадрах: закрыть её нечем, но если бы кадр 0
+        //     пришёл — наверх ушло бы 48 из 61 скормленных.
+        let drained = rx.receive(&frame(0, b"lost")).unwrap().len();
+        assert_eq!(
+            drained, WINDOW_MAX as usize,
+            "закрывший кадр плюс кольцо сливаются разом"
+        );
+        assert_eq!(
+            (AFTER + 1) as usize - drained,
+            13,
+            "потеряно насовсем, кадров"
+        );
+
+        // (4) Контроль сцены: тот же поток без дыры проходит целиком.
+        let mut ok = ch();
+        let mut ok_delivered = ok.receive(&frame(0, b"lost")).unwrap().len();
+        for sequence in 1..=AFTER {
+            ok_delivered += ok.receive(&frame(sequence, b"x")).unwrap().len();
+        }
+        assert_eq!(
+            ok_delivered,
+            (AFTER + 1) as usize,
+            "различитель жив: без дыры приёмник отдаёт всё"
+        );
+        assert_eq!(ok.rx_len(), 0, "кольцо пусто — дыры нет");
+    }
 }

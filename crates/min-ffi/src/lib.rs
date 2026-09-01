@@ -3469,7 +3469,10 @@ impl NodeApi {
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
-        let server = min_transport::tcp_server::serve(&addr, config.resolve_ifac())
+        let ifac = config
+            .resolve_ifac()
+            .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
+        let server = min_transport::tcp_server::serve(&addr, ifac)
             .await
             .map_err(|e| FfiError::Transport(e.to_string()))?;
         let local_addr = server.local_addr.to_string();
@@ -3509,10 +3512,12 @@ impl NodeApi {
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
-        let client =
-            min_transport::tcp_client::connect_persistent(&peer_addr, config.resolve_ifac())
-                .await
-                .map_err(|e| FfiError::Transport(e.to_string()))?;
+        let ifac = config
+            .resolve_ifac()
+            .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
+        let client = min_transport::tcp_client::connect_persistent(&peer_addr, ifac)
+            .await
+            .map_err(|e| FfiError::Transport(e.to_string()))?;
         let resolved_peer = client.peer_addr().to_string();
 
         let transport = MultiTransport::new(vec![Iface::Client(client)]);
@@ -3543,9 +3548,7 @@ impl NodeApi {
         aspect: String,
     ) -> Result<String, FfiError> {
         use min_transport::auto_iface::{
-            compute_multicast_group, find_link_local, start_auto_interface, DiscoveryConfig,
-            MulticastAddressType, MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
-            DEFAULT_GROUP_ID,
+            discovery_config_for, find_link_local, start_auto_interface,
         };
 
         let mut guard = self.state.lock().await;
@@ -3561,23 +3564,19 @@ impl NodeApi {
 
         let (own_addr, ifindex) = find_link_local(&device)
             .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
-        let mcast_addr = compute_multicast_group(
-            DEFAULT_GROUP_ID,
-            MulticastAddressType::Temporary,
-            MulticastScope::Link,
-        );
-        let cfg = DiscoveryConfig {
-            group_id: DEFAULT_GROUP_ID.to_vec(),
-            mcast_addr,
-            ifname: device.clone(),
+        // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: группа из `[auto_iface]`.
+        let cfg = discovery_config_for(
+            &config.auto_iface_group_id(),
+            device.clone(),
             ifindex,
-            own_link_local: own_addr,
-            discovery_port: DEFAULT_DISCOVERY_PORT,
-            announce_interval: ANNOUNCE_INTERVAL,
-        };
+            own_addr,
+        );
         // IFAC на data-плече Wi-Fi (`IFACE-AUTO-LIMITS` п.1): тот же резолв
         // из конфига, что у TCP (:2984, :3025). Нет IFAC-сегмента — `None`.
-        let handle = start_auto_interface(cfg, config.resolve_ifac())
+        let ifac = config
+            .resolve_ifac()
+            .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
+        let handle = start_auto_interface(cfg, ifac)
             .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
 
         let transport = MultiTransport::new(vec![Iface::Auto(handle)]);
@@ -3656,9 +3655,7 @@ impl NodeApi {
         aspect: String,
     ) -> Result<String, FfiError> {
         use min_transport::auto_iface::{
-            compute_multicast_group, find_link_local, start_auto_interface, DiscoveryConfig,
-            MulticastAddressType, MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
-            DEFAULT_GROUP_ID,
+            discovery_config_for, find_link_local, start_auto_interface,
         };
 
         let mut guard = self.state.lock().await;
@@ -3676,21 +3673,17 @@ impl NodeApi {
         // Wi-Fi half (может фейлиться — делаем ДО спавна BLE).
         let (own_addr, ifindex) = find_link_local(&device)
             .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
-        let mcast_addr = compute_multicast_group(
-            DEFAULT_GROUP_ID,
-            MulticastAddressType::Temporary,
-            MulticastScope::Link,
-        );
-        let cfg = DiscoveryConfig {
-            group_id: DEFAULT_GROUP_ID.to_vec(),
-            mcast_addr,
-            ifname: device.clone(),
+        // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: группа из `[auto_iface]`.
+        let cfg = discovery_config_for(
+            &config.auto_iface_group_id(),
+            device.clone(),
             ifindex,
-            own_link_local: own_addr,
-            discovery_port: DEFAULT_DISCOVERY_PORT,
-            announce_interval: ANNOUNCE_INTERVAL,
-        };
-        let auto_handle = start_auto_interface(cfg, config.resolve_ifac())
+            own_addr,
+        );
+        let ifac = config
+            .resolve_ifac()
+            .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
+        let auto_handle = start_auto_interface(cfg, ifac)
             .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
 
         // BLE half (инфраллибельно).
@@ -3741,9 +3734,7 @@ impl NodeApi {
         aspect: String,
     ) -> Result<String, FfiError> {
         use min_transport::auto_iface::{
-            compute_multicast_group, find_link_local, start_auto_interface, DiscoveryConfig,
-            MulticastAddressType, MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
-            DEFAULT_GROUP_ID,
+            discovery_config_for, find_link_local, start_auto_interface,
         };
 
         let mut guard = self.state.lock().await;
@@ -3763,7 +3754,10 @@ impl NodeApi {
         let mut ifaces: Vec<Iface> = Vec::new();
 
         if let Some(peer) = tcp_peer.as_deref() {
-            let client = min_transport::tcp_client::connect_persistent(peer, config.resolve_ifac())
+            let ifac = config
+                .resolve_ifac()
+                .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
+            let client = min_transport::tcp_client::connect_persistent(peer, ifac)
                 .await
                 .map_err(|e| FfiError::Transport(e.to_string()))?;
             ifaces.push(Iface::Client(client));
@@ -3775,21 +3769,17 @@ impl NodeApi {
             })?;
             let (own_addr, ifindex) = find_link_local(device)
                 .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
-            let mcast_addr = compute_multicast_group(
-                DEFAULT_GROUP_ID,
-                MulticastAddressType::Temporary,
-                MulticastScope::Link,
-            );
-            let cfg = DiscoveryConfig {
-                group_id: DEFAULT_GROUP_ID.to_vec(),
-                mcast_addr,
-                ifname: device.to_string(),
+            // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: группа из `[auto_iface]`.
+            let cfg = discovery_config_for(
+                &config.auto_iface_group_id(),
+                device.to_string(),
                 ifindex,
-                own_link_local: own_addr,
-                discovery_port: DEFAULT_DISCOVERY_PORT,
-                announce_interval: ANNOUNCE_INTERVAL,
-            };
-            let handle = start_auto_interface(cfg, config.resolve_ifac())
+                own_addr,
+            );
+            let ifac = config
+                .resolve_ifac()
+                .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
+            let handle = start_auto_interface(cfg, ifac)
                 .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
             ifaces.push(Iface::Auto(handle));
         }
@@ -5821,7 +5811,7 @@ passphrase = "SECRET-BRAVO"
         // Половина 2 — что РЕАЛЬНО доехало до узла.
         let delivered = NodeApi::load_config_at(&path);
         let sections = delivered.interface.len();
-        let ifac = if delivered.resolve_ifac().is_some() {
+        let ifac = if matches!(delivered.resolve_ifac(), Ok(Some(_))) {
             "on"
         } else {
             "off"
@@ -5862,7 +5852,7 @@ passphrase = "SECRET-BRAVO"
         );
         assert_eq!(ifac, "off", "измеренная посадка: IFAC снят целиком");
         assert!(
-            delivered.resolve_ifac().is_none(),
+            matches!(delivered.resolve_ifac(), Ok(None)),
             "IFAC-контекст на подменённом дефолте обязан быть None"
         );
     }

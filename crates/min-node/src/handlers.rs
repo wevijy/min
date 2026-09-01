@@ -297,9 +297,57 @@ pub fn handle_incoming_announce(
     }
 }
 
-/// SEC flood-guard: максимум записей в `inbound_spool` (каждая — sealed DM
-/// ≤ нескольких КБ ⇒ суммарно ~единицы МБ). Переполнение = drop как до spool.
+/// SEC flood-guard: максимум записей в `inbound_spool`. Переполнение = drop
+/// как до spool.
+///
+/// Прежний комментарий обещал «каждая — sealed DM ≤ нескольких КБ ⇒ суммарно
+/// ~единицы МБ». Обещание пережило свою посылку: константу не трогали,
+/// изменился её ВХОД. Follow-up завёл второй сайт — [`ingest_link_lxmf`] зовёт
+/// [`spool_locked_inbound`] для Resource-over-Link крупных вложений, и туда
+/// приезжает вложение целиком.
+///
+/// Замер (`tests/spool_flood_guard_counts_bytes.rs`, дерево до правки): 12
+/// сообщений с вложением ⇒ **524 457 байт на строку**, страж при этом видит
+/// «12 из 500» и молчит. Потолок был **250 МиБ**, а не «единицы МБ», то есть
+/// исчерпание диска телефона.
+///
+/// Само вложение упирается не в `MAX_EFFICIENT_SIZE` (1 МиБ), как можно было
+/// бы решить по Resource-пути, а в `min_lxmf` `MAX_BIN_OR_STR_BYTES` = 512
+/// КиБ: замер порога 524_288 ⇒ `files=1`, 524_289 ⇒ `files=0`. Отсюда и
+/// «250», а не «500».
 const MAX_SPOOL_ROWS: i64 = 500;
+
+/// SEC flood-guard, вторая ось: потолок спула в БАЙТАХ.
+///
+/// Одной оси строк мало — счёт строк ничего не знает о размере строки, а
+/// разница между ними на этом пути трёхтысячекратная (153 Б у голого DM
+/// против 524 457 Б у DM с вложением; оба числа сняты прибором выше).
+///
+/// Точная форма — `SELECT SUM(length(sealed))` — потребовала бы нового метода
+/// в `min-store`; здесь бюджет держится тем, что **разрешённое число строк
+/// зависит от размера той, которую собираются записать**
+/// ([`spool_row_allowance`]). Для потока однородных записей — а флуд именно
+/// такой — это тот же бюджет; для смеси размеров он даёт то же самое с
+/// точностью до одной самой крупной строки, потому что крупную отвергают,
+/// как только строк набралось больше её собственной квоты.
+const MAX_SPOOL_BYTES: usize = 32 * 1024 * 1024;
+
+/// Накладные расходы `seal_to_self` поверх полезной нагрузки записи.
+///
+/// Измерено на сцене замера: вложение 524 288 Б ⇒ sealed-строка 524 457 Б.
+/// Бюджет считается по нагрузке, поэтому фактический объём на диске выше не
+/// более чем на `строк × SPOOL_SEAL_OVERHEAD`.
+const SPOOL_SEAL_OVERHEAD: usize = 169;
+
+/// Сколько строк спула разрешено, если очередная весит `record_bytes`.
+///
+/// Голый DM (сотни байт) получает прежние [`MAX_SPOOL_ROWS`] — поведение
+/// мелких сообщений правка не меняет. DM с вложением в 512 КиБ получает
+/// 62 строки, то есть те же 32 МиБ.
+fn spool_row_allowance(record_bytes: usize) -> i64 {
+    let weighed = MAX_SPOOL_BYTES / (record_bytes + SPOOL_SEAL_OVERHEAD).max(1);
+    MAX_SPOOL_ROWS.min(weighed as i64).max(1)
+}
 
 /// FT-net4 bug-2/7 (sealed inbound spool): `inbox_insert` упал. Если причина —
 /// `Locked` (DEK свёрнут в фоне) и включена фоновая доставка, не теряем
@@ -337,9 +385,24 @@ fn spool_locked_inbound(
     // SEC: flood-guard — без капа verified-пир мог бы заливать сообщения,
     // пока приложение свёрнуто, и забить диск (unbounded inbound_spool).
     // Err от spool_count = fail-closed drop (та же деградация, что и до spool).
+    //
+    // Нагрузка считается ДО `seal_to_self`: обречённая запись не должна
+    // покупать себе X25519+AEAD по полумегабайту.
+    let record_bytes = lxmf.content.len()
+        + lxmf.title.len()
+        + lxmf.reply_quote.as_ref().map_or(0, |q| q.len())
+        + lxmf.image.as_ref().map_or(0, |(t, d)| t.len() + d.len())
+        + lxmf
+            .files
+            .first()
+            .map_or(0, |(name, data)| name.len() + data.len());
+    let allowance = spool_row_allowance(record_bytes);
     match store.spool_count() {
-        Ok(n) if n >= MAX_SPOOL_ROWS => {
-            warn!(rows = n, "inbound_spool полон — drop (flood guard)");
+        Ok(n) if n >= allowance => {
+            warn!(
+                rows = n,
+                allowance, record_bytes, "inbound_spool полон — drop (flood guard)"
+            );
             return false;
         }
         Ok(_) => {}
@@ -493,6 +556,7 @@ pub fn handle_incoming_data(
             &data.encrypted_token,
             clock.unix_ms_i64(),
             gate.anonymous(),
+            &mut gate.stamp_work(),
         );
         // `PKT-F10b-UPLOAD-REJECT-SILENT`: proof — ПОСЛЕ решения, а не до него.
         // Здесь он стоял первой строкой ветки, и заливающий получал
@@ -1015,6 +1079,20 @@ pub struct LinkDataOutcome {
     /// Флаг, а не счёт на месте: см. [`crate::events::DataOutcome::
     /// not_our_destination`] — та же причина (сигнатура обработчика).
     pub no_live_link: bool,
+    /// `PKT-F13-channel-unwired`: пакет по живому Link'у, чей context не
+    /// разбирает ни один арм, — байт указан.
+    ///
+    /// Запись строки говорит «пакет провалился бы в catch-all», и это было
+    /// ПРЕДСКАЗАНИЕ: на ветке стоял `tracing::debug!` и больше ничего, то
+    /// есть ни один прогон не мог ни подтвердить его, ни опровергнуть.
+    /// Флаг делает предсказание измеримым, ничего не меняя в маршрутизации:
+    /// подключение `min-channel` — отдельная работа, и подделывать её здесь
+    /// нечем и незачем.
+    ///
+    /// Тот же приём, что у [`Self::no_live_link`] и
+    /// `RELAY-DOES-NOT-CHECK-MTU`: сначала вынести в наблюдаемое, потом
+    /// решать, что с этим делать.
+    pub unknown_context: Option<u8>,
     /// G7: initiator успешно идентифицировался по LINK_IDENTIFY proof'у
     /// (signature над `link_id ‖ pubkey64` валидна). pubkey64 = X25519_pub(32)
     /// ‖ Ed25519_pub(32) — mirror RNS `Identity.get_public_key()`.
@@ -1290,9 +1368,14 @@ pub fn handle_incoming_link_data(
                     // Кто заливает — знает только реестр сессий: `LINKIDENTIFY`
                     // по этому же Link'у мог назвать ключ загружающего.
                     let policy = gate.for_uploader(registry.verified_identity(&link_id));
-                    outcome.upload_verdict_out =
-                        handle_propagation_data(&plain, store, now_ms, policy)
-                            .map(|verdict| (link_id, verdict));
+                    outcome.upload_verdict_out = handle_propagation_data(
+                        &plain,
+                        store,
+                        now_ms,
+                        policy,
+                        &mut gate.stamp_work(),
+                    )
+                    .map(|verdict| (link_id, verdict));
                 }
                 _ => {
                     // SEC-7: plaintext payload не в release-логи (≥INFO).
@@ -1367,6 +1450,7 @@ pub fn handle_incoming_link_data(
         }
         other => {
             registry.note_inbound(&link_id, now);
+            outcome.unknown_context = Some(other);
             tracing::debug!(
                 link_id = %hex::encode(link_id),
                 context = format!("0x{:02x}", other),
@@ -1398,6 +1482,7 @@ fn handle_propagation_data(
     store: Option<&min_store::Store>,
     now_ms: i64,
     policy: crate::propagation::IngestPolicy,
+    work: &mut crate::propagation::StampWorkBudget,
 ) -> Option<crate::propagation::UploadVerdict> {
     let Some(store) = store else {
         warn!("propagation link-data без store — drop");
@@ -1408,7 +1493,8 @@ fn handle_propagation_data(
         Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
     );
     if min_crypto::propagation::parse_envelope_outer(plain).is_ok() {
-        let outcome = crate::propagation::ingest_propagation_envelope(store, plain, now_ms, policy);
+        let outcome =
+            crate::propagation::ingest_propagation_envelope(store, plain, now_ms, policy, work);
         tracing::debug!(?outcome, "Link-propagation envelope ingested (opaque)");
         outcome.verdict()
     } else if prefix_match {

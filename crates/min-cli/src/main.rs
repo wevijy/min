@@ -14,6 +14,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::ADDRESS_LEN;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -64,6 +65,10 @@ enum Command {
         /// Перезаписать существующий файл (по умолчанию операция падает).
         #[arg(long, default_value_t = false)]
         force: bool,
+        /// Печатать мнемонику, даже когда stdout не терминал (CI/скрипт:
+        /// 12 слов уедут в лог вместе с выводом).
+        #[arg(long, default_value_t = false)]
+        allow_non_tty: bool,
     },
     /// Показать hash identity и destination. Если задано `--name` — загрузить из файла,
     /// иначе сгенерировать эфемерную (только для отладки).
@@ -192,7 +197,11 @@ async fn main() -> Result<()> {
     );
 
     match cli.command {
-        Command::IdentityCreate { name, force } => identity_create(name, force),
+        Command::IdentityCreate {
+            name,
+            force,
+            allow_non_tty,
+        } => identity_create(name, force, allow_non_tty),
         Command::IdentityShow { name, app, aspect } => identity_show(name, app, aspect),
         Command::Announce {
             server,
@@ -254,7 +263,23 @@ fn store_path(name: &str) -> Result<PathBuf> {
     Ok(dir.join("messages.db"))
 }
 
-fn identity_create(name: String, force: bool) -> Result<()> {
+/// Куда позволено печатать 12-словную мнемонику. Перенаправленный stdout
+/// неотличим от терминала для печатающего, а в CI или под супервизором он —
+/// файл лога. Решение принимается ДО генерации: фразу после неё не
+/// восстановить (sealed-entropy CLI не персистит).
+fn check_mnemonic_sink(stdout_is_terminal: bool, allow_non_tty: bool) -> Result<()> {
+    if stdout_is_terminal || allow_non_tty {
+        return Ok(());
+    }
+    Err(anyhow::anyhow!(
+        "stdout не терминал: 12-словная мнемоника уехала бы в лог, \
+         а identity без неё не восстановить. Запустите в терминале либо \
+         передайте --allow-non-tty, если вывод пишется осознанно."
+    ))
+}
+
+fn identity_create(name: String, force: bool, allow_non_tty: bool) -> Result<()> {
+    check_mnemonic_sink(std::io::stdout().is_terminal(), allow_non_tty)?;
     let path = identity_path(&name)?;
     let (id, phrase) = PrivateIdentity::generate_with_mnemonic();
     save_identity(&path, &id, force)
@@ -423,7 +448,8 @@ async fn run_client(
     let lxmf_aspects = [aspect.as_str()];
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
 
-    let mut client = TcpAnnounceClient::connect(&server, cfg.resolve_ifac())
+    let ifac = cfg.resolve_ifac().context("resolve IFAC segment")?;
+    let mut client = TcpAnnounceClient::connect(&server, ifac)
         .await
         .with_context(|| format!("connect {server}"))?;
 
@@ -562,7 +588,8 @@ async fn run_server(
     let store_p = store_path(&identity_name)?;
     let store = min_node::node::open_store(&store_p)?;
 
-    let server = min_transport::serve(&listen_addr, cfg.resolve_ifac())
+    let ifac = cfg.resolve_ifac().context("resolve IFAC segment")?;
+    let server = min_transport::serve(&listen_addr, ifac)
         .await
         .with_context(|| format!("bind {listen_addr}"))?;
 
@@ -614,11 +641,7 @@ async fn run_auto(
     app_cfg: Config,
 ) -> Result<()> {
     use min_transport::auto_iface::iface::find_auto_interface;
-    use min_transport::auto_iface::{
-        compute_multicast_group, find_link_local, start_auto_interface, DiscoveryConfig,
-        MulticastAddressType, MulticastScope, ANNOUNCE_INTERVAL, DEFAULT_DISCOVERY_PORT,
-        DEFAULT_GROUP_ID,
-    };
+    use min_transport::auto_iface::{discovery_config_for, find_link_local, start_auto_interface};
 
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
@@ -642,26 +665,24 @@ async fn run_auto(
         None => find_auto_interface().context("подобрать интерфейс для AutoInterface")?,
     };
 
-    let mcast_addr = compute_multicast_group(
-        DEFAULT_GROUP_ID,
-        MulticastAddressType::Temporary,
-        MulticastScope::Link,
+    // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: группа из `[auto_iface]`, а не
+    // из публичной константы RNS. Не задана — провод прежний.
+    let cfg = discovery_config_for(
+        &app_cfg.auto_iface_group_id(),
+        device.clone(),
+        ifindex,
+        own_addr,
     );
 
-    let cfg = DiscoveryConfig {
-        group_id: DEFAULT_GROUP_ID.to_vec(),
-        mcast_addr,
-        ifname: device.clone(),
-        ifindex,
-        own_link_local: own_addr,
-        discovery_port: DEFAULT_DISCOVERY_PORT,
-        announce_interval: ANNOUNCE_INTERVAL,
-    };
+    // Адрес снять ДО передачи конфига: `start_auto_interface` его забирает,
+    // а в лог он нужен — по нему видно, на какой группе стоит узел.
+    let mcast_addr = cfg.mcast_addr;
 
     // IFAC на data-плече Wi-Fi (`IFACE-AUTO-LIMITS` п.1) — тот же резолв из
     // конфига, что у TCP-плеч (:422, :549). Без `[interface.*]` c network_name
     // или passphrase это `None`, и провод не меняется.
-    let handle = start_auto_interface(cfg, app_cfg.resolve_ifac())
+    let ifac = app_cfg.resolve_ifac().context("resolve IFAC segment")?;
+    let handle = start_auto_interface(cfg, ifac)
         .with_context(|| format!("start AutoInterface on {device}"))?;
 
     info!(
@@ -698,6 +719,18 @@ async fn run_auto(
     .await
 }
 
+/// Блок «link established» для stdout. Секретов не несёт: session key печатать
+/// нельзя — кто прочитал вывод, расшифровал трафик этого Link'а. Сверку сторон
+/// даёт само тестовое сообщение: оно запечатано этим же ключом, и разбор его
+/// на responder'е доказывает совпадение сильнее, чем печать hex'а.
+fn link_established_report(link_id: &[u8], derived_key: &[u8], sig_len: usize) -> String {
+    format!(
+        "[link established]\nlink_id     : {}\nsession_key : <redacted, {} bytes>\nsignature   : verified ({sig_len} bytes)\n",
+        hex::encode(link_id),
+        derived_key.len(),
+    )
+}
+
 /// Initiator side: установить Link с responder'ом.
 ///
 /// 1. Сгенерировать ephemeral identity (X25519 + Ed25519 — для LR обе нужны).
@@ -705,7 +738,7 @@ async fn run_auto(
 /// 3. Ждать LP (с timeout'ом).
 /// 4. Verify подписи через **long-term** Ed25519 pub key responder'а (`--to-pub`).
 /// 5. derive_session_key(ECDH(my_ephemeral, responder_x25519_pub), link_id).
-/// 6. Логируем session key (для verify сравнения с responder-side).
+/// 6. Печатаем link_id и факт verify; session key наружу не выводим.
 async fn link_initiator(
     identity_name: String,
     server: String,
@@ -820,17 +853,13 @@ async fn link_initiator(
     let shared = ephemeral.diffie_hellman(&lp.responder_x25519_pub);
     let derived_key = min_crypto::derive_session_key(&shared, &expected_link_id);
 
-    println!("[link established]");
-    println!("link_id     : {}", hex::encode(expected_link_id));
-    println!(
-        "session_key : {} (64 bytes AES_256_CBC)",
-        hex::encode(derived_key)
+    print!(
+        "{}",
+        link_established_report(&expected_link_id, &derived_key, lp.signature.len())
     );
-    println!("signature   : verified ({} bytes)", lp.signature.len());
 
     info!(
         link_id = %hex::encode(expected_link_id),
-        derived_key_preview = %hex::encode(&derived_key[..8]),
         "Link established (initiator side)"
     );
 
@@ -1041,4 +1070,44 @@ async fn send(
     }
     client.close().await.ok();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Отчёт об установленном Link не несёт session key: кто прочитал stdout
+    /// (редирект, tmux-скроллбек, `script`, journal под systemd) — расшифровал
+    /// трафик этого Link'а.
+    #[test]
+    fn link_report_carries_no_session_key() {
+        let link_id = [0xAAu8; 16];
+        let key = [0x5Cu8; 64];
+        let report = link_established_report(&link_id, &key, 64);
+        // Справка об исполнении: строка про session_key в отчёте ЕСТЬ,
+        // иначе тест зеленел бы на пустом отчёте мимо механизма.
+        assert!(report.contains("session_key"), "report: {report}");
+        assert!(report.contains(&hex::encode(link_id)), "link_id: {report}");
+        assert!(
+            !report.contains(&hex::encode(key)),
+            "session key утёк в stdout: {report}"
+        );
+        assert!(
+            !report.contains(&hex::encode(&key[..8])),
+            "превью ключа утекло в stdout: {report}"
+        );
+    }
+
+    /// Перенаправленный stdout не отличается от терминала, поэтому решение
+    /// принимается до генерации: восстановить фразу после неё нечем.
+    #[test]
+    fn mnemonic_sink_refuses_non_tty() {
+        assert!(check_mnemonic_sink(true, false).is_ok(), "терминал");
+        assert!(check_mnemonic_sink(true, true).is_ok(), "терминал + флаг");
+        assert!(check_mnemonic_sink(false, true).is_ok(), "явное разрешение");
+        assert!(
+            check_mnemonic_sink(false, false).is_err(),
+            "не-TTY без --allow-non-tty обязан быть отказом"
+        );
+    }
 }

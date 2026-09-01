@@ -1346,24 +1346,22 @@ impl Store {
         // MSGR-EDITDEL (v12): edit_content sealed под тем же DEK; legacy
         // (pre-v12) → NULL, distillation тривиальна.
         let edit_content = match &raw.edit_content {
-            Some(eb) => {
-                let (p, _) = self.open_col(eb)?;
-                Some(p)
-            }
+            Some(eb) => Some(self.open_col_sealed_only(eb)?),
             None => None,
         };
         // MSGR-ATTACH/FILE persist (v17): sealed-колонки unseal'ятся как
-        // edit_content (legacy-plaintext → plain, re-seal на диск не делаем).
+        // edit_content — и так же требуют печати (post-SEC-1 колонки,
+        // `STORE-ACCEPTS-UNSEALED-BLOBS`); re-seal на диск не делаем.
         let image_bytes = match &raw.image_bytes {
-            Some(b) => Some(self.open_col(b)?.0),
+            Some(b) => Some(self.open_col_sealed_only(b)?),
             None => None,
         };
         let file_name = match &raw.file_name {
-            Some(b) => Some(self.open_col(b)?.0),
+            Some(b) => Some(self.open_col_sealed_only(b)?),
             None => None,
         };
         let file_bytes = match &raw.file_bytes {
-            Some(b) => Some(self.open_col(b)?.0),
+            Some(b) => Some(self.open_col_sealed_only(b)?),
             None => None,
         };
         // PROD-ANDROID-ATTACH-RAM: lite-путь даёт размер из length(); full-путь

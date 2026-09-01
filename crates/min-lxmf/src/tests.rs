@@ -2471,3 +2471,301 @@ fn every_min_key_is_both_written_and_read() {
          на приёме: {not_read:?}"
     );
 }
+
+/// Вложение на байт за приёмным капом **не исчезает молча**. `parse`
+/// по-прежнему `Ok` (forward-compat-контракт крейта), но потеря выражена
+/// числом: на границе `files=1, dropped=0`, за границей `files=0,
+/// dropped=1`. Замер ДО лечения давал `files=1` → `files=0` при
+/// `dropped`, которого не существовало, — слой выше не отличал потерю от
+/// «вложений не было».
+#[test]
+fn oversize_attachment_loss_is_expressible_not_silent() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = make_dest(&bob.public());
+    let mut probed = 0usize;
+    for (n, expect_files, expect_dropped) in [
+        (MAX_BIN_OR_STR_BYTES as usize, 1usize, 0u32),
+        (MAX_BIN_OR_STR_BYTES as usize + 1, 0usize, 1u32),
+    ] {
+        let wire = build_with_attachments(
+            &alice,
+            bob_dest,
+            1700.0,
+            b"c",
+            None,
+            None,
+            None,
+            &[("f.bin".to_string(), vec![7u8; n])],
+        );
+        let m = parse(&wire).expect("разбор успешен в обоих случаях");
+        assert_eq!(m.files.len(), expect_files, "вложение {n} Б: files");
+        assert_eq!(
+            m.attachments_dropped, expect_dropped,
+            "вложение {n} Б: dropped"
+        );
+        probed += 1;
+    }
+    assert_eq!(probed, 2, "справка об исполнении: сняты обе точки");
+}
+
+/// Второй сайт того же класса: картинка (`fields[0x06]`) за капом тоже
+/// уходила в `None` без следа. Один и тот же счётчик отвечает за оба поля.
+#[test]
+fn oversize_image_loss_is_expressible_not_silent() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = make_dest(&bob.public());
+    let mut probed = 0usize;
+    for (n, expect_some, expect_dropped) in [
+        (MAX_BIN_OR_STR_BYTES as usize, true, 0u32),
+        (MAX_BIN_OR_STR_BYTES as usize + 1, false, 1u32),
+    ] {
+        let blob = vec![9u8; n];
+        let wire = build_with_attachments(
+            &alice,
+            bob_dest,
+            1700.0,
+            b"c",
+            None,
+            None,
+            Some(("image/webp", &blob)),
+            &[],
+        );
+        let m = parse(&wire).expect("разбор успешен в обоих случаях");
+        assert_eq!(m.image.is_some(), expect_some, "картинка {n} Б: image");
+        assert_eq!(
+            m.attachments_dropped, expect_dropped,
+            "картинка {n} Б: dropped"
+        );
+        probed += 1;
+    }
+    assert_eq!(probed, 2, "справка об исполнении: сняты обе точки");
+}
+
+/// Потери нет — счётчик ноль. Без этой руки `attachments_dropped` мог бы
+/// быть константой «1» и обе руки выше остались бы зелёными наполовину.
+#[test]
+fn intact_attachments_report_zero_dropped() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = make_dest(&bob.public());
+    let wire = build_with_attachments(
+        &alice,
+        bob_dest,
+        1700.0,
+        b"c",
+        None,
+        None,
+        None,
+        &[
+            ("a.bin".to_string(), vec![1u8; 16]),
+            ("b.bin".to_string(), vec![2u8; 16]),
+        ],
+    );
+    let m = parse(&wire).unwrap();
+    assert_eq!(m.files.len(), 2);
+    assert_eq!(m.attachments_dropped, 0);
+
+    // Сообщение вовсе без вложений — тоже ноль, а не «поле отсутствует».
+    let m = parse(&build(&alice, bob_dest, 1700.0, b"hi")).unwrap();
+    assert!(m.files.is_empty());
+    assert_eq!(m.attachments_dropped, 0);
+}
+
+/// Отправитель приложил три файла, второй за капом: доезжает первый,
+/// а два оставшихся объявлены потерянными. Счётчик считает объявленное
+/// отправителем, а не «одну потерю на сообщение».
+#[test]
+fn dropped_counts_announced_but_undelivered_entries() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = make_dest(&bob.public());
+    let wire = build_with_attachments(
+        &alice,
+        bob_dest,
+        1700.0,
+        b"c",
+        None,
+        None,
+        None,
+        &[
+            ("ok.bin".to_string(), vec![1u8; 16]),
+            (
+                "huge.bin".to_string(),
+                vec![2u8; MAX_BIN_OR_STR_BYTES as usize + 1],
+            ),
+            ("never.bin".to_string(), vec![3u8; 16]),
+        ],
+    );
+    let m = parse(&wire).unwrap();
+    assert_eq!(m.files.len(), 1, "доехал только первый");
+    assert_eq!(m.attachments_dropped, 2, "объявлено 3, отдан 1");
+}
+
+// ───────────────────── META-PADDING-POLICY ─────────────────────
+
+/// Маркер msgpack-`bin`, которым записана набивка в этом wire'е.
+/// `None` — ключа `min:pad` в кадре нет вовсе.
+fn pad_marker(wire: &[u8]) -> Option<u8> {
+    let key = MIN_PAD_KEY.as_bytes();
+    wire.windows(key.len())
+        .position(|w| w == key)
+        .map(|i| wire[i + key.len()])
+}
+
+/// Набивка попадает в бакет по **итоговой длине кадра**, а не по длине поля.
+///
+/// Это названная в `plans/media-and-compression.md` §2.3 ловушка: msgpack
+/// пишет длину `bin` префиксом переменного размера, поэтому «добавить N
+/// байт» меняет итог не на N. Справка об исполнении — счёт маркеров: сцена
+/// обязана пройти И через `bin8`, И через `bin16`, иначе она ловушку не
+/// трогала и зеленела бы у любой реализации.
+#[test]
+fn padding_hits_the_bucket_on_total_wire_length() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = make_dest(&bob.public());
+    let mut probed = 0usize;
+    let mut bin8 = 0usize;
+    let mut bin16 = 0usize;
+    // 375/414 — рабочие бакеты (`ENCRYPTED_MDU`/`LINK_MDU`); 64/128 стоят
+    // затем, чтобы набивка попадала и в `bin8`: при рабочих бакетах она
+    // всегда за 255 Б, и переход `bin8 → bin16` сцена бы не трогала. Это
+    // не догадка — первая редакция сетки дала `bin8=0, bin16=1198`.
+    for bucket in [64usize, 128, 375, 414] {
+        for n in 0..600usize {
+            let content = vec![b'x'; n];
+            let wire = build_with_attachments_padded(
+                &alice,
+                bob_dest,
+                1700.0,
+                &content,
+                None,
+                None,
+                None,
+                &[],
+                bucket,
+            );
+            assert_eq!(
+                wire.len() % bucket,
+                0,
+                "content={n} bucket={bucket}: итоговая длина {} не кратна бакету",
+                wire.len()
+            );
+            match pad_marker(&wire) {
+                Some(0xc4) => bin8 += 1,
+                Some(0xc5) => bin16 += 1,
+                Some(m) => panic!("неожиданный маркер набивки {m:#x} при content={n}"),
+                None => {}
+            }
+            probed += 1;
+        }
+    }
+    assert_eq!(
+        probed, 2400,
+        "справка об исполнении: сцена прогнана целиком"
+    );
+    assert!(
+        bin8 > 0 && bin16 > 0,
+        "сцена не пересекла границу префикса: bin8={bin8} bin16={bin16}"
+    );
+}
+
+/// `bucket = 0` — выключенная набивка, кадр байт-идентичен небитому.
+/// Без этой руки любой golden поехал бы молча.
+#[test]
+fn padding_disabled_is_byte_identical() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = make_dest(&bob.public());
+    let files = [("a.bin".to_string(), vec![1u8; 32])];
+    let bare = build_with_attachments(
+        &alice,
+        bob_dest,
+        1700.0,
+        b"hi",
+        Some(60),
+        Some("q"),
+        None,
+        &files,
+    );
+    let padded = build_with_attachments_padded(
+        &alice,
+        bob_dest,
+        1700.0,
+        b"hi",
+        Some(60),
+        Some("q"),
+        None,
+        &files,
+        0,
+    );
+    assert_eq!(bare, padded);
+    assert_eq!(
+        pad_marker(&bare),
+        None,
+        "ключа набивки в небитом кадре быть не должно"
+    );
+}
+
+/// Набивка невидима приёмнику: она добор длины, а не поле. Кадр
+/// разбирается, подпись сходится, все пользовательские поля целы.
+#[test]
+fn padding_is_invisible_to_the_receiver() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = make_dest(&bob.public());
+    let files = [("a.bin".to_string(), vec![7u8; 40])];
+    let wire = build_with_attachments_padded(
+        &alice,
+        bob_dest,
+        1700.0,
+        b"privet",
+        Some(60),
+        Some("quote"),
+        Some(("image/webp", &[9u8; 20])),
+        &files,
+        375,
+    );
+    assert_eq!(wire.len() % 375, 0);
+    let m = parse(&wire).unwrap();
+    verify(&m, &alice.public(), &wire).unwrap();
+    assert_eq!(m.content, b"privet");
+    assert_eq!(m.ttl_secs, Some(60));
+    assert_eq!(m.reply_quote.as_deref(), Some("quote"));
+    assert_eq!(m.files.len(), 1);
+    assert_eq!(
+        m.image.as_ref().map(|(t, b)| (t.as_str(), b.len())),
+        Some(("image/webp", 20))
+    );
+    assert_eq!(m.attachments_dropped, 0);
+}
+
+/// Крупная набивка (bin32-префикс) — та же кратность. Границы 65536 сетка
+/// выше не достигает: там бакеты 375/414.
+#[test]
+fn padding_crosses_the_bin32_boundary() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = make_dest(&bob.public());
+    let bucket = 100_000usize;
+    let wire = build_with_attachments_padded(
+        &alice,
+        bob_dest,
+        1700.0,
+        b"x",
+        None,
+        None,
+        None,
+        &[],
+        bucket,
+    );
+    assert_eq!(wire.len() % bucket, 0);
+    assert_eq!(
+        pad_marker(&wire),
+        Some(0xc6),
+        "набивка > 65535 обязана быть bin32"
+    );
+    parse(&wire).unwrap();
+}

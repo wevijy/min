@@ -47,10 +47,11 @@ fn invite_under_flood(
     // одного источника с тех пор бесплатен (тот же KeyPackage возвращается,
     // ничего не чеканится), и «поток» из одного адреса перестал бы что-либо
     // мерить — см. `a_retry_storm_from_one_source_mints_once` ниже.
+    // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: часть потока теперь получает
+    // отказ (бюджет чеканок на окно), и это законный исход — считаем, а не
+    // паникуем.
     for i in 0..spam_before_welcome {
-        invitee_reg
-            .handle_kp_request(invitee, distinct_source(i), 1_000)
-            .expect("флуд");
+        let _ = invitee_reg.handle_kp_request(invitee, distinct_source(i), 1_000);
     }
     let out = inviter_reg
         .handle_kp_response(invitee_source, &kp, inviter_store)
@@ -70,21 +71,38 @@ fn kp_request_flood_is_capped() {
     );
 
     let flood = MAX_PENDING_KEY_PACKAGES * 4;
+    let mut minted = 0usize;
+    let mut refused = 0usize;
     for i in 0..flood {
-        reg.handle_kp_request(&me, distinct_source(i), 1_000)
-            .expect("kp_req");
+        match reg.handle_kp_request(&me, distinct_source(i), 1_000) {
+            Ok(_) => minted += 1,
+            Err(_) => refused += 1,
+        }
     }
+    assert_eq!(minted + refused, flood, "все запросы дошли до тракта");
 
     assert_eq!(
         reg.pending_keypackage_count(),
         MAX_PENDING_KEY_PACKAGES,
         "поток обязан упереться в кап, а не в объём памяти"
     );
+    // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: поток теперь упирается в
+    // бюджет чеканок на окно РАНЬШЕ, чем в вытеснение. Прежде здесь стояло
+    // `evicted == flood - cap` (192 вытеснения) — то есть кап держал память,
+    // но платил за это чужими приватными init-key'ями, среди которых был и
+    // тот, которым жертва расшифровывала бы свой Welcome. Теперь цену платит
+    // 65-й источник в окне: ему отказано.
     assert_eq!(
         reg.evicted_keypackage_count(),
-        (flood - MAX_PENDING_KEY_PACKAGES) as u64,
-        "вытеснение обязано быть посчитано без остатка — счётчик и есть \
-         сигнал «запросов больше, чем узел держит»"
+        0,
+        "вытеснять чужой живой init-key больше нечем — бюджет не пускает"
+    );
+    assert_eq!(minted, MAX_PENDING_KEY_PACKAGES, "чеканок ровно на бюджет");
+    assert_eq!(
+        refused,
+        flood - MAX_PENDING_KEY_PACKAGES,
+        "остальным отказано — счётчик отказов и есть сигнал «запросов больше, \
+         чем узел держит»"
     );
 }
 
@@ -168,18 +186,18 @@ fn legitimate_invite_survives_flood_below_the_cap() {
 }
 
 #[test]
-fn flood_past_the_cap_kills_the_pending_invite() {
-    // Честная цена капа, зафиксированная явно: спамер, успевший вложить в окно
-    // «выдали KeyPackage → приехал Welcome» больше запросов, чем кап, всё же
-    // вытеснит приглашение — и приглашение умрёт МОЛЧА, приглашающий уже
-    // провернул epoch.
-    //
-    // Тест держит эту границу видимой: сдвинется поведение — сдвинется он.
+fn flood_past_the_cap_costs_the_stranger_not_the_invite() {
+    // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`. Прежде этот тест назывался
+    // `flood_past_the_cap_kills_the_pending_invite` и фиксировал цену капа как
+    // ПРИНЯТУЮ: распределённый поток вытеснял приватный init-key жертвы, её
+    // Welcome не декодировался, приглашение умирало молча, а приглашающий уже
+    // провернул epoch. Цена переехала: бюджет чеканок на окно отказывает
+    // 65-му источнику, и вытеснять живое приглашение больше нечем.
     //
     // Источники здесь РАЗНЫЕ, и это существенно: повтор от одного источника
-    // больше ничего не чеканит (`KP-REQ-NO-RATE-LIMIT`), так что оставшаяся
-    // цена — только распределённый поток. Per-source лимит её не снимает по
-    // построению: каждый адрес под своим капом.
+    // ничего не чеканит (`KP-REQ-NO-RATE-LIMIT`), так что мерилась ровно
+    // распределённая форма. Per-source лимит её не снимал по построению:
+    // каждый адрес под своим капом.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
@@ -195,14 +213,16 @@ fn flood_past_the_cap_kills_the_pending_invite() {
         &mut bob_reg,
         MAX_PENDING_KEY_PACKAGES,
     );
-    assert_eq!(bob_reg.evicted_keypackage_count(), 1);
-
-    let joined = bob_reg.handle_welcome(&bob, &welcome, None, &mut bob_store);
-    assert!(
-        joined.is_err(),
-        "вытесненное приглашение не может вступить — это и есть цена капа"
+    assert_eq!(
+        bob_reg.evicted_keypackage_count(),
+        0,
+        "поток обязан упереться в бюджет, а не в чужой init-key"
     );
-    assert_eq!(bob_reg.group_count(), 0);
+
+    bob_reg
+        .handle_welcome(&bob, &welcome, None, &mut bob_store)
+        .expect("приглашение обязано пережить поток");
+    assert_eq!(bob_reg.group_count(), 1);
 }
 
 #[test]

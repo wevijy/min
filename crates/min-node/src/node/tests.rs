@@ -3728,3 +3728,353 @@ mod delivery_tick_establish_tests {
         );
     }
 }
+
+/// `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: рука, **исполняющая**
+/// `apply_upload_verdict`, а не соседняя с ним.
+///
+/// Строка держалась открытой не из-за отсутствия лечения (оно в дереве), а
+/// из-за отсутствия различителя: рядом лежит
+/// `crates/min-node/tests/propagation_upload_reject_e2e.rs`, и засчитать его
+/// значило бы принять «похоже» за «исполнено». Здесь путь зовётся напрямую,
+/// и обе ветки гейта наблюдаемы по РАЗНЫМ следам:
+/// - преждевременный `Accepted` (байты ноде не отданы) обязан оставить и
+///   строку в `in_flight`, и запись в карте заливок — то есть право честного
+///   вердикта прийти позже;
+/// - `Accepted` после Resource-proof'а обязан перевести строку в
+///   `stored_on_node` и снять запись.
+///
+/// Справка об исполнении: `moved == true` во второй ветке достижимо ТОЛЬКО
+/// через `outbox_mark_stored_on_node`, чей SQL требует предыдущего
+/// `in_flight`; сохранившаяся запись карты в первой — только через `return`
+/// до `remove`. Ни один из двух следов не появляется от «не упало».
+#[cfg(test)]
+mod prop_verdict_accepted_needs_upload_proof {
+    use super::*;
+    use crate::propagation::{UploadReject, UploadVerdict};
+
+    const LINK: [u8; min_packet::LINK_ID_LEN] = [7u8; min_packet::LINK_ID_LEN];
+
+    /// Сцена: одна строка очереди в `in_flight` и одна отслеживаемая заливка.
+    fn scene(bytes_delivered: bool) -> (min_store::Store, HashMap<[u8; 16], TrackedUpload>, i64) {
+        let store = min_store::Store::open(":memory:", None).unwrap();
+        let id = store
+            .outbox_insert_with_send_id(
+                "s-verdict",
+                [9u8; ADDRESS_LEN],
+                b"wire",
+                None,
+                b"hi",
+                1_000,
+            )
+            .unwrap();
+        assert!(
+            store.outbox_promote_to_in_flight(id).unwrap(),
+            "предусловие сцены: строка обязана быть in_flight, иначе гейт \
+             mark_stored_on_node не различает ветки"
+        );
+        let mut tracked = HashMap::new();
+        tracked.insert(
+            LINK,
+            TrackedUpload {
+                send_id: "s-verdict".into(),
+                outbox_id: id,
+                bytes_delivered,
+            },
+        );
+        (store, tracked, id)
+    }
+
+    fn status(store: &min_store::Store, id: i64) -> min_store::outbox::Status {
+        store
+            .outbox_get(id)
+            .unwrap()
+            .expect("строка на месте")
+            .status
+    }
+
+    /// Красная половина пары: до Resource-proof'а `Accepted` бессилен.
+    #[tokio::test]
+    async fn accepted_before_upload_proof_leaves_the_row_in_flight() {
+        let (store, mut tracked, id) = scene(false);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(4);
+        apply_upload_verdict(
+            &store,
+            &Some(EventSink::test(tx)),
+            &mut tracked,
+            LINK,
+            UploadVerdict::Accepted,
+        );
+        assert_eq!(
+            status(&store, id),
+            min_store::outbox::Status::InFlight,
+            "строка ушла из расписания по вердикту, за который байтов не платили"
+        );
+        assert!(
+            tracked.contains_key(&LINK),
+            "запись заливки снята преждевременным вердиктом — честному прийти уже некуда"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "UI получил StoredOnNode на непринятую заливку"
+        );
+    }
+
+    /// Зелёная половина: тот же вердикт после proof'а обязан сработать. Без
+    /// неё гейт «не принимать Accepted никогда» прошёл бы тест выше.
+    #[tokio::test]
+    async fn accepted_after_upload_proof_moves_the_row_and_clears_the_entry() {
+        let (store, mut tracked, id) = scene(true);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(4);
+        apply_upload_verdict(
+            &store,
+            &Some(EventSink::test(tx)),
+            &mut tracked,
+            LINK,
+            UploadVerdict::Accepted,
+        );
+        assert_eq!(
+            status(&store, id),
+            min_store::outbox::Status::StoredOnNode,
+            "честный Accepted не двинул строку — путь до mark_stored_on_node не исполнялся"
+        );
+        assert!(!tracked.contains_key(&LINK), "запись заливки не снята");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(NodeEvent::SendReceipt {
+                status: SendStatus::StoredOnNode,
+                ..
+            })
+        ));
+    }
+
+    /// Отказ гейтом не трогается: байтов у него нет по построению (нода
+    /// отвергает конверт, не получив его), и хоронить попытку он обязан
+    /// сразу. Третья ветка того же вызова — без неё правка читалась бы как
+    /// «вердикт вообще не применяется без proof'а».
+    #[tokio::test]
+    async fn rejected_is_applied_without_any_upload_proof() {
+        let (store, mut tracked, _id) = scene(false);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(4);
+        apply_upload_verdict(
+            &store,
+            &Some(EventSink::test(tx)),
+            &mut tracked,
+            LINK,
+            UploadVerdict::Rejected(UploadReject::InvalidStamp),
+        );
+        assert!(!tracked.contains_key(&LINK), "отказ обязан снять запись");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(NodeEvent::SendReceipt {
+                status: SendStatus::Failed { .. },
+                ..
+            })
+        ));
+    }
+}
+
+/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: список вложений длиннее
+/// одного отвергается **на входе**, а не усекается молча.
+///
+/// Расхождение хэшей уже замерено отдельной рукой
+/// (`crates/min-node/tests/queue_rebuild_wire_depends_on_all_files.rs`): один
+/// и тот же билдер при одном `wire_ts` даёт разные `truncated_hash` для «два
+/// файла» и «первый файл». Здесь проверяется другое — что до строки очереди
+/// такое сообщение больше не доходит.
+///
+/// Справка об исполнении: обе руки идут ОДНИМ путём
+/// (`handle_send_lxmf_secure_routed`) и различаются только длиной списка;
+/// отличает их **число строк в outbox** (0 против 1) и текст отказа. Ноль
+/// строк здесь читается как «отказано», а не «не видно», потому что
+/// контрольная рука на той же сцене даёт 1.
+#[cfg(test)]
+mod queue_rebuild_refuses_multi_file {
+    use super::*;
+    use crate::clock::Clock;
+    use crate::link_state::LinkRegistry;
+    use crate::ratchet_session::RatchetRegistry;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_path::PathTable;
+    use min_store::Store;
+    use min_transport::{Transport, TransportAddr, TransportEvent};
+
+    struct SilentTransport;
+    impl Transport for SilentTransport {
+        async fn broadcast(&self, _b: Vec<u8>) -> usize {
+            1
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+            1
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    /// Отправить сообщение с `files` и вернуть `(строк в outbox, последний
+    /// статус отправки)`.
+    async fn send_with_files(files: Vec<(String, Vec<u8>)>) -> (usize, Option<SendStatus>) {
+        let me = PrivateIdentity::generate();
+        let my_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let bob = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let store = Store::open_in_memory().unwrap();
+        let (store, _registry) = handle_send_lxmf_secure_routed(
+            Clock::real(),
+            "s-files".to_string(),
+            bob_dest,
+            Vec::new(),
+            b"body".to_vec(),
+            None,
+            None,
+            None,
+            files,
+            &me,
+            store,
+            RatchetRegistry::new(my_dest),
+            &LinkRegistry::new(),
+            &SilentTransport,
+            &Some(EventSink::test(tx)),
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+            &PathTable::new(),
+            DeliveryPolicy::from_config(&crate::config::OutboxConfig::default()),
+            &mut HashMap::new(),
+        )
+        .await;
+        let mut last = None;
+        while let Ok(ev) = rx.try_recv() {
+            if let NodeEvent::SendReceipt { status, .. } = ev {
+                last = Some(status);
+            }
+        }
+        (store.outbox_list(10).unwrap().len(), last)
+    }
+
+    fn f(name: &str) -> (String, Vec<u8>) {
+        (name.to_string(), b"payload".to_vec())
+    }
+
+    #[tokio::test]
+    async fn two_files_are_refused_before_the_queue_row_exists() {
+        let (rows, status) = send_with_files(vec![f("a.txt"), f("b.txt")]).await;
+        assert_eq!(
+            rows, 0,
+            "строка очереди легла с молча усечённым списком вложений"
+        );
+        match status {
+            Some(SendStatus::Failed { reason }) => assert_eq!(
+                reason, SECURE_MULTI_FILE_UNSUPPORTED,
+                "отказ пришёл, но по другой причине — пользователь не узнает, что чинить"
+            ),
+            other => panic!("ожидался честный отказ, получено {other:?}"),
+        }
+    }
+
+    /// Контроль на той же сцене: один файл проходит. Без него гейт «отказывать
+    /// всегда, когда есть вложение» прошёл бы тест выше, и ноль строк читался
+    /// бы как отказ, а не как поломанное плечо вложений.
+    #[tokio::test]
+    async fn one_file_still_reaches_the_queue() {
+        let (rows, status) = send_with_files(vec![f("a.txt")]).await;
+        assert_eq!(rows, 1, "одиночное вложение обязано доехать до очереди");
+        assert!(
+            !matches!(status, Some(SendStatus::Failed { .. })),
+            "одиночное вложение отвергнуто: {status:?}"
+        );
+    }
+}
+
+/// `RATCHET-RX-SNAPSHOTS-PATH-TABLE-PRE-AUTH`: снимок под `spawn_blocking`
+/// перестал зависеть от размера таблицы путей.
+///
+/// Различитель структурный, а не по часам: **мощность снимка** против
+/// независимого счёта записей в таблице. Замер на этой сцене — 64 записи в
+/// таблице, снимок 1; до правки снимок был бы 64 (`path_table.destinations()`
+/// целиком), и именно это число тест печатает в сообщении отказа. Часы здесь
+/// не годятся вовсе: машина под шестью параллельными агентами.
+#[cfg(test)]
+mod ratchet_rx_snapshot_is_pointwise {
+    use super::*;
+    use min_identity::PrivateIdentity;
+    use min_path::PathTable;
+
+    /// Таблица из `n` адресатов; возвращает её и адрес последнего.
+    fn table_of(n: usize) -> (PathTable, [u8; ADDRESS_LEN], [u8; 32]) {
+        let mut pt = PathTable::new();
+        let mut last = ([0u8; ADDRESS_LEN], [0u8; 32]);
+        for _ in 0..n {
+            let id = PrivateIdentity::generate();
+            let peer = id.public();
+            let dest = peer.hash();
+            pt.record(
+                &min_packet::AnnouncePacket {
+                    destination_hash: dest,
+                    public_key: [0u8; 64],
+                    name_hash: [0u8; 10],
+                    random_hash: [0u8; 10],
+                    signature: [0u8; 64],
+                    app_data: Vec::new(),
+                    hops: 0,
+                    transport_id: None,
+                    is_path_response: false,
+                },
+                peer.clone(),
+            );
+            last = (dest, peer.sign_pub_bytes());
+        }
+        (pt, last.0, last.1)
+    }
+
+    #[test]
+    fn snapshot_holds_one_entry_no_matter_how_big_the_table_is() {
+        let (pt, dest, sign_pub) = table_of(64);
+        // Справка об исполнении: сцена действительно наполнена, иначе «1 из 1»
+        // ничего не отличало бы от «1 из 1».
+        assert_eq!(pt.len(), 64, "сцена не наполнилась — сравнивать не с чем");
+
+        let snap = ratchet_peer_pub_snapshot(&pt, Some(dest));
+        assert_eq!(
+            snap.len(),
+            1,
+            "снимок вырос с таблицей: {} записей при {} в таблице",
+            snap.len(),
+            pt.len()
+        );
+        assert_eq!(
+            snap.get(&dest).copied(),
+            Some(sign_pub),
+            "в снимке не тот ключ — identity-binding прочитает это как MITM"
+        );
+    }
+
+    /// Контроль: без известного адресата снимок пуст, а не «весь стол».
+    /// Единственная ветка, где `peer_pub_lookup` вообще не спрашивают
+    /// (`BUNDLE_REQUEST` только заводит связь `link_id → dest`).
+    #[test]
+    fn unknown_link_gives_an_empty_snapshot() {
+        let (pt, _dest, _pub) = table_of(8);
+        assert_eq!(pt.len(), 8);
+        assert!(ratchet_peer_pub_snapshot(&pt, None).is_empty());
+    }
+
+    /// Контроль обратной стороны: адресат назван, но пути к нему нет — снимок
+    /// пуст. Без этой руки «1 из 64» проходило бы и у снимка, который берёт
+    /// запись мимо таблицы.
+    #[test]
+    fn dest_without_a_path_gives_an_empty_snapshot() {
+        let (pt, _dest, _pub) = table_of(4);
+        let stranger = PrivateIdentity::generate().public().hash();
+        assert!(ratchet_peer_pub_snapshot(&pt, Some(stranger)).is_empty());
+    }
+}

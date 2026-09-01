@@ -1968,18 +1968,7 @@ pub(super) async fn handle_command<T: Transport>(
             // group ⇒ role_of=None для всех ⇒ пустой `members`. `openness_of`
             // даёт invite-policy Member (Open ⇒ можно). Command→event (без
             // oneshot: NodeCommand=Clone). Live-дельты — отдельным GroupRoleChanged.
-            let members: Vec<([u8; ADDRESS_LEN], u8)> = dests
-                .iter()
-                .filter_map(|d| {
-                    group_registry
-                        .role_of(&group_id, d)
-                        .map(|r| (*d, r.to_u8()))
-                })
-                .collect();
-            let open = group_registry
-                .openness_of(&group_id)
-                .map(|o| matches!(o, crate::roles::Openness::Open))
-                .unwrap_or(false);
+            let (members, open) = group_roles_snapshot(group_registry, &group_id, &dests);
             emit(
                 events_tx,
                 NodeEvent::GroupRolesSnapshot {
@@ -1988,6 +1977,22 @@ pub(super) async fn handle_command<T: Transport>(
                     open,
                 },
             );
+        }
+        NodeCommand::RequestGroupBlocklist { group_id } => {
+            // `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: гидрация live-only карты
+            // блокировок в UI. Отдаём существующим событием по одному на
+            // заблокированного — `inserted = false`, потому что состояние
+            // здесь не менялось (обработчик на стороне UI идемпотентен и
+            // это поле игнорирует).
+            let events = group_blocklist_events(group_registry, &group_id);
+            debug!(
+                group = %hex::encode(&group_id),
+                count = events.len(),
+                "GROUP-FS F10 S2: снимок blocklist'а отдан UI",
+            );
+            for ev in events {
+                emit(events_tx, ev);
+            }
         }
         // `PKT-F10d` G1: перехватывается в `node_loop` до диспатча (ему нужны
         // loop-local `config.propagation` и карта sync-Link'ов). Сюда команда
@@ -2112,6 +2117,191 @@ async fn dispatch_member_block<T: Transport>(
             target = %hex::encode(member_dest_hash),
             blocked,
             "GROUP-ROLES S6c: member_block fan-out sent opportunistic",
+        );
+    }
+}
+
+/// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: роли членов группы + её
+/// openness для UI-гидрации.
+///
+/// Вынесено из арма по той же причине, что и [`group_blocklist_events`]:
+/// `handle_command` из теста не заводится.
+fn group_roles_snapshot(
+    group_registry: &crate::group_session::GroupRegistry,
+    group_id: &[u8],
+    dests: &[[u8; ADDRESS_LEN]],
+) -> (Vec<([u8; ADDRESS_LEN], u8)>, bool) {
+    // `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: объединение присланного
+    // списка с тем, что узел знает сам. Прежде фильтр шёл ТОЛЬКО по
+    // присланному, то есть ответ был отражением той же уехавшей копии, и
+    // потерянный член не возвращался в зеркало никогда. Объединение, а не
+    // замена: у вызывающего могут быть адреса, которых узел не знает
+    // (не анонсировавшийся член — граница `known_member_dests`), и терять их
+    // на гидрации значило бы менять один перекос на другой.
+    let mut wanted: Vec<[u8; ADDRESS_LEN]> = dests.to_vec();
+    wanted.extend(group_registry.known_member_dests(group_id));
+    wanted.sort_unstable();
+    wanted.dedup();
+    let members: Vec<([u8; ADDRESS_LEN], u8)> = wanted
+        .iter()
+        .filter_map(|d| group_registry.role_of(group_id, d).map(|r| (*d, r.to_u8())))
+        .collect();
+    let open = group_registry
+        .openness_of(group_id)
+        .map(|o| matches!(o, crate::roles::Openness::Open))
+        .unwrap_or(false);
+    (members, open)
+}
+
+/// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: события-гидрация для одной группы.
+///
+/// Вынесено из арма отдельной функцией не ради красоты: `handle_command`
+/// имеет god-сигнатуру на два десятка параметров и из теста не заводится,
+/// поэтому без выноса зелёная рука могла бы утверждать только «скомпилилось»,
+/// а не «путь исполнен».
+fn group_blocklist_events(
+    group_registry: &crate::group_session::GroupRegistry,
+    group_id: &[u8],
+) -> Vec<NodeEvent> {
+    group_registry
+        .blocked_snapshot(group_id)
+        .into_iter()
+        .map(|member_dest_hash| NodeEvent::GroupMemberBlocked {
+            group_id: group_id.to_vec(),
+            member_dest_hash,
+            // Состояние не менялось — это гидрация, а не новое действие.
+            inserted: false,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod roster_snapshot_tests {
+    use super::*;
+    use crate::group_session::GroupRegistry;
+    use min_identity::PrivateIdentity;
+
+    fn lxmf_dest(who: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+        min_identity::Destination::single_input(&who.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash
+    }
+
+    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`, третье плечо: снимок ролей
+    /// обязан быть авторитетным, а не отражением уехавшей копии.
+    ///
+    /// Сцена: владелец знает трёх членов (себя, Боба, Кэрол), а зеркало в UI
+    /// после фона помнит одного себя — ровно то, что делают потери событий на
+    /// обеих сторонах. Прежний арм фильтровал по присланному списку, поэтому
+    /// на запрос гидрации отвечал теми же одним адресом: пересинхронизоваться
+    /// было не у кого.
+    #[test]
+    fn the_snapshot_is_authoritative_not_a_mirror_of_the_caller() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let carol = PrivateIdentity::generate();
+        let alice_dest = lxmf_dest(&alice);
+        let bob_dest = lxmf_dest(&bob);
+        let carol_dest = lxmf_dest(&carol);
+
+        let mut store = min_store::Store::open_in_memory().expect("store");
+        let mut alice_reg = GroupRegistry::new();
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest, carol_dest], &mut store, 1_000)
+            .expect("create_group");
+
+        for (who, dest) in [(&bob, bob_dest), (&carol, carol_dest)] {
+            let mut reg = GroupRegistry::new();
+            let kp = reg
+                .handle_kp_request(who, alice_dest, 1_000)
+                .expect("kp_req");
+            alice_reg
+                .handle_kp_response(dest, &kp, &mut store)
+                .expect("kp_resp")
+                .expect("pending найден");
+        }
+        assert_eq!(
+            alice_reg.known_member_dests(&gid).len(),
+            3,
+            "справка об исполнении: узел действительно знает троих",
+        );
+
+        // Зеркало UI после фона: помнит только себя.
+        let drifted_mirror = [alice_dest];
+        let (members, _open) = group_roles_snapshot(&alice_reg, &gid, &drifted_mirror);
+        assert_eq!(
+            members.len(),
+            3,
+            "снимок вернул {} из 3: пересинхронизироваться не у кого",
+            members.len(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod blocklist_snapshot_tests {
+    use super::*;
+    use crate::group_session::GroupRegistry;
+    use min_identity::PrivateIdentity;
+
+    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`. До правки спросить «кто заблокирован»
+    /// было нечем: наружу торчали только предикаты, то есть проверить можно
+    /// было лишь догадку. UI, чья карта блокировок live-only и на старте
+    /// процесса пуста, после рестарта не показывал «Разблокировать».
+    #[test]
+    fn the_snapshot_lists_exactly_those_blocked_now() {
+        let owner = PrivateIdentity::generate();
+        let owner_dest =
+            min_identity::Destination::single_input(&owner.public(), "lxmf", &["delivery"])
+                .unwrap()
+                .hash;
+        let owner_identity = owner.public().hash();
+        let mut store = min_store::Store::open_in_memory().expect("store");
+        let mut reg = GroupRegistry::new();
+        let gid = reg
+            .create_group(&owner, &[], &mut store, 1_000)
+            .expect("create_group");
+
+        let spammer = [0x71u8; ADDRESS_LEN];
+        let forgiven = [0x72u8; ADDRESS_LEN];
+        for (target, blocked, ts) in [
+            (spammer, true, 10.0),
+            (forgiven, true, 11.0),
+            (forgiven, false, 12.0),
+        ] {
+            reg.apply_member_block(
+                &gid,
+                &owner_dest,
+                &owner_identity,
+                &target,
+                blocked,
+                ts,
+                &mut store,
+            )
+            .expect("block/unblock принят");
+        }
+
+        let events = group_blocklist_events(&reg, &gid);
+        let listed: Vec<[u8; ADDRESS_LEN]> = events
+            .iter()
+            .map(|ev| match ev {
+                NodeEvent::GroupMemberBlocked {
+                    member_dest_hash, ..
+                } => *member_dest_hash,
+                other => panic!("не тот вариант события: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            vec![spammer],
+            "снимок обязан нести ровно заблокированных сейчас: снятая \
+             блокировка держит запись `(false, ts)` ради LWW-replay, но \
+             блокировкой не является",
+        );
+
+        assert!(
+            group_blocklist_events(&reg, b"no such group").is_empty(),
+            "неизвестная группа ⇒ ни одного события",
         );
     }
 }

@@ -244,16 +244,19 @@ pub fn finish_pq_link(pending: PqPendingLink, lp: &LinkProof) -> Option<Zeroizin
     if !responder_pub.verify(&signed, &lp.signature) {
         return None;
     }
-    // S8c-6: если ML-DSA pub пира известен (bound в его dest_hash через S8c) —
-    // ОБЯЗАТЕЛЬНО verify ML-DSA подпись LP против него. fail-closed: нет подписи
-    // в LP ⇒ None; невалидна ⇒ None. Verify против ПРИВЯЗАННОГО ключа (из path-
-    // table/announce), НЕ против ключа в самом LP ⇒ квантовый forge Ed25519 без
-    // ML-DSA-секрета привязанного адреса не проходит (anti-PQ-театр).
-    if let Some(mldsa_pub) = &pending.responder_mldsa_pub {
-        let mldsa_sig = lp.responder_mldsa_sig.as_ref()?;
-        if !mldsa_verify(mldsa_pub, &signed, mldsa_sig) {
-            return None;
-        }
+    // S8c-6 / `PQLINK-MLDSA-CHECK-CONDITIONAL`: ML-DSA-подпись LP обязательна
+    // так же, как `signalling` и CT выше, — проверка стоит на `?`, а не под
+    // `if let`. Условной она была ровно в ту сторону, которая понижает класс:
+    // не знаем ML-DSA-ключ пира ⇒ Link открывается на ОДНОМ Ed25519, тогда как
+    // гибрид по определению требует обеих половин, а PQ-гибрид в этом проекте
+    // — база, не опция. Verify идёт против ПРИВЯЗАННОГО ключа (path-table /
+    // announce, вшит в dest_hash через S8c), НЕ против ключа в самом LP ⇒
+    // квантовый forge Ed25519 без ML-DSA-секрета привязанного адреса не
+    // проходит (anti-PQ-театр).
+    let mldsa_pub = pending.responder_mldsa_pub.as_ref()?;
+    let mldsa_sig = lp.responder_mldsa_sig.as_ref()?;
+    if !mldsa_verify(mldsa_pub, &signed, mldsa_sig) {
+        return None;
     }
     let response = ResponderResponse {
         x25519_pub: lp.responder_x25519_pub,
@@ -314,6 +317,26 @@ const PQ_RESPOND_WINDOW: std::time::Duration = std::time::Duration::from_secs(1)
 /// фрагментов и требует инициаторской половины. Это дизайн, не правка;
 /// бюджет — потолок ставки, который можно поставить сегодня.
 const PQ_RESPOND_BUDGET_PER_WINDOW: u32 = 8;
+
+/// `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: сколько живёт наша неотвеченная
+/// инициация PQ-Link'а.
+///
+/// Асимметрия, из которой взялась строка: ответная половина этого же файла
+/// защищена [`PreauthGuard`] (per-source cap, TTL, dedup), а инициирующая не
+/// имела ни одного из трёх — запись из `initiated` снималась ровно в одном
+/// месте, приходом LP с совпавшим `link_id`. Пир молчит, LP потерян, пир не
+/// поднят ⇒ запись бессмертна, а вместе с ней приватный X25519 и ML-KEM dk:
+/// `Drop` у [`InitiatorEphemeral`] корректный, но не наступает.
+///
+/// 30 с — то же окно, что у ratchet-handshake'а (`RATCHET_PENDING_TTL`):
+/// LP приходит внутри одного RTT, а не через минуту.
+const PQ_INITIATED_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Потолок одновременно висящих инициаций. Замерено: одна незакрытая попытка
+/// стоит 6517 Б (RSS 4296 → 10660 КБ на 1000 инициаций), то есть 64 записи =
+/// ~417 КБ — цена, которую можно назвать вслух. Порядок легитимного сценария
+/// — единицы: столько Link'ов узел одновременно и поднимает.
+const MAX_INITIATED_LINKS: usize = 64;
 
 /// Префиксовать generic-фрагмент marker-байтом [`PREAUTH_FRAG_MARKER`] для
 /// отправки в транспорт (распознаётся `try_parse_packet`).
@@ -431,12 +454,53 @@ impl PqLinkState {
             .iter()
             .map(|f| frame_fragment(f))
             .collect();
+        // `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: чистим ДО вставки — рост
+        // гонит именно этот вызов, и другого входа в таблицу нет.
+        self.sweep_initiated(now);
         self.initiated.insert(expected_link_id, built.pending);
         // RNS-C2-S3b: запомнить момент отправки LR для измерения RTT на finish.
         self.sent_at.insert(expected_link_id, now);
         PqInitiation {
             framed_fragments,
             expected_link_id,
+        }
+    }
+
+    /// `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: снять протухшие инициации, а
+    /// если и после этого таблица упирается в [`MAX_INITIATED_LINKS`] —
+    /// самые старые. Снятие записи роняет [`PqPendingLink`], а вместе с ним
+    /// срабатывает `Drop` `InitiatorEphemeral` (зануление X25519-priv и
+    /// ML-KEM dk) — ровно то, чего без снятия не происходило никогда.
+    ///
+    /// Зовётся из [`Self::initiate`], то есть таблица бывает больше капа
+    /// ровно между двумя инициациями и никогда — после. Отдельного тика для
+    /// одинокой протухшей записи нет намеренно: её цена — одна запись, а
+    /// приборов, которые пришлось бы завести под тик, три.
+    fn sweep_initiated(&mut self, now: Instant) {
+        let expired: Vec<[u8; LINK_ID_LEN]> = self
+            .sent_at
+            .iter()
+            .filter(|(_, sent)| now.saturating_duration_since(**sent) > PQ_INITIATED_TTL)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            self.initiated.remove(&id);
+            self.sent_at.remove(&id);
+        }
+        while self.initiated.len() >= MAX_INITIATED_LINKS {
+            // Самая старая по `sent_at`; запись без отметки времени
+            // невозможна (оба вставляются вместе), но если бы была — она и
+            // есть первый кандидат.
+            let Some(oldest) = self
+                .initiated
+                .keys()
+                .min_by_key(|id| self.sent_at.get(*id).copied())
+                .copied()
+            else {
+                break;
+            };
+            self.initiated.remove(&oldest);
+            self.sent_at.remove(&oldest);
         }
     }
 
@@ -613,6 +677,98 @@ mod tests {
         );
         let (lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
         assert!(finish_pq_link(built.pending, &lp).is_none());
+    }
+
+    /// `PQLINK-MLDSA-CHECK-CONDITIONAL`: LP без ML-DSA-половины Link не
+    /// открывает — даже когда ML-DSA-ключ пира нам неизвестен и сверять
+    /// подпись не с чем.
+    ///
+    /// Красная рука на дереве ДО правки: `finish_pq_link` возвращал
+    /// `Some(base)` — Ed25519-подпись сходилась, а ML-DSA-проверка под
+    /// `if let Some(..)` просто не исполнялась. То есть незнание ключа пира
+    /// молча понижало класс подписи до одного классического Ed25519, тогда
+    /// как соседние поля того же кадра (`signalling`, ML-KEM CT) стоят на
+    /// `?` и fail-closed.
+    #[test]
+    fn lp_without_a_bound_mldsa_key_is_rejected() {
+        let responder = PrivateIdentity::generate();
+        // Инициатор ML-DSA-ключа пира не знает; сам LP при этом честный —
+        // responder подписал обе половины.
+        let built = build_pq_link_request([0x42; ADDRESS_LEN], responder.public().to_bytes(), None);
+        let (lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
+        assert!(
+            lp.responder_mldsa_sig.is_some(),
+            "предпосылка теста: LP несёт ML-DSA-подпись, сверять её не с чем"
+        );
+        assert!(
+            finish_pq_link(built.pending, &lp).is_none(),
+            "Link открылся на одном Ed25519 — гибрид требует обеих половин"
+        );
+    }
+
+    /// `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: инициации, на которые никто не
+    /// ответил, не копятся.
+    ///
+    /// Числа: до правки таблица держала **200 из 200** записей (в замере
+    /// строки — 1000 из 1000, RSS 4296 → 10660 КБ, 6517 Б на запись), после —
+    /// ровно [`MAX_INITIATED_LINKS`]. Каждая снятая запись роняет
+    /// `InitiatorEphemeral`, то есть зануляет приватный X25519 и ML-KEM dk;
+    /// без снятия `Drop` не наступал никогда.
+    #[test]
+    fn unanswered_initiations_are_capped() {
+        let now = Instant::now();
+        let responder = PrivateIdentity::generate();
+        let lt_pub = responder.public().to_bytes();
+        let mldsa_pub = responder.mldsa_public_bytes();
+        let mut st = PqLinkState::new([0xC0; 32]);
+        const ATTEMPTS: u32 = 200;
+        for i in 0..ATTEMPTS {
+            let mut dest = [0u8; ADDRESS_LEN];
+            dest[..4].copy_from_slice(&i.to_be_bytes());
+            st.initiate(dest, lt_pub, Some(Box::new(mldsa_pub)), [0x77; 16], now);
+        }
+        assert_eq!(
+            st.initiated.len(),
+            MAX_INITIATED_LINKS,
+            "{ATTEMPTS} инициаций без единого LP оставили таблицу без потолка"
+        );
+        assert_eq!(
+            st.sent_at.len(),
+            st.initiated.len(),
+            "sent_at обязан ходить с initiated в паре — иначе TTL мерит не то"
+        );
+    }
+
+    /// Та же строка, вторая половина: протухшая инициация снимается по TTL,
+    /// а не только под давлением капа.
+    #[test]
+    fn stale_initiations_expire_by_ttl() {
+        let now = Instant::now();
+        let responder = PrivateIdentity::generate();
+        let lt_pub = responder.public().to_bytes();
+        let mldsa_pub = responder.mldsa_public_bytes();
+        let mut st = PqLinkState::new([0xC0; 32]);
+        st.initiate(
+            [0x11; ADDRESS_LEN],
+            lt_pub,
+            Some(Box::new(mldsa_pub)),
+            [0x77; 16],
+            now,
+        );
+        assert_eq!(st.initiated.len(), 1, "первая инициация записана");
+        let later = now + PQ_INITIATED_TTL + std::time::Duration::from_secs(1);
+        st.initiate(
+            [0x22; ADDRESS_LEN],
+            lt_pub,
+            Some(Box::new(mldsa_pub)),
+            [0x78; 16],
+            later,
+        );
+        assert_eq!(
+            st.initiated.len(),
+            1,
+            "протухшая инициация осталась жить рядом со свежей"
+        );
     }
 
     /// Non-PQ LR (без ML-KEM EK) ⇒ respond fail-closed (None).

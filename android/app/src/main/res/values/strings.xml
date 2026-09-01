@@ -506,7 +506,7 @@
     <string name="group_remove_confirm">Удалить</string>
     <string name="group_remove_no_members">В группе нет других участников.</string>
     <string name="group_leave_title">Покинуть группу?</string>
-    <string name="group_leave_body">Вы покинете «%1$s». Локальные сообщения этой группы будут удалены.</string>
+    <string name="group_leave_body">Вы покинете «%1$s». Локальные сообщения этой группы будут удалены. Остальные получат уведомление, но пока владелец не удалит вас из группы вручную, они продолжат шифровать сообщения и на ваш ключ.</string>
     <string name="group_leave_confirm">Покинуть</string>
     <!-- UX-unified: пусто на главной + bottom-sheet нового разговора -->
     <string name="chats_empty">Здесь появятся ваши чаты, группы и каналы. Нажмите +, чтобы начать.</string>

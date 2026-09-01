@@ -1127,6 +1127,30 @@ pub fn peek_group_id(commit_bytes: &[u8]) -> Result<Vec<u8>, RatchetError> {
     Ok(protocol_message.group_id().as_slice().to_vec())
 }
 
+/// `KP-RESP-CREDENTIAL-NOT-BOUND-TO-SENDER`: credential из присланного
+/// KeyPackage'а — **без** добавления его в группу и без provider-state.
+///
+/// Нужен там, где решение «вклеивать этот лист или нет» принимается ДО
+/// [`Session::add_member`]: сам `add_member` проверяет лишь самоподпись KP,
+/// то есть «этот KeyPackage подлинный», а не «он принадлежит тому, кто его
+/// прислал». Байты, которые здесь возвращаются, — ровно те же, что потом
+/// отдадут [`Session::other_members_credentials`] и
+/// [`Session::other_member_credential`] (`credential.serialized_content()`),
+/// и по конвенции [`Identity::from_min_identity`] это байты Ed25519-pubkey.
+/// Значит сверять их можно прямо с announce-проверенным `sign_pub` источника.
+///
+/// Валидация KP та же, что в `add_member` (`KeyPackageIn::validate`), поэтому
+/// мусор и просроченный KP отсеиваются здесь же. Зеркало [`peek_group_id`]:
+/// ноль side-effects, `Codec`/`Library` для непригодных байт.
+pub fn peek_keypackage_credential(keypackage_bytes: &[u8]) -> Result<Vec<u8>, RatchetError> {
+    let kp_in = KeyPackageIn::tls_deserialize_exact(keypackage_bytes).map_err(codec_err)?;
+    let provider = OpenMlsRustCrypto::default();
+    let kp = kp_in
+        .validate(provider.crypto(), ProtocolVersion::Mls10)
+        .map_err(lib_err)?;
+    Ok(kp.leaf_node().credential().serialized_content().to_vec())
+}
+
 /// `A-S1-DRIFT-AUTHENTICATED-PATH`: epoch из **публичной** шапки сообщения,
 /// без расшифровки и без доступа к состоянию группы.
 ///

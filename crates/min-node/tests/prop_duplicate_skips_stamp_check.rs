@@ -17,7 +17,7 @@ use min_crypto::propagation::{
     PROPAGATION_ENVELOPE_VER_PQ_STAMPED,
 };
 use min_node::propagation::{
-    ingest_propagation_envelope, IngestOutcome, IngestPolicy, UploadReject,
+    ingest_propagation_envelope, IngestOutcome, IngestPolicy, StampWorkBudget, UploadReject,
 };
 use min_node::stamp::{envelope_stamp_material, generate_envelope_stamp};
 use min_store::Store;
@@ -60,7 +60,12 @@ fn duplicate_envelope_is_recognised_before_the_stamp_is_checked() {
 
     // Справка об исполнении шага 1: конверт РЕАЛЬНО лёг в очередь, то есть
     // дальше сравнивается дубль, а не «ничего не нашли».
-    let first = ingest_propagation_envelope(&store, &envelope, 1_000, policy(PAID_COST));
+    // Ведро проверок штампа снято: рычаг этой сцены — дедуп, и ограничитель
+    // частоты (`ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`) на трёх заливках
+    // всё равно не сработал бы, но выключен он здесь явно, а не по счёту.
+    let mut work = StampWorkBudget::unlimited();
+
+    let first = ingest_propagation_envelope(&store, &envelope, 1_000, policy(PAID_COST), &mut work);
     assert_eq!(
         first,
         IngestOutcome::Stored,
@@ -69,7 +74,13 @@ fn duplicate_envelope_is_recognised_before_the_stamp_is_checked() {
 
     // Тот же конверт под непроходимой стоимостью. До лечения здесь
     // считался workblock и вердикт был `Rejected(InvalidStamp)`.
-    let second = ingest_propagation_envelope(&store, &envelope, 1_001, policy(UNREACHABLE_COST));
+    let second = ingest_propagation_envelope(
+        &store,
+        &envelope,
+        1_001,
+        policy(UNREACHABLE_COST),
+        &mut work,
+    );
     assert_eq!(
         second,
         IngestOutcome::Duplicate,
@@ -80,7 +91,8 @@ fn duplicate_envelope_is_recognised_before_the_stamp_is_checked() {
     // по-прежнему отвергается штампом — то есть проверка не выключена,
     // а лишь пропущена там, где отвечать на неё уже нечем.
     let other = paid_envelope(0x77);
-    let fresh = ingest_propagation_envelope(&store, &other, 1_002, policy(UNREACHABLE_COST));
+    let fresh =
+        ingest_propagation_envelope(&store, &other, 1_002, policy(UNREACHABLE_COST), &mut work);
     assert_eq!(
         fresh,
         IngestOutcome::Rejected(UploadReject::InvalidStamp),

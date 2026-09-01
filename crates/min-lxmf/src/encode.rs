@@ -58,6 +58,10 @@ pub(crate) struct EncodePayloadArgs<'a> {
     /// GROUP-ROLES S5 / S8c: welcome-owner anchor `(owner_pubkey 2016B hybrid,
     /// owner_sig 64)`. Выписывается только вместе с welcome ИЛИ welcome_relay.
     pub(crate) welcome_owner_sig: Option<(&'a [u8], &'a [u8; 64])>,
+    /// `META-PADDING-POLICY`: сколько байт набивки положить в
+    /// [`MIN_PAD_KEY`]. `0` ⇒ ключа нет вовсе, байты payload'а
+    /// байт-идентичны прежним (все golden'ы держатся на этом).
+    pub(crate) pad_len: usize,
     /// MSGR-DELIVERY: подтверждение доставки — хэш подтверждаемого сообщения.
     pub(crate) delivery_ack: Option<&'a [u8; DELIVERY_ACK_LEN]>,
 }
@@ -134,6 +138,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         member_block,
         welcome_owner_sig,
         delivery_ack,
+        pad_len,
     } = args;
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
@@ -366,6 +371,12 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(a) = av {
         meta.push((MIN_AVATAR_KEY, MetaVal::Bin(a)));
+    }
+    // `META-PADDING-POLICY`: набивка — ПОСЛЕДНИЙ ключ. Тогда сообщение без
+    // набивки байт-идентично прежнему, и ни один golden не сдвигается.
+    let padding = vec![0u8; pad_len];
+    if pad_len > 0 {
+        meta.push((MIN_PAD_KEY, MetaVal::Bin(&padding)));
     }
 
     let has_files = !files.is_empty();

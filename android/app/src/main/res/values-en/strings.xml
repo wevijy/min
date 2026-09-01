@@ -504,7 +504,7 @@
     <string name="group_remove_confirm">Remove</string>
     <string name="group_remove_no_members">No other members in this group.</string>
     <string name="group_leave_title">Leave group?</string>
-    <string name="group_leave_body">You will leave \"%1$s\". Local messages of this group will be removed.</string>
+    <string name="group_leave_body">You will leave \"%1$s\". Local messages of this group will be removed. The others get a notice, but until the owner removes you from the group by hand, they keep encrypting messages to your key as well.</string>
     <string name="group_leave_confirm">Leave</string>
     <!-- UX-unified: empty main feed + new-conversation bottom sheet -->
     <string name="chats_empty">Your chats, groups and channels appear here. Tap + to start.</string>

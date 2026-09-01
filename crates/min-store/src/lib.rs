@@ -560,6 +560,41 @@ impl Store {
         open_with(self.dek.as_deref(), stored)
     }
 
+    /// Распечатать колонку, заведённую ПОСЛЕ SEC-1 (`STORE-ACCEPTS-UNSEALED-
+    /// BLOBS`). Отличие от [`Store::open_col`] одно: при заданном DEK
+    /// незапечатанный blob — это `Err(Decrypt)`, а не legacy-passthrough.
+    ///
+    /// Почему именно здесь и почему без развилки-настройки: legacy-plaintext
+    /// в такой колонке невозможен по построению — в pre-SEC-1 БД самой колонки
+    /// нет (`edit_content` появилась в v12, `image_bytes`/`file_name`/
+    /// `file_bytes` в v17, обе после сшивки sealed-колонок). Значит
+    /// незапечатанное там — чужая запись в файл БД, и «принять как есть»
+    /// означало бы отдать наверх подложенный текст как подлинный.
+    /// Для колонок, у которых legacy РЕАЛЬНО бывает (`content`/`title`/
+    /// `reply_quote`/`payload`), остаётся [`Store::open_col`] с миграцией
+    /// на чтении.
+    ///
+    /// `dek = None` (pre-SEC-1 режим) — passthrough, как и раньше: без ключа
+    /// требовать печать не от чего.
+    ///
+    /// ⚠️ Что этот отказ ломает, названо прямо: установка, пожившая в
+    /// `DekState::Absent` (законный режим, `min-ffi`) и получившая DEK потом,
+    /// имеет в этих колонках открытый текст СВОЕЙ записи, и он теперь
+    /// отвергается вместе с чужим. Различить их нечем: маркера «эта строка
+    /// legacy» в схеме нет. Выбор — fail-closed, по стоячему решению
+    /// «пользователей нет ⇒ корректность важнее страха регрессии»; если такой
+    /// переход понадобится, лечение — разовая миграция при выдаче DEK, а не
+    /// бессрочный приём.
+    pub(crate) fn open_col_sealed_only(&self, stored: &[u8]) -> Result<Vec<u8>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        if self.dek.is_some() && !min_crypto::at_rest::is_sealed(stored) {
+            return Err(StoreError::Decrypt);
+        }
+        Ok(self.open_col(stored)?.0)
+    }
+
     fn configure(conn: &Connection) -> Result<()> {
         // SEC-6: journal_mode=DELETE (НЕ WAL). Persistent `messages.db-wal`
         // — plaintext до checkpoint (коммуникационный граф без DEK при

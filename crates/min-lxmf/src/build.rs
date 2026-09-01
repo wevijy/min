@@ -91,6 +91,87 @@ pub fn build_with_attachments(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// Сколько кругов итерации набивки допускается. Каждый круг либо попадает в
+/// границу бакета, либо перескакивает её на рост msgpack-префикса, и тогда
+/// целью становится следующая граница. Границ роста префикса у `bin` две
+/// (256, 65536), плюс круг на появление самого ключа ⇒ трёх хватает; восемь
+/// стоят с запасом.
+const PAD_ROUNDS_MAX: usize = 8;
+
+/// `META-PADDING-POLICY`: сколько байт набивки положить, чтобы длина,
+/// которую отдаёт `wire_len`, стала кратна `bucket`.
+///
+/// **Итерация, а не арифметика**, и это названная ловушка реализации
+/// (`plans/media-and-compression.md` §2.3): msgpack пишет длину `bin`-поля
+/// префиксом переменного размера, поэтому «добавить N байт» меняет ИТОГОВУЮ
+/// длину не на N. Считать надо по итоговой длине пакета, а не по длине поля.
+///
+/// `bucket == 0` ⇒ набивка выключена.
+fn pad_len_for_bucket(bucket: usize, wire_len: impl Fn(usize) -> usize) -> usize {
+    if bucket == 0 {
+        return 0;
+    }
+    let mut pad = 0usize;
+    for _ in 0..PAD_ROUNDS_MAX {
+        let len = wire_len(pad);
+        if len % bucket == 0 {
+            return pad;
+        }
+        pad += len.div_ceil(bucket) * bucket - len;
+    }
+    debug_assert!(
+        wire_len(pad) % bucket == 0,
+        "набивка не сошлась за {PAD_ROUNDS_MAX} кругов",
+    );
+    pad
+}
+
+/// `META-PADDING-POLICY`: то же, что [`build_with_attachments`], но итоговая
+/// длина wire'а набита до кратности `bucket` байт.
+///
+/// **Бакет = целый пакет** (решение автора 2026-08-23): вызывающий передаёт
+/// `min_packet::mtu::ENCRYPTED_MDU` под single-конвертом либо
+/// `min_packet::mtu::LINK_MDU` под Link'ом. Числа приходят снаружи, а не
+/// живут здесь: `min-lxmf` про конверт ничего не знает и знать не должен, а
+/// величина фрагмента BLE в момент набивки не известна в принципе — набивка
+/// end-to-end, фрагментация по-хоповая.
+///
+/// `bucket == 0` ⇒ вызов байт-идентичен [`build_with_attachments`].
+///
+/// **Порядок жёсткий: сперва сжать, потом набить.** Здесь он выполняется по
+/// построению — `content` приезжает готовым, набивка ставится последней.
+/// Обратный порядок бессмыслен: компрессор схлопнул бы набивку обратно.
+#[allow(clippy::too_many_arguments)]
+pub fn build_with_attachments_padded(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    content: &[u8],
+    ttl_secs: Option<u32>,
+    reply_quote: Option<&str>,
+    image: Option<(&str, &[u8])>,
+    files: &[(String, Vec<u8>)],
+    bucket: usize,
+) -> Vec<u8> {
+    let payload_with = |pad_len: usize| {
+        encode_payload(EncodePayloadArgs {
+            timestamp,
+            title: b"",
+            content,
+            ttl_secs,
+            reply_quote,
+            image,
+            files,
+            pad_len,
+            ..Default::default()
+        })
+    };
+    // Подпись длину не двигает (Ed25519 — фиксированные 64 Б), поэтому
+    // итерация идёт по payload'у, а подпись ставится один раз.
+    let pad_len = pad_len_for_bucket(bucket, |n| HEADER_LEN + payload_with(n).len());
+    assemble_signed_wire(source, destination_hash, &payload_with(pad_len))
+}
+
 /// MSGR-CHANNEL C-S1: построить один fan-out LXMF channel-post.
 /// Caller (`roster_post` в min-ffi) делает по одному вызову на member ≠ owner;
 /// `recipient_hash` — `Destination::single_input(member_identity, LXMF_APP,
@@ -452,7 +533,6 @@ pub fn build_mls_welcome_with_owner_override(
 /// Receiver (`handle_welcome`-arm) верифицирует подпись и деривит ДОВЕРЕННЫЙ
 /// owner_dest из pubkey ⇒ закрывает `owner-sig-welcome-relay`. `owner_override`
 /// остаётся unsigned-hint (back-compat для legacy-receiver'ов).
-#[allow(clippy::too_many_arguments)]
 pub fn build_mls_welcome_owner_proxy_anchored(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],

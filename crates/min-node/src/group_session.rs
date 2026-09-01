@@ -132,6 +132,51 @@ fn my_lxmf_dest_hash_for_owner(me: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         .unwrap_or([0u8; ADDRESS_LEN])
 }
 
+/// `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: потолок числа записей в
+/// LWW-таблицах одной группы (`blocked`, `role_table`).
+///
+/// Обе таблицы принимают `target_dest` без проверки членства, и это
+/// **намеренно** — блокируют обычно как раз не-члена (`kp_req`-спамера).
+/// Ограничивать поэтому надо не множество адресов, а число записей: весь
+/// entry-blob переэнкодится и CAS-сохраняется на КАЖДОЙ вставке, то есть
+/// рост стоит O(n) на запись, а `is_blocked_anywhere` проходит таблицы всех
+/// групп на каждом входящем `kp_req`. Драйвер — Owner/Admin, но платят все
+/// члены: `min:member_block` подписан и применяется на каждом устройстве.
+///
+/// Значение — компромисс: 256 адресов на группу это больше, чем реальный
+/// список спамеров, и всё ещё единицы килобайт blob'а.
+pub const MAX_LWW_TABLE_ENTRIES: usize = 256;
+
+/// `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: освободить место под НОВУЮ
+/// запись LWW-таблицы, сняв самые старые по `ts`.
+///
+/// Вытеснение, а не отказ: отказ оставил бы необслуженной свежую блокировку —
+/// то есть ровно того спамера, который пришёл последним, — тогда как
+/// вытесняется запись, чей `ts` старше всех, и её эффект по умолчанию
+/// восстановим (отсутствующая запись читается как `(не заблокирован, 0.0)` /
+/// `Member`). Порядок детерминирован (`total_cmp` по `ts`, тайбрейк по
+/// адресу), поэтому у всех членов группы вытесняется одна и та же запись.
+///
+/// `protect` — адрес, который снимать нельзя (owner: его запись несёт
+/// `ts = 0.0` baseline и иначе вытеснялась бы первой).
+fn evict_lww_over_cap<V: Copy>(
+    table: &mut BTreeMap<[u8; ADDRESS_LEN], (V, f64)>,
+    protect: Option<[u8; ADDRESS_LEN]>,
+) {
+    while table.len() >= MAX_LWW_TABLE_ENTRIES {
+        let oldest = table
+            .iter()
+            .filter(|(dest, _)| protect != Some(**dest))
+            .min_by(|a, b| a.1 .1.total_cmp(&b.1 .1).then_with(|| a.0.cmp(b.0)))
+            .map(|(dest, _)| *dest);
+        let Some(oldest) = oldest else {
+            // Осталась одна защищённая запись — снимать нечего.
+            break;
+        };
+        table.remove(&oldest);
+    }
+}
+
 /// GROUP-FS F6 S3: минимальный интервал между повторами Welcome/Commit
 /// fan-out'а. Owner перепосылает unack'd Welcome/Commit раз в 60s до
 /// либо ack'а (successful decrypt от target_epoch), либо expire.
@@ -1641,10 +1686,21 @@ pub struct GroupRegistry {
     /// `source_hash` будущего члена → `(group_id, expires_at_ms)`. На
     /// incoming kp_resp lookup по `source_hash` (атомарный match: только
     /// тот, кого мы реально ждём, может вызвать add_member).
-    pending_invites: HashMap<[u8; ADDRESS_LEN], PendingInvite>,
+    /// `PENDING-INVITE-KEYED-BY-PEER-ONLY`: ключ — пара `(peer, group_id)`,
+    /// а не один `peer`. По одному лишь адресу второе приглашение того же
+    /// человека в другую группу затирало первое молча: `insert` возвращал
+    /// прежнее значение, которое никто не читал.
+    pending_invites: HashMap<([u8; ADDRESS_LEN], Vec<u8>), PendingInvite>,
     /// `KP-REQ-NO-RATE-LIMIT`: что мы уже выдали этому источнику. Ключ —
     /// `source_hash` запрашивавшего; см. [`GroupRegistry::handle_kp_request`].
     issued_keypackages: HashMap<[u8; ADDRESS_LEN], IssuedKeyPackage>,
+    /// `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: моменты чеканок за последнее
+    /// окно `PENDING_INVITE_TTL_MS`. Отдельно от `issued_keypackages`,
+    /// потому что ту карту успешный join обнуляет целиком (`join_welcome`),
+    /// а бюджет обязан пережить join — иначе после каждого вступления
+    /// открывается окно ровно на `MAX_PENDING_KEY_PACKAGES` чеканок, то есть
+    /// на вытеснение всех ещё висящих приглашений.
+    mint_window: VecDeque<i64>,
     /// GROUP-FS F6 S3: per-group queue отложенных fan-out'ов (Welcome к
     /// новому члену + Commit к existing). Tick 60s повторяет неack'нутые.
     outstanding_fanouts: HashMap<Vec<u8>, Vec<OutstandingFanout>>,
@@ -1687,6 +1743,7 @@ impl GroupRegistry {
             groups: HashMap::new(),
             pending_invites: HashMap::new(),
             issued_keypackages: HashMap::new(),
+            mint_window: VecDeque::new(),
             outstanding_fanouts: HashMap::new(),
             buffered_app_msgs: HashMap::new(),
             recent_welcomes: HashMap::new(),
@@ -1744,6 +1801,76 @@ impl GroupRegistry {
     /// Number of pending-invites (для тестов + диагностики).
     pub fn pending_count(&self) -> usize {
         self.pending_invites.len()
+    }
+
+    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: адреса членов группы,
+    /// которых узел знает **сам**, а не со слов вызывающего.
+    ///
+    /// Зачем: состав группы в UI собирается только из событий, а они теряются
+    /// (переполнение шины на Rust-стороне; отсутствие подписчика после
+    /// `onStop` на Kotlin-стороне). Пересинхронизироваться было не у кого —
+    /// снимок ролей фильтровался по списку, который прислал сам вызывающий,
+    /// то есть отражал ту же уехавшую копию.
+    ///
+    /// Авторитетность и её граница названы точно: членство берётся из
+    /// MLS-дерева (`other_members_credentials`), адрес к credential'у — из
+    /// `dest_hash_map`, который заполняется **announce-проверенными** парами
+    /// (`learn_member_credentials`). Поэтому член, ни разу не
+    /// анонсировавшийся, сюда не попадёт — это та же граница, что названа в
+    /// докблоке [`Self::member_credential`], а не отдельный дефект.
+    /// Owner добавляется отдельно: его пара — пин авторизации, а не запись
+    /// карты.
+    pub fn known_member_dests(&self, group_id: &[u8]) -> Vec<[u8; ADDRESS_LEN]> {
+        let Some(entry) = self.groups.get(group_id) else {
+            return Vec::new();
+        };
+        let live = entry.session.other_members_credentials();
+        let mut out: Vec<[u8; ADDRESS_LEN]> = entry
+            .dest_hash_map
+            .iter()
+            .filter(|(_, cred)| live.iter().any(|c| c == *cred))
+            .map(|(dest, _)| *dest)
+            .collect();
+        if let Some(owner) = entry.owner_dest_hash {
+            out.push(owner);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: адреса, заблокированные в группе
+    /// **сейчас**. До этого наружу были только предикаты (`is_blocked`,
+    /// `is_blocked_anywhere`), то есть спросить «кто заблокирован» было
+    /// нельзя — можно было лишь проверить догадку. Из-за этого UI, чья карта
+    /// блокировок live-only и на старте процесса пуста, после рестарта не
+    /// показывал пункт «Разблокировать»: Rust продолжал блокировать, а снять
+    /// блокировку стало невозможно.
+    ///
+    /// Отдаются только записи со `blocked == true`: запись `(false, ts)`
+    /// существует ради LWW-replay и блокировкой не является. Порядок —
+    /// по адресу (`BTreeMap`), то есть стабилен между вызовами.
+    /// Неизвестная группа ⇒ пустой вектор.
+    pub fn blocked_snapshot(&self, group_id: &[u8]) -> Vec<[u8; ADDRESS_LEN]> {
+        self.groups
+            .get(group_id)
+            .map(|e| {
+                e.blocked
+                    .iter()
+                    .filter(|(_, (blocked, _))| *blocked)
+                    .map(|(dest, _)| *dest)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: размеры LWW-таблиц
+    /// группы — `(blocked, role_table)`. Обе ограничены
+    /// [`MAX_LWW_TABLE_ENTRIES`]. `None` — группы нет.
+    pub fn lww_table_sizes(&self, group_id: &[u8]) -> Option<(usize, usize)> {
+        self.groups
+            .get(group_id)
+            .map(|e| (e.blocked.len(), e.role_table.len()))
     }
 
     /// `KP-MINT-UNBOUNDED`: сколько выданных KeyPackage'ей ещё держит
@@ -1907,9 +2034,13 @@ impl GroupRegistry {
         let mut pending_invites: Vec<_> = self
             .pending_invites
             .iter()
-            .map(|(k, v)| (*k, v.clone()))
+            .map(|((peer, _), v)| (*peer, v.clone()))
             .collect();
-        pending_invites.sort_by_key(|a| a.0);
+        // Ключ снимка — по-прежнему один `peer` (формат снимка не меняется:
+        // `group_id` и так лежит в значении), поэтому сортировка обязана
+        // учитывать и его, иначе два приглашения одного адреса дадут
+        // нестабильный побайтово снимок.
+        pending_invites.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.group_id.cmp(&b.1.group_id)));
         let mut issued_keypackages: Vec<_> = self
             .issued_keypackages
             .iter()
@@ -1993,8 +2124,27 @@ impl GroupRegistry {
         if let Some(state) = snap.identity_state.as_deref() {
             self.identity = Some(Identity::restore_state(state)?);
         }
-        self.pending_invites = snap.pending_invites.into_iter().collect();
+        self.pending_invites = snap
+            .pending_invites
+            .into_iter()
+            .map(|(peer, inv)| ((peer, inv.group_id.clone()), inv))
+            .collect();
         self.issued_keypackages = snap.issued_keypackages.into_iter().collect();
+        // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: бюджет чеканок в снимок не
+        // пишется (менять wire снимка ради него — дороже находки), но
+        // отметки выдач в нём уже есть. Пересобираем окно из них, иначе
+        // рестарт открывал бы полный бюджет поверх непустой очереди
+        // `Identity`. Граница: выдачи, стёртые успешным join'ом до снимка,
+        // так не восстановятся — их доля бюджета возвращается раньше срока.
+        self.mint_window = {
+            let mut w: Vec<i64> = self
+                .issued_keypackages
+                .values()
+                .map(|kp| kp.minted_at_ms)
+                .collect();
+            w.sort_unstable();
+            w.into()
+        };
         self.outstanding_fanouts = snap.outstanding_fanouts.into_iter().collect();
         self.recent_welcomes = snap.recent_welcomes.into_iter().collect();
         self.pending_qr_tokens = snap.pending_qr_tokens.into_iter().collect();
@@ -2078,7 +2228,7 @@ impl GroupRegistry {
         let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
         for member in initial_members {
             self.pending_invites.insert(
-                *member,
+                (*member, group_id.clone()),
                 PendingInvite {
                     group_id: group_id.clone(),
                     expires_at_ms,
@@ -2130,8 +2280,46 @@ impl GroupRegistry {
                 return Ok(issued.bytes.clone());
             }
         }
+        // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: чеканка сверх пула не
+        // «добавляет KeyPackage» — она **вытесняет самый старый приватный
+        // init-key** (`min_ratchet::MAX_PENDING_KEY_PACKAGES`, вытеснение с
+        // головы), то есть ровно тот, которым мы будем расшифровывать
+        // приехавший Welcome. Memo выше делает бесплатным повтор от того же
+        // адреса и потому закрывает лишь само-нанесённую форму отказа;
+        // атакующий берёт числом РАЗНЫХ адресов, под каждым из которых свой
+        // кап.
+        //
+        // Отсюда бюджет на окно, а не потолок на пул. Пул убывает ровно одним
+        // способом — потреблением приватной половины на join'е
+        // (`tests/group_kp_flood.rs::joining_returns_the_slot`: 1 → 0), — а
+        // чеканка страннику, который нас никуда не приглашает, не
+        // потребляется никогда: замер того же парка до правки давал 256
+        // чеканок ⇒ пул 64 и 192 вытеснения, то есть непотреблённый слот
+        // освобождало только вытеснение. Потолок на пул поэтому запирал бы
+        // узел после 64 непотреблённых чеканок — приглашать нас стало бы
+        // нельзя навсегда.
+        //
+        // Почему именно `MAX_PENDING_KEY_PACKAGES` чеканок за
+        // `PENDING_INVITE_TTL_MS`: чтобы вытеснить нашу запись, нужно
+        // `MAX_PENDING_KEY_PACKAGES` чеканок ПОСЛЕ неё, а вместе с ней самой
+        // это на единицу больше бюджета того же окна. Пока приглашение живо
+        // (его TTL — то же окно), вытеснить его нечем.
+        //
+        // Цена: 65-й РАЗНЫЙ приглашающий за час не получит KeyPackage'а и
+        // повторит позже. Отказ обслужить нового лучше, чем молча убить уже
+        // висящее приглашение, о смерти которого не узнают обе стороны.
+        self.mint_window
+            .retain(|minted| now_ms.saturating_sub(*minted) < PENDING_INVITE_TTL_MS);
+        if self.mint_window.len() >= min_ratchet::MAX_PENDING_KEY_PACKAGES {
+            return Err(GroupRegistryError::Registry(format!(
+                "kp_req от {}: бюджет чеканок исчерпан ({} за окно) —                  отказ, чтобы не вытеснить живое приглашение",
+                hex::encode(source),
+                self.mint_window.len(),
+            )));
+        }
         let identity = self.ensure_identity(me)?;
         let bytes = identity.keypackage()?;
+        self.mint_window.push_back(now_ms);
         self.issued_keypackages.insert(
             source,
             IssuedKeyPackage {
@@ -2152,9 +2340,26 @@ impl GroupRegistry {
         kp_bytes: &[u8],
         store: &mut min_store::Store,
     ) -> Result<Option<HandleKpRespOut>, GroupRegistryError> {
-        let Some(pending) = self.pending_invites.remove(&source) else {
+        // `PENDING-INVITE-KEYED-BY-PEER-ONLY`: `kp_resp` не несёт `group_id`
+        // в wire, поэтому у одного адреса с двумя живыми приглашениями
+        // выбирать всё равно приходится нам. Берём старшее по сроку — то,
+        // чей `kp_req` ушёл раньше; второе остаётся висеть, и его дотолкает
+        // штатный ретрай `pending_invites_due`. Прежний код брал не «старшее»,
+        // а «единственное уцелевшее», потому что второе приглашение первое
+        // затирало.
+        let Some(key) = self
+            .pending_invites
+            .iter()
+            .filter(|((peer, _), _)| *peer == source)
+            .min_by_key(|((_, gid), inv)| (inv.expires_at_ms, gid.as_slice()))
+            .map(|(k, _)| k.clone())
+        else {
             return Ok(None);
         };
+        let pending = self
+            .pending_invites
+            .remove(&key)
+            .expect("ключ только что получен из этой же карты");
         let entry = self.groups.get_mut(&pending.group_id).ok_or_else(|| {
             GroupRegistryError::Registry(format!(
                 "kp_resp matched pending для group_id={} но group отсутствует",
@@ -2554,7 +2759,7 @@ impl GroupRegistry {
         }
         let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
         self.pending_invites.insert(
-            target_hash,
+            (target_hash, group_id.to_vec()),
             PendingInvite {
                 group_id: group_id.to_vec(),
                 expires_at_ms,
@@ -2912,6 +3117,10 @@ impl GroupRegistry {
         }
         let role_changed = new_role != target_role;
 
+        // `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: mirror `blocked`.
+        if !entry.role_table.contains_key(target_dest) {
+            evict_lww_over_cap(&mut entry.role_table, entry.owner_dest_hash);
+        }
         entry.role_table.insert(*target_dest, (new_role, ts));
         // Session не менялся — re-snapshot даёт те же байты; CAS перезаписывает
         // entry blob V5 с обновлённой role_table на той же epoch.
@@ -3122,7 +3331,7 @@ impl GroupRegistry {
         // ничего пытаться делать после leave).
         self.groups.remove(group_id);
         self.pending_invites
-            .retain(|_, p| p.group_id.as_slice() != group_id);
+            .retain(|(_, gid), _| gid.as_slice() != group_id);
         self.outstanding_fanouts.remove(group_id);
         self.buffered_app_msgs.remove(group_id);
 
@@ -3220,6 +3429,12 @@ impl GroupRegistry {
         }
         let state_changed = blocked != stored_blocked;
 
+        // `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: место освобождается
+        // только под НОВЫЙ адрес — обновление уже известного размер таблицы
+        // не меняет.
+        if !entry.blocked.contains_key(target_dest) {
+            evict_lww_over_cap(&mut entry.blocked, entry.owner_dest_hash);
+        }
         entry.blocked.insert(*target_dest, (blocked, ts));
         let session_blob = entry
             .session
@@ -3286,7 +3501,7 @@ impl GroupRegistry {
         interval_ms: i64,
     ) -> Vec<([u8; ADDRESS_LEN], Vec<u8>)> {
         let mut due = Vec::new();
-        for (peer, invite) in self.pending_invites.iter_mut() {
+        for ((peer, _), invite) in self.pending_invites.iter_mut() {
             if now_ms.saturating_sub(invite.last_kp_req_ms) >= interval_ms {
                 invite.last_kp_req_ms = now_ms;
                 due.push((*peer, invite.group_id.clone()));
@@ -3297,7 +3512,7 @@ impl GroupRegistry {
 
     pub fn gc_expired_pending(&mut self, now_ms: i64) -> Vec<([u8; ADDRESS_LEN], Vec<u8>)> {
         let mut expired = Vec::new();
-        self.pending_invites.retain(|source, invite| {
+        self.pending_invites.retain(|(source, _), invite| {
             if now_ms >= invite.expires_at_ms {
                 expired.push((*source, invite.group_id.clone()));
                 false

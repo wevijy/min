@@ -217,6 +217,40 @@ impl AutoInterfaceHandle {
     }
 }
 
+/// Собрать [`DiscoveryConfig`] для интерфейса по peering-группе узла.
+///
+/// `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: группа определяет ДВЕ вещи разом —
+/// multicast-адрес ([`compute_multicast_group`]) и peering hash, которым
+/// discovery валидирует чужую датаграмму. Пока сборка конфига копировалась в
+/// четырёх местах (`min-cli` `run_auto`, `min-ffi` `start_auto` /
+/// `start_ble_auto` / `start_combined`), обе половины приходилось держать
+/// согласованными руками, и обе были зашиты на [`DEFAULT_GROUP_ID`] — то есть
+/// на **публичную константу RNS**. Здесь они выводятся из одного входа, и
+/// разойтись больше не могут.
+///
+/// Порт discovery остаётся [`DEFAULT_DISCOVERY_PORT`]: он часть совместимости
+/// с эталоном, а не сегментация.
+pub fn discovery_config_for(
+    group_id: &[u8],
+    ifname: String,
+    ifindex: u32,
+    own_link_local: Ipv6Addr,
+) -> DiscoveryConfig {
+    DiscoveryConfig {
+        group_id: group_id.to_vec(),
+        mcast_addr: compute_multicast_group(
+            group_id,
+            MulticastAddressType::Temporary,
+            MulticastScope::Link,
+        ),
+        ifname,
+        ifindex,
+        own_link_local,
+        discovery_port: DEFAULT_DISCOVERY_PORT,
+        announce_interval: ANNOUNCE_INTERVAL,
+    }
+}
+
 /// Запустить полный AutoInterface: discovery + supervisor + data plane.
 ///
 /// `ifac` (`IFACE-AUTO-LIMITS` п.1) — IFAC-сегмент DATA-плеча; резолвится

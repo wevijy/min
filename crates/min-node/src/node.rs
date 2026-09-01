@@ -555,6 +555,21 @@ const SECURE_SEND_ESTABLISH_TTL: Duration = Duration::from_secs(30);
 /// поймал первым.
 const SECURE_BODY_OVER_RESOURCE_CAP: &str = "body exceeds Resource MAX_EFFICIENT_SIZE (1 MiB-1)";
 
+/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: долговременная очередь несёт
+/// ОДНУ пару колонок под вложение-файл (`outbox.file_name`/`file_bytes`),
+/// поэтому пересборка сообщения с ≥2 файлами даёт другой wire и другой
+/// `msg_hash` — ACK первой попытки перестаёт находить строку
+/// (`outbox_by_msg_hash`), повтор идёт до TTL очереди, а у получателя ложится
+/// вторым пузырём с молча усечёнными вложениями. Замер расхождения хэшей —
+/// `crates/min-node/tests/queue_rebuild_wire_depends_on_all_files.rs`.
+///
+/// Отказ **на входе**, а не усечение молча: сегодня список длиннее одного
+/// приходит только по API (`min-ffi::send_lxmf` принимает `Vec<Attachment>`),
+/// штатный Android-UI кладёт максимум один файл — то есть цена честного отказа
+/// нулевая, а цена молчания — «не доставлено» у доставленного письма.
+const SECURE_MULTI_FILE_UNSUPPORTED: &str =
+    "long-term queue stores one file attachment: send them one per message";
+
 /// Период wakeup-тика для проверки `pending_path` deadline'ов. Точные
 /// deadlines хранятся в `PathPhase` — тик лишь периодически просыпается
 /// и зачищает expired-записи. 500ms — компромисс между latency реакции
@@ -949,13 +964,47 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // (initial_members в NodeCommand — это lxmf-destination-хеши); поэтому
     // lookup_key = recipient_dest, не source_hash (которая identity-hash).
     if let Some(kp_bytes) = lxmf.kp_response.as_deref() {
-        let Some((sender_dest, _)) = source_resolved.as_ref() else {
+        let Some((sender_dest, sender_pub)) = source_resolved.as_ref() else {
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 "GROUP-FS F4: kp_resp incoming но no path для sender — silent drop"
             );
             return true;
         };
+        // `KP-RESP-CREDENTIAL-NOT-BOUND-TO-SENDER`: `handle_kp_response`
+        // вклеивает в группу ЛЮБОЙ присланный KeyPackage и привязывает его
+        // credential к адресу приславшего. Сам KeyPackage самоподписан, то
+        // есть подлинен, — но чей он, из него не следует: чужой добывается
+        // одним `min:kp_req` к жертве. Итог без этого гейта: приглашённый
+        // вклеивает лист третьего лица, fan-out резолвит его credential в
+        // адрес, и непричастный человек получает шифротекст группы и знает
+        // её `group_id`, ни в какую группу не вступая; настоящее приглашение
+        // умирает молча.
+        //
+        // Сверяем credential внутри KeyPackage'а с announce-проверенным
+        // Ed25519 отправителя — по конвенции `Identity::from_min_identity`
+        // это одни и те же байты. Гейт стоит ДО `handle_kp_response`: после
+        // `add_member` epoch уже провёрнута, и откатывать нечем.
+        match min_ratchet::peek_keypackage_credential(kp_bytes) {
+            Ok(cred) if cred.as_slice() == sender_pub.sign_pub_bytes().as_slice() => {}
+            Ok(cred) => {
+                warn!(
+                    sender = %hex::encode(sender_dest),
+                    credential = %hex::encode(&cred),
+                    "GROUP-FS F4: kp_resp несёт чужой KeyPackage — отвергнут \
+                     (credential не совпал с announce-проверенным ключом отправителя)",
+                );
+                return true;
+            }
+            Err(e) => {
+                warn!(
+                    sender = %hex::encode(sender_dest),
+                    error = ?e,
+                    "GROUP-FS F4: kp_resp с неразбираемым KeyPackage — отвергнут",
+                );
+                return true;
+            }
+        }
         match group_registry.handle_kp_response(*sender_dest, kp_bytes, store) {
             Ok(Some(out)) => {
                 let new_member_dest = sender_dest;
@@ -2130,6 +2179,40 @@ fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
 ///
 /// Неизвестный `msg_hash` (строку уже вычистил retention, либо ACK на чужое) —
 /// debug и выход, без ошибки: это не аномалия, а нормальная гонка с GC.
+/// `RATCHET-RX-SNAPSHOTS-PATH-TABLE-PRE-AUTH`: снимок pubkey-половин для
+/// `on_link_message`, который замыкание `spawn_blocking` обязано нести
+/// `'static`.
+///
+/// Раньше снимок строился по **всей** таблице путей на каждый входящий
+/// `CONTEXT_RATCHET`-пакет — до всякой аутентификации, потолок
+/// `MAX_KNOWN_DESTINATIONS` = 4096 (`min-path/src/lib.rs`). Комментарий на
+/// месте оправдывал это тем, что «таблица мала», хотя малой её делает не cap,
+/// а сцена: cap как раз и разрешает 4096.
+///
+/// Посылка, на которой стоит сужение до ОДНОЙ записи: `peer_pub_lookup`
+/// спрашивают ровно в одном месте — `check_identity_binding`, и все три её
+/// вызывающих (`RESPONSE_AND_KP`, `WELCOME`, `complete_rekey`
+/// в `ratchet_session.rs`) берут `peer_dest` из `link_to_dest[link_id]`, то
+/// есть из того же `dest_for_link`, что и здесь. Арм `BUNDLE_REQUEST`, который
+/// эту связь только заводит, `peer_pub_lookup` не трогает вовсе.
+///
+/// Протухни посылка — lookup вернёт `None`, а `check_identity_binding` читает
+/// `None` как «peer не анонсил identity» и валит сессию. Поэтому на сайте
+/// стоит счётчик промахов с `warn!`: тихо это выродиться не может.
+fn ratchet_peer_pub_snapshot(
+    path_table: &PathTable,
+    peer_dest: Option<[u8; ADDRESS_LEN]>,
+) -> HashMap<[u8; ADDRESS_LEN], [u8; 32]> {
+    peer_dest
+        .and_then(|dest| {
+            path_table
+                .get(&dest)
+                .map(|e| (dest, e.public_identity.sign_pub_bytes()))
+        })
+        .into_iter()
+        .collect()
+}
+
 fn apply_incoming_delivery_ack(
     tx: &Option<EventSink>,
     store: &min_store::Store,
@@ -5160,6 +5243,33 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         if let Some(sink) = &events_tx {
                             sink.note_announce_rx();
                         }
+                        // `SELF-ANNOUNCE-RECORDED-AND-RELAYED`: визитка о
+                        // НАШЕМ собственном адресе — вернувшаяся по петле
+                        // копия нашей же, либо чужой ответ на path-request о
+                        // нас. Ни писать её в таблицу, ни ретранслировать
+                        // нельзя: запись занимает слот и кладёт на диск
+                        // строку с ЧУЖИМ `next_hop` (путь «к себе через
+                        // соседа»), а ретрансляция — лишний эфир.
+                        //
+                        // У RNS это два независимых гейта (`Transport.py:
+                        // 1695-1700` на релее и `:1736-1738` на записи);
+                        // здесь один, стоящий ДО обоих потребителей —
+                        // `relay_packet` ниже и `handle_incoming_announce` в
+                        // арме. Ответ на path-request о нашем адресе этим не
+                        // задет: он живёт в арме `PathRequest`, а не здесь
+                        // (проверено рукой `path_request_answer_2node`).
+                        let ours = a.destination_hash == my_lxmf_dest.hash
+                            || my_propagation_dest
+                                .as_ref()
+                                .is_some_and(|d| d.hash == a.destination_hash);
+                        if ours {
+                            tracing::debug!(
+                                ?from,
+                                destination = %hex::encode(a.destination_hash),
+                                "визитка о нашем адресе — не пишем и не ретранслируем"
+                            );
+                            continue;
+                        }
                         // SIM-FIND-5: гибрид per-neighbor + per-originator
                         // (destination_hash парсится pre-verify бесплатно).
                         if !announce_per_source_rl.allow(
@@ -5190,17 +5300,38 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     match *packet {
                         IncomingPacket::Announce(announce) => {
                             tracing::debug!(?from, "announce from peer");
-                            // PKT-F15: визитка этого адресата уже в эфире —
-                            // ответил сосед либо объявился он сам. Наш
-                            // отложенный ответ теперь лишний. Снимаем ДО
-                            // verify: даже если визитка окажется битой, факт
-                            // «в эфире уже летает ответ на этот адрес» верен,
-                            // а повторный запрос заведёт запись заново.
-                            pending_path_answers.remove(&announce.destination_hash);
                             if let Some(outcome) = handle_incoming_announce(
                                 clock,
                                 &announce, &mut path_table, Some(&store),
                             ) {
+                                // PKT-F15: визитка этого адресата уже в эфире
+                                // — ответил сосед либо объявился он сам. Наш
+                                // отложенный ответ теперь лишний.
+                                //
+                                // `PATH-ANSWER-CANCELLED-BY-UNVERIFIED-ANNOUNCE`:
+                                // снимаем ПОСЛЕ `verify()`, который живёт
+                                // внутри `handle_incoming_announce`. Прежний
+                                // комментарий оправдывал снятие до проверки
+                                // тем, что «факт „в эфире уже летает ответ“
+                                // верен и для битой визитки», — для подделки
+                                // эта посылка ложна: такую визитку не примет
+                                // как ответ ни один другой узел, а наш
+                                // настоящий ответ уже снят. Класс тот же, что
+                                // у `LP-FORGED-DROPS-PENDING-HANDSHAKE` ниже.
+                                pending_path_answers.remove(&outcome.destination_hash);
+                                // `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`:
+                                // визитка зачитывается автору ЗДЕСЬ, после
+                                // `verify()` внутри `handle_incoming_announce`,
+                                // а не на допуске выше. До проверки подписи
+                                // `destination_hash` — заявление отправителя, и
+                                // зачёт по нему отдавал атакующему рычаг: 30
+                                // подделок с чужим адресом, поданных с
+                                // меняющихся источников, выжигали бюджет
+                                // жертвы, и её настоящая визитка дропалась
+                                // 60 с. Эталон считает так же
+                                // (`Transport.py:1676-1679`).
+                                announce_per_source_rl
+                                    .charge_originator(outcome.destination_hash, clock.now());
                                 // P0: announce — единственный путь роста таблицы,
                                 // значит и единственный источник cap-вытеснений.
                                 // Синхронизируем сразу здесь (а не по gc-тику раз
@@ -5433,19 +5564,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // return через blocking-task; await инлайн сохраняет
                                         // save-before-send порядок (A-S1-persist S3).
                                         // peer_lookup не может ссылаться на path_table из
-                                        // 'static-замыкания — снапшот pubkey-половин
-                                        // (таблица мала: SEC-10 cap, mobile-mesh).
-                                        let peer_pubs: HashMap<[u8; ADDRESS_LEN], [u8; 32]> =
-                                            path_table
-                                                .destinations()
-                                                .map(|(dh, e)| {
-                                                    let mut out = [0u8; 32];
-                                                    out.copy_from_slice(
-                                                        &e.public_identity.to_bytes()[32..],
-                                                    );
-                                                    (*dh, out)
-                                                })
-                                                .collect();
+                                        // 'static-замыкания — нужен снимок.
+                                        // `RATCHET-RX-SNAPSHOTS-PATH-TABLE-PRE-AUTH`:
+                                        // снимок теперь ОДНОЙ записи, а не всей
+                                        // таблицы, см. `ratchet_peer_pub_snapshot`.
+                                        let peer_pubs = ratchet_peer_pub_snapshot(
+                                            &path_table,
+                                            ratchet_registry.dest_for_link(&link_id),
+                                        );
+                                        // Трипвайр к посылке снимка: чужой адрес
+                                        // в lookup'е означает, что посылка
+                                        // протухла, и молчать об этом нельзя —
+                                        // `check_identity_binding` прочитает
+                                        // `None` как MITM.
+                                        let peer_pub_misses =
+                                            Arc::new(std::sync::atomic::AtomicU64::new(0));
+                                        let misses_bg = Arc::clone(&peer_pub_misses);
                                         // S4: роль Link-сессии → dir AAD
                                         // (anti-reflection). peer_dir для open
                                         // входящего, my_dir для seal ответов.
@@ -5467,21 +5601,75 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         let mut reg = ratchet_registry;
                                         let (res, st_back, reg_back) =
                                             tokio::task::spawn_blocking(move || {
-                                                let r = reg.on_link_message(
-                                                    link_id,
-                                                    dk,
-                                                    peer_dir,
-                                                    &token,
-                                                    &me_bg,
-                                                    |dh| peer_pubs.get(dh).copied(),
-                                                    &mut st,
-                                                );
+                                                // `RATCHET-RX-JOINERROR-KILLS-NODE-LOOP`:
+                                                // байты внутри токена выбирает
+                                                // пир, разбирает их openmls, и
+                                                // паника там уносила бы весь
+                                                // `node_loop` через `JoinError`
+                                                // ниже. Щит на том же уровне,
+                                                // что и в `min-ratchet`
+                                                // (`apply_commit_gated` /
+                                                // `decrypt`): паника → `Err`,
+                                                // Store и реестр возвращаются
+                                                // владельцу целыми.
+                                                // ⚠️ Живёт только при
+                                                // `panic = "unwind"`; в
+                                                // поставляемой сборке профиль
+                                                // `abort` делает его инертным —
+                                                // см. `RELEASE-ABORT-MAKES-
+                                                // CATCH-UNWIND-INERT`.
+                                                let r = match std::panic::catch_unwind(
+                                                    std::panic::AssertUnwindSafe(|| {
+                                                        reg.on_link_message(
+                                                            link_id,
+                                                            dk,
+                                                            peer_dir,
+                                                            &token,
+                                                            &me_bg,
+                                                            |dh| {
+                                                                let got = peer_pubs
+                                                                    .get(dh)
+                                                                    .copied();
+                                                                if got.is_none() {
+                                                                    misses_bg.fetch_add(
+                                                                        1,
+                                                                        Ordering::Relaxed,
+                                                                    );
+                                                                }
+                                                                got
+                                                            },
+                                                            &mut st,
+                                                        )
+                                                    }),
+                                                ) {
+                                                    Ok(r) => r,
+                                                    Err(_) => Err(
+                                                        crate::ratchet_session::RatchetSessionError::Ratchet(
+                                                            "паника при разборе входящего \
+                                                             RATCHET-пакета перехвачена".into(),
+                                                        ),
+                                                    ),
+                                                };
                                                 (r, st, reg)
                                             })
                                             .await
+                                            // Недостижимо, пока щит выше жив:
+                                            // паника внутри таска в него и
+                                            // упирается. Остаётся отмена таска,
+                                            // которой у `spawn_blocking` нет.
                                             .expect("ratchet RX blocking task panicked");
                                         store = st_back;
                                         ratchet_registry = reg_back;
+                                        let misses =
+                                            peer_pub_misses.load(Ordering::Relaxed);
+                                        if misses > 0 {
+                                            tracing::warn!(
+                                                link = %hex::encode(link_id),
+                                                misses,
+                                                "RATCHET-RX: identity-binding спросил адрес \
+                                                 вне снимка — посылка снимка протухла"
+                                            );
+                                        }
                                         // ANNOUNCE-A4 (сторона отвечающего):
                                         // BUNDLE_REQUEST назвал адрес инициатора —
                                         // это первый момент, когда мы знаем, КТО с
@@ -6216,6 +6404,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             let policy = propagation_gate.for_uploader(vi);
                                             let ingest = crate::propagation::ingest_propagation_envelope(
                                                 &store, &raw, clock.unix_ms_i64(), policy,
+                                                &mut propagation_gate.stamp_work(),
                                             );
                                             tracing::info!(
                                                 outcome = ?ingest,
@@ -6402,10 +6591,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             // срезано SEC-5, и пользователь
                                             // увидел бы пустой пузырь.
                                             if lxmf.needs_bundle {
+                                                // `HELD-INBOUND-KEYED-ON-
+                                                // UNVERIFIED-SOURCE`: ключ
+                                                // карты выбирает отправитель,
+                                                // поэтому доля потолков зависит
+                                                // от того, слышали ли мы его
+                                                // визитку. Путь спрашиваем
+                                                // здесь, а не тащим флагом
+                                                // через handlers: таблица тут
+                                                // и есть, а лишний булев
+                                                // аргумент перепутать легче,
+                                                // чем сделать запрос.
+                                                let known = sender_knowledge(
+                                                    &path_table,
+                                                    &lxmf.source_hash,
+                                                );
                                                 let held = awaiting_sender_bundle.hold(
                                                     lxmf.source_hash,
                                                     lxmf_bytes.clone(),
                                                     tokio::time::Instant::now(),
+                                                    known,
                                                 );
                                                 if held == crate::held_inbound::HoldOutcome::Held {
                                                     mirror_held_inbound(
@@ -6926,9 +7131,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // (8 КБ) и делается только на пути
                                     // удержания, а не на приёме вообще.
                                     let mirror = wire.clone();
+                                    // `HELD-INBOUND-KEYED-ON-UNVERIFIED-
+                                    // SOURCE`: см. второй сайт удержания.
+                                    let known = sender_knowledge(&path_table, &src);
                                     let held = awaiting_sender_bundle.hold(
                                         src, wire,
                                         tokio::time::Instant::now(),
+                                        known,
                                     );
                                     if held == crate::held_inbound::HoldOutcome::Held {
                                         mirror_held_inbound(
@@ -7149,7 +7358,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             peer_dest,
                                                             &row.blob,
                                                             outcome.link_id,
-                                                            dk,
                                                             crate::events::
                                                                 LinkRole::Responder,
                                                             row.version,
@@ -7280,6 +7488,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 );
                             }
                             if answer_budget_ok {
+                                // У path-request'а подписи нет вовсе, значит
+                                // ждать нечего: допуск и ЕСТЬ событие, и автор
+                                // зачитывается сразу. Расщепление
+                                // допуск/зачёт заведено ради визиток, где
+                                // проверка существует; здесь оно оставляет
+                                // поведение этой оси ровно прежним.
+                                path_answer_rl.charge_originator(pr.target_hash, now_pr);
                                 let dest = if for_delivery {
                                     &my_lxmf_dest
                                 } else {
@@ -7465,7 +7680,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     prl.peer_dest_hash,
                                                     &rp.blob,
                                                     link_id,
-                                                    dk,
                                                     crate::events::LinkRole::Initiator,
                                                     rp.version,
                                                 )
@@ -9085,6 +9299,26 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     // уезжает Resource'ом, его состояние живёт в этой карте.
     resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
 ) -> (min_store::Store, RatchetRegistry) {
+    // `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: отказ ДО строки очереди —
+    // иначе она бы легла с молча усечённым списком, и об усечении не узнал бы
+    // никто (`SECURE_MULTI_FILE_UNSUPPORTED`).
+    if files.len() > 1 {
+        warn!(
+            files = files.len(),
+            send_id = %send_id,
+            "QUEUE-REBUILD: список вложений длиннее одного — очередь его не переживёт"
+        );
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: SECURE_MULTI_FILE_UNSUPPORTED.into(),
+                },
+            },
+        );
+        return (store, registry);
+    }
     let now_ms = clock.unix_ms_i64();
     // MSGR-DELIVERY: wire-timestamp фиксируется ОДИН раз на сообщение и
     // переживает все попытки — см. `PendingSecureSend::wire_ts`.
@@ -9733,6 +9967,14 @@ async fn delivery_tick<T: Transport>(
 /// Wire собирается с ИСХОДНЫМ `lxmf_timestamp_f64`, поэтому повторная сборка
 /// байт-идентична первой (Ed25519 детерминирован) — `msg_hash` совпадёт с
 /// прежним, и ACK на любую из попыток закроет строку.
+///
+/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: у обещания выше есть вторая
+/// посылка, и раньше она была ложной — очередь несёт ОДНУ пару колонок под
+/// файл, а список вложений принимался любой длины, поэтому пересборка
+/// сообщения с ≥2 файлами давала другой wire и другой `msg_hash`. Держит
+/// посылку гейт на входе (`SECURE_MULTI_FILE_UNSUPPORTED`), а не эта функция:
+/// расхождение хэшей замерено в
+/// `crates/min-node/tests/queue_rebuild_wire_depends_on_all_files.rs`.
 #[allow(clippy::too_many_arguments)]
 async fn reencrypt_and_send_queued<T: Transport>(
     clock: Clock,
@@ -12907,6 +13149,23 @@ fn wall_mark_as_instant(
 ) -> tokio::time::Instant {
     let age = std::time::Duration::from_millis(now_ms.saturating_sub(mark_ms).max(0) as u64);
     now.checked_sub(age).unwrap_or(now)
+}
+
+/// `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE`: слышали ли мы визитку этого
+/// адреса.
+///
+/// Вынесено по той же причине, что и [`mirror_held_inbound`]: сайтов
+/// удержания два, и вторая инлайн-копия разошлась бы с первой молча — а тут
+/// расхождение было бы не в логе, а в потолке.
+fn sender_knowledge(
+    table: &PathTable,
+    source: &[u8; ADDRESS_LEN],
+) -> crate::held_inbound::SenderKnowledge {
+    if table.get(source).is_some() {
+        crate::held_inbound::SenderKnowledge::PathKnown
+    } else {
+        crate::held_inbound::SenderKnowledge::Unknown
+    }
 }
 
 /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: положить придержанное входящее в

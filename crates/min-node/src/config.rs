@@ -123,6 +123,24 @@ pub struct Config {
     pub interface: HashMap<String, InterfaceConfig>,
     #[serde(default)]
     pub ble: BleConfig,
+    #[serde(default)]
+    pub auto_iface: AutoIfaceConfig,
+}
+
+/// Секция `[auto_iface]` — параметры Wi-Fi-плеча (multicast peer discovery).
+#[derive(Debug, Deserialize, Clone, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct AutoIfaceConfig {
+    /// Peering-группа: произвольная строка, из которой считаются И
+    /// multicast-адрес, И peering hash. Не задана — публичная константа RNS
+    /// `b"reticulum"` ([`min_transport::auto_iface::DEFAULT_GROUP_ID`]),
+    /// то есть слышны все соседи по L2, кто её знает.
+    ///
+    /// Это **не аутентификация**: группа передаётся в открытом виде и
+    /// подбирается перебором. Она даёт сегментацию — «два стенда на одном
+    /// коммутаторе не видят друг друга», — а не приватность. Приватность на
+    /// data-плече даёт IFAC (`[interface.*]`), и одно другого не заменяет.
+    pub group_id: Option<String>,
 }
 
 /// Шаг 6 S5 (D7): BLE battery-профиль. Точные scan/advertise-интервалы
@@ -807,6 +825,37 @@ pub enum ConfigError {
     Unsupported { path: PathBuf, detail: String },
 }
 
+/// Отказ [`Config::resolve_ifac`]: IFAC-контекст в Min один на узел, а
+/// сегментов в конфиге названо несколько.
+///
+/// `IFAC-RESOLVE-CANNOT-EXPRESS-REFUSAL`: прежняя сигнатура `Option` укладывала
+/// в `None` два РАЗНЫХ ответа — «IFAC не настроен» и «конфиг неподдержан», —
+/// поэтому отказ приходилось держать только на загрузке, а `Config`, собранный
+/// в обход неё, молча получал контекст одного из названных сегментов. Замер на
+/// сцене `TWO_IFAC_SEGMENTS`: `resolve_ifac` отдавал рабочий контекст,
+/// собранный из сегмента `bravo`.
+///
+/// Тип свой, а не [`ConfigError`]: у того каждый вариант несёт `path`, а
+/// `resolve_ifac` пути не знает и знать не должен — он отвечает про
+/// СОДЕРЖИМОЕ, кто бы это содержимое ни собрал. Путь дописывает загрузчик
+/// ([`Config::validate_ifac`]), и текст отказа у обоих один и тот же.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "IFAC segments: {configured} configured, at most {supported} supported. \
+     The node holds a single node-global IFAC context and per-interface IFAC \
+     routing does not exist yet, so a config naming several segments has no \
+     answer. Segments: {segments}. Leave exactly one."
+)]
+pub struct IfacUnsupported {
+    /// Сколько сегментов с включённым IFAC названо в конфиге.
+    pub configured: usize,
+    /// Сколько узел умеет (`Config::MAX_IFAC_SEGMENTS`, сегодня 1).
+    pub supported: usize,
+    /// Перечисление сегментов ПО ИМЕНИ, отсортированное. Passphrase сюда не
+    /// попадает: текст уезжает в лог узла.
+    pub segments: String,
+}
+
 impl Config {
     /// Загрузить конфиг из произвольного пути. Если файла нет — вернуть дефолты.
     ///
@@ -825,6 +874,7 @@ impl Config {
             source,
         })?;
         cfg.validate_ifac(path)?;
+        cfg.validate_numeric(path)?;
         Ok(cfg)
     }
 
@@ -832,6 +882,12 @@ impl Config {
     /// IFAC-контекст в Min node-global ([`Config::resolve_ifac`]), per-interface
     /// routing отложен вместе с `MODE_*` (Шаг 6).
     const MAX_IFAC_SEGMENTS: usize = 1;
+
+    /// Границы `announce.rate_cap_percent` — ПРОЦЕНТЫ полосы интерфейса, не
+    /// доля. Ноль законен (осознанно молчащий узел), выше сотни смысла нет:
+    /// потолок не может быть шире самого канала.
+    const ANNOUNCE_RATE_CAP_PERCENT_MIN: f32 = 0.0;
+    const ANNOUNCE_RATE_CAP_PERCENT_MAX: f32 = 100.0;
 
     /// Чем подписывается сегмент без `network_name` (IFAC включён одним
     /// `passphrase`). Само значение passphrase в текст отказа не попадает.
@@ -868,38 +924,68 @@ impl Config {
     /// Отказ с названием обоих сегментов — единственная форма, одинаково
     /// читаемая при каждом старте.
     fn validate_ifac(&self, path: &Path) -> Result<(), ConfigError> {
-        let names = self.ifac_segment_names();
-        if names.len() <= Self::MAX_IFAC_SEGMENTS {
+        self.resolve_ifac()
+            .map(|_| ())
+            .map_err(|refusal| ConfigError::Unsupported {
+                path: path.to_path_buf(),
+                detail: refusal.to_string(),
+            })
+    }
+
+    /// Байты peering-группы AutoInterface: из конфига либо константа RNS.
+    ///
+    /// Строка кодируется UTF-8 ровно как у эталона
+    /// (`AutoInterface.DEFAULT_GROUP_ID = "reticulum".encode("utf-8")`), поэтому
+    /// одинаково написанная группа сходится с python-rns побайтово.
+    pub fn auto_iface_group_id(&self) -> Vec<u8> {
+        match self.auto_iface.group_id.as_deref() {
+            Some(name) => name.as_bytes().to_vec(),
+            None => min_transport::auto_iface::DEFAULT_GROUP_ID.to_vec(),
+        }
+    }
+
+    /// Числовая валидация полей, чей ТИП шире их смысла.
+    ///
+    /// `rate_cap_percent` — `f32`, то есть в TOML выразимы `-1`, `nan` и
+    /// `inf`. Потребитель считает
+    /// `cap_bps = (capacity_bps * cap_percent / 100.0) as u64`
+    /// ([`crate::announce_rate::AnnounceRateLimiter::can_send`]), а приведение
+    /// `f64 → u64` в Rust **насыщающее**: все три значения дают `cap_bps = 0`.
+    /// При нулевом потолке `can_send` ложно для любой реальной визитки (187 Б
+    /// в окне 60 с = 24 bps), то есть узел перестаёт объявлять себя ВОВСЕ, а
+    /// единственный след — счётчик `announce_tx_capped`. Опечатка оператора
+    /// обязана выглядеть как отказ, а не как штатная работа, поэтому проверка
+    /// стоит на загрузке.
+    ///
+    /// Почему `Unsupported`, а не `Malformed`: TOML лёг на схему без единой
+    /// претензии — файл просит режима, которого у узла нет. Ровно та ветка,
+    /// которую [`ConfigError`] и заводили различать.
+    ///
+    /// Ноль остаётся законным: на нём стоят три e2e-руки `min-node/tests`,
+    /// держащие узел молчащим намеренно. Отсекается только невыразимое.
+    fn validate_numeric(&self, path: &Path) -> Result<(), ConfigError> {
+        let percent = self.announce.rate_cap_percent;
+        let legal = Self::ANNOUNCE_RATE_CAP_PERCENT_MIN..=Self::ANNOUNCE_RATE_CAP_PERCENT_MAX;
+        if percent.is_finite() && legal.contains(&percent) {
             return Ok(());
         }
-        let listed = names
-            .iter()
-            .map(|name| {
-                let network_name = self
-                    .interface
-                    .get(*name)
-                    .and_then(|iface| iface.network_name.as_deref())
-                    .unwrap_or(Self::UNNAMED_IFAC_SEGMENT);
-                format!("[interface.{name}] network_name={network_name}")
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
         Err(ConfigError::Unsupported {
             path: path.to_path_buf(),
             detail: format!(
-                "IFAC segments: {} configured, at most {} supported. \
-                 The node holds a single node-global IFAC context and per-interface \
-                 IFAC routing does not exist yet, so a config naming several segments \
-                 has no answer. Segments: {}. Leave exactly one.",
-                names.len(),
-                Self::MAX_IFAC_SEGMENTS,
-                listed
+                "announce.rate_cap_percent = {percent}: expected a finite value in \
+                 {}..={}. The announce budget is computed as \
+                 capacity_bps * rate_cap_percent / 100 and cast to u64, which saturates: \
+                 a negative, NaN or infinite percent yields a cap of 0 bps and the node \
+                 stops announcing itself entirely, with no log line and no failure.",
+                Self::ANNOUNCE_RATE_CAP_PERCENT_MIN,
+                Self::ANNOUNCE_RATE_CAP_PERCENT_MAX
             ),
         })
     }
 
     /// Резолвит node-global IFAC-контекст из единственного IFAC-сегмента.
-    /// `None` ⇒ IFAC выключен (байты на проводе как раньше — backward-compat).
+    /// `Ok(None)` ⇒ IFAC выключен (байты на проводе как раньше — backward-compat);
+    /// `Err` ⇒ конфиг просит того, чего узел не умеет, и это НЕ то же самое.
     /// Деривация ключа = тот же `derive_ifac_key`, что golden-cross-тестится
     /// byte-exact против python-rns (Slice 1).
     ///
@@ -909,19 +995,44 @@ impl Config {
     /// пути. Прежний докблок обещал «ожидается ≤1» и ничего не проверял, а
     /// `values().find()` брал ПРОИЗВОЛЬНЫЙ сегмент.
     ///
-    /// ⚠️ `Config`, собранный в обход загрузчика, инвариантом не накрыт:
-    /// сигнатура `Option` не умеет выразить отказ, а сделать её fallible —
-    /// значит тронуть call-сайты в `min-cli` / `min-ffi`. Остаточное плечо
-    /// здесь хотя бы **детерминировано**: берётся первый сегмент ПО ИМЕНИ, а не
-    /// первый по обходу `HashMap`.
-    pub fn resolve_ifac(&self) -> Option<IfacContext> {
+    /// `Config`, собранный в обход загрузчика, теперь накрыт тем же отказом:
+    /// [`IfacUnsupported`] отвечает про содержимое, а не про файл, поэтому
+    /// проверка одна и живёт в ОДНОМ месте — [`Config::validate_ifac`] её же и
+    /// зовёт. Прежнее остаточное плечо («берём первый сегмент по имени»)
+    /// снято: молчаливого выбора больше нет ни на одном пути.
+    pub fn resolve_ifac(&self) -> Result<Option<IfacContext>, IfacUnsupported> {
         let names = self.ifac_segment_names();
-        let iface = self.interface.get(*names.first()?)?;
-        Some(IfacContext::new(
+        if names.len() > Self::MAX_IFAC_SEGMENTS {
+            let segments = names
+                .iter()
+                .map(|name| {
+                    let network_name = self
+                        .interface
+                        .get(*name)
+                        .and_then(|iface| iface.network_name.as_deref())
+                        .unwrap_or(Self::UNNAMED_IFAC_SEGMENT);
+                    format!("[interface.{name}] network_name={network_name}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(IfacUnsupported {
+                configured: names.len(),
+                supported: Self::MAX_IFAC_SEGMENTS,
+                segments,
+            });
+        }
+        let Some(first) = names.first() else {
+            return Ok(None);
+        };
+        let iface = self
+            .interface
+            .get(*first)
+            .expect("имя сегмента взято из этой же карты");
+        Ok(Some(IfacContext::new(
             iface.network_name.as_deref(),
             iface.passphrase.as_deref(),
             iface.ifac_size_bytes(),
-        ))
+        )))
     }
 }
 
@@ -1265,8 +1376,8 @@ ifac_size = 4"#,
     fn resolve_ifac_none_without_segment() {
         // Нет ifac-интерфейса → None (IFAC выкл, wire backward-compat).
         let cfg: Config = toml::from_str("[interface.x]\nmode = \"full\"").unwrap();
-        assert!(cfg.resolve_ifac().is_none());
-        assert!(Config::default().resolve_ifac().is_none());
+        assert!(matches!(cfg.resolve_ifac(), Ok(None)));
+        assert!(matches!(Config::default().resolve_ifac(), Ok(None)));
     }
 
     #[test]
@@ -1276,7 +1387,7 @@ ifac_size = 4"#,
             "[interface.seg]\nmode = \"full\"\nnetwork_name = \"n\"\npassphrase = \"p\"\nifac_size = 128",
         )
         .unwrap();
-        assert!(cfg.resolve_ifac().is_some());
+        assert!(matches!(cfg.resolve_ifac(), Ok(Some(_))));
     }
 
     #[test]
@@ -1481,9 +1592,59 @@ passphrase = "SECRET-BRAVO"
                 "рука обязана пройти ветку ровно одного сегмента"
             );
             assert!(
-                cfg.resolve_ifac().is_some(),
+                matches!(cfg.resolve_ifac(), Ok(Some(_))),
                 "IFAC обязан остаться включённым"
             );
+        }
+
+        /// `IFAC-RESOLVE-CANNOT-EXPRESS-REFUSAL`: `Config`, собранный В ОБХОД
+        /// `load_or_default` (`toml::from_str` — ровно он), накрыт тем же
+        /// отказом, что и файл.
+        ///
+        /// Замер ДО лечения на этой же сцене: `resolve_ifac` отдавал
+        /// `Some(...)` — рабочий IFAC-контекст, собранный из сегмента `bravo`
+        /// (`eth0`, первый по СОРТИРОВАННОМУ имени), при двух названных
+        /// оператором. Выразить отказ было нечем, поэтому единственный
+        /// сторож стоял на загрузке.
+        #[test]
+        fn bypass_config_with_two_segments_is_refused_too() {
+            let cfg: Config = toml::from_str(TWO_IFAC_SEGMENTS).expect("сцена разбирается");
+            let enabled = cfg.interface.values().filter(|i| i.ifac_enabled()).count();
+            println!(
+                "ARM bypass sections={} ifac_enabled={enabled}",
+                cfg.interface.len()
+            );
+            assert_eq!(enabled, 2, "сцена обязана нести два включённых сегмента");
+
+            // `expect_err` здесь недоступен: `IfacContext` не `Debug` (и не
+            // должен быть — в нём ключевой материал), поэтому разбор явный.
+            let refusal = match cfg.resolve_ifac() {
+                Ok(_) => panic!("два сегмента обязаны быть отказом, а не выбором"),
+                Err(refusal) => refusal,
+            };
+            let msg = refusal.to_string();
+            println!("ARM bypass refusal: {msg}");
+            assert_eq!(refusal.configured, 2);
+            assert_eq!(refusal.supported, Config::MAX_IFAC_SEGMENTS);
+            for needle in ["wlan0", "eth0", "alpha", "bravo"] {
+                assert!(msg.contains(needle), "в отказе нет `{needle}`: {msg}");
+            }
+            for secret in ["SECRET-ALPHA", "SECRET-BRAVO"] {
+                assert!(!msg.contains(secret), "passphrase утёк в отказ: {msg}");
+            }
+        }
+
+        /// Два ответа `resolve_ifac` больше не сливаются: «не настроен» и
+        /// «неподдержан» различимы ПО ТИПУ, а не по переспрашиванию конфига.
+        #[test]
+        fn absent_and_unsupported_are_distinguishable() {
+            let absent: Config = toml::from_str("").unwrap();
+            let unsupported: Config = toml::from_str(TWO_IFAC_SEGMENTS).unwrap();
+            assert!(
+                matches!(absent.resolve_ifac(), Ok(None)),
+                "IFAC не настроен"
+            );
+            assert!(unsupported.resolve_ifac().is_err(), "конфиг неподдержан");
         }
 
         /// Не-регресс: НОЛЬ сегментов — загрузка проходит, `resolve_ifac` = `None`
@@ -1508,7 +1669,147 @@ passphrase = "SECRET-BRAVO"
                 "две секции без IFAC — законный конфиг"
             );
             assert_eq!(enabled, 0, "рука обязана пройти ветку нуля сегментов");
-            assert!(cfg.resolve_ifac().is_none());
+            assert!(matches!(cfg.resolve_ifac(), Ok(None)));
+        }
+    }
+
+    /// Строка бэклога `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: половина в
+    /// `min-transport` была сделана давно (`DiscoveryConfig.group_id`), дыра
+    /// была снаружи — поля в конфиге не существовало, замер
+    /// `grep -c group_id crates/min-node/src/config.rs` давал **0**.
+    #[allow(clippy::print_stdout)]
+    mod auto_iface_group {
+        use super::*;
+
+        #[test]
+        fn group_id_comes_from_config_and_defaults_to_rns_constant() {
+            let named: Config = toml::from_str("[auto_iface]\ngroup_id = \"alpha\"\n")
+                .expect("секция [auto_iface] обязана разбираться");
+            println!("ARM auto_iface named={:?}", named.auto_iface.group_id);
+            assert_eq!(named.auto_iface_group_id(), b"alpha".to_vec());
+
+            let bare: Config = toml::from_str("").expect("пустой конфиг");
+            assert!(bare.auto_iface.group_id.is_none(), "справка: поле пусто");
+            assert_eq!(
+                bare.auto_iface_group_id(),
+                min_transport::auto_iface::DEFAULT_GROUP_ID.to_vec(),
+                "без секции провод обязан остаться прежним"
+            );
+        }
+
+        /// Смысл строки не в поле, а в том, что группа расходит СЦЕНУ: два
+        /// разных значения обязаны дать и разный multicast-адрес, и разный
+        /// peering hash. Одинаковый адрес при разной группе означал бы, что
+        /// сегментации нет, а поле есть.
+        #[test]
+        fn different_groups_segment_both_halves() {
+            use min_transport::auto_iface::{discovery_config_for, peering_hash};
+            let alpha: Config = toml::from_str("[auto_iface]\ngroup_id = \"alpha\"\n").unwrap();
+            let bravo: Config = toml::from_str("[auto_iface]\ngroup_id = \"bravo\"\n").unwrap();
+            let addr = "fe80::1".parse().expect("link-local");
+
+            let a = discovery_config_for(&alpha.auto_iface_group_id(), "eth0".into(), 2, addr);
+            let b = discovery_config_for(&bravo.auto_iface_group_id(), "eth0".into(), 2, addr);
+            println!("ARM auto_iface mcast a={} b={}", a.mcast_addr, b.mcast_addr);
+            assert_ne!(
+                a.mcast_addr, b.mcast_addr,
+                "multicast-адрес обязан разойтись"
+            );
+            assert_ne!(
+                peering_hash(&a.group_id, "fe80::1"),
+                peering_hash(&b.group_id, "fe80::1"),
+                "peering hash обязан разойтись"
+            );
+
+            // Контроль: дефолтный конфиг даёт ровно прежний провод.
+            let bare: Config = toml::from_str("").unwrap();
+            let d = discovery_config_for(&bare.auto_iface_group_id(), "eth0".into(), 2, addr);
+            assert_eq!(
+                d.group_id,
+                min_transport::auto_iface::DEFAULT_GROUP_ID.to_vec()
+            );
+        }
+    }
+
+    /// Строка бэклога `ANNOUNCE-RATE-CAP-ACCEPTS-NEGATIVE-AND-NAN`: опечатка
+    /// оператора в числовом поле делает узел ненаходимым, а загрузчик молчит.
+    /// Печать — справка об исполнении (какое значение рука действительно
+    /// увидела в разобранном конфиге), поэтому `print_stdout` снят адресно.
+    #[allow(clippy::print_stdout)]
+    mod announce_numeric {
+        use super::*;
+
+        fn write_tmp_config(tag: &str, body: &str) -> std::path::PathBuf {
+            let mut p = std::env::temp_dir();
+            p.push(format!(
+                "min-config-{tag}-{}-{}.toml",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            std::fs::write(&p, body).expect("write tmp config");
+            p
+        }
+
+        /// Отказ на загрузке, а не насыщение в рантайме. Проверяется ТЕКСТ:
+        /// сообщение, не называющее поле и увиденное значение, не даёт
+        /// оператору найти строку в своём `config.toml`.
+        #[test]
+        fn negative_and_nan_rate_cap_are_refused_by_name() {
+            for (tag, body) in [
+                ("neg", "announce.rate_cap_percent = -1.0\n"),
+                ("nan", "announce.rate_cap_percent = nan\n"),
+                ("inf", "announce.rate_cap_percent = inf\n"),
+                ("over", "announce.rate_cap_percent = 101.0\n"),
+            ] {
+                // Справка об исполнении: сцена ДЕЙСТВИТЕЛЬНО несёт негодное
+                // значение, то есть проверяемая ветка достижима, а не «не
+                // упало на пустом конфиге».
+                let parsed: Config = toml::from_str(body).expect("сцена разбирается");
+                let seen = parsed.announce.rate_cap_percent;
+                println!("ARM rate_cap tag={tag} parsed={seen}");
+                assert!(
+                    !seen.is_finite() || !(0.0..=100.0).contains(&seen),
+                    "сцена {tag} обязана нести негодный процент, а несёт {seen}"
+                );
+
+                let path = write_tmp_config(tag, body);
+                let loaded = Config::load_or_default(&path);
+                let _ = std::fs::remove_file(&path);
+
+                let err = loaded.expect_err("негодный процент обязан быть отвергнут");
+                assert!(
+                    matches!(err, ConfigError::Unsupported { .. }),
+                    "{tag}: ожидался Unsupported, получено {err:?}"
+                );
+                let msg = format!("{err:#}");
+                println!("ARM rate_cap refusal {tag}: {msg}");
+                assert!(
+                    msg.contains("announce.rate_cap_percent"),
+                    "{tag}: отказ обязан назвать поле — {msg}"
+                );
+            }
+        }
+
+        /// Положительный контроль: законные значения по-прежнему грузятся.
+        /// Ноль — выразимое намерение «молчать» (на нём стоят три e2e-руки
+        /// `min-node/tests`), а не промах пальцами, и отвергать его нельзя.
+        #[test]
+        fn legal_rate_cap_values_still_load() {
+            for (tag, body, want) in [
+                ("zero", "announce.rate_cap_percent = 0.0\n", 0.0f32),
+                ("two", "announce.rate_cap_percent = 2.0\n", 2.0),
+                ("full", "announce.rate_cap_percent = 100.0\n", 100.0),
+            ] {
+                let path = write_tmp_config(tag, body);
+                let loaded = Config::load_or_default(&path);
+                let _ = std::fs::remove_file(&path);
+                let cfg = loaded.unwrap_or_else(|e| panic!("{tag} обязан грузиться: {e:#}"));
+                println!(
+                    "ARM rate_cap ok tag={tag} value={}",
+                    cfg.announce.rate_cap_percent
+                );
+                assert!((cfg.announce.rate_cap_percent - want).abs() < 1e-6);
+            }
         }
     }
 }

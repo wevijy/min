@@ -8,8 +8,14 @@ plugins {
 }
 
 // Release-подпись: creds из gitignored keystore.properties (provision'ит build
-// host / user — НЕ генерим prod-ключ односторонне). Нет файла → release
-// падает обратно на debug-signing (dev-verify; для prod обязателен реальный).
+// host / user — НЕ генерим prod-ключ односторонне).
+//
+// RELEASE-APK-DEBUG-SIGNED: нет файла → release подписывается debug-ключом,
+// приватная часть которого есть у каждого разработчика Android SDK. Такой APK
+// нельзя раздавать: любой соберёт «обновление», которое система примет.
+// Ключ отложен решением автора, поэтому сборку не запрещаем, а **метим
+// артефакт так, чтобы принять его за релизный было нечем** — см. блок
+// `release {}` ниже.
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) FileInputStream(keystorePropsFile).use { load(it) }
@@ -163,9 +169,28 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig =
-                if (keystorePropsFile.exists()) signingConfigs.getByName("release")
-                else signingConfigs.getByName("debug")
+            // RELEASE-APK-DEBUG-SIGNED. Молчаливый фолбэк на debug-подпись
+            // заменён на помеченный: суффикс уезжает и в applicationId, и в
+            // versionName, поэтому такой APK (а) не встаёт обновлением поверх
+            // настоящего `org.min.android`, (б) виден как debug-signed на
+            // экране «О приложении» и в `adb shell pm list packages`.
+            // Снимается появлением `keystore.properties`, не правкой этого
+            // файла. Перебить в CI-подобном прогоне: `-PallowDebugSignedRelease`
+            // не предусмотрен намеренно — обхода быть не должно.
+            if (keystorePropsFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
+                applicationIdSuffix = ".debugsigned"
+                versionNameSuffix = "-DEBUGSIGNED-DO-NOT-DISTRIBUTE"
+                project.logger.warn(
+                    "RELEASE-APK-DEBUG-SIGNED: keystore.properties не найден " +
+                        "(${keystorePropsFile.path}) — release-APK подписан " +
+                        "ОТЛАДОЧНЫМ ключом. Артефакт помечен " +
+                        "applicationId=.debugsigned / versionName=-DEBUGSIGNED-" +
+                        "DO-NOT-DISTRIBUTE. Раздавать его людям нельзя.",
+                )
+            }
         }
     }
 

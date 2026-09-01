@@ -113,6 +113,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         reply_quote: p.fields.reply_quote,
         image: p.fields.image,
         files: p.fields.files,
+        attachments_dropped: p.fields.attachments_dropped,
         read_to: p.fields.read_to,
         delivery_ack: p.fields.delivery_ack,
         reaction: p.fields.reaction,

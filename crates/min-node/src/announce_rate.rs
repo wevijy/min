@@ -127,9 +127,21 @@ pub const PER_NEIGHBOR_ANNOUNCE_CAPACITY: u32 = 128;
 /// сеть-inbound суммарно, через сколько бы соседей копии ни пришли (глобальный
 /// ключ ограничивает relay-амплификацию: k соседей ≠ k×10/мин). Семантика
 /// прежних 10/60s SEC-10 (RNS ANNOUNCE_RATE_TARGET ≈ 1.7/60s, ×6 запас).
-/// Residual (принято): dest_hash pre-verify НЕ аутентифицирован — атакующий
-/// может выжечь inner-бюджет жертвы на ≤1 окно; стоимость для нас ограничена
-/// внешним per-neighbor cap'ом, путь жертвы обычно уже в PathTable.
+/// ⚠️ **Прежний residual ОПРОВЕРГНУТ замером, а не переспорен**
+/// (`ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`, рука C, 2026-09-01).
+/// Он звучал так: «dest_hash pre-verify не аутентифицирован — атакующий может
+/// выжечь inner-бюджет жертвы на ≤1 окно; стоимость для нас ограничена внешним
+/// per-neighbor cap'ом». Контрфакт по ЕДИНСТВЕННОМУ рычагу — источнику —
+/// показал, что внешний cap не ограничивает ничего: при фиксированном
+/// источнике принято **128 из 300**, при меняющемся — **300 из 300**. Ключ
+/// внешней оси (`TransportAddr::Udp { addr, scope_id }`) на `auto_iface`
+/// выбирает сам атакующий, и смена младших битов адреса заводит новое ведро.
+///
+/// Поэтому ось автора больше не заряжается ЗАЯВЛЕННЫМ адресом: допуск
+/// ([`IncomingPerSourceLimiter::allow`]) её только СПРАШИВАЕТ, а зачитывает
+/// визитку автору [`IncomingPerSourceLimiter::charge_originator`] — после
+/// `verify()`. Так же устроен эталон: RNS проверяет подпись до зачёта
+/// (`Transport.py:1676-1679`).
 ///
 /// # ANNOUNCE-A6: пере-калибровка не потребовалась (проверено контрфактом)
 ///
@@ -181,10 +193,22 @@ struct SourceBucket {
 /// - **per-originator** (`destination_hash` announce'а, парсится pre-verify
 ///   бесплатно): семантика прежних 10/60s SEC-10, глобально по сети-inbound.
 ///
-/// Допуск = обе оси под cap; инкремент обеих ТОЛЬКО при допуске (отказ одной
-/// оси не выжигает бюджет другой). Защита pre-verify: вызов до Ed25519/ML-DSA-
-/// verify и до relay-broadcast, чтобы flood не амплифицировался через
-/// verify-CPU + broadcast-IO.
+/// Допуск = обе оси под cap. Заряжается при допуске **только ось соседа**:
+/// она ключуется на том, что видно из транспорта. Ось автора при допуске
+/// только спрашивается — до `verify()` `destination_hash` это ЗАЯВЛЕНИЕ
+/// отправителя, а не факт, и списывать по нему чужой бюджет значит отдать
+/// атакующему рычаг против конкретной жертвы. Зачёт автора — отдельным
+/// [`IncomingPerSourceLimiter::charge_originator`] после успешного `verify()`.
+///
+/// Защита pre-verify цела: допуск по-прежнему вызывается ДО Ed25519/ML-DSA-
+/// verify и до relay-broadcast, и ось соседа заряжается там же, где заряжалась.
+///
+/// Потолок работы для атакующего расщепление НЕ поднимает, и это замер, а не
+/// довод: поток с меняющихся источников уже сегодня проходит целиком, если
+/// называть РАЗНЫХ авторов (300 из 300, рука
+/// `announce_limiter_forged_originator`). Ось автора никогда не ограничивала
+/// такой поток — она ограничивала только его прицельный вариант, тот самый,
+/// который бил по жертве.
 pub struct IncomingPerSourceLimiter {
     buckets: HashMap<TransportAddr, SourceBucket>,
     originators: HashMap<[u8; ADDRESS_LEN], SourceBucket>,
@@ -222,6 +246,29 @@ fn bucket_under_cap<K: Copy + Eq + std::hash::Hash>(
         },
     );
     cap > 0
+}
+
+/// Только ЧТЕНИЕ: ключ под cap? Ни вставки, ни сброса окна, ни инкремента.
+///
+/// Отдельная функция, а не флаг у [`bucket_under_cap`]: вставка по
+/// ЗАЯВЛЕННОМУ ключу — это половина того же дефекта. Атакующий, назвавший
+/// `MAX_TRACKED_ORIGINATORS` чужих адресов, иначе вытеснил бы по LRU ведра
+/// настоящих авторов, и кап перестал бы считать именно там, где он нужен.
+/// В карте авторов теперь живут только те, чью подпись мы проверили.
+fn bucket_peek_under_cap<K: Eq + std::hash::Hash>(
+    map: &HashMap<K, SourceBucket>,
+    key: &K,
+    cap: u32,
+    window: Duration,
+    now: Instant,
+) -> bool {
+    match map.get(key) {
+        // Ведра нет ⇒ в этом окне автору ещё ничего не зачли.
+        None => cap > 0,
+        // Окно истекло ⇒ счётчик всё равно обнулится при первом зачёте.
+        Some(bucket) if now.saturating_duration_since(bucket.window_start) > window => cap > 0,
+        Some(bucket) => bucket.count < cap,
+    }
 }
 
 fn bump<K: Copy + Eq + std::hash::Hash>(map: &mut HashMap<K, SourceBucket>, key: K) {
@@ -284,15 +331,29 @@ impl IncomingPerSourceLimiter {
         }
     }
 
-    /// `true` — пакет принять; `false` — отказать. `originator` =
-    /// `destination_hash` announce'а (стабильный per-author ключ, доступен
-    /// pre-verify). Fixed-window по обеим осям.
+    /// Допуск pre-verify. `true` — пакет принять; `false` — отказать.
+    ///
+    /// `originator` = `destination_hash`, каким его НАЗВАЛ отправитель. До
+    /// `verify()` это заявление, поэтому ось автора здесь только
+    /// спрашивается: настоящий автор, исчерпавший своё окно, по-прежнему
+    /// отсекается, а подделка чужой бюджет не тратит. Зачёт — отдельным
+    /// [`Self::charge_originator`] после успешного `verify()`.
+    ///
+    /// Ось соседа заряжается здесь: она ключуется на том, что даёт транспорт,
+    /// и ждать по ней нечего.
     pub fn allow(
         &mut self,
         from: TransportAddr,
         originator: [u8; ADDRESS_LEN],
         now: Instant,
     ) -> bool {
+        let originator_ok = bucket_peek_under_cap(
+            &self.originators,
+            &originator,
+            self.originator_capacity,
+            self.window,
+            now,
+        );
         let neighbor_ok = bucket_under_cap(
             &mut self.buckets,
             from,
@@ -301,7 +362,26 @@ impl IncomingPerSourceLimiter {
             self.max_sources,
             now,
         );
-        let originator_ok = bucket_under_cap(
+        if neighbor_ok && originator_ok {
+            bump(&mut self.buckets, from);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Зачесть визитку АВТОРУ. Звать только там, где авторство доказано:
+    /// после `verify()` (у визитки) либо там, где доказывать нечего и допуск
+    /// сам является событием (path-request подписи не несёт вовсе).
+    ///
+    /// Разделение с [`Self::allow`] — суть лечения
+    /// `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`: пока зачёт шёл по
+    /// заявленному адресу, бюджет жертвы выжигался кем угодно.
+    pub fn charge_originator(&mut self, originator: [u8; ADDRESS_LEN], now: Instant) {
+        // Результат не нужен: допуск уже состоялся выше. Вызов здесь ради
+        // вставки ведра и сброса истёкшего окна — счётчик обязан отражать то,
+        // что реально прошло verify, даже если это последняя визитка в окне.
+        let _ = bucket_under_cap(
             &mut self.originators,
             originator,
             self.originator_capacity,
@@ -309,13 +389,7 @@ impl IncomingPerSourceLimiter {
             self.max_originators,
             now,
         );
-        if neighbor_ok && originator_ok {
-            bump(&mut self.buckets, from);
-            bump(&mut self.originators, originator);
-            true
-        } else {
-            false
-        }
+        bump(&mut self.originators, originator);
     }
 
     #[cfg(test)]
@@ -421,6 +495,28 @@ mod tests {
         [n; ADDRESS_LEN]
     }
 
+    /// Боевой поток ОДНОЙ ПОДЛИННОЙ визитки: допуск, затем зачёт автора —
+    /// ровно то, что делает `node_loop` (`node.rs`: `allow` перед relay,
+    /// `charge_originator` внутри `if let Some(outcome) =
+    /// handle_incoming_announce`, то есть после `verify()`).
+    ///
+    /// Руки про кап АВТОРА зовут этот помощник, а не голый `allow`: кап
+    /// считает проверенное, и прогонять его голым допуском значило бы
+    /// сторожить не тот механизм (`ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`).
+    fn admit_verified(
+        l: &mut IncomingPerSourceLimiter,
+        from: TransportAddr,
+        author: [u8; ADDRESS_LEN],
+        now: Instant,
+    ) -> bool {
+        if l.allow(from, author, now) {
+            l.charge_originator(author, now);
+            true
+        } else {
+            false
+        }
+    }
+
     /// with_caps c просторной originator-осью (тестируем neighbor-ось).
     fn neighbor_limiter(
         cap: u32,
@@ -512,14 +608,14 @@ mod tests {
         let mut l = IncomingPerSourceLimiter::new();
         let t0 = Instant::now();
         for _ in 0..PER_ORIGINATOR_ANNOUNCE_CAPACITY {
-            assert!(l.allow(ip(1), dst(7), t0));
+            assert!(admit_verified(&mut l, ip(1), dst(7), t0));
         }
         assert!(
-            !l.allow(ip(1), dst(7), t0),
+            !admit_verified(&mut l, ip(1), dst(7), t0),
             "11-й от того же автора — отказ"
         );
         // Другой автор через того же соседа — проходит.
-        assert!(l.allow(ip(1), dst(8), t0));
+        assert!(admit_verified(&mut l, ip(1), dst(8), t0));
     }
 
     #[test]
@@ -528,12 +624,12 @@ mod tests {
         // амплификация): ключ глобальный.
         let mut l = IncomingPerSourceLimiter::with_caps(100, 4, Duration::from_secs(60), 16, 16);
         let t0 = Instant::now();
-        assert!(l.allow(ip(1), dst(7), t0));
-        assert!(l.allow(ip(2), dst(7), t0));
-        assert!(l.allow(ip(3), dst(7), t0));
-        assert!(l.allow(ip(1), dst(7), t0));
+        assert!(admit_verified(&mut l, ip(1), dst(7), t0));
+        assert!(admit_verified(&mut l, ip(2), dst(7), t0));
+        assert!(admit_verified(&mut l, ip(3), dst(7), t0));
+        assert!(admit_verified(&mut l, ip(1), dst(7), t0));
         assert!(
-            !l.allow(ip(2), dst(7), t0),
+            !admit_verified(&mut l, ip(2), dst(7), t0),
             "5-я копия автора суммарно по всем соседям — отказ"
         );
     }
@@ -564,12 +660,12 @@ mod tests {
         // Отказ по originator-оси НЕ инкрементит neighbor-бюджет.
         let mut l = IncomingPerSourceLimiter::with_caps(2, 1, Duration::from_secs(60), 16, 16);
         let t0 = Instant::now();
-        assert!(l.allow(ip(1), dst(7), t0));
+        assert!(admit_verified(&mut l, ip(1), dst(7), t0));
         // dst(7) исчерпан → отказ; neighbor-бюджет должен остаться 1/2.
-        assert!(!l.allow(ip(1), dst(7), t0));
-        assert!(!l.allow(ip(1), dst(7), t0));
+        assert!(!admit_verified(&mut l, ip(1), dst(7), t0));
+        assert!(!admit_verified(&mut l, ip(1), dst(7), t0));
         // Второй допуск по соседу всё ещё доступен (другой автор).
-        assert!(l.allow(ip(1), dst(8), t0));
+        assert!(admit_verified(&mut l, ip(1), dst(8), t0));
     }
 
     #[test]
@@ -577,10 +673,15 @@ mod tests {
         let window = Duration::from_secs(60);
         let mut l = IncomingPerSourceLimiter::with_caps(100, 2, window, 16, 16);
         let t0 = Instant::now();
-        assert!(l.allow(ip(1), dst(7), t0));
-        assert!(l.allow(ip(1), dst(7), t0));
-        assert!(!l.allow(ip(1), dst(7), t0));
-        assert!(l.allow(ip(1), dst(7), t0 + window + Duration::from_secs(1)));
+        assert!(admit_verified(&mut l, ip(1), dst(7), t0));
+        assert!(admit_verified(&mut l, ip(1), dst(7), t0));
+        assert!(!admit_verified(&mut l, ip(1), dst(7), t0));
+        assert!(admit_verified(
+            &mut l,
+            ip(1),
+            dst(7),
+            t0 + window + Duration::from_secs(1)
+        ));
     }
 
     #[test]
@@ -588,12 +689,105 @@ mod tests {
         let mut l =
             IncomingPerSourceLimiter::with_caps(u32::MAX, 10, Duration::from_secs(60), 16, 2);
         let t0 = Instant::now();
-        assert!(l.allow(ip(1), dst(1), t0));
-        assert!(l.allow(ip(1), dst(2), t0 + Duration::from_secs(1)));
+        assert!(admit_verified(&mut l, ip(1), dst(1), t0));
+        assert!(admit_verified(
+            &mut l,
+            ip(1),
+            dst(2),
+            t0 + Duration::from_secs(1)
+        ));
         assert_eq!(l.tracked_originators(), 2);
         // Третий автор → LRU-evict dst(1).
-        assert!(l.allow(ip(1), dst(3), t0 + Duration::from_secs(2)));
+        assert!(admit_verified(
+            &mut l,
+            ip(1),
+            dst(3),
+            t0 + Duration::from_secs(2)
+        ));
         assert_eq!(l.tracked_originators(), 2);
+    }
+
+    /// `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`, приёмка: подделки с
+    /// адресом жертвы не тратят её бюджет.
+    ///
+    /// Замер ДО лечения (рука C, `announce_limiter_forged_originator`): из 30
+    /// подделок лимитер принимал ровно 10 — то есть весь бюджет автора
+    /// сгорал, — и честная визитка жертвы после этого ДРОПАЛАСЬ на 60 с.
+    #[test]
+    fn a_forged_flood_does_not_burn_the_victims_author_budget() {
+        let mut l = IncomingPerSourceLimiter::new();
+        let t0 = Instant::now();
+        let victim = dst(0x7E);
+
+        // Подделки идут с МЕНЯЮЩИХСЯ источников: внешняя ось не срабатывает
+        // ни разу, её ведро каждый раз новое.
+        let forgeries = PER_ORIGINATOR_ANNOUNCE_CAPACITY * 3;
+        let mut admitted = 0u32;
+        for i in 0..forgeries {
+            if l.allow(ip((i % 250) as u8), victim, t0) {
+                admitted += 1;
+            }
+            // verify() у подделки падает ⇒ `charge_originator` не зовётся.
+        }
+        // Справка об исполнении: подделки ДОШЛИ до допуска, а не отсеялись
+        // раньше по внешней оси — иначе рука зеленела бы мимо механизма.
+        assert_eq!(
+            admitted, forgeries,
+            "все подделки обязаны пройти допуск: их режет verify, а не бюджет жертвы"
+        );
+
+        // Эффект, ради которого всё: настоящая визитка жертвы от честного
+        // соседа проходит и зачитывается ей.
+        assert!(
+            admit_verified(&mut l, ip(200), victim, t0),
+            "визитка жертвы обязана пройти после потока подделок"
+        );
+        assert_eq!(
+            l.tracked_originators(),
+            1,
+            "в карте авторов обязан появиться ровно один — проверенный"
+        );
+    }
+
+    /// Обратная половина, без которой лечение неотличимо от «ось автора
+    /// удалили»: ПРОВЕРЕННЫЙ автор по-прежнему упирается в свой кап.
+    #[test]
+    fn the_author_cap_still_bites_for_verified_announces() {
+        let mut l = IncomingPerSourceLimiter::new();
+        let t0 = Instant::now();
+        for i in 0..PER_ORIGINATOR_ANNOUNCE_CAPACITY {
+            assert!(
+                admit_verified(&mut l, ip((i % 250) as u8), dst(7), t0),
+                "визитка {i} проверенного автора обязана пройти"
+            );
+        }
+        assert!(
+            !l.allow(ip(200), dst(7), t0),
+            "исчерпавший окно автор отсекается ДО verify — кап жив"
+        );
+        // И он глобален по соседям: смена источника его не обходит.
+        assert!(!l.allow(ip(201), dst(7), t0));
+    }
+
+    /// Вторая половина того же дефекта: заявленный адрес больше не заводит
+    /// ведро. Иначе поток из `MAX_TRACKED_ORIGINATORS` выдуманных авторов
+    /// вытеснил бы по LRU настоящих, и кап перестал бы считать там, где нужен.
+    #[test]
+    fn a_forged_flood_does_not_populate_the_author_map() {
+        let mut l =
+            IncomingPerSourceLimiter::with_caps(u32::MAX, 10, Duration::from_secs(60), 16, 2);
+        let t0 = Instant::now();
+        for i in 0..50u32 {
+            assert!(
+                l.allow(ip(1), dst((i % 250) as u8), t0),
+                "допуск не зависит от заявленного автора"
+            );
+        }
+        assert_eq!(
+            l.tracked_originators(),
+            0,
+            "ни одно ведро автора не заведено заявлением"
+        );
     }
 
     /// `ANNOUNCE-CAP-BANDWIDTH`, приёмка «на дефолте ничего не меняется»:
@@ -634,5 +828,29 @@ mod tests {
     fn zero_capacity_is_not_widened() {
         assert_eq!(effective_capacity_bps(Some(0), DEFAULT_CAPACITY_BPS), 0);
         assert_eq!(effective_capacity_bps(None, 0), 0);
+    }
+
+    /// `ANNOUNCE-RATE-CAP-ACCEPTS-NEGATIVE-AND-NAN`, половина «что именно
+    /// ломается». Замер снят здесь, боевым типом, а не зондом на `rustc`:
+    /// `cap_bps = (capacity * percent / 100.0) as u64`, приведение `f64 → u64`
+    /// в Rust **насыщающее**, поэтому отрицательный процент и `NaN` дают ровно
+    /// `0`, а при нулевом потолке `can_send` ложно для ЛЮБОЙ реальной визитки
+    /// (187 Б в окне 60 с = 24 bps > 0). Узел перестаёт объявлять себя вовсе.
+    ///
+    /// Рука остаётся зелёной и после лечения: она сторожит арифметику
+    /// лимитера, а не загрузчик. Отсечь такой процент обязан конфиг
+    /// (`Config::validate_numeric`) — здесь доказывается, ЗАЧЕМ.
+    #[test]
+    fn negative_or_nan_cap_percent_silences_the_node() {
+        let control = limiter().can_send(Instant::now(), ANNOUNCE_WIRE_BYTES);
+        assert!(control, "контроль: при 2% реальная визитка проходит");
+
+        for percent in [-1.0f32, f32::NAN] {
+            let mut l = AnnounceRateLimiter::new(DEFAULT_CAPACITY_BPS, percent, DEFAULT_WINDOW);
+            assert!(
+                !l.can_send(Instant::now(), ANNOUNCE_WIRE_BYTES),
+                "percent={percent}: визитка обязана быть зарезана нулевым потолком"
+            );
+        }
     }
 }

@@ -289,7 +289,6 @@ pub fn unwrap_ratchet(
 struct PendingRekey {
     handshake: HandshakeResponder,
     link_id: [u8; 16],
-    link_key: [u8; 64],
     started_at: Instant,
     /// SIM-FIND-4 (ratchet-слой): hash BUNDLE_REQUEST-plain'а, породившего
     /// этот rekey. Дубль того же bundle (flood-копия) НЕ пересоздаёт
@@ -331,7 +330,6 @@ enum Entry {
     PendingResponder {
         handshake: HandshakeResponder,
         link_id: [u8; 16],
-        link_key: [u8; 64],
         started_at: Instant,
         /// SIM-FIND-4 (ratchet-слой): см. [`PendingRekey::bundle_hash`].
         bundle_hash: [u8; 32],
@@ -346,12 +344,6 @@ enum Entry {
     Established {
         session: Session,
         link_id: [u8; 16],
-        /// Cached на момент Established; не используется напрямую (Token-wrap
-        /// проходит через LinkRegistry::derived_key в caller'е), но
-        /// удерживается на случай, если re-key когда-нибудь потребует
-        /// независимый key — KISS.
-        #[allow(dead_code)]
-        link_key: [u8; 64],
         /// Credential пира, зафиксированный identity-binding'ом на
         /// установлении. Он же адресует строку `mls_state` пира — уезжает в
         /// `SessionDesyncDetected`, чтобы UI знал, что именно сбрасывать.
@@ -621,7 +613,7 @@ impl RatchetRegistry {
             return Err(RatchetSessionError::Wrap("ratchet plain пуст".into()));
         }
         if flags & F_MLS_HANDSHAKE != 0 {
-            self.dispatch_handshake(link_id, link_key, &plain, me, &peer_pub_lookup, store)
+            self.dispatch_handshake(link_id, &plain, me, &peer_pub_lookup, store)
         } else if flags & F_MLS_APP_MESSAGE != 0 {
             self.dispatch_app(link_id, &plain, store)
         } else {
@@ -706,7 +698,6 @@ impl RatchetRegistry {
     fn dispatch_handshake(
         &mut self,
         link_id: [u8; 16],
-        link_key: [u8; 64],
         plain: &[u8],
         me: &PrivateIdentity,
         peer_pub_lookup: &impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]>,
@@ -799,7 +790,6 @@ impl RatchetRegistry {
                     *rekey = Some(Box::new(PendingRekey {
                         handshake: responder,
                         link_id,
-                        link_key,
                         started_at: self.clock.now(),
                         bundle_hash,
                         response_plain: response_plain.clone(),
@@ -824,7 +814,6 @@ impl RatchetRegistry {
                     Entry::PendingResponder {
                         handshake: responder,
                         link_id,
-                        link_key,
                         started_at: self.clock.now(),
                         bundle_hash,
                         response_plain: response_plain.clone(),
@@ -887,7 +876,6 @@ impl RatchetRegistry {
                             Entry::Established {
                                 session,
                                 link_id,
-                                link_key,
                                 peer_credential: peer_cred,
                                 role: LinkRole::Initiator,
                                 // Существующая row (напр. битый snapshot →
@@ -954,7 +942,6 @@ impl RatchetRegistry {
                 let Entry::PendingResponder {
                     mut handshake,
                     link_id: lid,
-                    link_key: lkey,
                     ..
                 } = entry
                 else {
@@ -976,7 +963,6 @@ impl RatchetRegistry {
                             Entry::Established {
                                 session,
                                 link_id: lid,
-                                link_key: lkey,
                                 peer_credential: peer_cred,
                                 role: LinkRole::Responder,
                                 // Существующая row (наш рестарт + peer-re-
@@ -1041,7 +1027,6 @@ impl RatchetRegistry {
         let PendingRekey {
             mut handshake,
             link_id: rk_lid,
-            link_key: rk_key,
             ..
         } = *rk;
         // Ошибки ниже (on_welcome/into_session) ⇒ слот уже снят, старая
@@ -1057,7 +1042,6 @@ impl RatchetRegistry {
                     Entry::Established {
                         session,
                         link_id: rk_lid,
-                        link_key: rk_key,
                         peer_credential: peer_cred,
                         role: LinkRole::Responder,
                         persisted_version: stored_version(store, &peer_dest),
@@ -1104,6 +1088,7 @@ impl RatchetRegistry {
             .ok_or_else(|| RatchetSessionError::Registry("app msg: no entry".into()))?;
         let Entry::Established {
             session,
+            link_id: est_link_id,
             welcome_retx,
             peer_credential,
             decrypt_failures,
@@ -1114,6 +1099,21 @@ impl RatchetRegistry {
                 "app msg на не-Established session".into(),
             ));
         };
+        // `RATCHET-LINK-BINDS-TO-CLAIMED-DEST`: в `link_to_dest` привязку
+        // заводит и BUNDLE_REQUEST, а он несёт адрес собеседника открытым
+        // текстом и ничем не подписан — то есть чужой link может указывать
+        // на запись Алисы. Сессия же живёт на ОДНОМ link'е (`est_link_id`),
+        // и её собеседник по определению говорит по нему. Кадр с любого
+        // другого link'а — не расхождение и не сообщение Алисы; считать его
+        // тем или другим значит отдать чужаку право на ложную MITM-тревогу
+        // про невиновного. Тот же различитель `est_lid != link_id` уже стоит
+        // в `on_link_closed`.
+        if *est_link_id != link_id {
+            return Err(RatchetSessionError::Registry(format!(
+                "app msg по link_id {}, к которому сессия не привязана",
+                hex::encode(link_id)
+            )));
+        }
         let pt = match session.decrypt(plain) {
             Ok(pt) => pt,
             Err(e) => {
@@ -1193,20 +1193,18 @@ impl RatchetRegistry {
     }
 
     /// A-S1-persist S4: восстанавливает Established-сессию из ранее
-    /// persisted snapshot'а. Caller передаёт НОВЫЕ `link_id`/`link_key`
-    /// (старый Link мёртв после рестарта). На успех — `Entry::Established`
-    /// готова encrypt/decrypt с продолжением ratchet state.
+    /// persisted snapshot'а. Caller передаёт НОВЫЙ `link_id` (старый Link
+    /// мёртв после рестарта). На успех — `Entry::Established` готова
+    /// encrypt/decrypt с продолжением ratchet state.
     ///
-    /// **P0-A инвариант (WIRE-CRYPTO-2 S4, defence-in-depth):** `link_key`
-    /// ОБЯЗАН быть свежевыведенным из нового X25519-handshake'а
-    /// (`link_initiator::complete_initiated_link` / responder LR-path) — НИКОГДА
-    /// не «reattach» persisted/старого link_key. Это структурно так: единственный
-    /// источник link_key — свежий ECDH. Даже при гипотетическом нарушении
-    /// WIRE-CRYPTO-2 использует random-192-бит XChaCha-nonce (БЕЗ счётчика), так
-    /// что nonce-reuse-катастрофа «reset counter под старым ключом» невозможна
-    /// by construction (коллизия ~2^96) — нарушение стоило бы лишь конфиденциальности
-    /// одной сессии, не класса. MLS-ratchet (`snapshot_blob`) восстанавливается;
-    /// транспортный Link-ключ — нет.
+    /// **P0-A инвариант (WIRE-CRYPTO-2 S4, defence-in-depth):** транспортный
+    /// link-ключ восстановлению не подлежит — MLS-ratchet (`snapshot_blob`)
+    /// восстанавливается, ключ Link'а нет. `SESSION-STRUCTS-HOLD-UNREAD-KEY-
+    /// MATERIAL`: реестр этот ключ больше и не получает — единственный его
+    /// держатель `LinkRegistry` (`link_state::LinkSession::derived_key`,
+    /// `Zeroizing`), и он же выводится свежим ECDH на каждом Link'е. То есть
+    /// «reattach старого link_key» здесь невозможен не по договорённости, а
+    /// потому что реестру нечего было бы переприкрепить.
     ///
     /// `persisted_version` — версия, прочитанная из store (caller передаёт
     /// `row.version`). Дальнейшие persist'ы инкрементятся от неё.
@@ -1215,7 +1213,6 @@ impl RatchetRegistry {
         peer_dest: [u8; ADDRESS_LEN],
         snapshot_blob: &[u8],
         link_id: [u8; 16],
-        link_key: [u8; 64],
         role: LinkRole,
         persisted_version: u64,
     ) -> Result<(), RatchetSessionError> {
@@ -1228,7 +1225,6 @@ impl RatchetRegistry {
             Entry::Established {
                 session,
                 link_id,
-                link_key,
                 peer_credential,
                 role,
                 persisted_version,
@@ -2675,7 +2671,6 @@ mod tests {
                 bob_dest,
                 &row.blob,
                 link_id,
-                link_key,
                 LinkRole::Initiator,
                 row.version,
             )
@@ -3086,7 +3081,6 @@ mod tests {
                 bob_dest,
                 &row_a.blob,
                 new_link_id,
-                new_link_key,
                 LinkRole::Initiator,
                 row_a.version,
             )
@@ -3099,7 +3093,6 @@ mod tests {
             alice_dest,
             &row_b.blob,
             new_link_id,
-            new_link_key,
             LinkRole::Responder,
             row_b.version,
         )
@@ -3887,6 +3880,83 @@ mod tests {
             key,
             min_crypto::LINK_DIR_INITIATOR,
             b"session still intact",
+        );
+    }
+
+    /// `RATCHET-LINK-BINDS-TO-CLAIMED-DEST`: адрес собеседника едет в
+    /// BUNDLE_REQUEST открытым текстом и ничем не подписан, поэтому третий
+    /// узел, поднявший СВОЙ классический Link (в Reticulum он не
+    /// аутентифицирован), может назвать себя Алисой. Спорной была не эта
+    /// половина, а сквозная: устанавливает ли спуф привязку так, что кадры
+    /// чужака разбираются как кадры Алисы.
+    ///
+    /// Красная рука на дереве ДО правки: третий `feed` по link'у Мэллори
+    /// возвращал `Ok([DesyncDetected { dest_hash: alice.dest, .. }])` —
+    /// ложная MITM-тревога про **невиновного** собеседника, ровно та, что
+    /// подталкивает пользователя снести рабочую сессию.
+    #[test]
+    fn a_spoofed_bundle_request_does_not_let_a_stranger_speak_as_alice() {
+        let (mut alice, mut bob) = (side(), side());
+        let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
+        run_handshake(&mut alice, &mut bob, lid, key);
+
+        // Мэллори: свой Link, свой честный PQXDH-bundle — и адрес Алисы в
+        // теле кадра.
+        let mut mallory = side();
+        let (mlid, mkey) = ([0x99u8; 16], [0xAAu8; 64]);
+        mallory
+            .reg
+            .start_initiator(bob.dest, &mallory.pid)
+            .expect("start");
+        let acts = mallory
+            .reg
+            .on_link_established_as_initiator(bob.dest, mlid)
+            .expect("lp");
+        let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
+            panic!("ожидали BUNDLE_REQUEST")
+        };
+        let mut spoofed = bundle.clone();
+        spoofed[1..1 + INITIATOR_DEST_HASH_LEN].copy_from_slice(&alice.dest);
+        let wire = wrap_for_ratchet(
+            &spoofed,
+            &mlid,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &mkey,
+        );
+        bob.reg
+            .on_link_message(
+                mlid,
+                mkey,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                &bob.pid,
+                lookup_for(&alice),
+                &mut bob.store,
+            )
+            .expect("на сам bundle Боб отвечает — здесь ещё ничего не решено");
+
+        // Приговор: кадры по link'у Мэллори не попадают в сессию Алисы,
+        // сколько бы их ни было — порог DESYNC_DECRYPT_FAILURES перейдён
+        // дважды.
+        let ct = ciphertext_from_a_foreign_session();
+        for i in 0..(DESYNC_DECRYPT_FAILURES * 2) {
+            let r = feed_as_if_from(&mut bob, &alice, mlid, mkey, &ct);
+            assert!(
+                r.is_err(),
+                "кадр #{i} с чужого link'а разобран как кадр Алисы: {:?}",
+                r.ok()
+            );
+        }
+
+        // Контрольная половина: настоящая сессия от правки не пострадала.
+        exchange(
+            &mut alice,
+            &mut bob,
+            lid,
+            key,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"alice is still audible",
         );
     }
 }

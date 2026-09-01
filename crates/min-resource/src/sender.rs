@@ -22,8 +22,8 @@
 //! (python `:457-460` регенерит random_hash; здесь driver-retry).
 
 use crate::consts::{
-    MAX_ADV_RETRIES, MAX_EFFICIENT_SIZE, MAX_PROOF_KNOCKS, MAX_RETRIES, PART_RTX_TIMEOUT,
-    STATUS_ADVERTISED, STATUS_AWAITING_PROOF, STATUS_COMPLETE, STATUS_FAILED,
+    retry_extra_wait, MAX_ADV_RETRIES, MAX_EFFICIENT_SIZE, MAX_PROOF_KNOCKS, MAX_RETRIES,
+    PART_RTX_TIMEOUT, STATUS_ADVERTISED, STATUS_AWAITING_PROOF, STATUS_COMPLETE, STATUS_FAILED,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{pack_resource_hmu, ResourceAdvertisement, ResourceReq};
@@ -449,7 +449,20 @@ impl ResourceSender {
             self.status = STATUS_FAILED;
             return TxTick::Failed;
         }
-        self.tick_deadline = Some(now + self.part_rtx_timeout);
+        // `RES-SENDER-WINDOWS-CONSTANT-TOO`: окно каждой следующей безответной
+        // попытки длиннее предыдущей на `PER_RETRY_DELAY` — та же добавка, что
+        // у приёмника (`receiver.rs`, `RES-RETRY-NO-BACKOFF`). У RNS на этой
+        // стороне откат оплачен одной суммой в горизонте ожидания
+        // (`Resource.py:631-632`: `max_wait = rtt*timeout_factor*max_retries +
+        // sender_grace_time + max_extra_wait`); мы ждём окнами, поэтому та же
+        // сумма раскладывается по ним слагаемыми — итог совпадает с
+        // `MAX_EXTRA_WAIT`, из которого уже выведен `MAX_PART_RTX_TIMEOUT`,
+        // так что весь цикл по-прежнему укладывается до смерти Link'а.
+        // Ветка `STATUS_ADVERTISED` выше отката НЕ получает намеренно: у RNS
+        // окно повтора объявления константно (`Resource.py:576`,
+        // `adv_sent + timeout + PROCESSING_GRACE`).
+        self.tick_deadline =
+            Some(now + self.part_rtx_timeout + retry_extra_wait(self.tick_retries));
         self.tick_marker = self.progress_marker;
         // PKT-F1: part'ы отданы целиком, а подтверждения нет. Стучим последним
         // part'ом — приёмник в TIME_WAIT пере-шлёт proof, мёртвый промолчит.
@@ -485,7 +498,7 @@ mod tests {
     /// Buffer 60 KB). Драйвер-петля: receiver REQ → sender parts/HMU
     /// → receiver parts/HMU → … → assemble → proof → sender COMPLETE.
     fn roundtrip(payload: &[u8], compressed: bool, stream: &[u8]) {
-        let sdu = crate::consts::SDU; // 431, как Min↔Min Link
+        let sdu = crate::consts::SDU; // рабочий sdu Min↔Min Link
         let prefix_r = [0xA1u8, 0xA2, 0xA3, 0xA4];
         // collision-guard: подбор resource_random (driver-retry, как
         // python regenerate `:457-460`) — детерминированно.
@@ -684,7 +697,11 @@ mod tests {
                 failed = true;
                 break;
             }
-            now += PART_RTX_TIMEOUT + 0.5;
+            // Окно тишины растёт (`RES-SENDER-WINDOWS-CONSTANT-TOO`), поэтому
+            // шаг берётся по САМОМУ длинному окну цикла, а не по базовому:
+            // с базовым тик перестал бы доходить до дедлайна с третьей попытки
+            // и рука краснела бы на своей же сетке, а не на предохранителе.
+            now += PART_RTX_TIMEOUT + retry_extra_wait(MAX_RETRIES) + 0.5;
         }
         assert!(
             failed,
@@ -805,9 +822,19 @@ mod tests {
     ///
     /// Пин на ЧИСЛО, а не на «долго»: при драйвере с периодом
     /// `Resource.WATCHDOG_MAX_SLEEP` (1 с) отправитель, отдавший все part'ы,
-    /// объявляет провал на `(MAX_RETRIES+1) * PART_RTX_TIMEOUT` = **102 с**
-    /// (ледж говорил «≈96 с» = `MAX_RETRIES * PART_RTX_TIMEOUT`, без первого
-    /// окна). Всё это время у получателя данные УЖЕ лежат.
+    /// объявляет провал на **174 с**. Всё это время у получателя данные УЖЕ
+    /// лежат.
+    ///
+    /// ⚠️ Число пересчитано, а не подправлено: до `RES-SENDER-WINDOWS-
+    /// CONSTANT-TOO` окна тишины были константны и давали
+    /// `(MAX_RETRIES+1) * PART_RTX_TIMEOUT` = 102 с; теперь каждое следующее
+    /// длиннее на `PER_RETRY_DELAY`, и непрерывный идеал — `102 + MAX_EXTRA_WAIT`
+    /// = 170 с. Замеренные 174 с — это идеал плюс округление до сетки
+    /// драйвера: дедлайны нечётных попыток попадают на половину секунды, а тик
+    /// ходит раз в секунду. Поэтому пин двойной: литерал-трипвайр и рамка
+    /// `[идеал, идеал + MAX_RETRIES * WATCHDOG_MAX_SLEEP)`, объясняющая
+    /// разницу. Ледж говорил «≈96 с» = `MAX_RETRIES * PART_RTX_TIMEOUT`, без
+    /// первого окна.
     ///
     /// Вторая половина теста — инвариант контрфакта: стуки ездят ВНУТРИ тех же
     /// окон тишины, поэтому момент отказа обязан совпасть с рукой `cap = 0`.
@@ -848,10 +875,14 @@ mod tests {
             on_at, off_at,
             "стук не имеет права сдвигать момент отказа — иначе замер мерит две правки"
         );
-        assert_eq!(
-            off_at,
-            crate::consts::PART_RTX_TIMEOUT * (MAX_RETRIES + 1) as f64,
-            "цена одноразового proof'а = (MAX_RETRIES+1) окон тишины"
+        let ideal = crate::consts::PART_RTX_TIMEOUT * (MAX_RETRIES + 1) as f64
+            + crate::consts::MAX_EXTRA_WAIT;
+        assert_eq!(ideal, 170.0, "непрерывный идеал: окна тишины плюс их откат");
+        assert_eq!(off_at, 174.0, "цена одноразового proof'а на сетке драйвера");
+        assert!(
+            ideal <= off_at
+                && off_at < ideal + MAX_RETRIES as f64 * crate::consts::WATCHDOG_MAX_SLEEP,
+            "{off_at} обязано быть идеалом {ideal} плюс округление до сетки, не больше"
         );
     }
 
@@ -872,5 +903,59 @@ mod tests {
             now += crate::consts::WATCHDOG_MAX_SLEEP;
             assert!(now < 1000.0, "стуки не пришли");
         }
+    }
+
+    /// `RES-SENDER-WINDOWS-CONSTANT-TOO`: окна тишины ОТПРАВИТЕЛЯ растут —
+    /// как у приёмника (`RES-RETRY-NO-BACKOFF`, `receiver.rs:883`).
+    ///
+    /// Замер идёт по МЕХАНИЗМУ (длина каждого окна), а не по суммарному
+    /// моменту отказа: сумма зависит ещё и от сетки драйвера, и красная рука
+    /// на ней не отличила бы «окна не растут» от «тик грубее окна».
+    /// Стуки `PKT-F1` здесь — просто наблюдаемая метка начала окна: они
+    /// ездят ВНУТРИ окон тишины и своих таймеров не имеют.
+    ///
+    /// ДО правки все три окна были `PART_RTX_TIMEOUT` = 6.0 с;
+    /// ПОСЛЕ — 6.5 / 7.0 / 7.5 с.
+    #[test]
+    fn sender_silence_windows_back_off_like_the_receiver() {
+        /// Шаг драйвера. Делит и [`crate::consts::PART_RTX_TIMEOUT`] (6.0), и
+        /// [`crate::consts::PER_RETRY_DELAY`] (0.5) ⇒ тик попадает ровно на
+        /// дедлайн, и замер не зависит от сетки.
+        const STEP: f64 = 0.5;
+
+        let mut sender = sender_awaiting_proof(crate::consts::MAX_PROOF_KNOCKS);
+        let mut knock_at: Vec<f64> = Vec::new();
+        let mut now = 0.0f64;
+        let mut ticks = 0usize;
+        while knock_at.len() < crate::consts::MAX_PROOF_KNOCKS as usize {
+            if let TxTick::KnockProof(_) = sender.tick(now) {
+                knock_at.push(now);
+            }
+            now += STEP;
+            ticks += 1;
+            assert!(ticks < 1000, "отправитель не отстучал за 1000 тиков");
+        }
+        assert_eq!(
+            knock_at.len(),
+            crate::consts::MAX_PROOF_KNOCKS as usize,
+            "справка об исполнении: снято меток {} за {ticks} тиков",
+            knock_at.len()
+        );
+
+        let windows: Vec<f64> = knock_at.windows(2).map(|w| w[1] - w[0]).collect();
+        let expected: Vec<f64> = (1..crate::consts::MAX_PROOF_KNOCKS)
+            .map(|r| crate::consts::PART_RTX_TIMEOUT + crate::consts::retry_extra_wait(r))
+            .collect();
+        assert_eq!(
+            windows, expected,
+            "каждое следующее окно длиннее предыдущего на PER_RETRY_DELAY"
+        );
+        // Контроль: константные окна дали бы ровно [6.0, 6.0, 6.0] — рука
+        // обязана их различать, иначе она зеленела бы и до правки.
+        assert_ne!(
+            windows,
+            vec![crate::consts::PART_RTX_TIMEOUT; windows.len()],
+            "различитель жив: окна не константны"
+        );
     }
 }

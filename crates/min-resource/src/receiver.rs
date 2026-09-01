@@ -274,7 +274,10 @@ pub struct ResourceReceiver {
 impl ResourceReceiver {
     /// `Resource.accept` (`:166-243`): инициализация из advertisement
     /// плюс первичный `hashmap_update(0, adv.m)`. `sdu` = `link.mdu`
-    /// (`consts::SDU`=431 для Min↔Min).
+    /// ([`crate::consts::SDU`] для Min↔Min; значение не дублируем — оно
+    /// производно от `min_packet::mtu::LINK_MDU`, а копия в комментарии
+    /// пересчитываться не будет: эта уже разошлась, обещая RNS-овский 431
+    /// при фактических 414).
     pub fn accept(adv: &ResourceAdvertisement, sdu: usize) -> Result<Self, ReceiverError> {
         if sdu == 0 {
             return Err(ReceiverError::InvalidAdvertisement("sdu==0"));

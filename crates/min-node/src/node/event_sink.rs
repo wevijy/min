@@ -576,6 +576,11 @@ enum Band {
 
 /// Полоса события и его имя для логов — **одним** исчерпывающим `match`'ем.
 ///
+/// В reliable-полосе два разных основания, и путать их не надо: событие либо
+/// меняет ПОВЕДЕНИЕ защиты/статуса, либо является единственным носителем
+/// дельты, которую потребитель не может переспросить
+/// (`GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`).
+///
 /// `EVENT-BAND-OVERFLOW-DROPS-SECURITY-EVENTS`: перечисление без `_`
 /// намеренно. Прежняя редакция была `matches!` с двумя именами, и любой новый
 /// вариант молча оказывался в дропаемой полосе — так туда попали защитные
@@ -600,6 +605,17 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::GroupMemberRemoved { .. } => (Band::Reliable, "GroupMemberRemoved"),
         NodeEvent::GroupKicked { .. } => (Band::Reliable, "GroupKicked"),
         NodeEvent::GroupMemberBlockedReject { .. } => (Band::Reliable, "GroupMemberBlockedReject"),
+        // Reliable — дельта меняет ЗЕРКАЛО состава группы у потребителя,
+        // а переспросить состав ему негде: снимка наружу нет ни у состава
+        // (`refreshGroups` перечитывает локальный store, не узел), ни у
+        // blocklist'а (`GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`, `events.rs:406`).
+        // Поимённый перечень и его проверка — `every_group_mirror_delta_is_reliable`.
+        NodeEvent::GroupCreated { .. } => (Band::Reliable, "GroupCreated"),
+        NodeEvent::GroupMemberAdded { .. } => (Band::Reliable, "GroupMemberAdded"),
+        NodeEvent::GroupLeft { .. } => (Band::Reliable, "GroupLeft"),
+        NodeEvent::GroupRoleChanged { .. } => (Band::Reliable, "GroupRoleChanged"),
+        NodeEvent::GroupMemberBlocked { .. } => (Band::Reliable, "GroupMemberBlocked"),
+        NodeEvent::GroupMemberUnblocked { .. } => (Band::Reliable, "GroupMemberUnblocked"),
         // Droppable — при переполнении полосы теряются; UI переспросит
         // состояние сам либо переживёт пропуск кадра.
         NodeEvent::AnnounceReceived { .. } => (Band::Droppable, "AnnounceReceived"),
@@ -626,18 +642,12 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::AvatarReceived { .. } => (Band::Droppable, "AvatarReceived"),
         NodeEvent::RosterMemberLeft { .. } => (Band::Droppable, "RosterMemberLeft"),
         NodeEvent::RosterMemberRemoved { .. } => (Band::Droppable, "RosterMemberRemoved"),
-        NodeEvent::GroupCreated { .. } => (Band::Droppable, "GroupCreated"),
         NodeEvent::GroupMemberInviteFailed { .. } => (Band::Droppable, "GroupMemberInviteFailed"),
         NodeEvent::GroupMessageReceived { .. } => (Band::Droppable, "GroupMessageReceived"),
-        NodeEvent::GroupMemberAdded { .. } => (Band::Droppable, "GroupMemberAdded"),
         NodeEvent::GroupCommitApplied { .. } => (Band::Droppable, "GroupCommitApplied"),
         NodeEvent::GroupMemberRemoveFailed { .. } => (Band::Droppable, "GroupMemberRemoveFailed"),
-        NodeEvent::GroupLeft { .. } => (Band::Droppable, "GroupLeft"),
         NodeEvent::GroupMemberLeft { .. } => (Band::Droppable, "GroupMemberLeft"),
-        NodeEvent::GroupRoleChanged { .. } => (Band::Droppable, "GroupRoleChanged"),
         NodeEvent::GroupRolesSnapshot { .. } => (Band::Droppable, "GroupRolesSnapshot"),
-        NodeEvent::GroupMemberBlocked { .. } => (Band::Droppable, "GroupMemberBlocked"),
-        NodeEvent::GroupMemberUnblocked { .. } => (Band::Droppable, "GroupMemberUnblocked"),
         NodeEvent::InviteTokenGenerated { .. } => (Band::Droppable, "InviteTokenGenerated"),
         NodeEvent::QrInviteAccepted { .. } => (Band::Droppable, "QrInviteAccepted"),
         NodeEvent::PropagationSyncState { .. } => (Band::Droppable, "PropagationSyncState"),
@@ -708,6 +718,7 @@ mod tests {
     use crate::events::NodeEvent;
     use crate::node::Metrics;
     use min_identity::ADDRESS_LEN;
+    use std::collections::BTreeSet;
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
@@ -823,6 +834,314 @@ mod tests {
         for ev in protective_events() {
             let (band, kind) = event_band(&ev);
             assert_eq!(band, Band::Reliable, "{kind} обязан быть reliable");
+        }
+    }
+
+    /// Ёмкость droppable-полосы в production — зеркало `min-ffi::EVENTS_BUFFER`
+    /// (`crates/min-ffi/src/lib.rs:86`). Литерал, а не импорт: зависимость идёт
+    /// в обратную сторону (`min-ffi` → `min-node`). Расхождение с той
+    /// константой видно по справке об исполнении ниже — полоса не наполнится
+    /// ровно на этом числе, и рука покраснеет на справке, а не на предмете.
+    const PROD_EVENTS_BUFFER: usize = 256;
+
+    /// Дельты, которые меняют ЗЕРКАЛО состава группы у потребителя и которые
+    /// переспросить негде. Перечислены поимённо — «их восемь» без имён
+    /// проверять нечем.
+    ///
+    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: состав группы в UI собран
+    /// ТОЛЬКО из этого потока. `refreshGroups`
+    /// (`android/.../NodeViewModel.kt:601-616`) перечитывает локальный
+    /// Kotlin-`GroupStore`, а не узел, и FFI-метода «дай состав группы» не
+    /// существует вовсе. У roster'ов он есть (`min-ffi/src/lib.rs:2782`
+    /// `roster_members`), поэтому `RosterMemberLeft`/`RosterMemberRemoved`
+    /// сюда НЕ входят: они лишь тик «перечитай», а авторитет за
+    /// перечитыванием. Про blocklist то же сказано в `events.rs:406-411`
+    /// (`GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`). `GroupMemberLeft` и
+    /// `GroupCommitApplied` тоже не входят — на стороне потребителя они
+    /// только строчка в лог (`NodeViewModel.kt:1671`, `:1611`), зеркала не
+    /// трогают.
+    fn group_mirror_deltas() -> Vec<NodeEvent> {
+        let gid = b"g".to_vec();
+        vec![
+            NodeEvent::GroupCreated {
+                group_id: gid.clone(),
+                members: vec![[0x01; ADDRESS_LEN]],
+                previous_membership: false,
+            },
+            NodeEvent::GroupMemberAdded {
+                group_id: gid.clone(),
+                member_dest_hash: [0x02; ADDRESS_LEN],
+                new_epoch: 1,
+            },
+            NodeEvent::GroupMemberRemoved {
+                group_id: gid.clone(),
+                member_dest_hash: [0x02; ADDRESS_LEN],
+                new_epoch: 2,
+            },
+            NodeEvent::GroupLeft {
+                group_id: gid.clone(),
+            },
+            NodeEvent::GroupKicked {
+                group_id: gid.clone(),
+            },
+            NodeEvent::GroupRoleChanged {
+                group_id: gid.clone(),
+                target_dest_hash: [0x03; ADDRESS_LEN],
+                new_role: 1,
+            },
+            NodeEvent::GroupMemberBlocked {
+                group_id: gid.clone(),
+                member_dest_hash: [0x04; ADDRESS_LEN],
+                inserted: true,
+            },
+            NodeEvent::GroupMemberUnblocked {
+                group_id: gid,
+                member_dest_hash: [0x04; ADDRESS_LEN],
+                removed: true,
+            },
+        ]
+    }
+
+    /// Зеркало состава, собранное ровно так, как его собирает потребитель
+    /// (`android/.../GroupReducer.kt`): из дельт и ниоткуда больше.
+    #[derive(Default, PartialEq, Eq, Debug)]
+    struct GroupMirror {
+        groups: BTreeSet<Vec<u8>>,
+        members: BTreeSet<[u8; ADDRESS_LEN]>,
+    }
+
+    impl GroupMirror {
+        fn apply(&mut self, ev: &NodeEvent) {
+            match ev {
+                NodeEvent::GroupCreated {
+                    group_id, members, ..
+                } => {
+                    self.groups.insert(group_id.clone());
+                    self.members.extend(members.iter().copied());
+                }
+                NodeEvent::GroupMemberAdded {
+                    member_dest_hash, ..
+                } => {
+                    self.members.insert(*member_dest_hash);
+                }
+                NodeEvent::GroupMemberRemoved {
+                    member_dest_hash, ..
+                } => {
+                    self.members.remove(member_dest_hash);
+                }
+                NodeEvent::GroupLeft { group_id } | NodeEvent::GroupKicked { group_id } => {
+                    self.groups.remove(group_id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn is_mirror_delta(ev: &NodeEvent) -> bool {
+        matches!(
+            ev,
+            NodeEvent::GroupCreated { .. }
+                | NodeEvent::GroupMemberAdded { .. }
+                | NodeEvent::GroupMemberRemoved { .. }
+                | NodeEvent::GroupLeft { .. }
+                | NodeEvent::GroupKicked { .. }
+        )
+    }
+
+    fn announce(tag: u8) -> NodeEvent {
+        NodeEvent::AnnounceReceived {
+            destination_hash: [tag; ADDRESS_LEN],
+            identity_hash: None,
+            app_data: Vec::new(),
+        }
+    }
+
+    /// Фоновый эпизод: владелец завёл группу и позвал двоих, потом одного
+    /// убрал. Истина после эпизода — группа известна, в ней один участник.
+    fn background_episode() -> Vec<NodeEvent> {
+        let gid = b"gid".to_vec();
+        vec![
+            NodeEvent::GroupCreated {
+                group_id: gid.clone(),
+                members: Vec::new(),
+                previous_membership: false,
+            },
+            NodeEvent::GroupMemberAdded {
+                group_id: gid.clone(),
+                member_dest_hash: [0xa1; ADDRESS_LEN],
+                new_epoch: 1,
+            },
+            NodeEvent::GroupMemberAdded {
+                group_id: gid.clone(),
+                member_dest_hash: [0xb2; ADDRESS_LEN],
+                new_epoch: 2,
+            },
+            NodeEvent::GroupMemberRemoved {
+                group_id: gid,
+                member_dest_hash: [0xa1; ADDRESS_LEN],
+                new_epoch: 3,
+            },
+        ]
+    }
+
+    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: полоса забита сторонним
+    /// трафиком (announce'ы идут в неё же, и темп задаёт сеть), после чего
+    /// проходит фоновый эпизод изменений состава. Зеркало потребителя обязано
+    /// сойтись с истиной.
+    ///
+    /// Мерится РАСХОЖДЕНИЕ зеркала, а не «есть ли проверка в коде»: до
+    /// лечения доезжала 1 дельта из 4 (единственная reliable — удаление), и
+    /// зеркало показывало пустоту при истине «группа + один участник», то
+    /// есть потребитель видел корректное удаление участника, о котором
+    /// никогда не узнавал.
+    #[test]
+    #[allow(clippy::print_stdout)] // конвенция дерева для мерящих рук: config.rs:1425, stamp.rs:189
+    fn group_mirror_deltas_survive_a_full_droppable_band() {
+        let (events_tx, mut events_rx) = mpsc::channel::<NodeEvent>(PROD_EVENTS_BUFFER);
+        let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+        let metrics = Arc::new(Metrics::default());
+        let sink = Some(EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)));
+
+        for i in 0..PROD_EVENTS_BUFFER {
+            emit(&sink, announce(i as u8));
+        }
+        assert_eq!(
+            metrics.snapshot().dropped,
+            0,
+            "справка об исполнении: полоса переполнилась РАНЬШЕ {PROD_EVENTS_BUFFER} — \
+             ёмкость в min-ffi разошлась с константой этой руки"
+        );
+        emit(&sink, announce(0xff));
+        assert_eq!(
+            metrics.snapshot().dropped,
+            1,
+            "справка об исполнении: полоса не полна ДО эпизода, нули ниже читать нельзя"
+        );
+        let dropped_before = metrics.snapshot().dropped;
+
+        let episode = background_episode();
+        let episode_len = episode.len();
+        let mut truth = GroupMirror::default();
+        for ev in &episode {
+            truth.apply(ev);
+        }
+        for ev in episode {
+            emit(&sink, ev);
+        }
+
+        // Дренируем ОБЕ полосы, как это делает FFI (`min-ffi/src/lib.rs:3857`,
+        // biased в пользу reliable): зеркало собирается из того, что дошло.
+        let mut mirror = GroupMirror::default();
+        let mut delivered = 0usize;
+        while let Ok(ev) = receipts_rx.try_recv() {
+            if is_mirror_delta(&ev) {
+                delivered += 1;
+            }
+            mirror.apply(&ev);
+        }
+        while let Ok(ev) = events_rx.try_recv() {
+            if is_mirror_delta(&ev) {
+                delivered += 1;
+            }
+            mirror.apply(&ev);
+        }
+
+        let dropped_after = metrics.snapshot().dropped;
+        println!(
+            "дельт в эпизоде={episode_len} доехало={delivered}; \
+             дропов до={dropped_before} после={dropped_after}; \
+             зеркало={mirror:?}; истина={truth:?}"
+        );
+
+        assert_eq!(
+            delivered, episode_len,
+            "дельты состава потеряны на забитой полосе"
+        );
+        assert_eq!(
+            dropped_after, dropped_before,
+            "эпизод увеличил счётчик дропов — часть дельт ушла в droppable-полосу"
+        );
+        assert_eq!(mirror, truth, "зеркало состава разъехалось с истиной");
+    }
+
+    /// Второй способ разъехаться — **порядок**, а не потеря, и полоса при
+    /// этом даже не полна.
+    ///
+    /// До лечения `GroupMemberAdded` жил в droppable-полосе, а
+    /// `GroupMemberRemoved` — в reliable, и FFI дренирует полосы с biased
+    /// в пользу reliable (`min-ffi/src/lib.rs:3872`). Пара «добавили, потом
+    /// удалили» приезжала к потребителю ПЕРЕВЁРНУТОЙ: удаление применялось к
+    /// зеркалу, которое ещё не знало участника (no-op), а следом приходило
+    /// добавление — и участник оставался в зеркале навсегда. Замер: зеркало
+    /// `{a1}` при истине `{}`. Лечение сводит обе дельты в одну полосу, чем
+    /// порядок между ними и восстанавливается.
+    #[test]
+    #[allow(clippy::print_stdout)] // конвенция дерева для мерящих рук: config.rs:1425, stamp.rs:189
+    fn add_and_remove_of_one_member_keep_their_order() {
+        let (events_tx, mut events_rx) = mpsc::channel::<NodeEvent>(PROD_EVENTS_BUFFER);
+        let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+        let metrics = Arc::new(Metrics::default());
+        let sink = Some(EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)));
+
+        let gid = b"gid".to_vec();
+        let member = [0xa1; ADDRESS_LEN];
+        emit(
+            &sink,
+            NodeEvent::GroupMemberAdded {
+                group_id: gid.clone(),
+                member_dest_hash: member,
+                new_epoch: 1,
+            },
+        );
+        emit(
+            &sink,
+            NodeEvent::GroupMemberRemoved {
+                group_id: gid,
+                member_dest_hash: member,
+                new_epoch: 2,
+            },
+        );
+
+        let mut mirror = GroupMirror::default();
+        let mut seen = 0usize;
+        while let Ok(ev) = receipts_rx.try_recv() {
+            seen += 1;
+            mirror.apply(&ev);
+        }
+        while let Ok(ev) = events_rx.try_recv() {
+            seen += 1;
+            mirror.apply(&ev);
+        }
+        println!("порядок: увидено={seen} зеркало={mirror:?}");
+
+        assert_eq!(
+            metrics.snapshot().dropped,
+            0,
+            "справка об исполнении: полоса НЕ полна — предмет руки порядок, а не потеря"
+        );
+        assert_eq!(
+            seen, 2,
+            "справка об исполнении: дошли обе дельты, а не одна"
+        );
+        assert!(
+            mirror.members.is_empty(),
+            "удаление применилось раньше добавления: зеркало={mirror:?}"
+        );
+    }
+
+    /// Барьер против возврата дефекта другим путём — зеркало
+    /// `every_protective_event_is_reliable`: полоса каждой зеркальной дельты
+    /// названа явно. Компилятор держит «вариант обязан быть в таблице»
+    /// (`match` без `_`), эта рука — «дельта обязана быть reliable».
+    #[test]
+    fn every_group_mirror_delta_is_reliable() {
+        for ev in group_mirror_deltas() {
+            let (band, kind) = event_band(&ev);
+            assert_eq!(
+                band,
+                Band::Reliable,
+                "{kind} меняет зеркало состава, а переспросить состав потребителю негде"
+            );
         }
     }
 }

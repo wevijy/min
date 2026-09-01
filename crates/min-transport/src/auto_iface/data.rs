@@ -174,12 +174,30 @@ impl DataDropCounts {
 /// используют scope_id внутри `SocketAddrV6` вместо global default-iface). SO_REUSEPORT
 /// сохранён — два Min на одной машине должны иметь возможность bind'нуть один и тот же
 /// data port (приём по dest-IP различает их).
+///
+/// # `port == 0` reuse-опций НЕ получает
+///
+/// `DATA-TEST-UDP-SEGMENT-FLAKE-CAUSE-UNKNOWN`: reuse ставился безусловно, и два
+/// процесса, которым ядро выдало ОДИН эфемерный порт, образовывали reuseport-
+/// группу — датаграммы делились между ними. Замер на 200 кадрах: `RA=1 RP=1`
+/// даёт слушателю/вору **105/95**, `RA=1 RP=0` — **0/200**, `RA=0 RP=0` —
+/// отказ `EADDRINUSE`. Столкновения эфемерных портов обычны (8 процессов ×
+/// 2000 сокетов дали 3137 портов, где сидел больше одного сокета), а
+/// положительное плечо теста шлёт ровно одну датаграмму ⇒ терялась примерно
+/// каждая вторая, но только когда рядом работали другие процессы; в одиночку
+/// «0 падений из 5».
+///
+/// Просьба про «два Min на одной машине» относится к ЯВНОМУ порту: там reuse
+/// нужен и оставлен. Эфемерный порт по определению никем не назначен, делить
+/// его не с кем, и общий он только по случайности.
 pub fn build_data_socket(port: u16) -> io::Result<UdpSocket> {
     let sock = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_only_v6(true)?;
-    sock.set_reuse_address(true)?;
-    #[cfg(unix)]
-    sock.set_reuse_port(true)?;
+    if port != 0 {
+        sock.set_reuse_address(true)?;
+        #[cfg(unix)]
+        sock.set_reuse_port(true)?;
+    }
     sock.set_nonblocking(true)?;
 
     let bind_addr = SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, port, 0, 0);
@@ -344,6 +362,56 @@ mod tests {
     // TX-обёртку в проде делает `AutoInterfaceHandle` (один раз на broadcast),
     // а не `send_to`, поэтому здесь она нужна только тесту.
     use crate::ifac::apply_outbound;
+
+    /// `DATA-TEST-UDP-SEGMENT-FLAKE-CAUSE-UNKNOWN`: эфемерный порт больше не
+    /// делится ни с кем. Различитель — `EADDRINUSE` на втором bind'е ТОГО ЖЕ
+    /// порта: пока reuse ставился безусловно, второй bind проходил, и ядро
+    /// делило датаграммы между двумя сокетами (замер: 105/95 из 200).
+    #[tokio::test]
+    async fn ephemeral_data_port_is_not_shared() {
+        let a = build_data_socket(0).expect("bind A");
+        let port = a.local_addr().expect("local_addr").port();
+        // Справка об исполнении: порт действительно назначен ядром, то есть
+        // рука проверяет эфемерную ветку, а не «не упало» на нуле.
+        assert_ne!(port, 0, "ядро обязано было назначить порт");
+
+        let stolen = build_data_socket(port);
+        let err = match stolen {
+            Ok(_) => panic!("второй bind эфемерного порта {port} обязан быть отвергнут"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::AddrInUse,
+            "ожидался EADDRINUSE, получено {err:?}"
+        );
+    }
+
+    /// Положительный контроль: на ЯВНОМ порту reuse остался — два Min на
+    /// одной машине обязаны уживаться (докблок `build_data_socket`). Без этой
+    /// руки лечение выше нельзя отличить от «сняли reuse везде».
+    #[tokio::test]
+    async fn explicit_data_port_stays_shareable() {
+        // Свободный порт добываем эфемерным сокетом и отпускаем; гонку с
+        // соседями закрываем повтором, а не надеждой.
+        for attempt in 0..8 {
+            let probe = build_data_socket(0).expect("probe bind");
+            let port = probe.local_addr().expect("local_addr").port();
+            drop(probe);
+            let Ok(first) = build_data_socket(port) else {
+                continue;
+            };
+            let second = build_data_socket(port);
+            assert!(
+                second.is_ok(),
+                "явный порт обязан оставаться разделяемым (попытка {attempt}): {:?}",
+                second.err()
+            );
+            drop(first);
+            return;
+        }
+        panic!("за 8 попыток не нашлось свободного явного порта");
+    }
 
     #[tokio::test]
     async fn data_socket_binds_and_roundtrips_over_loopback() {

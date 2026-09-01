@@ -83,17 +83,19 @@ pub(crate) struct SealedAttach {
 impl Store {
     /// Расшифровать sealed blob-колонки вложения (image_bytes/file_name/
     /// file_bytes); image_type plain. Re-seal на диск не делаем (read-only).
+    /// Колонки post-SEC-1 ⇒ незапечатанное отвергается
+    /// (`STORE-ACCEPTS-UNSEALED-BLOBS`).
     pub(crate) fn open_attachment(&self, s: SealedAttach) -> Result<AttachmentRow> {
         let image_bytes = match &s.image_bytes {
-            Some(b) => Some(self.open_col(b)?.0),
+            Some(b) => Some(self.open_col_sealed_only(b)?),
             None => None,
         };
         let file_name = match &s.file_name {
-            Some(b) => Some(self.open_col(b)?.0),
+            Some(b) => Some(self.open_col_sealed_only(b)?),
             None => None,
         };
         let file_bytes = match &s.file_bytes {
-            Some(b) => Some(self.open_col(b)?.0),
+            Some(b) => Some(self.open_col_sealed_only(b)?),
             None => None,
         };
         Ok(AttachmentRow {
@@ -377,25 +379,22 @@ impl Store {
                 )?;
             }
             // MSGR-EDITDEL (v12): edit_content sealed под тем же DEK что и
-            // content/title. Unsealing идемпотентен; legacy migrate уже выше
-            // не задействован — edit_content в pre-v12 БД отсутствует.
+            // content/title. Legacy migrate здесь не задействован — в pre-v12
+            // БД колонки нет вовсе, поэтому незапечатанное в ней отвергается
+            // (`open_col_sealed_only`, `STORE-ACCEPTS-UNSEALED-BLOBS`).
             let edit_content = match &r.edit_content {
-                Some(eb) => {
-                    let (p, _) = self.open_col(eb)?;
-                    Some(p)
-                }
+                Some(eb) => Some(self.open_col_sealed_only(eb)?),
                 None => None,
             };
             // MSGR-ATTACH/FILE persist (v17): sealed-колонки unseal'ятся как
-            // edit_content (open_col идемпотентен, legacy-plaintext → plain).
-            // image_type plain TEXT (не sealed). re-seal на диск не делаем —
-            // тот же прагматичный выбор, что edit_content (post-SEC-1 колонки).
+            // edit_content — и так же требуют печати (post-SEC-1 колонки).
+            // image_type plain TEXT (не sealed). re-seal на диск не делаем.
             let image_bytes = match &r.image_bytes {
-                Some(b) => Some(self.open_col(b)?.0),
+                Some(b) => Some(self.open_col_sealed_only(b)?),
                 None => None,
             };
             let file_name = match &r.file_name {
-                Some(b) => Some(self.open_col(b)?.0),
+                Some(b) => Some(self.open_col_sealed_only(b)?),
                 None => None,
             };
             let file_bytes = match &r.file_bytes {
@@ -1336,5 +1335,91 @@ mod tests {
         assert_eq!(store.inbox_max_lxmf_timestamp(bob).unwrap(), Some(9.9));
         let other = [0xCC; ADDRESS_LEN];
         assert_eq!(store.inbox_max_lxmf_timestamp(other).unwrap(), None);
+    }
+
+    // ── STORE-ACCEPTS-UNSEALED-BLOBS ──────────────────────────────────────
+
+    /// Колонки, заведённые ПОСЛЕ SEC-1 (`edit_content` v12,
+    /// `image_bytes`/`file_name`/`file_bytes` v17), legacy-plaintext содержать
+    /// не могут **по построению**: в pre-SEC-1 БД их нет вовсе — это записано
+    /// в самом коде выше («edit_content в pre-v12 БД отсутствует»). Значит
+    /// незапечатанный blob в них — не наследие, а чужая запись в файл БД, и
+    /// приниматься он не должен.
+    ///
+    /// ДО правки `inbox_list` отдавал подложенный открытый текст наверх как
+    /// подлинное содержимое, `inbox_get_attachment` — тоже.
+    ///
+    /// Контрольная рука обязательна с обеих сторон: (а) нетронутая строка
+    /// читается, иначе зеленел бы отказ вообще всему; (б) legacy-режим без DEK
+    /// по-прежнему passthrough, иначе правка ломала бы pre-SEC-1 БД.
+    #[test]
+    fn post_sec1_columns_refuse_unsealed_blobs() {
+        let path = tmpdb();
+        let peer = [9u8; ADDRESS_LEN];
+        {
+            let store = Store::open(&path, Some(dek())).unwrap();
+            let id = store.inbox_insert(peer, Some(b"t"), b"body", 700).unwrap();
+            store
+                .conn
+                .execute(
+                    "UPDATE inbox SET lxmf_timestamp_f64 = ?1 WHERE id = ?2",
+                    params![7.0f64, id],
+                )
+                .unwrap();
+            store
+                .inbox_set_attachment(id, Some(b"PNGDATA"), Some("png"), Some(b"f.pdf"), None)
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "UPDATE inbox SET edit_content = ?1 WHERE id = ?2",
+                    params![store.seal_col(b"edited").unwrap(), id],
+                )
+                .unwrap();
+
+            // (а) контроль сцены: всё запечатано — строка читается.
+            let list = store.inbox_list(10).unwrap();
+            assert_eq!(list.len(), 1, "справка: сцена собрана");
+            assert_eq!(list[0].edit_content.as_deref(), Some(&b"edited"[..]));
+            assert_eq!(list[0].file_name.as_deref(), Some(&b"f.pdf"[..]));
+
+            // Подмена: чужая запись кладёт ОТКРЫТЫЙ текст в каждую из трёх
+            // post-SEC-1 колонок. Считаем подменённые — ноль без счётчика
+            // значил бы «не видно», а не «нет».
+            let mut planted = 0usize;
+            for col in ["edit_content", "image_bytes", "file_name"] {
+                planted += store
+                    .conn
+                    .execute(
+                        &format!("UPDATE inbox SET {col} = ?1 WHERE id = ?2"),
+                        params![&b"forged-plaintext"[..], id],
+                    )
+                    .unwrap();
+            }
+            assert_eq!(planted, 3, "подменено колонок {planted}");
+
+            assert!(
+                matches!(store.inbox_list(10).unwrap_err(), StoreError::Decrypt),
+                "незапечатанный blob в post-SEC-1 колонке обязан быть отвергнут"
+            );
+            assert!(
+                matches!(
+                    store.inbox_get_attachment(peer, 7.0).unwrap_err(),
+                    StoreError::Decrypt
+                ),
+                "тот же отказ на ленивой загрузке вложения"
+            );
+        }
+        // (б) контроль: без DEK (pre-SEC-1 режим) passthrough сохранён.
+        {
+            let store = Store::open(&path, None).unwrap();
+            let list = store.inbox_list(10).unwrap();
+            assert_eq!(
+                list[0].edit_content.as_deref(),
+                Some(&b"forged-plaintext"[..]),
+                "legacy-режим без DEK читает колонки как есть"
+            );
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }

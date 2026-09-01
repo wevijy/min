@@ -4,17 +4,27 @@
 
 **Do not open a public issue for a security problem.**
 
-Once this repository is published, use GitHub's private vulnerability reporting
-(Security → Report a vulnerability) — it creates a private thread visible only
-to the maintainers. Until then, contact the maintainer directly through the
-address in the repository's commit history.
+> ⚠️ **There is no reporting channel yet.** Min has not been released, and
+> this repository has no remote (`git remote -v` → empty), so it cannot be
+> reached from outside. An earlier version of this section pointed at “the
+> address in the repository's commit history” — that history is anonymised and
+> carries exactly one address, a placeholder nobody reads. Do not use it.
+>
+> Choosing a channel that exists is a precondition of publication, tracked as
+> `SECURITY-MD-REPORT-CHANNEL-ABSENT` in `CONTINUITY.md §Open backlog`. Until
+> it is chosen, this section promises nothing.
+
+Once this repository is published, this section will name a channel that
+actually exists, and GitHub's private vulnerability reporting (Security →
+Report a vulnerability) will be enabled alongside it.
 
 Please include: what you found, how to reproduce it, which commit you tested,
 and what an attacker gains. A proof of concept helps more than a description.
 
-You will get an acknowledgement within **7 days** and an assessment within
-**30 days**. Min is a small pre-release project maintained in spare time; these
-are honest targets, not an SLA.
+Once a channel exists, the targets are an acknowledgement within **7 days** and
+an assessment within **30 days**. Min is a small pre-release project maintained
+in spare time; these are honest targets, not an SLA — and they start counting
+only when there is somewhere to send a report.
 
 ## Scope
 
@@ -65,12 +75,20 @@ None yet. There has been no release; only `main` is maintained.
 (класс кадра), длина тут вторична. Релей узнаёт только «переписка групповая»;
 ни участников, ни идентификатора группы, ни содержимого он не видит.
 
-**Не открывайте публичный issue по проблеме безопасности.** После публикации
-репозитория пользуйтесь приватным каналом GitHub (Security → Report a
-vulnerability); до тех пор пишите сопровождающему напрямую.
+**Не открывайте публичный issue по проблеме безопасности.**
 
-Укажите, что нашли, как воспроизвести, на каком коммите проверяли и что
-получает атакующий. Ответ — в течение 7 дней, оценка — в течение 30.
+> ⚠️ **Канала сообщения об уязвимости пока нет.** Релиза не было, у
+> репозитория нет remote'а (`git remote -v` → пусто), снаружи до него не
+> дотянуться. Прежняя редакция отправляла «по адресу из истории
+> коммитов» — история обезличена и несёт ровно один адрес-заглушку,
+> который никто не читает. Пользоваться им не надо.
+>
+> Выбор существующего канала — предусловие публикации, строка
+> `SECURITY-MD-REPORT-CHANNEL-ABSENT` в `CONTINUITY.md §Open backlog`.
+
+Когда канал появится, укажите, что нашли, как воспроизвести, на каком
+коммите проверяли и что получает атакующий. Ответ — в течение 7 дней,
+оценка — в течение 30; сроки считаются с момента, когда есть куда писать.
 
 Min **не проходил аудит**, и часть слабостей уже известна и отслеживается —
 см. список выше и `CONTINUITY.md §Open backlog`. Повторное сообщение о них
