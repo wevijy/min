@@ -40,7 +40,12 @@ class BleRadioDecisionsTest {
             rng = { ByteArray(BleChallengeStateMachine.NONCE_LEN) { 0x66.toByte() } },
         )
 
-    /** Доводит peripheral-плечо FSM до `Authed` по этому адресу. */
+    /**
+     * Доводит peripheral-плечо FSM до `Authed` по этому адресу — оба раунда
+     * `SEC-BLE-SYMMETRIC-AUTH`: challenge/response (доказываем СЕБЯ) и
+     * peer-proof (central доказывает СЕБЯ нам). `fsm()` принимает любую
+     * подпись/биндинг, поэтому proof здесь — любые 128 байт нужной длины.
+     */
     private fun authPeripheral(auth: BleChallengeStateMachine, address: String, id: ByteArray) {
         auth.peripheralOnIdWrite(address, id)
         val outcome = auth.peripheralOnChallenge(
@@ -51,13 +56,25 @@ class BleRadioDecisionsTest {
             "предусловие руки: challenge принят",
             outcome is BleChallengeStateMachine.ChallengeOutcome.Respond,
         )
+        assertFalse(
+            "предусловие руки: после первого раунда ЕЩЁ не Authed (SEC-BLE-SYMMETRIC-AUTH)",
+            auth.peripheralIsAuthed(address),
+        )
+        val peerProofResult = auth.peripheralOnPeerProof(
+            address,
+            ByteArray(BleChallengeStateMachine.RESPONSE_LEN) { 0x99.toByte() },
+        )
+        assertTrue(
+            "предусловие руки: peer proof принят",
+            peerProofResult is BleChallengeStateMachine.AuthResult.Ok,
+        )
         assertTrue("предусловие руки: peripheral дошёл до Authed", auth.peripheralIsAuthed(address))
     }
 
     /** Доводит central-плечо FSM до `Authed` по этому адресу. */
     private fun authCentral(auth: BleChallengeStateMachine, address: String, idHex: String) {
         auth.centralOnIdentityClaimed(address, idHex)
-        val response = ByteArray(BleChallengeStateMachine.RESPONSE_LEN) { 0x88.toByte() }
+        val response = ByteArray(BleChallengeStateMachine.COMBINED_RESPONSE_LEN) { 0x88.toByte() }
         val result = auth.centralOnResponse(address, response)
         assertTrue(
             "предусловие руки: central принял ответ",

@@ -20,23 +20,27 @@ import uniffi.min_ffi.BleIdentityBinding
  * `BleRadioManager.kt:465-469`) — и уносит 64 байта наших долгоживущих
  * публичных ключей, одних и тех же от соединения к соединению.
  *
- * **Что перевернётся, когда утечку закроют.** Лечение (любой из вариантов:
- * `PERMISSION_*_ENCRYPTED` + бондинг, whitelist знакомых, встречный челлендж
- * до ответа) обязано сделать так, чтобы peripheral отказывал незнакомцу. Тогда
- * ложным станет утверждение, на котором стоят все пять рук: «`peripheralOnChallenge`
- * возвращает `Respond` собеседнику, предъявившему только две правильные длины».
- * Головная строка —
+ * **Что НЕ перевернулось `SEC-BLE-SYMMETRIC-AUTH` (2026-09-01).** Фикс
+ * добавил central'у встречное доказательство ДО `Authed`/регистрации в
+ * `serverDeviceById`, но НЕ до самого ответа на challenge — peripheral по
+ * прежнему отвечает кому угодно, предъявившему только две правильные длины
+ * (это легитимно само по себе: ответ доказывает НАШУ личность, а не
+ * central'ову, тот же довод, что у READ Identity-char). Поэтому головная
+ * строка [strangerReachesRespondAndTakesBothOurPublicKeys] —
  * `assertTrue("...", outcome is BleChallengeStateMachine.ChallengeOutcome.Respond)`
- * в [strangerReachesRespondAndTakesBothOurPublicKeys].
+ * — **осталась истинной**, только длина ответа выросла с 128 до
+ * `BleChallengeStateMachine.COMBINED_RESPONSE_LEN` (160: те же 64B подписи +
+ * 64B наших ключей + новые 32B встречного nonce). Мировая читаемость
+ * identity — отдельная, НЕ моя строка (`BLE-IDENTITY-CHAR-WORLD-READABLE`,
+ * P1 privacy, решения не имеет); закрывать её значило бы менять порядок
+ * challenge/response, а не то, что происходит ПОСЛЕ него.
  *
- * Это не предсказание, а замер: отрицательный контроль 2026-09-01 (sandbox-копия
- * FSM, в `peripheralOnChallenge` вставлен безусловный `Reject`) дал
- * `Tests run: 5, Failures: 5` — краснеют ВСЕ пять, включая
- * [peripheralDemandsExactlyTwoLengthsAndNothingElse], где список принятых длин
- * становится пустым. То есть руки живые: они утверждают, что переход ИСПОЛНЕН,
- * а не что ничего не бросило. Покраснение ОЖИДАЕМОЕ — чинящий утечку
- * переписывает этот файл под новое поведение, оставив здесь запись о том, что
- * мерялось раньше.
+ * **Что перевернулось.** [strangerAlsoOpensTheDataPathUnderAClaimedAddress] —
+ * до фикса один ответ на challenge открывал data-путь (`Authed` сразу).
+ * Теперь `Authed` ставит только `peripheralOnPeerProof` (второй раунд,
+ * central доказывает владение claimed id) — эта же дыра была общим корнем с
+ * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE`
+ * (см. `BleServerDeviceMapEvictionTest`, `BleSymmetricAuthTest`).
  *
  * **Чего тест НЕ утверждает.** Он не утверждает, что из утёкших 64 байт
  * выводится адрес. Не выводится: адрес — `SHA-256(X25519‖Ed25519‖ML-DSA-65)`
@@ -124,13 +128,24 @@ class BleIdentityLeakTest {
         )
         val payload = (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond).payload
 
-        val keyTail = payload.copyOfRange(BleChallengeStateMachine.SIG_LEN, payload.size)
+        // Ключи лежат в фиксированных байтах SIG_LEN..RESPONSE_LEN; дальше
+        // (RESPONSE_LEN..COMBINED_RESPONSE_LEN) — встречный nonce
+        // (`SEC-BLE-SYMMETRIC-AUTH`), он на каждой сессии свой и к «утечке
+        // долгоживущих ключей» отношения не имеет — не берём его в keyTail.
+        val keyTail = payload.copyOfRange(
+            BleChallengeStateMachine.SIG_LEN,
+            BleChallengeStateMachine.RESPONSE_LEN,
+        )
         println(
             "[LEAK] отдано ${payload.size}B = подпись ${BleChallengeStateMachine.SIG_LEN}B + " +
-                "ключи ${keyTail.size}B; ed=${keyTail.copyOfRange(0, 32).toHexString()} " +
-                "x=${keyTail.copyOfRange(32, 64).toHexString()}",
+                "ключи ${keyTail.size}B + встречный nonce ${BleChallengeStateMachine.NONCE_LEN}B; " +
+                "ed=${keyTail.copyOfRange(0, 32).toHexString()} x=${keyTail.copyOfRange(32, 64).toHexString()}",
         )
-        assertEquals("длина ответа", BleChallengeStateMachine.RESPONSE_LEN, payload.size)
+        assertEquals(
+            "длина ответа (SEC-BLE-SYMMETRIC-AUTH: +32B встречного nonce)",
+            BleChallengeStateMachine.COMBINED_RESPONSE_LEN,
+            payload.size,
+        )
         assertEquals("из них публичных ключей", 64, keyTail.size)
         assertArrayEquals("наш Ed25519 pub ушёл дословно", ownEdPub, keyTail.copyOfRange(0, 32))
         assertArrayEquals("наш X25519 pub ушёл дословно", ownXPub, keyTail.copyOfRange(32, 64))
@@ -271,7 +286,14 @@ class BleIdentityLeakTest {
                 outcome is BleChallengeStateMachine.ChallengeOutcome.Respond,
             )
             val payload = (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond).payload
-            tails += payload.copyOfRange(BleChallengeStateMachine.SIG_LEN, payload.size)
+            // Только фиксированная ключевая часть — хвостовой встречный
+            // nonce (`SEC-BLE-SYMMETRIC-AUTH`) свежий на каждой сессии по
+            // построению, включать его сюда сломало бы именно то, что этот
+            // тест меряет (совпадение ДОЛГОЖИВУЩИХ ключей).
+            tails += payload.copyOfRange(
+                BleChallengeStateMachine.SIG_LEN,
+                BleChallengeStateMachine.RESPONSE_LEN,
+            )
         }
         val distinct = tails.map { it.toHexString() }.distinct()
         println(
@@ -283,13 +305,19 @@ class BleIdentityLeakTest {
     }
 
     /**
-     * Вторая половина того же перехода (`SEC-BLE-SYMMETRIC-AUTH`, отдельная
-     * строка бэклога): ответив на челлендж, peripheral открывает постороннему
-     * ещё и путь данных — и атрибутирует чанки тем адресом, который тот сам
-     * назвал. Пинится здесь, потому что перевернётся тем же лечением.
+     * Вторая половина того же перехода — **перевернулась** фиксом
+     * `SEC-BLE-SYMMETRIC-AUTH` (была отдельная строка бэклога, документ
+     * анонсировал именно этот флип). ДО фикса: ответив на челлендж,
+     * peripheral открывал постороннему ещё и путь данных, атрибутируя чанки
+     * адресом, который тот сам назвал, — тот же корень, что у
+     * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE`
+     * (историческое красное измерение до фикса — `BleServerDeviceMapEvictionTest`,
+     * 5 из 5). Теперь ответ на челлендж (доказательство НАШЕЙ личности)
+     * данных не открывает: нужен ещё `peripheralOnPeerProof` — central
+     * обязан доказать владение заявленным id.
      */
     @Test
-    fun strangerAlsoOpensTheDataPathUnderAClaimedAddress() {
+    fun strangerAlsoOpensTheDataPathUnderAClaimedAddressWasFixedBySymmetricAuth() {
         val probe = Probe()
         val fsm = machine(probe)
         val addr = "AA:BB:CC:04:00:01"
@@ -298,13 +326,14 @@ class BleIdentityLeakTest {
         val beforeId = fsm.peripheralOnDataChunk(addr)
         fsm.peripheralOnIdWrite(addr, claim)
         val beforeChallenge = fsm.peripheralOnDataChunk(addr)
-        fsm.peripheralOnChallenge(addr, ByteArray(BleChallengeStateMachine.NONCE_LEN) { 0x09 })
+        val challengeOutcome =
+            fsm.peripheralOnChallenge(addr, ByteArray(BleChallengeStateMachine.NONCE_LEN) { 0x09 })
         val afterChallenge = fsm.peripheralOnDataChunk(addr)
 
         println(
             "[LEAK] решения по data-chunk: до id=${beforeId::class.simpleName}, " +
                 "до челленджа=${beforeChallenge::class.simpleName}, " +
-                "после=${afterChallenge::class.simpleName}",
+                "после ПЕРВОГО раунда=${afterChallenge::class.simpleName}",
         )
         assertTrue(
             "до write'а id — drop",
@@ -315,15 +344,21 @@ class BleIdentityLeakTest {
             beforeChallenge is BleChallengeStateMachine.PeripheralIngestDecision.Drop,
         )
         assertTrue(
-            "после ответа на челлендж — Forward, хотя пир ничего не доказал",
-            afterChallenge is BleChallengeStateMachine.PeripheralIngestDecision.Forward,
+            "challenge всё ещё принят — это доказывает НАШУ личность, не central'ову",
+            challengeOutcome is BleChallengeStateMachine.ChallengeOutcome.Respond,
         )
-        assertArrayEquals(
-            "чанки атрибутируются адресом, который назвал он сам",
-            claim,
-            (afterChallenge as BleChallengeStateMachine.PeripheralIngestDecision.Forward).peerId,
+        assertTrue(
+            "после ПЕРВОГО раунда — drop (было Forward до фикса)",
+            afterChallenge is BleChallengeStateMachine.PeripheralIngestDecision.Drop,
         )
-        assertTrue("FSM считает его Authed", fsm.peripheralIsAuthed(addr))
+        assertFalse(
+            "FSM НЕ считает его Authed после одного раунда (было true до фикса)",
+            fsm.peripheralIsAuthed(addr),
+        )
+
+        // Без встречного proof'а — дальнейшие чанки тоже drop, сколько ни присылай.
+        val stillAfter = fsm.peripheralOnDataChunk(addr)
+        assertTrue(stillAfter is BleChallengeStateMachine.PeripheralIngestDecision.Drop)
     }
 
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }

@@ -10,10 +10,16 @@ import uniffi.min_ffi.BleIdentityBinding
  * аутентификации поверх GATT. Вынесен из [BleRadioManager] для unit-теста
  * без BLE-стэка (Robolectric не нужен).
  *
- * **Проверка односторонняя, «mutual» здесь стояло неверно.** Контракт ниже
- * это и показывает: челлендж шлёт только central, а peripheral переходит в
- * `Authed` по факту ответа на чужой челлендж, ничего не проверив о
- * собеседнике (`SEC-BLE-SYMMETRIC-AUTH`).
+ * **Симметрична с 2026-09-01 (`SEC-BLE-SYMMETRIC-AUTH`).** До фикса central
+ * челленджил peripheral, а peripheral отвечал и сразу переходил в `Authed`,
+ * ничего не проверив о собеседнике: заявленный им `peerId` принимался без
+ * пруфа, и вызывающий на этом основании заполнял карту маршрутизации
+ * (`BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE` — замерено:
+ * атакующий, заявивший чужой id, доходил до `Authed` 5 из 5 попыток и
+ * вытеснял запись настоящего пира). Теперь встречная проверка встроена в
+ * тот же обмен: отвечая на challenge central'а, peripheral вкладывает
+ * СВОЙ nonce в хвост NOTIFY; central обязан подписать его и вернуть proof
+ * ВТОРЫМ WRITE'ом, прежде чем peripheral поставит `Authed`.
  *
  * Контракт ролей:
  *
@@ -21,21 +27,39 @@ import uniffi.min_ffi.BleIdentityBinding
  *   1) READ Identity-char → [ID_LEN]B `peerIdHash` (claimed)
  *   2) [centralOnIdentityClaimed] → 32B nonce, нужно WRITE в AUTH_CHALLENGE
  *   3) Subscribe AUTH_RESPONSE NOTIFY (ДО WRITE — иначе race)
- *   4) NOTIFY response → [centralOnResponse] передаёт `sig||ed_pub||x25519_pub`
- *      → внутри ДВА независимых вопроса, оба считает Rust: «владеет ли пир этой
- *      парой ключей» (Ed25519 verify) и «принадлежит ли пара объявленному
- *      адресу» ([bindingCallback]) → итог `Authed` / `Failed`.
+ *   4) NOTIFY response, [COMBINED_RESPONSE_LEN]B = `sig||ed_pub||x25519_pub||peer_nonce`
+ *      → [centralOnResponse] проверяет ДВА независимых вопроса о peripheral'е,
+ *      оба считает Rust: «владеет ли он этой парой ключей» (Ed25519 verify) и
+ *      «принадлежит ли пара объявленному адресу» ([bindingCallback]) → `Ok`/`Reject`.
+ *   5) На `Ok` — [buildPeerProof] над хвостовым `peer_nonce` (последние
+ *      [NONCE_LEN] байт payload'а), WRITE [RESPONSE_LEN]B в AUTH_PEER_RESPONSE:
+ *      наш черёд доказать peripheral'у то же самое о себе.
  *
  * Peripheral (accept connect via GATT-server):
  *   1) Первый [ID_LEN]B WRITE в RX char (legacy handshake) → [peripheralOnIdWrite]
  *   2) WRITE в AUTH_CHALLENGE char (32B nonce) → [peripheralOnChallenge]
- *      → внутри: FFI sign(nonce) + own (ed_pub, x25519_pub)
- *      → NOTIFY response = sig||ed||x25519 (96B + 32B = 128B)
- *      → state = `Authed`; до этого ВСЁ от peer'а дроп'ается.
+ *      → внутри: FFI sign(nonce) + own (ed_pub, x25519_pub) + свежий встречный
+ *      nonce → NOTIFY response = sig||ed||x25519||peer_nonce ([COMBINED_RESPONSE_LEN]B)
+ *      → state = `AwaitingPeerProof` (**не** `Authed` — central пока ничего
+ *      не доказал; наш ответ доказывает лишь НАШУ личность, и это легитимно
+ *      для кого угодно — тот же довод, что у READ Identity-char).
+ *   3) WRITE в AUTH_PEER_RESPONSE char ([RESPONSE_LEN]B = `sig||ed||x25519`)
+ *      → [peripheralOnPeerProof] проверяет ТЕ ЖЕ два вопроса о central'е
+ *      (verify встречной подписи + [bindingCallback] заявленного на шаге 1
+ *      `peerId`) → на успех state = `Authed`; до этого ВСЁ от peer'а
+ *      дроп'ается, и вызывающему нельзя регистрировать пира в карте
+ *      маршрутизации.
  *
  * Любое чанк-data до `Authed` — drop (state-machine gate); вызывающему
  * НЕЛЬЗЯ толкать в `nodeApi.ingestBleChunk` пока [centralIsAuthed]/
  * [peripheralIsAuthed] == false.
+ *
+ * **Остаётся принятым допущением, не новой дырой:** как и на central-плече,
+ * [bindingCallback] для НЕЗНАКОМОГО пира отвечает `UNKNOWN_PEER`, и это
+ * пропускает — сверять адрес не с чем, а держать BLE строже визиток
+ * бессмысленно (то же рассуждение, что у [centralOnResponse]). Симметрия
+ * закрывает вытеснение ЗНАКОМОГО пира (`bindingCallback` вернёт `MISMATCH`
+ * на чужие ключи под его id), а не приём охоты за незнакомым.
  *
  * **Ключ обеих карт состояния — транспортный адрес соединения.** Заявленный
  * identity-hash ключом быть не может: его называет собеседник
@@ -43,7 +67,12 @@ import uniffi.min_ffi.BleIdentityBinding
  * сбивал состояние уже проверенного пира.
  */
 class BleChallengeStateMachine(
-    /** sign callback: (identityName, nonce) → 64B sig. Throws на FFI-ошибке. */
+    /**
+     * sign callback: (nonce) → 64B sig подписью СВОЕЙ identity. Throws на
+     * FFI-ошибке. Общий для обеих ролей: central подписывает встречный nonce
+     * peripheral'а тем же способом, каким peripheral подписывает nonce
+     * central'а — сторона не влияет на то, ЧТО подписывается.
+     */
     private val signCallback: (nonce: ByteArray) -> ByteArray,
     /** verify callback: (peer_ed, peer_x, nonce, sig) → true/false. */
     private val verifyCallback: (
@@ -63,7 +92,7 @@ class BleChallengeStateMachine(
         peerEd: ByteArray,
         peerX: ByteArray,
     ) -> BleIdentityBinding,
-    /** own (ed_pub, x25519_pub) — peripheral возвращает в response. */
+    /** own (ed_pub, x25519_pub) — обе роли отдают их в своём proof'е. */
     private val ownPubKeys: () -> Pair<ByteArray, ByteArray>,
     /** RNG для nonce. Тест может подменить на детерминированный. */
     private val rng: () -> ByteArray = { defaultNonce() },
@@ -97,7 +126,10 @@ class BleChallengeStateMachine(
 
     /**
      * Central: получили AUTH_RESPONSE NOTIFY на соединении [deviceAddr].
-     * Layout: sig(64) || ed_pub(32) || x25519_pub(32) = 128 байт.
+     * Layout: sig(64) || ed_pub(32) || x25519_pub(32) || peer_nonce(32) =
+     * [COMBINED_RESPONSE_LEN] байт — последние [NONCE_LEN] байт вызывающий
+     * обязан после `Ok` подписать через [buildPeerProof] и WRITE'ить в
+     * AUTH_PEER_RESPONSE (`SEC-BLE-SYMMETRIC-AUTH`, встречное плечо).
      * Возвращает [AuthResult]:
      * - [AuthResult.Ok] — подпись валидна; `addressVerified` говорит, удалось ли
      *   ещё и сверить адрес → можно subscribe TX + write own_id в RX.
@@ -109,9 +141,11 @@ class BleChallengeStateMachine(
             return AuthResult.Reject("unexpected response in state=$state")
         }
         val peerIdHashHex = state.claimedIdHex
-        if (response.size != RESPONSE_LEN) {
+        if (response.size != COMBINED_RESPONSE_LEN) {
             centralStates[deviceAddr] = CentralState.Failed
-            return AuthResult.Reject("response len=${response.size}, expected $RESPONSE_LEN")
+            return AuthResult.Reject(
+                "response len=${response.size}, expected $COMBINED_RESPONSE_LEN",
+            )
         }
         val sig = response.copyOfRange(0, 64)
         val edPub = response.copyOfRange(64, 96)
@@ -161,6 +195,25 @@ class BleChallengeStateMachine(
     }
 
     /**
+     * Central: подписать `peer_nonce`, который peripheral вложил в хвост
+     * combined AUTH_RESPONSE, и собрать [RESPONSE_LEN]B `sig||ed||x25519` —
+     * тот же формат, каким peripheral доказывает СЕБЯ в [peripheralOnChallenge].
+     * Вызывающий WRITE'ит результат в AUTH_PEER_RESPONSE. Throws на
+     * FFI-ошибке (решение о дисконнекте — у вызывающего, как и везде на
+     * central-плече: здесь FSM не хранит состояние для этого шага, подписать
+     * встречный nonce можно без него).
+     */
+    fun buildPeerProof(peerNonce: ByteArray): ByteArray {
+        val sig = signCallback(peerNonce)
+        val (edPub, xPub) = ownPubKeys()
+        val proof = ByteArray(RESPONSE_LEN)
+        System.arraycopy(sig, 0, proof, 0, SIG_LEN)
+        System.arraycopy(edPub, 0, proof, SIG_LEN, PUB_LEN)
+        System.arraycopy(xPub, 0, proof, SIG_LEN + PUB_LEN, PUB_LEN)
+        return proof
+    }
+
+    /**
      * Peripheral: первый [ID_LEN]B WRITE в RX — peer объявил свой identity-hash.
      * State: → `PeripheralAwaitingChallenge`. До challenge ВСЕ дальнейшие
      * WRITE дроп'аем (см. [peripheralOnDataChunk]).
@@ -171,8 +224,11 @@ class BleChallengeStateMachine(
     }
 
     /**
-     * Peripheral: WRITE в AUTH_CHALLENGE — 32B nonce. Подписываем,
-     * собираем response (sig||ed||x25519), state → `Authed`.
+     * Peripheral: WRITE в AUTH_CHALLENGE — 32B nonce. Подписываем, собираем
+     * combined response (sig||ed||x25519||peer_nonce, [COMBINED_RESPONSE_LEN]B) —
+     * последние [NONCE_LEN] байт наш ВСТРЕЧНЫЙ nonce central'у. State →
+     * `AwaitingPeerProof`, **не** `Authed`: этот ответ доказывает лишь НАШУ
+     * личность, central пока не доказал ничего (`SEC-BLE-SYMMETRIC-AUTH`).
      * Возвращает [ChallengeOutcome]:
      * - [ChallengeOutcome.Respond] — payload готов к NOTIFY в AUTH_RESPONSE.
      * - [ChallengeOutcome.Reject] — preconditions нарушены (drop соединение).
@@ -201,12 +257,74 @@ class BleChallengeStateMachine(
             peripheralStates[deviceAddr] = PeripheralState.Failed
             return ChallengeOutcome.Reject("own pub keys bad len")
         }
-        val response = ByteArray(RESPONSE_LEN)
+        val peerNonce = rng()
+        require(peerNonce.size == NONCE_LEN) { "peer nonce must be $NONCE_LEN bytes" }
+        val response = ByteArray(COMBINED_RESPONSE_LEN)
         System.arraycopy(sig, 0, response, 0, SIG_LEN)
         System.arraycopy(edPub, 0, response, SIG_LEN, PUB_LEN)
         System.arraycopy(xPub, 0, response, SIG_LEN + PUB_LEN, PUB_LEN)
-        peripheralStates[deviceAddr] = PeripheralState.Authed(state.peerId)
+        System.arraycopy(peerNonce, 0, response, RESPONSE_LEN, NONCE_LEN)
+        peripheralStates[deviceAddr] = PeripheralState.AwaitingPeerProof(state.peerId, peerNonce)
         return ChallengeOutcome.Respond(response)
+    }
+
+    /**
+     * Peripheral: WRITE в AUTH_PEER_RESPONSE — central доказывает владение
+     * `peerId`, которым представился первым write'ом в RX
+     * ([peripheralOnIdWrite]). Symmetric-половина `SEC-BLE-SYMMETRIC-AUTH`:
+     * до этого шага central проходил на пустом месте, и та же дыра пускала
+     * ЛЮБОГО заявленного адреса в `Authed`
+     * (`BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE` — замерено
+     * 5 из 5). Только теперь можно ставить `Authed`, и только теперь
+     * вызывающему можно регистрировать пира в карте маршрутизации.
+     * Возвращает [AuthResult] — та же семантика, что у [centralOnResponse]:
+     * [AuthResult.Ok.addressVerified] `false` значит «ML-DSA-ключа пира нет,
+     * сверять нечем» (права незнакомой визитки), а не «сверка провалилась».
+     */
+    fun peripheralOnPeerProof(deviceAddr: String, proof: ByteArray): AuthResult {
+        val state = peripheralStates[deviceAddr]
+        if (state !is PeripheralState.AwaitingPeerProof) {
+            return AuthResult.Reject("peer proof in state=$state")
+        }
+        if (proof.size != RESPONSE_LEN) {
+            peripheralStates[deviceAddr] = PeripheralState.Failed
+            return AuthResult.Reject("peer proof len=${proof.size}, expected $RESPONSE_LEN")
+        }
+        val sig = proof.copyOfRange(0, SIG_LEN)
+        val edPub = proof.copyOfRange(SIG_LEN, SIG_LEN + PUB_LEN)
+        val xPub = proof.copyOfRange(SIG_LEN + PUB_LEN, RESPONSE_LEN)
+
+        val sigOk = try {
+            verifyCallback(edPub, xPub, state.peerNonce, sig)
+        } catch (t: Throwable) {
+            peripheralStates[deviceAddr] = PeripheralState.Failed
+            return AuthResult.Reject("verify threw: ${t.message}")
+        }
+        if (!sigOk) {
+            peripheralStates[deviceAddr] = PeripheralState.Failed
+            return AuthResult.Reject("Ed25519 verify failed")
+        }
+        val claimedIdHex = state.peerId.bleIdHex()
+        val binding = try {
+            bindingCallback(claimedIdHex, edPub, xPub)
+        } catch (t: Throwable) {
+            peripheralStates[deviceAddr] = PeripheralState.Failed
+            return AuthResult.Reject("binding threw: ${t.message}")
+        }
+        return when (binding) {
+            BleIdentityBinding.MISMATCH -> {
+                peripheralStates[deviceAddr] = PeripheralState.Failed
+                AuthResult.Reject("identity binding mismatch for claimed=$claimedIdHex")
+            }
+            BleIdentityBinding.VERIFIED -> {
+                peripheralStates[deviceAddr] = PeripheralState.Authed(state.peerId)
+                AuthResult.Ok(addressVerified = true)
+            }
+            BleIdentityBinding.UNKNOWN_PEER -> {
+                peripheralStates[deviceAddr] = PeripheralState.Authed(state.peerId)
+                AuthResult.Ok(addressVerified = false)
+            }
+        }
     }
 
     /**
@@ -258,6 +376,15 @@ class BleChallengeStateMachine(
     sealed interface PeripheralState {
         /** Peer прислал own id, ждём challenge. */
         data class AwaitingChallenge(val peerId: ByteArray) : PeripheralState
+
+        /**
+         * Мы ответили на challenge (доказали СЕБЯ) и вложили [peerNonce] —
+         * встречный challenge central'у. Ждём его WRITE в AUTH_PEER_RESPONSE
+         * (`SEC-BLE-SYMMETRIC-AUTH`). НЕ `Authed`: central пока ничего не
+         * доказал, data-chunk отсюда всё ещё дропается ([peripheralOnDataChunk]).
+         */
+        data class AwaitingPeerProof(val peerId: ByteArray, val peerNonce: ByteArray) : PeripheralState
+
         /** Auth ok — можно ingest'ить data chunks. */
         data class Authed(val peerId: ByteArray) : PeripheralState
         data object Failed : PeripheralState
@@ -298,6 +425,16 @@ class BleChallengeStateMachine(
         const val SIG_LEN = 64
         const val PUB_LEN = 32
         const val RESPONSE_LEN = SIG_LEN + PUB_LEN + PUB_LEN // 128
+
+        /**
+         * `SEC-BLE-SYMMETRIC-AUTH`: combined AUTH_RESPONSE NOTIFY —
+         * peripheral'ов proof-of-self (`RESPONSE_LEN`) плюс встречный nonce
+         * ([NONCE_LEN]) central'у. Central отвечает [RESPONSE_LEN]-байтовым
+         * proof'ом того же формата (без хвостового nonce — он центральному
+         * proof'у не нужен, его подтверждает сам факт валидной подписи над
+         * переданным nonce'ом).
+         */
+        const val COMBINED_RESPONSE_LEN = RESPONSE_LEN + NONCE_LEN // 160
 
         private fun defaultNonce(): ByteArray {
             val b = ByteArray(NONCE_LEN)

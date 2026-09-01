@@ -138,8 +138,8 @@ class BleChallengeStateMachineTest {
 
         // 2) peripheral подписал и отправил response: sig||ed||x.
         val sig = fakeSign(peerSecret, FIXED_NONCE)
-        val response = sig + peer.edPub + peer.xPub
-        assertEquals(128, response.size)
+        val response = sig + peer.edPub + peer.xPub + ByteArray(BleChallengeStateMachine.NONCE_LEN)
+        assertEquals(BleChallengeStateMachine.COMBINED_RESPONSE_LEN, response.size)
 
         // 3) central проверил.
         val result = sm.centralOnResponse(PEER_ADDR, response)
@@ -157,7 +157,7 @@ class BleChallengeStateMachineTest {
 
         sm.centralOnIdentityClaimed(PEER_ADDR, peer.idHashHex)
         val badSig = fakeSign(attackerSecret, FIXED_NONCE)
-        val response = badSig + peer.edPub + peer.xPub
+        val response = badSig + peer.edPub + peer.xPub + ByteArray(BleChallengeStateMachine.NONCE_LEN)
         val result = sm.centralOnResponse(PEER_ADDR, response)
         assertTrue(result is BleChallengeStateMachine.AuthResult.Reject)
         assertFalse(sm.centralIsAuthed(PEER_ADDR))
@@ -180,7 +180,7 @@ class BleChallengeStateMachineTest {
 
         sm.centralOnIdentityClaimed(PEER_ADDR, claimedPeer.idHashHex) // claimed = peer1
         val sig = fakeSign(secret, FIXED_NONCE)
-        val response = sig + attacker.edPub + attacker.xPub
+        val response = sig + attacker.edPub + attacker.xPub + ByteArray(BleChallengeStateMachine.NONCE_LEN)
         val result = sm.centralOnResponse(PEER_ADDR, response)
         assertTrue(
             "Reject expected, got $result",
@@ -203,7 +203,7 @@ class BleChallengeStateMachineTest {
         val sm = fsm(own, signSecret = secret, verifySecret = secret) // known пуст
 
         sm.centralOnIdentityClaimed(PEER_ADDR, stranger.idHashHex)
-        val response = fakeSign(secret, FIXED_NONCE) + stranger.edPub + stranger.xPub
+        val response = fakeSign(secret, FIXED_NONCE) + stranger.edPub + stranger.xPub + ByteArray(BleChallengeStateMachine.NONCE_LEN)
         val result = sm.centralOnResponse(PEER_ADDR, response)
         assertEquals(BleChallengeStateMachine.AuthResult.Ok(addressVerified = false), result)
         assertTrue("незнакомец должен пройти, а не быть отвергнут", sm.centralIsAuthed(PEER_ADDR))
@@ -225,7 +225,7 @@ class BleChallengeStateMachineTest {
         )
 
         sm.centralOnIdentityClaimed(PEER_ADDR, peer.idHashHex)
-        val response = fakeSign(secret, FIXED_NONCE) + peer.edPub + peer.xPub
+        val response = fakeSign(secret, FIXED_NONCE) + peer.edPub + peer.xPub + ByteArray(BleChallengeStateMachine.NONCE_LEN)
         val result = sm.centralOnResponse(PEER_ADDR, response)
         assertTrue(result is BleChallengeStateMachine.AuthResult.Reject)
         assertFalse(sm.centralIsAuthed(PEER_ADDR))
@@ -237,7 +237,7 @@ class BleChallengeStateMachineTest {
         val own = fakeIdentity(0x33, 0x44)
         val sm = fsm(own, signSecret = byteArrayOf(1), verifySecret = byteArrayOf(1))
         sm.centralOnIdentityClaimed(PEER_ADDR, peer.idHashHex)
-        val tooShort = ByteArray(127)
+        val tooShort = ByteArray(BleChallengeStateMachine.COMBINED_RESPONSE_LEN - 1)
         assertTrue(sm.centralOnResponse(PEER_ADDR, tooShort) is BleChallengeStateMachine.AuthResult.Reject)
     }
 
@@ -270,7 +270,10 @@ class BleChallengeStateMachineTest {
     }
 
     @Test
-    fun peripheral_responds_to_challenge_then_authes() {
+    fun peripheral_responds_to_challenge_but_stays_unauthed_until_peer_proof() {
+        // `SEC-BLE-SYMMETRIC-AUTH`: ответ на challenge доказывает НАШУ
+        // личность, а не central'ову — до его встречного proof'а `Authed` не
+        // ставится, и data-chunk всё ещё drop'ается.
         val own = fakeIdentity(0x33, 0x44)
         val secret = byteArrayOf(1, 2, 3)
         val sm = fsm(own, signSecret = secret, verifySecret = secret)
@@ -280,20 +283,233 @@ class BleChallengeStateMachineTest {
         val outcome = sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
         assertTrue(outcome is BleChallengeStateMachine.ChallengeOutcome.Respond)
         val payload = (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond).payload
-        assertEquals(128, payload.size)
+        assertEquals(160, payload.size)
+        assertEquals(
+            BleChallengeStateMachine.COMBINED_RESPONSE_LEN,
+            BleChallengeStateMachine.RESPONSE_LEN + BleChallengeStateMachine.NONCE_LEN,
+        )
         // sig = первые 64
         assertArrayEquals(fakeSign(secret, FIXED_NONCE), payload.copyOfRange(0, 64))
         // ed_pub = 64..96
         assertArrayEquals(own.edPub, payload.copyOfRange(64, 96))
         // x25519_pub = 96..128
         assertArrayEquals(own.xPub, payload.copyOfRange(96, 128))
+        // хвостовые 32 Б — встречный nonce (детерминированный: rngOverride
+        // в [fsm] всегда отдаёт FIXED_NONCE, так же, как и central'у).
+        assertArrayEquals(FIXED_NONCE, payload.copyOfRange(128, 160))
+
+        assertFalse(
+            "central ещё ничего не доказал — не Authed",
+            sm.peripheralIsAuthed(PEER_ADDR),
+        )
+        assertEquals(
+            "data-chunk всё ещё drop",
+            BleChallengeStateMachine.PeripheralIngestDecision.Drop,
+            sm.peripheralOnDataChunk(PEER_ADDR),
+        )
+    }
+
+    @Test
+    fun peripheral_authes_after_valid_peer_proof() {
+        val own = fakeIdentity(0x33, 0x44)
+        val centralSecret = byteArrayOf(9, 8, 7)
+        val central = fakeIdentity(0xC1.toByte(), 0xC2.toByte())
+        val sm = fsm(
+            own,
+            signSecret = byteArrayOf(1, 2, 3),
+            verifySecret = centralSecret,
+            known = mapOf(central.idHashHex to central),
+        )
+        // Claimed id из RX write — hex central'а, чтобы bindingCallback его узнал.
+        sm.peripheralOnIdWrite(PEER_ADDR, hexToBytes(central.idHashHex))
+        val outcome = sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
+        assertTrue(outcome is BleChallengeStateMachine.ChallengeOutcome.Respond)
+        val peerNonce = (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond)
+            .payload.copyOfRange(128, 160)
+        assertArrayEquals(FIXED_NONCE, peerNonce) // rngOverride детерминирован
+
+        val proof = fakeSign(centralSecret, peerNonce) + central.edPub + central.xPub
+        val result = sm.peripheralOnPeerProof(PEER_ADDR, proof)
+        assertEquals(BleChallengeStateMachine.AuthResult.Ok(addressVerified = true), result)
         assertTrue(sm.peripheralIsAuthed(PEER_ADDR))
 
-        // Теперь data chunk → Forward.
         val d = sm.peripheralOnDataChunk(PEER_ADDR)
         assertTrue(d is BleChallengeStateMachine.PeripheralIngestDecision.Forward)
-        assertArrayEquals(peerId, (d as BleChallengeStateMachine.PeripheralIngestDecision.Forward).peerId)
+        assertArrayEquals(
+            hexToBytes(central.idHashHex),
+            (d as BleChallengeStateMachine.PeripheralIngestDecision.Forward).peerId,
+        )
     }
+
+    @Test
+    fun peripheral_rejects_peer_proof_with_bad_signature() {
+        val own = fakeIdentity(0x33, 0x44)
+        val realSecret = byteArrayOf(1, 2, 3)
+        val attackerSecret = byteArrayOf(9, 9, 9)
+        val sm = fsm(own, signSecret = realSecret, verifySecret = realSecret)
+        val peerId = ByteArray(BleChallengeStateMachine.ID_LEN) { 0x77 }
+        sm.peripheralOnIdWrite(PEER_ADDR, peerId)
+        val outcome = sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
+        val peerNonce =
+            (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond).payload.copyOfRange(128, 160)
+
+        val forgedProof = fakeSign(attackerSecret, peerNonce) +
+            ByteArray(32) { 0xAA.toByte() } + ByteArray(32) { 0xBB.toByte() }
+        val result = sm.peripheralOnPeerProof(PEER_ADDR, forgedProof)
+        assertTrue(result is BleChallengeStateMachine.AuthResult.Reject)
+        assertFalse(sm.peripheralIsAuthed(PEER_ADDR))
+        assertEquals(
+            "reject останавливает data-путь",
+            BleChallengeStateMachine.PeripheralIngestDecision.Drop,
+            sm.peripheralOnDataChunk(PEER_ADDR),
+        )
+    }
+
+    /**
+     * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE`, симметричная
+     * половина: атакующий подписывает встречный nonce СВОИМИ ключами (verify
+     * пройдёт — sig самосогласован), но заявляет ЧУЖОЙ, знакомый нам id.
+     * `bindingCallback` обязана поймать это на MISMATCH.
+     */
+    @Test
+    fun peripheral_rejects_peer_proof_that_claims_a_known_strangers_identity() {
+        val own = fakeIdentity(0x33, 0x44)
+        val realPeer = fakeIdentity(0x11, 0x22)
+        val attacker = fakeIdentity(0xAA.toByte(), 0xBB.toByte())
+        val attackerSecret = byteArrayOf(5, 5, 5)
+        val sm = fsm(
+            own,
+            signSecret = byteArrayOf(1),
+            verifySecret = attackerSecret,
+            known = mapOf(realPeer.idHashHex to realPeer),
+        )
+        sm.peripheralOnIdWrite(PEER_ADDR, hexToBytes(realPeer.idHashHex))
+        val outcome = sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
+        val peerNonce =
+            (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond).payload.copyOfRange(128, 160)
+
+        val proof = fakeSign(attackerSecret, peerNonce) + attacker.edPub + attacker.xPub
+        val result = sm.peripheralOnPeerProof(PEER_ADDR, proof)
+        assertTrue(
+            "MISMATCH обязан отвергнуть — ключи не те, что у realPeer",
+            result is BleChallengeStateMachine.AuthResult.Reject,
+        )
+        val reason = (result as BleChallengeStateMachine.AuthResult.Reject).reason
+        assertTrue("причина называет mismatch: $reason", reason.contains("mismatch"))
+        assertFalse(sm.peripheralIsAuthed(PEER_ADDR))
+        assertEquals(
+            BleChallengeStateMachine.PeripheralIngestDecision.Drop,
+            sm.peripheralOnDataChunk(PEER_ADDR),
+        )
+    }
+
+    @Test
+    fun peripheral_admits_unknown_peer_proof_but_flags_it_unverified() {
+        val own = fakeIdentity(0x33, 0x44)
+        val stranger = fakeIdentity(0x55, 0x66)
+        val secret = byteArrayOf(7, 7, 7)
+        val sm = fsm(own, signSecret = byteArrayOf(1), verifySecret = secret) // known пуст
+        sm.peripheralOnIdWrite(PEER_ADDR, hexToBytes(stranger.idHashHex))
+        val outcome = sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
+        val peerNonce =
+            (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond).payload.copyOfRange(128, 160)
+
+        val proof = fakeSign(secret, peerNonce) + stranger.edPub + stranger.xPub
+        val result = sm.peripheralOnPeerProof(PEER_ADDR, proof)
+        assertEquals(BleChallengeStateMachine.AuthResult.Ok(addressVerified = false), result)
+        assertTrue("незнакомец проходит — права визитки", sm.peripheralIsAuthed(PEER_ADDR))
+    }
+
+    @Test
+    fun peripheral_rejects_peer_proof_before_challenge_answered() {
+        val own = fakeIdentity(0x33, 0x44)
+        val sm = fsm(own, signSecret = byteArrayOf(1), verifySecret = byteArrayOf(1))
+        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN))
+        // НЕ вызываем peripheralOnChallenge.
+        val result = sm.peripheralOnPeerProof(PEER_ADDR, ByteArray(128))
+        assertTrue(result is BleChallengeStateMachine.AuthResult.Reject)
+    }
+
+    @Test
+    fun peripheral_rejects_bad_peer_proof_length() {
+        val own = fakeIdentity(0x33, 0x44)
+        val sm = fsm(own, signSecret = byteArrayOf(1), verifySecret = byteArrayOf(1))
+        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN))
+        sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
+        val result = sm.peripheralOnPeerProof(PEER_ADDR, ByteArray(127))
+        assertTrue(result is BleChallengeStateMachine.AuthResult.Reject)
+        assertFalse(sm.peripheralIsAuthed(PEER_ADDR))
+    }
+
+    /**
+     * Полный mutual round-trip: обе FSM (central-инстанс и
+     * peripheral-инстанс с ролями наоборот) доходят до `Authed` вместе,
+     * подписывая крест-накрест реальными callback'ами друг друга — не
+     * заглушками "verify всегда true".
+     */
+    @Test
+    fun mutual_auth_round_trip_reaches_authed_on_both_sides() {
+        val centralIdentity = fakeIdentity(0x11, 0x22)
+        val peripheralIdentity = fakeIdentity(0x33, 0x44)
+        val centralSecret = byteArrayOf(1, 1, 1)
+        val peripheralSecret = byteArrayOf(2, 2, 2)
+
+        // central FSM: подписывает СВОИМ секретом, знает peripheral как known.
+        val centralFsm = BleChallengeStateMachine(
+            signCallback = { nonce -> fakeSign(centralSecret, nonce) },
+            verifyCallback = { pe, px, n, s -> fakeVerify(peripheralSecret, pe, px, n, s) },
+            bindingCallback = bindingOf(mapOf(peripheralIdentity.idHashHex to peripheralIdentity)),
+            ownPubKeys = { centralIdentity.edPub to centralIdentity.xPub },
+        )
+        // peripheral FSM: подписывает СВОИМ секретом, знает central как known.
+        val peripheralFsm = BleChallengeStateMachine(
+            signCallback = { nonce -> fakeSign(peripheralSecret, nonce) },
+            verifyCallback = { pe, px, n, s -> fakeVerify(centralSecret, pe, px, n, s) },
+            bindingCallback = bindingOf(mapOf(centralIdentity.idHashHex to centralIdentity)),
+            ownPubKeys = { peripheralIdentity.edPub to peripheralIdentity.xPub },
+        )
+
+        // central: READ Identity-char → claim.
+        val centralNonce = centralFsm.centralOnIdentityClaimed(PEER_ADDR, peripheralIdentity.idHashHex)
+        // peripheral: RX id-write (claim central'а) + AUTH_CHALLENGE(centralNonce).
+        peripheralFsm.peripheralOnIdWrite(PEER_ADDR, hexToBytes(centralIdentity.idHashHex))
+        val combined = peripheralFsm.peripheralOnChallenge(PEER_ADDR, centralNonce)
+        assertTrue(combined is BleChallengeStateMachine.ChallengeOutcome.Respond)
+        val combinedPayload = (combined as BleChallengeStateMachine.ChallengeOutcome.Respond).payload
+        assertFalse("peripheral ещё не Authed", peripheralFsm.peripheralIsAuthed(PEER_ADDR))
+
+        // central: обрабатывает combined AUTH_RESPONSE.
+        val centralResult = centralFsm.centralOnResponse(PEER_ADDR, combinedPayload)
+        assertEquals(
+            BleChallengeStateMachine.AuthResult.Ok(addressVerified = true),
+            centralResult,
+        )
+        assertTrue(centralFsm.centralIsAuthed(PEER_ADDR))
+
+        // central: строит peer proof над хвостовым nonce, WRITE его.
+        val peerNonce = combinedPayload.copyOfRange(128, 160)
+        val peerProof = centralFsm.buildPeerProof(peerNonce)
+        assertEquals(128, peerProof.size)
+
+        // peripheral: проверяет peer proof.
+        val peripheralResult = peripheralFsm.peripheralOnPeerProof(PEER_ADDR, peerProof)
+        assertEquals(
+            BleChallengeStateMachine.AuthResult.Ok(addressVerified = true),
+            peripheralResult,
+        )
+        assertTrue("обе стороны Authed", peripheralFsm.peripheralIsAuthed(PEER_ADDR))
+
+        // Data-путь открыт на обеих сторонах, атрибутируется правильным id.
+        val fwd = peripheralFsm.peripheralOnDataChunk(PEER_ADDR)
+        assertTrue(fwd is BleChallengeStateMachine.PeripheralIngestDecision.Forward)
+        assertArrayEquals(
+            hexToBytes(centralIdentity.idHashHex),
+            (fwd as BleChallengeStateMachine.PeripheralIngestDecision.Forward).peerId,
+        )
+    }
+
+    private fun hexToBytes(hex: String): ByteArray =
+        ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
     @Test
     fun peripheral_rejects_challenge_before_id_write() {
@@ -327,7 +543,7 @@ class BleChallengeStateMachineTest {
 
         // Central handshake до Authed, потом disconnect.
         sm.centralOnIdentityClaimed(PEER_ADDR, peer.idHashHex)
-        val response = fakeSign(secret, FIXED_NONCE) + peer.edPub + peer.xPub
+        val response = fakeSign(secret, FIXED_NONCE) + peer.edPub + peer.xPub + ByteArray(BleChallengeStateMachine.NONCE_LEN)
         assertEquals(authed, sm.centralOnResponse(PEER_ADDR, response))
         assertTrue(sm.centralIsAuthed(PEER_ADDR))
 
@@ -360,7 +576,7 @@ class BleChallengeStateMachineTest {
         val impostorLink = "AA:BB:CC:DD:EE:99"
 
         sm.centralOnIdentityClaimed(victimLink, peer.idHashHex)
-        val response = fakeSign(secret, FIXED_NONCE) + peer.edPub + peer.xPub
+        val response = fakeSign(secret, FIXED_NONCE) + peer.edPub + peer.xPub + ByteArray(BleChallengeStateMachine.NONCE_LEN)
         assertEquals(
             BleChallengeStateMachine.AuthResult.Ok(addressVerified = true),
             sm.centralOnResponse(victimLink, response),
@@ -398,7 +614,7 @@ class BleChallengeStateMachineTest {
             known = mapOf(claimed.idHashHex to claimed),
         )
         sm.centralOnIdentityClaimed(PEER_ADDR, claimed.idHashHex)
-        val response = fakeSign(secret, FIXED_NONCE) + attacker.edPub + attacker.xPub
+        val response = fakeSign(secret, FIXED_NONCE) + attacker.edPub + attacker.xPub + ByteArray(BleChallengeStateMachine.NONCE_LEN)
         val result = sm.centralOnResponse(PEER_ADDR, response)
         assertTrue(result is BleChallengeStateMachine.AuthResult.Reject)
         val reason = (result as BleChallengeStateMachine.AuthResult.Reject).reason
