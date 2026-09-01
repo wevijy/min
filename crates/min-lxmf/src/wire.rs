@@ -141,6 +141,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         ss_taken: p.fields.ss_taken,
         role_change: p.fields.role_change,
         member_block: p.fields.member_block,
+        group_meta_frag: p.fields.group_meta_frag,
     })
 }
 

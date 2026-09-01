@@ -1196,6 +1196,15 @@ pub struct LxmfOutcome {
     /// `GroupMemberBlocked`/`GroupMemberUnblocked`, иначе fail-closed drop.
     /// SEC-5 strip: unverified ⇒ `None`.
     pub member_block: Option<min_lxmf::MemberBlockRef>,
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: `Some(GroupMetaFragRef)` ⇒
+    /// verified `min:group_meta_frag` — один фрагмент опаковой нарезки
+    /// более крупного group-meta сообщения (Welcome/Commit/burst). node.rs
+    /// (`handle_incoming_group_meta`) буферизует по `(source, blob_id)` и,
+    /// собрав все `total` штук, восстанавливает исходный signed-wire и
+    /// заново прогоняет его через `parse`/`verify`/диспетчер. SEC-5 strip:
+    /// unverified ⇒ `None` (иначе атакер мог бы скармливать произвольные
+    /// чанки в сборку под чужим source).
+    pub group_meta_frag: Option<min_lxmf::GroupMetaFragRef>,
     /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
     /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
     /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
@@ -1272,6 +1281,7 @@ impl LxmfOutcome {
                 ss_taken: lxmf.ss_taken,
                 role_change: lxmf.role_change,
                 member_block: lxmf.member_block,
+                group_meta_frag: lxmf.group_meta_frag,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,
@@ -1315,6 +1325,7 @@ impl LxmfOutcome {
                 ss_taken: false,
                 role_change: None,
                 member_block: None,
+                group_meta_frag: None,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,

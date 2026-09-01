@@ -886,9 +886,98 @@ fn accept_welcome(
 ///
 /// Side-effects: mls_groups CAS-save (`save-before-emit` mirror A-S1) +
 /// opportunistic HIT-only send kp_resp/welcome через `transport`.
+///
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: тонкая обёртка над
+/// [`dispatch_group_meta_fields`]. Один фрагмент нарезки (`min:
+/// group_meta_frag`) поглощается здесь: [`GroupRegistry::record_fragment`]
+/// либо ещё ждёт остальные чанки (`handled=true`, без побочных эффектов),
+/// либо вернул собранный исходный signed-wire — тогда он заново проходит
+/// `min_lxmf::parse`+`verify` (ТЕ ЖЕ проверки, что для нефрагментированного
+/// пакета) и полученный `LxmfOutcome` уходит в [`dispatch_group_meta_fields`]
+/// как обычно. Публичная сигнатура НЕ меняется — тесты, зовущие эту функцию
+/// напрямую, не тронуты.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_incoming_group_meta<T: Transport>(
+    clock: Clock,
+    tx: &Option<EventSink>,
+    store: &mut min_store::Store,
+    me: &PrivateIdentity,
+    transport: &T,
+    path_table: &PathTable,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    lxmf: &crate::events::LxmfOutcome,
+    // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
+    blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+) -> bool {
+    if let Some(frag) = lxmf.group_meta_frag.as_ref() {
+        let Some(reassembled) = group_registry.record_fragment(lxmf.source_hash, frag) else {
+            // Фрагмент учтён (либо отвергнут по DoS/рассинхрон-гейту в
+            // `record_fragment`) — в обоих случаях нарезка не наш обычный
+            // dispatcher, событие поглощено без побочных эффектов.
+            return true;
+        };
+        let Ok(parsed) = min_lxmf::parse(&reassembled) else {
+            tracing::warn!(
+                source = %hex::encode(lxmf.source_hash),
+                len = reassembled.len(),
+                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: собранная нарезка \
+                 не парсится как LXMF — дроп"
+            );
+            return true;
+        };
+        let Some(sender_pub) = path_table
+            .get(&lxmf.source_hash)
+            .map(|e| e.public_identity.clone())
+        else {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: собранная нарезка, \
+                 но no path к отправителю для verify — дроп"
+            );
+            return true;
+        };
+        if min_lxmf::verify(&parsed, &sender_pub, &reassembled).is_err() {
+            tracing::warn!(
+                source = %hex::encode(lxmf.source_hash),
+                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: собранная нарезка \
+                 не прошла verify — дроп (форж/повреждение фрагмента)"
+            );
+            return true;
+        }
+        let inner = crate::events::LxmfOutcome::from_parsed(parsed, true);
+        return dispatch_group_meta_fields(
+            clock,
+            tx,
+            store,
+            me,
+            transport,
+            path_table,
+            group_registry,
+            &inner,
+            blocked_sends,
+        )
+        .await;
+    }
+    dispatch_group_meta_fields(
+        clock,
+        tx,
+        store,
+        me,
+        transport,
+        path_table,
+        group_registry,
+        lxmf,
+        blocked_sends,
+    )
+    .await
+}
+
+/// Тело прежнего `handle_incoming_group_meta` — диспетчер по уже точно
+/// НЕфрагментированному (либо только что пересобранному из фрагментов)
+/// `LxmfOutcome`. См. вызывающую тонкую обёртку выше.
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_group_meta_fields<T: Transport>(
     clock: Clock,
     tx: &Option<EventSink>,
     store: &mut min_store::Store,

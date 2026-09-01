@@ -310,6 +310,35 @@ pub(crate) fn parse_welcome_relay_slice(bytes: &[u8]) -> Option<WelcomeRelayRef>
     })
 }
 
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: `[bin blob_id(8), uint index,
+/// uint total, bin chunk]` → [`GroupMetaFragRef`]. Любой структурный сбой ⇒
+/// `None` (forward-compat). `total==0` либо `index>=total` ⇒ `None`
+/// (malformed — приёмник не сможет ни собрать нарезку, ни отличить дубликат
+/// от последнего чанка).
+pub(crate) fn parse_group_meta_frag_slice(bytes: &[u8]) -> Option<GroupMetaFragRef> {
+    // declared-span gate: blob_id + два uint + chunk + msgpack headers.
+    if bytes.len() as u64 > MAX_GROUP_META_FRAG_CHUNK_BYTES + GROUP_META_FRAG_ID_LEN as u64 + 32 {
+        return None;
+    }
+    let mut c = Cursor::new(bytes);
+    if rmp::decode::read_array_len(&mut c).ok()? != 4 {
+        return None;
+    }
+    let blob_id = read_exact_bin::<GROUP_META_FRAG_ID_LEN>(&mut c)?;
+    let index = u8::try_from(rmp::decode::read_int::<u64, _>(&mut c).ok()?).ok()?;
+    let total = u8::try_from(rmp::decode::read_int::<u64, _>(&mut c).ok()?).ok()?;
+    if total == 0 || index >= total {
+        return None;
+    }
+    let chunk = read_capped_nonempty(&mut c, MAX_GROUP_META_FRAG_CHUNK_BYTES)?;
+    Some(GroupMetaFragRef {
+        blob_id,
+        index,
+        total,
+        chunk,
+    })
+}
+
 /// Извлечь `f64` из одного msgpack-маркера (`0xCB` = float64 BE). Любой
 /// другой маркер ⇒ `None` (forward-compat — поле молча игнорируется).
 pub(crate) fn parse_f64_slice(bytes: &[u8]) -> Option<f64> {

@@ -42,6 +42,9 @@ pub(crate) struct MinFields {
     pub(crate) ss_taken: bool,
     pub(crate) role_change: Option<RoleChangeRef>,
     pub(crate) member_block: Option<MemberBlockRef>,
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: один фрагмент нарезки
+    /// (`min:group_meta_frag`).
+    pub(crate) group_meta_frag: Option<GroupMetaFragRef>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -315,6 +318,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.role_change = parse_role_change_slice(val);
         } else if key == MIN_MEMBER_BLOCK_KEY.as_bytes() {
             out.member_block = parse_member_block_slice(val);
+        } else if key == MIN_GROUP_META_FRAG_KEY.as_bytes() {
+            out.group_meta_frag = parse_group_meta_frag_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —

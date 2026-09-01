@@ -378,6 +378,26 @@ pub const MAX_GROUP_MSG_BYTES: u64 = 65_536;
 /// под 64-байтные идентификаторы будущих ciphersuites.
 pub const MAX_GROUP_ID_BYTES: u64 = 64;
 
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: сегментация группового
+/// мета-трафика (Welcome/Commit/burst), которые за одно сообщение
+/// превышают честный RNS MTU 500. Нарезка — на уровне транспорта
+/// (node.rs), ПОСЛЕ подписи: каждый фрагмент сам по себе валидное,
+/// отдельно проверяемое `min:`-сообщение, поэтому существующий приёмный
+/// путь (`parse`/`verify`) не меняется. Wire:
+/// `array[bin blob_id(8), uint index, uint total, bin chunk]`.
+pub(crate) const MIN_GROUP_META_FRAG_KEY: &str = "min:group_meta_frag";
+
+/// Длина `blob_id` — случайного идентификатора фрагментируемого блоба
+/// (различает конкурентные нарезки от одного отправителя).
+pub const GROUP_META_FRAG_ID_LEN: usize = 8;
+
+/// DoS-резист cap одного чанка [`MIN_GROUP_META_FRAG_KEY`]. С запасом над
+/// реальным бюджетом originator-пакета (`min_packet::mtu::ORIGINATOR_WIRE_MAX`
+/// = 475 Б минус заголовок/конверт/LXMF-обвязка этого же поля): отправитель
+/// режет ощутимо меньше, cap здесь — защита декодера от adversarial-
+/// огромного значения, не бюджет отправителя.
+pub const MAX_GROUP_META_FRAG_CHUNK_BYTES: u64 = 512;
+
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.
 pub(crate) const MAX_REPLY_CHARS: usize = 120;

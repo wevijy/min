@@ -706,6 +706,36 @@ pub fn build_mls_commit(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: один фрагмент опаковой
+/// нарезки более крупного, уже подписанного `min:`-сообщения (Welcome/
+/// Commit/burst), сделанной на send-стороне node.rs, когда его wire-длина
+/// превышает честный originator-бюджет (`min_packet::mtu::ORIGINATOR_WIRE_MAX`
+/// = 475 Б на MTU 500). `chunk` — непрозрачный кусок исходного signed-wire;
+/// `blob_id` группирует фрагменты одной нарезки, `index`/`total` задают
+/// порядок и полноту. Empty content/title (mirror остальных meta-msg).
+/// `fields[0xFD]={"min:group_meta_frag": [blob_id, index, total, chunk]}`.
+/// Приёмник (node.rs `handle_incoming_group_meta`) буферизует по
+/// `(source, blob_id)`, а собрав `total` штук — конкатенирует чанки в
+/// исходный signed-wire и заново прогоняет его через `parse`/`verify` +
+/// диспетчер, поэтому сам приёмный путь для Welcome/Commit/burst не
+/// меняется вообще.
+pub fn build_group_meta_frag(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    blob_id: &[u8; GROUP_META_FRAG_ID_LEN],
+    index: u8,
+    total: u8,
+    chunk: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        group_meta_frag: Some((blob_id, index, total, chunk)),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// GROUP-FS F5: MLS application-message — empty-meta-msg к ОДНОМУ члену
 /// группы (fan-out caller вызывает per-member). `fields[0xFD]=
 /// {"min:mls_app_msg": [<group_id>, <ciphertext>]}`. `ciphertext` =

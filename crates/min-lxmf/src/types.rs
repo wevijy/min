@@ -242,6 +242,32 @@ pub struct LxmfMessage {
     /// verified-only strip в `from_parsed`. `None` для обычных / не-Min /
     /// малформ.
     pub member_block: Option<MemberBlockRef>,
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: `Some(GroupMetaFragRef)` ⇒
+    /// это один фрагмент опаковой нарезки более крупного `min:`-сообщения
+    /// (Welcome/Commit/burst), сделанной ПОСЛЕ подписи узла-отправителя.
+    /// node.rs буферизует фрагменты по `(source, blob_id)` и, собрав
+    /// `total` штук, конкатенирует чанки в исходный signed-wire и заново
+    /// прогоняет его через `parse`/`verify`/диспетчер — существующий приёмный
+    /// путь остаётся неизменным. `None` для обычных сообщений / не-Min /
+    /// малформ (forward-compat).
+    pub group_meta_frag: Option<GroupMetaFragRef>,
+}
+
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: один фрагмент нарезки из
+/// `fields[0xFD]["min:group_meta_frag"]` — `array[bin blob_id(8), uint index,
+/// uint total, bin chunk]`. `blob_id` группирует фрагменты одной нарезки от
+/// одного отправителя (различает конкурентные нарезки); `index < total`,
+/// `total >= 1` гарантированы парсером (иначе `None` целиком — malformed
+/// нарезку нельзя ни собрать, ни отличить дубликат от последнего чанка).
+/// Cap чанка [`MAX_GROUP_META_FRAG_CHUNK_BYTES`] — защита декодера, а не
+/// бюджет отправителя (реальный бюджет считает `min_packet::mtu` на
+/// send-стороне).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupMetaFragRef {
+    pub blob_id: [u8; GROUP_META_FRAG_ID_LEN],
+    pub index: u8,
+    pub total: u8,
+    pub chunk: Vec<u8>,
 }
 
 /// GROUP-FS F6 S4: тройка `(target_dest_hash, welcome_bytes, group_id)`

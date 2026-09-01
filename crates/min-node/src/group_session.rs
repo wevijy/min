@@ -1728,7 +1728,27 @@ pub struct GroupRegistry {
     /// `inviter == owner` (add_member owner-only) ⇒ пин корректен и полон;
     /// admin-invite (inviter≠owner) — будущий revisit (owner-grant delegation).
     expected_welcome_owners: HashMap<[u8; ADDRESS_LEN], i64>,
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: сборочный буфер нарезки
+    /// (`min:group_meta_frag`), ключ `(source_hash, blob_id)`. Разные
+    /// отправители и конкурентные нарезки от одного отправителя (разный
+    /// `blob_id`) не пересекаются. См. [`GroupRegistry::record_fragment`].
+    frag_bufs: HashMap<([u8; ADDRESS_LEN], [u8; min_lxmf::GROUP_META_FRAG_ID_LEN]), FragBuf>,
 }
+
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: незавершённая сборка одной
+/// нарезки. `chunks[i] = Some(..)` ⇔ фрагмент `i` уже получен.
+struct FragBuf {
+    total: u8,
+    chunks: Vec<Option<Vec<u8>>>,
+}
+
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: потолок ОДНОВРЕМЕННО начатых
+/// (незавершённых) нарезок — DoS-резист против затопления карты бесконечным
+/// числом `(source_hash, blob_id)`-пар с `total>1` и одним чанком каждая.
+/// Существующие незавершённые нарезки продолжают собираться; новые сверх
+/// потолка молча дропаются (mirror `MAX_BLOCKED_SEND_PEERS`) — отправитель,
+/// у которого хватает пути, повторит нарезку на следующем tick'е ретрая.
+const MAX_FRAG_BUFS: usize = 64;
 
 impl Default for GroupRegistry {
     fn default() -> Self {
@@ -1749,7 +1769,49 @@ impl GroupRegistry {
             recent_welcomes: HashMap::new(),
             pending_qr_tokens: HashMap::new(),
             expected_welcome_owners: HashMap::new(),
+            frag_bufs: HashMap::new(),
         }
+    }
+
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: принять один фрагмент
+    /// нарезки. Возвращает `Some(reassembled_wire)`, когда этим фрагментом
+    /// собраны все `total` штук (буфер тут же удаляется — one-shot); иначе
+    /// `None` (фрагмент учтён, ждём остальные, либо он отвергнут).
+    ///
+    /// Разный `total` для уже существующего `(source_hash, blob_id)` —
+    /// рассинхрон/подмена индексов ⇒ фрагмент отвергается, существующий
+    /// буфер НЕ трогается (не даём одному кривому/злонамеренному пакету
+    /// испортить уже накопленную честную нарезку). Новый `(source_hash,
+    /// blob_id)` сверх [`MAX_FRAG_BUFS`] отвергается целиком.
+    pub fn record_fragment(
+        &mut self,
+        source_hash: [u8; ADDRESS_LEN],
+        frag: &min_lxmf::GroupMetaFragRef,
+    ) -> Option<Vec<u8>> {
+        let key = (source_hash, frag.blob_id);
+        if !self.frag_bufs.contains_key(&key) && self.frag_bufs.len() >= MAX_FRAG_BUFS {
+            return None;
+        }
+        let buf = self.frag_bufs.entry(key).or_insert_with(|| FragBuf {
+            total: frag.total,
+            chunks: vec![None; frag.total as usize],
+        });
+        if buf.total != frag.total || (frag.index as usize) >= buf.chunks.len() {
+            return None;
+        }
+        buf.chunks[frag.index as usize] = Some(frag.chunk.clone());
+        if !buf.chunks.iter().all(Option::is_some) {
+            return None;
+        }
+        let buf = self
+            .frag_bufs
+            .remove(&key)
+            .expect("только что вставлен/обновлён");
+        let mut out = Vec::new();
+        for chunk in buf.chunks {
+            out.extend_from_slice(&chunk.expect("all Some проверено выше"));
+        }
+        Some(out)
     }
 
     /// GROUP-ROLES S6b: запомнить inviter из отсканированного QR как

@@ -2769,3 +2769,74 @@ fn padding_crosses_the_bin32_boundary() {
     );
     parse(&wire).unwrap();
 }
+
+// --- `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: min:group_meta_frag ---
+
+#[test]
+fn group_meta_frag_roundtrips() {
+    let alice = PrivateIdentity::generate();
+    let bob_dest = [3u8; DESTINATION_LEN];
+    let blob_id = [7u8; GROUP_META_FRAG_ID_LEN];
+    let wire = build_group_meta_frag(&alice, bob_dest, 1.0, &blob_id, 1, 3, b"chunk-bytes");
+    let m = parse(&wire).expect("parse");
+    verify(&m, &alice.public(), &wire).expect("verify");
+    let frag = m.group_meta_frag.expect("Some");
+    assert_eq!(frag.blob_id, blob_id);
+    assert_eq!(frag.index, 1);
+    assert_eq!(frag.total, 3);
+    assert_eq!(frag.chunk, b"chunk-bytes");
+    // Mirror остальных meta-msg: title/content пустые.
+    assert!(m.title.is_empty());
+    assert!(m.content.is_empty());
+}
+
+#[test]
+fn group_meta_frag_oversize_chunk_dropped_at_encode() {
+    let alice = PrivateIdentity::generate();
+    let bob_dest = [3u8; DESTINATION_LEN];
+    let blob_id = [0u8; GROUP_META_FRAG_ID_LEN];
+    let huge: Vec<u8> = vec![0u8; (MAX_GROUP_META_FRAG_CHUNK_BYTES as usize) + 1];
+    let wire = build_group_meta_frag(&alice, bob_dest, 1.0, &blob_id, 0, 2, &huge);
+    let m = parse(&wire).expect("parse");
+    assert!(
+        m.group_meta_frag.is_none(),
+        "oversize чанк не должен попасть на wire"
+    );
+    assert!(!wire.windows(20).any(|s| s == b"min:group_meta_frag"));
+}
+
+#[test]
+fn group_meta_frag_index_ge_total_dropped_at_decode() {
+    // Adversarial: index>=total на проводе — приёмник не может ни собрать
+    // нарезку, ни отличить дубликат от последнего чанка, поэтому дропает.
+    let mut f = Vec::new();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_str(&mut f, "min:group_meta_frag").unwrap();
+    rmp::encode::write_array_len(&mut f, 4).unwrap();
+    rmp::encode::write_bin(&mut f, &[1u8; GROUP_META_FRAG_ID_LEN]).unwrap();
+    rmp::encode::write_uint(&mut f, 2).unwrap(); // index
+    rmp::encode::write_uint(&mut f, 2).unwrap(); // total (index >= total)
+    rmp::encode::write_bin(&mut f, b"chunk").unwrap();
+    let wire = wire_with_fields(b"", &f);
+    let m = parse(&wire).expect("parse не должен падать");
+    assert!(m.group_meta_frag.is_none());
+}
+
+#[test]
+fn no_group_meta_frag_key_byte_identical_to_pre_fragmentation() {
+    // Regression: builders без group_meta_frag остаются byte-id — ключ НЕ
+    // появляется на wire когда поле не запрошено.
+    let alice = PrivateIdentity::generate();
+    let bob_dest = [3u8; DESTINATION_LEN];
+    let plain = build(&alice, bob_dest, 1.0, b"hi");
+    let welcome = build_mls_welcome(&alice, bob_dest, 1.0, b"welcome-blob");
+    let commit = build_mls_commit(&alice, bob_dest, 1.0, b"commit-blob");
+    for w in [&plain, &welcome, &commit] {
+        assert!(
+            !w.windows(20).any(|s| s == b"min:group_meta_frag"),
+            "wire НЕ должен содержать min:group_meta_frag"
+        );
+    }
+}

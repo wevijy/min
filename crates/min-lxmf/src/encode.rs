@@ -55,6 +55,9 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) role_change: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], u8)>,
     /// GROUP-ROLES S6c: `(group_id, target_dest_hash, blocked)`.
     pub(crate) member_block: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], bool)>,
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: `(blob_id, index, total,
+    /// chunk)` — один фрагмент нарезки.
+    pub(crate) group_meta_frag: Option<(&'a [u8; GROUP_META_FRAG_ID_LEN], u8, u8, &'a [u8])>,
     /// GROUP-ROLES S5 / S8c: welcome-owner anchor `(owner_pubkey 2016B hybrid,
     /// owner_sig 64)`. Выписывается только вместе с welcome ИЛИ welcome_relay.
     pub(crate) welcome_owner_sig: Option<(&'a [u8], &'a [u8; 64])>,
@@ -138,6 +141,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         member_block,
         welcome_owner_sig,
         delivery_ack,
+        group_meta_frag,
         pad_len,
     } = args;
     let mut buf = Vec::new();
@@ -250,6 +254,16 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     let av: Option<&[u8]> = avatar.filter(|a| a.len() <= MAX_AVATAR_BYTES);
     let owner_anchor: Option<(&[u8], &[u8; 64])> =
         welcome_owner_sig.filter(|_| welcome.is_some() || relay.is_some());
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: cap чанка при encode'е
+    // (mirror cap при decode'е) + структурная валидность (index<total,
+    // total>=1, чанк непустой) — mirror decode-side гейта.
+    let frag: Option<(&[u8; GROUP_META_FRAG_ID_LEN], u8, u8, &[u8])> =
+        group_meta_frag.filter(|(_, index, total, chunk)| {
+            *total > 0
+                && index < total
+                && !chunk.is_empty()
+                && (chunk.len() as u64) <= MAX_GROUP_META_FRAG_CHUNK_BYTES
+        });
     // Мета-записи стадируются в список В ТОМ ЖЕ порядке, в котором писались
     // раньше, и длина берётся из него. До этого каждое из 32 расширений жило
     // в функции трижды: фильтр-локаль, слагаемое в сумме на 29 членов и блок
@@ -371,6 +385,17 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(a) = av {
         meta.push((MIN_AVATAR_KEY, MetaVal::Bin(a)));
+    }
+    if let Some((blob_id, index, total, chunk)) = frag {
+        meta.push((
+            MIN_GROUP_META_FRAG_KEY,
+            MetaVal::Arr(vec![
+                MetaVal::Bin(blob_id),
+                MetaVal::Uint(u64::from(index)),
+                MetaVal::Uint(u64::from(total)),
+                MetaVal::Bin(chunk),
+            ]),
+        ));
     }
     // `META-PADDING-POLICY`: набивка — ПОСЛЕДНИЙ ключ. Тогда сообщение без
     // набивки байт-идентично прежнему, и ни один golden не сдвигается.
