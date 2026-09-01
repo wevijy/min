@@ -831,8 +831,18 @@ impl ResourceLinkContext {
     /// контекста по первому же proof'у убил бы все остальные передачи вместе
     /// с приёмной половиной. Спрашивать «пусто ли» дешевле, чем заводить
     /// вторую карту контекстов.
+    ///
+    /// `HAS-PENDING-TRANSFERS-BLIND-TO-INBOUND`: входящая половина входит в
+    /// ответ наравне с исходящей. Имя метода обещает «передачи», а не
+    /// «отправки», и потребитель (`node.rs:6541`) сносит по нему ВЕСЬ
+    /// контекст — вместе с приёмником и с занятым им глобальным байт-бюджетом
+    /// (`incoming_declared_bytes`). Пока пустой была только исходящая карта,
+    /// снос заставал приём на середине: обе карты живут в одном контексте,
+    /// поэтому и спрашивать надо обе.
     pub fn has_pending_transfers(&self) -> bool {
-        !self.outgoing_ids.is_empty() || !self.outgoing_delivery.is_empty()
+        !self.outgoing_ids.is_empty()
+            || !self.outgoing_delivery.is_empty()
+            || self.incoming_count() > 0
     }
 
     /// `PKT-F10d-G1-SYNC-CAP`: `transient_id` конвертов, которые прямо сейчас
@@ -1854,8 +1864,14 @@ mod tests {
         let timeout = min_resource::consts::PART_RTX_TIMEOUT;
         let mut now = 0.0f64;
         let mut rcl: Option<Vec<u8>> = None;
-        for _ in 0..(min_resource::consts::MAX_RETRIES as usize + 8) {
-            now += timeout + 0.5;
+        for attempt in 0..(min_resource::consts::MAX_RETRIES as usize + 8) {
+            // Шаг сцены обязан СЛЕДОВАТЬ за механизмом, а не быть константой.
+            // `RES-RETRY-NO-BACKOFF` сделал окно растущим
+            // (`retry_extra_wait = PER_RETRY_DELAY * retries`), и прежний
+            // постоянный шаг `timeout + 0.5` покрывал только первый откат: уже
+            // на втором требуется 1.0 с, и приёмник переставал исчерпывать
+            // повторы — рука краснела не на дефекте, а на своей арифметике.
+            now += timeout + min_resource::consts::retry_extra_wait(attempt as u32) + 0.5;
             for (c, payload) in b.tick(now).sends {
                 if c == RESOURCE_RCL_CONTEXT {
                     rcl = Some(payload);
@@ -2017,6 +2033,55 @@ mod tests {
         adv.h = vec![tag; min_packet::resource::RESOURCE_HASH_LEN];
         adv.o = adv.h.clone();
         adv
+    }
+
+    /// `HAS-PENDING-TRANSFERS-BLIND-TO-INBOUND`: гейт видит принимаемый Resource.
+    ///
+    /// Различитель — именно ВТОРАЯ рука: на прежнем коде обе давали `false`,
+    /// то есть «входящих нет» и «входящие есть, но их не видно» были
+    /// неразличимы, и снос контекста по proof'у на исходящую половину убивал
+    /// приём на середине. Первая рука здесь положительный контроль: она
+    /// доказывает, что гейт не заклинило на `true`.
+    ///
+    /// Справка об исполнении: `incoming_count` между руками обязан пройти
+    /// 0 → 1. Без него зелёная рука не отличалась бы от руки, где объявление
+    /// не доехало вовсе.
+    #[test]
+    fn a_link_receiving_a_resource_is_not_reported_as_idle() {
+        let dk = [0x93u8; 64];
+        let link_id = [0xC7u8; 16];
+        let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+
+        assert_eq!(b.incoming_count(), 0, "сцена начата не с пустого приёмника");
+        assert!(
+            !b.has_pending_transfers(),
+            "пустой контекст обязан читаться как свободный, иначе гейт заклинен на `true` \
+             и вторая рука зеленела бы сама собой"
+        );
+
+        let adv = advertisement_declaring(4096, 0x11);
+        let sealed = a.outer_seal(&adv.pack(0));
+        let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
+        assert_eq!(
+            r.accepted, 1,
+            "объявление не принято — сцена не исполнилась"
+        );
+        assert_eq!(
+            b.incoming_count(),
+            1,
+            "приёмник не завёл сессию: дальше мерить нечего"
+        );
+        assert!(
+            b.incoming_declared_bytes() > 0,
+            "объявленные байты не учтены — снос контекста утёк бы из глобального бюджета"
+        );
+
+        assert!(
+            b.has_pending_transfers(),
+            "Link с принимаемым Resource'ом объявлен свободным: proof по исходящей \
+             половине снесёт контекст вместе с приёмником"
+        );
     }
 
     /// Поток объявлений упирается в потолок ЧИСЛА, а не в бюджет байт.

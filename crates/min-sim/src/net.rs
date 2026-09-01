@@ -19,6 +19,17 @@ use crate::medium::{Frame, MediumModel, MediumReport, RadioState};
 use crate::report::{LatencyStats, SimReport};
 use crate::trace::{PktClass, PktCtx, PktOutcome, TraceEvent, TraceRecord, TraceSink};
 
+/// `SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: соль RNG модели среды.
+///
+/// До 2026-09-01 один `StdRng` кормил и CSMA-backoff, и потери/reorder/дубли.
+/// Число заборов за передачу зависит от числа соседей, наличия `[medium]` и
+/// числа кадров ⇒ **любая правка, меняющая счёт передач, пере-фазировала
+/// поток потерь**, и «до/после» на одном seed'е переставало быть парной
+/// выборкой — то есть контрфактный метод проекта бил мимо. Соль разводит
+/// потоки тем же приёмом, что уже применён рядом: `WORKLOAD_SEED_SALT`
+/// (`harness.rs`) и `LAYOUT_SEED_SALT` (`geo.rs`).
+const MEDIUM_SEED_SALT: u64 = 0x5349_4d31_4d45_4449; // "SIM1MEDI"
+
 /// P0: класс и hop-счётчик одной передачи — то, чего трейсу не хватало,
 /// чтобы отделить служебный трафик от полезного и ретрансляцию флуда от
 /// исходной отправки.
@@ -125,7 +136,12 @@ struct SimNetInner {
     /// Adjacency: кто с кем соединён (симметрично заполняется в `connect`).
     peers: HashMap<NodeId, Vec<NodeId>>,
     links: HashMap<(NodeId, NodeId), LinkModel>,
+    /// Поток случайности КАНАЛА: потери, reorder-джиттер, дубли.
     rng: StdRng,
+    /// `SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: отдельный поток
+    /// случайности СРЕДЫ (CSMA-backoff). Отдельный именно затем, чтобы
+    /// правка, меняющая число передач, не сдвигала фазу потока потерь.
+    backoff_rng: StdRng,
     clock: VirtualClock,
     report: SimReport,
     /// S4: опциональный sink NDJSON-трейса (link_up/link_down/pkt).
@@ -174,6 +190,7 @@ impl SimNet {
                 peers: HashMap::new(),
                 links: HashMap::new(),
                 rng: StdRng::seed_from_u64(seed),
+                backoff_rng: StdRng::seed_from_u64(seed ^ MEDIUM_SEED_SALT),
                 clock: VirtualClock::start(),
                 report: SimReport::default(),
                 trace: None,
@@ -232,6 +249,7 @@ impl SimNet {
             queue_drops: 0,
             collisions: 0,
             collision_rate: 0.0,
+            contention_below_clock_tick: model.contention_below_clock_tick(),
             airtime_ms: 0,
             busy_fraction_mean: 0.0,
             busy_fraction_max: 0.0,
@@ -254,7 +272,10 @@ impl SimNet {
             report.collisions += radio.collisions;
             airtime_us += radio.tx_airtime_us;
             deferral_us += radio.deferral_us;
-            let busy = radio.heard_airtime_us as f64 / elapsed_us as f64;
+            // Объединение уже посчитано (`RadioState::note_heard`), поэтому
+            // доля не может превысить единицу иначе как хвостом передачи,
+            // которая на момент снятия отчёта ещё идёт.
+            let busy = (radio.heard_union_us as f64 / elapsed_us as f64).min(1.0);
             busy_sum += busy;
             report.busy_fraction_max = report.busy_fraction_max.max(busy);
             depth_samples.extend_from_slice(&radio.queue_depth_samples);
@@ -391,9 +412,14 @@ impl SimNet {
         };
         // P0: классифицируем один раз на широковещание, а не на адресата.
         let meta = PktMeta::classify(&bytes);
-        if !targets.is_empty() {
-            self.note_tx(meta);
-        }
+        // `NOTE-TX-SKIPPED-FOR-ISOLATED-BROADCASTER`: считаем ВСЕГДА, в том
+        // числе когда соседей нет. Прежняя редакция стояла под
+        // `!targets.is_empty()` и тем противоречила контракту [`Self::note_tx`]
+        // («исполняет ли сцена механизм», а не «услышал ли кто-то»): узел,
+        // оставшийся без рёбер, механизм исполняет, а в `tx_by_ctx` не
+        // попадал — то есть давал ровно тот ноль, который читается как
+        // «механизма нет».
+        self.note_tx(meta);
         // P1: со средой широковещание — ОДНА передача, сколько бы соседей ни
         // слушало. Без неё (модель до P1) — k независимых доставок, каждая со
         // своей полосой; отсюда и брались ложно-оптимистичные цифры ёмкости.
@@ -489,7 +515,6 @@ impl SimNet {
         };
         let radio = inner.radios.entry(from).or_default();
         radio.offered_frames += 1;
-        radio.queue_depth_samples.push(radio.queue.len() as u64);
 
         if radio.queue.len() >= model.queue_depth {
             radio.queue_drops += 1;
@@ -511,6 +536,17 @@ impl SimNet {
         }
 
         let accepted = frame.targets.len();
+        // `QUEUE-DEPTH-SAMPLE-SATURATES`: замер берётся ПОСЛЕ отсечки
+        // переполнения, то есть только у кадров, которые в очередь реально
+        // встали. Прежняя редакция писала его до отсечки, и каждый
+        // отброшенный кадр добавлял ещё один замер, равный потолку: на
+        // сцене «40 предложено, 4 влезли» 36 замеров из 40 были потолком,
+        // так что распределение глубины описывало не занятость очереди, а
+        // число отказов — величину, у которой уже есть свой счётчик
+        // ([`RadioState::queue_drops`]). Диапазон замера теперь
+        // `[0, queue_depth)`: потолок недостижим по построению, и «очередь
+        // полна» больше не выглядит так же, как «переполнена вдесятеро».
+        radio.queue_depth_samples.push(radio.queue.len() as u64);
         radio.queue.push_back(frame);
         let need_spawn = !radio.tx_running;
         if need_spawn {
@@ -565,7 +601,7 @@ impl SimNet {
     async fn carrier_sense(&self, node: NodeId, model: &MediumModel) {
         let initial_us = {
             let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
-            let backoff = model.backoff_us(0, &mut inner.rng);
+            let backoff = model.backoff_us(0, &mut inner.backoff_rng);
             if let Some(radio) = inner.radios.get_mut(&node) {
                 radio.deferral_us += backoff;
             }
@@ -583,7 +619,7 @@ impl SimNet {
                 if busy_until <= now_us {
                     return;
                 }
-                let backoff = model.backoff_us(attempt, &mut inner.rng);
+                let backoff = model.backoff_us(attempt, &mut inner.backoff_rng);
                 // Ждём конца чужой передачи + отсрочка. Слагаемое `busy_until
                 // − now` гарантирует продвижение виртуального времени даже
                 // при нулевом розыгрыше отсрочки — иначе цикл завис бы.
@@ -625,7 +661,7 @@ impl SimNet {
             radio.tx_busy_until_us = end_us;
             radio.tx_frames += 1;
             radio.tx_airtime_us += airtime_us;
-            radio.heard_airtime_us += airtime_us;
+            radio.note_heard(now_us, end_us);
             *radio.airtime_by_class.entry(frame.meta.class).or_insert(0) += airtime_us;
             // Кадр БЕЗ контекста всё равно обязан попасть в разбор: он уже в
             // знаменателе (`tx_airtime_us`), и молчаливый пропуск дал бы сумму
@@ -640,7 +676,7 @@ impl SimNet {
         let neighbours = inner.peers.get(&from).cloned().unwrap_or_default();
         for nb in &neighbours {
             if let Some(radio) = inner.radios.get_mut(nb) {
-                radio.heard_airtime_us += airtime_us;
+                radio.note_heard(now_us, end_us);
             }
         }
 
@@ -970,7 +1006,86 @@ mod medium_tests {
             "carried load обязан быть НИЖЕ offered при перегрузе"
         );
         let depth = report.queue_depth.expect("были замеры глубины");
-        assert!(depth.max_ms >= 4, "очередь дошла до потолка: {depth:?}");
+        // `QUEUE-DEPTH-SAMPLE-SATURATES`, замер до/после на ЭТОЙ сцене:
+        // было `count = 40`, `max = 4` (потолок), стало
+        // `count = 4`, `p50 = 1`, `max = 3`. Разница — 36 замеров,
+        // которые писались за отвергнутые кадры и все до одного равнялись
+        // потолку.
+        assert_eq!(
+            depth.count, 4,
+            "замер глубины берётся только у ВСТАВШИХ в очередь кадров \
+             (их 4 из 40 предложенных): {depth:?}"
+        );
+        assert_eq!(
+            depth.max_ms,
+            model.queue_depth as u64 - 1,
+            "потолок глубины недостижим по построению — кадр, нашедший \
+             очередь полной, отбрасывается и замера не пишет: {depth:?}"
+        );
+    }
+
+    /// Различитель, ради которого замер и переехал за отсечку
+    /// (`QUEUE-DEPTH-SAMPLE-SATURATES`): «очередь полна» и «очередь
+    /// переполнена вдесятеро» обязаны читаться РАЗНЫМИ числами.
+    ///
+    /// Обе руки — одна и та же сцена, отличается только предложенная
+    /// нагрузка (40 кадров против 400). До правки распределение глубины у них
+    /// совпадало полностью (обе выборки на 90+% состояли из замеров-потолков),
+    /// то есть перегруз в десять раз был по этой метрике невидим. После —
+    /// глубина у обеих одинакова ПО СМЫСЛУ (очередь одна и та же), а
+    /// различает руки счётчик отказов, у которого для этого и есть своя
+    /// клетка.
+    ///
+    /// Справка об исполнении: рука утверждает, что обе сцены реально прошли
+    /// переполнение (`queue_drops > 0` у каждой), — иначе она сравнивала бы
+    /// две недогруженные очереди и зеленела бы на чём угодно.
+    #[tokio::test(start_paused = true)]
+    async fn queue_depth_no_longer_hides_a_tenfold_overload() {
+        async fn offer(frames: usize) -> MediumReport {
+            let mut model = MediumModel::preset_ble();
+            model.queue_depth = 4;
+            let (net, hub, _leaves, _ifaces) = star_net(model, 1);
+            for _ in 0..frames {
+                net.broadcast(hub, None, frame(512)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            net.medium_report().expect("среда включена")
+        }
+
+        let full = offer(40).await;
+        let tenfold = offer(400).await;
+
+        assert!(
+            full.queue_drops > 0 && tenfold.queue_drops > 0,
+            "ни одна рука не дошла до переполнения — сравнивать нечего: \
+             {} против {}",
+            full.queue_drops,
+            tenfold.queue_drops
+        );
+        assert_eq!(
+            (full.offered_frames, tenfold.offered_frames),
+            (40, 400),
+            "предложенная нагрузка руками не различается"
+        );
+        // Единственное число, которое обязано различать руки, — отказы.
+        assert_eq!((full.queue_drops, tenfold.queue_drops), (36, 396));
+
+        // А глубина обязана перестать зависеть от числа отказов: одна и та же
+        // очередь на одном и том же потолке.
+        let (d_full, d_ten) = (
+            full.queue_depth.expect("замеры глубины"),
+            tenfold.queue_depth.expect("замеры глубины"),
+        );
+        assert_eq!(
+            (d_full.count, d_ten.count),
+            (4, 4),
+            "в выборку глубины просочились отвергнутые кадры: {d_full:?} / {d_ten:?}"
+        );
+        assert_eq!(
+            d_full, d_ten,
+            "распределение глубины поехало от десятикратного перегруза, \
+             хотя очередь та же: {d_full:?} против {d_ten:?}"
+        );
     }
 
     /// Обратная сторона: при нагрузке НИЖЕ ёмкости не теряется ничего.
@@ -987,6 +1102,100 @@ mod medium_tests {
         assert_eq!(report.tx_frames, 5);
         assert_eq!(report.queue_drops, 0);
         assert_eq!(report.collisions, 0);
+    }
+
+    /// `BANDWIDTH-BPS-HALF-DEAD-UNDER-MEDIUM`: со включённой средой
+    /// `LinkModel::bandwidth_bps` не участвует в эфирном времени — и остаётся
+    /// живым для бюджета announce.
+    ///
+    /// Знать это надо ровно потому, что развёртка по `--set
+    /// link.bandwidth_bps=…` на сцене с `[medium]` выглядит исполненной:
+    /// прогоны идут, числа ёмкости стоят на месте, и это читается как
+    /// «полоса ни на что не влияет». На самом деле источник
+    /// serialization-времени там — [`MediumModel::bitrate_bps`]
+    /// (докблок [`SimNet::set_medium`]), а `bandwidth_bps` кормит
+    /// [`SimNet::narrowest_bandwidth_bps`], то есть потолок announce-бюджета
+    /// узла.
+    ///
+    /// Обе половины нужны вместе: одна половина «эфир не изменился» зеленела
+    /// бы и на поле, которое вообще никем не читается, — тогда это была бы
+    /// другая находка и другая правка.
+    #[tokio::test(start_paused = true)]
+    async fn bandwidth_bps_is_inert_for_airtime_and_live_for_the_announce_budget() {
+        let mut airtimes = Vec::new();
+        let mut narrowest = Vec::new();
+        for bandwidth_bps in [700_000u64, 7_000_000] {
+            let net = SimNet::new(1);
+            net.set_medium(MediumModel::preset_ble());
+            let mut ifaces = Vec::new();
+            let (hub, hub_iface) = net.add_node();
+            ifaces.push(hub_iface);
+            let (leaf, leaf_iface) = net.add_node();
+            ifaces.push(leaf_iface);
+            let mut link = clean_link();
+            link.bandwidth_bps = bandwidth_bps;
+            net.connect(hub, leaf, link);
+
+            net.broadcast(hub, None, frame(1_024)).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let report = net.medium_report().expect("среда включена");
+            assert_eq!(report.tx_frames, 1, "кадр не ушёл — мерить нечего");
+            assert!(report.airtime_ms > 0, "эфирное время нулевое: {report:?}");
+            airtimes.push(report.airtime_ms);
+            narrowest.push(net.narrowest_bandwidth_bps(hub));
+        }
+        assert_eq!(
+            airtimes[0], airtimes[1],
+            "эфирное время поехало от link.bandwidth_bps — значит источник \
+             serialization-времени под [medium] уже не MediumModel::bitrate_bps"
+        );
+        assert_eq!(
+            narrowest,
+            vec![Some(700_000), Some(7_000_000)],
+            "вторая половина рычага умерла: announce-бюджет перестал видеть \
+             полосу ребра"
+        );
+    }
+
+    /// `NOTE-TX-SKIPPED-FOR-ISOLATED-BROADCASTER`: узел без соседей механизм
+    /// ИСПОЛНЯЕТ, и таблица покрытия обязана это видеть.
+    ///
+    /// До правки счёт стоял под `!targets.is_empty()`, то есть отвечал на
+    /// вопрос «услышал ли кто-нибудь», хотя докблок [`SimNet::note_tx`]
+    /// обещает ровно обратное — «исполняет ли сцена механизм». Цена ошибки
+    /// не теоретическая: в прямой паре уход адресата оставляет отправителя
+    /// без рёбер (`docs/sim-coverage-matrix.md`), и все его дальнейшие
+    /// широковещания давали в `tx_by_ctx` ноль — то есть тот самый ноль,
+    /// который читается как «механизма нет».
+    ///
+    /// Асимметрия, которую правка заодно снимает: со включённой средой такой
+    /// кадр всё равно уходил в [`SimNet::enqueue_frame`] и занимал эфир, то
+    /// есть в `airtime_by_ctx` попадал, а в `tx_by_ctx` — нет.
+    ///
+    /// Обе половины руки нужны: без второй (узел С соседом) зелёный результат
+    /// был бы совместим со счётчиком, который считает вообще всё подряд.
+    #[tokio::test(start_paused = true)]
+    async fn isolated_broadcaster_is_counted_as_an_executed_mechanism() {
+        let net = SimNet::new(1);
+        let (lonely, _lonely_iface) = net.add_node();
+        let started = net.broadcast(lonely, None, frame(512)).await;
+        assert_eq!(started, 0, "у узла нет рёбер — слать некому");
+        assert_eq!(
+            net.report().tx_by_ctx.get(&PktCtx::Unparsed).copied(),
+            Some(1),
+            "передача узла без соседей не попала в разбор по механизмам"
+        );
+
+        // Вторая половина: с соседом счёт тот же и не задваивается.
+        let (peer, _peer_iface) = net.add_node();
+        net.connect(lonely, peer, clean_link());
+        let started = net.broadcast(lonely, None, frame(512)).await;
+        assert_eq!(started, 1, "сосед один — доставка запланирована одному");
+        assert_eq!(
+            net.report().tx_by_ctx.get(&PktCtx::Unparsed).copied(),
+            Some(2),
+            "широковещание считается один раз на передачу, а не на адресата"
+        );
     }
 
     /// Главная правка P1: широковещание — ОДНА передача, а не по одной на
@@ -1071,6 +1280,62 @@ mod medium_tests {
         );
     }
 
+    /// `SIM-BUSY-FRACTION-IS-A-SUM-NOT-A-UNION`: две наложившиеся передачи
+    /// занимают эфир общего соседа ОДИН раз, по объединению.
+    ///
+    /// Сцена — скрытый терминал: `a` и `b` друг друга не слышат, carrier
+    /// sense их не разводит, и оба кадра приходят к `c` внахлёст. Пока
+    /// занятость складывалась, `c` «слышал» вдвое больше эфира, чем прошло
+    /// времени; величина не была ограничена единицей, и в публикацию попала
+    /// **занятость 113%** — арифметика метрики, а не перегрузка эфира.
+    #[tokio::test(start_paused = true)]
+    async fn busy_fraction_unions_overlapping_transmissions() {
+        const LEN: usize = 2_048;
+        let model = MediumModel::preset_ble();
+        let net = SimNet::new(3);
+        net.set_medium(model);
+        let (a, _ia) = net.add_node();
+        let (b, _ib) = net.add_node();
+        let (c, _ic) = net.add_node();
+        // Ребра a—b НЕТ: друг друга они не слышат.
+        net.connect(a, c, clean_link());
+        net.connect(b, c, clean_link());
+
+        net.broadcast(a, None, frame(LEN)).await;
+        net.broadcast(b, None, frame(LEN)).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+
+        let report = net.medium_report().expect("среда включена");
+        // Справка об исполнении: наложение действительно состоялось. Без неё
+        // сравнение ниже прошло бы и на сцене, где передачи разъехались, —
+        // то есть сторожило бы пустоту.
+        assert_eq!(
+            report.collisions, 2,
+            "передачи обязаны были наложиться у общего соседа"
+        );
+
+        let airtime_us = model.airtime_us(LEN);
+        let heard = {
+            let inner = net.inner.lock().expect("SimNet mutex poisoned");
+            inner.radios[&c].heard_union_us
+        };
+        assert!(
+            heard < 2 * airtime_us,
+            "общий сосед насчитал {heard} мкс занятости при двух наложившихся \
+             передачах по {airtime_us} мкс — эфир сложен, а не объединён"
+        );
+        assert!(
+            heard >= airtime_us,
+            "общий сосед насчитал {heard} мкс при передаче в {airtime_us} мкс — \
+             объединение потеряло интервал"
+        );
+        assert!(
+            report.busy_fraction_max <= 1.0,
+            "занятость {} > 1: объединение не может превысить прошедшее время",
+            report.busy_fraction_max
+        );
+    }
+
     /// Аналитическая граница: узел не может передавать дольше, чем идёт
     /// время. Ловит ошибки учёта эфира (двойной счёт, отрицательные окна).
     #[tokio::test(start_paused = true)]
@@ -1092,6 +1357,62 @@ mod medium_tests {
                 radio.tx_airtime_us
             );
         }
+    }
+
+    /// `SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: поток случайности
+    /// КАНАЛА (потери/reorder/дубли) не имеет права пере-фазироваться от
+    /// числа розыгрышей CSMA-backoff.
+    ///
+    /// Почему это сторожит именно метод, а не косметику: контрфактный метод
+    /// проекта («до/после на одном seed'е») предполагает парную выборку. Пока
+    /// оба механизма ели один поток, число заборов за передачу зависело от
+    /// числа соседей, наличия `[medium]` и числа кадров — и правка, меняющая
+    /// счёт передач, сдвигала фазу потерь. «До/после» тогда сравнивало разные
+    /// розыгрыши, а не разные механизмы.
+    #[test]
+    fn medium_backoff_draws_do_not_rephase_the_loss_stream() {
+        /// Сколько заборов backoff'а имитирует «правка, изменившая счёт
+        /// передач». Число некруглое намеренно: кратное периоду выравнивание
+        /// маскировало бы сдвиг фазы.
+        const BACKOFF_DRAWS: usize = 37;
+
+        fn streams_after(backoff_draws: usize) -> (Vec<bool>, Vec<u64>) {
+            let net = SimNet::new(11);
+            let model = MediumModel::preset_wifi_adhoc();
+            let mut inner = net.inner.lock().expect("SimNet mutex poisoned");
+            for _ in 0..backoff_draws {
+                let _ = model.backoff_us(0, &mut inner.backoff_rng);
+            }
+            let loss: Vec<bool> = (0..24).map(|_| inner.rng.gen_bool(0.5)).collect();
+            let backoff: Vec<u64> = (0..8)
+                .map(|_| model.backoff_us(0, &mut inner.backoff_rng))
+                .collect();
+            (loss, backoff)
+        }
+
+        let (loss_idle, backoff_idle) = streams_after(0);
+        let (loss_busy, backoff_busy) = streams_after(BACKOFF_DRAWS);
+
+        // Справка об исполнении: заборы backoff'а действительно состоялись и
+        // действительно сдвинули СВОЙ поток. Без этой проверки тест зеленел бы
+        // и на мёртвом `backoff_us`, ничего не сторожа.
+        assert_ne!(
+            backoff_idle, backoff_busy,
+            "{BACKOFF_DRAWS} заборов не сдвинули поток среды — забор мёртв, \
+             и сравнение потоков канала ниже ничего не доказывает"
+        );
+        // Положительный контроль на сам поток канала: вырожденный (сплошь
+        // true или сплошь false) совпал бы с собой при любом сдвиге фазы.
+        assert!(
+            loss_idle.iter().any(|b| *b) && loss_idle.iter().any(|b| !*b),
+            "поток канала вырожден: {loss_idle:?}"
+        );
+
+        assert_eq!(
+            loss_idle, loss_busy,
+            "поток канала пере-фазирован розыгрышами CSMA-backoff: потоки не \
+             разведены солью, и парность выборки «до/после» потеряна"
+        );
     }
 
     /// Без `[medium]` поведение обязано остаться прежним — иначе все

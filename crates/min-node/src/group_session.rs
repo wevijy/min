@@ -85,6 +85,40 @@ use thiserror::Error;
 /// тик `KP_REQ_RETRY_INTERVAL` (5 с) поверх [`GroupRegistry::pending_invites_due`].
 pub const PENDING_INVITE_TTL_MS: i64 = 3_600_000;
 
+/// `ROLE-LWW-TS-ATTACKER-CHOSEN`: потолок опережения часов, в пределах
+/// которого чужой LXMF-timestamp принимается как токен порядка LWW.
+///
+/// Порядок в [`GroupRegistry::apply_role_change`] и
+/// [`GroupRegistry::apply_member_block`] задаёт `timestamp` **самого
+/// отправителя**. Единственная санитария на приёме — `finite_or_zero` в
+/// `min-lxmf` (NaN/±Inf → 0.0); верхней границы у неё нет, и Admin, поставивший
+/// `ts = 1e18`, получал регистр, который никакое честное действие владельца
+/// (у того ts — настоящее время) больше не перебивает: понижение роли молча
+/// возвращает `Ok(None)` без события, а блокировка адреса становится вечной во
+/// всех группах сразу ([`GroupRegistry::is_blocked_anywhere`]).
+///
+/// 300 с — заведомо больше расхождения часов между честными узлами и заведомо
+/// меньше срока, на который стоит отдавать LWW-регистр в чужие руки.
+pub const MAX_TS_SKEW_SECS: f64 = 300.0;
+
+/// Зажимает чужой LWW-timestamp потолком `now_secs + `[`MAX_TS_SKEW_SECS`].
+///
+/// Не fail-closed намеренно: узел с убежавшими вперёд часами обязан остаться
+/// работоспособным — он лишь теряет привилегию «мой ts всегда новее». Нижняя
+/// граница не нужна: устаревший ts и так не доминирует.
+///
+/// `NaN` сюда доходить не должен (`finite_or_zero` его уже снял), но сравнение
+/// выбрано так, что `NaN` проходит НЕ зажатым и затем не доминирует ни над чем
+/// — в отличие от `f64::min`, который вернул бы на нём сам потолок.
+pub fn clamp_lww_ts(ts: f64, now_secs: f64) -> f64 {
+    let ceiling = now_secs + MAX_TS_SKEW_SECS;
+    if ts > ceiling {
+        ceiling
+    } else {
+        ts
+    }
+}
+
 /// SEC-1 P1: LXMF dest_hash для `me` (owner-сторона `create_group`).
 ///
 /// Зеркало приватного `my_lxmf_dest_hash` в `node.rs:3784` — деривация
@@ -123,9 +157,21 @@ pub const BUFFER_TTL_MS: i64 = 5 * 60_000;
 /// нескольких членов). Дедуп окно 5 минут — кратко достаточно, чтобы
 /// reorder не вызвал второй join, но коротко чтобы legitimate повтор
 /// (Alice ремув'нула Bob'а и заново пригласила его той же identity)
-/// сработал. Memory-bound: cap'ов нет, GC по TTL — реалистично десятки
-/// welcomes/час.
+/// сработал.
 pub const WELCOME_DEDUP_TTL_MS: i64 = 5 * 60_000;
+
+/// `WELCOME-DEDUP-GC-NEVER-CALLED`: потолок дедуп-окна Welcome'ов.
+///
+/// Прежняя редакция полагалась на «реалистично десятки welcomes/час», и
+/// потолка у карты не было вовсе; замер показал 500 001 запись и **RSS
+/// +42 МБ** — темп задаёт отправитель, а не наша оценка, и хеш считается от
+/// СЫРЫХ байт, то есть валидным Welcome'ом они быть не обязаны. Карта целиком
+/// уезжает в sealed-blob `group_prejoin` на каждом write-through, поэтому её
+/// размер — ещё и цена каждой записи снимка.
+///
+/// 4096 — с запасом больше любого честного релей-залпа (один Welcome приходит
+/// 3-5 раз) и достаточно мало, чтобы снимок оставался дешёвым.
+pub const MAX_WELCOME_DEDUP_ENTRIES: usize = 4096;
 
 #[derive(Debug, Error)]
 pub enum GroupRegistryError {
@@ -2544,8 +2590,17 @@ impl GroupRegistry {
     /// `Member` — actor-гейт всё равно держит (Member не имеет `Kick`), но
     /// иерархия admin↔owner на Remove = residual: карта неполна ровно для
     /// тех, кто ещё не анонсировался.
+    ///
+    /// `GROUP-COMMIT-GATE-BLIND-TO-SELF-ROLE`: **собственная пара узла в
+    /// `dest_hash_map` не лежит никогда** (все её источники кладут ЧУЖИЕ
+    /// credential'ы), поэтому commit, удаляющий НАС, падал в ветку «цель
+    /// неизвестна» и резолвился как `Member` — а `can(Admin, Kick, Member)`
+    /// истинно, то есть Admin выкидывал Owner'а из его же группы, и владелец
+    /// сам себе это применял. Свою роль берём у себя (`me` → `effective_role`),
+    /// а не из карты чужих.
     pub fn apply_commit_for_group(
         &mut self,
+        me: &PrivateIdentity,
         commit_bytes: &[u8],
         actor_dest: &[u8; ADDRESS_LEN],
         actor_identity: &[u8; ADDRESS_LEN],
@@ -2569,6 +2624,11 @@ impl GroupRegistry {
         // редки ⇒ цена клона ок.
         let dest_hash_map = entry.dest_hash_map.clone();
         let role_table = entry.role_table.clone();
+        // GROUP-COMMIT-GATE-BLIND-TO-SELF-ROLE: своя пара (credential → роль)
+        // в карту чужих не попадает, поэтому держим её отдельно.
+        let my_credential = entry.credential_pk.clone();
+        let (my_dest, my_identity) = my_role_keys(me);
+        let my_role = entry.effective_role(&my_dest, &my_identity);
 
         let gate = |info: &min_ratchet::CommitAuthInfo| -> bool {
             // Add ⇒ актору нужен Invite (учитывает Openness через ctx).
@@ -2577,14 +2637,19 @@ impl GroupRegistry {
             }
             // Remove чужого ⇒ Kick с иерархией против роли цели.
             for removed_cred in info.removed_others() {
-                let target_dest = dest_hash_map
-                    .iter()
-                    .find(|(_, cred)| cred.as_slice() == removed_cred)
-                    .map(|(dh, _)| *dh);
-                let target_role = match target_dest {
-                    Some(dh) if owner == Some(dh) => Role::Owner,
-                    Some(dh) => role_table.get(&dh).map(|(r, _)| *r).unwrap_or(Role::Member),
-                    None => Role::Member,
+                let target_role = if removed_cred == my_credential.as_slice() {
+                    // Удаляют НАС: роль берём у себя, не из `dest_hash_map`.
+                    my_role
+                } else {
+                    let target_dest = dest_hash_map
+                        .iter()
+                        .find(|(_, cred)| cred.as_slice() == removed_cred)
+                        .map(|(dh, _)| *dh);
+                    match target_dest {
+                        Some(dh) if owner == Some(dh) => Role::Owner,
+                        Some(dh) => role_table.get(&dh).map(|(r, _)| *r).unwrap_or(Role::Member),
+                        None => Role::Member,
+                    }
                 };
                 if !can(actor_role, Action::Kick, Some(target_role), ctx) {
                     return false;
@@ -3430,10 +3495,34 @@ impl GroupRegistry {
                 true
             }
             _ => {
+                self.trim_welcome_dedup(now_ms);
                 self.recent_welcomes.insert(key, now_ms);
                 false
             }
         }
+    }
+
+    /// `WELCOME-DEDUP-GC-NEVER-CALLED`: держит дедуп-окно под
+    /// [`MAX_WELCOME_DEDUP_ENTRIES`] перед вставкой новой записи.
+    ///
+    /// Сначала по сроку годности — это не меняет семантику окна вообще.
+    /// Если и после этого потолок достигнут (окно забито СВЕЖИМИ записями,
+    /// то есть идёт залп), отдаём более старую половину: дедуп — оптимизация
+    /// против релей-копий, а не гейт вступления (за него отвечает проверка
+    /// anchor'а), и потерянная запись стоит одного лишнего разбора Welcome'а.
+    /// Половина, а не одна запись: обход O(n) тогда приходится на n/2 вставок.
+    fn trim_welcome_dedup(&mut self, now_ms: i64) {
+        if self.recent_welcomes.len() < MAX_WELCOME_DEDUP_ENTRIES {
+            return;
+        }
+        self.gc_expired_welcome_dedup(now_ms);
+        if self.recent_welcomes.len() < MAX_WELCOME_DEDUP_ENTRIES {
+            return;
+        }
+        let mut stamps: Vec<i64> = self.recent_welcomes.values().copied().collect();
+        let mid = stamps.len() / 2;
+        let (_, &mut cutoff, _) = stamps.select_nth_unstable(mid);
+        self.recent_welcomes.retain(|_, &mut t| t > cutoff);
     }
 
     /// GROUP-FS F6 S4: GC дедуп-окна — дропать записи старше TTL.

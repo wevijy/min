@@ -107,11 +107,38 @@ pub struct PeerTable {
     loss_suspected: bool,
     /// `NeverHeard` эмитится один раз, иначе он забил бы лог каждые 4 с.
     never_heard_reported: bool,
+    /// `IFACE-AUTO-NEVER-HEARD-FALSE-ON-EARLY-ADDR-CHANGE`: окно молчания
+    /// вышло, но вердикт ещё не вынесен.
+    ///
+    /// `loss_suspected` лечит ту же болезнь у `Lost`, но НЕ лечит `NeverHeard`:
+    /// та ветка стоит раньше и уходит по `last_self_echo == None`, куда
+    /// подозрение о потере не заглядывает. Между тем ложным `NeverHeard`
+    /// бывает по той же причине — если собственный link-local сменится в
+    /// первый `ANNOUNCE_INTERVAL` после старта, ДО самого первого эха, фильтр
+    /// self-echo в `discovery::recv_loop` сверяет источник со старым значением
+    /// `watch`, и эхо не узнаётся ни разу, хотя multicast ходит.
+    ///
+    /// Арифметика при рабочих константах: доклад приходился на
+    /// `MCAST_ECHO_TIMEOUT` = 6.5 с после старта, а эхо начинает узнаваться
+    /// через `PEER_JOB_INTERVAL + ANNOUNCE_INTERVAL` = 5.6 с после смены,
+    /// то есть до 7.2 с при смене в конце первого окна анонса. Подтверждающий
+    /// тик сдвигает доклад на `PEER_JOB_INTERVAL` вперёд: 10.5 против 7.2.
+    /// Соотношение сторожит
+    /// `the_confirming_tick_covers_an_early_address_change_too`.
+    ///
+    /// Цена — настоящий «multicast режется» называется на один тик позже.
+    never_heard_suspected: bool,
     /// Момент первого тика. Часов у модуля нет намеренно (весь смысл —
     /// детерминированный тест с инжекцией `Instant`), поэтому «когда мы
     /// начали слушать» узнаётся от вызывающего, а не из `Instant::now()`.
     first_tick_at: Option<Instant>,
     mcast_echo_timeout: Duration,
+    /// `AUTOIFACE-PEER-TABLE-UNCAPPED`: потолок числа пиров.
+    max_peers: usize,
+    /// Сколько раз новый пир НЕ был заведён из-за потолка. Отказ без счётчика
+    /// неотличим от «никто не приходил» — правило проекта про молчаливые
+    /// гашения; здесь счётчик и есть весь прибор.
+    rejected: u64,
 }
 
 impl PeerTable {
@@ -124,8 +151,11 @@ impl PeerTable {
             carrier_lost: false,
             loss_suspected: false,
             never_heard_reported: false,
+            never_heard_suspected: false,
             first_tick_at: None,
             mcast_echo_timeout: super::group::MCAST_ECHO_TIMEOUT,
+            max_peers: super::group::MAX_PEERS,
+            rejected: 0,
         }
     }
 
@@ -160,6 +190,15 @@ impl PeerTable {
                 None
             }
             None => {
+                // `AUTOIFACE-PEER-TABLE-UNCAPPED`. Отказ, а не вытеснение:
+                // вытеснение по `last_heard` атакующий выигрывает всегда —
+                // он свежее любого настоящего соседа. При отказе он не может
+                // ни выбить уже известного пира, ни получить обратный анонс
+                // на выбранный им адрес, а записи истекают за `PEERING_TIMEOUT`.
+                if self.peers.len() >= self.max_peers {
+                    self.rejected += 1;
+                    return None;
+                }
                 let state = PeerState {
                     addr,
                     scope_id,
@@ -208,11 +247,19 @@ impl PeerTable {
         let Some(last) = self.last_self_echo else {
             // Эха не было НИ РАЗУ. Ждём одно окно, прежде чем обвинять сеть:
             // на старте своё эхо ещё физически не успело вернуться.
-            if !self.never_heard_reported && now.duration_since(started) > self.mcast_echo_timeout {
-                self.never_heard_reported = true;
-                return Some(CarrierEvent::NeverHeard);
+            if self.never_heard_reported || now.duration_since(started) <= self.mcast_echo_timeout {
+                return None;
             }
-            return None;
+            // `IFACE-AUTO-NEVER-HEARD-FALSE-ON-EARLY-ADDR-CHANGE`: первый тик
+            // за окном только подозревает — ровно как `loss_suspected` у
+            // `Lost`. Эхо, пришедшее до следующего тика, уводит в ветку выше,
+            // и вердикт не выносится вовсе.
+            if !self.never_heard_suspected {
+                self.never_heard_suspected = true;
+                return None;
+            }
+            self.never_heard_reported = true;
+            return Some(CarrierEvent::NeverHeard);
         };
 
         let silent = now.duration_since(last) > self.mcast_echo_timeout;
@@ -267,6 +314,12 @@ impl PeerTable {
         self.peers.len()
     }
 
+    /// `AUTOIFACE-PEER-TABLE-UNCAPPED`: сколько новых пиров отвергнуто
+    /// потолком за жизнь таблицы. Монотонно растёт.
+    pub fn rejected(&self) -> u64 {
+        self.rejected
+    }
+
     pub fn is_empty(&self) -> bool {
         self.peers.is_empty()
     }
@@ -292,6 +345,77 @@ mod tests {
         let event = table.apply_event(alive("fe80::1", 2, now));
         assert!(matches!(event, Some(PeerEvent::Connected(_))));
         assert_eq!(table.len(), 1);
+    }
+
+    /// `AUTOIFACE-PEER-TABLE-UNCAPPED`: сколько источников бы ни называл
+    /// отправитель, таблица не растёт выше потолка, а реверс не уходит на
+    /// адрес сверх него.
+    ///
+    /// Справка об исполнении: обе величины — счёт РАССМОТРЕННОГО, а не
+    /// «не упало». `offered` считает поданные события, `Connected` —
+    /// заведённых пиров; их разность обязана сойтись с `rejected()`, иначе
+    /// событие погасло где-то ещё и вывод читать нельзя.
+    #[test]
+    fn the_peer_table_refuses_new_peers_above_the_cap() {
+        use super::super::group::MAX_PEERS;
+
+        let mut table = PeerTable::with_default_timings();
+        let now = Instant::now();
+        let extra = 50usize;
+
+        let mut offered = 0usize;
+        let mut connected = 0usize;
+        for i in 0..(MAX_PEERS + extra) {
+            let addr = format!("fe80::{:x}", i + 1);
+            offered += 1;
+            if matches!(
+                table.apply_event(alive(&addr, 2, now)),
+                Some(PeerEvent::Connected(_))
+            ) {
+                connected += 1;
+            }
+        }
+
+        assert_eq!(offered, MAX_PEERS + extra, "поданы все источники сцены");
+        assert_eq!(
+            connected, MAX_PEERS,
+            "заведено ровно столько, сколько разрешает потолок"
+        );
+        assert_eq!(table.len(), MAX_PEERS, "таблица не растёт выше потолка");
+        assert_eq!(
+            table.rejected(),
+            extra as u64,
+            "отказы посчитаны: {offered} подано, {connected} заведено"
+        );
+
+        // Вторая половина вреда — отражение: цель обратного анонса называет
+        // атакующий. Целей за тик не может быть больше потолка.
+        let outcome = table.tick(now + super::super::group::REVERSE_PEERING_INTERVAL * 2);
+        assert!(
+            outcome.reverse_targets.len() <= MAX_PEERS,
+            "целей реверса {} при потолке {MAX_PEERS}",
+            outcome.reverse_targets.len()
+        );
+    }
+
+    /// Контроль на той же сцене: ниже потолка отказов нет ни одного —
+    /// значит различитель это потолок, а не что-либо ещё в стенде.
+    #[test]
+    fn below_the_cap_every_peer_is_accepted() {
+        use super::super::group::MAX_PEERS;
+
+        let mut table = PeerTable::with_default_timings();
+        let now = Instant::now();
+        for i in 0..MAX_PEERS {
+            let addr = format!("fe80::{:x}", i + 1);
+            table.apply_event(alive(&addr, 2, now));
+        }
+        assert_eq!(table.len(), MAX_PEERS);
+        assert_eq!(
+            table.rejected(),
+            0,
+            "ровно до потолка отказов быть не должно"
+        );
     }
 
     #[test]
@@ -342,16 +466,127 @@ mod tests {
         assert_eq!(table.tick(t0).carrier, None);
         assert_eq!(table.tick(t0 + Duration::from_secs(1)).carrier, None);
 
-        // Окно вышло, эха не было ни разу.
+        // Окно вышло, эха не было ни разу — но первый такой тик только
+        // подозревает (`IFACE-AUTO-NEVER-HEARD-FALSE-ON-EARLY-ADDR-CHANGE`).
+        let suspected = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
         assert_eq!(
-            table
-                .tick(t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1))
-                .carrier,
+            table.tick(suspected).carrier,
+            None,
+            "первый тик за окном только подозревает"
+        );
+        assert_eq!(
+            table.tick(suspected + PEER_JOB_INTERVAL).carrier,
             Some(CarrierEvent::NeverHeard)
         );
         // И только ОДИН раз — иначе он забьёт лог каждые 4 с и настоящий
         // редкий переход станет незаметен.
         assert_eq!(table.tick(t0 + Duration::from_secs(60)).carrier, None);
+    }
+
+    /// `IFACE-AUTO-NEVER-HEARD-FALSE-ON-EARLY-ADDR-CHANGE`: собственный
+    /// link-local сменился в первое окно анонса, ДО самого первого эха.
+    ///
+    /// Эхо в это время физически ходит, но не узнаётся: фильтр self-echo в
+    /// `discovery::recv_loop` сверяет источник со старым значением `watch`.
+    /// Через `PEER_JOB_INTERVAL` зонд адреса догоняет, эхо начинает
+    /// узнаваться — и `NeverHeard` не имеет права прозвучать ни разу.
+    ///
+    /// Справка об исполнении: рука утверждает, что ПРОШЛА переход в
+    /// подозрение (первый тик за окном вернул `None` при
+    /// `last_self_echo == None`), а не что «ничего не упало». Без этого
+    /// зелёный исход неотличим от «до ветки не дошли».
+    #[test]
+    fn an_early_address_change_is_not_reported_as_never_heard() {
+        let mut table = PeerTable::with_default_timings();
+        let t0 = Instant::now();
+        // Первый тик задаёт точку отсчёта окна (`first_tick_at`); без него
+        // отсчёт начался бы с тика ниже и ветка подозрения не исполнилась бы
+        // вовсе — ровно это и поймала контрольная рука.
+        assert_eq!(table.tick(t0).carrier, None);
+
+        // Окно вышло, эха не узнано ни разу — подозрение.
+        let suspected = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
+        assert_eq!(
+            table.tick(suspected).carrier,
+            None,
+            "переход в подозрение исполнен: окно вышло, эха не было"
+        );
+
+        // Зонд адреса догнал, эхо узналось — ДО подтверждающего тика.
+        let echo = suspected + Duration::from_millis(100);
+        table.apply_event(DiscoveryEvent::SelfEcho { at: echo });
+
+        // Подтверждающий тик приходит, но вердикта нет и быть не может.
+        assert_eq!(
+            table.tick(suspected + PEER_JOB_INTERVAL).carrier,
+            None,
+            "ложный NeverHeard: эхо вернулось, а диагноз всё равно вынесен"
+        );
+        // И дальше это обычная живая несущая, а не «ни разу не слышали».
+        assert_eq!(table.tick(echo + Duration::from_secs(1)).carrier, None);
+    }
+
+    /// Контроль на той же сцене: без вернувшегося эха вердикт ВЫНОСИТСЯ.
+    /// Без этой руки зелёная предыдущая означала бы «`NeverHeard` убит», а
+    /// не «`NeverHeard` больше не ложен».
+    #[test]
+    fn without_a_returning_echo_the_verdict_still_comes() {
+        let mut table = PeerTable::with_default_timings();
+        let t0 = Instant::now();
+        assert_eq!(table.tick(t0).carrier, None);
+        let suspected = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
+        assert_eq!(table.tick(suspected).carrier, None);
+        assert_eq!(
+            table.tick(suspected + PEER_JOB_INTERVAL).carrier,
+            Some(CarrierEvent::NeverHeard),
+            "различитель — вернувшееся эхо, а не выключенный вердикт"
+        );
+    }
+
+    /// Трипвайр на КОНСТАНТЫ для стартового окна — пара к
+    /// `the_confirming_tick_is_what_makes_the_constants_add_up`, у которой
+    /// своя арифметика (та про `Lost`, эта про `NeverHeard`).
+    ///
+    /// Числа литералами намеренно: привязка по именам констант следовала бы
+    /// за их подкруткой и от неё не покраснела бы.
+    ///
+    /// Что чинить, если покраснело: пересчитать неравенство и, если запас
+    /// ушёл в минус, добавить второй подтверждающий тик — не править число.
+    #[test]
+    fn the_confirming_tick_covers_an_early_address_change_too() {
+        assert_eq!(MCAST_ECHO_TIMEOUT, Duration::from_millis(6500));
+        assert_eq!(ANNOUNCE_INTERVAL, Duration::from_millis(1600));
+        assert_eq!(PEER_JOB_INTERVAL, Duration::from_secs(4));
+
+        // То же ДОПУЩЕНИЕ, что и у пары про `Lost`: латентность зонда адреса
+        // принята за ноль. Зонд, отстающий дольше запаса, вернёт ложный
+        // `NeverHeard` — тот же дефект, только реже.
+        let probe_latency_assumed = Duration::ZERO;
+
+        // Худший случай: адрес сменился в самом конце первого окна анонса.
+        let change_at = ANNOUNCE_INTERVAL;
+        // Когда эхо снова начнёт узнаваться после смены.
+        let recovered = change_at + PEER_JOB_INTERVAL + probe_latency_assumed + ANNOUNCE_INTERVAL;
+        // Когда молчание замечается (от старта, а не от смены — эха не было
+        // ни разу, отсчёт идёт от первого тика).
+        let noticed = MCAST_ECHO_TIMEOUT;
+        let confirm_delay = PEER_JOB_INTERVAL;
+
+        assert!(
+            noticed < recovered,
+            "без подтверждения доклад приходится на {noticed:?}, а эхо              возвращается в {recovered:?} — ровно тот дефект, ради которого              подтверждение и есть"
+        );
+        assert!(
+            noticed + confirm_delay >= recovered,
+            "подтверждение больше не покрывает раннюю смену адреса: замечаем              в {noticed:?}, докладываем через {confirm_delay:?}, а эхо              возвращается только в {recovered:?}"
+        );
+
+        let slack = (noticed + confirm_delay) - recovered;
+        assert_eq!(
+            slack,
+            Duration::from_millis(3300),
+            "запас изменился — пересчитать допущение о латентности зонда"
+        );
     }
 
     #[test]

@@ -88,6 +88,36 @@ val rustAddressLen: Int = run {
     match.groupValues[1].toInt()
 }
 
+// KOTLIN-RUST-CONST-DUPLICATES-UNGUARDED: байт роли группы. `GroupRole.toU8()`
+// (`GroupStore.kt`) — вторая копия `Role::to_u8` (`crates/min-node/src/roles.rs`),
+// и едет она по FFI в `changeGroupRole`/`GroupRolesSnapshot`. Расхождение
+// проявилось бы не отказом, а ТИХИМ понижением прав: `GroupRole.fromU8`
+// fail-safe'ит неизвестный байт в `Member`.
+//
+// Тот же приём, что `rustAddressLen`: вытаскиваем соответствие из Rust-исходника
+// на этапе конфигурации и сверяем тестом. Не нашли — падаем на конфигурации,
+// а не собираем APK по молчаливо устаревшей копии.
+val rustRoleWireBytes: String = run {
+    val src = rootProject.projectDir.parentFile.resolve("crates/min-node/src/roles.rs")
+    val text = src.readText()
+    val body = Regex(
+        """pub\s+fn\s+to_u8\s*\(\s*self\s*\)\s*->\s*u8\s*\{(.*?)\n    \}""",
+        RegexOption.DOT_MATCHES_ALL,
+    ).find(text)?.groupValues?.get(1)
+        ?: throw GradleException(
+            "ROLE-DRIFT: `Role::to_u8` не найден в ${src.path}. Функцию " +
+                "переименовали/переместили — почини этот парсер, иначе байт роли " +
+                "снова разъедется с Rust молча.",
+        )
+    val pairs = Regex("""Role::(\w+)\s*=>\s*(\d+)""").findAll(body)
+        .map { "${it.groupValues[1]}=${it.groupValues[2]}" }
+        .toList()
+    if (pairs.isEmpty()) {
+        throw GradleException("ROLE-DRIFT: в теле `Role::to_u8` не разобрана ни одна ветка (${src.path})")
+    }
+    pairs.joinToString(",")
+}
+
 android {
     namespace = "org.min.android"
     compileSdk = 35
@@ -102,6 +132,9 @@ android {
         // WIDTH-DRIFT S2: см. `rustAddressLen` выше. Читать через
         // `AddressWidth`, а не напрямую.
         buildConfigField("int", "RUST_ADDRESS_LEN", "$rustAddressLen")
+        // KOTLIN-RUST-CONST-DUPLICATES-UNGUARDED: см. `rustRoleWireBytes` выше.
+        // Формат — `Owner=0,Admin=1,Member=2`; сверяет `GroupRoleWireTest`.
+        buildConfigField("String", "RUST_ROLE_WIRE_BYTES", "\"$rustRoleWireBytes\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

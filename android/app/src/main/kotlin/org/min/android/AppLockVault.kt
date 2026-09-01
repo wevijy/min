@@ -133,6 +133,39 @@ class AppLockVault(
     fun failedAttempts(): Int = store.int(KEY_FAILED)
 
     /**
+     * `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: что разрешено делать с
+     * показом BIP39-мнемоники прямо сейчас.
+     *
+     * Гейт мнемоники читал [isEnabled], а «Забыли PIN?» ровно этот флаг и
+     * снимал — один тап на экране-замке выдавал мастер-секрет identity. Флаг
+     * [KEY_PIN_LOST] переживает [forgotPinReset] и держит гейт закрытым.
+     */
+    fun secretAccess(): SecretAccess = when {
+        isEnabled() -> SecretAccess.GATED
+        store.bool(KEY_PIN_LOST) -> SecretAccess.DENIED
+        else -> SecretAccess.OPEN
+    }
+
+    /** Состояния гейта секретов (мнемоника). См. [secretAccess]. */
+    enum class SecretAccess {
+        /** Замка нет и не было сброшен — показываем сразу. */
+        OPEN,
+
+        /** Замок включён — спрашиваем PIN/биометрию свежей проверкой. */
+        GATED,
+
+        /**
+         * PIN сброшен эскейпом «Забыли PIN?» — владение не доказано ничем.
+         * Состояние **невозвратное**: новый PIN его не снимает, иначе
+         * атакующему хватило бы «Забыли PIN?» → задать 0000 → показать фразу.
+         * Цена названа явно: у пользователя фраза уже записана (об этом
+         * предупреждает сам экран), а второго доказательства владения на
+         * устройстве нет.
+         */
+        DENIED,
+    }
+
+    /**
      * Установить PIN и атомарно включить замок. `require` дублирует
      * политику [AppLockCrypto.isValidPin] на границе vault'а (не
      * полагаемся, что caller провалидировал). Сбрасывает счётчик
@@ -186,8 +219,10 @@ class AppLockVault(
     /**
      * Полностью отключить замок: атомарно стереть credential + флаги +
      * счётчик неудачных попыток (PIN ушёл — счётчик dead state).
-     * Также = «Забыли PIN?» (переустановка/сброс — recovery-flow
-     * намеренно НЕТ, SEC-1 sealed; честно: сброс стирает замок).
+     *
+     * Это путь **из Settings**, то есть уже за гейтом: владение PIN'ом
+     * доказано ранее в этой же сессии. Путь «Забыли PIN?» — [forgotPinReset],
+     * и он отдельный именно потому, что там владение НЕ доказано.
      */
     fun disable() {
         store.write(
@@ -197,11 +232,32 @@ class AppLockVault(
         )
     }
 
+    /**
+     * `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: эскейп «Забыли PIN?».
+     * Снимает замок ровно как [disable] и **тем же одним** write'ом ставит
+     * [KEY_PIN_LOST] — метку «замок сняли, владения не доказав».
+     *
+     * Метку читает [secretAccess]: показ мнемоники после такого сброса
+     * закрыт навсегда. Без неё композиция двух гейтов давала обход
+     * авторизации: тап «Забыли PIN?» → соседний экран → BIP39-мнемоника
+     * (= мастер-секрет identity и ключ к backup-архиву).
+     */
+    fun forgotPinReset() {
+        store.write(
+            strings = mapOf(KEY_CRED to null),
+            bools = mapOf(KEY_ENABLED to false, KEY_BIO to false, KEY_PIN_LOST to true),
+            ints = mapOf(KEY_FAILED to 0),
+        )
+    }
+
     companion object {
         const val KEY_ENABLED = "applock_enabled"
         const val KEY_CRED = "applock_cred_sealed"
         const val KEY_BIO = "applock_biometric"
         const val KEY_FAILED = "min_applock_failed_attempts"
+
+        /** Переживает [forgotPinReset]: «PIN сброшен без доказательства владения». */
+        const val KEY_PIN_LOST = "applock_pin_lost"
 
         /** Боевой [LockStore] поверх [SharedPreferences] (атомарный edit). */
         fun sharedStore(prefs: SharedPreferences): LockStore = object : LockStore {

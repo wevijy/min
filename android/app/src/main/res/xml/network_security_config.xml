@@ -1,7 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Min wire-protocol сам шифрован (AES-256-CBC + HMAC-SHA-256), TLS поверх
-     не нужен. Cleartext разрешён для всех (adb-reverse 127.0.0.1 + LAN-литералы
-     192.168.x / 10.x для device↔device в 4e). -->
+<!-- Min wire-protocol сам шифрован (XChaCha20-Poly1305 AEAD под suite-tag
+     0x02, гибрид X25519 & ML-KEM-1024 — min-crypto SUITE_TAG_XCHACHA_PQ_HYBRID), TLS
+     поверх не нужен. Прежняя редакция называла боевым суитом
+     AES-256-CBC + HMAC-SHA-256: он отменён WIRE-CRYPTO-2 (2026-06-22) и на
+     wire больше не эмитится (SUITE_TAG_CLASSIC_RNS_CBC распознаётся только чтобы
+     отвергнуть). CLEARTEXT-PERMITTED-APP-WIDE: прежняя редакция держала
+     `cleartextTrafficPermitted="true"` «для adb-reverse 127.0.0.1 и
+     LAN-литералов 192.168.x / 10.x». Посылка неверна для механизма: этот флаг
+     читают только cleartext-aware клиенты (HttpURLConnection / OkHttp /
+     Cronet / WebView / MediaPlayer по http-URL), а транспорт Min — сырые
+     сокеты `tokio::net::TcpStream` в `crates/min-transport/src/tcp_client.rs`
+     и `tcp_server.rs`, которых политика не касается вовсе. Ни одного
+     cleartext-aware клиента в приложении нет (grep по `android/`: 0 попаданий
+     на HttpURLConnection / okhttp / Retrofit / WebView / Cronet / Ktor; в
+     `Cargo.lock` 0 пакетов reqwest / hyper), поэтому `false` ничего не
+     закрывает из работающего — и отбирает у будущего кода право уйти в сеть
+     открытым текстом молча. Подсетевого исключения тут и не выразить:
+     `<domain>` берёт имя или литерал, но не диапазон. Сторож пары
+     «политика ⇄ отсутствие потребителей» — `NetworkSecurityPolicyTest`. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true" />
+    <base-config cleartextTrafficPermitted="false" />
 </network-security-config>

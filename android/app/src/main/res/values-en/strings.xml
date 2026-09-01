@@ -34,6 +34,8 @@
     <!-- U6 FT-3: gate before revealing the backup phrase when app-lock is on -->
     <string name="id_gate_title">Confirm access</string>
     <string name="id_gate_sub">Enter your PIN to show the backup phrase</string>
+    <string name="id_gate_denied_title">Not available</string>
+    <string name="id_gate_denied_body">The PIN was cleared via “Forgot PIN?”, so ownership of this account was never proven on this device. The backup phrase is no longer shown — you wrote it down when the account was created.</string>
     <!-- MSGR-PROFILE: local profile (status / accent / photo) -->
     <string name="profile_status">Status</string>
     <string name="profile_status_hint">What are you up to?</string>
@@ -302,7 +304,7 @@
     <string name="applock_unlock">Unlock</string>
     <string name="applock_delete">Delete</string>
     <string name="applock_forgot">Forgot PIN?</string>
-    <string name="applock_forgot_body">The PIN cannot be recovered — it only guards against someone accessing an unlocked device. Resetting removes the lock. Your messages stay intact (they are encrypted separately).</string>
+    <string name="applock_forgot_body">The PIN cannot be recovered — it only guards against someone accessing an unlocked device. Resetting removes the lock. Your messages stay intact (they are encrypted separately).\n\nAfter a reset the backup phrase is no longer shown on this device: there would be nothing left to prove ownership with.</string>
     <string name="applock_forgot_confirm">Reset lock</string>
     <!-- MSGR-APPLOCK A4: settings + biometrics -->
     <string name="s_applock">App lock</string>

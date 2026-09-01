@@ -184,6 +184,101 @@ mod tests {
         }
     }
 
+    /// Сцена гейта `relay_storm_gate`: `ble_sparse` при `radius_m = 60`,
+    /// `max_range_m = 30`, 30 узлов.
+    fn sparse_profile() -> RadioProfile {
+        RadioProfile {
+            base: LinkModel::preset_ble(),
+            max_range_m: 30.0,
+            loss_floor: 0.01,
+            loss_ceil: 0.5,
+            loss_exp: 2.0,
+        }
+    }
+
+    /// Средняя степень узла на раскладке этого seed'а — через ТОТ ЖЕ код,
+    /// которым сцену строит загрузчик, а не через перереализацию.
+    fn mean_degree(seed: u64) -> f64 {
+        const NODES: u32 = 30;
+        let positions = layout_positions(Layout::UniformDisc { radius_m: 60.0 }, NODES, seed)
+            .expect("раскладка");
+        let edges = topology_from_positions(&positions, &sparse_profile()).len();
+        2.0 * edges as f64 / f64::from(NODES)
+    }
+
+    /// `SIM-LOW-SEED-SPARSITY-IS-MISATTRIBUTED`: механизма, делающего МАЛЫЕ
+    /// seed'ы систематически разреженнее, в коде нет — и его не должно
+    /// появиться незаметно.
+    ///
+    /// Факт разрежённости окна `[1..19]` верен (см. `relay_storm_gate.rs`),
+    /// **атрибуция была ложной**: раскладка сидируется одним
+    /// `seed ^ LAYOUT_SEED_SALT`, без `seed + index` и без `seed % k`, так
+    /// что зависимости плотности от величины seed'а взяться неоткуда.
+    /// Практическое следствие, ради которого рука и стоит: **«брать seed'ы
+    /// повыше» не лечит ничего** — лечит либо больше seed'ов, либо
+    /// фиксированный разбросанный список.
+    ///
+    /// Рука сторожит корреляцию, а не среднее: появись `seed + index`,
+    /// коэффициент уедет, и она покраснеет.
+    #[test]
+    fn layout_density_does_not_track_the_seed() {
+        /// Сколько seed'ов берём. Мощность: при `|r| = 0.1` и n = 400
+        /// нулевая гипотеза отвергается уверенно, а прогон остаётся
+        /// миллисекундным.
+        const SEEDS: u64 = 400;
+        /// Потолок |корреляции|. Замер 2026-08-23 на 2000 seed'ах дал 0.019.
+        const CORR_CEIL: f64 = 0.15;
+
+        let degrees: Vec<f64> = (1..=SEEDS).map(mean_degree).collect();
+        let seeds: Vec<f64> = (1..=SEEDS).map(|s| s as f64).collect();
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let (ms, md) = (mean(&seeds), mean(&degrees));
+        let cov: f64 = seeds
+            .iter()
+            .zip(&degrees)
+            .map(|(s, d)| (s - ms) * (d - md))
+            .sum();
+        let var = |v: &[f64], m: f64| v.iter().map(|x| (x - m).powi(2)).sum::<f64>();
+        let corr = cov / (var(&seeds, ms) * var(&degrees, md)).sqrt();
+
+        // Справка об исполнении: выборка не вырождена. На постоянной степени
+        // корреляция была бы NaN, а не нулём, и assert ниже прошёл бы мимо.
+        let spread = degrees.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
+            - degrees.iter().cloned().fold(f64::INFINITY, f64::min);
+        assert!(
+            spread > 1.0,
+            "степень узла почти не гуляет по seed'ам (размах {spread:.3}) — \
+             раскладка перестала зависеть от seed'а, и корреляция ниже \
+             сторожит пустоту"
+        );
+        assert!(
+            corr.abs() < CORR_CEIL,
+            "плотность раскладки следует за номером seed'а (r = {corr:.3}): \
+             появился механизм вроде `seed + index`. «Первые seed'ы \
+             разреженнее» — свойство ОДНОГО окна, а не популяции; лечить \
+             числом seed'ов, а не сдвигом начала"
+        );
+    }
+
+    /// Валидация прибора выше не по кругу: он обязан воспроизвести числа,
+    /// уже записанные в дереве (`relay_storm_gate.rs`, замер 2026-08-23).
+    /// Без этой руки корреляционный тест мог бы считать что угодно.
+    #[test]
+    fn mean_degree_reproduces_the_recorded_sparse_window() {
+        let window: Vec<f64> = (1..=19).map(mean_degree).collect();
+        let mean = window.iter().sum::<f64>() / window.len() as f64;
+        let max = window.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let min = window.iter().cloned().fold(f64::INFINITY, f64::min);
+        // Записанные значения: mean 5.295, max 6.13, min 4.13.
+        assert!(
+            (mean - 5.295).abs() < 0.01,
+            "seeds 1-19: средняя степень {mean:.4} против записанных 5.295 — \
+             прибор считает НЕ ту сцену, что записанный замер"
+        );
+        assert!((max - 6.13).abs() < 0.01, "max {max:.4} против 6.13");
+        assert!((min - 4.13).abs() < 0.01, "min {min:.4} против 4.13");
+    }
+
     #[test]
     fn out_of_range_is_none() {
         let p = profile();

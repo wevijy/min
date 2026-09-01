@@ -1,7 +1,6 @@
 package org.min.android
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
@@ -32,7 +31,9 @@ private val AVATAR_SIDES = intArrayOf(24, 20, 16, 12)
  *   честнее не показывать фото, чем отправить обрезанную картинку).
  */
 fun encodeAvatar(source: ByteArray, capBytes: Int): ByteArray? {
-    val decoded = BitmapFactory.decodeByteArray(source, 0, source.size) ?: return null
+    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: снимок из галереи бывает на 108 Мп,
+    // а нужен кадр 24×24 — декодировать полный лист незачем и опасно.
+    val decoded = ImageAttachment.decodeInbound(source) ?: return null
     val square = centerCrop(decoded)
     for (side in AVATAR_SIDES) {
         val scaled = Bitmap.createScaledBitmap(square, side, side, true)

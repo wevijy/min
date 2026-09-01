@@ -87,6 +87,7 @@ fn registry_apply_commit_recovers_from_openmls_panic() {
     // harness падал именно на этом utверждении.
     let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         reg.apply_commit_for_group(
+            &me,
             &[0u8; 4],
             &[0u8; ADDRESS_LEN],
             &[0u8; ADDRESS_LEN],

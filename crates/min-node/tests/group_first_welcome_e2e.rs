@@ -19,11 +19,12 @@
 //! full_2node_create_kp_welcome_flow` (direct registry API), не повторяем
 //! здесь (capability ≠ wire-integrity; разные test-axes).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
+use min_node::{node_loop, Metrics, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
 use min_transport::{connect_persistent, serve};
 use tokio::sync::mpsc;
@@ -52,6 +53,18 @@ async fn group_create_kp_welcome_2node_loopback() {
     let addr = server.local_addr.to_string();
     let store_b = Store::open(tmp_db("b"), None).unwrap();
     let cancel_b = CancellationToken::new();
+    // `FLAKY-KP-WELCOME-2NODE`: счётчик сброшенных событий у Bob'а. Сцена
+    // зелена изолированно и падает примерно раз в full-run, а падение до сих
+    // пор не несло различителя: `emit` при переполнении полосы **дропает**
+    // `GroupCreated` (`Band::Droppable`, `node/event_sink.rs:629`; сам сброс —
+    // `:689`) и печатает только `warn!`, которого под `cargo test` не видно.
+    // Поэтому таймаут шага 4 читался как «цепочка kp/welcome не доехала», хотя
+    // тем же таймаутом выглядит «доехала, но событие выброшено».
+    //
+    // Счётчик ничего не чинит и поведение сцены не меняет — он делает СЛЕДУЮЩЕЕ
+    // падение диагностируемым: ненулевой `dropped` называет причину, нулевой её
+    // снимает.
+    let b_metrics = Arc::new(Metrics::default());
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -62,7 +75,7 @@ async fn group_create_kp_welcome_2node_loopback() {
         store: store_b,
         seconds: 0,
         config: fast_announce_config(),
-        events_tx: Some(min_node::EventSink::test(evb_tx)),
+        events_tx: Some(min_node::EventSink::test(evb_tx).with_metrics(Arc::clone(&b_metrics))),
         shutdown: Some(cancel_b.clone()),
         commands: None,
     };
@@ -178,7 +191,15 @@ async fn group_create_kp_welcome_2node_loopback() {
         }
     })
     .await
-    .expect("node-B не получил GroupCreated за 30s (kp_req/kp_resp/welcome chain)");
+    .unwrap_or_else(|_| {
+        let snap = b_metrics.snapshot();
+        panic!(
+            "node-B не получил GroupCreated за 30s (kp_req/kp_resp/welcome chain); \
+             сброшено событий у Bob'а: {} — ненулевое значение означает, что событие \
+             ДОЕХАЛО и было выброшено переполненной полосой, а не что цепочка не прошла",
+            snap.dropped
+        )
+    });
 
     // 5. Главный gate: byte-equal group_id.
     assert_eq!(

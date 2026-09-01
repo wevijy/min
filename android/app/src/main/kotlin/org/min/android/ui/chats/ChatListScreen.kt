@@ -89,9 +89,15 @@ fun ChatListScreen(
     var showNewConv by remember { mutableStateOf(false) }
     // F10 S4b: pending invite, requires user confirmation перед accept'ом.
     var pendingInvite by remember { mutableStateOf<InviteUri?>(null) }
-    // MSGR-SEARCH: глобальный поиск по сообщениям. rememberSaveable — переживает
-    // recreate (поворот/scan-QR). Пустой запрос ⇒ обычная лента; иначе результаты.
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    // MSGR-SEARCH: глобальный поиск по сообщениям. Пустой запрос ⇒ обычная
+    // лента; иначе результаты.
+    // `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE`: строка запроса — это
+    // пользовательский текст, и в `Bundle` ей нечего делать (разбор — у
+    // `draft` в `ChatScreen`). Соседние `showNewChat` / `searchOpen` /
+    // `folderIdx` остаются saveable сознательно: это флаги и индекс, а не
+    // содержимое, и `showNewChat` обязан пережить уход в стороннюю
+    // CaptureActivity.
+    var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MsgSearchResult>>(emptyList()) }
     // UI-REDESIGN M1: search свёрнут под иконку (design-track); folder-tabs фильтр.
     var searchOpen by rememberSaveable { mutableStateOf(false) }

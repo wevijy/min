@@ -36,7 +36,9 @@ zeroize = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 tokio-util = { workspace = true }
-min-transport = { path = "../min-transport" }
+# `test-support` — `mock_ble_pair` для BLE-e2e-рук (`ble_e2e`, `ble_relay_e2e`,
+# `pq_*_2node_e2e`). Фича только dev: релизная сборка мок-пару не несёт.
+min-transport = { path = "../min-transport", features = ["test-support"] }
 min-identity = { path = "../min-identity" }
 min-store = { path = "../min-store" }
 min-packet = { path = "../min-packet" }

@@ -37,6 +37,12 @@ pub enum IdentityCryptoError {
     EnvelopeTooShort { got: usize, min: usize },
     #[error("aead open failed: {0}")]
     Aead(#[from] AeadError),
+    /// `X25519-LOW-ORDER-UNCHECKED`: эфемерная точка отправителя пришла с
+    /// провода и оказалась малопорядковой ⇒ DH дал нулевой «общий секрет»,
+    /// который вычисляет любой наблюдатель по одним публичным данным.
+    /// Отвергаем, не выводя из него ключ.
+    #[error("X25519-DH вырожден: эфемерная точка отправителя малопорядковая")]
+    NonContributoryDh,
 }
 
 /// Зашифровать `plaintext` для получателя `recipient`. Возвращает
@@ -86,6 +92,13 @@ pub fn decrypt(
     let wire = &envelope[EPHEMERAL_PUB_LEN..];
 
     let mut shared = Zeroizing::new(my_identity.diffie_hellman(&peer_pub));
+    // `X25519-LOW-ORDER-UNCHECKED`: `peer_pub` целиком с провода. Предикат
+    // берём у `min-identity` (единственный владелец), а не
+    // `SharedSecret::was_contributory` — `diffie_hellman` отдаёт байты, а не
+    // `SharedSecret`.
+    if !min_identity::x25519_shared_is_contributory(&shared) {
+        return Err(IdentityCryptoError::NonContributoryDh);
+    }
     let salt = my_identity.hash();
     let key = derive_key32(shared.as_slice(), &salt);
     shared.zeroize();
@@ -212,5 +225,67 @@ mod tests {
         let alice = PrivateIdentity::generate();
         let err = decrypt(&alice, &[0u8; 30]).unwrap_err();
         assert!(matches!(err, IdentityCryptoError::EnvelopeTooShort { .. }));
+    }
+
+    /// `X25519-LOW-ORDER-UNCHECKED`: конверт, который наблюдатель собирает
+    /// ИЗ ОДНИХ ПУБЛИЧНЫХ ДАННЫХ, обязан не открываться.
+    ///
+    /// Механизм: эфемерная точка отправителя — малопорядковая, поэтому DH у
+    /// получателя даёт 32 нуля независимо от его приватного ключа, а соль
+    /// HKDF — это его адрес, публичный по определению. Значит AEAD-ключ
+    /// вычислим третьей стороной, и без гейта получатель принял бы такой
+    /// конверт как честно зашифрованный ему.
+    #[test]
+    fn observer_forged_envelope_on_a_low_order_point_is_refused() {
+        // Порядок 8, каноническая точка (тот же список, что у libsodium).
+        const LOW_ORDER: [u8; 32] = [
+            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f,
+            0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16,
+            0x5f, 0x49, 0xb8, 0x00,
+        ];
+        let recipient = PrivateIdentity::generate();
+
+        // Справка об исполнении: путь действительно вырожденный — DH
+        // получателя даёт нули, то есть у «атакующего» и у него один секрет.
+        let recipient_shared = recipient.diffie_hellman(&LOW_ORDER);
+        assert_eq!(
+            recipient_shared, [0u8; 32],
+            "сцена не та: точка не вырождает DH"
+        );
+
+        // Сборка атакующего: он знает только адрес получателя.
+        let observer_key = derive_key32(&[0u8; 32], &recipient.hash());
+        let forged_tail = aead::seal(SUITE, &observer_key, &LOW_ORDER, b"forged");
+        let mut forged = Vec::with_capacity(EPHEMERAL_PUB_LEN + forged_tail.len());
+        forged.extend_from_slice(&LOW_ORDER);
+        forged.extend_from_slice(&forged_tail);
+
+        // Контроль сцены: ключ атакующего = ключ, который вывел бы получатель.
+        assert_eq!(
+            *observer_key,
+            *derive_key32(&recipient_shared, &recipient.hash()),
+            "без гейта получатель вывел бы РОВНО этот ключ"
+        );
+        // Тот же контроль на уровне AEAD: конверт вскрывается ключом
+        // атакующего, то есть он валиден и не отвергается разбором.
+        assert_eq!(
+            aead::open(&observer_key, &LOW_ORDER, &forged[EPHEMERAL_PUB_LEN..]).unwrap(),
+            b"forged",
+        );
+
+        let err = decrypt(&recipient, &forged).unwrap_err();
+        assert!(
+            matches!(err, IdentityCryptoError::NonContributoryDh),
+            "вырожденный DH обязан отвергаться отдельной ошибкой, получено {err:?}"
+        );
+    }
+
+    /// Контрольная рука: честный конверт по тому же пути открывается — гейт
+    /// отвергает вырожденный DH, а не всё подряд.
+    #[test]
+    fn honest_envelope_still_opens_after_the_gate() {
+        let recipient = PrivateIdentity::generate();
+        let envelope = encrypt(&recipient.public(), b"honest");
+        assert_eq!(decrypt(&recipient, &envelope).unwrap(), b"honest");
     }
 }

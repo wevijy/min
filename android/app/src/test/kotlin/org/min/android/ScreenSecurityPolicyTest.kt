@@ -1,0 +1,81 @@
+package org.min.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * `APPLOCK-DOES-NOT-BLANK-RECENTS-SNAPSHOT`.
+ *
+ * Прежняя формула была `selfBlock || extraSecure` — замок в неё не входил, и
+ * последний экран висел в «Недавних» до гейта. Здесь зафиксировано, что
+ * замок закрывает снимок задачи на ОБОИХ API-ветках, и что цена (запрет
+ * собственных скриншотов) платится только там, где иначе никак.
+ */
+class ScreenSecurityPolicyTest {
+
+    private val api33 = 33
+    private val api29 = 29 // minSdk проекта
+
+    @Test
+    fun default_state_leaves_both_levers_off() {
+        val p = ScreenSecurityPolicy.decide(
+            selfBlock = false, extraSecure = false, appLockEnabled = false, sdkInt = api33,
+        )
+        assertEquals(ScreenSecurity(flagSecure = false, recentsSnapshot = true), p)
+    }
+
+    @Test
+    fun app_lock_blanks_the_task_snapshot_on_api33() {
+        // Именно эта комбинация и была дырой: замок включён, тоггл self-block
+        // выключен по умолчанию ⇒ раньше снимок разрешался.
+        val p = ScreenSecurityPolicy.decide(
+            selfBlock = false, extraSecure = false, appLockEnabled = true, sdkInt = api33,
+        )
+        assertFalse("снимок задачи обязан быть запрещён при включённом замке", p.recentsSnapshot)
+        assertFalse(
+            "но скриншоты САМОМУ пользователю на 33+ не запрещаем — есть точечный рычаг",
+            p.flagSecure,
+        )
+    }
+
+    @Test
+    fun below_api33_app_lock_pays_with_flag_secure() {
+        val p = ScreenSecurityPolicy.decide(
+            selfBlock = false, extraSecure = false, appLockEnabled = true, sdkInt = api29,
+        )
+        assertTrue("ниже 33 отдельного рычага нет — гасим окно целиком", p.flagSecure)
+        assertFalse(p.recentsSnapshot)
+    }
+
+    @Test
+    fun flag_secure_reasons_still_work_and_imply_no_snapshot() {
+        for (sdk in listOf(api29, api33)) {
+            val self = ScreenSecurityPolicy.decide(
+                selfBlock = true, extraSecure = false, appLockEnabled = false, sdkInt = sdk,
+            )
+            assertEquals(ScreenSecurity(flagSecure = true, recentsSnapshot = false), self)
+            val peer = ScreenSecurityPolicy.decide(
+                selfBlock = false, extraSecure = true, appLockEnabled = false, sdkInt = sdk,
+            )
+            assertEquals(ScreenSecurity(flagSecure = true, recentsSnapshot = false), peer)
+        }
+    }
+
+    @Test
+    fun no_combination_ever_allows_a_snapshot_while_the_lock_is_on() {
+        // Перечисляющая проверка, а не пример: счётчик рассмотренного = 8.
+        var considered = 0
+        for (self in listOf(false, true)) {
+            for (extra in listOf(false, true)) {
+                for (sdk in listOf(api29, api33)) {
+                    considered++
+                    val p = ScreenSecurityPolicy.decide(self, extra, appLockEnabled = true, sdkInt = sdk)
+                    assertFalse("self=$self extra=$extra sdk=$sdk", p.recentsSnapshot)
+                }
+            }
+        }
+        assertEquals(8, considered)
+    }
+}

@@ -10,15 +10,16 @@ attack surface, not an afterthought.
 
 > **Status: pre-release.** The protocol stack, the crypto, and the Android app
 > are implemented and covered by tests, but Min has **not** been through an
-> external security audit, has no published builds, and has not been validated
-> in the field. Do not rely on it where the consequence of a leak is serious.
+> external security audit, has no published builds (`git tag` carries no
+> release tag), and has not been validated in the field. Do not rely on it
+> where the consequence of a leak is serious.
 > See [Security](#security) and `docs/known-issues.md`.
 
 ## What works today
 
 | | |
 |---|---|
-| **Transports** | Bluetooth LE (advertise, GATT, fragmentation, mutual auth) · local Wi-Fi via multicast discovery · TCP |
+| **Transports** | Bluetooth LE (advertise, GATT, fragmentation, Ed25519 challenge/response auth) · local Wi-Fi via multicast discovery · TCP |
 | **Messaging** | 1:1 chats · MLS groups · broadcast channels · attachments, files, voice notes |
 | **Delivery** | Store-and-forward through propagation nodes when the recipient is offline · retry with backoff · per-message delivery state |
 | **Privacy** | Screenshot blocking · no-forward policy · read receipts off · typing indicators off · disappearing messages · per-chat blocking and mute |
@@ -122,8 +123,9 @@ Min has not been audited. The threat model that guided the design is in
 `docs/threat-model-and-defense-layers.md`, and the honest limits — what is
 protected, what is merely obscured, and what is visible to a network observer —
 are stated there rather than glossed over. Notable open items are tracked in
-`CONTINUITY.md`; for example, group metadata is currently distinguishable from
-one-to-one traffic by packet size alone.
+`CONTINUITY.md`; for example, a relay can tell group traffic from one-to-one
+traffic by the frame class in byte `[0]` — without key material and without
+measuring a length.
 
 To report a vulnerability, see `SECURITY.md`.
 

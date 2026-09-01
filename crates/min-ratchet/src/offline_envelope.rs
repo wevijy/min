@@ -207,6 +207,11 @@ pub fn open_offline_envelope(
     let outer = parse_offline_envelope(bytes)?;
     let ctx = offline_seal_context(&outer.dest_hash);
     let x_ss = me.diffie_hellman(&outer.eph_x25519_pub);
+    // `X25519-LOW-ORDER-UNCHECKED`: эфемерная точка отправителя пришла с
+    // провода вместе с конвертом.
+    if !min_identity::x25519_shared_is_contributory(&x_ss) {
+        return Err(RatchetError::DegenerateX25519);
+    }
     let key = offline_seal_recover_from_dh(recipient_mlkem_dk, &x_ss, &outer.mlkem_ct, &ctx)?;
     let aad = build_aad(&outer.eph_x25519_pub, &outer.mlkem_ct);
     let body = aead::open(&key, &aad, outer.aead_wire)
@@ -336,5 +341,40 @@ mod tests {
             parse_offline_envelope(&[PROPAGATION_ENVELOPE_PREFIX, OFFLINE_ENVELOPE_VER, 0, 0]),
             Err(RatchetError::OfflineEnvelope(_))
         ));
+    }
+    /// Каноническая малопорядковая точка Curve25519 (порядок 8) — тот же
+    /// список, что у libsodium. X25519 с ней даёт 32 нуля при ЛЮБОМ секрете.
+    const LOW_ORDER_X25519: [u8; 32] = [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
+        0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
+        0xb8, 0x00,
+    ];
+
+    /// `X25519-LOW-ORDER-UNCHECKED`: эфемерная точка конверта подменена на
+    /// малопорядковую ⇒ X25519-половина гибрида вырождается в нули, и её
+    /// вклад в ключ исчезает. Отвергаем ДО вывода ключа — отдельной ошибкой,
+    /// а не «tag не сошёлся»: причина здесь другая, и различать их нужно.
+    #[test]
+    fn degenerate_ephemeral_point_is_refused() {
+        let (id, dk, ek, x_pub, dh) = recipient();
+        let env = seal_offline_envelope(&dh, &x_pub, &ek, b"secret").expect("seal");
+        // Контрольная рука: нетронутый конверт на этой же сцене открывается.
+        open_offline_envelope(&id, &dk, &env).expect("честный конверт обязан открываться");
+
+        let mut forged = env.clone();
+        let eph_at = OFFLINE_ENVELOPE_HEADER_LEN - 32;
+        forged[eph_at..eph_at + 32].copy_from_slice(&LOW_ORDER_X25519);
+        // Справка об исполнении: сцена та — DH получателя действительно нулевой.
+        assert_eq!(
+            id.diffie_hellman(&LOW_ORDER_X25519),
+            [0u8; 32],
+            "точка не вырождает DH — тест меряет не то"
+        );
+
+        let err = open_offline_envelope(&id, &dk, &forged).unwrap_err();
+        assert!(
+            matches!(err, RatchetError::DegenerateX25519),
+            "ожидался DegenerateX25519, получено {err:?}"
+        );
     }
 }

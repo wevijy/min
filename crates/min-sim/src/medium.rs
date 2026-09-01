@@ -69,6 +69,7 @@ use rand::rngs::StdRng;
 use rand::Rng;
 use serde::Serialize;
 
+use crate::clock::VIRTUAL_CLOCK_TICK_US;
 use crate::net::{NodeId, PktMeta};
 use crate::trace::{PktClass, PktCtx};
 
@@ -120,9 +121,39 @@ impl MediumModel {
         cw.min(self.cw_max.max(self.cw_min.max(1)))
     }
 
+    /// Максимальная НАЧАЛЬНАЯ отсрочка, мкс: `(cw_min − 1) × slot_us`.
+    ///
+    /// Именно она отвечает за разъезд станций, стартовавших в один момент
+    /// виртуального времени: перед первой попыткой станция всегда отсиживает
+    /// случайное число слотов из `0..cw_min` (см. `SimNet::carrier_sense`).
+    pub fn max_initial_backoff_us(&self) -> u64 {
+        u64::from(self.contention_window(0).max(1) - 1).saturating_mul(self.slot_us)
+    }
+
+    /// `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: помещается ли ВСЁ начальное
+    /// окно конкуренции внутрь одного тика виртуальных часов
+    /// ([`VIRTUAL_CLOCK_TICK_US`]).
+    ///
+    /// `true` означает, что разъезд станций по слотам на этих часах
+    /// **непредставим**: сколько бы слотов ни было в окне, различимых моментов
+    /// старта остаётся два — «нулевой розыгрыш» и «тик»
+    /// (замер — `clock::tests::quantises_sub_millisecond_sleeps`). Коллизии и
+    /// [`MediumReport::collision_rate`] такого прогона — функция гранулярности
+    /// часов, а не модели CSMA, и цитировать их как замер нельзя.
+    ///
+    /// Развёртка по `slot_us` на `announce_storm.toml` (2026-08-31), которая
+    /// это и вскрыла: **9 мкс (шиппится) → 1192 коллизии (rate 0.2635)**,
+    /// 90 → **0**, 900 → 0, 9000 → 0 при неизменных кадрах 240/241 и эфире
+    /// 65/66 мс. Это обрыв, а не кривая — подпись квантования: вдесятеро более
+    /// широкое окно снижало бы коллизии примерно вдесятеро, а не до нуля.
+    pub fn contention_below_clock_tick(&self) -> bool {
+        self.max_initial_backoff_us() < VIRTUAL_CLOCK_TICK_US
+    }
+
     /// Длительность отсрочки на попытке `attempt`, мкс: случайное число
-    /// слотов из `0..cw`. RNG — общий сидированный поток [`crate::SimNet`],
-    /// поэтому отсрочки воспроизводимы.
+    /// слотов из `0..cw`. RNG — отдельный сидированный поток среды
+    /// [`crate::SimNet`] (`MEDIUM_SEED_SALT`), поэтому отсрочки воспроизводимы
+    /// и не пере-фазируют поток потерь канала.
     pub fn backoff_us(&self, attempt: u32, rng: &mut StdRng) -> u64 {
         let cw = self.contention_window(attempt);
         let slots = rng.gen_range(0..cw.max(1)) as u64;
@@ -250,9 +281,21 @@ pub(crate) struct RadioState {
     pub tx_frames: u64,
     /// Суммарное эфирное время собственных передач, мкс.
     pub tx_airtime_us: u64,
-    /// Эфирное время всего, что узел СЛЫШИТ (своё + соседей), мкс.
-    /// Это и есть занятость канала с точки зрения узла.
-    pub heard_airtime_us: u64,
+    /// Время, в течение которого узел СЛЫШАЛ эфир (своё + соседей), мкс —
+    /// **объединение** интервалов передач, а не их сумма.
+    ///
+    /// `SIM-BUSY-FRACTION-IS-A-SUM-NOT-A-UNION`: до 2026-09-01 здесь копилась
+    /// сумма `airtime_us`, поэтому перекрывающиеся передачи складывались, и
+    /// величина не была ограничена единицей. Подпись успела попасть в
+    /// публикацию — `tests/capacity_gate.rs` и `plans/net-rendezvous.md`
+    /// приводили **занятость 113%**, то есть арифметику метрики, а не
+    /// перегрузку эфира. Поле переименовано, а не «поправлено на месте»,
+    /// намеренно: у него изменился СМЫСЛ, и компилятор обязан привести к
+    /// каждому call-сайту.
+    pub heard_union_us: u64,
+    /// Момент, до которого эфир у узла уже учтён занятым, мкс — водораздел
+    /// объединения. См. [`RadioState::note_heard`].
+    pub heard_until_us: u64,
     /// Собственное эфирное время в разбивке по классу кадра. Считается
     /// здесь, а не по трейсу: трейс пишет строку на КАЖДОГО получателя, а
     /// эфир платится один раз на передачу — по трейсу доля служебного
@@ -275,11 +318,36 @@ pub(crate) struct RadioState {
     pub deferral_us: u64,
     /// Приёмов, погибших в коллизии (считается у получателя).
     pub collisions: u64,
-    /// Замеры глубины очереди в момент постановки кадра.
+    /// Замеры глубины очереди в момент постановки кадра — **только у тех
+    /// кадров, которые в очередь встали** (`QUEUE-DEPTH-SAMPLE-SATURATES`).
+    ///
+    /// Диапазон значения поэтому `[0, MediumModel::queue_depth)`: потолок
+    /// недостижим по построению. Прежняя редакция писала замер до отсечки
+    /// переполнения, и каждый отброшенный кадр добавлял замер, равный
+    /// потолку, — распределение описывало число отказов, а не занятость
+    /// очереди. Отказы считает [`RadioState::queue_drops`], предложенную
+    /// нагрузку — [`RadioState::offered_frames`]; здесь именно глубина.
     pub queue_depth_samples: Vec<u64>,
 }
 
 impl RadioState {
+    /// Учесть услышанную передачу `[start_us, end_us)` как ОБЪЕДИНЕНИЕ
+    /// с уже услышанным, а не как слагаемое.
+    ///
+    /// Точность держится на том, что передачи регистрируются в порядке
+    /// неубывания `start_us`: `SimNet::begin_transmission` берёт `start_us`
+    /// из монотонных виртуальных часов и вызывается из единственного потока
+    /// планирования. При нарушении этого порядка водораздел даст **занижение**
+    /// (интервал, начавшийся раньше уже учтённого конца, пропадёт целиком) —
+    /// сторожит `medium_tests::busy_fraction_unions_overlapping_transmissions`.
+    pub fn note_heard(&mut self, start_us: u64, end_us: u64) {
+        let start = start_us.max(self.heard_until_us);
+        if end_us > start {
+            self.heard_union_us += end_us - start;
+        }
+        self.heard_until_us = self.heard_until_us.max(end_us);
+    }
+
     /// Убрать завершившиеся приёмы. Вызывается перед проверкой перекрытия,
     /// чтобы список не рос неограниченно.
     pub fn prune_rx(&mut self, now_us: u64) {
@@ -326,14 +394,34 @@ pub struct MediumReport {
     /// Отброшено переполнением очереди.
     pub queue_drops: u64,
     /// Приёмов, погибших в коллизии.
+    ///
+    /// ⚠️ Читать только вместе с [`MediumReport::contention_below_clock_tick`]:
+    /// при `true` это число — артефакт гранулярности виртуальных часов.
     pub collisions: u64,
     /// `collisions / (collisions + доставленные приёмы)`.
+    ///
+    /// ⚠️ Та же оговорка, что у [`MediumReport::collisions`].
     pub collision_rate: f64,
+    /// `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: окно конкуренции этой
+    /// модели не представимо на виртуальных часах
+    /// ([`MediumModel::contention_below_clock_tick`]).
+    ///
+    /// Поле лежит в ОТЧЁТЕ, а не только в предупреждении раннера, ровно
+    /// потому, что предупреждение уже один раз никто не прочёл
+    /// (`SIM-RADIO-WITHOUT-MEDIUM`: четыре радио-сцены шли без `[medium]`, а
+    /// `run_scenario` кричал об этом в stderr на каждом прогоне). Здесь
+    /// недостоверность едет вместе с числом — в `summary.json`, — и молча
+    /// процитировать `collisions` уже нельзя.
+    pub contention_below_clock_tick: bool,
     /// Суммарное эфирное время всех передач, мс.
     pub airtime_ms: u64,
     /// Средняя по узлам доля времени, когда канал был занят (своё + соседей).
+    ///
+    /// Объединение интервалов, поэтому величина лежит в `[0, 1]`
+    /// (`SIM-BUSY-FRACTION-IS-A-SUM-NOT-A-UNION`). Прежняя редакция
+    /// складывала перекрывающиеся передачи и могла превысить единицу.
     pub busy_fraction_mean: f64,
-    /// Максимальная по узлам — узкое место сети.
+    /// Максимальная по узлам — узкое место сети. Та же оговорка.
     pub busy_fraction_max: f64,
     /// Суммарное ожидание свободного эфира, мс — цена конкуренции.
     pub deferral_ms: u64,
@@ -433,6 +521,31 @@ mod tests {
         );
     }
 
+    /// `SIM-BUSY-FRACTION-IS-A-SUM-NOT-A-UNION`: водораздел объединяет
+    /// интервалы и не считает один и тот же эфир дважды.
+    #[test]
+    fn note_heard_unions_intervals_instead_of_summing_them() {
+        let mut radio = RadioState::default();
+        radio.note_heard(0, 100);
+        assert_eq!(radio.heard_union_us, 100);
+        // Перекрытие: сумма дала бы 250, объединение даёт 200.
+        radio.note_heard(50, 200);
+        assert_eq!(
+            radio.heard_union_us, 200,
+            "перекрытие сложилось, а не слилось"
+        );
+        // Разрыв учитывается целиком.
+        radio.note_heard(300, 400);
+        assert_eq!(radio.heard_union_us, 300);
+        // Интервал внутри уже учтённого не добавляет ничего.
+        radio.note_heard(320, 380);
+        assert_eq!(radio.heard_union_us, 300);
+        // Примыкание встык — тоже целиком.
+        radio.note_heard(400, 450);
+        assert_eq!(radio.heard_union_us, 350);
+        assert_eq!(radio.heard_until_us, 450);
+    }
+
     #[test]
     fn reception_after_previous_ended_is_clean() {
         let mut radio = RadioState::default();
@@ -506,6 +619,75 @@ mod tests {
         // «треть эфира на визитки» цитировать можно, а «цену сообщения» нет.
         let announce = m.airtime_us(5_428);
         assert!(m.overhead_us * 20 < announce, "announce = {announce} мкс");
+    }
+
+    /// `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: пресет обязан САМ знать,
+    /// представимо ли его окно конкуренции на виртуальных часах.
+    ///
+    /// Предикат сторожит не «правильные числа», а публикацию: пока его не
+    /// было, `docs/sim-coverage-matrix.md` четыре месяца печатал
+    /// `announce_storm | коллизии | 24.3%` как свойство модели CSMA.
+    #[test]
+    fn only_wifi_adhoc_contention_falls_below_the_clock_tick() {
+        let wifi = MediumModel::preset_wifi_adhoc();
+        // cw_min = 16, slot_us = 9 ⇒ максимум 15 × 9 = 135 мкс из 1000.
+        assert_eq!(wifi.max_initial_backoff_us(), 135);
+        assert!(
+            wifi.contention_below_clock_tick(),
+            "всё окно wifi_adhoc ({} мкс) помещается в тик {VIRTUAL_CLOCK_TICK_US} мкс",
+            wifi.max_initial_backoff_us()
+        );
+
+        // Различающая сила: BLE и LoRa миллисекундную границу переходят, и их
+        // коллизии артефактом квантования не являются. Строка
+        // `announce_storm_lora | 0.0%` в матрице покрытия — верна.
+        for name in ["ble", "lora"] {
+            let m = MediumModel::preset_by_name(name).expect(name);
+            assert!(
+                !m.contention_below_clock_tick(),
+                "{name}: окно {} мкс обязано быть шире тика {VIRTUAL_CLOCK_TICK_US} мкс",
+                m.max_initial_backoff_us()
+            );
+        }
+        assert_eq!(MediumModel::preset_ble().max_initial_backoff_us(), 3 * 625);
+        assert_eq!(MediumModel::preset_lora().max_initial_backoff_us(), 10_000);
+    }
+
+    /// Порог предиката — ровно тик, и он проверяется с обеих сторон границы.
+    /// Без этой руки предикат мог бы вернуться константой и остаться зелёным
+    /// на тесте выше.
+    #[test]
+    fn contention_predicate_flips_exactly_at_the_clock_tick() {
+        // cw_min = 11 ⇒ максимум = 10 слотов, и тик делится на них нацело.
+        let base = MediumModel {
+            cw_min: 11,
+            cw_max: 11,
+            ..MediumModel::preset_wifi_adhoc()
+        };
+        // Ровно тик — уже представимо.
+        let at_tick = MediumModel {
+            slot_us: VIRTUAL_CLOCK_TICK_US / 10,
+            ..base
+        };
+        assert_eq!(at_tick.max_initial_backoff_us(), VIRTUAL_CLOCK_TICK_US);
+        assert!(!at_tick.contention_below_clock_tick());
+
+        let below = MediumModel {
+            slot_us: at_tick.slot_us - 1,
+            ..base
+        };
+        assert!(below.max_initial_backoff_us() < VIRTUAL_CLOCK_TICK_US);
+        assert!(below.contention_below_clock_tick());
+
+        // Вырожденное окно (`cw_min = 1`): отсрочка всегда 0, разъезда нет
+        // вовсе — и предикат обязан это признать, а не делить на ноль.
+        let degenerate = MediumModel {
+            cw_min: 1,
+            cw_max: 1,
+            ..base
+        };
+        assert_eq!(degenerate.max_initial_backoff_us(), 0);
+        assert!(degenerate.contention_below_clock_tick());
     }
 
     #[test]

@@ -15,20 +15,28 @@ pub mod tcp_client;
 pub mod tcp_server;
 pub mod transport;
 
+/// `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: мок-пара только под `test-support`
+/// (см. докблок `ble::mock`-объявления).
+#[cfg(any(test, feature = "test-support"))]
+pub use ble::{mock_ble_pair, mock_ble_pair_with_mtu, MockBlePair, MOCK_PEER_A, MOCK_PEER_B};
 pub use ble::{
-    mock_ble_pair, mock_ble_pair_with_mtu, start_ble_transport, BleInbound, BleOutbound,
-    BleRadioPort, BleTransportHandle, MockBlePair, DEFAULT_BLE_MTU, MOCK_PEER_A, MOCK_PEER_B,
+    start_ble_transport, BleInbound, BleOutbound, BleRadioPort, BleTransportHandle,
+    DEFAULT_BLE_MTU, MAX_BLE_MTU, MAX_BLE_PEERS, MIN_BLE_MTU,
 };
 pub use ifac::{
     apply_inbound, apply_outbound, derive_ifac_key, foreign_segment_frames_dropped,
     foreign_segment_frames_spoken, has_ifac_wrapped_bit, unwrap_inbound, wrap_outbound,
-    IfacContext, IFAC_SALT, IFAC_WRAPPED_BIT,
+    IfacContext, IFAC_MAX_FRAME_LEN, IFAC_SALT, IFAC_WRAPPED_BIT,
 };
 pub use iface::Iface;
 pub use multi::{MultiTransport, TunnelTable};
 pub use tcp_client::{
-    connect_persistent, send_announce, ClientError, ClientEvent, IncomingPacket, TcpAnnounceClient,
-    TcpClientHandle, TcpClientSendError, TcpClientSender, PREAUTH_FRAG_MARKER,
+    connect_persistent, note_parse_failure, parse_failures, parse_failures_spoken, send_announce,
+    try_parse_packet, ClientError, ClientEvent, IncomingPacket, ParseFailure, TcpAnnounceClient,
+    TcpClientHandle, TcpClientSendError, TcpClientSender, PARSE_FAILURE_KINDS, PREAUTH_FRAG_MARKER,
 };
-pub use tcp_server::{serve, SendError, ServerEvent, ServerHandle, ServerSender};
+pub use tcp_server::{
+    events_dropped_on_full, events_dropped_spoken, serve, SendError, ServerEvent, ServerHandle,
+    ServerSender, MAX_TCP_PEERS, PEER_IDLE_TIMEOUT,
+};
 pub use transport::{Transport, TransportAddr, TransportEvent, SEND_ENQUEUE_TIMEOUT};

@@ -7,6 +7,13 @@ license.workspace = true
 publish.workspace = true
 authors.workspace = true
 
+[features]
+# `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: `ble::mock` (мок-пара BLE-handle'ов с
+# фиксированными identity-хешами) собирается только под этой фичей. Включают её
+# dev-зависимости тех крейтов, чьи интеграционные тесты мок используют, —
+# релизная библиотека этой поверхности не несёт.
+test-support = []
+
 [dependencies]
 min-identity = { path = "../min-identity" }
 min-packet = { path = "../min-packet" }
@@ -24,6 +31,11 @@ if-addrs = { version = "0.15.0", features = ["link-local"] }
 [dev-dependencies]
 hex = { workspace = true }
 serde_json = "1"
+# `test-util` — только ради виртуальных часов в `tests/tcp_server_limits.rs`:
+# рука на `PEER_IDLE_TIMEOUT` (720 с) в реальном времени стоила бы 12 минут.
+# Новых крейтов не появляется, `Cargo.lock` не меняется — та же фича уже
+# включена у `min-node` и `min-sim`.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

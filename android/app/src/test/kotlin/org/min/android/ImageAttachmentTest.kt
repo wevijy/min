@@ -55,6 +55,52 @@ class ImageAttachmentTest {
         assertTrue(ImageAttachment.sampleSizeFor(1, 1, 1024) >= 1)
     }
 
+    // ── INBOUND-IMAGE-DECODE-NO-PIXEL-CAP ────────────────────────────────
+
+    @Test
+    fun inbound_sample_size_guarantees_the_frame_fits_under_the_cap() {
+        // Именно ГАРАНТИРУЕТ — в отличие от `sampleSizeFor`, который
+        // останавливается, пока кадр ещё не меньше потолка. Перечисляем
+        // заголовки, включая заведомо крафченый; счётчик рассмотренного = 6.
+        val headers = listOf(
+            1 to 1,
+            1024 to 768,
+            4032 to 3024,
+            8192 to 6144,
+            40_000 to 40_000, // 208-байтовый PNG может объявить и такое
+            Int.MAX_VALUE to 1,
+        )
+        var considered = 0
+        for ((w, h) in headers) {
+            considered++
+            val sample = ImageAttachment.inboundSampleSize(w, h, ImageAttachment.MAX_INBOUND_EDGE)
+            assertTrue("sample должен быть степенью двойки: $sample", sample > 0 && sample and (sample - 1) == 0)
+            val longEdge = maxOf(w, h) / sample
+            assertTrue(
+                "кадр ${w}x$h при sample=$sample даёт длинную сторону $longEdge > потолка",
+                longEdge <= ImageAttachment.MAX_INBOUND_EDGE,
+            )
+        }
+        assertEquals(6, considered)
+    }
+
+    @Test
+    fun inbound_sample_size_does_not_shrink_what_already_fits() {
+        assertEquals(1, ImageAttachment.inboundSampleSize(1024, 768, 1024))
+        assertEquals(1, ImageAttachment.inboundSampleSize(16, 16, 1024))
+        // 1025 уже не влезает — ровно один шаг вниз.
+        assertEquals(2, ImageAttachment.inboundSampleSize(1025, 10, 1024))
+    }
+
+    @Test
+    fun inbound_cap_bounds_the_allocation_of_a_crafted_header() {
+        // Крафченый заголовок 40000×40000 обещал декодеру 1.6 Гпикселя
+        // (6.4 ГБ в ARGB_8888). После потолка — не больше 4 МиБ.
+        val sample = ImageAttachment.inboundSampleSize(40_000, 40_000, ImageAttachment.MAX_INBOUND_EDGE)
+        val pixels = (40_000L / sample) * (40_000L / sample)
+        assertTrue("пикселей после даунсэмпла: $pixels", pixels <= 1024L * 1024L)
+    }
+
     // ── Формат по сигнатуре ──────────────────────────────────────────────
 
     @Test

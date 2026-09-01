@@ -43,14 +43,18 @@ class ContactStore(private val prefs: ContactPrefs) {
      */
     fun cachedName(hash: String): String? = prefs.getString(cachedNameKey(hash))
 
-    /** Сохранить/очистить cached announce-имя (blank/null — удалить). */
+    /**
+     * Сохранить/очистить cached announce-имя (blank/null — удалить).
+     *
+     * `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`: запись была безусловной, а
+     * зовётся она из редьюсера на **каждый** входящий announce, темп которых
+     * задаёт сеть. Каждая — это GCM-seal под Keystore-ключом плюс коммит
+     * prefs, и почти всегда тем же значением. Сравнение перед записью снимает
+     * темп; сама запись остаётся ровно там, где значение действительно
+     * поменялось.
+     */
     fun setCachedName(hash: String, name: String?) {
-        val trimmed = name?.trim()
-        if (trimmed.isNullOrEmpty()) {
-            prefs.remove(cachedNameKey(hash))
-        } else {
-            prefs.putString(cachedNameKey(hash), trimmed)
-        }
+        setIfChanged(cachedNameKey(hash), name?.trim())
     }
 
     /**
@@ -61,13 +65,27 @@ class ContactStore(private val prefs: ContactPrefs) {
      */
     fun cachedStatus(hash: String): String? = prefs.getString(cachedStatusKey(hash))
 
-    /** Сохранить/очистить cached announce-статус (blank/null — удалить). */
+    /**
+     * Сохранить/очистить cached announce-статус (blank/null — удалить).
+     * Сравнение перед записью — см. [setCachedName].
+     */
     fun setCachedStatus(hash: String, status: String?) {
-        val trimmed = status?.trim()
-        if (trimmed.isNullOrEmpty()) {
-            prefs.remove(cachedStatusKey(hash))
-        } else {
-            prefs.putString(cachedStatusKey(hash), trimmed)
+        setIfChanged(cachedStatusKey(hash), status?.trim())
+    }
+
+    /**
+     * Записать значение, только если оно отличается от лежащего.
+     *
+     * Чтение стоит один unseal, запись — seal плюс коммит; на пути, который
+     * дёргает сеть, разница между «всегда две записи» и «обычно два чтения»
+     * и есть лечение `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`.
+     */
+    private fun setIfChanged(key: String, value: String?) {
+        val current = prefs.getString(key)
+        if (value.isNullOrEmpty()) {
+            if (current != null) prefs.remove(key)
+        } else if (current != value) {
+            prefs.putString(key, value)
         }
     }
 

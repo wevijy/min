@@ -52,6 +52,7 @@ use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
 use min_store::roster_invite;
 use min_transport::{
     start_ble_transport, BleInbound, BleRadioPort, Iface, MultiTransport, TransportAddr,
+    MAX_BLE_MTU, MIN_BLE_MTU,
 };
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
@@ -135,25 +136,37 @@ fn seed_file_path(config_dir: &std::path::Path, name: &str) -> Result<PathBuf, F
 /// SEC-13: одноразовая миграция `{name}.identity`/`{name}.seed` → hashed.
 /// Атомарный rename (одна ФС → одна inode); если нового файла нет и
 /// legacy есть — переименовать. Безопасно при отсутствии legacy.
+///
+/// `FFI-SEC13-NAME-LEAKS-TO-LOG`: в логе печатается ТОЛЬКО hashed-стем.
+/// Прежнее поле `from = %legacy_id.display()` несло `{name}.{ext}`, то есть
+/// возвращало в logcat ровно то человекочитаемое имя, ради убирания которого
+/// SEC-13 и делался. Тот же класс уже осознан в `min-node` («app_data несёт
+/// display-name (PII) — логируем только длину»).
 fn migrate_legacy_pair_if_needed(config_dir: &std::path::Path, name: &str) -> Result<(), FfiError> {
     let io = |e: std::io::Error| FfiError::Io(e.to_string());
     let new_id = identity_file_path(config_dir, name)?;
     let new_seed = seed_file_path(config_dir, name)?;
     let legacy_id = config_dir.join(format!("{name}.{IDENTITY_EXT}"));
     let legacy_seed = config_dir.join(format!("{name}.{SEED_EXT}"));
+    // Стем один на пару файлов и уже не содержит имени; берём его из
+    // готового пути, чтобы не читать salt-файл ещё раз.
+    let stem = new_id
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if !new_id.exists() && legacy_id.exists() {
         std::fs::rename(&legacy_id, &new_id).map_err(io)?;
         tracing::info!(
-            from = %legacy_id.display(),
-            to = %new_id.display(),
+            stem = %stem,
+            ext = IDENTITY_EXT,
             "SEC-13: migrated legacy identity filename → hashed stem"
         );
     }
     if !new_seed.exists() && legacy_seed.exists() {
         std::fs::rename(&legacy_seed, &new_seed).map_err(io)?;
         tracing::info!(
-            from = %legacy_seed.display(),
-            to = %new_seed.display(),
+            stem = %stem,
+            ext = SEED_EXT,
             "SEC-13: migrated legacy seed filename → hashed stem"
         );
     }
@@ -188,6 +201,12 @@ pub enum FfiError {
     /// или `status_kind == Failed && reason.startsWith("NoPath")`.
     #[error("no path to destination")]
     NoPath,
+    /// SEC-9 `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: `lock_dek()`
+    /// стёр device-DEK, а операция требует sealed-доступа к `messages.db`.
+    /// Отличается от «DEK не задан вовсе» (legacy plaintext), где вызов
+    /// проходит. Kotlin-сторона трактует это как «нужен re-unlock».
+    #[error("device DEK is locked")]
+    DekLocked,
 }
 
 impl From<StorageError> for FfiError {
@@ -403,6 +422,18 @@ fn backup_bundle_encode(
     db: &[u8],
 ) -> Result<Vec<u8>, FfiError> {
     let name_b = name.as_bytes();
+    // `BACKUP-NAME-LEN-ASYMMETRIC-EXPORT`: потолок `BACKUP_NAME_MAX` стоял
+    // ТОЛЬКО в decode (`:491`, `:535`), а `validate_identity_name` длину не
+    // смотрит вовсе. 257…65535 давали бандл, который отвергал собственный
+    // импорт; с 65536 `name_b.len() as u16` молча усекался и граница
+    // «имя/БД» внутри бандла уезжала. Для мессенджера, где backup —
+    // единственный путь восстановления identity, это тихая потеря аккаунта.
+    if name_b.len() > BACKUP_NAME_MAX {
+        return Err(FfiError::InvalidArgument(format!(
+            "backup bundle name too long ({} > {BACKUP_NAME_MAX})",
+            name_b.len()
+        )));
+    }
     match entropy.len() {
         mnemonic::ENTROPY_LEN => {
             let mut out = Vec::with_capacity(BACKUP_BUNDLE_HEAD_V1 + name_b.len() + db.len());
@@ -708,7 +739,9 @@ pub struct IdentityInfo {
 }
 
 /// SEC-BLE: публичные ключи identity, раздельно. Нужны Kotlin-стороне
-/// `BleRadioManager` для challenge/response handshake (mutual-auth):
+/// `BleRadioManager` для challenge/response handshake. Проверка
+/// **односторонняя**: central челленджит peripheral, обратного челленджа нет
+/// (`SEC-BLE-SYMMETRIC-AUTH`) — слово «mutual» здесь стояло неверно.
 /// `ed25519_pub` идёт в AUTH_RESPONSE payload (peripheral), а получатель
 /// (central) пересчитывает `SHA256(x25519_pub || ed25519_pub)[:16]` для
 /// сверки с identity-hash, объявленным в Identity-char. Без X25519 нельзя
@@ -2123,6 +2156,23 @@ struct RunState {
     commands_tx: mpsc::Sender<CoreCommand>,
 }
 
+/// SEC-9 состояние device-DEK. Не FFI-тип (внутренний): наружу разница
+/// видна как `Ok`/[`FfiError::DekLocked`].
+///
+/// `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: `Option<Zeroizing<[u8;32]>>`
+/// не различал два разных `None` — «DEK никогда не задавали» (legacy
+/// plaintext at-rest, законный режим) и «DEK стёрт `lock_dek()`». Оба уходили
+/// в `Store::open(path, None)`, то есть в passthrough, и залоченное
+/// приложение писало имена/тела в SQLite открытым текстом.
+enum DekState {
+    /// `NodeApi::new(_, None)` — legacy plaintext at-rest.
+    Absent,
+    /// Ключ в RAM.
+    Unlocked(Zeroizing<[u8; 32]>),
+    /// `lock_dek()` сработал; до `unlock_dek()` sealed-доступ закрыт.
+    Locked,
+}
+
 #[derive(uniffi::Object)]
 pub struct NodeApi {
     config_dir: PathBuf,
@@ -2136,7 +2186,11 @@ pub struct NodeApi {
     /// стирает), `unlock_dek()` восстанавливает. Bundle SEC-4-cleanup #2:
     /// поле было `Option<[u8;32]>` (зануление только в `Drop`); теперь
     /// Zeroizing-managed между lock/unlock циклами.
-    dek: std::sync::Mutex<Option<Zeroizing<[u8; 32]>>>,
+    ///
+    /// `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: тип — [`DekState`], а не
+    /// `Option`, потому что `None` сливал «DEK не задан» и «DEK заблокирован»,
+    /// а `Store::open(path, None)` на обоих открывал БД в passthrough.
+    dek: std::sync::Mutex<DekState>,
     /// Tokio runtime для spawn'а node_loop'а. В `Option` — для
     /// `shutdown_background()` в `Drop`.
     runtime: std::sync::Mutex<Option<Runtime>>,
@@ -2167,11 +2221,72 @@ pub struct NodeApi {
     metrics: Arc<Metrics>,
 }
 
+/// Дефолт-фильтр logcat-слоя для dev-сборки (`debug_assertions` включены).
+/// FT-net bug-1 diagnostics: discovery-логи `min_transport`
+/// (`"discovery started"` с ifname/mcast-адресом, `"peer alive"`) нужны в
+/// `adb logcat -s min` при 2-device проверке «устройства не видят друг друга».
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const ANDROID_LOG_FILTER_DEV: &str = "info,min_transport=debug,min_node=debug";
+
+/// Дефолт-фильтр logcat-слоя для release-сборки.
+///
+/// `FFI-RELEASE-LOGS-TO-LOGCAT`: прежде [`ANDROID_LOG_FILTER_DEV`] ставился
+/// безусловно, и релизная сборка сыпала в logcat `source_hash`/`link_id` на
+/// уровне `info`. `MinApp.onCreate` обещает «ноль логов в logcat» — обещание
+/// держал только Timber (Kotlin), Rust-половина его нарушала. `RUST_LOG`
+/// по-прежнему переопределяет (на устройстве не задаётся, в эмуляторе — да).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const ANDROID_LOG_FILTER_RELEASE: &str = "off";
+
+/// Какой из двух дефолтов взять. Вынесено в функцию от булева входа, чтобы
+/// **обе** ветки проверялись хост-тестом: `cfg!(debug_assertions)` под
+/// `cargo test` всегда true, и inline-`if` был бы непроверяем.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn android_log_filter_default(debug_build: bool) -> &'static str {
+    if debug_build {
+        ANDROID_LOG_FILTER_DEV
+    } else {
+        ANDROID_LOG_FILTER_RELEASE
+    }
+}
+
+#[cfg(test)]
+mod logcat_filter_tests {
+    use super::*;
+
+    /// `FFI-RELEASE-LOGS-TO-LOGCAT`: release-сборка не сажает в logcat ни
+    /// одного уровня. Обе ветки проверяются явно — `cfg!(debug_assertions)`
+    /// под `cargo test` всегда `true`, поэтому inline-`if` в
+    /// `init_android_tracing` был бы непроверяем ни одним хост-тестом.
+    #[test]
+    fn release_default_filter_is_off() {
+        assert_eq!(
+            android_log_filter_default(false),
+            "off",
+            "release-дефолт обязан глушить logcat целиком"
+        );
+    }
+
+    /// Контроль сцены: dev-ветка НЕ глушится — иначе тест выше проходил бы
+    /// на константе, одинаковой для обеих сборок.
+    #[test]
+    fn dev_default_filter_keeps_discovery_diagnostics() {
+        let dev = android_log_filter_default(true);
+        assert!(
+            dev.contains("min_transport=debug") && dev.contains("min_node=debug"),
+            "dev-дефолт потерял discovery-диагностику: {dev}"
+        );
+        assert_ne!(
+            dev,
+            android_log_filter_default(false),
+            "ветки обязаны различаться"
+        );
+    }
+}
+
 /// FT-net bug-1 diagnostics: один раз направляем `tracing` → Android logcat
-/// (tag `min`), чтобы discovery-логи `min_transport` (`"discovery started"` с
-/// ifname/mcast-адресом, `"peer alive"`) были видны в `adb logcat -s min` при
-/// 2-device проверке «устройства не видят друг друга». Дефолт-фильтр
-/// `info,min_transport=debug,min_node=debug`; переопределяется `RUST_LOG`.
+/// (tag `min`). Дефолт-фильтр — [`android_log_filter_default`]
+/// (release: `off`); переопределяется `RUST_LOG`.
 /// minSdk 26 ⇒ `paranoid-android` без `api-30` (базовый `__android_log_write`).
 #[cfg(target_os = "android")]
 fn init_android_tracing() {
@@ -2180,7 +2295,7 @@ fn init_android_tracing() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            tracing_subscriber::EnvFilter::new("info,min_transport=debug,min_node=debug")
+            tracing_subscriber::EnvFilter::new(android_log_filter_default(cfg!(debug_assertions)))
         });
         let layer = paranoid_android::layer("min")
             .with_ansi(false)
@@ -2237,7 +2352,10 @@ impl NodeApi {
             .map_err(|e| FfiError::Transport(format!("failed to create tokio runtime: {e}")))?;
         Ok(Arc::new(Self {
             config_dir: PathBuf::from(config_dir),
-            dek: std::sync::Mutex::new(dek.map(Zeroizing::new)),
+            dek: std::sync::Mutex::new(match dek {
+                Some(d) => DekState::Unlocked(Zeroizing::new(d)),
+                None => DekState::Absent,
+            }),
             runtime: std::sync::Mutex::new(Some(runtime)),
             state: Mutex::new(None),
             events_rx: Mutex::new(None),
@@ -2381,9 +2499,9 @@ impl NodeApi {
                 "{name}: no recoverable mnemonic (legacy/imported identity)"
             )));
         }
-        // SEC-9: dek_copy() — короткий Mutex lock.
+        // SEC-9: dek_unlocked() — короткий Mutex lock; locked ⇒ DekLocked.
         let dek = self
-            .dek_copy()
+            .dek_unlocked()?
             .ok_or_else(|| FfiError::Identity("sealed mnemonic, но DEK не предоставлен".into()))?;
         let buf = std::fs::read(&path).map_err(|e| FfiError::Io(e.to_string()))?;
         let entropy_bytes = at_rest::unseal(&buf, &dek, MNEMONIC_AT_REST_DOMAIN)?;
@@ -2758,7 +2876,7 @@ impl NodeApi {
         // (PrivateIdentity, Store, RosterRow), затем `.await`.
         let id_path = self.identity_path(&identity)?;
         let store_path = self.store_path(&identity)?;
-        let dek = self.dek_copy();
+        let dek = self.dek_unlocked()?;
         let roster_id_hex_err = roster_id_hex.clone();
         let (priv_id, store, row) = tokio::task::spawn_blocking(move || {
             let priv_id = Self::read_identity_with_dek(&id_path, dek)?;
@@ -3037,7 +3155,7 @@ impl NodeApi {
         }
         let me = self.saved_dest_hash(&identity)?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let send_id = format!("note-{}", generate_send_id());
         let now_ms = std::time::SystemTime::now()
@@ -3055,7 +3173,7 @@ impl NodeApi {
     /// `status = 'local'` стоит в самом DELETE, а не здесь).
     pub fn saved_delete(&self, identity: String, send_id: String) -> Result<bool, FfiError> {
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         store
             .outbox_delete_local(&send_id)
@@ -3120,7 +3238,7 @@ impl NodeApi {
     /// `peer_hash_hex`. Пустой/несуществующий store → `Ok(vec![])`.
     pub fn history(&self, identity: String, limit: u32) -> Result<Vec<HistoryItem>, FfiError> {
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let n = limit as usize;
         let mut items: Vec<HistoryItem> = Vec::new();
@@ -3216,7 +3334,7 @@ impl NodeApi {
         limit: u32,
     ) -> Result<Vec<SearchHit>, FfiError> {
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let hits = store
             .search_messages(&query, limit as usize)
@@ -3248,7 +3366,7 @@ impl NodeApi {
     ) -> Result<Vec<SearchHit>, FfiError> {
         let peer = parse_dest_hash(&peer_hash_hex)?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let hits = store
             .search_messages_in_chat(peer, &query, limit as usize)
@@ -3279,7 +3397,7 @@ impl NodeApi {
     ) -> Result<Option<AttachmentBlob>, FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let row = if mine {
             store.outbox_get_attachment(peer_hash, lxmf_ts_f64)
@@ -3311,7 +3429,7 @@ impl NodeApi {
         let group_id = hex::decode(&group_id_hex)
             .map_err(|e| FfiError::InvalidArgument(format!("group_id hex: {e}")))?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let entries = store
             .group_history(&group_id, limit as i64)
@@ -4021,7 +4139,7 @@ impl NodeApi {
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_copy())
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let cursor = store
             .inbox_max_lxmf_timestamp(peer_hash)
@@ -4479,9 +4597,10 @@ impl NodeApi {
     /// зашифрованы.
     pub async fn lock_dek(&self) -> Result<(), FfiError> {
         // Сначала обнуляем FFI-side копию (sync), чтобы любой будущий
-        // dek_copy() читал None. Mutex lock короткий.
+        // dek_unlocked() отдавал DekLocked. Mutex lock короткий; замена
+        // на `Locked` дропает `Zeroizing` ⇒ ключ стёрт.
         if let Ok(mut guard) = self.dek.lock() {
-            let _ = guard.take();
+            *guard = DekState::Locked;
         }
         // Затем сигналим live node_loop'у (если запущен). NotRunning =
         // best-effort: caller всё равно хотел lock — heap-копия уже стёрта.
@@ -4512,7 +4631,7 @@ impl NodeApi {
         // Сначала восстанавливаем FFI-side копию (sync), чтобы dek_copy()
         // вернул Some.
         if let Ok(mut guard) = self.dek.lock() {
-            *guard = Some(Zeroizing::new(dek_arr));
+            *guard = DekState::Unlocked(Zeroizing::new(dek_arr));
         }
         // Затем сигналим live node_loop'у. NotRunning = best-effort.
         // PROD-FFI-DROP-PATHS: reliable `send().await`, НЕ `try_send` — потеря
@@ -4615,6 +4734,7 @@ impl NodeApi {
     /// принимает 16B первым пакетом — см. design-doc §3).
     pub async fn ble_peer_connected(&self, peer_id: Vec<u8>, mtu: u16) -> Result<(), FfiError> {
         let peer = ble_peer_id(&peer_id)?;
+        let mtu = ble_mtu(mtu)?;
         self.push_ble_inbound(BleInbound::PeerConnected { peer, mtu })
             .await
     }
@@ -4831,8 +4951,9 @@ impl NodeApi {
         id: &PrivateIdentity,
         force: bool,
     ) -> Result<(), FfiError> {
-        // SEC-9: dek_copy() читает Mutex'д значение под коротким lock'ом.
-        match self.dek_copy() {
+        // SEC-9: dek_unlocked() читает Mutex'д значение под коротким lock'ом.
+        // `Locked` ⇒ отказ, а НЕ ветка `None` (plaintext-запись ключа).
+        match self.dek_unlocked()? {
             Some(dek) => {
                 if path.exists() && !force {
                     return Err(FfiError::AlreadyExists(path.display().to_string()));
@@ -4901,8 +5022,9 @@ impl NodeApi {
     /// at-rest-домен `MNEMONIC_AT_REST_DOMAIN`). Без DEK — no-op (честно:
     /// plaintext entropy at-rest недопустим; мнемоника отдана лишь на create).
     fn write_sealed_entropy(&self, name: &str, phrase: &str, force: bool) -> Result<(), FfiError> {
-        // SEC-9: dek_copy() — короткий Mutex lock.
-        let Some(dek) = self.dek_copy() else {
+        // SEC-9: dek_unlocked() — короткий Mutex lock; `Locked` ⇒ отказ,
+        // а НЕ тихий no-op ветки `None`.
+        let Some(dek) = self.dek_unlocked()? else {
             return Ok(());
         };
         let path = self.seed_path(name)?;
@@ -4915,7 +5037,23 @@ impl NodeApi {
         Self::atomic_write_0600(&path, &blob)
     }
 
+    /// Путь к `messages.db` идентичности `name`.
+    ///
+    /// `FFI-OPEN-STORE-CREATES-ON-READ`: метод не звал `validate_identity_name`
+    /// (в отличие от `identity_file_path`/`seed_file_path`) и безусловно делал
+    /// `create_dir_all` ⇒ любой ЧИТАЮЩИЙ FFI-вызов с опечаткой в имени молча
+    /// заводил каталог и полную пустую БД со всеми миграциями. Валидация на
+    /// боевом пути происходила случайно — через `prepare_node`, который зовёт
+    /// `identity_path` раньше; 17 сайтов через `open_store` не звали вовсе.
+    /// Без валидации `history("../evil")` создавал каталог и БД **вне**
+    /// `config_dir`.
+    ///
+    /// ⚠️ Остаток: валидное, но незнакомое имя (опечатка `alcie`) по-прежнему
+    /// заводит пустой стор — контракт «несуществующий store → `Ok(vec![])`»
+    /// заморожен `ffi_lifecycle::history_empty_when_no_store` и меняет
+    /// поведение 17 FFI-методов вместе с Kotlin-стороной.
     fn store_path(&self, name: &str) -> Result<PathBuf, FfiError> {
+        validate_identity_name(name)?;
         let dir = self.config_dir.join(name);
         std::fs::create_dir_all(&dir).map_err(|e| FfiError::Io(e.to_string()))?;
         Ok(dir.join("messages.db"))
@@ -4926,7 +5064,8 @@ impl NodeApi {
     /// собственный Store внутри `min_node::NodeContext`.
     fn open_store(&self, identity: &str) -> Result<min_store::Store, FfiError> {
         let path = self.store_path(identity)?;
-        min_store::Store::open(&path, self.dek_copy()).map_err(|e| FfiError::Store(e.to_string()))
+        min_store::Store::open(&path, self.dek_unlocked()?)
+            .map_err(|e| FfiError::Store(e.to_string()))
     }
 
     /// Загрузить `config.toml` из `<config_dir>/config.toml`. Отсутствие
@@ -4987,7 +5126,7 @@ impl NodeApi {
         }
         let store_path = self.store_path(identity)?;
         let config_path = self.config_dir.join("config.toml");
-        let dek = self.dek_copy();
+        let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             let me = Self::read_identity_with_dek(&id_path, dek)?;
             let store = min_store::Store::open(&store_path, dek)
@@ -5002,10 +5141,37 @@ impl NodeApi {
     /// SEC-9: получить байт-копию текущего DEK для передачи в
     /// `min_store::Store::open` (сигнатура `Option<[u8; 32]>` by value).
     /// Mutex держится коротко — копия делается под lock'ом, lock сразу
-    /// отпускается. Если `lock_dek()` уже сработал → `None`, FFI-sync
-    /// Store открывается без DEK (passthrough mode без heap-residency).
+    /// отпускается. Если `lock_dek()` уже сработал → `None`.
+    ///
+    /// Зовётся ТОЛЬКО с fail-closed путей, где `None` уже означает отказ
+    /// (`read_identity_with_dek`, `identity_mnemonic`: sealed-файл без DEK →
+    /// `Err`). Там, где `None` означает «работать в открытую», нужен
+    /// [`Self::dek_unlocked`].
     fn dek_copy(&self) -> Option<[u8; 32]> {
-        self.dek.lock().ok().and_then(|g| g.as_deref().copied())
+        match self.dek.lock() {
+            Ok(g) => match &*g {
+                DekState::Unlocked(k) => Some(**k),
+                DekState::Absent | DekState::Locked => None,
+            },
+            Err(_) => None,
+        }
+    }
+
+    /// SEC-9 `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: DEK для операций,
+    /// где `None` означает «passthrough / открытым текстом» — прежде всего
+    /// `min_store::Store::open`. Различает законный legacy-режим
+    /// (`Absent` → `Ok(None)`) и стёртый ключ (`Locked` → `Err`), которые
+    /// `dek_copy()` сливал в один `None`.
+    fn dek_unlocked(&self) -> Result<Option<[u8; 32]>, FfiError> {
+        match self.dek.lock() {
+            Ok(g) => match &*g {
+                DekState::Unlocked(k) => Ok(Some(**k)),
+                DekState::Absent => Ok(None),
+                DekState::Locked => Err(FfiError::DekLocked),
+            },
+            // Poison'нутый mutex = состояние DEK неизвестно ⇒ fail-closed.
+            Err(_) => Err(FfiError::DekLocked),
+        }
     }
 
     fn runtime_handle(&self) -> Result<tokio::runtime::Handle, FfiError> {
@@ -5025,11 +5191,11 @@ impl Drop for NodeApi {
         // IDEXPORT #1 (advisor #4): DEK зануляется при drop — иначе
         // «zeroize DEK in-memory» при logout = ложь. S3 resettable-holder
         // дропает Arc<NodeApi> на logout → этот Drop стирает ключ.
-        // SEC-9: поле теперь Mutex<Option<Zeroizing<[u8;32]>>> — Drop
-        // Zeroizing'а сам зануляет; явный `.take()` гарантирует выполнение
+        // SEC-9: поле теперь Mutex<DekState> — Drop Zeroizing'а сам
+        // зануляет; явная замена на `Locked` гарантирует выполнение
         // даже если Mutex poison'нут (best-effort).
         if let Ok(mut guard) = self.dek.lock() {
-            let _ = guard.take();
+            *guard = DekState::Locked;
         }
         // shutdown_background: если NodeApi дроп'нут из tokio context (Kotlin
         // coroutine), обычный Runtime::drop паникует. background-вариант
@@ -5099,6 +5265,27 @@ fn ble_peer_id(bytes: &[u8]) -> Result<[u8; ADDRESS_LEN], FfiError> {
     let mut out = [0u8; ADDRESS_LEN];
     out.copy_from_slice(bytes);
     Ok(out)
+}
+
+/// `BLE-FFI-MTU-UNVALIDATED-PANIC-ABORT`: валидировать GATT-MTU, пришедший
+/// от Kotlin-радио.
+///
+/// Место стража здесь, а не «где-нибудь». MTU уходит в карту `peers` и оттуда —
+/// в `BleFragmenter::new`, который на `mtu <= HEADER_SIZE` **паникует**
+/// (документированный инвариант, не runtime-вход), а в release-профиле стоит
+/// `panic = "abort"` — то есть непроверенное число с этой границы роняло бы
+/// процесс целиком. Kotlin-плечо своё значение зажимает
+/// (`BleRadioManager.negotiatedMtu`/`onMtuChanged` → `coerceIn(MIN_MTU, MAX_MTU)`),
+/// но валидация, живущая только на дальней половине шва, не валидация:
+/// экспортированный `ble_peer_connected` зовут снаружи Kotlin'а те же тесты и
+/// любой будущий клиент FFI.
+fn ble_mtu(mtu: u16) -> Result<u16, FfiError> {
+    if !(MIN_BLE_MTU..=MAX_BLE_MTU).contains(&mtu) {
+        return Err(FfiError::InvalidArgument(format!(
+            "ble mtu must be {MIN_BLE_MTU}..={MAX_BLE_MTU}, got {mtu}"
+        )));
+    }
+    Ok(mtu)
 }
 
 /// Сгенерировать псевдо-уникальный `send_id`. Не криптостойкий — нужна лишь

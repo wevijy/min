@@ -6,14 +6,22 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** In-memory [ContactPrefs] для plain-JVM теста (в app — SharedPreferences). */
+/**
+ * In-memory [ContactPrefs] для plain-JVM теста (в app — SharedPreferences).
+ * Счётчики записей нужны `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`: там чинится
+ * не значение, а ЧИСЛО обращений (каждое = GCM-seal + коммит prefs).
+ */
 private class FakePrefs : ContactPrefs {
     val map = HashMap<String, String>()
+    val puts = mutableListOf<String>()
+    val removes = mutableListOf<String>()
     override fun getString(key: String): String? = map[key]
     override fun putString(key: String, value: String) {
+        puts += key
         map[key] = value
     }
     override fun remove(key: String) {
+        removes += key
         map.remove(key)
     }
 }
@@ -277,5 +285,56 @@ class ContactStoreTest {
         val s = ContactStore(FakePrefs())
         s.forget("never-seen") // не должно бросать
         assertNull(s.nameFor("never-seen"))
+    }
+
+    // ── ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN ───────────────────────────
+
+    @Test
+    fun repeated_announce_with_the_same_name_writes_once() {
+        // Темп задаёт сеть: announce от одного пира приходит снова и снова, а
+        // имя в нём то же. Раньше это давало запечатанную запись на каждый.
+        val prefs = FakePrefs()
+        val s = ContactStore(prefs)
+        repeat(10) { s.setCachedName("h", "Alice") }
+        assertEquals("десять одинаковых announce — одна запись", 1, prefs.puts.size)
+        assertEquals("Alice", s.cachedName("h"))
+
+        // Смена значения писаться обязана.
+        s.setCachedName("h", "Alice-2")
+        assertEquals(2, prefs.puts.size)
+        assertEquals("Alice-2", s.cachedName("h"))
+    }
+
+    @Test
+    fun repeated_announce_with_the_same_status_writes_once() {
+        val prefs = FakePrefs()
+        val s = ContactStore(prefs)
+        repeat(10) { s.setCachedStatus("h", "on the road") }
+        assertEquals(1, prefs.puts.size)
+        assertEquals("on the road", s.cachedStatus("h"))
+    }
+
+    @Test
+    fun blank_status_on_an_empty_slot_does_not_touch_prefs() {
+        // Legacy-announce без статуса приходит с пустой строкой; снимать
+        // нечего, а каждое `remove` — это коммит prefs.
+        val prefs = FakePrefs()
+        val s = ContactStore(prefs)
+        repeat(5) { s.setCachedStatus("h", "") }
+        repeat(5) { s.setCachedName("h", null) }
+        assertEquals(0, prefs.puts.size)
+        assertEquals("снимать было нечего — ни одного remove", 0, prefs.removes.size)
+    }
+
+    @Test
+    fun clearing_an_existing_value_still_removes_exactly_once() {
+        val prefs = FakePrefs()
+        val s = ContactStore(prefs)
+        s.setCachedName("h", "Alice")
+        prefs.puts.clear()
+        repeat(4) { s.setCachedName("h", "  ") }
+        assertEquals("первое снятие сработало, остальные — no-op", 1, prefs.removes.size)
+        assertNull(s.cachedName("h"))
+        assertEquals(0, prefs.puts.size)
     }
 }

@@ -117,6 +117,31 @@ pub struct LoadedScenario {
     pub handshake_stage_grace_secs: Option<u64>,
     /// Позиции узлов (для `summary.json`), если сценарий геометрический.
     pub positions: Option<Vec<Position>>,
+    /// `SIM-SCENARIOS-GATE-BLIND-TO-MISSING-RADIO-LINK`: сцена объявила
+    /// секцию `[radio]`. Хранится отдельно от [`LinkModel::is_radio`], потому
+    /// что при `topology.kind = "positions"` `default_link` перезаписывается
+    /// на `radio.link`, а та — `#[serde(default)]`: без `[radio.link]` она
+    /// разрешается в [`LinkModel::ideal`] (`bandwidth_bps = u64::MAX`,
+    /// `mtu_policy = Drop`), и предикат «радио» на ней ложен.
+    pub declares_radio: bool,
+}
+
+impl LoadedScenario {
+    /// `SIM-SCENARIOS-GATE-BLIND-TO-MISSING-RADIO-LINK`: сцена меряет радио —
+    /// значит её цифры ёмкости без [`crate::MediumModel`] недостоверны.
+    ///
+    /// Единственный владелец предиката: им пользуются и гейт набора
+    /// (`tests/scenarios_gate.rs`), и предупреждение раннера
+    /// (`examples/run_scenario.rs`). Две копии разошлись бы, и та, что
+    /// слабее, молча освободила бы сцену от `[medium]`.
+    ///
+    /// Половина «объявила `[radio]`» латентна: на 2026-09-01 ни одна из
+    /// лежащих в `scenarios/` сцен через неё не проходит — все геометрические
+    /// сцены дерева задают `[radio.link] preset`. Поэтому её сторожит
+    /// синтетическая сцена в тесте гейта, а не набор.
+    pub fn is_radio_scene(&self) -> bool {
+        self.declares_radio || self.scenario.default_link.is_radio()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -264,8 +289,41 @@ struct LinkRepr {
     mtu_policy: Option<String>,
 }
 
+/// `NAN-IN-GEO-KEEPS-THE-EDGE`: ни одно вещественное поле сценария не имеет
+/// права приехать нечислом.
+///
+/// TOML 1.0 знает литералы `nan` и `inf`, `serde` их принимает, а дальше
+/// нечисло идёт молча: `NaN` проваливает ОБЕ ветки сравнения (`d > max` и
+/// `max <= 0.0` в [`crate::geo::derive_link`]) и потому **сохраняет** ребро,
+/// `NaN.clamp(0.0, 1.0)` возвращает `NaN` (замерено, не выведено), и уже
+/// розыгрыш `rand::Rng::gen_bool(NaN)` паникует `InvalidProbability` —
+/// то есть отказ приезжает за тысячу строк от опечатки в сценарии.
+///
+/// Дверь одна на все такие поля намеренно: список полей ниже растёт вместе
+/// со схемой, а второй такой проверки в коде нет.
+fn finite(value: f64, field: &str) -> Result<f64, ScenarioFileError> {
+    if value.is_finite() {
+        return Ok(value);
+    }
+    Err(ScenarioFileError::Invalid(format!(
+        "{field} = {value}: не конечное число. TOML знает `nan`/`inf`, \
+         а модель — нет: такое значение не отвергается ни одним сравнением \
+         и всплывает паникой розыгрыша далеко от места опечатки"
+    )))
+}
+
 impl LinkRepr {
     fn resolve(&self) -> Result<LinkModel, ScenarioFileError> {
+        for (value, field) in [
+            (self.loss_p, "link.loss_p"),
+            (self.p_frag, "link.p_frag"),
+            (self.dup_p, "link.dup_p"),
+            (self.reorder_p, "link.reorder_p"),
+        ] {
+            if let Some(v) = value {
+                finite(v, field)?;
+            }
+        }
         let mut link = match &self.preset {
             Some(name) => LinkModel::preset_by_name(name)
                 .ok_or_else(|| ScenarioFileError::UnknownPreset(name.clone()))?,
@@ -327,6 +385,27 @@ impl LinkRepr {
                     )))
                 }
             };
+        }
+        // `LINK-MTU-INERT-ON-FRAGMENT-PRESETS`: под `Fragment` поле `mtu` не
+        // читает НИКТО — обе точки чтения в модели стоят под
+        // `mtu_policy == Drop` (`net.rs`, ветки `PktOutcome::MtuDrop`), а
+        // цена фрагментации берётся из `frag_payload`. Пресеты `ble` и
+        // `wifi_adhoc` — как раз `Fragment`, поэтому `--set link.mtu=…` на
+        // них был тихим no-op: развёртка шла, числа не двигались, и это
+        // читалось как «MTU ни на что не влияет».
+        //
+        // Отсюда отказ, а не молчаливое доведение `frag_payload` до `mtu`:
+        // связь между ними у пресетов РАЗНАЯ (`wifi_adhoc` — равенство,
+        // `ble` — минус заголовок фрагментации), и подставить её за автора
+        // сценария значит выдумать число.
+        if self.mtu.is_some() && link.mtu_policy == MtuPolicy::Fragment {
+            return Err(ScenarioFileError::Invalid(
+                "link.mtu задан при mtu_policy = fragment, где его не читает \
+                 ни одна точка модели. Рычаг фрагментной сцены — \
+                 link.frag_payload (+ link.p_frag); чтобы MTU стал живым, \
+                 задайте вместе с ним mtu_policy = \"drop\""
+                    .into(),
+            ));
         }
         Ok(link)
     }
@@ -415,10 +494,15 @@ impl RadioRepr {
                         list.len()
                     )));
                 }
-                Ok(list
-                    .iter()
-                    .map(|[x, y]| Position { x_m: *x, y_m: *y })
-                    .collect())
+                list.iter()
+                    .enumerate()
+                    .map(|(i, [x, y])| {
+                        Ok(Position {
+                            x_m: finite(*x, &format!("radio.positions[{i}].x"))?,
+                            y_m: finite(*y, &format!("radio.positions[{i}].y"))?,
+                        })
+                    })
+                    .collect()
             }
             (None, Some(kind)) => {
                 let need = |v: Option<f64>, field: &str| {
@@ -428,10 +512,10 @@ impl RadioRepr {
                 };
                 let layout = match kind.as_str() {
                     "uniform_disc" => Layout::UniformDisc {
-                        radius_m: need(self.radius_m, "radius_m")?,
+                        radius_m: finite(need(self.radius_m, "radius_m")?, "radio.radius_m")?,
                     },
                     "grid" => Layout::Grid {
-                        spacing_m: need(self.spacing_m, "spacing_m")?,
+                        spacing_m: finite(need(self.spacing_m, "spacing_m")?, "radio.spacing_m")?,
                     },
                     other => {
                         return Err(ScenarioFileError::UnknownKind(format!("layout: {other}")))
@@ -605,10 +689,10 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
             let positions = radio.resolve_positions(repr.nodes, repr.seed)?;
             let profile = RadioProfile {
                 base: radio.link.resolve()?,
-                max_range_m: radio.max_range_m,
-                loss_floor: radio.loss_floor,
-                loss_ceil: radio.loss_ceil,
-                loss_exp: radio.loss_exp,
+                max_range_m: finite(radio.max_range_m, "radio.max_range_m")?,
+                loss_floor: finite(radio.loss_floor, "radio.loss_floor")?,
+                loss_ceil: finite(radio.loss_ceil, "radio.loss_ceil")?,
+                loss_exp: finite(radio.loss_exp, "radio.loss_exp")?,
             };
             let derived = topology_from_positions(&positions, &profile);
             if !link_overrides.is_empty() {
@@ -780,6 +864,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
     scenario.validate()?;
 
     Ok(LoadedScenario {
+        declares_radio: repr.radio.is_some(),
         name: repr.name,
         scenario,
         relays: repr.node_config.relays(repr.nodes)?,
@@ -998,6 +1083,96 @@ preset = "ble"
             load_scenario_str(&bad_kind),
             Err(ScenarioFileError::UnknownKind(_))
         ));
+    }
+
+    /// `NAN-IN-GEO-KEEPS-THE-EDGE`: `nan`/`inf` в сценарии отвергаются
+    /// ДВЕРЬЮ, а не всплывают паникой розыгрыша.
+    ///
+    /// Почему это вообще проблема, а не «так никто не напишет»: TOML 1.0
+    /// знает литерал `nan`, `serde` его принимает, `NaN` проваливает **обе**
+    /// ветки отсечки по дальности (`d > max_range_m` и `max_range_m <= 0.0`)
+    /// и потому СОХРАНЯЕТ ребро, а `NaN.clamp(0.0, 1.0)` возвращает `NaN`
+    /// (замер 2026-09-01, `rand` 0.8: `gen_bool(NaN)` паникует
+    /// `InvalidProbability`). До правки сценарий грузился без единого слова,
+    /// и отказ приезжал за тысячу строк от опечатки.
+    ///
+    /// Рука перечисляет обе двери — радио-профиль и параметры канала, —
+    /// потому что нечисло входит в модель через них по-разному: первое
+    /// портит геометрию, второе идёт прямо в розыгрыш.
+    #[test]
+    fn non_finite_numbers_are_rejected_at_the_door() {
+        let with_layout = GEO_BASE.replace(
+            "max_range_m = 30.0",
+            "max_range_m = 30.0\nlayout = \"uniform_disc\"\nradius_m = 60.0",
+        );
+        // Справка об исполнении: базовая сцена без нечисел грузится — иначе
+        // все отказы ниже доказывали бы только то, что сцена сломана.
+        assert!(load_scenario_str(&with_layout).is_ok(), "база не грузится");
+
+        let poisons = [
+            ("max_range_m = 30.0", "max_range_m = nan"),
+            ("max_range_m = 30.0", "max_range_m = inf"),
+            ("radius_m = 60.0", "radius_m = nan"),
+            ("preset = \"ble\"", "preset = \"ble\"\nloss_p = nan"),
+            ("preset = \"ble\"", "preset = \"ble\"\ndup_p = nan"),
+            ("preset = \"ble\"", "preset = \"ble\"\nreorder_p = nan"),
+        ];
+        let mut refused = 0;
+        for (from, to) in poisons {
+            let bad = with_layout.replace(from, to);
+            assert_ne!(bad, with_layout, "подстановка {to} не сработала");
+            match load_scenario_str(&bad) {
+                Err(ScenarioFileError::Invalid(msg)) => {
+                    assert!(
+                        msg.contains("не конечное число"),
+                        "отказ по другой причине: {msg}"
+                    );
+                    refused += 1;
+                }
+                other => panic!("{to} принято загрузчиком: {other:?}"),
+            }
+        }
+        assert_eq!(refused, poisons.len(), "рассмотрено меньше, чем подано");
+
+        // Явные позиции — отдельная дверь: там нечисло портит дистанцию, а не
+        // профиль.
+        let explicit = GEO_BASE
+            .replace(
+                "max_range_m = 30.0",
+                "max_range_m = 30.0\npositions = [[0.0, nan]]",
+            )
+            .replace("nodes = 30", "nodes = 1");
+        assert!(matches!(
+            load_scenario_str(&explicit),
+            Err(ScenarioFileError::Invalid(_))
+        ));
+    }
+
+    /// `LINK-MTU-INERT-ON-FRAGMENT-PRESETS`: `link.mtu` под `Fragment`
+    /// отвергается, потому что там его не читает ни одна точка модели.
+    ///
+    /// Обе половины обязательны: без второй (тот же `mtu` под `drop`
+    /// проходит) отказ был бы совместим с «`mtu` вообще больше нельзя
+    /// задавать», а это другой запрет.
+    #[test]
+    fn mtu_on_a_fragment_preset_is_refused_as_a_dead_knob() {
+        let fragment = LINE3.replace("preset = \"tcp_lan\"", "preset = \"ble\"\nmtu = 100");
+        assert_ne!(fragment, LINE3, "подстановка не сработала");
+        match load_scenario_str(&fragment) {
+            Err(ScenarioFileError::Invalid(msg)) => assert!(
+                msg.contains("frag_payload"),
+                "отказ не называет живой рычаг: {msg}"
+            ),
+            other => panic!("мёртвый рычаг принят: {other:?}"),
+        }
+
+        let with_policy = LINE3.replace(
+            "preset = \"tcp_lan\"",
+            "preset = \"ble\"\nmtu = 100\nmtu_policy = \"drop\"",
+        );
+        let loaded = load_scenario_str(&with_policy).expect("под drop MTU живой");
+        assert_eq!(loaded.scenario.default_link.mtu, 100);
+        assert_eq!(loaded.scenario.default_link.mtu_policy, MtuPolicy::Drop);
     }
 
     /// Геометрия зависит от seed'а — иначе многосидовая кампания по

@@ -266,8 +266,12 @@ impl ResourceSender {
     /// RNS-C2-S3b: переопределить part-rtx-таймаут (с) из измеренного link-RTT
     /// (драйвер зовёт сразу после `new`, см. [`crate::consts::
     /// part_rtx_timeout_for_rtt`]). Без вызова — консервативный default.
+    ///
+    /// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: зажимается ЗДЕСЬ, а не
+    /// только в выводе из RTT — величина приезжает от пира (`LRRTT`), а
+    /// голое присваивание обходило зажим одним вызовом сеттера.
     pub fn set_part_rtx_timeout(&mut self, timeout: f64) {
-        self.part_rtx_timeout = timeout;
+        self.part_rtx_timeout = crate::consts::clamp_part_rtx_timeout(timeout);
     }
 
     /// `PKT-F1`: переопределить потолок стуков (см. [`Self::proof_knock_cap`]).
@@ -280,19 +284,38 @@ impl ResourceSender {
     /// part'ы (по `map_hash` в окне `[rmch .. rmch+COLLISION_GUARD]`),
     /// при `wants_more_hashmap` — HMU следующего сегмента карты;
     /// все part'ы отправлены → `AWAITING_PROOF`.
+    ///
+    /// `RES-REQ-REPLAY-AMPLIFIES-EGRESS`. Здесь два разных предохранителя, и
+    /// раньше не было ни одного:
+    ///
+    /// 1. **Ответ ограничен окном приёмника, а не guard-полосой.** Честный
+    ///    приёмник просит не больше своего окна ([`ResourceReceiver`]
+    ///    `request_inner`: выход по `i >= self.window`, а `window` зажат
+    ///    [`WINDOW_MAX`] = 75). Перебор же шёл по всей полосе
+    ///    `COLLISION_GUARD_SIZE` = 224, то есть один REQ мог вытянуть 224
+    ///    part'а — 92 736 Б ответа на 929 Б запроса (замер бэклога, 99.8×).
+    /// 2. **Повтор REQ больше не считается прогрессом.** `progress_marker`
+    ///    рос на КАЖДЫЙ REQ, а `tick` сбрасывает `tick_retries` при его
+    ///    росте, — то есть повтором одного и того же REQ отменялся
+    ///    предохранитель [`MAX_RETRIES`], и передача жила в эфире весь
+    ///    горизонт наблюдения. Прогресс теперь = ДВИЖЕНИЕ состояния: новый
+    ///    отданный part либо сдвиг `receiver_min_consecutive_height`.
+    ///    Повторный REQ по-прежнему обслуживается (это штатный путь
+    ///    восстановления потери), но часы отказа он больше не переводит.
     pub fn on_request(&mut self, req: &ResourceReq) -> RequestActions {
         let mut actions = RequestActions::default();
         if self.status == STATUS_COMPLETE {
             return actions;
         }
-        // peer прислал запрос — жив; маркер прогресса для tick-watchdog.
-        self.progress_marker += 1;
         self.status = crate::consts::STATUS_TRANSFERRING;
+        let sent_before = self.sent_parts;
+        let height_before = self.receiver_min_consecutive_height;
 
-        // requested map_hashes (`:1004-1006`)
+        // requested map_hashes (`:1004-1006`), не больше окна приёмника.
         let req_mh: Vec<[u8; MAPHASH_LEN]> = req
             .requested_hashes
             .chunks_exact(MAPHASH_LEN)
+            .take(WINDOW_MAX)
             .map(|c| {
                 let mut a = [0u8; MAPHASH_LEN];
                 a.copy_from_slice(c);
@@ -344,6 +367,10 @@ impl ResourceSender {
         if self.sent_parts == self.parts.len() {
             self.status = STATUS_AWAITING_PROOF;
             actions.awaiting_proof = true;
+        }
+        // Маркер прогресса для tick-watchdog — только если состояние сдвинулось.
+        if self.sent_parts > sent_before || self.receiver_min_consecutive_height != height_before {
+            self.progress_marker += 1;
         }
         actions
     }
@@ -586,6 +613,166 @@ mod tests {
         assert!(sender.is_failed());
         // Идемпотентность: дальнейший tick остаётся Idle (не повторный Failed).
         assert_eq!(sender.tick(now + 100.0), TxTick::Idle);
+    }
+
+    /// Многочастная сцена: sender + принявший объявление receiver.
+    /// Payload заведомо больше окна, поэтому после первого REQ остаются
+    /// неотданные part'ы (передача НЕ уходит в `AWAITING_PROOF`).
+    fn multipart_scene() -> (ResourceSender, ResourceReceiver) {
+        use min_packet::resource::ResourceAdvertisement;
+        // >= COLLISION_GUARD_SIZE part'ов: сцена обязана дотянуться до
+        // guard-полосы, иначе потолок окна нечем различать.
+        let mut payload = vec![0u8; 130_000];
+        let mut st: u32 = 0x0C0FFEE1;
+        for b in payload.iter_mut() {
+            st = st.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (st >> 24) as u8;
+        }
+        let mut built = None;
+        for seed in 0u8..16 {
+            if let Ok(pair) = ResourceSender::new(
+                &payload,
+                &payload,
+                false,
+                &[0xA1, 0xA2, 0xA3, 0xA4],
+                &[seed, 0x5A, 0xC3, 0x0F],
+                crate::consts::SDU,
+                None,
+                identity,
+            ) {
+                built = Some(pair);
+                break;
+            }
+        }
+        let (sender, adv) = built.expect("collision-free sender");
+        let wire = ResourceAdvertisement::unpack(&adv.pack(0)).expect("unpack adv");
+        let rx = ResourceReceiver::accept(&wire, crate::consts::SDU).expect("accept");
+        (sender, rx)
+    }
+
+    /// `RES-REQ-REPLAY-AMPLIFIES-EGRESS`, первая половина: **повтор одного и
+    /// того же REQ больше не переводит часы отказа.**
+    ///
+    /// Раньше `progress_marker` рос на каждый REQ, `tick` видел рост и обнулял
+    /// `tick_retries` ⇒ повтором REQ отменялся предохранитель `MAX_RETRIES`, и
+    /// отправитель жил (и отвечал part'ами) неограниченно долго.
+    ///
+    /// Контрольная рука ниже — приёмник, который ДВИГАЕТСЯ: он обязан
+    /// пережить тот же горизонт, иначе тест сторожил бы «любую активность»,
+    /// а не «отсутствие прогресса».
+    #[test]
+    fn a_replayed_request_no_longer_disarms_the_retry_fuse() {
+        let (mut sender, mut rx) = multipart_scene();
+        let req_bytes = rx.take_request().expect("первый REQ");
+        let req = unpack_resource_req(&req_bytes).expect("decode REQ");
+
+        // Первый REQ — настоящий прогресс: part'ы уходят впервые.
+        let first = sender.on_request(&req);
+        assert!(!first.parts.is_empty(), "первый REQ обязан отдать part'ы");
+        assert!(!first.awaiting_proof, "ресурс отдан не целиком");
+
+        // Дальше — БАЙТ-В-БАЙТ тот же REQ каждое окно тишины.
+        let mut now = 0.0f64;
+        let mut replays = 0usize;
+        let mut replay_egress = 0usize;
+        let mut failed = false;
+        for _ in 0..(MAX_RETRIES as usize + 4) {
+            let act = sender.on_request(&req);
+            replays += 1;
+            replay_egress += act.parts.iter().map(|p| p.len()).sum::<usize>();
+            if sender.tick(now) == TxTick::Failed {
+                failed = true;
+                break;
+            }
+            now += PART_RTX_TIMEOUT + 0.5;
+        }
+        assert!(
+            failed,
+            "повтор REQ обязан оставить предохранитель взведённым              (повторов {replays}, до {now} с)"
+        );
+        assert!(
+            replays >= MAX_RETRIES as usize,
+            "справка об исполнении: путь пройден {replays} раз, а не пропущен"
+        );
+        // Усиление осталось (ARQ такой по природе), но оно ОГРАНИЧЕНО
+        // горизонтом отказа, а не бесконечно.
+        assert!(
+            replay_egress > 0,
+            "повтор по-прежнему обслуживается: это штатное восстановление потери"
+        );
+
+        // ── Контрольная рука: приёмник, который двигается, живёт дальше. ──
+        let (mut sender, mut rx) = multipart_scene();
+        let mut now = 0.0f64;
+        let mut rounds = 0usize;
+        for _ in 0..(MAX_RETRIES as usize + 4) {
+            let Some(bytes) = rx.take_request() else {
+                break;
+            };
+            let req = unpack_resource_req(&bytes).expect("decode REQ");
+            let act = sender.on_request(&req);
+            for p in &act.parts {
+                rx.on_part(p);
+            }
+            if let Some(hmu) = act.hmu {
+                let (_h, seg, map) =
+                    min_packet::resource::unpack_resource_hmu(&hmu).expect("decode HMU");
+                rx.on_hashmap_update(seg, &map);
+            }
+            rounds += 1;
+            assert_ne!(
+                sender.tick(now),
+                TxTick::Failed,
+                "живая передача не имеет права упасть на {now} с (раунд {rounds})"
+            );
+            now += PART_RTX_TIMEOUT + 0.5;
+            if act.awaiting_proof {
+                break;
+            }
+        }
+        assert!(
+            rounds >= 2,
+            "справка об исполнении: контрольная рука прошла {rounds} раундов"
+        );
+    }
+
+    /// `RES-REQ-REPLAY-AMPLIFIES-EGRESS`, вторая половина: **ответ на один
+    /// REQ ограничен окном приёмника, а не guard-полосой.**
+    ///
+    /// Замер бэклога: 929 Б REQ → 92 736 Б ответа = 224 part'а, вся полоса
+    /// `COLLISION_GUARD_SIZE`. Честный приёмник столько не просит никогда —
+    /// его окно зажато `WINDOW_MAX` = 75.
+    #[test]
+    fn one_request_cannot_pull_more_than_the_window() {
+        let (mut sender, _rx) = multipart_scene();
+
+        // Враждебный REQ: вся guard-полоса разом. Хеши берём из собственной
+        // карты отправителя — иначе запрос не совпал бы ни с чем и сцена
+        // ничего не различала бы.
+        let greedy: Vec<u8> = sender.hashmap[..COLLISION_GUARD_SIZE * MAPHASH_LEN].to_vec();
+        let asked = greedy.len() / MAPHASH_LEN;
+        assert_eq!(asked, COLLISION_GUARD_SIZE, "сцена: просим всю полосу");
+
+        let act = sender.on_request(&ResourceReq {
+            wants_more_hashmap: false,
+            last_map_hash: None,
+            hash: sender.hash.clone(),
+            requested_hashes: greedy,
+        });
+        assert!(
+            act.parts.len() <= WINDOW_MAX,
+            "ответ {} part'ов на запрос {asked}: окно {WINDOW_MAX} не удержало",
+            act.parts.len()
+        );
+        assert_eq!(
+            act.parts.len(),
+            WINDOW_MAX,
+            "и он обязан быть ровно окном: меньше значило бы, что сцена              не дотянулась до потолка"
+        );
+        // Различитель: до правки тот же запрос вытягивал всю полосу. Проверка
+        // компайл-таймовая — величины константны, и рука без неравенства не
+        // сторожила бы ничего.
+        const _: () = assert!(COLLISION_GUARD_SIZE > WINDOW_MAX);
     }
 
     /// Отправитель, отдавший ВСЕ part'ы (`AWAITING_PROOF`), с потолком стуков

@@ -132,6 +132,28 @@ impl Store {
     /// (per-row re-seal UPDATE). Two-phase: collect raw rows, ПОТОМ
     /// decrypt+UPDATE — иначе write-during-active-read = "database is locked".
     pub fn propagation_list_for_dest(&self, dest_hash: &[u8]) -> Result<Vec<PropagationEntry>> {
+        self.propagation_list_for_dest_limited(dest_hash, 0)
+    }
+
+    /// [`Self::propagation_list_for_dest`], но не больше `limit` строк
+    /// (`0` = без ограничения).
+    ///
+    /// `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: у выборки есть колонка
+    /// `payload`, то есть каждая лишняя строка — это тело конверта, поднятое
+    /// в память и расшифрованное. Вызывающему из `node_loop` их нужно не
+    /// больше, чем разрешает `max_concurrent_deliveries`, а тик добора идёт
+    /// с периодом в полсекунды, поэтому «прочитать всё и взять четыре»
+    /// стоило целой очереди на каждый тик.
+    ///
+    /// `LIMIT` стоит **в самом SQL**, а не отсечкой после сбора: иначе
+    /// SQLite всё равно поднял бы все blob'ы, и правка была бы косметикой.
+    /// Порядок тот же — FIFO по времени приёма, — значит ограничение режет
+    /// хвост, а не середину, и голова очереди достаётся целиком.
+    pub fn propagation_list_for_dest_limited(
+        &self,
+        dest_hash: &[u8],
+        limit: usize,
+    ) -> Result<Vec<PropagationEntry>> {
         struct RawProp {
             transient_id: Vec<u8>,
             dest_hash: Vec<u8>,
@@ -140,13 +162,19 @@ impl Store {
             msg_size: i64,
             stamp_value: Option<i64>,
         }
+        // `0` ⇒ без ограничения: `LIMIT -1` — штатная форма SQLite для «все».
+        let sql_limit: i64 = if limit == 0 {
+            -1
+        } else {
+            limit.try_into().unwrap_or(i64::MAX)
+        };
         let raw: Vec<RawProp> = {
             let mut stmt = self.conn.prepare(
                 "SELECT transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value \
                  FROM propagation_queue WHERE dest_hash = ?1 \
-                 ORDER BY received_at_ms ASC, transient_id ASC",
+                 ORDER BY received_at_ms ASC, transient_id ASC LIMIT ?2",
             )?;
-            let rows = stmt.query_map([dest_hash], |r| {
+            let rows = stmt.query_map(rusqlite::params![dest_hash, sql_limit], |r| {
                 Ok(RawProp {
                     transient_id: r.get(0)?,
                     dest_hash: r.get(1)?,
@@ -445,6 +473,67 @@ mod tests {
     /// `SHA-256(конверт)`); её и адресует синк-протокол.
     fn tid16(byte: u8) -> Vec<u8> {
         vec![byte; 16]
+    }
+
+    /// `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: прибор — **счётчик байт,
+    /// поднятых через границу API**, а не время.
+    ///
+    /// Именно эти байты вызывающий (`deliver_propagation_queue`, тик 500 мс)
+    /// аллоцирует и расшифровывает синхронно в `node_loop`; сколько из них он
+    /// потом использует, видно по потолку `max_concurrent_deliveries` = 4.
+    /// Граница прибора названа: это байты на выходе `Store`, а не физическое
+    /// чтение SQLite (страницы могут лежать в page-cache) — но аллокации и
+    /// расшифровка платятся именно здесь.
+    #[test]
+    fn limited_list_reads_only_the_head_of_the_queue() {
+        const ENVELOPE_BYTES: usize = 256 * 1024;
+        const QUEUED: usize = 5;
+        const CAP: usize = 4;
+
+        let s = Store::open_in_memory().unwrap();
+        let body = vec![0x5A; ENVELOPE_BYTES];
+        for i in 0..QUEUED {
+            assert!(
+                s.propagation_store(&tid16(i as u8), D1, &body, 1000 + i as i64, None)
+                    .unwrap(),
+                "сцена: строка {i} действительно легла в очередь"
+            );
+        }
+
+        let whole = s.propagation_list_for_dest(D1).unwrap();
+        let head = s.propagation_list_for_dest_limited(D1, CAP).unwrap();
+
+        // Справка об исполнении: обе руки прошли выборку, а не вернули пусто.
+        assert_eq!(whole.len(), QUEUED, "без ограничения читается вся очередь");
+        assert_eq!(head.len(), CAP, "с ограничением — ровно потолок");
+
+        let whole_bytes: usize = whole.iter().map(|e| e.payload.len()).sum();
+        let head_bytes: usize = head.iter().map(|e| e.payload.len()).sum();
+        assert_eq!(whole_bytes, QUEUED * ENVELOPE_BYTES);
+        assert_eq!(head_bytes, CAP * ENVELOPE_BYTES);
+        assert!(
+            head_bytes < whole_bytes,
+            "ограничение обязано срезать байты, а не только строки"
+        );
+
+        // Режется ХВОСТ: голова FIFO достаётся целиком и в том же порядке.
+        assert_eq!(
+            head.iter()
+                .map(|e| e.transient_id.clone())
+                .collect::<Vec<_>>(),
+            whole
+                .iter()
+                .take(CAP)
+                .map(|e| e.transient_id.clone())
+                .collect::<Vec<_>>(),
+            "ограниченная выборка — префикс полной, а не другая её часть"
+        );
+
+        // `0` остаётся «без ограничения» — на нём стоит старый вызывающий.
+        assert_eq!(
+            s.propagation_list_for_dest_limited(D1, 0).unwrap().len(),
+            QUEUED
+        );
     }
 
     #[test]

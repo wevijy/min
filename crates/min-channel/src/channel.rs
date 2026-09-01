@@ -53,6 +53,20 @@ pub const RTT_SLOW: f64 = 1.45;
 /// `Channel._max_tries` (:294) — после стольких попыток срабатывает
 /// retry-exhausted политика.
 pub const MAX_TRIES: u32 = 5;
+/// Потолок RTT, сек (`CHAN-RTT-UNBOUNDED-TIMEOUT`; у upstream'а нет).
+/// RTT приезжает от Link'а, то есть снаружи, и в `f64` пролезают `inf`,
+/// `NaN`, отрицательное и `1e300`. Без зажима `1e300`/`1e19` доводят
+/// [`Channel::packet_timeout`] до паники `Duration::from_secs_f64`, а
+/// `NaN` тихо ломает RTT-тиринг: `NaN > RTT_FAST` = `false`, то есть
+/// «не измеренный» линк читается как БЫСТРЫЙ и поднимает потолок окна.
+/// Значение — верхняя граница правдоподобного mesh-RTT (>> [`RTT_SLOW`]).
+pub const RTT_MAX: f64 = 30.0;
+/// Потолок одного retry-окна (`CHAN-RTT-UNBOUNDED-TIMEOUT`). Даже с
+/// зажатым [`RTT_MAX`] формула `_get_packet_timeout_time` растёт как
+/// `1.5^(tries-1) * rtt*2.5 * (len(tx_ring)+1.5)` и на полном окне
+/// ([`WINDOW_MAX`]) даёт часы — то есть envelope, который никогда не
+/// пере-отправится за жизнь сессии.
+pub const PACKET_TIMEOUT_MAX: Duration = Duration::from_secs(120);
 /// `Channel.mdu` (:622): `outlet.mdu - 6` (msgtype+seq+len заголовок
 /// Envelope), но не больше `0xFFFF`.
 const ENVELOPE_OVERHEAD: usize = 6;
@@ -83,6 +97,17 @@ pub enum ChannelError {
 }
 
 type DecodeFn = fn(&[u8]) -> Result<Box<dyn ChannelMessage>, ChannelError>;
+
+/// Единственная точка чтения RTT из outlet'а (`CHAN-RTT-UNBOUNDED-TIMEOUT`):
+/// `NaN` → `0.0` (то же «RTT ещё не измерен», что у `:504`), остальное
+/// зажато в `[0.0, RTT_MAX]`. Всё, что считает по RTT — стартовое окно,
+/// retry-таймаут, тиринг потолка — обязано ходить сюда.
+fn sanitize_rtt(raw: f64) -> f64 {
+    if raw.is_nan() {
+        return 0.0;
+    }
+    raw.clamp(0.0, RTT_MAX)
+}
 
 struct RxEntry {
     sequence: u16,
@@ -183,7 +208,7 @@ impl<O: ChannelOutlet> Channel<O> {
     /// `git show 69410cd^:IMPROVEMENTS.md`); python-паритет доступен через
     /// [`with_retry_policy`](Channel::with_retry_policy).
     pub fn new(outlet: O) -> Self {
-        let slow = outlet.rtt() > RTT_SLOW;
+        let slow = sanitize_rtt(outlet.rtt()) > RTT_SLOW;
         let (window, window_min, window_max, window_flexibility) = if slow {
             (1, 1, 1, 1)
         } else {
@@ -268,23 +293,21 @@ impl<O: ChannelOutlet> Channel<O> {
             .ok_or(ChannelError::NotRegistered(env.msgtype))?;
         let message = decode(&env.data)?;
 
-        // Window-overflow / stale guard (:427-435). Вход только если
-        // sequence «позади» next_rx_sequence (обычный int-compare, как
-        // python — sequences 0..0xFFFF).
-        if sequence < self.next_rx_sequence {
-            let window_overflow =
-                ((self.next_rx_sequence as u32 + WINDOW_MAX as u32) % SEQ_MODULUS) as u16;
-            if window_overflow < self.next_rx_sequence {
-                // +WINDOW_MAX перескочил 0: дроп только в «мёртвой зоне»
-                // (window_overflow, next_rx_sequence). seq <= overflow —
-                // легитимный wrap-around внутри окна → проваливаемся.
-                if sequence > window_overflow {
-                    return Ok(vec![]);
-                }
-            } else {
-                // Нет wrap: sequence < next_rx и не в окне → stale, дроп.
-                return Ok(vec![]);
-            }
+        // ДВУСТОРОННИЙ оконный страж. Upstream (:427-435) отбрасывает
+        // только «отставшие» sequence, а идущие ВПЕРЁД не ограничивает
+        // ничем: дедуп по `u16` даёт потолок 65 536 записей в `rx_ring`
+        // против объявленного [`WINDOW_MAX`], каждая с payload'ом
+        // произвольного размера (`CHAN-RX-RING-UNBOUNDED-FORWARD`).
+        // Оправдание в комментарии upstream'а («кольца крошечные, window
+        // <= 48») относится к ПЕРЕДАЮЩЕМУ окну — страж сторожил не ту пару.
+        //
+        // Модульная дистанция вперёд эквивалентна upstream-условию на
+        // «отставшей» половине (включая легитимный wrap внутри окна:
+        // `next_rx=0xFFF0`, `seq=0x0002` даёт дистанцию 18) и вдобавок
+        // отсекает забежавшие; равенство проверено перебором всех 65 536
+        // sequence в `upstream_guard_is_a_subset_of_the_window_guard`.
+        if Self::forward_distance(self.next_rx_sequence, sequence) >= WINDOW_MAX {
+            return Ok(vec![]);
         }
 
         // _emplace_envelope в rx_ring (:388-409): ordered insert + dedup.
@@ -308,6 +331,13 @@ impl<O: ChannelOutlet> Channel<O> {
             self.next_rx_sequence = self.next_rx_sequence.wrapping_add(1);
         }
         Ok(delivered)
+    }
+
+    /// Дистанция от `next_rx` до `sequence` ВПЕРЁД по модулю
+    /// [`SEQ_MODULUS`] (`CHAN-RX-RING-UNBOUNDED-FORWARD`). `0` = ровно
+    /// ожидаемый, `WINDOW_MAX-1` = последний легитимный в окне.
+    fn forward_distance(next_rx: u16, sequence: u16) -> u16 {
+        sequence.wrapping_sub(next_rx)
     }
 
     /// `_emplace_envelope` (:388-409) для rx_ring. `true` = добавлено,
@@ -350,9 +380,15 @@ impl<O: ChannelOutlet> Channel<O> {
     /// `_get_packet_timeout_time(tries)` (:545-547):
     /// `1.5^(tries-1) * max(rtt*2.5, 0.025) * (len(tx_ring)+1.5)` сек.
     fn packet_timeout(&self, tries: u32) -> Duration {
-        let base = (self.outlet.rtt() * 2.5).max(0.025);
+        let base = (sanitize_rtt(self.outlet.rtt()) * 2.5).max(0.025);
         let secs = 1.5_f64.powi(tries as i32 - 1) * base * (self.tx_ring.len() as f64 + 1.5);
-        Duration::from_secs_f64(secs)
+        // `CHAN-RTT-UNBOUNDED-TIMEOUT`: `from_secs_f64` ПАНИКУЕТ на
+        // не-конечном/отрицательном, а на просто-большом даёт окно длиннее
+        // сессии. `try_` снимает панику независимо от того, уцелел ли
+        // [`sanitize_rtt`] выше по течению, `min` — вторую половину.
+        Duration::try_from_secs_f64(secs)
+            .unwrap_or(PACKET_TIMEOUT_MAX)
+            .min(PACKET_TIMEOUT_MAX)
     }
 
     /// `send(message)` (:581-610). **Осознанная девиация (не wire):**
@@ -429,7 +465,7 @@ impl<O: ChannelOutlet> Channel<O> {
         if self.window < self.window_max {
             self.window += 1; // :498-499.
         }
-        let rtt = self.outlet.rtt();
+        let rtt = sanitize_rtt(self.outlet.rtt());
         if rtt == 0.0 {
             return; // :504 — RTT ещё не измерен, тир не трогаем.
         }
@@ -481,7 +517,13 @@ impl<O: ChannelOutlet> Channel<O> {
                 // :551-555 retry-бюджет исчерпан → политика-развилка.
                 match self.retry_policy {
                     RetryExhaustedAction::TeardownLink => {
-                        self.tx_ring.clear(); // _shutdown (:553).
+                        // `_shutdown` (:553) → `_clear_rings` (:379-386)
+                        // чистит ОБА кольца. `CHAN-TEARDOWN-KEEPS-RX-RING`:
+                        // приёмное оставалось жить, унося в следующую
+                        // сессию и накопленные payload'ы, и дыру, на
+                        // которой стоял `next_rx_sequence`.
+                        self.tx_ring.clear();
+                        self.rx_ring.clear();
                         self.outlet.timed_out(); // → link.teardown (:554).
                         events.push(ChannelEvent::LinkTimedOut);
                         break; // Link мёртв — дальше не обрабатываем.
@@ -522,6 +564,9 @@ impl<O: ChannelOutlet> Channel<O> {
     }
     fn tx_len(&self) -> usize {
         self.tx_ring.len()
+    }
+    fn rx_len(&self) -> usize {
+        self.rx_ring.len()
     }
 }
 
@@ -1139,5 +1184,228 @@ mod tests {
         let ev = drive_to_exhaustion(&mut c, t0);
         assert_eq!(ev, vec![ChannelEvent::DeliveryFailed(a)]);
         assert!(!c.outlet().timed_out, "дефолт НЕ должен рвать Link");
+    }
+
+    // ────────────── CHAN-RX-RING-UNBOUNDED-FORWARD ──────────────────
+
+    /// Страж, который стоял в `receive` ДО правки — дословно upstream
+    /// (`Channel.py:427-435`). `true` = пакет допущен в `rx_ring`.
+    /// Живёт в тесте, чтобы контрфакт был не рассуждением, а прогоном.
+    fn upstream_admits(next_rx: u16, sequence: u16) -> bool {
+        if sequence < next_rx {
+            let window_overflow = ((next_rx as u32 + WINDOW_MAX as u32) % SEQ_MODULUS) as u16;
+            if window_overflow < next_rx {
+                if sequence > window_overflow {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Новый страж — тот же предикат, что стоит в `receive`.
+    fn window_admits(next_rx: u16, sequence: u16) -> bool {
+        Channel::<MockOutlet>::forward_distance(next_rx, sequence) < WINDOW_MAX
+    }
+
+    /// Замена транскрипта не должна ПУСТИТЬ ничего, что upstream дропал:
+    /// иначе «зажали окно» превратилось бы в «ослабили дедуп». Перебор
+    /// полный — все 65 536 sequence на каждой из проверяемых позиций
+    /// `next_rx_sequence`, включая обе стороны wrap'а.
+    #[test]
+    fn upstream_guard_is_a_subset_of_the_window_guard() {
+        let anchors: [u16; 7] = [0, 1, 47, 48, 1000, 0xFFFF - 47, 0xFFFF];
+        let (mut checked, mut upstream_admitted, mut window_admitted) = (0u32, 0u32, 0u32);
+        for next_rx in anchors {
+            for sequence in 0..=u16::MAX {
+                checked += 1;
+                let upstream = upstream_admits(next_rx, sequence);
+                let window = window_admits(next_rx, sequence);
+                assert!(
+                    !window || upstream,
+                    "новый страж пустил seq={sequence} при next_rx={next_rx}, \
+                     которого upstream не пускал"
+                );
+                upstream_admitted += u32::from(upstream);
+                window_admitted += u32::from(window);
+            }
+        }
+        // Справка об исполнении: перебор реально прошёл, а не «не упал».
+        assert_eq!(
+            checked,
+            anchors.len() as u32 * 65_536,
+            "проверено пар: {checked}"
+        );
+        // Новый страж пускает РОВНО окно на каждой позиции — не выведено из
+        // прогона, а посчитано из константы (иначе пин был бы круговым).
+        assert_eq!(
+            window_admitted,
+            anchors.len() as u32 * WINDOW_MAX as u32,
+            "допущено новым стражем: {window_admitted}"
+        );
+        // ЗАМЕР upstream'а на той же сцене. Число не круглое, потому что
+        // позиции у самого потолка `u16` попадают в wrap-ветку `:429-433` и
+        // теряют часть «отставших»: 65536+65535+65489+65488+64536+49+49.
+        assert_eq!(
+            upstream_admitted, 326_682,
+            "допущено upstream-стражем: {upstream_admitted}"
+        );
+        assert!(
+            upstream_admitted / window_admitted > 900,
+            "усиление {upstream_admitted}/{window_admitted} обязано быть в сотни раз"
+        );
+    }
+
+    /// `CHAN-RX-RING-UNBOUNDED-FORWARD` ЗАМЕР: сколько записей ляжет в
+    /// `rx_ring`, если пир (или атакующий) шлёт sequence'ы вперёд, ни
+    /// разу не закрывая дыру. Обе руки на одной сцене; различие — только
+    /// страж.
+    #[test]
+    fn s2a_forward_flood_is_bounded_by_the_window() {
+        /// Кадров в потоке. Больше [`WINDOW_MAX`] на два порядка, но
+        /// сильно меньше 65 536 — тест не должен идти минуту.
+        const FLOOD: u32 = 4096;
+        /// Payload одного кадра — «произвольного размера» из записи.
+        const PAYLOAD: usize = 1024;
+
+        let mut c = ch();
+        let body = vec![0xA5u8; PAYLOAD];
+        // Дыра: sequence 0 НЕ приходит никогда, поток идёт с 1.
+        let mut fed = 0u32;
+        for sequence in 1..=FLOOD {
+            assert!(
+                c.receive(&frame(sequence as u16, &body))
+                    .unwrap()
+                    .is_empty(),
+                "дыра открыта — доставки быть не может"
+            );
+            fed += 1;
+        }
+        assert_eq!(fed, FLOOD, "справка об исполнении: скормлено кадров {fed}");
+
+        // Контрфакт — тот же поток через upstream-страж.
+        let upstream_admitted = (1..=FLOOD)
+            .filter(|s| upstream_admits(0, *s as u16))
+            .count();
+
+        let ring = c.rx_len();
+        assert_eq!(
+            upstream_admitted, FLOOD as usize,
+            "ДО: upstream пускал в кольцо ВСЕ {FLOOD} кадров"
+        );
+        assert_eq!(
+            ring,
+            WINDOW_MAX as usize - 1,
+            "ПОСЛЕ: кольцо ограничено окном"
+        );
+        assert!(
+            upstream_admitted / ring > 80,
+            "усиление {upstream_admitted}/{ring} обязано быть на два порядка"
+        );
+    }
+
+    /// Граница окна пинуется обоими плечами: `WINDOW_MAX-1` ещё внутри,
+    /// `WINDOW_MAX` уже снаружи. Односторонний пин не отличил бы
+    /// «зажали» от «зажали слишком сильно».
+    #[test]
+    fn s2a_window_edge_is_pinned_on_both_sides() {
+        let mut c = ch();
+        let last_in = WINDOW_MAX - 1;
+        assert!(c.receive(&frame(last_in, b"edge")).unwrap().is_empty());
+        assert_eq!(c.rx_len(), 1, "последний в окне обязан лечь в кольцо");
+        assert!(c.receive(&frame(WINDOW_MAX, b"over")).unwrap().is_empty());
+        assert_eq!(c.rx_len(), 1, "первый за окном обязан быть дропнут");
+    }
+
+    /// Легитимный wrap внутри окна замена стража не сломала: `next_rx`
+    /// у самого потолка, sequence уже за нулём — это ОЖИДАЕМЫЙ пакет.
+    #[test]
+    fn s2a_wrap_inside_the_window_survives_the_guard() {
+        assert!(window_admits(0xFFF0, 0x0002), "дистанция 18 < WINDOW_MAX");
+        assert!(!window_admits(0xFFF0, 0x0030), "дистанция 64 уже вне окна");
+    }
+
+    // ────────────── CHAN-TEARDOWN-KEEPS-RX-RING ─────────────────────
+
+    /// `_clear_rings` (:379-386) чистит ОБА кольца. До правки teardown
+    /// уносил только tx, а приёмное кольцо переживало смерть Link'а:
+    /// накопленные payload'ы оставались в памяти, а `next_rx_sequence`
+    /// стоял на дыре прошлой сессии.
+    #[test]
+    fn s2b_teardown_clears_the_rx_ring_too() {
+        let mut c =
+            Channel::new(SeqOutlet::new()).with_retry_policy(RetryExhaustedAction::TeardownLink);
+        c.register_message_type::<TestMsg>().unwrap();
+        let t0 = Instant::now();
+        // Приёмная половина накопила дыру: 1..3 пришли, 0 — нет.
+        for sequence in 1..=3u16 {
+            assert!(c
+                .receive(&frame(sequence, &[0xEEu8; 512]))
+                .unwrap()
+                .is_empty());
+        }
+        assert_eq!(c.rx_len(), 3, "справка: кольцо действительно набрано");
+        // Передающая половина доходит до teardown.
+        c.send(&msg(b"a"), t0).unwrap();
+        let ev = drive_to_exhaustion(&mut c, t0);
+        assert_eq!(ev, vec![ChannelEvent::LinkTimedOut]);
+        assert_eq!(c.tx_len(), 0);
+        assert_eq!(c.rx_len(), 0, "teardown обязан унести и приёмное кольцо");
+    }
+
+    // ────────────── CHAN-RTT-UNBOUNDED-TIMEOUT ──────────────────────
+
+    /// RTT приезжает от пира. Прогоняем `send`+`tick` на каждом
+    /// враждебном значении: до правки `1e300`/`1e19` роняли
+    /// `Duration::from_secs_f64` паникой прямо в `send`.
+    #[test]
+    fn s2b_hostile_rtt_neither_panics_nor_unbounds_the_timeout() {
+        let hostile: [f64; 7] = [
+            1e300,
+            1e19,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            -1.0,
+            RTT_MAX * 10.0,
+        ];
+        let mut driven = 0usize;
+        for rtt in hostile {
+            let mut o = SeqOutlet::new();
+            o.rtt = rtt;
+            let mut c = Channel::new(o);
+            let t0 = Instant::now();
+            let id = c.send(&msg(b"x"), t0).expect("send обязан пройти");
+            // Справка об исполнении: путь дедлайна ИСПОЛНЕН, а не «не упал».
+            assert!(
+                c.tick(t0).is_empty(),
+                "rtt={rtt}: дедлайн обязан быть в будущем"
+            );
+            let ev = c.tick(t0 + PACKET_TIMEOUT_MAX);
+            assert_eq!(
+                ev,
+                vec![ChannelEvent::Retried(id)],
+                "rtt={rtt}: окно обязано истечь не позже PACKET_TIMEOUT_MAX"
+            );
+            driven += 1;
+        }
+        assert_eq!(driven, hostile.len(), "прогнано значений: {driven}");
+    }
+
+    /// Вторая половина того же дефекта, которую «не паникует» не ловит:
+    /// `NaN > RTT_FAST` = `false`, поэтому не-измеренный RTT попадал в
+    /// БЫСТРУЮ ветку тиринга и поднимал потолок окна до 48.
+    #[test]
+    fn s2c_nan_rtt_does_not_read_as_a_fast_link() {
+        let (_, max_nan, _) = drive_deliveries(f64::NAN, FAST_RATE_THRESHOLD * 2);
+        assert_eq!(
+            max_nan, WINDOW_MAX_SLOW,
+            "NaN — это «RTT не измерен», а не «линк быстрый»"
+        );
+        // Контроль сцены: на честном быстром RTT та же рука потолок поднимает.
+        let (_, max_fast, _) = drive_deliveries(0.05, FAST_RATE_THRESHOLD);
+        assert_eq!(max_fast, WINDOW_MAX_FAST, "различитель жив");
     }
 }

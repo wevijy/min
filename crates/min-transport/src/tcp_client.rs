@@ -38,6 +38,10 @@ pub enum ClientError {
     PeerClosed,
     #[error("буфер frame превысил {limit} байт, peer возможно malicious")]
     FrameTooLarge { limit: usize },
+    /// `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: соединение молчало в обе
+    /// стороны дольше потолка простоя и закрыто нами.
+    #[error("соединение простаивало дольше {}s и закрыто", .after.as_secs())]
+    IdleTimeout { after: std::time::Duration },
 }
 
 /// Persistent клиент: устанавливает TCP, держит соединение, шлёт исходящие announce,
@@ -239,6 +243,94 @@ pub enum IncomingPacket {
     PreauthFragment(Vec<u8>),
 }
 
+/// Почему кадр не стал пакетом. `PARSE-FAILURE-WARNS-PER-PACKET`.
+///
+/// Причины разделены, а не слиты в одну: «announce от соседа другой версии»
+/// и «битый HDLC на линии» лечатся по-разному, и одноразовое предупреждение
+/// по одной причине не должно гасить первое предупреждение по другой.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseFailure {
+    Announce,
+    PathRequest,
+    Data,
+    LinkRequest,
+    LinkProof,
+    Proof,
+    /// Кадр не прошёл HDLC-раскадрирование.
+    Hdlc,
+}
+
+/// Все причины поимённо. Существует ради счётчика рассмотренного: рука,
+/// перебирающая причины, обязана видеть их все, а не те, что вспомнил автор.
+pub const PARSE_FAILURE_KINDS: [ParseFailure; 7] = [
+    ParseFailure::Announce,
+    ParseFailure::PathRequest,
+    ParseFailure::Data,
+    ParseFailure::LinkRequest,
+    ParseFailure::LinkProof,
+    ParseFailure::Proof,
+    ParseFailure::Hdlc,
+];
+
+/// Сколько кадров погашено по каждой причине и сколько раз об этом сказано.
+///
+/// Счётчики процессные, а не на интерфейс, по той же причине, что и у
+/// [`crate::ifac::note_foreign_segment_frame`]: [`try_parse_packet`] —
+/// свободная функция, состояния интерфейса в ней нет.
+static PARSE_FAILURES: [AtomicU64; PARSE_FAILURE_KINDS.len()] =
+    [const { AtomicU64::new(0) }; PARSE_FAILURE_KINDS.len()];
+static PARSE_FAILURES_SPOKEN: [AtomicU64; PARSE_FAILURE_KINDS.len()] =
+    [const { AtomicU64::new(0) }; PARSE_FAILURE_KINDS.len()];
+
+/// Учесть погашенный кадр и решить, говорить ли вслух.
+///
+/// `PARSE-FAILURE-WARNS-PER-PACKET`: раньше каждый неразобравшийся кадр давал
+/// безусловный `warn!`, и дефолтный фильтр CLI (`EnvFilter::new("info")`) его
+/// пропускал. Замер на боевом `target/debug/min`: 2000 негодных кадров → лог
+/// +2003 строки, 427 696 байт при ~8 Б на кадр на проводе, то есть **усиление
+/// записи на диск ≈26×** от неаутентифицированного пира. Вторым эффектом
+/// одноразовые диагностики тонули в шуме.
+///
+/// `true` — сказать (первый случай этой причины за процесс), `false` — молчать.
+/// Решение живёт здесь и больше нигде — по тому же правилу, что у
+/// `auto_iface::data::DataDropCounts::diagnose`: «сказал на первом» и
+/// «промолчал на втором» различаются только тем, что решение можно позвать
+/// напрямую и посчитать `true`.
+pub fn note_parse_failure(kind: ParseFailure) -> bool {
+    let i = kind as usize;
+    if PARSE_FAILURES[i].fetch_add(1, Ordering::Relaxed) != 0 {
+        return false;
+    }
+    PARSE_FAILURES_SPOKEN[i].fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// Сколько кадров погашено по этой причине за жизнь процесса.
+pub fn parse_failures(kind: ParseFailure) -> u64 {
+    PARSE_FAILURES[kind as usize].load(Ordering::Relaxed)
+}
+
+/// Сколько раз об этой причине сказано вслух. Пара к [`parse_failures`]:
+/// расхождение и есть «предупредили один раз, а случилось N».
+pub fn parse_failures_spoken(kind: ParseFailure) -> u64 {
+    PARSE_FAILURES_SPOKEN[kind as usize].load(Ordering::Relaxed)
+}
+
+/// Один сайт гашения: посчитать, сказать один раз, дальше в `trace`.
+fn note_and_log(kind: ParseFailure, err: &dyn std::fmt::Display) {
+    if note_parse_failure(kind) {
+        warn!(
+            ?kind,
+            error = %err,
+            "transport: кадр не разобрался. Дальше по этой причине молча — \
+             безусловный warn на каждый кадр давал ≈26-кратное усиление записи \
+             на диск от неаутентифицированного пира"
+        );
+    } else {
+        trace!(?kind, error = %err, "transport: кадр не разобрался");
+    }
+}
+
 /// Попытаться распарсить wire-байты как один из известных пакет-типов.
 ///
 /// Dispatch'ит по байту `flags` (packet_type + destination_type), а затем
@@ -296,7 +388,7 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
             match AnnouncePacket::from_bytes(raw) {
                 Ok(a) => Some(IncomingPacket::Announce(a)),
                 Err(e) => {
-                    warn!(error = %e, "Announce parse failed");
+                    note_and_log(ParseFailure::Announce, &e);
                     None
                 }
             }
@@ -304,14 +396,14 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
         (PacketType::Data, PacketDestinationType::Plain) => match PathRequest::from_bytes(raw) {
             Ok(p) => Some(IncomingPacket::PathRequest(p)),
             Err(e) => {
-                warn!(error = %e, "PathRequest parse failed");
+                note_and_log(ParseFailure::PathRequest, &e);
                 None
             }
         },
         (PacketType::Data, _) => match DataPacket::from_bytes(raw) {
             Ok(d) => Some(IncomingPacket::Data(d)),
             Err(e) => {
-                warn!(error = %e, "Data parse failed");
+                note_and_log(ParseFailure::Data, &e);
                 None
             }
         },
@@ -319,7 +411,7 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
             match LinkRequest::from_bytes(raw) {
                 Ok(lr) => Some(IncomingPacket::LinkRequest(lr)),
                 Err(e) => {
-                    warn!(error = %e, "LinkRequest parse failed");
+                    note_and_log(ParseFailure::LinkRequest, &e);
                     None
                 }
             }
@@ -327,7 +419,7 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
         (PacketType::Proof, PacketDestinationType::Link) => match LinkProof::from_bytes(raw) {
             Ok(lp) => Some(IncomingPacket::LinkProof(lp)),
             Err(e) => {
-                warn!(error = %e, "LinkProof parse failed");
+                note_and_log(ParseFailure::LinkProof, &e);
                 None
             }
         },
@@ -335,7 +427,7 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
             match min_packet::ProofPacket::from_bytes(raw) {
                 Ok(p) => Some(IncomingPacket::Proof(p)),
                 Err(e) => {
-                    warn!(error = %e, "ProofPacket parse failed");
+                    note_and_log(ParseFailure::Proof, &e);
                     None
                 }
             }
@@ -582,7 +674,8 @@ pub(crate) fn parse_frames(
         let decoded = match hdlc_decode_frame(&frame) {
             Ok(b) => b,
             Err(e) => {
-                warn!(?peer, error = %e, "битый HDLC frame, пропускаем");
+                note_and_log(ParseFailure::Hdlc, &e);
+                trace!(?peer, "битый HDLC frame, пропускаем");
                 continue;
             }
         };

@@ -528,6 +528,7 @@ mod tests {
                 queue_drops: 1,
                 collisions: 2,
                 collision_rate: 0.5,
+                contention_below_clock_tick: false,
                 airtime_ms: 250,
                 busy_fraction_mean: 0.25,
                 busy_fraction_max: 0.4,

@@ -102,6 +102,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     let alice_owner = alice.public().hash();
     bob_reg
         .apply_commit_for_group(
+            &bob,
             &out_carol.commit_bytes,
             &alice_owner,
             &alice_owner,
@@ -176,6 +177,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
     let alice_owner = alice.public().hash();
     bob_reg
         .apply_commit_for_group(
+            &bob,
             &out_c.commit_bytes,
             &alice_owner,
             &alice_owner,

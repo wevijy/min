@@ -128,10 +128,21 @@ pub const REVERSE_PATH_CAP: usize = 4096;
 /// путей).
 pub const LINK_PATH_TTL: Duration = Duration::from_secs(720);
 
+/// `TAGCACHE-HAS-NO-CAP`: предел записей anti-loop кеша path-request.
+///
+/// Потолок тот же, что у [`REVERSE_PATH_CAP`] и `MAX_KNOWN_DESTINATIONS`, и по
+/// той же причине: ключ `(target_hash, tag)` целиком выбирает отправитель
+/// path-request'а, поэтому неаутентифицированный сосед мог растить карту
+/// сколько угодно — TTL на потоке не спасает, он лишь задаёт, сколько
+/// секунд поток успевает накопить. Из 14 таблиц узла потолка не было ровно у
+/// двух, и это одна из них.
+pub const TAG_CACHE_CAP: usize = REVERSE_PATH_CAP;
+
 /// Кеш `(target_hash, tag) → first_seen` для anti-loop path-request.
 pub struct TagCache {
     seen: HashMap<([u8; ADDRESS_LEN], [u8; TAG_LEN]), Instant>,
     ttl: Duration,
+    cap: usize,
 }
 
 impl Default for TagCache {
@@ -147,27 +158,57 @@ impl TagCache {
 
     /// Кеш с нестандартным окном.
     pub fn with_ttl(ttl: Duration) -> Self {
+        Self::with_ttl_and_cap(ttl, TAG_CACHE_CAP)
+    }
+
+    /// Кеш с нестандартным окном и потолком — для тестов
+    /// `TAGCACHE-HAS-NO-CAP` (с production-cap 4096 unit-тест непрактичен).
+    pub fn with_ttl_and_cap(ttl: Duration, cap: usize) -> Self {
         Self {
             seen: HashMap::new(),
             ttl,
+            cap,
         }
     }
 
     /// Записать `(target, tag)` как seen. Возвращает `true` если это новая запись
     /// (caller должен форвардить), `false` если дубликат в окне.
+    ///
+    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: истечение проверяется **у своей
+    /// записи**, а не полным проходом карты на каждом пакете. Полный проход
+    /// ([`Self::gc`]) остаётся, но зовётся только при упоре в потолок, то есть
+    /// раз на cap записей, а не раз на пакет. Решение при этом не меняется:
+    /// прежний `retain` удалял ровно те записи, которые здесь читаются как
+    /// истёкшие.
     pub fn try_record(
         &mut self,
         target: [u8; ADDRESS_LEN],
         tag: [u8; TAG_LEN],
         now: Instant,
     ) -> bool {
-        self.gc(now);
         let key = (target, tag);
-        if self.seen.contains_key(&key) {
-            return false;
+        if let Some(first_seen) = self.seen.get_mut(&key) {
+            if now.saturating_duration_since(*first_seen) <= self.ttl {
+                return false;
+            }
+            *first_seen = now;
+            return true;
         }
+        self.make_room(now);
         self.seen.insert(key, now);
         true
+    }
+
+    /// Освободить место под новую запись: сперва снять истёкшие, и лишь если
+    /// это не помогло — вытеснить старейшую.
+    fn make_room(&mut self, now: Instant) {
+        if self.seen.len() < self.cap {
+            return;
+        }
+        self.gc(now);
+        if self.seen.len() >= self.cap {
+            evict_oldest(&mut self.seen, |t: &Instant| *t);
+        }
     }
 
     /// Удалить записи старше TTL кеша.
@@ -231,30 +272,49 @@ impl PacketDedup {
     /// `true` — пакет надо отрелеить, `false` — дубликат, дропаем.
     ///
     /// `hops` — счётчик из ПРИНЯТОГО пакета (до инкремента релеем).
+    ///
+    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: TTL проверяется **у найденной
+    /// записи**, а не полным `retain`'ом карты на каждом релей-пакете.
+    /// Прежний порядок делал два полных прохода на пакет — безусловный
+    /// `retain` и `min_by_key` при вытеснении, — и на занятой таблице доля
+    /// `retain`'а росла до 0.759 при 20% на обязательный SHA-256. Решение от
+    /// переноса не меняется: истёкшая запись читается здесь ровно так же, как
+    /// её читало отсутствие после `retain`'а.
     pub fn try_record(&mut self, packet_hash: [u8; 16], hops: u8, now: Instant) -> bool {
+        if let Some((min_hops, last_pass)) = self.seen.get_mut(&packet_hash) {
+            if now.saturating_duration_since(*last_pass) > self.ttl {
+                // Запись истекла — это тот же случай, что «не видели».
+                *min_hops = hops;
+                *last_pass = now;
+                return true;
+            }
+            if hops < *min_hops {
+                *min_hops = hops;
+                *last_pass = now;
+                return true;
+            }
+            if hops == *min_hops && now.saturating_duration_since(*last_pass) >= SAME_HOPS_RELAY_GAP
+            {
+                *last_pass = now;
+                return true;
+            }
+            return false;
+        }
+        self.make_room(now);
+        self.seen.insert(packet_hash, (hops, now));
+        true
+    }
+
+    /// Освободить место под новую запись: сперва снять истёкшие, и лишь если
+    /// это не помогло — вытеснить старейшую. Оба полных прохода живут здесь,
+    /// то есть раз на `cap` вставок, а не раз на пакет.
+    fn make_room(&mut self, now: Instant) {
+        if self.seen.len() < self.cap {
+            return;
+        }
         self.gc(now);
-        match self.seen.get_mut(&packet_hash) {
-            None => {
-                if self.seen.len() >= self.cap {
-                    evict_oldest(&mut self.seen, |(_, t)| *t);
-                }
-                self.seen.insert(packet_hash, (hops, now));
-                true
-            }
-            Some((min_hops, last_pass)) => {
-                if hops < *min_hops {
-                    *min_hops = hops;
-                    *last_pass = now;
-                    return true;
-                }
-                if hops == *min_hops
-                    && now.saturating_duration_since(*last_pass) >= SAME_HOPS_RELAY_GAP
-                {
-                    *last_pass = now;
-                    return true;
-                }
-                false
-            }
+        if self.seen.len() >= self.cap {
+            evict_oldest(&mut self.seen, |(_, t)| *t);
         }
     }
 
@@ -605,7 +665,31 @@ pub fn relay_announce(
     }
 }
 
-/// Подготовить relayed-копию data-пакета. Возвращает `None` если hops превышен.
+/// Подготовить relayed-копию data-пакета. Возвращает `None` если hops превышен
+/// либо копия не влезает в MTU.
+///
+/// `RELAY-DOES-NOT-CHECK-MTU`: `ensure_within_mtu`/`ensure_relayable`
+/// существуют, но все их сайты стоят на ОТПРАВКЕ — на релейном пути не было ни
+/// одного. `DataPacket::from_bytes` проверяет только нижние границы, поэтому
+/// один негабаритный Data-кадр (единственная переменная по длине сущность на
+/// этом пути: у визитки есть свой потолок `app_data`, у path-request и
+/// link-request длина фиксирована) ретранслировался каждым узлом сегмента с
+/// `transport.mode != Off`.
+///
+/// Меряется [`DataPacket::wire_len`], а не `to_bytes().len()`: сериализация
+/// здесь была бы лишней — вызывающий соберёт байты сам, и только если пакет
+/// прошёл.
+/// Превышает ли уже отрелеенная копия бюджет провода — и на сколько.
+///
+/// Отдельной функцией, потому что решение «ронять или считать» принимает
+/// вызывающий (`min-packet/src/mtu.rs:38`), а факт превышения обязан быть
+/// наблюдаем сам по себе: иначе единственным свидетелем остаётся строка лога,
+/// а от неё тест не краснеет.
+pub fn oversize_for_relay(relayed: &DataPacket) -> Option<usize> {
+    let len = relayed.wire_len();
+    (len > min_packet::mtu::RELAYED_WIRE_MAX).then_some(len)
+}
+
 pub fn prepare_relayed_data(
     src: &DataPacket,
     our_transport_id: [u8; ADDRESS_LEN],
@@ -616,6 +700,31 @@ pub fn prepare_relayed_data(
     let mut relayed = src.clone();
     relayed.hops = src.hops.saturating_add(1);
     relayed.transport_id = Some(our_transport_id);
+    if let Some(len) = oversize_for_relay(&relayed) {
+        // Замечено, но НЕ уронено — и это решение, а не полумера. Модуль
+        // бюджета говорит о себе прямым текстом (`min-packet/src/mtu.rs:38`):
+        // «`ensure_*` здесь — арифметика и её проверка, а НЕ разрешение слать;
+        // кто именно роняет отправку, а кто только фиксирует превышение в
+        // логе, решается на вызывающей стороне». Потолок здесь — RNS-овские
+        // `MTU - IFAC_MIN_SIZE` = 499 Б, а наш собственный провод кадры
+        // крупнее НЕСЁТ: групповая мета уходит одним Data-пакетом на 4040 Б
+        // (MLS Welcome) и 575 Б (Commit), и на чистом дереве они через релей
+        // проходят. Замер: `group_add_member_3node_e2e` зелёный за 0.57 с с
+        // этими кадрами на релее и падающий по таймауту 60.3 с, если их здесь
+        // ронять; в логе — 12 срабатываний потолка, `len=4040 max=499`.
+        //
+        // То есть посылка находки («негабаритный кадр усиливается сегментом»)
+        // верна, а её следствие «значит ронять на релее» — нет: сегодня под
+        // потолок RNS попадает штатный PQ-трафик, и дроп убивает групповую
+        // доставку целиком. Настоящий предшественник — сегментация групповой
+        // меты (`GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`); пока её нет,
+        // здесь стоит счёт, по которому её и видно.
+        tracing::debug!(
+            len,
+            max = min_packet::mtu::RELAYED_WIRE_MAX,
+            "RELAY-OVERSIZE: негабаритный Data ретранслирован — потолок пока не боевой"
+        );
+    }
     Some(relayed)
 }
 
@@ -1000,6 +1109,135 @@ mod tests {
         c.try_record([1; ADDRESS_LEN], [2; 16], t0);
         let same = c.try_record([1; ADDRESS_LEN], [2; 16], t0 + Duration::from_secs(10));
         assert!(!same);
+    }
+
+    /// `TAGCACHE-HAS-NO-CAP`: ключ `(target_hash, tag)` целиком выбирает
+    /// отправитель path-request'а, поэтому без потолка карта росла ровно
+    /// столько, сколько сосед успевал слать за TTL. Прибор — рост карты на
+    /// заведомо большем числе уникальных ключей, чем потолок.
+    #[test]
+    fn tag_cache_is_capped() {
+        let cap = 8;
+        let mut c = TagCache::with_ttl_and_cap(TAG_CACHE_TTL, cap);
+        let t0 = Instant::now();
+        let mut accepted = 0usize;
+        for i in 0..1000u32 {
+            let mut target = [0u8; ADDRESS_LEN];
+            target[..4].copy_from_slice(&i.to_be_bytes());
+            if c.try_record(target, [7; TAG_LEN], t0) {
+                accepted += 1;
+            }
+            assert!(
+                c.len() <= cap,
+                "карта переросла потолок на итерации {i}: {}",
+                c.len()
+            );
+        }
+        // Справка об исполнении: путь вставки пройден каждой из 1000 итераций,
+        // то есть потолок держали не «ноль попыток», а тысяча.
+        assert_eq!(
+            accepted, 1000,
+            "все ключи уникальны — каждый прошёл вставку"
+        );
+        assert_eq!(c.len(), cap, "карта стоит ровно на потолке");
+    }
+
+    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: истечение читается у своей записи,
+    /// а не полным проходом карты. Решение при этом прежнее — запись за
+    /// пределами TTL снова релеится.
+    #[test]
+    fn packet_dedup_expired_entry_is_relayed_again_without_gc() {
+        let mut d = PacketDedup::new(Duration::from_secs(10));
+        let t0 = Instant::now();
+        assert!(d.try_record([1; 16], 3, t0));
+        // Зазор здесь обязан быть МЕНЬШЕ `SAME_HOPS_RELAY_GAP` (500 мс): на том
+        // же расстоянии и позже зазора повтор пропускается НАМЕРЕННО — это
+        // ретрансмит инициатора, а не петля (инвариант при константе). Взять
+        // здесь секунду значило бы мерить не дедуп, а то самое правило.
+        assert!(
+            !d.try_record([1; 16], 3, t0 + Duration::from_millis(100)),
+            "внутри TTL и внутри зазора — дубликат"
+        );
+        assert!(
+            d.try_record([1; 16], 3, t0 + Duration::from_secs(11)),
+            "за TTL запись обязана читаться как новая, без явного gc"
+        );
+    }
+
+    #[test]
+    fn packet_dedup_is_capped() {
+        let mut d = PacketDedup::new(Duration::from_secs(600));
+        let t0 = Instant::now();
+        for i in 0..(REVERSE_PATH_CAP as u32 + 500) {
+            let mut key = [0u8; 16];
+            key[..4].copy_from_slice(&i.to_be_bytes());
+            assert!(d.try_record(key, 1, t0), "ключ {i} уникален");
+            assert!(d.len() <= REVERSE_PATH_CAP);
+        }
+        assert_eq!(d.len(), REVERSE_PATH_CAP);
+    }
+
+    // ─── RELAY-DOES-NOT-CHECK-MTU ───────────────────────────────────────────
+
+    fn data_with_token(len: usize) -> DataPacket {
+        DataPacket::new([9; ADDRESS_LEN], vec![0xAB; len], 0x00)
+    }
+
+    /// Превышение бюджета **видно** — и ровно на границе, а не «где-то около».
+    ///
+    /// Обе половины обязательны. Кадр ровно по потолку обязан молчать: иначе
+    /// зеленела бы функция, объявляющая негабаритным вообще всё. Кадр на байт
+    /// больше обязан назвать длину: иначе зеленела бы функция, не считающая
+    /// ничего.
+    #[test]
+    fn oversize_is_seen_exactly_at_the_budget_edge() {
+        let our = [1; ADDRESS_LEN];
+        let base = prepare_relayed_data(&data_with_token(0), our)
+            .expect("пустой пакет обязан пройти")
+            .wire_len();
+        let room = min_packet::mtu::RELAYED_WIRE_MAX - base;
+
+        let exact = prepare_relayed_data(&data_with_token(room), our)
+            .expect("кадр ровно по бюджету проходит");
+        assert_eq!(exact.wire_len(), min_packet::mtu::RELAYED_WIRE_MAX);
+        assert_eq!(
+            oversize_for_relay(&exact),
+            None,
+            "ровно по бюджету — не негабарит"
+        );
+
+        let over = prepare_relayed_data(&data_with_token(room + 1), our)
+            .expect("см. тест ниже: не роняем");
+        assert_eq!(
+            oversize_for_relay(&over),
+            Some(min_packet::mtu::RELAYED_WIRE_MAX + 1),
+            "на байт больше бюджета — негабарит, и длина названа"
+        );
+    }
+
+    /// Негабаритный Data **ретранслируется**, и это решение, а не недосмотр.
+    ///
+    /// Потолок здесь RNS-овский (`MTU - IFAC_MIN_SIZE` = 499 Б), а наш провод
+    /// кадры крупнее несёт: групповая мета уходит одним Data-пакетом на 4040 Б
+    /// (MLS Welcome). Замер: с дропом на этом месте `group_add_member_3node_e2e`
+    /// падает по таймауту 60.3 с (12 срабатываний потолка в логе,
+    /// `len=4040 max=499`), без него — зелёный за 0.57 с. Пока групповая мета
+    /// не сегментирована (`GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`), дроп
+    /// здесь убивает штатную доставку, а не усиление.
+    ///
+    /// Рука краснеет ровно тогда, когда дроп вернут, не убрав предшественник.
+    #[test]
+    fn oversize_data_is_still_relayed_until_group_meta_is_segmented() {
+        let our = [1; ADDRESS_LEN];
+        // 4040 Б — не круглое число: столько весит MLS Welcome в замере выше.
+        let welcome_sized = data_with_token(4040);
+        assert!(
+            prepare_relayed_data(&welcome_sized, our).is_some(),
+            "групповая мета обязана дойти до соседа: дроп здесь = потеря Welcome"
+        );
+        // 64 КиБ — то, что реально приезжает: единственной границей на приёме
+        // остаётся размер HDLC-кадра. Тоже проходит — потолок не боевой.
+        assert!(prepare_relayed_data(&data_with_token(64 * 1024), our).is_some());
     }
 
     #[test]

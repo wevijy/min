@@ -236,6 +236,74 @@ class AppLockVaultTest {
         )
     }
 
+    // ── APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE ─────────────────────
+
+    @Test
+    fun forgot_pin_reset_closes_the_mnemonic_gate_forever() = runTest {
+        val (s, _, v) = vault()
+        assertEquals(
+            "чистая установка: замка нет — фраза показывается сразу",
+            AppLockVault.SecretAccess.OPEN,
+            v.secretAccess(),
+        )
+        v.setPin("1379")
+        assertEquals(
+            "замок включён — свежая проверка PIN'а",
+            AppLockVault.SecretAccess.GATED,
+            v.secretAccess(),
+        )
+
+        val before = s.writes
+        v.forgotPinReset()
+        assertEquals("forgotPinReset = один write (как disable)", before + 1, s.writes)
+        // Замок снят ровно как disable'ом — эскейп из приложения остаётся.
+        assertFalse(v.isEnabled())
+        assertFalse(v.hasCredential())
+        assertFalse(v.isBiometricEnabled())
+        assertEquals(0, v.failedAttempts())
+        // …но гейт мнемоники закрыт: именно это и обходилось одним тапом.
+        assertEquals(
+            "сброс без доказанного владения ⇒ фраза не показывается",
+            AppLockVault.SecretAccess.DENIED,
+            v.secretAccess(),
+        )
+
+        // Новый PIN НЕ снимает метку: иначе «Забыли PIN?» → задать 0000 →
+        // показать фразу восстанавливало бы обход целиком.
+        v.setPin("2468")
+        assertEquals(AppLockVault.SecretAccess.GATED, v.secretAccess())
+        v.disable()
+        assertEquals(
+            "метка переживает и повторный disable из Settings",
+            AppLockVault.SecretAccess.DENIED,
+            v.secretAccess(),
+        )
+    }
+
+    @Test
+    fun settings_disable_keeps_the_mnemonic_open() = runTest {
+        // Контрфакт к предыдущему тесту: disable из Settings стоит ЗА гейтом
+        // (в UI туда не попасть, не введя PIN), поэтому метку не ставит.
+        val (_, _, v) = vault()
+        v.setPin("5150")
+        v.disable()
+        assertEquals(AppLockVault.SecretAccess.OPEN, v.secretAccess())
+    }
+
+    @Test
+    fun forgot_pin_flag_survives_vault_recreation() = runTest {
+        val store = FakeStore()
+        AppLockVault(store, FakeSealer()).let { v ->
+            v.setPin("9631")
+            v.forgotPinReset()
+        }
+        // Рестарт процесса — метка persistent, а не полем инстанса.
+        assertEquals(
+            AppLockVault.SecretAccess.DENIED,
+            AppLockVault(store, FakeSealer()).secretAccess(),
+        )
+    }
+
     @Test
     fun no_credential_verify_does_not_increment() = runTest {
         val (s, d, v) = vault()

@@ -100,7 +100,18 @@ fun ChatScreen(
     // UI-REDESIGN M2: подписи date-pill разделителей.
     val todayStr = stringResource(R.string.chat_date_today)
     val yesterdayStr = stringResource(R.string.chat_date_yesterday)
-    var draft by rememberSaveable { mutableStateOf("") }
+    // `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE`: `remember`, не
+    // `rememberSaveable`. Saveable-состояние уезжает в `Bundle` активности,
+    // то есть за границу процесса — в `system_server`, который держит его
+    // сам, переживая и смерть процесса приложения, и экран app-lock'а: после
+    // разблокировки набранный текст возвращается на место. Ни SEC-1c
+    // (`SealingContactPrefs`), ни SEC-1 (`IdentityDek`) туда не достают —
+    // черновик там лежит открытым. Цена — черновик теряется при повороте
+    // экрана; переписка того стоит. (Переживает ли Bundle перезагрузку —
+    // UNCONFIRMED: на диск гарантированно пишется только
+    // `PersistableBundle`, который здесь не используется. Лечение от ответа
+    // не зависит.)
+    var draft by remember { mutableStateOf("") }
     // MSGR-EPHEMERAL E1b-UI: per-chat TTL «исчезающих». Сид из sealed-
     // prefs; re-seed при смене чата (ключ peerHashHex). Этот экран —
     // единственный мутатор → глобальный rev (как verifyRev) не нужен.
@@ -193,7 +204,9 @@ fun ChatScreen(
     // Единица 13: поиск ВНУТРИ этого чата. Состояние per-chat (ключ
     // peerHashHex), как ttlSel — смена чата обязана его сбрасывать.
     var searchOpen by rememberSaveable(peerHashHex) { mutableStateOf(false) }
-    var searchQuery by rememberSaveable(peerHashHex) { mutableStateOf("") }
+    // Поисковый запрос — такой же пользовательский текст, как черновик
+    // (обычно имя или фраза из переписки); см. комментарий у `draft`.
+    var searchQuery by remember(peerHashHex) { mutableStateOf("") }
     var searchHits by remember(peerHashHex) {
         mutableStateOf<List<MsgSearchResult>>(emptyList())
     }

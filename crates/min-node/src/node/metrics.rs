@@ -1,8 +1,21 @@
 //! Счётчики узла и их снимок.
 //!
 //! Вынесены из `node.rs` без изменений — блок не имел приватных элементов,
-//! которые смотрят наружу: все 73 поля `Metrics`, все 73 поля
-//! `MetricsSnapshot` и оба `impl` уже были `pub`.
+//! которые смотрят наружу: все поля `Metrics`, все поля `MetricsSnapshot` и
+//! оба `impl` уже были `pub`.
+//!
+//! **Числа полей здесь намеренно нет.** Оно жило бы там, где его не обновят
+//! вместе с содержимым: прежняя редакция говорила «73» при 78 на `3cea073` и
+//! 79 на `007361a`. Вместо числа — различитель, которым оно снимается заново:
+//!
+//! ```text
+//! awk '/^pub struct Metrics \{/,/^\}/'         src/node/metrics.rs | grep -c '^    pub '
+//! awk '/^pub struct MetricsSnapshot \{/,/^\}/' src/node/metrics.rs | grep -c '^    pub '
+//! ```
+//!
+//! Три счёта — поля `Metrics`, поля `MetricsSnapshot` и присваивания в
+//! [`Metrics::snapshot`] — обязаны сойтись между собой. Соответствие держится
+//! вручную: компилятор молчит, если новое поле забыть в `snapshot()`.
 
 use super::*;
 
@@ -428,6 +441,23 @@ pub struct Metrics {
     /// Считается ровно ветка ОТКАЗА, а не всякий незавершённый handshake:
     /// нормальное «ждём ещё фрагментов» через этот счётчик не проходит.
     pub preauth_fragment_dropped_guard: AtomicU64,
+    /// `LP-FORGED-DROPS-PENDING-HANDSHAKE`: `LinkProof` погашен — подпись не
+    /// сошлась с pending-записью, которую он назвал своим `link_id`.
+    ///
+    /// Гейт молчит наружу намеренно: `link_id` считает любой, кто слышал
+    /// broadcast'нутый LR, поэтому реакция на невалидный LP не имеет права
+    /// ни снимать запись, ни печатать пользователю ошибку от имени пира.
+    /// Без числа «подделку погасили» было бы неотличимо от «LP не приходил».
+    pub link_proof_verify_rejected: AtomicU64,
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: собранный pre-auth
+    /// PQ-`LinkRequest` к нашему destination'у НЕ получил ответа — исчерпан
+    /// бюджет окна (`pq_link::PQ_RESPOND_BUDGET_PER_WINDOW`).
+    ///
+    /// Отдельно от [`Self::preauth_fragment_dropped_guard`]: тот считает отказ
+    /// DoS-guard'а реассембли, этот — отказ отвечать на уже собранный LR.
+    /// Ненулевое значение читается как «нас грузят pre-auth PQ-работой», и
+    /// перепутать его с обычным дропом фрагмента нельзя.
+    pub pq_respond_budget_exhausted: AtomicU64,
     /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: кадр не ретранслирован — исчерпан
     /// счётчик хопов. **Шесть полей, по одному на релеируемый тип**, и это
     /// решение, а не вкус: «шторм визиток» и «шторм данных» — разные диагнозы,
@@ -567,6 +597,8 @@ impl Metrics {
             preauth_fragment_dropped_guard: self
                 .preauth_fragment_dropped_guard
                 .load(Ordering::Relaxed),
+            link_proof_verify_rejected: self.link_proof_verify_rejected.load(Ordering::Relaxed),
+            pq_respond_budget_exhausted: self.pq_respond_budget_exhausted.load(Ordering::Relaxed),
             relay_hop_limit_announce: self.relay_hop_limit_announce.load(Ordering::Relaxed),
             relay_hop_limit_data: self.relay_hop_limit_data.load(Ordering::Relaxed),
             relay_hop_limit_path_request: self.relay_hop_limit_path_request.load(Ordering::Relaxed),
@@ -690,6 +722,11 @@ pub struct MetricsSnapshot {
     pub link_data_dropped_no_session: u64,
     /// См. [`Self::data_dropped_not_our_dest`].
     pub preauth_fragment_dropped_guard: u64,
+    /// `LP-FORGED-DROPS-PENDING-HANDSHAKE` (см. одноимённое поле [`Metrics`]).
+    pub link_proof_verify_rejected: u64,
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE` (см. одноимённое
+    /// поле [`Metrics`]).
+    pub pq_respond_budget_exhausted: u64,
     /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS` — шесть релеируемых типов, шесть
     /// счётчиков одного гейта (см. одноимённые поля [`Metrics`]).
     pub relay_hop_limit_announce: u64,
@@ -713,3 +750,21 @@ pub struct MetricsSnapshot {
     /// См. [`Self::relay_duplicate_announce`].
     pub relay_duplicate_link_request: u64,
 }
+
+/// `METRICS-MIRROR-HAS-NO-GATE`: компилятор держит ОДНУ сторону зеркала.
+///
+/// Литерал `MetricsSnapshot { … }` в [`Metrics::snapshot`] идёт без
+/// `..Default`, поэтому поле, добавленное только в `MetricsSnapshot`, не
+/// собирается. Обратное направление сторожа не имело: поле, добавленное
+/// только в [`Metrics`], собиралось молча и наружу не выходило — прибор
+/// слеп без единой красной руки.
+///
+/// Оба типа состоят исключительно из восьмибайтовых полей одинакового
+/// выравнивания (`AtomicU64` и `u64`), то есть размер каждого — ровно
+/// `8 × число полей`, и равенство размеров равносильно равенству счётов.
+/// Совпадение ИМЁН этим не проверяется — за него отвечает рука
+/// `metrics_mirror_gate`, читающая текст этого файла.
+const _: () = assert!(
+    std::mem::size_of::<Metrics>() == std::mem::size_of::<MetricsSnapshot>(),
+    "METRICS-MIRROR-HAS-NO-GATE: у Metrics и MetricsSnapshot разное число полей"
+);

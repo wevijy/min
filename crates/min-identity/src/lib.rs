@@ -100,6 +100,43 @@ const MLDSA_SEED_INFO: &[u8] = b"min/mldsa65/v1";
 /// офлайн-пре-ключ независим от ML-DSA-ключа при общем recovery-seed.
 const MLKEM_SEED_INFO: &[u8] = b"min/mlkem1024/v1";
 
+/// `X25519-LOW-ORDER-UNCHECKED`: скаляр пробного DH в
+/// [`x25519_pub_is_degenerate`]. Годится любой ненулевой — после клэмпинга
+/// X25519 он остаётся ненулевым, а вырожденность проверяемой точки от выбора
+/// скаляра не зависит.
+const X25519_PROBE_SCALAR: [u8; X25519_PUB_LEN] = [1u8; X25519_PUB_LEN];
+
+/// `X25519-LOW-ORDER-UNCHECKED`: внесли ли ОБЕ стороны свой секрет в этот
+/// общий секрет.
+///
+/// X25519 отдаёт 32 нулевых байта ровно тогда, когда чужая точка имеет малый
+/// порядок (RFC 7748 §6.1: «check whether the output is the all-zero value»).
+/// Такой «общий секрет» не секрет: он не зависит ни от одного из приватных
+/// ключей, поэтому выведенный из него AEAD-ключ считает кто угодно по одним
+/// публичным данным. Аналог `x25519_dalek::SharedSecret::was_contributory`,
+/// но над сырыми байтами — у нас DH раздаёт `[u8; 32]` через
+/// [`PrivateIdentity::diffie_hellman`], а не `SharedSecret`.
+///
+/// Свёртка `|`, а не ранний выход: аргумент — секрет, ветвиться по нему
+/// нельзя.
+pub fn x25519_shared_is_contributory(shared: &[u8; X25519_PUB_LEN]) -> bool {
+    shared.iter().fold(0u8, |acc, b| acc | b) != 0
+}
+
+/// Тот же вопрос к ЧУЖОМУ публичному ключу ДО всякого DH: даст ли он нулевой
+/// общий секрет с кем угодно. Отвечает пробный DH на
+/// [`X25519_PROBE_SCALAR`] — предикат остаётся один на обе формы вопроса
+/// ([`x25519_shared_is_contributory`]).
+///
+/// Именно проверка по ВЫХОДУ, а не список известных малопорядковых точек:
+/// список не покрывает неканонические кодировки (старший бит, значения ≥ p),
+/// а выход покрывает их все.
+pub fn x25519_pub_is_degenerate(peer_pub: &[u8; X25519_PUB_LEN]) -> bool {
+    let probe = StaticSecret::from(X25519_PROBE_SCALAR);
+    let shared = probe.diffie_hellman(&PublicKey::from(*peer_pub)).to_bytes();
+    !x25519_shared_is_contributory(&shared)
+}
+
 #[derive(Debug, Error)]
 pub enum IdentityError {
     #[error("неверная длина публичного ключа: ожидалось {expected}, получено {got}")]
@@ -112,6 +149,13 @@ pub enum IdentityError {
     InvalidStoredLength { got: usize },
     #[error("неверный Ed25519 ключ: {0}")]
     InvalidEd25519(#[from] ed25519_dalek::SignatureError),
+    /// `X25519-LOW-ORDER-UNCHECKED`: X25519-половина ключа малопорядковая ⇒
+    /// DH с ней даёт нулевой «общий секрет», который вычисляет любой
+    /// наблюдатель. Отвергается на разборе, поэтому ниже по стеку
+    /// вырожденного получателя быть уже не может — см.
+    /// [`x25519_pub_is_degenerate`].
+    #[error("X25519-половина публичного ключа вырождена (малый порядок)")]
+    DegenerateX25519,
 }
 
 #[derive(Debug, Error)]
@@ -377,6 +421,13 @@ impl PublicIdentity {
         }
         let mut enc_arr = [0u8; 32];
         enc_arr.copy_from_slice(&bytes[..32]);
+        // `X25519-LOW-ORDER-UNCHECKED`: единственная воронка, через которую
+        // чужой X25519-ключ попадает в тип. Отсекая вырожденную точку здесь,
+        // получаем типовую гарантию для `min_crypto::encrypt`, чья сигнатура
+        // отказать не умеет.
+        if x25519_pub_is_degenerate(&enc_arr) {
+            return Err(IdentityError::DegenerateX25519);
+        }
         let encryption_pub = PublicKey::from(enc_arr);
 
         let mut sig_arr = [0u8; 32];
@@ -1005,5 +1056,117 @@ mod tests {
             .expand(MLDSA_SEED_INFO, &mut mldsa_seed[..])
             .unwrap();
         assert_ne!(*seed, *mldsa_seed, "ML-KEM домен ≠ ML-DSA домен");
+    }
+
+    // ── `X25519-LOW-ORDER-UNCHECKED` ────────────────────────────────────────
+
+    /// Канонические малопорядковые точки Curve25519 (порядки 1, 2, 4 и 8) —
+    /// тот же набор, что чёрный список libsodium. Здесь они ВХОД теста, а не
+    /// реализация: код проверяет выход DH, поэтому список не обязан быть
+    /// полным, чтобы проверка работала.
+    const LOW_ORDER_POINTS: [[u8; 32]; 4] = [
+        // порядок 1 — нейтральный элемент
+        [0u8; 32],
+        // порядок 2
+        {
+            let mut p = [0u8; 32];
+            p[0] = 1;
+            p
+        },
+        // порядок 8
+        hex_point(b"e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"),
+        // порядок 8 (вторая)
+        hex_point(b"5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"),
+    ];
+
+    /// const-hex: литерал точки читается глазами против опубликованного
+    /// значения, а не собирается из десятичных байт.
+    const fn hex_point(hex: &[u8; 64]) -> [u8; 32] {
+        const fn nib(c: u8) -> u8 {
+            match c {
+                b'0'..=b'9' => c - b'0',
+                b'a'..=b'f' => c - b'a' + 10,
+                _ => panic!("не hex"),
+            }
+        }
+        let mut out = [0u8; 32];
+        let mut i = 0;
+        while i < 32 {
+            out[i] = (nib(hex[2 * i]) << 4) | nib(hex[2 * i + 1]);
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn low_order_points_collapse_the_shared_secret_to_zero() {
+        // Механизм, ради которого стоит проверка: с такой точкой ЛЮБОЙ секрет
+        // даёт один и тот же нулевой «общий секрет».
+        let a = PrivateIdentity::generate();
+        let b = PrivateIdentity::generate();
+        let mut checked = 0usize;
+        for point in LOW_ORDER_POINTS {
+            assert_eq!(
+                a.diffie_hellman(&point),
+                [0u8; 32],
+                "малопорядковая точка обязана дать нулевой secret"
+            );
+            assert_eq!(a.diffie_hellman(&point), b.diffie_hellman(&point));
+            assert!(x25519_pub_is_degenerate(&point));
+            checked += 1;
+        }
+        assert_eq!(checked, LOW_ORDER_POINTS.len(), "рассмотрено точек");
+    }
+
+    #[test]
+    fn honest_key_is_contributory_and_not_degenerate() {
+        // Контрольная рука: без неё «всё вырождено» неотличимо от «проверка
+        // работает».
+        let a = PrivateIdentity::generate();
+        let b = PrivateIdentity::generate();
+        let b_pub = b.public().encryption_pub_bytes();
+        assert!(!x25519_pub_is_degenerate(&b_pub));
+        let shared = a.diffie_hellman(&b_pub);
+        assert!(x25519_shared_is_contributory(&shared));
+        assert_ne!(shared, [0u8; 32]);
+    }
+
+    #[test]
+    fn from_bytes_rejects_a_degenerate_x25519_half() {
+        // Воронка типа: вырожденный получатель до `min_crypto::encrypt` не
+        // доходит, потому что `PublicIdentity` с ним не собирается.
+        let good = PrivateIdentity::generate().public();
+        let mut rejected = 0usize;
+        for point in LOW_ORDER_POINTS {
+            let mut raw = good.to_bytes();
+            raw[..32].copy_from_slice(&point);
+            match PublicIdentity::from_bytes(&raw) {
+                Err(IdentityError::DegenerateX25519) => rejected += 1,
+                other => panic!("ожидался DegenerateX25519, получено {other:?}"),
+            }
+        }
+        assert_eq!(rejected, LOW_ORDER_POINTS.len(), "отвергнуто точек");
+        // Контроль: честные байты той же формы принимаются.
+        assert!(PublicIdentity::from_bytes(&good.to_bytes()).is_ok());
+    }
+
+    #[test]
+    fn hybrid_and_stored_parsers_inherit_the_same_gate() {
+        // `from_hybrid_bytes` / `from_stored_bytes` ходят через `from_bytes`,
+        // и проверка обязана быть одна на все три входа.
+        let good = PrivateIdentity::generate().public();
+        let hybrid = good.hybrid_bytes().expect("своя identity — hybrid");
+        let mut bad = hybrid.clone();
+        bad[..32].copy_from_slice(&LOW_ORDER_POINTS[2]);
+        assert!(matches!(
+            PublicIdentity::from_hybrid_bytes(&bad),
+            Err(IdentityError::DegenerateX25519)
+        ));
+        assert!(matches!(
+            PublicIdentity::from_stored_bytes(&bad),
+            Err(IdentityError::DegenerateX25519)
+        ));
+        assert!(PublicIdentity::from_hybrid_bytes(&hybrid).is_ok());
+        assert!(PublicIdentity::from_stored_bytes(&hybrid).is_ok());
     }
 }

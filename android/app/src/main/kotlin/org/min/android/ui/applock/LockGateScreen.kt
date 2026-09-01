@@ -61,8 +61,10 @@ import org.min.android.ui.theme.minColors
  * Биометрия = optional поверх PIN (auto-prompt + fallback-кнопка).
  *
  * «Забыли PIN?» — честно: recovery-flow НЕТ (PIN не восстановим, он
- * лишь deterrent). Сброс = [AppLockVault.disable] (замок снят);
- * сами сообщения целы (их at-rest защищает SEC-1, не app-lock).
+ * лишь deterrent). Сброс = [AppLockVault.forgotPinReset] (замок снят);
+ * сами сообщения целы (их at-rest защищает SEC-1, не app-lock). Именно
+ * `forgotPinReset`, а не `disable`: сброс без доказанного владения
+ * закрывает показ backup-фразы (`AppLockVault.SecretAccess.DENIED`).
  */
 @Composable
 fun LockGateScreen(
@@ -260,7 +262,11 @@ fun LockGateScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showForgot = false
-                    vault.disable() // recovery нет — сброс снимает замок
+                    // `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: НЕ `disable()`.
+                    // Оба снимают замок, но `forgotPinReset` оставляет метку «владение
+                    // не доказано», и гейт backup-фразы её читает. С `disable()` этот
+                    // тап выдавал BIP39-мнемонику на соседнем экране.
+                    vault.forgotPinReset()
                     onUnlocked()
                 }) { Text(stringResource(R.string.applock_forgot_confirm)) }
             },

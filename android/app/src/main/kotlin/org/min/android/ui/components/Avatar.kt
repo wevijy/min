@@ -1,6 +1,5 @@
 package org.min.android.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -23,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.min.android.ImageAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -48,7 +48,10 @@ fun Avatar(name: String, size: Dp = 40.dp, hueOverride: Int? = null, photo: Byte
         value = photo?.takeIf { it.isNotEmpty() }?.let { bytes ->
             withContext(Dispatchers.IO) {
                 runCatching {
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: аватар пира —
+                    // недоверенный вход, потолок на проводе байтовый, а
+                    // аллокация идёт от чисел в заголовке.
+                    ImageAttachment.decodeInbound(bytes)?.asImageBitmap()
                 }.getOrNull()
             }
         }

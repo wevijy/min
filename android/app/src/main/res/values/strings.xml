@@ -34,6 +34,8 @@
     <!-- U6 FT-3: gate перед показом backup-фразы при включённом app-lock -->
     <string name="id_gate_title">Подтвердите доступ</string>
     <string name="id_gate_sub">Введите PIN, чтобы показать backup-фразу</string>
+    <string name="id_gate_denied_title">Показ недоступен</string>
+    <string name="id_gate_denied_body">PIN был сброшен через «Забыли PIN?», то есть владение аккаунтом на этом устройстве не подтверждено. Backup-фразу мы больше не показываем — она у вас записана при создании аккаунта.</string>
     <!-- MSGR-PROFILE: локальный профиль (статус/акцент/фото) -->
     <string name="profile_status">Статус</string>
     <string name="profile_status_hint">Чем заняты?</string>
@@ -304,7 +306,7 @@
     <string name="applock_unlock">Разблокировать</string>
     <string name="applock_delete">Удалить</string>
     <string name="applock_forgot">Забыли PIN?</string>
-    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет замок. Ваши сообщения сохранятся (они зашифрованы отдельно).</string>
+    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет замок. Ваши сообщения сохранятся (они зашифрованы отдельно).\n\nПосле сброса backup-фраза на этом устройстве больше не показывается: доказать владение будет нечем.</string>
     <string name="applock_forgot_confirm">Сбросить замок</string>
     <!-- MSGR-APPLOCK A4: настройки + биометрия -->
     <string name="s_applock">Блокировка приложения</string>

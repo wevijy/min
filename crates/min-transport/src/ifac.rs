@@ -46,6 +46,58 @@ pub const IFAC_SALT: [u8; 32] = [
 /// `0x0A`, бита обёртки не несёт, и порядок обратный: **гейт первым**.
 pub const IFAC_WRAPPED_BIT: u8 = 0x80;
 
+/// Потолок кадра, который IFAC вообще способен обработать, в байтах.
+///
+/// Обе стороны обёртки заказывают HKDF-поток длиной **с сам кадр**
+/// (`hkdf_kdf::derive(..., raw.len() + ifac_size)` на TX,
+/// `..., wrapped.len()` на RX). HKDF-SHA256 по RFC 5869 §2.3 отдаёт не больше
+/// `255 * HashLen` за один `expand`, то есть `255 * 32 = 8160` байт; сверх
+/// этого `hkdf` 0.12 возвращает `Err(InvalidLength)`, а `hkdf_kdf::derive`
+/// закрывает ошибку `.expect` ⇒ паника.
+///
+/// `IFAC-OVERSIZE-FRAME-PANICS-HKDF`: до этой константы стражей перед
+/// `derive` было ровно два и оба **только снизу** (`len > 2 + ifac_size` и
+/// старший бит байта 0). Одна датаграмма в 8161 Б на приёмный путь —
+/// удалённая паника ДО аутентификации, в release-профиле проекта
+/// (`panic = "abort"`) гибель процесса. Порог замерен: 8160 — чистый `None`,
+/// 8161 — паника.
+pub const IFAC_MAX_FRAME_LEN: usize = 255 * 32;
+
+/// Минимальный размер IFAC-токена в байтах — RNS `IFAC_MIN_SIZE`
+/// (`Reticulum.py:148`).
+pub const IFAC_MIN_SIZE_BYTES: usize = 1;
+
+/// Максимальный размер IFAC-токена в байтах — длина Ed25519-подписи, из
+/// хвоста которой токен и вырезается (`signature[64 - ifac_size..]`).
+///
+/// `IFAC-SIZE-CONFIG-UNDERFLOW`: границы сверху не было ни одной. Размер
+/// приезжает из `config.toml` в БИТАХ и делится на 8 без потолка
+/// (`min-node/src/config.rs`, `InterfaceConfig::ifac_size_bytes`:
+/// `Some(bits) if bits >= IFAC_MIN_BITS => (bits / 8)`), поэтому
+/// `ifac_size = 1000` давало 125 байт и `64 - 125` уходило в underflow.
+/// Замер на дереве: debug — `debug_assert` «ifac_size out of range», release
+/// — `range start index 18446744073709551555 out of range for slice of
+/// length 64`, то есть в боевом профиле (`panic = "abort"`) гибель процесса
+/// на ПЕРВОМ пакете в любую сторону. Величина не с провода, а из конфига ⇒
+/// это отсутствующая валидация, а не атака.
+pub const IFAC_MAX_SIZE_BYTES: usize = 64;
+
+/// Зажать размер IFAC-токена в допустимый диапазон.
+///
+/// Единственный владелец правила: и [`IfacContext`], и свободные
+/// `wrap_outbound` / `unwrap_inbound` зовут его на входе, поэтому граница
+/// держится не на одном входе, а на всех. Внутри диапазона значение не
+/// трогается — байты на проводе для законных конфигов те же.
+///
+/// Зажатие, а не отказ: сигнатуры обёртки исхода «нельзя» не несут
+/// (`wrap_outbound` отдаёт `Vec`), а отказ обёртки на TX означал бы тихую
+/// отправку кадра БЕЗ IFAC — то есть fail-open там, где конфиг просил
+/// сегментацию. Отказ конфигу — дело загрузчика конфига, и он живёт в
+/// `min-node` (`Config::validate_ifac`).
+pub fn clamp_ifac_size(size_bytes: usize) -> usize {
+    size_bytes.clamp(IFAC_MIN_SIZE_BYTES, IFAC_MAX_SIZE_BYTES)
+}
+
 /// Сколько кадров чужого IFAC-сегмента погашено гейтом за жизнь процесса.
 static FOREIGN_SEGMENT_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// Сколько РАЗ об этом сказано вслух (ровно один, дальше молча).
@@ -146,7 +198,17 @@ fn wrap_outbound_with(
     ifac_size: usize,
 ) -> Vec<u8> {
     debug_assert!(raw.len() >= 2, "packet must carry >= 2 header bytes");
-    debug_assert!((1..=64).contains(&ifac_size), "ifac_size out of range");
+    // `IFAC-SIZE-CONFIG-UNDERFLOW`: прежде здесь стоял `debug_assert`, то есть
+    // в release границы не было вовсе.
+    let ifac_size = clamp_ifac_size(ifac_size);
+    // Верхняя граница — предусловие вызывающего: кадр строим мы сами и он
+    // ограничен MTU интерфейса, тогда как на RX длину выбирает чужой. Поэтому
+    // здесь `debug_assert` рядом с двумя другими предусловиями, а на RX —
+    // безусловный отказ.
+    debug_assert!(
+        raw.len() + ifac_size <= IFAC_MAX_FRAME_LEN,
+        "frame too long for IFAC HKDF stream"
+    );
 
     let signature = ident.sign(raw);
     let ifac = &signature[64 - ifac_size..];
@@ -192,7 +254,16 @@ fn unwrap_inbound_with(
     ifac_key: &[u8; 64],
     ifac_size: usize,
 ) -> Option<Vec<u8>> {
+    // `IFAC-SIZE-CONFIG-UNDERFLOW`: та же граница, что на TX, — иначе она
+    // держалась бы только на одном входе.
+    let ifac_size = clamp_ifac_size(ifac_size);
     if wrapped.len() <= 2 + ifac_size {
+        return None;
+    }
+    // Единственный страж сверху. Длину здесь выбирает отправитель, а
+    // `hkdf_kdf::derive` ниже заказывает поток ровно этой длины и паникует
+    // при `> IFAC_MAX_FRAME_LEN` (`IFAC-OVERSIZE-FRAME-PANICS-HKDF`).
+    if wrapped.len() > IFAC_MAX_FRAME_LEN {
         return None;
     }
     if wrapped[0] & 0x80 != 0x80 {
@@ -247,10 +318,21 @@ impl IfacContext {
     /// резолвит вызывающий из `InterfaceConfig::ifac_size_bytes()`.
     pub fn new(network_name: Option<&str>, passphrase: Option<&str>, size_bytes: usize) -> Self {
         let key = derive_ifac_key(network_name, passphrase);
+        let size = clamp_ifac_size(size_bytes);
+        if size != size_bytes {
+            tracing::warn!(
+                requested = size_bytes,
+                used = size,
+                min = IFAC_MIN_SIZE_BYTES,
+                max = IFAC_MAX_SIZE_BYTES,
+                "IFAC: размер токена вне диапазона, зажат до потолка \
+                 (проверьте `ifac_size` в config.toml — он в БИТАХ)"
+            );
+        }
         Self {
             ident: Arc::new(PrivateIdentity::from_private_bytes(&key)),
             key,
-            size: size_bytes,
+            size,
         }
     }
 }

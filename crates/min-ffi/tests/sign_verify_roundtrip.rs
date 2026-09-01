@@ -1,4 +1,6 @@
-//! SEC-BLE: end-to-end roundtrip Ed25519 mutual-auth helpers.
+//! SEC-BLE: end-to-end roundtrip of the Ed25519 auth helpers.
+//! One-way by construction: the central verifies the peripheral, the
+//! peripheral never challenges back (`SEC-BLE-SYMMETRIC-AUTH`).
 //!
 //! Покрывает stateful path (`NodeApi::identity_sign_ble_auth` +
 //! `NodeApi::identity_public_keys`) и stateless verifier

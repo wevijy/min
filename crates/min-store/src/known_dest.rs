@@ -126,14 +126,38 @@ impl Store {
         Ok(removed > 0)
     }
 
-    /// Загрузить все записи (warm-up для PathTable на старте).
+    /// Загрузить все записи.
+    ///
+    /// `PATH-WARMUP-UNORDERED-OVER-CAP`: для warm-up'а PathTable звать НЕ
+    /// это, а [`Self::known_dest_load_recent`] — здесь нет ни `ORDER BY`, ни
+    /// `LIMIT`, поэтому при таблице больше RAM-потолка выбор «какие пути
+    /// переживут старт» доставался порядку обхода SQLite.
     pub fn known_dest_load_all(&self) -> Result<Vec<KnownDest>> {
+        self.known_dest_load_recent(usize::MAX)
+    }
+
+    /// Загрузить не больше `limit` САМЫХ СВЕЖИХ записей (warm-up для PathTable
+    /// на старте).
+    ///
+    /// `PATH-WARMUP-UNORDERED-OVER-CAP`: порядок и потолок здесь — не
+    /// оптимизация. У PathTable свой потолок ([`min_path::MAX_KNOWN_
+    /// DESTINATIONS`] у вызывающего), и когда строк на диске больше, лишние
+    /// всё равно будут вытеснены — вопрос лишь в том, какие. Без `ORDER BY`
+    /// это решал порядок обхода `HashMap`, то есть контактов пользователя
+    /// среди переживших старт могло не оказаться. Плюс весь набор грузился в
+    /// `Vec` до всякой фильтрации.
+    ///
+    /// Потолок приходит параметром, а не константой: число живёт у PathTable,
+    /// а `min-path` в зависимостях `min-store` не числится — вторая копия
+    /// 4096 разъехалась бы молча.
+    pub fn known_dest_load_recent(&self, limit: usize) -> Result<Vec<KnownDest>> {
+        let limit: i64 = limit.try_into().unwrap_or(i64::MAX);
         let mut stmt = self.conn.prepare(
             "SELECT dest_hash, identity_pub, next_hop, hops, last_seen_ms, mlkem_prekey \
-             FROM known_destinations",
+             FROM known_destinations ORDER BY last_seen_ms DESC LIMIT ?1",
         )?;
         let rows = stmt
-            .query_map([], |row| {
+            .query_map(params![limit], |row| {
                 let dest_blob: Vec<u8> = row.get(0)?;
                 let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
                     rusqlite::Error::FromSqlConversionFailure(
@@ -164,6 +188,41 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// `KNOWN-DEST-NEVER-PURGED`: снять с диска то, что таблица уже не имеет
+    /// права хранить — просроченные строки и всё сверх потолка.
+    ///
+    /// Возвращает число удалённых строк.
+    ///
+    /// # Зачем
+    ///
+    /// `known_destinations` была единственной персистентной таблицей без TTL и
+    /// без потолка: все `DELETE` по ней точечные, а TTL применялся лишь как
+    /// фильтр НА ЧТЕНИИ при warm-up'е. Пишется она безусловно на каждую
+    /// прошедшую verify визитку, причём **до** того, как сработает RAM-потолок
+    /// (`MAX_KNOWN_DESTINATIONS`), — то есть диск рос даже когда память уже
+    /// вытесняла. При потолке скорости 128 визиток за 60 с с одного соседа это
+    /// 184 320 строк в сутки.
+    ///
+    /// # Границы
+    ///
+    /// Оба числа приходят параметрами по той же причине, что у
+    /// [`Self::known_dest_load_recent`]: их владелец — PathTable, а не эта
+    /// таблица. Порядок вытеснения — `last_seen_ms`, тот же, что у RAM-LRU.
+    pub fn known_dest_prune(&self, max_rows: usize, ttl_ms: i64, now_ms: i64) -> Result<usize> {
+        let expired = self.conn.execute(
+            "DELETE FROM known_destinations WHERE ?1 - last_seen_ms > ?2",
+            params![now_ms, ttl_ms],
+        )?;
+        let max_rows: i64 = max_rows.try_into().unwrap_or(i64::MAX);
+        let over_cap = self.conn.execute(
+            "DELETE FROM known_destinations WHERE dest_hash IN ( \
+             SELECT dest_hash FROM known_destinations \
+             ORDER BY last_seen_ms DESC LIMIT -1 OFFSET ?1)",
+            params![max_rows],
+        )?;
+        Ok(expired + over_cap)
     }
 
     /// Вернуть офлайн ML-KEM пре-ключ пира по `dest_hash`, если он был извлечён
@@ -358,6 +417,87 @@ mod tests {
         assert!(!store
             .known_dest_forget_unverified([42; ADDRESS_LEN])
             .unwrap());
+    }
+
+    // ─── KNOWN-DEST-NEVER-PURGED ────────────────────────────────────────────
+
+    /// Таблица была единственной персистентной без TTL и без потолка: TTL
+    /// применялся лишь как фильтр НА ЧТЕНИИ, а строки оставались на диске
+    /// навсегда. Прибор — счёт строк после уборки, и он же справка об
+    /// исполнении: до уборки строк ровно столько, сколько положено.
+    #[test]
+    fn prune_drops_expired_rows() {
+        let store = Store::open_in_memory().unwrap();
+        let ttl_ms = 1_000i64;
+        let now_ms = 10_000i64;
+        // 1 свежая, 2 просроченные.
+        store.known_dest_upsert(&entry(1, 0, now_ms, None)).unwrap();
+        store.known_dest_upsert(&entry(2, 0, 8_000, None)).unwrap();
+        store.known_dest_upsert(&entry(3, 0, 100, None)).unwrap();
+        assert_eq!(store.known_dest_load_all().unwrap().len(), 3);
+
+        let pruned = store.known_dest_prune(1024, ttl_ms, now_ms).unwrap();
+        assert_eq!(pruned, 2, "убраны обе просроченные");
+        let left = store.known_dest_load_all().unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].dest_hash, [1; ADDRESS_LEN]);
+    }
+
+    /// Вторая половина уборки: потолок. Без него поток визиток растил таблицу
+    /// на диске даже тогда, когда RAM-потолок уже вытеснял.
+    #[test]
+    fn prune_enforces_the_row_cap_keeping_the_freshest() {
+        let store = Store::open_in_memory().unwrap();
+        for i in 1..=10u8 {
+            store
+                .known_dest_upsert(&entry(i, 0, 1_000 + i as i64, None))
+                .unwrap();
+        }
+        assert_eq!(store.known_dest_load_all().unwrap().len(), 10);
+
+        // TTL заведомо не срабатывает — режет только потолок.
+        let pruned = store.known_dest_prune(4, i64::MAX / 4, 2_000).unwrap();
+        assert_eq!(pruned, 6);
+        let mut left = store.known_dest_load_all().unwrap();
+        left.sort_by_key(|e| e.last_seen_ms);
+        assert_eq!(left.len(), 4);
+        assert_eq!(
+            left.iter().map(|e| e.dest_hash[0]).collect::<Vec<_>>(),
+            vec![7, 8, 9, 10],
+            "остались самые свежие, а не первые встречные"
+        );
+    }
+
+    #[test]
+    fn prune_on_a_table_within_limits_removes_nothing() {
+        let store = Store::open_in_memory().unwrap();
+        store.known_dest_upsert(&entry(1, 0, 500, None)).unwrap();
+        assert_eq!(store.known_dest_prune(4096, 1_000, 1_000).unwrap(), 0);
+        assert_eq!(store.known_dest_load_all().unwrap().len(), 1);
+    }
+
+    // ─── PATH-WARMUP-UNORDERED-OVER-CAP ─────────────────────────────────────
+
+    /// Warm-up обязан получать САМЫЕ СВЕЖИЕ строки, а не произвольные: у
+    /// PathTable свой потолок, и лишние всё равно будут вытеснены — вопрос,
+    /// какие. Без `ORDER BY` это решал порядок обхода SQLite.
+    #[test]
+    fn load_recent_returns_the_freshest_in_order() {
+        let store = Store::open_in_memory().unwrap();
+        for i in 1..=6u8 {
+            store
+                .known_dest_upsert(&entry(i, 0, 100 * i as i64, None))
+                .unwrap();
+        }
+        let recent = store.known_dest_load_recent(3).unwrap();
+        assert_eq!(
+            recent.iter().map(|e| e.dest_hash[0]).collect::<Vec<_>>(),
+            vec![6, 5, 4],
+            "по убыванию last_seen_ms, ровно limit строк"
+        );
+        // Справка об исполнении: без потолка видно все шесть — то есть
+        // усечение сделал `LIMIT`, а не пустая таблица.
+        assert_eq!(store.known_dest_load_all().unwrap().len(), 6);
     }
 
     #[test]

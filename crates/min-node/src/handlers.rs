@@ -4,7 +4,7 @@
 //! Эти функции вызываются из `node_loop` для каждого `TransportEvent::Packet`.
 
 use min_identity::ADDRESS_LEN;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_packet::link::{
@@ -118,16 +118,42 @@ pub fn announce_wire_observed(packet: &AnnouncePacket, path: &'static str) -> Ve
 
 /// Загрузить snapshot known_destinations с диска и засеять in-RAM PathTable.
 /// Записи старше DEFAULT_PATH_TTL пропускаются (de facto startup-GC).
+///
+/// `KNOWN-DEST-NEVER-PURGED`: пропустить строку при чтении и удалить её —
+/// разные вещи, и до сих пор делалось только первое. Здесь же таблица и
+/// чистится: просроченные строки и всё сверх RAM-потолка уходят с диска, а не
+/// продолжают его занимать. Это стартовая уборка, а не периодическая;
+/// периодическая должна стоять рядом с `path_table.gc` в тике `node_loop`.
+///
+/// `PATH-WARMUP-UNORDERED-OVER-CAP`: грузятся самые свежие
+/// [`min_path::MAX_KNOWN_DESTINATIONS`] строк, и `last_seen` каждой выводится
+/// из её собственной отметки на диске. Раньше всем ставилось одно и то же
+/// `now`, поэтому при переполнении `min_by_key` выбирал среди РАВНЫХ по
+/// порядку обхода `HashMap` — какие пути переживут старт, решал не возраст.
 pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut PathTable) {
     let now_ms = clock.unix_ms_i64();
     let ttl_ms = min_path::DEFAULT_PATH_TTL.as_millis() as i64;
-    let loaded = match store.known_dest_load_all() {
+    match store.known_dest_prune(min_path::MAX_KNOWN_DESTINATIONS, ttl_ms, now_ms) {
+        Ok(0) => {}
+        Ok(pruned) => info!(pruned, "known_destinations: startup-уборка"),
+        Err(e) => warn!(error = %e, "known_dest_prune failed — таблица не убрана"),
+    }
+    let mut loaded = match store.known_dest_load_recent(min_path::MAX_KNOWN_DESTINATIONS) {
         Ok(l) => l,
         Err(e) => {
-            warn!(error = %e, "known_dest_load_all failed — warm-up skipped");
+            warn!(error = %e, "known_dest_load_recent failed — warm-up skipped");
             return;
         }
     };
+    // `PATH-WARMUP-UNORDERED-OVER-CAP`: с диска строки приходят СВЕЖИМИ ВПЕРЁД
+    // (`ORDER BY last_seen_ms DESC`) — так выбираются те самые
+    // `MAX_KNOWN_DESTINATIONS`, которые стоит поднимать. Но засевать в этом же
+    // порядке нельзя: RAM-потолок вытесняет самую старую из уже лежащих,
+    // поэтому засеянная последней — то есть самая старая — вытеснила бы более
+    // свежую. Порядок выбора и порядок засева здесь противоположны, и разводит
+    // их именно этот разворот; менять на `ASC` в SQL было бы неверно, там
+    // сортировка отвечает за ВЫБОР строк, а не за порядок вставки.
+    loaded.reverse();
     let mut warmed = 0usize;
     let mut stale = 0usize;
     let mut unbound = 0usize;
@@ -157,7 +183,16 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
             hops: kd.hops,
             transport_id: kd.next_hop,
             app_data: Vec::new(),
-            last_seen: now_instant,
+            // `PATH-WARMUP-UNORDERED-OVER-CAP`: возраст записи переносится с
+            // диска, а не обнуляется. `checked_sub` — потому что `Instant` не
+            // умеет уходить раньше старта процесса: там, где отметка старше
+            // самого процесса, берём момент старта (запись всё равно самая
+            // старая из возможных).
+            last_seen: now_instant
+                .checked_sub(Duration::from_millis(
+                    now_ms.saturating_sub(kd.last_seen_ms).max(0) as u64,
+                ))
+                .unwrap_or(now_instant),
             // PKT-F15: снапшот на диске визитку не хранит ⇒ отвечать за этот
             // путь на чужой path-request мы не сможем, пока не услышим свежую.
             announce_wire: None,
@@ -188,6 +223,22 @@ pub fn handle_incoming_announce(
     table: &mut PathTable,
     store: Option<&min_store::Store>,
 ) -> Option<AnnounceOutcome> {
+    // `PATH-RECORD-HAS-NO-HOPS-CEILING`: RNS держит потолок хопов в том же
+    // условии, что и приём пути (`Transport.py:1737`: `packet.hops <
+    // PATHFINDER_M+1`). У нас потолок стоял только на релее
+    // (`relay::MAX_HOPS`), а приём писал запись при любом `hops` до 255 —
+    // защита была одна, и её отсутствие здесь означало, что путь с заведомо
+    // невозможного расстояния всё равно занимает слот. Константа та же самая,
+    // а не её копия: два числа разошлись бы молча.
+    if announce.hops > crate::relay::MAX_HOPS {
+        warn!(
+            hops = announce.hops,
+            max = crate::relay::MAX_HOPS,
+            destination = %hex::encode(announce.destination_hash),
+            "announce за потолком хопов — путь не пишем"
+        );
+        return None;
+    }
     let known = crate::pq_bundle_session::bound_identity(&announce.destination_hash, table, store);
     let known_mldsa = known.as_ref().and_then(|id| id.mldsa_public());
     match announce.verify(known_mldsa) {
@@ -226,7 +277,13 @@ pub fn handle_incoming_announce(
             // значение, которое выглядит адресом, но им не является (класс A1),
             // поэтому наружу отдаём `None`, а не правдоподобный мусор.
             let identity_hash = known.as_ref().map(|id| id.hash());
-            table.record(announce, pub_id);
+            // `SIM-PATHTABLE-REAL-CLOCK`: отметка берётся у [`Clock`], а не у
+            // `Instant::now()` внутри `PathTable::record`. Под виртуальными
+            // часами (min-sim) шкалы расходятся: `last_seen` жил на wall-оси,
+            // а `PathTable::gc` сравнивает его с `clock.now()` — то есть с
+            // виртуальной. Инвариант `Clock` («под Virtual ВСЕ mono-значения
+            // узла происходят из `clock.now()`») здесь нарушался.
+            table.record_at(announce, pub_id, clock.now());
             Some(AnnounceOutcome {
                 destination_hash: announce.destination_hash,
                 identity_hash,
@@ -240,11 +297,10 @@ pub fn handle_incoming_announce(
     }
 }
 
-/// Обработать входящий DATA-пакет (single destination).
-///
-/// Возвращает PROOF-байты + опциональный `LxmfOutcome` (если payload оказался
-/// корректным LXMF-сообщением, не обязательно verified).
-#[allow(clippy::too_many_arguments)]
+/// SEC flood-guard: максимум записей в `inbound_spool` (каждая — sealed DM
+/// ≤ нескольких КБ ⇒ суммарно ~единицы МБ). Переполнение = drop как до spool.
+const MAX_SPOOL_ROWS: i64 = 500;
+
 /// FT-net4 bug-2/7 (sealed inbound spool): `inbox_insert` упал. Если причина —
 /// `Locked` (DEK свёрнут в фоне) и включена фоновая доставка, не теряем
 /// сообщение: пакуем поля в [`crate::spool::SpoolRecord`], запечатываем СВОИМ
@@ -257,10 +313,6 @@ pub fn handle_incoming_announce(
 /// Resource-over-Link крупных вложений (`ingest_link_lxmf` — follow-up закрыт,
 /// `me`/toggle протянуты в сигнатуру). `SpoolRecord` v2 несёт вложение ⇒ drain
 /// восстановит. См. `plans/sealed-inbound-spool.md`.
-/// SEC flood-guard: максимум записей в `inbound_spool` (каждая — sealed DM
-/// ≤ нескольких КБ ⇒ суммарно ~единицы МБ). Переполнение = drop как до spool.
-const MAX_SPOOL_ROWS: i64 = 500;
-
 #[allow(clippy::too_many_arguments)]
 fn spool_locked_inbound(
     store: &min_store::Store,
@@ -372,6 +424,10 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.qr_invite_token.is_some()
 }
 
+/// Обработать входящий DATA-пакет (single destination).
+///
+/// Возвращает PROOF-байты + опциональный `LxmfOutcome` (если payload оказался
+/// корректным LXMF-сообщением, не обязательно verified).
 #[allow(clippy::too_many_arguments)]
 pub fn handle_incoming_data(
     clock: Clock,
@@ -498,10 +554,16 @@ pub fn handle_incoming_data(
                 return out;
             }
         };
-        out.proofs.push(
-            min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
-                .to_bytes(),
-        );
+        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: proof отсюда УБРАН, он уехал за
+        // проверку подписи (ниже, под `if verified`). Расшифровка знакомством
+        // не является: наш core-публичный ключ едет в каждой визитке, поэтому
+        // запечатать нам может кто угодно, кто слышал одну, — а мы отвечали на
+        // это подтверждением приёма. Подтверждение уходило и когда LXMF вовсе
+        // не разобрался (`min_lxmf::parse` ниже возвращает из функции), и
+        // когда подпись известного отправителя не сошлась. У RNS решение о
+        // proof'е принимает `proof_strategy` адресата, и дефолт там —
+        // `PROVE_NONE` (`Destination.py:160`).
+        //
         // Legacy direct-LXMF путь сохранён для прямого sender→recipient.
         // Legacy propagation-batch (без envelope) убран под CC-1 clean break.
         if dest_is_propagation {
@@ -525,10 +587,17 @@ pub fn handle_incoming_data(
         .get(&lxmf.source_hash)
         .map(|entry| entry.public_identity.clone());
 
-    let verified = match &source_pub {
-        Some(pub_id) => min_lxmf::verify(&lxmf, pub_id, &plaintext).is_ok(),
-        None => false,
-    };
+    // `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: подписи мало — она
+    // сходится и у core-only псевдонима. `min_lxmf::verify` сверяет
+    // `lxmf_source_hash(pub) == source_hash`, а `PublicIdentity::hash()` у
+    // записи без ML-DSA считается по одним core-ключам, то есть адрес НЕ
+    // коммитит к PQ-ключу. Значит атакующий, взявший своим адресом этот самый
+    // хеш, самосогласован: слим-визитка на него принимается, и LXMF с этим
+    // `source_hash` проходит `verify`. `verified` при этом шунтировал бы гейт
+    // удержания ниже целиком — вместе со всеми стоками, которые он охраняет.
+    let verified = source_pub.as_ref().is_some_and(|pub_id| {
+        pub_id.is_pq_bound() && min_lxmf::verify(&lxmf, pub_id, &plaintext).is_ok()
+    });
 
     // ANNOUNCE-A5: отправителя знаем, но только по слим-визитке — проверить
     // его подпись нечем. `min_lxmf::verify` сверяет `lxmf_source_hash`,
@@ -554,7 +623,9 @@ pub fn handle_incoming_data(
     // Проверенная подделка (`source_pub` привязан, подпись не сошлась) сюда НЕ
     // попадает — иначе очередь придержанных набивалась бы чужим мусором.
     if !verified && !source_pub.as_ref().is_some_and(|p| p.is_pq_bound()) {
-        out.proofs.clear();
+        // `out.proofs.clear()` здесь больше не нужен и потому снят: до
+        // проверки подписи в него ничего не кладётся
+        // (`PROOF-SENT-BEFORE-SIGNATURE-CHECK`).
         out.needs_bundle = Some((lxmf.source_hash, plaintext.clone()));
         tracing::debug!(
             source = %hex::encode(lxmf.source_hash),
@@ -592,6 +663,13 @@ pub fn handle_incoming_data(
     let msg_hash = min_identity::truncated_hash(&plaintext);
     let mut duplicate = false;
     if verified {
+        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: оба proof'а — транспортный и
+        // LXMF-овый — уходят ЗДЕСЬ, то есть после `parse` и после того, как
+        // подпись отправителя сошлась. Их порядок в `out.proofs` прежний.
+        out.proofs.push(
+            min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
+                .to_bytes(),
+        );
         out.proofs.push(
             min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me).to_bytes(),
         );
@@ -758,10 +836,12 @@ pub fn ingest_link_lxmf(
     let source_pub: Option<PublicIdentity> = table
         .get(&lxmf.source_hash)
         .map(|entry| entry.public_identity.clone());
-    let verified = match &source_pub {
-        Some(pub_id) => min_lxmf::verify(&lxmf, pub_id, raw_signed_lxmf).is_ok(),
-        None => false,
-    };
+    // `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: зеркало
+    // `handle_incoming_data` — самосогласованный core-only псевдоним проходит
+    // `verify` без единого PQ-байта, поэтому привязка требуется отдельно.
+    let verified = source_pub.as_ref().is_some_and(|pub_id| {
+        pub_id.is_pq_bound() && min_lxmf::verify(&lxmf, pub_id, raw_signed_lxmf).is_ok()
+    });
 
     // `A5-OPPORTUNISTIC-HOLD-LIMITS`, смежная половина: то же правило, что у
     // одиночного пакета (`handle_incoming_data`), третьей точкой входа.
@@ -1853,6 +1933,115 @@ mod unknown_source_tests {
             store.inbox_list(10).unwrap().len(),
             0,
             "непринятое сообщение не должно оставлять строки в истории"
+        );
+    }
+}
+
+#[cfg(test)]
+mod proof_after_verify_tests {
+    //! `PROOF-SENT-BEFORE-SIGNATURE-CHECK`. Транспортный proof уходил сразу
+    //! после `min_crypto::decrypt` — то есть до `min_lxmf::parse` и до
+    //! проверки подписи. Расшифровка знакомством не является: наш
+    //! core-публичный ключ едет в каждой визитке, поэтому запечатать нам может
+    //! кто угодно, кто слышал одну, и получить в ответ подтверждение приёма.
+    //! У RNS решение о proof'е принимает `proof_strategy` адресата, дефолт —
+    //! `PROVE_NONE` (`Destination.py:160`).
+    use super::*;
+    use min_identity::{Destination, PrivateIdentity};
+
+    struct Scene {
+        me: PrivateIdentity,
+        my_lxmf: Destination,
+        sender: PrivateIdentity,
+        table: PathTable,
+        store: min_store::Store,
+    }
+
+    fn scene() -> Scene {
+        let me = PrivateIdentity::generate();
+        let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let sender = PrivateIdentity::generate();
+        let sender_dest =
+            Destination::single_input(&sender.public(), "lxmf", &["delivery"]).unwrap();
+        let announce = min_packet::AnnouncePacket::build(&sender, &sender_dest, [0x51; 10], b"s");
+        let mut table = PathTable::new();
+        // Отправитель известен и PQ-привязан — гейт удержания A5 к нему не
+        // применяется, значит вопрос решает ровно подпись.
+        assert!(table.record(&announce, sender.public()));
+        assert!(table.get(&sender_dest.hash).unwrap().is_pq_bound());
+        Scene {
+            me,
+            my_lxmf,
+            sender,
+            table,
+            store: min_store::Store::open_in_memory().unwrap(),
+        }
+    }
+
+    fn feed(scene: &Scene, plaintext: &[u8]) -> DataOutcome {
+        let token = min_crypto::encrypt(&scene.me.public(), plaintext);
+        let data = min_packet::DataPacket::new(scene.my_lxmf.hash, token, min_packet::CONTEXT_NONE);
+        handle_incoming_data(
+            Clock::real(),
+            &data,
+            &scene.me,
+            &scene.my_lxmf.hash,
+            None,
+            &scene.table,
+            Some(&scene.store),
+            true,
+            &no_stamp_gate(),
+            &mut NonceTracker::new(),
+        )
+    }
+
+    /// Положительный контроль сцены: настоящее сообщение proof получает.
+    /// Без него «нет proof'а» ниже читалось бы как сломанный приём вообще.
+    #[test]
+    fn verified_message_still_gets_its_proofs() {
+        let s = scene();
+        let wire = min_lxmf::build(&s.sender, s.my_lxmf.hash, 1700.0, b"real body");
+        let out = feed(&s, &wire);
+        assert!(
+            out.lxmf.as_ref().is_some_and(|m| m.verified),
+            "предусловие: сцена доводит сообщение до verified"
+        );
+        assert!(!out.proofs.is_empty(), "принятому сообщению proof уходит");
+    }
+
+    /// Кто угодно, кто слышал нашу визитку, может запечатать нам мусор.
+    /// Разобрать его как LXMF нельзя — и подтверждать приём тоже нельзя.
+    #[test]
+    fn undecodable_payload_gets_no_proof() {
+        let s = scene();
+        let out = feed(&s, b"this is not an LXMF message at all");
+        assert!(out.lxmf.is_none());
+        assert!(
+            out.proofs.is_empty(),
+            "proof на неразобранный payload — подтверждение приёма тому, кто              ничего не доставил"
+        );
+    }
+
+    /// Самая острая рука: отправитель ИЗВЕСТЕН и привязан, поэтому гейт
+    /// удержания A5 его пропускает, а подпись не сходится. До фикса такому
+    /// пакету уходил транспортный proof.
+    #[test]
+    fn known_sender_with_broken_signature_gets_no_proof() {
+        let s = scene();
+        let mut wire = min_lxmf::build(&s.sender, s.my_lxmf.hash, 1700.0, b"forged body");
+        wire[min_lxmf::DESTINATION_LEN * 2] ^= 0xFF;
+        let out = feed(&s, &wire);
+        assert!(
+            out.needs_bundle.is_none(),
+            "предусловие руки: привязанный отправитель под удержание A5 не              попадает — иначе тест мерил бы другой гейт"
+        );
+        assert!(
+            out.lxmf.as_ref().is_some_and(|m| !m.verified),
+            "предусловие руки: путь ИСПОЛНЕН до конца, подпись не сошлась"
+        );
+        assert!(
+            out.proofs.is_empty(),
+            "подтверждать приём сообщения с несошедшейся подписью нельзя"
         );
     }
 }
@@ -3242,6 +3431,145 @@ mod warm_up_tests {
 }
 
 #[cfg(test)]
+mod path_admission_tests {
+    //! Правила приёма пути, которых у нас не было, а у RNS они стоят в одном
+    //! условии с записью в таблицу (`Transport.py:1731-1740`).
+    use super::*;
+    use min_identity::Destination;
+    use min_packet::AnnouncePacket;
+    use min_store::known_dest::KnownDest;
+
+    fn announce_with_hops(id: &PrivateIdentity, hops: u8) -> (AnnouncePacket, Destination) {
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let mut a = AnnouncePacket::build(id, &dest, [0x31; 10], b"x");
+        a.hops = hops;
+        (a, dest)
+    }
+
+    /// `PATH-RECORD-HAS-NO-HOPS-CEILING`: релей дропал на `MAX_HOPS`, а приём
+    /// пути писал запись при любом `hops` до 255 — защита была одна.
+    ///
+    /// Контрфакт на той же сцене (`hops` ровно по потолку) проходит, значит
+    /// красное — про потолок, а не про сломанный приём.
+    #[test]
+    fn announce_beyond_the_hop_ceiling_is_not_recorded() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let peer = PrivateIdentity::generate();
+
+        let (over, over_dest) = announce_with_hops(&peer, u8::MAX);
+        let mut table = PathTable::new();
+        assert!(
+            handle_incoming_announce(clock, &over, &mut table, Some(&store)).is_none(),
+            "hops = 255 за потолком — путь писать нельзя"
+        );
+        assert!(table.get(&over_dest.hash).is_none());
+        assert_eq!(
+            store.known_dest_load_all().unwrap().len(),
+            0,
+            "на диск такая запись тоже не уходит"
+        );
+
+        let other = PrivateIdentity::generate();
+        let (at_limit, at_dest) = announce_with_hops(&other, crate::relay::MAX_HOPS);
+        assert!(
+            handle_incoming_announce(clock, &at_limit, &mut table, Some(&store)).is_some(),
+            "ровно по потолку — принимается"
+        );
+        assert!(table.get(&at_dest.hash).is_some());
+    }
+
+    /// `PATH-WARMUP-UNORDERED-OVER-CAP`: когда строк на диске больше
+    /// RAM-потолка, старт обязан оставить САМЫЕ СВЕЖИЕ, а не произвольные.
+    /// До фикса всем записям ставился один и тот же `last_seen`, и
+    /// `min_by_key` выбирал среди равных по порядку обхода `HashMap`.
+    #[test]
+    fn warm_up_over_cap_keeps_the_freshest_paths() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let now_ms = clock.unix_ms_i64();
+        // 6 записей, возраст различается минутами; RAM-потолок — 4.
+        let mut dests = Vec::new();
+        for i in 0..6u8 {
+            let peer = PrivateIdentity::generate();
+            let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"]).unwrap();
+            let core_only = PublicIdentity::from_bytes(&peer.public().to_bytes()).unwrap();
+            store
+                .known_dest_upsert(&KnownDest {
+                    dest_hash: dest.hash,
+                    identity_pub: core_only.stored_bytes(),
+                    next_hop: None,
+                    hops: i,
+                    // i = 0 самая старая, i = 5 самая свежая.
+                    last_seen_ms: now_ms - (6 - i as i64) * 60_000,
+                    mlkem_prekey: None,
+                })
+                .unwrap();
+            dests.push(dest);
+        }
+        assert_eq!(
+            store.known_dest_load_all().unwrap().len(),
+            6,
+            "справка об исполнении: на диске действительно шесть строк"
+        );
+
+        let mut table = PathTable::with_cap(4);
+        warm_up_path_table(clock, &store, &mut table);
+
+        assert_eq!(table.len(), 4, "потолок соблюдён");
+        for (i, dest) in dests.iter().enumerate() {
+            let kept = table.get(&dest.hash).is_some();
+            assert_eq!(
+                kept,
+                i >= 2,
+                "запись #{i} (возраст {} мин) — kept = {kept}, а должно быть {}",
+                6 - i,
+                i >= 2
+            );
+        }
+    }
+
+    /// `KNOWN-DEST-NEVER-PURGED`: просроченная строка теперь не только
+    /// пропускается при чтении, но и уходит с диска.
+    #[test]
+    fn warm_up_prunes_expired_rows_from_disk() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let now_ms = clock.unix_ms_i64();
+        let ttl_ms = min_path::DEFAULT_PATH_TTL.as_millis() as i64;
+        let stale_peer = PrivateIdentity::generate();
+        let live_peer = PrivateIdentity::generate();
+        for (peer, last_seen_ms) in [
+            (&stale_peer, now_ms - ttl_ms - 60_000),
+            (&live_peer, now_ms),
+        ] {
+            let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"]).unwrap();
+            let core_only = PublicIdentity::from_bytes(&peer.public().to_bytes()).unwrap();
+            store
+                .known_dest_upsert(&KnownDest {
+                    dest_hash: dest.hash,
+                    identity_pub: core_only.stored_bytes(),
+                    next_hop: None,
+                    hops: 1,
+                    last_seen_ms,
+                    mlkem_prekey: None,
+                })
+                .unwrap();
+        }
+        assert_eq!(store.known_dest_load_all().unwrap().len(), 2);
+
+        let mut table = PathTable::new();
+        warm_up_path_table(clock, &store, &mut table);
+
+        let left = store.known_dest_load_all().unwrap();
+        assert_eq!(left.len(), 1, "просроченная строка удалена, а не пропущена");
+        let live_dest =
+            Destination::single_input(&live_peer.public(), "lxmf", &["delivery"]).unwrap();
+        assert_eq!(left[0].dest_hash, live_dest.hash);
+    }
+}
+
+#[cfg(test)]
 mod slim_announce_tests {
     //! ANNOUNCE-A5: приём слим-визитки. Проверяется не кодек (он в min-packet),
     //! а **решение узла**: чем он проверяет адрес и что делает, когда проверить
@@ -3381,6 +3709,173 @@ mod slim_announce_tests {
             row.mlkem_prekey,
             Some(vec![7u8; 1568]),
             "офлайн пре-ключ из бандла не стёрт визиткой с prekey_len = 0"
+        );
+    }
+}
+
+#[cfg(test)]
+mod pq_binding_gate_tests {
+    //! `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: `verified` шунтировал
+    //! гейт удержания целиком, и купить его можно было без единого PQ-байта.
+    //!
+    //! `min_lxmf::verify` сверяет `lxmf_source_hash(pub) == source_hash`, а
+    //! `PublicIdentity::hash()` у записи без ML-DSA считается по одним
+    //! core-ключам. Значит адрес, ВЫВЕДЕННЫЙ из core-only-вида собственных
+    //! ключей, самосогласован: слим-визитка на него принимается (адрес
+    //! визитки с её же ключами не сверяется — `slim_announce_tests`), и LXMF
+    //! с этим `source_hash` проходит `verify`. Дальше открывались все
+    //! verified-гейтед стоки — inbox, sealed-спул, диспетчер group-meta, — а
+    //! ответить такому псевдониму мы не смогли бы никогда (привязка упала бы
+    //! `AddressMismatch`): односторонний «проверенный» канал внутрь.
+    use super::*;
+    use min_identity::{Destination, PrivateIdentity, PublicIdentity};
+
+    /// Заголовок LXMF-wire: `dest ‖ src ‖ signature`. В `min-lxmf` он
+    /// `pub(crate)`, поэтому складывается здесь из двух публичных констант,
+    /// а не пишется числом.
+    const LXMF_HEADER_LEN: usize = min_lxmf::DESTINATION_LEN * 2 + min_lxmf::SIGNATURE_LEN;
+
+    /// Псевдоним: адрес = `lxmf.delivery` от core-only вида ключей `att`.
+    /// Приватного ключа тут ровно один — тот же, — поэтому подпись под таким
+    /// адресом сходится, а PQ-половины у адреса нет по построению.
+    fn core_only_alias(att: &PrivateIdentity) -> (PublicIdentity, Destination) {
+        let core = att.public().to_bytes();
+        let core_only = PublicIdentity::from_bytes(&core[..]).expect("core-only 64B");
+        assert!(
+            !core_only.is_pq_bound(),
+            "предусловие сцены: псевдоним обязан быть НЕ привязан"
+        );
+        let dest = Destination::single_input(&core_only, "lxmf", &["delivery"]).unwrap();
+        (core_only, dest)
+    }
+
+    /// Подписанный wire, чей `source_hash` подменён на `claimed_source`, а
+    /// подпись **пересчитана честно** ключом `att` — тот же приём, что у
+    /// `forge_announce_for`: тест обязан ловить адресную привязку, а не
+    /// битую подпись.
+    fn wire_claiming_source(
+        att: &PrivateIdentity,
+        dest: [u8; ADDRESS_LEN],
+        claimed_source: [u8; ADDRESS_LEN],
+        ts: f64,
+        body: &[u8],
+    ) -> Vec<u8> {
+        let mut wire = min_lxmf::build(att, dest, ts, body);
+        let src_at = min_lxmf::DESTINATION_LEN;
+        let sig_at = min_lxmf::DESTINATION_LEN * 2;
+        wire[src_at..sig_at].copy_from_slice(&claimed_source);
+        let payload = min_lxmf::signed_payload(&wire[LXMF_HEADER_LEN..])
+            .expect("payload разбирается")
+            .into_owned();
+        let mut hashed_part = Vec::with_capacity(sig_at + payload.len());
+        hashed_part.extend_from_slice(&wire[..sig_at]);
+        hashed_part.extend_from_slice(&payload);
+        let message_hash = min_identity::full_hash(&hashed_part);
+        let mut signed_part = hashed_part;
+        signed_part.extend_from_slice(&message_hash);
+        wire[sig_at..LXMF_HEADER_LEN].copy_from_slice(&att.sign(&signed_part));
+        wire
+    }
+
+    /// Сцена целиком: визитка псевдонима принята узлом, письмо от него
+    /// самосогласовано. Проходит ли оно — и есть предмет теста.
+    fn feed_alias_message(hold_gate_scene: bool) -> (DataOutcome, PathTable) {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let me = PrivateIdentity::generate();
+        let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+
+        let att = PrivateIdentity::generate();
+        let (core_only, alias_dest) = core_only_alias(&att);
+        // Привязанный контроль: тот же отправитель, но на СВОЁМ (bound)
+        // адресе и с полной визиткой в таблице.
+        let bound_dest = Destination::single_input(&att.public(), "lxmf", &["delivery"]).unwrap();
+
+        let mut table = PathTable::new();
+        let (source_dest, source_pub) = if hold_gate_scene {
+            let announce = min_packet::AnnouncePacket::build(&att, &alias_dest, [0x44; 10], b"");
+            assert!(
+                handle_incoming_announce(clock, &announce, &mut table, Some(&store)).is_some(),
+                "самосогласованная слим-визитка принимается как подсказка о пути"
+            );
+            (alias_dest.hash, core_only)
+        } else {
+            let announce = min_packet::AnnouncePacket::build(&att, &bound_dest, [0x45; 10], b"");
+            table.record(&announce, att.public());
+            (bound_dest.hash, att.public())
+        };
+
+        let entry = table.get(&source_dest).expect("путь отправителя поднят");
+        assert_eq!(
+            entry.public_identity.is_pq_bound(),
+            !hold_gate_scene,
+            "предусловие сцены: привязка у записи ровно та, которую сцена обещает"
+        );
+
+        let wire = wire_claiming_source(&att, my_lxmf.hash, source_dest, 1700.0, b"alias body");
+        // **Прибор посылки**: письмо самосогласовано — подпись и адрес
+        // сходятся отдельным вызовом. Без этого тест мог бы зеленеть на
+        // битой подписи и ничего не говорить о привязке.
+        let parsed = min_lxmf::parse(&wire).expect("wire разбирается");
+        min_lxmf::verify(&parsed, &source_pub, &wire)
+            .expect("предусловие сцены: min_lxmf::verify сходится на этом отправителе");
+
+        let token = min_crypto::encrypt(&me.public(), &wire);
+        let data = min_packet::DataPacket::new(my_lxmf.hash, token, min_packet::CONTEXT_NONE);
+        let out = handle_incoming_data(
+            clock,
+            &data,
+            &me,
+            &my_lxmf.hash,
+            None,
+            &table,
+            Some(&store),
+            true,
+            &no_stamp_gate(),
+            &mut NonceTracker::new(),
+        );
+        (out, table)
+    }
+
+    #[test]
+    fn self_consistent_core_only_alias_does_not_buy_verified() {
+        let (out, _) = feed_alias_message(true);
+        assert!(
+            out.needs_bundle.is_some(),
+            "core-only псевдоним обязан быть придержан до привязки: подпись \
+             сходится, но адрес не коммитит к PQ-ключу"
+        );
+        assert!(
+            out.lxmf.is_none(),
+            "наверх непроверенный псевдоним не отдаётся"
+        );
+        assert!(
+            out.proofs.is_empty(),
+            "proof'а быть не может: сообщение не принято"
+        );
+    }
+
+    /// Положительный контроль на той же сцене: гейт закрылся не для всех.
+    /// Привязанный отправитель с той же подписью проходит, значит красное в
+    /// тесте выше — про PQ-привязку, а не про сломанный приём вообще.
+    #[test]
+    fn pq_bound_sender_is_still_verified() {
+        let (out, _) = feed_alias_message(false);
+        let lxmf = out.lxmf.expect("привязанный отправитель принимается");
+        assert!(lxmf.verified, "подпись привязанного отправителя проверена");
+        assert_eq!(lxmf.content, b"alias body");
+        assert!(
+            out.needs_bundle.is_none(),
+            "бандл тянуть не за чем — он уже привязан"
+        );
+        // Их ДВА, и это не описка: транспортный (`ProofKind::Packet`) и
+        // LXMF-овый (`ProofKind::Lxmf`) уходят парой — ровно так, как их
+        // оставил фикс `PROOF-SENT-BEFORE-SIGNATURE-CHECK`, перенёсший обоих
+        // за проверку подписи, не тронув их числа.
+        assert_eq!(
+            out.proofs.len(),
+            2,
+            "принятому сообщению уходит пара proof'ов: транспортный и LXMF-овый"
         );
     }
 }

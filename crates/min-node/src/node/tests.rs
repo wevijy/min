@@ -781,6 +781,16 @@ mod node_helper_tests {
         o
     }
 
+    /// `source_hash` подписавшего = его LXMF delivery-dest (не identity-hash).
+    /// Ровно то, что кладёт в wire `min_lxmf::build` и что проверяет
+    /// `min_lxmf::verify`, — сцена обязана считать его той же функцией, что и
+    /// прод, иначе сверка автора зеленела бы на совпадении двух ошибок.
+    fn author_delivery_hash(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+        min_identity::Destination::single_input(&id.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash
+    }
+
     fn fake_outcome_channel(
         source_hash: [u8; ADDRESS_LEN],
         roster_id_hex: &str,
@@ -859,7 +869,13 @@ mod node_helper_tests {
 
         // rel_from = 32B Ed25519 автора (64 hex) — канон после фикса S2.5.
         let author_hex = hex::encode(author.public().sign_pub_bytes());
-        let mut lxmf = fake_outcome_channel([7u8; ADDRESS_LEN], &rid_hex, b"relayed hello");
+        // `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: сцена стала честной. Здесь
+        // стоял `source_hash = [7u8; ADDRESS_LEN]` — адрес, не принадлежащий
+        // НИ ОДНОМУ участнику сцены, — и релей всё равно отрабатывал: тест
+        // исполнял ровно тот путь, которым исполнялась подделка авторства.
+        // Теперь отправитель и заявленный автор — одно лицо.
+        let author_src = author_delivery_hash(&author);
+        let mut lxmf = fake_outcome_channel(author_src, &rid_hex, b"relayed hello");
         lxmf.relayed_from = Some(author_hex.clone());
 
         // No panic + re-fanout на остальных members (КРОМЕ owner и author).
@@ -910,11 +926,79 @@ mod node_helper_tests {
             )
             .unwrap();
 
-        let mut lxmf = fake_outcome_channel([7u8; ADDRESS_LEN], &rid_hex, b"x");
+        let mut lxmf = fake_outcome_channel(author_delivery_hash(&outsider), &rid_hex, b"x");
         lxmf.relayed_from = Some(hex::encode(outsider.public().sign_pub_bytes()));
         assert!(
             super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner).is_empty(),
             "rel_from ∉ members ⇒ no relay (forge-protection)",
+        );
+    }
+
+    /// `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: подделка авторства ВНУТРИ
+    /// канала. Оба участника — законные члены, оба не заблокированы, обе
+    /// прежние проверки зелёные; лжёт только соответствие «кто подписал» ↔
+    /// «кто назван автором». Владелец пересобирал такой пост своей подписью и
+    /// рассылал всем: получатели видели «Bob: …», которого Bob не писал, а
+    /// модерация обходилась сменой заявленного автора.
+    #[test]
+    fn channel_relay_author_must_be_the_signer() {
+        let owner = PrivateIdentity::generate();
+        let mallory = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let other = PrivateIdentity::generate();
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let rid = store
+            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Channel, 1)
+            .unwrap();
+        let rid_hex = hex::encode(rid);
+        for (i, m) in [&mallory, &bob, &other].iter().enumerate() {
+            store
+                .roster_add_member(
+                    &rid,
+                    &m.public_hybrid_bytes(),
+                    min_store::roster::RosterRole::Member,
+                    2 + i as i64,
+                )
+                .unwrap();
+        }
+
+        // Контроль сцены: от своего имени Mallory ретранслируется — значит
+        // красное ниже про атрибуцию, а не про сломанный релей вообще.
+        let mut honest =
+            fake_outcome_channel(author_delivery_hash(&mallory), &rid_hex, b"post by mallory");
+        honest.relayed_from = Some(hex::encode(mallory.public().sign_pub_bytes()));
+        assert_eq!(
+            super::prepare_relay_packets(Clock::real(), &honest, &store, &owner).len(),
+            2,
+            "предусловие сцены: честный пост Mallory ретранслируется на bob+other",
+        );
+
+        // Тот же отправитель, тот же roster, но автором назван Bob.
+        let mut forged = honest.clone();
+        forged.relayed_from = Some(hex::encode(bob.public().sign_pub_bytes()));
+        assert!(
+            super::prepare_relay_packets(Clock::real(), &forged, &store, &owner).is_empty(),
+            "член, назвавшийся другим членом, не ретранслируется",
+        );
+
+        // Обратная сторона: подпись Bob'а под постом, названным постом
+        // Mallory, — тоже подделка, и тоже дропается.
+        let mut swapped =
+            fake_outcome_channel(author_delivery_hash(&bob), &rid_hex, b"post by mallory");
+        swapped.relayed_from = Some(hex::encode(mallory.public().sign_pub_bytes()));
+        assert!(
+            super::prepare_relay_packets(Clock::real(), &swapped, &store, &owner).is_empty(),
+            "перестановка отправителя и автора — та же подделка",
+        );
+
+        // Непроверенный исход не ретранслируется вовсе: атрибуция стоит на
+        // подписи, а у него её нет.
+        let mut unverified = honest.clone();
+        unverified.verified = false;
+        assert!(
+            super::prepare_relay_packets(Clock::real(), &unverified, &store, &owner).is_empty(),
+            "непроверенный пост не ретранслируется",
         );
     }
 
@@ -943,7 +1027,8 @@ mod node_helper_tests {
         }
 
         let author_ed = author.public().sign_pub_bytes();
-        let mut lxmf = fake_outcome_channel([7u8; ADDRESS_LEN], &rid_hex, b"blocked post");
+        let mut lxmf =
+            fake_outcome_channel(author_delivery_hash(&author), &rid_hex, b"blocked post");
         lxmf.relayed_from = Some(hex::encode(author_ed));
 
         // Sanity: до блока пост ретранслируется на `other`.
@@ -1728,7 +1813,8 @@ mod node_helper_tests {
             },
             None,
         )
-        .await;
+        .await
+        .expect("пре-ключ известен → PQ upload");
 
         assert_eq!(envelope[0], 0xC0, "0xC0 propagation prefix");
         assert_eq!(
@@ -1759,7 +1845,8 @@ mod node_helper_tests {
             },
             None,
         )
-        .await;
+        .await
+        .expect("пре-ключ известен → PQ upload");
 
         assert_eq!(
             envelope[1],
@@ -1888,6 +1975,139 @@ mod node_helper_tests {
             SyncStatus::NoAccess,
             "приватная нода не пускает того, кого нет в allowed_uploaders"
         );
+    }
+
+    /// `PROP-SYNC-WANT-RESTARTS-BODIES`: повторный `want` на тот же
+    /// `transient_id` заводил ВТОРУЮ передачу того же конверта.
+    ///
+    /// Арм `List` фильтрует страницу по `delivery_in_flight_ids()`; арм
+    /// `Want`, лежащий на сорок строк ниже, фильтра не имел вовсе. Хранимую
+    /// строку сносит только proof, то есть конверт доступен неограниченно, а
+    /// каждый вызов клал `ResourceSender` в `outgoing` без капа и держал копию
+    /// конверта с его bz2-потоком до `TxTick::Failed` — целый retry-цикл.
+    /// Запрос на 16 id весит ~92 Б и поднимал до 16 передач по ~1 МиБ.
+    ///
+    /// Счётчик — `delivery_in_flight_ids().count()`: при исправном фильтре 1,
+    /// при прежнем коде 2. Это не «не упало», а число передач, реально
+    /// заведённых на Link'е.
+    #[tokio::test]
+    async fn repeated_want_for_the_same_envelope_starts_one_transfer() {
+        use super::{serve_sync_request, ResourceLinkContext};
+        use crate::config::PropagationConfig;
+        use crate::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
+        use crate::propagation::{PropagationGate, PropagationThrottle};
+        use crate::propagation_sync::{SyncRequest, TRANSIENT_ID_LEN};
+        use min_identity::{Destination, PrivateIdentity};
+        use min_path::PathTable;
+        use min_store::known_dest::KnownDest;
+        use min_transport::{Transport, TransportAddr, TransportEvent};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+        use zeroize::Zeroizing;
+
+        struct CaptureTransport {
+            sent: Arc<Mutex<usize>>,
+        }
+        impl Transport for CaptureTransport {
+            async fn broadcast(&self, _b: Vec<u8>) -> usize {
+                *self.sent.lock().unwrap() += 1;
+                1
+            }
+            async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+                1
+            }
+            async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+                Ok(())
+            }
+            async fn recv(&mut self) -> Option<TransportEvent> {
+                None
+            }
+        }
+
+        const LINK_ID: [u8; min_packet::LINK_ID_LEN] = [0x71; min_packet::LINK_ID_LEN];
+        const TID: [u8; TRANSIENT_ID_LEN] = [0xA5; TRANSIENT_ID_LEN];
+
+        // Клиент забирает СВОЮ почту: связка «адрес ↔ ключи» на диске, а
+        // `LINKIDENTIFY` уже доказал ядро ключей.
+        let bob = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        store
+            .known_dest_upsert(&KnownDest {
+                dest_hash: bob_dest,
+                identity_pub: bob.public().hybrid_bytes().unwrap(),
+                next_hop: None,
+                hops: 0,
+                last_seen_ms: 1_000,
+                mlkem_prekey: None,
+            })
+            .unwrap();
+        assert!(
+            store
+                .propagation_store(&TID, &bob_dest, &vec![0x5Cu8; 4096], 1_000, None)
+                .unwrap(),
+            "предусловие сцены: конверт лежит в очереди ноды"
+        );
+
+        let now = Instant::now();
+        let mut link_registry = LinkRegistry::new();
+        let _ = link_registry.insert(LinkSession {
+            link_id: LINK_ID,
+            derived_key: Zeroizing::new([0x2Bu8; 64]),
+            role: LinkRole::Responder,
+            target_kind: LinkTargetKind::Propagation,
+            state: LinkState::Active,
+            activated_at: now,
+            last_inbound: now,
+            last_keepalive_sent: None,
+            verified_identity: Some(bob.public_bytes()),
+            rtt: None,
+            responder_lp_wire: None,
+        });
+
+        let mut resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
+            HashMap::new();
+        let path_table = PathTable::new();
+        let gate = PropagationGate::from_config(&PropagationConfig::default());
+        let mut throttle = PropagationThrottle::from_config(&PropagationConfig::default());
+        let sent = Arc::new(Mutex::new(0usize));
+        let transport = CaptureTransport {
+            sent: Arc::clone(&sent),
+        };
+
+        let want = min_packet::request::Request {
+            time_s: 1.0,
+            path_hash: [0x01; min_packet::request::TRUNCATED_HASH_LEN],
+            data: Some(SyncRequest::want(bob_dest, vec![TID]).encode()),
+        };
+
+        for round in 1..=2 {
+            serve_sync_request(
+                LINK_ID,
+                [0x02; min_packet::request::TRUNCATED_HASH_LEN],
+                &want,
+                &link_registry,
+                &mut resource_links,
+                &mut store,
+                &path_table,
+                &transport,
+                &gate,
+                &mut throttle,
+                1.0,
+            )
+            .await;
+            let in_flight = resource_links
+                .get(&LINK_ID)
+                .map(|c| c.delivery_in_flight_ids().count())
+                .unwrap_or(0);
+            assert_eq!(
+                in_flight, 1,
+                "раунд {round}: конверт обязан лететь ровно одной передачей —                  повторный `want` не заводит вторую"
+            );
+        }
     }
 
     /// `PKT-F10d-G1-SYNC-CAP`: нода, которая на список отвечает НЕ списком, не
@@ -2323,7 +2543,8 @@ mod node_helper_tests {
                 },
                 Some(2),
             )
-            .await;
+            .await
+            .expect("пре-ключ известен → PQ upload");
 
             let material = {
                 let outer = min_crypto::propagation::parse_envelope_outer(&envelope)
@@ -2366,14 +2587,57 @@ mod node_helper_tests {
         );
     }
 
+    /// `OFFLINE-STAMP-COST-FROM-NODE-UNBOUNDED`: клиент платил цену,
+    /// объявленную ЧУЖИМ узлом, и не ограничивал её ничем.
+    ///
+    /// Выше 256 это не «дорого», а невыполнимо: `stamp::stamp_valid` при
+    /// `target_cost > 256` ложен **безусловно**, а `generate_envelope_stamp` —
+    /// `loop` без предела итераций. Поток `spawn_blocking` жёг бы ядро
+    /// навсегда, и `node_loop` встал бы на его `.await` — на первом же
+    /// офлайн-сообщении к враждебной ноде. Отменить `spawn_blocking` нельзя,
+    /// поэтому лечится вход.
+    ///
+    /// Три руки на одной сцене: контроль (дешёвая объявленная цена платится),
+    /// потолок + 1 (дорого — отказ) и 300 (невозможно — отказ). Без контроля
+    /// красное не отличить от «офлайн-плечо сломано целиком».
+    #[tokio::test]
+    async fn announced_stamp_cost_above_the_ceiling_is_refused() {
+        let cheap = crate::config::PropagationConfig {
+            stamp_cost: 2,
+            ..Default::default()
+        };
+        assert!(
+            run_pq_offline_propagation(cheap.clone(), Some(2))
+                .await
+                .is_some(),
+            "предусловие сцены: по объявленной цене 2 заливка делается"
+        );
+        assert!(
+            run_pq_offline_propagation(
+                cheap.clone(),
+                Some(crate::config::MAX_ACCEPTED_STAMP_COST + 1)
+            )
+            .await
+            .is_none(),
+            "цена выше потолка ⇒ заливки нет, caller скажет честный Failed"
+        );
+        assert!(
+            run_pq_offline_propagation(cheap, Some(300)).await.is_none(),
+            "цена, при которой штампа не существует, ⇒ заливки нет"
+        );
+    }
+
     /// Общее тело обеих рук: возвращает конверт, поставленный pending-Link и
     /// число broadcast'ов. Проверки, не зависящие от способа оплаты (адресат,
     /// расшифровка получателем, судьба outbox-строки), сделаны здесь — иначе
     /// они разъехались бы между руками.
+    /// `None` ⇒ заливки не было (`try_pq_offline_propagation` вернул `false`);
+    /// полнота отказа проверяется тут же, чтобы отказная рука не проверяла её
+    /// заново.
     async fn run_pq_offline_propagation(
         propagation_cfg: crate::config::PropagationConfig,
         node_stamp_cost: Option<u32>,
-    ) -> (Vec<u8>, bool, usize) {
+    ) -> Option<(Vec<u8>, bool, usize)> {
         use super::{try_pq_offline_propagation, PendingResourceLink, PendingSecureSend};
         use min_identity::{Destination, PrivateIdentity};
         use min_ratchet::offline_envelope::open_offline_envelope;
@@ -2457,7 +2721,22 @@ mod node_helper_tests {
             node_stamp_cost,
         )
         .await;
-        assert!(pushed, "helper вернул true (пре-ключ известен → PQ upload)");
+        if !pushed {
+            // Отказ обязан быть полным: ни pending-Link'а, ни ушедших байт,
+            // ни промоушена строки очереди — иначе «не залили» означало бы
+            // «залили наполовину».
+            assert!(pending_links.is_empty(), "отказ не оставляет pending-Link");
+            assert!(
+                sent.lock().unwrap().is_empty(),
+                "отказ ничего не отправляет в транспорт"
+            );
+            let still_pending = store.outbox_list_pending(2_000_000_000_000, 10).unwrap();
+            assert!(
+                still_pending.iter().any(|e| e.id == outbox_id),
+                "строка очереди осталась pending — её судьбу решит caller"
+            );
+            return None;
+        }
 
         // Ровно один pending Resource-Link под upload.
         assert_eq!(pending_links.len(), 1, "один pending upload-Link");
@@ -2490,7 +2769,7 @@ mod node_helper_tests {
         );
 
         let broadcasts = sent.lock().unwrap().len();
-        (envelope, identify_on_up, broadcasts)
+        Some((envelope, identify_on_up, broadcasts))
     }
 
     /// PKT-F9, половина первая: **отказ upload-плеча не убивает строку
@@ -3353,12 +3632,20 @@ mod delivery_tick_establish_tests {
         // Транспорт заливки уже отработал: привязки в `resource_links` нет
         // (proof её снял), а запись «ждём вердикт» — есть. Ключ карты — link_id
         // той заливки; какой именно, роли не играет, гейт смотрит на outbox_id.
-        let mut tracked: std::collections::HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)> =
-            std::collections::HashMap::new();
+        let mut tracked: std::collections::HashMap<
+            [u8; min_packet::LINK_ID_LEN],
+            super::TrackedUpload,
+        > = std::collections::HashMap::new();
         if verdict_pending {
             tracked.insert(
                 [0x5A; min_packet::LINK_ID_LEN],
-                ("s-handoff".into(), outbox_id),
+                super::TrackedUpload {
+                    send_id: "s-handoff".into(),
+                    outbox_id,
+                    // Proof заливки уже пришёл — сцена именно про окно между
+                    // ним и вердиктом ноды.
+                    bytes_delivered: true,
+                },
             );
         }
         let (etx, _erx) = mpsc::channel::<NodeEvent>(16);

@@ -225,6 +225,7 @@ fn commit_auth_info_removed_others_excludes_committer() {
         committer: vec![1, 2, 3],
         added: vec![],
         removed: vec![vec![1, 2, 3], vec![9, 9]],
+        self_removed: vec![],
     };
     let others: Vec<&[u8]> = info.removed_others().collect();
     assert_eq!(
@@ -283,4 +284,241 @@ fn roster_excludes_self_even_when_credential_is_not_the_pubkey() {
              иначе сообщение уходит самому себе; получено {others:?}"
         );
     }
+}
+
+// ── GROUP-SELF-REMOVE-NO-PROPOSAL: добровольный выход через Proposal ─────────
+
+/// Полный путь self-leave'а: Bob шлёт Remove-proposal на свой лист, Alice и
+/// Charlie ставят его в очередь, Alice накрывает commit'ом, Charlie применяет.
+/// Проверяется исполнение КАЖДОГО перехода, а не «не упало»: возврат
+/// `apply_self_leave_proposal` (credential уходящего), непустой commit из
+/// `commit_pending_proposals`, продвинутая epoch, состав ростера после и
+/// forward-secrecy у ушедшего.
+#[test]
+fn self_leave_proposal_round_trip() {
+    let alice_id = Identity::new(b"alice").unwrap();
+    let bob_id = Identity::new(b"bob").unwrap();
+    let charlie_id = Identity::new(b"charlie").unwrap();
+    let bob_kp = bob_id.keypackage().unwrap();
+    let charlie_kp = charlie_id.keypackage().unwrap();
+
+    let mut alice = Session::create_group(alice_id).unwrap();
+    let add_bob = alice.add_member(&bob_kp).unwrap();
+    let mut bob = Session::join_from_welcome(bob_id, &add_bob.welcome).unwrap();
+    let add_charlie = alice.add_member(&charlie_kp).unwrap();
+    bob.apply_commit(&add_charlie.commit).unwrap();
+    let mut charlie = Session::join_from_welcome(charlie_id, &add_charlie.welcome).unwrap();
+    let epoch_before = alice.current_epoch();
+
+    // Bob уходит сам. Proposal НЕ продвигает его epoch — до commit'а он ещё
+    // полноправный член.
+    let proposal = bob.propose_self_leave().expect("bob proposes self-leave");
+    assert_eq!(
+        bob.current_epoch(),
+        epoch_before,
+        "proposal не продвигает epoch у автора"
+    );
+
+    // Proposal идёт ВСЕМ оставшимся: commit накроет его по ссылке, и член,
+    // не видевший оригинала, commit не проверит.
+    let leaver_at_alice = alice
+        .apply_self_leave_proposal(&proposal)
+        .expect("alice queues bob's leave");
+    let leaver_at_charlie = charlie
+        .apply_self_leave_proposal(&proposal)
+        .expect("charlie queues bob's leave");
+    assert_eq!(leaver_at_alice, b"bob".to_vec(), "credential уходящего");
+    assert_eq!(leaver_at_charlie, b"bob".to_vec());
+    assert_eq!(
+        alice.current_epoch(),
+        epoch_before,
+        "queued proposal сам по себе epoch не двигает"
+    );
+
+    // Alice накрывает очередь commit'ом.
+    let commit = alice
+        .commit_pending_proposals()
+        .expect("alice commits pending")
+        .expect("очередь была непуста ⇒ commit есть");
+    assert_eq!(
+        alice.current_epoch(),
+        epoch_before + 1,
+        "commit продвинул epoch у коммиттера"
+    );
+    assert!(
+        alice
+            .commit_pending_proposals()
+            .expect("повторный вызов")
+            .is_none(),
+        "очередь исчерпана ⇒ пустой commit не создаётся"
+    );
+
+    charlie.apply_commit(&commit).expect("charlie applies");
+    bob.apply_commit(&commit).expect("bob applies own removal");
+    assert_eq!(charlie.current_epoch(), epoch_before + 1);
+
+    // Ростер после выхода: у Alice остался ровно Charlie.
+    let alice_roster = alice.other_members_credentials();
+    assert_eq!(
+        alice_roster,
+        vec![b"charlie".to_vec()],
+        "bob вышел из дерева, charlie остался"
+    );
+
+    // Forward-secrecy: следующая epoch недоступна ушедшему, доступна оставшемуся.
+    let ct = alice.encrypt(b"after-leave").unwrap();
+    assert_eq!(charlie.decrypt(&ct).unwrap(), b"after-leave");
+    assert!(
+        bob.decrypt(&ct).is_err(),
+        "ушедший не читает сообщения следующей epoch"
+    );
+}
+
+/// Authz-половина: commit, накрывающий ЧУЖОЙ self-leave, не должен читаться
+/// как Kick — иначе добровольный выход требовал бы у коммиттера прав, которых
+/// у него может не быть.
+#[test]
+fn self_leave_commit_reads_as_leave_not_kick() {
+    let alice_id = Identity::new(b"alice").unwrap();
+    let bob_id = Identity::new(b"bob").unwrap();
+    let charlie_id = Identity::new(b"charlie").unwrap();
+    let bob_kp = bob_id.keypackage().unwrap();
+    let charlie_kp = charlie_id.keypackage().unwrap();
+
+    let mut alice = Session::create_group(alice_id).unwrap();
+    let add_bob = alice.add_member(&bob_kp).unwrap();
+    let mut bob = Session::join_from_welcome(bob_id, &add_bob.welcome).unwrap();
+    let add_charlie = alice.add_member(&charlie_kp).unwrap();
+    bob.apply_commit(&add_charlie.commit).unwrap();
+    let mut charlie = Session::join_from_welcome(charlie_id, &add_charlie.welcome).unwrap();
+
+    let proposal = bob.propose_self_leave().unwrap();
+    alice.apply_self_leave_proposal(&proposal).unwrap();
+    charlie.apply_self_leave_proposal(&proposal).unwrap();
+    let commit = alice.commit_pending_proposals().unwrap().unwrap();
+
+    let mut saw_gate = false;
+    let mut removed = Vec::new();
+    let mut self_removed = Vec::new();
+    let mut kicked: Vec<Vec<u8>> = Vec::new();
+    charlie
+        .apply_commit_gated(&commit, |info| {
+            saw_gate = true;
+            removed = info.removed.clone();
+            self_removed = info.self_removed.clone();
+            kicked = info.removed_others().map(<[u8]>::to_vec).collect();
+            true
+        })
+        .expect("charlie applies leave-commit");
+    assert!(saw_gate, "gate исполнился (не «не упало»)");
+    assert_eq!(removed, vec![b"bob".to_vec()], "bob удаляется commit'ом");
+    assert_eq!(
+        self_removed,
+        vec![b"bob".to_vec()],
+        "источник Remove-proposal'а = сам удаляемый ⇒ self_removed"
+    );
+    assert!(
+        kicked.is_empty(),
+        "добровольный выход не требует Kick-прав, получено {kicked:?}"
+    );
+}
+
+/// Негативный контроль к предыдущему: ПРИНУДИТЕЛЬНОЕ удаление после правки
+/// по-прежнему читается как Kick. Без него `self_removed`-фильтр мог бы
+/// оказаться сплошным и молча снять авторизацию с настоящих удалений.
+#[test]
+fn forced_remove_still_reads_as_kick() {
+    let alice_id = Identity::new(b"alice").unwrap();
+    let bob_id = Identity::new(b"bob").unwrap();
+    let charlie_id = Identity::new(b"charlie").unwrap();
+    let bob_kp = bob_id.keypackage().unwrap();
+    let charlie_kp = charlie_id.keypackage().unwrap();
+
+    let mut alice = Session::create_group(alice_id).unwrap();
+    let add_bob = alice.add_member(&bob_kp).unwrap();
+    let mut bob = Session::join_from_welcome(bob_id, &add_bob.welcome).unwrap();
+    let add_charlie = alice.add_member(&charlie_kp).unwrap();
+    bob.apply_commit(&add_charlie.commit).unwrap();
+
+    let remove_commit = alice.remove_member_by_identity(b"charlie").unwrap();
+
+    let mut self_removed_len = usize::MAX;
+    let mut kicked: Vec<Vec<u8>> = Vec::new();
+    bob.apply_commit_gated(&remove_commit, |info| {
+        self_removed_len = info.self_removed.len();
+        kicked = info.removed_others().map(<[u8]>::to_vec).collect();
+        true
+    })
+    .expect("bob applies forced remove");
+    assert_eq!(self_removed_len, 0, "чужое удаление — не self-leave");
+    assert_eq!(
+        kicked,
+        vec![b"charlie".to_vec()],
+        "принудительное удаление по-прежнему требует Kick-прав"
+    );
+}
+
+/// Fail-closed: в очередь pending-proposal'ов пускается только self-remove.
+/// Commit, поданный как proposal, отвергается И очередь остаётся пустой —
+/// иначе `commit_pending_proposals` применил бы к дереву что попало.
+#[test]
+fn apply_self_leave_proposal_rejects_non_proposal() {
+    let alice_id = Identity::new(b"alice").unwrap();
+    let bob_id = Identity::new(b"bob").unwrap();
+    let charlie_id = Identity::new(b"charlie").unwrap();
+    let bob_kp = bob_id.keypackage().unwrap();
+    let charlie_kp = charlie_id.keypackage().unwrap();
+
+    let mut alice = Session::create_group(alice_id).unwrap();
+    let add_bob = alice.add_member(&bob_kp).unwrap();
+    let mut bob = Session::join_from_welcome(bob_id, &add_bob.welcome).unwrap();
+    // Commit НЕ применяем: он должен быть текущей epoch'и, иначе openmls
+    // отвергнет его раньше нашего различителя и проверка станет ложной.
+    let add_charlie = alice.add_member(&charlie_kp).unwrap();
+    let epoch_before = bob.current_epoch();
+
+    // Add-commit — не proposal.
+    let err = bob
+        .apply_self_leave_proposal(&add_charlie.commit)
+        .unwrap_err();
+    assert!(
+        matches!(err, RatchetError::UnsupportedContent),
+        "commit в роли proposal'а ⇒ UnsupportedContent, получено {err:?}"
+    );
+    assert_eq!(
+        bob.current_epoch(),
+        epoch_before,
+        "отвергнутый вход не мутировал группу"
+    );
+
+    // Мусор — не MLS-сообщение.
+    let err = bob
+        .apply_self_leave_proposal(b"not-an-mls-message")
+        .unwrap_err();
+    assert!(
+        matches!(err, RatchetError::Codec(_)),
+        "битые байты ⇒ Codec, получено {err:?}"
+    );
+
+    assert!(
+        bob.commit_pending_proposals().unwrap().is_none(),
+        "ни один отвергнутый вход не попал в очередь"
+    );
+}
+
+/// `removed_others()` вычитает `self_removed` точечно, а не сплошняком.
+#[test]
+fn commit_auth_info_removed_others_excludes_self_removed_only() {
+    let info = CommitAuthInfo {
+        committer: b"alice".to_vec(),
+        added: vec![],
+        removed: vec![b"bob".to_vec(), b"mallory".to_vec()],
+        self_removed: vec![b"bob".to_vec()],
+    };
+    let others: Vec<&[u8]> = info.removed_others().collect();
+    assert_eq!(
+        others,
+        vec![&b"mallory"[..]],
+        "ушедший сам исключён, удалённый чужой волей остался"
+    );
 }

@@ -417,6 +417,22 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// `LP-FORGED-DROPS-PENDING-HANDSHAKE`: `LinkProof` не сошёлся подписью с
+    /// pending-записью — запись сохранена, наружу ничего не сказано.
+    pub fn note_link_proof_verify_rejected(&self) {
+        self.metrics
+            .link_proof_verify_rejected
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: собранный pre-auth
+    /// PQ-LR остался без ответа — бюджет окна исчерпан.
+    pub fn note_pq_respond_budget_exhausted(&self) {
+        self.metrics
+            .pq_respond_budget_exhausted
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: кадр не ретранслирован, исчерпан
     /// счётчик хопов. **Один метод на все шесть типов** — тип приходит
     /// параметром, а не именем метода: иначе седьмой тип потребовал бы седьмого
@@ -549,13 +565,83 @@ impl EventSink {
     }
 }
 
-/// `true` для событий, потеря которых недопустима (reliable-полоса
-/// `EventSink.receipts`): статус доставки и фоновый spool.
-fn is_reliable(ev: &NodeEvent) -> bool {
-    matches!(
-        ev,
-        NodeEvent::SendReceipt { .. } | NodeEvent::BackgroundMessageSpooled { .. }
-    )
+/// Полоса, в которую уходит событие.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Band {
+    /// Unbounded `EventSink.receipts` — не дропается никогда.
+    Reliable,
+    /// Bounded `EventSink.events` — при переполнении `try_send` дропает.
+    Droppable,
+}
+
+/// Полоса события и его имя для логов — **одним** исчерпывающим `match`'ем.
+///
+/// `EVENT-BAND-OVERFLOW-DROPS-SECURITY-EVENTS`: перечисление без `_`
+/// намеренно. Прежняя редакция была `matches!` с двумя именами, и любой новый
+/// вариант молча оказывался в дропаемой полосе — так туда попали защитные
+/// события, среди них `ScreenPolicyReceived`, **единственный** путь, которым у
+/// пира включается запрет скриншота: дропнутое событие означает, что запрет не
+/// применён и не сохранён, то есть защитный контроль отказывает открытым.
+/// Наполнить полосу может третья сторона (announce'ы идут в неё же), поэтому
+/// «полоса не переполняется на практике» посылкой не является. Теперь новый
+/// вариант **не компилируется**, пока автор не назовёт его полосу.
+///
+/// Имя рядом с полосой, а не отдельной таблицей: две таблицы по 47 строк
+/// разъехались бы, а `Debug` в лог отдавать нельзя — в полях тела сообщений
+/// и адреса.
+fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
+    match ev {
+        // Reliable — потеря меняет поведение защиты или статуса, а не вид UI.
+        NodeEvent::SendReceipt { .. } => (Band::Reliable, "SendReceipt"),
+        NodeEvent::BackgroundMessageSpooled { .. } => (Band::Reliable, "BackgroundMessageSpooled"),
+        NodeEvent::SessionDesyncDetected { .. } => (Band::Reliable, "SessionDesyncDetected"),
+        NodeEvent::ScreenPolicyReceived { .. } => (Band::Reliable, "ScreenPolicyReceived"),
+        NodeEvent::RosterRemovedSelf { .. } => (Band::Reliable, "RosterRemovedSelf"),
+        NodeEvent::GroupMemberRemoved { .. } => (Band::Reliable, "GroupMemberRemoved"),
+        NodeEvent::GroupKicked { .. } => (Band::Reliable, "GroupKicked"),
+        NodeEvent::GroupMemberBlockedReject { .. } => (Band::Reliable, "GroupMemberBlockedReject"),
+        // Droppable — при переполнении полосы теряются; UI переспросит
+        // состояние сам либо переживёт пропуск кадра.
+        NodeEvent::AnnounceReceived { .. } => (Band::Droppable, "AnnounceReceived"),
+        NodeEvent::LxmfReceived { .. } => (Band::Droppable, "LxmfReceived"),
+        NodeEvent::ChannelPostReceived { .. } => (Band::Droppable, "ChannelPostReceived"),
+        NodeEvent::EditApplied { .. } => (Band::Droppable, "EditApplied"),
+        NodeEvent::DeleteApplied { .. } => (Band::Droppable, "DeleteApplied"),
+        NodeEvent::PeerConnected { .. } => (Band::Droppable, "PeerConnected"),
+        NodeEvent::PeerDisconnected { .. } => (Band::Droppable, "PeerDisconnected"),
+        NodeEvent::LinkEstablished { .. } => (Band::Droppable, "LinkEstablished"),
+        NodeEvent::LinkIdentified { .. } => (Band::Droppable, "LinkIdentified"),
+        NodeEvent::SecureSessionEstablished { .. } => (Band::Droppable, "SecureSessionEstablished"),
+        NodeEvent::SecureSessionFailed { .. } => (Band::Droppable, "SecureSessionFailed"),
+        NodeEvent::PqBundleBound { .. } => (Band::Droppable, "PqBundleBound"),
+        NodeEvent::PqPrekeyBound { .. } => (Band::Droppable, "PqPrekeyBound"),
+        NodeEvent::PqBundleFailed { .. } => (Band::Droppable, "PqBundleFailed"),
+        NodeEvent::ResourceSendProgress { .. } => (Band::Droppable, "ResourceSendProgress"),
+        NodeEvent::ResourceReceiveProgress { .. } => (Band::Droppable, "ResourceReceiveProgress"),
+        NodeEvent::ReadReceiptApplied { .. } => (Band::Droppable, "ReadReceiptApplied"),
+        NodeEvent::OutboxLxmfTimestampSet { .. } => (Band::Droppable, "OutboxLxmfTimestampSet"),
+        NodeEvent::ReactionApplied { .. } => (Band::Droppable, "ReactionApplied"),
+        NodeEvent::TypingReceived { .. } => (Band::Droppable, "TypingReceived"),
+        NodeEvent::ScreenshotTaken { .. } => (Band::Droppable, "ScreenshotTaken"),
+        NodeEvent::AvatarReceived { .. } => (Band::Droppable, "AvatarReceived"),
+        NodeEvent::RosterMemberLeft { .. } => (Band::Droppable, "RosterMemberLeft"),
+        NodeEvent::RosterMemberRemoved { .. } => (Band::Droppable, "RosterMemberRemoved"),
+        NodeEvent::GroupCreated { .. } => (Band::Droppable, "GroupCreated"),
+        NodeEvent::GroupMemberInviteFailed { .. } => (Band::Droppable, "GroupMemberInviteFailed"),
+        NodeEvent::GroupMessageReceived { .. } => (Band::Droppable, "GroupMessageReceived"),
+        NodeEvent::GroupMemberAdded { .. } => (Band::Droppable, "GroupMemberAdded"),
+        NodeEvent::GroupCommitApplied { .. } => (Band::Droppable, "GroupCommitApplied"),
+        NodeEvent::GroupMemberRemoveFailed { .. } => (Band::Droppable, "GroupMemberRemoveFailed"),
+        NodeEvent::GroupLeft { .. } => (Band::Droppable, "GroupLeft"),
+        NodeEvent::GroupMemberLeft { .. } => (Band::Droppable, "GroupMemberLeft"),
+        NodeEvent::GroupRoleChanged { .. } => (Band::Droppable, "GroupRoleChanged"),
+        NodeEvent::GroupRolesSnapshot { .. } => (Band::Droppable, "GroupRolesSnapshot"),
+        NodeEvent::GroupMemberBlocked { .. } => (Band::Droppable, "GroupMemberBlocked"),
+        NodeEvent::GroupMemberUnblocked { .. } => (Band::Droppable, "GroupMemberUnblocked"),
+        NodeEvent::InviteTokenGenerated { .. } => (Band::Droppable, "InviteTokenGenerated"),
+        NodeEvent::QrInviteAccepted { .. } => (Band::Droppable, "QrInviteAccepted"),
+        NodeEvent::PropagationSyncState { .. } => (Band::Droppable, "PropagationSyncState"),
+    }
 }
 
 /// Push event в sink, если он есть. Reliable-события → unbounded receipts-
@@ -589,7 +675,8 @@ pub(super) fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
         }
         _ => {}
     }
-    if is_reliable(&ev) {
+    let (band, kind) = event_band(&ev);
+    if band == Band::Reliable {
         if let Some(receipts) = sink.receipts.as_ref() {
             // Unbounded: ошибка только если receiver закрыт (consumer ушёл).
             if receipts.send(ev).is_err() {
@@ -603,11 +690,139 @@ pub(super) fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
         match e {
             mpsc::error::TrySendError::Full(_) => {
                 sink.metrics.dropped.fetch_add(1, Ordering::Relaxed);
-                warn!("events_tx overflow — dropping NodeEvent (consumer is slow)");
+                warn!(
+                    event = kind,
+                    "events_tx overflow — dropping NodeEvent (consumer is slow)"
+                );
             }
             mpsc::error::TrySendError::Closed(_) => {
                 tracing::trace!("events_tx closed (consumer dropped receiver)");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{emit, event_band, Band, EventSink};
+    use crate::events::NodeEvent;
+    use crate::node::Metrics;
+    use min_identity::ADDRESS_LEN;
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    /// Защитные варианты, дроп которых меняет ПОВЕДЕНИЕ, а не вид UI.
+    /// Перечислены поимённо: «их шесть» без имён проверять нечем.
+    fn protective_events() -> Vec<NodeEvent> {
+        vec![
+            NodeEvent::ScreenPolicyReceived {
+                peer_hash: [0x11; ADDRESS_LEN],
+                no_screenshot: true,
+                no_forward: true,
+            },
+            NodeEvent::SessionDesyncDetected {
+                peer_credential_pk: vec![0x22],
+                own_epoch: 1,
+                peer_epoch: 2,
+            },
+            NodeEvent::GroupKicked {
+                group_id: b"g".to_vec(),
+            },
+            NodeEvent::GroupMemberRemoved {
+                group_id: b"g".to_vec(),
+                member_dest_hash: [0x33; ADDRESS_LEN],
+                new_epoch: 2,
+            },
+            NodeEvent::RosterRemovedSelf {
+                roster_id_hex: "ab".into(),
+            },
+            NodeEvent::GroupMemberBlockedReject {
+                group_id: b"g".to_vec(),
+                member_dest_hash: [0x44; ADDRESS_LEN],
+            },
+        ]
+    }
+
+    /// `EVENT-BAND-OVERFLOW-DROPS-SECURITY-EVENTS`: bounded-полоса забита под
+    /// завязку (её наполняет кто угодно — announce'ы идут туда же), и защитное
+    /// событие обязано всё равно доехать, а не увеличить `metrics.dropped`.
+    #[test]
+    fn protective_events_survive_a_full_droppable_band() {
+        for ev in protective_events() {
+            let (_, kind) = event_band(&ev);
+            // events-полоса capacity=1 и уже занята ⇒ любой droppable дропнется.
+            let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);
+            let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+            let metrics = Arc::new(Metrics::default());
+            let sink =
+                Some(EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)));
+
+            // Забиваем полосу посторонним трафиком и убеждаемся, что она
+            // ДЕЙСТВИТЕЛЬНО полна: следующий droppable уже дропается.
+            emit(
+                &sink,
+                NodeEvent::TypingReceived {
+                    peer_hash: [0x55; ADDRESS_LEN],
+                },
+            );
+            emit(
+                &sink,
+                NodeEvent::TypingReceived {
+                    peer_hash: [0x55; ADDRESS_LEN],
+                },
+            );
+            assert_eq!(
+                metrics.snapshot().dropped,
+                1,
+                "справка об исполнении: полоса переполнена ДО защитного события"
+            );
+
+            emit(&sink, ev);
+            let got = receipts_rx
+                .try_recv()
+                .unwrap_or_else(|e| panic!("{kind} не доехал по reliable-полосе: {e:?}"));
+            assert_eq!(event_band(&got).1, kind);
+            assert_eq!(
+                metrics.snapshot().dropped,
+                1,
+                "{kind} не должен был увеличить счётчик дропов"
+            );
+        }
+    }
+
+    /// Положительный контроль: обычное событие в той же сцене ДЕЙСТВИТЕЛЬНО
+    /// дропается. Без него «зелёное» выше не отличить от «полоса не полна».
+    #[test]
+    fn ordinary_event_is_still_dropped_when_band_is_full() {
+        let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);
+        let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+        let metrics = Arc::new(Metrics::default());
+        let sink = Some(EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)));
+
+        for _ in 0..3 {
+            emit(
+                &sink,
+                NodeEvent::TypingReceived {
+                    peer_hash: [0x55; ADDRESS_LEN],
+                },
+            );
+        }
+        assert_eq!(metrics.snapshot().dropped, 2);
+        assert!(
+            receipts_rx.try_recv().is_err(),
+            "droppable-событие в reliable-полосу не попадает"
+        );
+    }
+
+    /// Барьер против возврата дефекта другим путём: полоса каждого варианта
+    /// названа явно, и число вариантов в таблице сходится с числом вариантов
+    /// перечисления. Компилятор держит первое (match без `_`), эта рука —
+    /// второе: имя без полосы не собралось бы, а полоса без имени — да.
+    #[test]
+    fn every_protective_event_is_reliable() {
+        for ev in protective_events() {
+            let (band, kind) = event_band(&ev);
+            assert_eq!(band, Band::Reliable, "{kind} обязан быть reliable");
         }
     }
 }

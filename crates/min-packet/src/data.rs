@@ -162,6 +162,23 @@ impl DataPacket {
         }
     }
 
+    /// Длина wire-представления, **без** сериализации.
+    ///
+    /// Нужна релею: решение «влезает ли отрелеенная копия в MTU» принимается
+    /// до того, как копия собрана (`min_node::relay::prepare_relayed_data`,
+    /// `RELAY-DOES-NOT-CHECK-MTU`), и платить за это лишним `to_bytes` на
+    /// каждом транзитном пакете незачем. Формула здесь ровно одна — та же,
+    /// что задаёт ёмкость буфера в [`Self::to_bytes`], поэтому разойтись они
+    /// не могут.
+    pub fn wire_len(&self) -> usize {
+        let (_, _, extra) = crate::header::relay_header_parts(self.transport_id.is_some());
+        self.wire_len_with_extra(extra)
+    }
+
+    fn wire_len_with_extra(&self, extra: usize) -> usize {
+        PRE_TARGET_LEN + extra + self.target.wire_len() + 1 + self.encrypted_token.len()
+    }
+
     /// Сериализовать в wire-байты.
     ///
     /// `transport_id = None` → HEADER_1 BROADCAST (originator).
@@ -177,9 +194,7 @@ impl DataPacket {
             destination_type: self.target.destination_type(),
             packet_type: PacketType::Data,
         };
-        let capacity =
-            PRE_TARGET_LEN + extra + self.target.wire_len() + 1 + self.encrypted_token.len();
-        let mut out = Vec::with_capacity(capacity);
+        let mut out = Vec::with_capacity(self.wire_len_with_extra(extra));
         out.push(flags.pack());
         out.push(self.hops);
         if let Some(tid) = &self.transport_id {

@@ -1,5 +1,6 @@
 package org.min.android.ui.chat
 
+import android.media.MediaDataSource
 import android.media.MediaPlayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,23 +20,62 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.ui.theme.minColors
-import java.io.File
+
+/**
+ * `VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE`: сколько байт отдать в буфер
+ * `MediaDataSource` при чтении с позиции [position]. `-1` — конец потока
+ * (контракт `MediaDataSource.readAt`).
+ *
+ * Отдельной функцией, а не телом анонимного класса: сам `MediaDataSource` —
+ * Android-класс, plain-JVM его не создаст, а арифметика границ проверяется.
+ * Ошибка здесь тихая — плеер просто «не играет».
+ */
+internal fun voiceReadAt(
+    data: ByteArray,
+    position: Long,
+    buffer: ByteArray,
+    offset: Int,
+    size: Int,
+): Int {
+    if (position < 0 || position >= data.size) return -1
+    if (size <= 0) return 0
+    val available = (data.size - position).coerceAtMost(size.toLong()).toInt()
+    val n = available.coerceAtMost(buffer.size - offset)
+    if (n <= 0) return 0
+    System.arraycopy(data, position.toInt(), buffer, offset, n)
+    return n
+}
+
+/** Источник для [MediaPlayer] прямо из памяти — на диск ничего не ложится. */
+private class ByteArrayMediaSource(private val data: ByteArray) : MediaDataSource() {
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int =
+        voiceReadAt(data, position, buffer, offset, size)
+
+    override fun getSize(): Long = data.size.toLong()
+
+    override fun close() = Unit
+}
 
 /**
  * MSGR-VOICE: chip-плеер для входящего voice-note.
  *
- * Файл в SHARED-cache (`<cache>/voice_<hashcode>.<ext>`) на время
- * composition'а; MediaPlayer держит open до dispose. Минимально:
- * ▶ / ⏸ переключатель + длительность (заменена размером KB —
- * MediaPlayer.duration требует prepared callback, оставляем
- * простое отображение).
+ * **Байты не покидают память.** Раньше расшифрованное тело писалось в
+ * `<cache>/voice_<hashcode>.<ext>` открытым текстом, а удалялось только в
+ * `onDispose` — смерть процесса с открытым чатом оставляла файл на диске в
+ * обход Tier-2 (тела запечатаны под DEK), и само имя файла, будучи
+ * детерминированным отпечатком содержимого, подтверждало наличие *известного*
+ * клипа по одному листингу каталога (`VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE`).
+ * `MediaPlayer` умеет читать из [MediaDataSource] с API 23 (minSdk 29).
+ *
+ * Минимально: ▶ / ⏸ переключатель + длительность (заменена размером KB —
+ * MediaPlayer.duration требует prepared callback, оставляем простое
+ * отображение).
  */
 @Composable
 fun VoicePlayerChip(
@@ -44,32 +84,19 @@ fun VoicePlayerChip(
     sizeKb: Int,
     modifier: Modifier = Modifier,
 ) {
-    val ctx = LocalContext.current
     var playing by remember { mutableStateOf(false) }
-    // MEDIA-VOICE-OPUS: расширение берём из имени вложения, а не литералом.
-    // MediaPlayer определяет контейнер по содержимому, поэтому `.m4a` на
-    // ogg-файле проигрался бы и так — но имя, врущее о формате, переживает
-    // свой контекст и потом читается как факт.
-    val ext = filename.substringAfterLast('.', "m4a")
-    val tempFile = remember(bytes.contentHashCode(), ext) {
-        File(ctx.cacheDir, "voice_${bytes.contentHashCode()}.$ext").apply {
-            if (!exists() || length() != bytes.size.toLong()) {
-                writeBytes(bytes)
-            }
-        }
-    }
-    val player = remember(tempFile.absolutePath) {
+    // MEDIA-VOICE-OPUS: контейнер MediaPlayer определяет по содержимому, а не
+    // по имени — расширение здесь больше ни на что не влияет и потому не
+    // участвует (прежде оно задавало имя временного файла).
+    val player = remember(bytes) {
         MediaPlayer().apply {
-            setDataSource(tempFile.absolutePath)
+            setDataSource(ByteArrayMediaSource(bytes))
             setOnCompletionListener { playing = false }
             runCatching { prepare() }
         }
     }
     DisposableEffect(player) {
-        onDispose {
-            runCatching { player.release() }
-            tempFile.delete()
-        }
+        onDispose { runCatching { player.release() } }
     }
 
     Row(

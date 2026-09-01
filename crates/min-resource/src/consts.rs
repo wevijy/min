@@ -10,6 +10,18 @@
 //! `ADV_OVERHEAD`, `HASHMAP_MAX_LEN`, `COLLISION_GUARD_SIZE`,
 //! flag-биты) живут слоем ниже — `min_packet::resource` (зеркало
 //! `channel`↔`min-channel`); здесь — только state-machine.
+//!
+//! `RES-DEAD-CONSTS-UNMARKED`. Часть якоря транскрибирована ЦЕЛИКОМ, и часть
+//! этого целого потребителей не имеет. Без пометки такая константа читается
+//! как «недоделка, кто-то потерял механизм» — и её открывают заново каждым
+//! новым проходом. Поэтому у каждой такой константы стоит однострочный
+//! маркер `⚠️ МЁРТВАЯ`, а список маркированных имён сторожит
+//! `every_transcribed_dead_const_carries_its_marker` вместе с их числом.
+//!
+//! Замер 2026-09-01, `grep -rn '\bИМЯ\b' --include='*.rs' crates/` минус
+//! собственный файл: рассмотрено 49 `pub const`/`pub fn`, ноль потребителей
+//! во всём дереве у 13 из них (плюс `STATUS_NONE`, чей единственный
+//! потребитель — мёртвый же `STATUS_REJECTED`).
 
 // ───────────────────────── Деривация SDU ──────────────────────────
 // python-rns константы (зафиксированы greps 2026-05-18):
@@ -33,6 +45,8 @@
 // `link.mtu=None`, `link.mdu=431` ⇒ **sdu = 431**.
 
 /// Класс-дефолт `Resource.SDU = RNS.Packet.MDU` (когда нет Link).
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const SDU_DEFAULT: usize = 464;
 
 /// Делитель, от которого считается [`MAX_PARTS`].
@@ -138,10 +152,45 @@ pub const RATE_VERY_SLOW: f64 = (2.0 * 1000.0) / 8.0;
 /// (cap 0xFFFFFF на сегмент в advertisement).
 pub const MAX_EFFICIENT_SIZE: usize = 1024 * 1024 - 1;
 /// `METADATA_MAX_SIZE = 16*1024*1024 - 1`.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const METADATA_MAX_SIZE: usize = 16 * 1024 * 1024 - 1;
 /// `AUTO_COMPRESS_MAX_SIZE = 64*1024*1024`.
+///
+/// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: это **отправительский**
+/// гейт (жать или не жать, [`crate::compress::auto_compress`]), и потолком
+/// распаковки он быть не может — приёмной стороне он в 64 раза шире
+/// собственного инварианта отправителя [`MAX_EFFICIENT_SIZE`]. Потолок
+/// приёма считает [`decompress_ceiling`].
 pub const AUTO_COMPRESS_MAX_SIZE: usize = 64 * 1024 * 1024;
+
+/// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: сколько байт распакованный
+/// поток законно набирает ПОВЕРХ объявленного `adv.d`.
+///
+/// `d` — размер данных плюс метаданных (`Resource.py:283`
+/// `total_size = data_size + metadata_size`), но НЕ 3-байтового префикса
+/// длины метаданных, который приёмник срезает в `assemble` перед разбором.
+/// Три байта — вся разница, и она названа здесь, а не спрятана в `+ 3`.
+pub const DECOMPRESS_CEILING_SLACK: usize = 3;
+
+/// Потолок распаковки одного входящего сегмента, `RES-DECOMPRESS-CEILING-
+/// IGNORES-DECLARED-SIZE`.
+///
+/// Считается от **объявленного** размера (`adv.d`), а не от отправительской
+/// константы: честный поток разворачивается ровно в `d` байт (плюс
+/// [`DECOMPRESS_CEILING_SLACK`]), и всё сверх — бомба. Второе плечо —
+/// зажим [`MAX_EFFICIENT_SIZE`]: `d` тоже приходит от противника, и без
+/// зажима «потолок от объявленного» снова стал бы безразмерным.
+///
+/// Замер до правки (запись бэклога): объявлено 8 213 Б, RSS +74 МБ, ≈9 200×.
+pub fn decompress_ceiling(declared_data_size: usize) -> usize {
+    declared_data_size
+        .min(MAX_EFFICIENT_SIZE)
+        .saturating_add(DECOMPRESS_CEILING_SLACK)
+}
 /// `RESPONSE_MAX_GRACE_TIME`, с.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const RESPONSE_MAX_GRACE_TIME: f64 = 10.0;
 
 /// `PART_TIMEOUT_FACTOR`.
@@ -149,8 +198,12 @@ pub const PART_TIMEOUT_FACTOR: f64 = 4.0;
 /// `PART_TIMEOUT_FACTOR_AFTER_RTT`.
 pub const PART_TIMEOUT_FACTOR_AFTER_RTT: f64 = 2.0;
 /// `PROOF_TIMEOUT_FACTOR`.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const PROOF_TIMEOUT_FACTOR: f64 = 3.0;
 /// `HMU_WAIT_FACTOR`.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const HMU_WAIT_FACTOR: f64 = 3.5;
 /// `MAX_RETRIES`.
 pub const MAX_RETRIES: u32 = 16;
@@ -175,12 +228,19 @@ pub const MAX_PROOF_KNOCKS: u32 = MAX_ADV_RETRIES;
 /// драйверного тика (`PKT-F7`: период тика округляет дедлайн ВВЕРХ).
 pub const PROOF_ECHO_TIME_WAIT: f64 = PART_RTX_TIMEOUT * (MAX_PROOF_KNOCKS as f64 + 1.0);
 /// `SENDER_GRACE_TIME`, с.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const SENDER_GRACE_TIME: f64 = 10.0;
 /// `PROCESSING_GRACE`, с.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const PROCESSING_GRACE: f64 = 1.0;
 /// `RETRY_GRACE_TIME`, с.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const RETRY_GRACE_TIME: f64 = 0.25;
-/// `PER_RETRY_DELAY`, с.
+/// `PER_RETRY_DELAY`, с — шаг линейного отката retry-окна
+/// (`RES-RETRY-NO-BACKOFF`). См. [`retry_extra_wait`].
 pub const PER_RETRY_DELAY: f64 = 0.5;
 /// `WATCHDOG_MAX_SLEEP`, с.
 pub const WATCHDOG_MAX_SLEEP: f64 = 1.0;
@@ -207,15 +267,90 @@ pub const PART_RTX_TIMEOUT: f64 = PART_TIMEOUT_FACTOR * ASSUMED_RTT;
 /// re-request (флуд) — клампим снизу. 1 с >> typical mesh-RTT, << default 6 с.
 pub const MIN_PART_RTX_TIMEOUT: f64 = 1.0;
 
+/// Горизонт, за которым Link умирает сам: `Link.py::STALE_FACTOR *
+/// KEEPALIVE_MAX` = `2 * 360` = 720 с молчания.
+///
+/// Транскрибировано из того же референса, что и всё остальное в этом файле
+/// (у узлового слоя своя транскрипция — `min-node/src/link_state.rs`
+/// `STALE_TIME`; зависеть от узлового крейта sans-io ядру нельзя, а второй
+/// владелец у числа не заводится: владелец — python-rns).
+pub const LINK_STALE_HORIZON: f64 = 720.0;
+
+/// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: верхний зажим part-rtx-
+/// таймаута.
+///
+/// Выведен, а не выбран: весь цикл `MAX_RETRIES` обязан уложиться до смерти
+/// Link'а, иначе приёмник ждёт ретрансмиссию по каналу, которого уже нет.
+/// `720 / (16+1)` ≈ 42.35 с — на порядок выше любого мыслимого mesh-RTT и
+/// при этом конечное число.
+///
+/// Зачем вообще: `rtt` приезжает ОТ ПИРА (`LRRTT`, `handlers.rs`), гейт там —
+/// «любой конечный неотрицательный `f64`», а [`MIN_PART_RTX_TIMEOUT`] зажимал
+/// только снизу. Пир задавал сколь угодно большой таймаут ⇒ клин
+/// Resource-передачи по этому Link'у.
+pub const MAX_PART_RTX_TIMEOUT: f64 =
+    (LINK_STALE_HORIZON - MAX_EXTRA_WAIT) / (MAX_RETRIES as f64 + 1.0);
+
+/// `RES-RETRY-NO-BACKOFF`: суммарный откат за весь цикл `MAX_RETRIES`.
+///
+/// Дословно `Resource.py:631`: `sum([(r+1) * PER_RETRY_DELAY for r in
+/// range(MAX_RETRIES)])` = `PER_RETRY_DELAY * n(n+1)/2` = 68 с. У RNS это
+/// слагаемое `max_wait` (`:632`) — то есть откат там оплачен из бюджета
+/// ЯВНО, а не молча съедает горизонт Link'а. [`MAX_PART_RTX_TIMEOUT`]
+/// выводится с вычетом этой суммы ровно поэтому.
+pub const MAX_EXTRA_WAIT: f64 =
+    PER_RETRY_DELAY * (MAX_RETRIES as f64) * (MAX_RETRIES as f64 + 1.0) / 2.0;
+
+/// `RES-RETRY-NO-BACKOFF`: добавка к retry-окну после `retries` подряд
+/// безответных окон — `Resource.py:596-597` (`extra_wait = retries_used *
+/// PER_RETRY_DELAY`).
+///
+/// **Почему слагаемое переносимо в одиночку.** Запись бэклога откладывала
+/// откат доводом «у RNS это часть sleep-формулы на EIFR/expected-ToF/
+/// HMU-wait, которую мы не портировали». Довод снимается самим референсом:
+/// `extra_wait` считается ОТДЕЛЬНОЙ строкой из одного `retries_used`
+/// (`:596-597`) и лишь ПРИБАВЛЯЕТСЯ к базе на `:604`/`:606`. База у Min
+/// своя — `part_rtx_timeout`, выведенный из измеренного RTT
+/// ([`part_rtx_timeout_for_rtt`]), — и откат складывается с любой базой.
+/// Вторая половина порта (учёт [`MAX_EXTRA_WAIT`] в бюджете) сделана там же,
+/// где RNS делает свою: в потолке окна.
+///
+/// Зачем вообще: без отката молчащий пир получает `MAX_RETRIES`
+/// пере-запросов ровным темпом. На линке, который лёг, это `MAX_RETRIES`
+/// бессмысленных RESOURCE_REQ подряд с постоянной частотой — ровно то, от
+/// чего откат и защищает в ARQ.
+pub fn retry_extra_wait(retries: u32) -> f64 {
+    PER_RETRY_DELAY * f64::from(retries.min(MAX_RETRIES))
+}
+
+/// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: зажать part-rtx-таймаут в
+/// `[MIN_PART_RTX_TIMEOUT, MAX_PART_RTX_TIMEOUT]`.
+///
+/// Единственная дверь к `part_rtx_timeout` обеих state-machine'ов: и
+/// `ResourceSender::set_part_rtx_timeout`, и `ResourceReceiver::
+/// set_part_rtx_timeout` были **голым присваиванием**, поэтому зажим,
+/// живущий только в [`part_rtx_timeout_for_rtt`], обходился одним вызовом
+/// сеттера.
+///
+/// Не-число и бесконечность отправляются в консервативный дефолт: `f64::
+/// clamp` пропускает NaN насквозь, а не к границе.
+pub fn clamp_part_rtx_timeout(timeout: f64) -> f64 {
+    if timeout.is_finite() {
+        timeout.clamp(MIN_PART_RTX_TIMEOUT, MAX_PART_RTX_TIMEOUT)
+    } else {
+        PART_RTX_TIMEOUT
+    }
+}
+
 /// RNS-C2-S3b: вывести part-rtx-таймаут из измеренного link-RTT (`Link.py`
 /// `Resource.py:583` деривация). Известен RTT → `PART_TIMEOUT_FACTOR_AFTER_RTT
-/// * rtt` (RNS снижает фактор 4→2 после измерения), клампнутый снизу
-/// [`MIN_PART_RTX_TIMEOUT`]; неизвестен/невалиден → консервативный
+/// * rtt` (RNS снижает фактор 4→2 после измерения), зажатый
+/// [`clamp_part_rtx_timeout`]; неизвестен/невалиден → консервативный
 /// [`PART_RTX_TIMEOUT`] (= prior поведение, нулевая регрессия).
 pub fn part_rtx_timeout_for_rtt(rtt: Option<f64>) -> f64 {
     match rtt {
         Some(r) if r.is_finite() && r > 0.0 => {
-            (PART_TIMEOUT_FACTOR_AFTER_RTT * r).max(MIN_PART_RTX_TIMEOUT)
+            clamp_part_rtx_timeout(PART_TIMEOUT_FACTOR_AFTER_RTT * r)
         }
         _ => PART_RTX_TIMEOUT,
     }
@@ -232,8 +367,12 @@ pub use min_packet::{HASHMAP_IS_EXHAUSTED, HASHMAP_IS_NOT_EXHAUSTED};
 // (псевдоним), а порядок важен для `status < ASSEMBLING` / `< COMPLETE`
 // в watchdog/cancel — числовая монотонность сохранена дословно.
 /// `NONE`.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const STATUS_NONE: u8 = 0x00;
 /// `QUEUED`.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const STATUS_QUEUED: u8 = 0x01;
 /// `ADVERTISED`.
 pub const STATUS_ADVERTISED: u8 = 0x02;
@@ -242,19 +381,103 @@ pub const STATUS_TRANSFERRING: u8 = 0x03;
 /// `AWAITING_PROOF`.
 pub const STATUS_AWAITING_PROOF: u8 = 0x04;
 /// `ASSEMBLING`.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const STATUS_ASSEMBLING: u8 = 0x05;
 /// `COMPLETE`.
 pub const STATUS_COMPLETE: u8 = 0x06;
 /// `FAILED`.
 pub const STATUS_FAILED: u8 = 0x07;
 /// `CORRUPT`.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const STATUS_CORRUPT: u8 = 0x08;
 /// `REJECTED` — псевдоним `NONE` (`Resource.py:152`).
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
+/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
 pub const STATUS_REJECTED: u8 = STATUS_NONE;
 
 #[cfg(test)]
 mod tests {
     use min_packet::mtu;
+
+    /// Маркер мёртвой константы (`RES-DEAD-CONSTS-UNMARKED`). Одной строкой,
+    /// чтобы его можно было пересчитать грепом снаружи теста.
+    const DEAD_MARKER: &str = "МЁРТВАЯ";
+
+    /// Транскрибированные константы БЕЗ потребителей — карта, а не мнение.
+    /// Появился потребитель ⇒ маркер снять и имя убрать отсюда; появилась
+    /// новая мёртвая ⇒ внести. Расхождение ловит тест ниже.
+    const DEAD_TRANSCRIBED: &[&str] = &[
+        "SDU_DEFAULT",
+        "METADATA_MAX_SIZE",
+        "RESPONSE_MAX_GRACE_TIME",
+        "PROOF_TIMEOUT_FACTOR",
+        "HMU_WAIT_FACTOR",
+        "SENDER_GRACE_TIME",
+        "PROCESSING_GRACE",
+        "RETRY_GRACE_TIME",
+        "STATUS_NONE",
+        "STATUS_QUEUED",
+        "STATUS_ASSEMBLING",
+        "STATUS_CORRUPT",
+        "STATUS_REJECTED",
+    ];
+
+    /// `RES-DEAD-CONSTS-UNMARKED`: у каждой мёртвой константы стоит маркер,
+    /// и маркеров в файле ровно столько же, сколько имён в списке.
+    ///
+    /// Второе условие — не украшение: без него маркер можно поставить, имя не
+    /// внести (или наоборот), и список перестанет быть картой, отчитавшись
+    /// зелёным. Мощность против независимого счёта, как в барьере сжатия
+    /// леджера.
+    #[test]
+    fn every_transcribed_dead_const_carries_its_marker() {
+        let src = include_str!("consts.rs");
+        let lines: Vec<&str> = src.lines().collect();
+
+        let mut checked = 0usize;
+        for name in DEAD_TRANSCRIBED {
+            let needle = format!("pub const {name}: ");
+            let at = lines
+                .iter()
+                .position(|l| l.starts_with(&needle))
+                .unwrap_or_else(|| {
+                    panic!("константа {name} не найдена: список разошёлся с файлом")
+                });
+            // Идём вверх по её doc-блоку.
+            let mut i = at;
+            let mut marked = false;
+            while i > 0 {
+                i -= 1;
+                if !lines[i].trim_start().starts_with("///") {
+                    break;
+                }
+                if lines[i].contains(DEAD_MARKER) {
+                    marked = true;
+                    break;
+                }
+            }
+            assert!(marked, "у {name} нет маркера мёртвой константы");
+            checked += 1;
+        }
+        assert_eq!(
+            checked,
+            DEAD_TRANSCRIBED.len(),
+            "справка об исполнении: проверено имён"
+        );
+
+        let markers = lines
+            .iter()
+            .filter(|l| l.trim_start().starts_with("///") && l.contains(DEAD_MARKER))
+            .count();
+        assert_eq!(
+            markers,
+            DEAD_TRANSCRIBED.len(),
+            "маркеров в файле {markers}, имён в списке {}: карта разошлась с деревом",
+            DEAD_TRANSCRIBED.len()
+        );
+    }
 
     /// `PKT-F12b` — **ЗАКРЫТ**. Деривация [`super::SDU`] выше RNS-овская:
     /// 16-байтовый адрес (`HEADER_MINSIZE = 19`), `TOKEN_OVERHEAD = 48`
@@ -297,6 +520,191 @@ mod tests {
         assert_eq!(
             mtu::LINK_MDU + mtu::HEADER_MAXSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD,
             mtu::MTU - mtu::IFAC_MIN_SIZE
+        );
+    }
+
+    /// `RES-DEAD-CONSTS-UNMARKED`, вторая половина: карта мёртвых констант
+    /// **пересчитывается по дереву**, а не правится на ±1.
+    ///
+    /// Тест выше сверяет список сам с собой: маркер стоит ⇔ имя в списке.
+    /// Обе половины ставит один и тот же человек одной правкой, поэтому
+    /// расхождение списка С ДЕРЕВОМ он не видит по построению — и не увидел:
+    /// `PER_RETRY_DELAY` пролежал в карте мёртвых, уже получив потребителя
+    /// (`RES-RETRY-NO-BACKOFF`). Барьер 4 в общем виде: число (здесь —
+    /// множество) снимается заново названным различителем.
+    ///
+    /// Различитель — исполняемый код ВСЕГО дерева крейтов, а не только
+    /// своего: потребитель константы `min-resource` живёт и в `min-node`.
+    /// Живой считается константа, у которой есть хит в коде вне собственного
+    /// определения, **либо** её использует определение другой живой
+    /// константы (`SDU_MIN` жив только через `MAX_PARTS`, `PART_TIMEOUT_
+    /// FACTOR` — только через `PART_RTX_TIMEOUT`; без транзитивного шага
+    /// карта получила бы три ложных имени).
+    #[test]
+    fn the_dead_const_map_is_recomputed_from_the_tree() {
+        use std::collections::{HashMap, HashSet};
+        use std::path::{Path, PathBuf};
+
+        /// Пол числа просмотренных файлов. Ноль от сломанного обхода —
+        /// правдоподобный ноль, и он совпал бы с «все константы мертвы».
+        const FILES_FLOOR: usize = 100;
+
+        /// Идентификаторы одной строки кода: комментарии и строковые
+        /// литералы выброшены (в этом же файле имена лежат списком строк,
+        /// и без этого список оживлял бы сам себя).
+        fn identifiers(line: &str) -> Vec<String> {
+            if line.trim_start().starts_with("//") {
+                return Vec::new();
+            }
+            let (mut out, mut cur, mut in_str) = (Vec::new(), String::new(), false);
+            for ch in line.chars() {
+                if ch == '"' {
+                    in_str = !in_str;
+                    continue;
+                }
+                if in_str {
+                    continue;
+                }
+                if ch.is_alphanumeric() || ch == '_' {
+                    cur.push(ch);
+                } else if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            if !cur.is_empty() {
+                out.push(cur);
+            }
+            out
+        }
+
+        /// `pub const NAME` / `pub fn name` в начале строки → имя.
+        fn pub_item(line: &str) -> Option<String> {
+            let rest = line
+                .strip_prefix("pub const ")
+                .or_else(|| line.strip_prefix("pub fn "))?;
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            (!name.is_empty()).then_some(name)
+        }
+
+        fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    collect_rs(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+
+        let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("у крейта обязан быть родитель")
+            .to_path_buf();
+        assert!(
+            crates_dir.join("min-resource/src/consts.rs").is_file(),
+            "прибор не нашёл дерева крейтов в {crates_dir:?} — это отказ, \
+             а не пустой результат"
+        );
+        let mut files = Vec::new();
+        collect_rs(&crates_dir, &mut files);
+        assert!(
+            files.len() >= FILES_FLOOR,
+            "справка об исполнении: файлов .rs просмотрено {}",
+            files.len()
+        );
+
+        // Вселенная имён — только БОЕВАЯ часть файла (до `#[cfg(test)]`).
+        let src = include_str!("consts.rs");
+        let prod_end = src
+            .find("#[cfg(test)]")
+            .expect("тестовый блок обязан существовать");
+        let prod: Vec<&str> = src[..prod_end].lines().collect();
+        let universe: HashSet<String> = prod.iter().filter_map(|l| pub_item(l)).collect();
+        assert!(
+            universe.len() > 40,
+            "справка об исполнении: публичных имён разобрано {}",
+            universe.len()
+        );
+
+        // 1. Хиты в коде всего дерева, кроме собственного файла.
+        let own = crates_dir.join("min-resource/src/consts.rs");
+        let mut alive: HashSet<String> = HashSet::new();
+        let mut scanned_lines = 0usize;
+        for f in &files {
+            if *f == own {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(f) else {
+                panic!("прибор не смог прочитать {f:?}");
+            };
+            for line in text.lines() {
+                scanned_lines += 1;
+                for id in identifiers(line) {
+                    if universe.contains(&id) {
+                        alive.insert(id);
+                    }
+                }
+            }
+        }
+        assert!(
+            scanned_lines > 10_000 && !alive.is_empty(),
+            "справка об исполнении: строк {scanned_lines}, живых найдено {}",
+            alive.len()
+        );
+
+        // 2. Транзитивное оживление внутри собственного файла: строка
+        //    принадлежит ближайшему предшествующему `pub`-элементу.
+        let mut owner_of: Vec<Option<&String>> = Vec::with_capacity(prod.len());
+        let mut current: Option<&String> = None;
+        let owners: HashMap<String, String> =
+            universe.iter().map(|n| (n.clone(), n.clone())).collect();
+        for line in &prod {
+            if let Some(n) = pub_item(line) {
+                current = owners.get(&n);
+            }
+            owner_of.push(current);
+        }
+        loop {
+            let mut changed = false;
+            for (i, line) in prod.iter().enumerate() {
+                let Some(owner) = owner_of[i] else { continue };
+                if !alive.contains(owner) {
+                    continue;
+                }
+                for id in identifiers(line) {
+                    if &id != owner && universe.contains(&id) && alive.insert(id) {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // 3. Сверка: измеренное множество против карты.
+        let mut measured: Vec<&str> = universe
+            .iter()
+            .filter(|n| !alive.contains(*n))
+            .map(|s| s.as_str())
+            .collect();
+        measured.sort_unstable();
+        let mut listed: Vec<&str> = DEAD_TRANSCRIBED.to_vec();
+        listed.sort_unstable();
+        assert_eq!(
+            measured,
+            listed,
+            "карту мёртвых констант надо ПЕРЕСЧИТАТЬ: в дереве мёртвых {}, \
+             в списке {}",
+            measured.len(),
+            listed.len()
         );
     }
 }

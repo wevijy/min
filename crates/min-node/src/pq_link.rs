@@ -288,6 +288,33 @@ use min_transport::PREAUTH_FRAG_MARKER;
 /// внутренний = BLE-codec).
 const PREAUTH_FRAG_MTU: usize = LINK_RNS_MTU as usize;
 
+/// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: окно, в котором
+/// считается бюджет pre-auth PQ-ответов.
+const PQ_RESPOND_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Сколько [`respond_pq_link`] разрешено отдать за [`PQ_RESPOND_WINDOW`].
+///
+/// Бюджет **глобальный, а не per-source**, и это решение, а не упрощение: на
+/// UDP-ноге адрес источника выбирает атакующий
+/// (`AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`), поэтому per-source ведро он снимает
+/// ротацией адреса, ничего не платя. Глобальное ведро ротацией не снимается.
+///
+/// Откуда 8. Цена одной ML-DSA-65-подписи внутри `respond_pq_link` замерена
+/// (6000 образцов, release): p50 900 мкс, p95 2.24-2.36 мс. Восемь ответов в
+/// секунду ⇒ ≤7.2 мс/с (0.7% ядра) медианно и ≤19 мс/с (1.9%) по p95 —
+/// и это НИЖНЯЯ граница цены пакета: сверху ML-KEM-1024-инкапсуляция, X25519,
+/// HKDF и нарезка 11 фрагментов, то есть реальная доля ядра больше, а порядок
+/// тот же. Отражение при этом ограничено 8 × 5226 Б ≈ 42 КБ/с — усиление
+/// ×2.99 остаётся, но отражателем такой поток быть перестаёт.
+///
+/// Почему это НЕ закрывает вопрос целиком: структурная половина («кто вообще
+/// платит PQ-подписью до аутентификации») снимается только объявленным
+/// cookie-round-trip'ом — секрет для него уже лежит в поле
+/// `PqLinkState::cookie_secret`, а echo меняет wire-формат pre-auth
+/// фрагментов и требует инициаторской половины. Это дизайн, не правка;
+/// бюджет — потолок ставки, который можно поставить сегодня.
+const PQ_RESPOND_BUDGET_PER_WINDOW: u32 = 8;
+
 /// Префиксовать generic-фрагмент marker-байтом [`PREAUTH_FRAG_MARKER`] для
 /// отправки в транспорт (распознаётся `try_parse_packet`).
 fn frame_fragment(frag: &[u8]) -> Vec<u8> {
@@ -331,6 +358,12 @@ pub enum PqDispatch {
     },
     /// Фрагмент принят, ждём ещё / пакет нерелевантен (no-op для caller'а).
     Pending,
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: LR адресован нам
+    /// и собран целиком, но бюджет pre-auth PQ-ответов в окне исчерпан —
+    /// [`respond_pq_link`] НЕ звался. Отдельный вариант, а не
+    /// [`Self::GuardRejected`]: у отказов разные причины, и счётчик,
+    /// отвечающий на два вопроса, не отвечает ни на один.
+    RespondBudgetExhausted,
     /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: фрагмент ОТВЕРГНУТ DoS-guard'ом
     /// (per-source cap / TTL / dedup). Для caller'а — такой же no-op, как
     /// [`Self::Pending`]: поведение дропа не меняется, отделён только исход,
@@ -354,6 +387,10 @@ pub struct PqLinkState {
     /// на finish (`now − sent`). Снимается вместе с pending.
     /// Ключ — `link_id` (не адрес).
     sent_at: std::collections::HashMap<[u8; LINK_ID_LEN], Instant>,
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: начало текущего
+    /// окна и число уже отданных в нём pre-auth PQ-ответов. `None` — ответов
+    /// ещё не было. См. [`PQ_RESPOND_BUDGET_PER_WINDOW`].
+    respond_window: Option<(Instant, u32)>,
     /// S6-A4c R2: ротируемый 32B cookie-secret (anti-amplification).
     /// Полный round-trip echo = A4c-followup; на mesh primary = guard
     /// per-source cap + TTL (см. doc cookie.rs).
@@ -369,6 +406,7 @@ impl PqLinkState {
             fragmenter: PreauthFragmenter::new(PREAUTH_FRAG_MTU),
             initiated: std::collections::HashMap::new(),
             sent_at: std::collections::HashMap::new(),
+            respond_window: None,
             cookie_secret,
         }
     }
@@ -400,6 +438,25 @@ impl PqLinkState {
             framed_fragments,
             expected_link_id,
         }
+    }
+
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: списать один
+    /// pre-auth PQ-ответ из бюджета окна. `false` ⇒ бюджет исчерпан, звать
+    /// [`respond_pq_link`] нельзя.
+    fn charge_respond_budget(&mut self, now: Instant) -> bool {
+        let (started, used) = match self.respond_window {
+            Some((started, used)) if now.saturating_duration_since(started) < PQ_RESPOND_WINDOW => {
+                (started, used)
+            }
+            // Окно не начиналось либо истекло — начинаем новое ОТ `now`.
+            _ => (now, 0),
+        };
+        if used >= PQ_RESPOND_BUDGET_PER_WINDOW {
+            self.respond_window = Some((started, used));
+            return false;
+        }
+        self.respond_window = Some((started, used + 1));
+        true
     }
 
     /// Приём одного pre-Link-фрагмента от `from`. `frag` = сырой
@@ -441,6 +498,15 @@ impl PqLinkState {
             if !is_for_me(&lr) {
                 tracing::debug!(?from, "PQ LR не к нашему destination — игнор");
                 return PqDispatch::Pending;
+            }
+            // `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: ниже
+            // идут ML-KEM-1024-инкапсуляция, X25519, HKDF, Ed25519- и
+            // ML-DSA-65-подпись — и всё это ДО всякой аутентификации, за
+            // источник, который на UDP-ноге выбирает сам атакующий. Гейт
+            // стоит между `is_for_me` и этой работой.
+            if !self.charge_respond_budget(now) {
+                tracing::debug!(?from, "PQ LR: бюджет pre-auth ответов в окне исчерпан");
+                return PqDispatch::RespondBudgetExhausted;
             }
             let Some((lp, base)) = respond_pq_link(&lr, me) else {
                 tracing::debug!(?from, "respond_pq_link fail-closed");
@@ -627,6 +693,7 @@ mod tests {
                 }
                 PqDispatch::Pending => {}
                 PqDispatch::GuardRejected => panic!("guard отверг собственный LR-фрагмент"),
+                PqDispatch::RespondBudgetExhausted => panic!("бюджет ответов не мог кончиться"),
                 PqDispatch::FinishAndEstablish { .. } => panic!("responder не finish'ит"),
             }
         }
@@ -651,6 +718,7 @@ mod tests {
                 }
                 PqDispatch::Pending => {}
                 PqDispatch::GuardRejected => panic!("guard отверг собственный LP-фрагмент"),
+                PqDispatch::RespondBudgetExhausted => panic!("initiator не тратит бюджет ответов"),
                 PqDispatch::RespondAndEstablish { .. } => panic!("initiator не respond'ит"),
             }
         }
@@ -658,6 +726,114 @@ mod tests {
 
         assert_eq!(init_link_id, resp_link_id, "link_id совпадает");
         assert_eq!(&init_base[..], &resp_base[..], "session-base идентичен");
+    }
+
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: за окно
+    /// responder платит PQ-работой не больше [`PQ_RESPOND_BUDGET_PER_WINDOW`]
+    /// раз, сколько бы целых pre-auth LR ни пришло.
+    ///
+    /// Сцена подобрана так, чтобы **существующие** гейты флуд не резали и
+    /// приборный ноль нельзя было спутать с их работой: у каждого LR свой
+    /// `hs_id` (dedup `PreauthGuard` не при чём), LR скармливается целиком до
+    /// следующего (per-source cap на 4 ОДНОВРЕМЕННЫХ буфера не при чём), все
+    /// LR адресованы нам (`is_for_me` не при чём). Единственное, что их
+    /// различает, — бюджет.
+    ///
+    /// Оба исхода прочитаны до прогона и оба посчитаны: 8 ответов и 3 отказа
+    /// из 11 поданных LR. Счёт «сколько дошло до гейта» — отдельный ассерт:
+    /// без него ноль ответов читался бы как «LR не собрались», а не как
+    /// «бюджет сработал».
+    #[test]
+    fn respond_budget_caps_preauth_pq_work_per_window() {
+        const EXTRA: u32 = 3;
+        let t0 = Instant::now();
+        let attacker = TransportAddr::Ble([0x9E; ADDRESS_LEN]);
+        let responder = PrivateIdentity::generate();
+        let responder_lt_pub = responder.public().to_bytes();
+        let dest = [0x42; ADDRESS_LEN];
+
+        let mut resp_state = PqLinkState::new([0xC1; 32]);
+
+        /// Скормить responder'у один ЦЕЛЫЙ pre-auth LR и вернуть его исход.
+        /// `Pending` терминальным не считается: он значит «фрагменты ещё не
+        /// кончились», и рука обязана довести LR до конца.
+        fn feed_one_lr(
+            resp_state: &mut PqLinkState,
+            responder: &PrivateIdentity,
+            responder_lt_pub: [u8; 64],
+            dest: [u8; ADDRESS_LEN],
+            from: TransportAddr,
+            hs_seed: u8,
+            now: Instant,
+        ) -> PqDispatch {
+            let mut init_state = PqLinkState::new([0xC0; 32]);
+            let init = init_state.initiate(dest, responder_lt_pub, None, [hs_seed; 16], now);
+            let mut outcome = PqDispatch::Pending;
+            for framed in &init.framed_fragments {
+                outcome = resp_state.on_fragment(&framed[1..], from, now, responder, |_| true);
+            }
+            outcome
+        }
+
+        let mut answered = 0u32;
+        let mut refused = 0u32;
+        let mut reached_gate = 0u32;
+        let total = PQ_RESPOND_BUDGET_PER_WINDOW + EXTRA;
+        for i in 0..total {
+            let outcome = feed_one_lr(
+                &mut resp_state,
+                &responder,
+                responder_lt_pub,
+                dest,
+                attacker,
+                i as u8,
+                t0,
+            );
+            match outcome {
+                PqDispatch::RespondAndEstablish { .. } => {
+                    answered += 1;
+                    reached_gate += 1;
+                }
+                PqDispatch::RespondBudgetExhausted => {
+                    refused += 1;
+                    reached_gate += 1;
+                }
+                other => panic!(
+                    "LR #{i} не дошёл до гейта: {}",
+                    match other {
+                        PqDispatch::Pending => "Pending (LR не собрался)",
+                        PqDispatch::GuardRejected => "GuardRejected (сцена задевает DoS-guard)",
+                        _ => "FinishAndEstablish (не тот конец)",
+                    }
+                ),
+            }
+        }
+        assert_eq!(
+            reached_gate, total,
+            "справка об исполнении: все поданные LR обязаны дойти до гейта"
+        );
+        assert_eq!(
+            answered, PQ_RESPOND_BUDGET_PER_WINDOW,
+            "ответов ровно на бюджет окна"
+        );
+        assert_eq!(refused, EXTRA, "остальные LR остались без PQ-ответа");
+
+        // Окно катится: за его границей бюджет снова полон.
+        let after = t0 + PQ_RESPOND_WINDOW + std::time::Duration::from_millis(1);
+        let outcome = feed_one_lr(
+            &mut resp_state,
+            &responder,
+            responder_lt_pub,
+            dest,
+            attacker,
+            0xF0,
+            after,
+        );
+        assert!(
+            matches!(outcome, PqDispatch::RespondAndEstablish { .. }),
+            "за границей окна responder обязан отвечать снова — \
+             иначе бюджет был бы не потолком ставки, а обрывом связи"
+        );
     }
 
     /// Restore-LR PQ (R6): несёт И ML-KEM EK И restore_marker; handshake

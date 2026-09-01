@@ -16,10 +16,12 @@
 //! reliability-tuning, НЕ корректность успешного transfer → carry
 //! (как S2c adaptive). Wire уже залочен R1 byte-exact.
 
+use crate::consts::retry_extra_wait;
 use crate::consts::{
-    AUTO_COMPRESS_MAX_SIZE, FAST_RATE_THRESHOLD, MAX_PARTS, MAX_RETRIES, MAX_TRANSFER_SIZE,
-    PART_RTX_TIMEOUT, PROOF_ECHO_TIME_WAIT, RATE_FAST, RATE_VERY_SLOW, VERY_SLOW_RATE_THRESHOLD,
-    WINDOW, WINDOW_FLEXIBILITY, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
+    clamp_part_rtx_timeout, decompress_ceiling, FAST_RATE_THRESHOLD, MAX_PARTS, MAX_RETRIES,
+    MAX_TRANSFER_SIZE, PART_RTX_TIMEOUT, PROOF_ECHO_TIME_WAIT, RATE_FAST, RATE_VERY_SLOW,
+    VERY_SLOW_RATE_THRESHOLD, WINDOW, WINDOW_FLEXIBILITY, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW,
+    WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -219,6 +221,12 @@ pub struct ResourceReceiver {
     /// было бы четыре сайта обновления на четыре места удаления, и оно
     /// разошлось бы с картой молча.
     declared_size: usize,
+    /// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: `adv.d` — объявленный
+    /// размер РАСПАКОВАННЫХ данных. Единственный потребитель —
+    /// [`crate::consts::decompress_ceiling`]: потолок распаковки обязан
+    /// считаться от того, что объявил отправитель, а не от отправительской
+    /// константы, которая про `d` ничего не знает.
+    declared_data_size: usize,
     received_count: usize,
     /// python `int` (может уйти в минус при дубле) → i64.
     outstanding_parts: i64,
@@ -303,6 +311,7 @@ impl ResourceReceiver {
             random_hash: adv.r.clone(),
             total_parts,
             declared_size: size,
+            declared_data_size: adv.d as usize,
             received_count: 0,
             outstanding_parts: 0,
             parts: vec![None; total_parts],
@@ -338,8 +347,13 @@ impl ResourceReceiver {
     /// RNS-C2-S3b: переопределить part-rtx-таймаут (с) из измеренного link-RTT
     /// (драйвер зовёт сразу после `accept`, см. [`crate::consts::
     /// part_rtx_timeout_for_rtt`]). Без вызова — консервативный default.
+    ///
+    /// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: зажимается ЗДЕСЬ, а не
+    /// только в выводе из RTT. Раньше это было голое присваивание, поэтому
+    /// весь зажим обходился одним вызовом сеттера — а величина приезжает от
+    /// пира (`LRRTT`).
     pub fn set_part_rtx_timeout(&mut self, timeout: f64) {
-        self.part_rtx_timeout = timeout;
+        self.part_rtx_timeout = clamp_part_rtx_timeout(timeout);
     }
 
     /// `hashmap_update(segment, hashmap)` (`:492-503`) — без
@@ -361,9 +375,23 @@ impl ResourceReceiver {
             return;
         }
         let seg_len = HASHMAP_MAX_LEN;
+        // `RES-SEGMENT-OFFSET-UNCHECKED`: `segment` приезжает С ПРОВОДА
+        // (`unpack_resource_hmu` отдаёт `u64` без потолка) и умножается на
+        // `seg_len` — в debug-сборке это паника переполнения от ОДНОГО
+        // HMU-пакета. База считается один раз и checked; непредставимое
+        // смещение читается ровно как «сегмент за пределами карты», то есть
+        // тем же исходом, что и `idx >= len` ниже.
+        let Some(base) = segment.checked_mul(seg_len) else {
+            return;
+        };
+        if base >= self.hashmap.len() {
+            return;
+        }
         let hashes = hashmap.len() / MAPHASH_LEN;
         for i in 0..hashes {
-            let idx = i + segment * seg_len;
+            // `base < self.hashmap.len()` и `i < hashes <= len` ⇒ сумма
+            // представима без проверки.
+            let idx = i + base;
             if idx >= self.hashmap.len() {
                 break;
             }
@@ -444,17 +472,29 @@ impl ResourceReceiver {
         }
 
         let mut payload = Vec::with_capacity(1 + MAPHASH_LEN + self.hash.len());
-        payload.push(exhausted);
-        if exhausted == HASHMAP_IS_EXHAUSTED {
-            // last_map_hash = self.hashmap[self.hashmap_height-1]
-            let last = self
-                .hashmap
+        // last_map_hash = self.hashmap[self.hashmap_height-1]
+        let last = if exhausted == HASHMAP_IS_EXHAUSTED {
+            self.hashmap
                 .get(self.hashmap_height.wrapping_sub(1))
-                .and_then(|o| o.as_ref());
-            if let Some(lmh) = last {
-                payload.extend_from_slice(lmh);
+                .and_then(|o| o.as_ref())
+                .copied()
+        } else {
+            None
+        };
+        // `RES-EMPTY-HASHMAP-REQ-UNPARSEABLE`: флаг EXHAUSTED ОБЯЗЫВАЕТ парный
+        // декодер прочитать `last_map_hash` (`unpack_resource_req`:
+        // `pad = 1 + MAPHASH_LEN`). При пустой карте (`hashmap_height == 0`,
+        // достижимо от враждебного пира с `m = b""` и `t > 0`) якоря нет — и
+        // REQ уезжал с флагом, но БЕЗ якоря, то есть неразбираемым. Флаг
+        // ставится только вместе с якорем: без якоря просить продолжение
+        // нечем, и передача честно умирает по part-таймауту, а не бьёт wire.
+        match last {
+            Some(lmh) => {
+                payload.push(HASHMAP_IS_EXHAUSTED);
+                payload.extend_from_slice(&lmh);
+                self.waiting_for_hmu = true;
             }
-            self.waiting_for_hmu = true;
+            None => payload.push(HASHMAP_IS_NOT_EXHAUSTED),
         }
         payload.extend_from_slice(&self.hash);
         payload.extend_from_slice(&requested_hashes);
@@ -503,6 +543,17 @@ impl ResourceReceiver {
         // no-op (InFlight). Иначе хвост ниже пересчитывал бы окно по
         // текущему `outstanding_parts==0` (напр. `waiting_for_hmu`) и молча
         // раздувал flow-control `window`/`window_min` без роста `progress`.
+        //
+        // `RES-PART-FANOUT-ONE-PACKET-FILLS-WINDOW`: петля выходит на ПЕРВОМ
+        // совпадении. Без выхода один пакет ложился во ВСЕ слоты окна, чьи
+        // `map_hash` совпали, — а карта с повторяющимися хэшами приходит от
+        // пира: замер бэклога 2533 слота на 634 пакетах, усиление 4.0×
+        // (контрфакт без дублей — 1.00×). Девиация от python-rns
+        // (`Resource.py:865-890` выхода не имеет) осознанная и безопасная:
+        // отправитель гарантирует уникальность `map_hash` в полосе
+        // `COLLISION_GUARD_SIZE` = 224, а окно приёмника не больше
+        // `WINDOW_MAX` = 75 ⇒ двух законных совпадений в одном окне быть
+        // не может.
         let mut matched = false;
         while idx < scan_end {
             if self.hashmap[idx] == Some(part_hash) && self.parts[idx].is_none() {
@@ -520,6 +571,7 @@ impl ResourceReceiver {
                     self.consecutive_completed_height = cp as i64;
                     cp += 1;
                 }
+                break;
             }
             idx += 1;
         }
@@ -685,7 +737,12 @@ impl ResourceReceiver {
         let self_data = if !self.compressed {
             body.to_vec()
         } else {
-            match decompress_bombguarded(body, AUTO_COMPRESS_MAX_SIZE) {
+            // `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: потолок от
+            // ОБЪЯВЛЕННОГО размера этого ресурса, а не от отправительской
+            // константы `AUTO_COMPRESS_MAX_SIZE` (та в 64 раза шире
+            // собственного инварианта отправителя и не смотрит на `adv.d`
+            // вовсе).
+            match decompress_bombguarded(body, decompress_ceiling(self.declared_data_size)) {
                 Ok(d) => d,
                 Err(ReceiverError::DecompressionBomb) => {
                     self.failed = true;
@@ -823,7 +880,12 @@ impl ResourceReceiver {
             self.failed = true;
             return RxTick::Failed;
         }
-        self.tick_deadline = Some(now + self.part_rtx_timeout);
+        // `RES-RETRY-NO-BACKOFF`: окно каждой следующей безответной попытки
+        // длиннее предыдущей на `PER_RETRY_DELAY` (`Resource.py:596-597`,
+        // `:604`). До правки окна были константны, и лёгший линк получал
+        // `MAX_RETRIES` пере-запросов ровным темпом.
+        self.tick_deadline =
+            Some(now + self.part_rtx_timeout + retry_extra_wait(self.tick_retries));
         self.tick_marker = self.progress_marker;
         self.shrink_window_on_loss(); // :613-620
                                       // карта могла быть исчерпана с потерянным HMU — снять флаг,
@@ -886,6 +948,7 @@ fn decompress_bombguarded(data: &[u8], limit: usize) -> Result<Vec<u8>, Receiver
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consts::AUTO_COMPRESS_MAX_SIZE;
     use min_packet::resource::compose_adv_flags;
 
     /// Построить adv + part'ы для plaintext (identity-«шифрование»),
@@ -1021,6 +1084,128 @@ mod tests {
         assert_eq!(restored, payload, "round-trip auto_compress→decompress");
     }
 
+    /// Собрать сцену «сжатый ресурс с ЛЖИВЫМ `adv.d`»: поток честно
+    /// распаковывается в `plain`, а объявлено `declared_d`.
+    fn make_compressed_with_declared_d(
+        plain: &[u8],
+        declared_d: u64,
+        sdu: usize,
+    ) -> (ResourceAdvertisement, Vec<Vec<u8>>) {
+        let random_hash = vec![0x11, 0x22, 0x33, 0x44];
+        let compressed = zstd::encode_all(plain, 19).unwrap();
+        let mut stream = random_hash.clone();
+        stream.extend_from_slice(&compressed);
+        let rhash = resource_hash(plain, &random_hash);
+        let total = stream.len().div_ceil(sdu);
+        let mut parts = Vec::new();
+        let mut hm = Vec::new();
+        for i in 0..total {
+            let ch = stream[i * sdu..((i + 1) * sdu).min(stream.len())].to_vec();
+            hm.extend_from_slice(&map_hash(&ch, &random_hash));
+            parts.push(ch);
+        }
+        let adv = ResourceAdvertisement {
+            t: stream.len() as u64,
+            d: declared_d,
+            n: total as u64,
+            h: rhash.to_vec(),
+            r: random_hash,
+            o: rhash.to_vec(),
+            i: 1,
+            l: 1,
+            q: None,
+            f: compose_adv_flags(false, true, false, false, false, false), // compressed
+            m: hm,
+        };
+        (adv, parts)
+    }
+
+    /// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: потолок распаковки
+    /// считается от ОБЪЯВЛЕННОГО размера, а не от отправительской константы.
+    ///
+    /// Сцена обязана различать два потолка, иначе тест не сторожит ничего:
+    /// контрольная рука гоняет тот же поток на прежнем
+    /// [`AUTO_COMPRESS_MAX_SIZE`] и требует, чтобы он развернулся ЦЕЛИКОМ.
+    #[test]
+    fn the_declared_size_bounds_the_decompression_ceiling() {
+        // Величина из замера бэклога: объявлено 8 213 Б.
+        const DECLARED: usize = 8_213;
+        const BOMB_PLAIN: usize = 4 * 1024 * 1024;
+        let bomb = zstd::encode_all(&vec![0u8; BOMB_PLAIN][..], 19).unwrap();
+        assert!(
+            bomb.len() <= DECLARED,
+            "бомба обязана влезать в объявленные {DECLARED} Б, иначе сцена другая"
+        );
+
+        // С фиксом: потолок = min(d, MAX_EFFICIENT_SIZE) + slack ⇒ страж бьёт.
+        assert_eq!(
+            decompress_bombguarded(&bomb, decompress_ceiling(DECLARED)),
+            Err(ReceiverError::DecompressionBomb),
+            "потолок от объявленного размера обязан отвергнуть бомбу"
+        );
+
+        // Контрольная рука — прежний потолок (отправительская константа).
+        let unguarded = decompress_bombguarded(&bomb, AUTO_COMPRESS_MAX_SIZE)
+            .expect("прежний потолок пропускал");
+        assert_eq!(unguarded.len(), BOMB_PLAIN);
+        assert!(
+            unguarded.len() / DECLARED > 500,
+            "усиление прежнего потолка: {} из объявленных {DECLARED}",
+            unguarded.len()
+        );
+
+        // Второе плечо потолка: `d` тоже от противника, и без зажима
+        // «потолок от объявленного» снова был бы безразмерным.
+        assert_eq!(
+            decompress_ceiling(usize::MAX),
+            crate::consts::MAX_EFFICIENT_SIZE + crate::consts::DECOMPRESS_CEILING_SLACK
+        );
+    }
+
+    /// Тот же потолок, но через боевой путь `accept → on_part → assemble`:
+    /// доказывает, что он ВКЛЮЧЁН в сборку, а не только объявлен в `consts`.
+    #[test]
+    fn a_bomb_declared_small_is_refused_by_assemble() {
+        const DECLARED: u64 = 8_213;
+        let plain = vec![0u8; 4 * 1024 * 1024];
+        let sdu = 200;
+
+        let (adv, parts) = make_compressed_with_declared_d(&plain, DECLARED, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        let mut fed = 0usize;
+        for p in &parts {
+            rx.on_part(p);
+            fed += 1;
+        }
+        assert_eq!(
+            fed,
+            parts.len(),
+            "справка об исполнении: скормлены все part'ы"
+        );
+        assert_eq!(rx.progress(), 1.0, "приём обязан дойти до сборки");
+        assert_eq!(
+            rx.assemble(|s| Some(s.to_vec())).unwrap(),
+            AssembleOutcome::Corrupt,
+            "лживое объявление обязано умереть на страже бомбы"
+        );
+
+        // Контрольная рука: сжатый ресурс с ЧЕСТНЫМ `d` собирается.
+        // Без неё «Corrupt» был бы верен при любом потолке. Размер здесь
+        // другой намеренно: 4 МиБ одним сегментом честный отправитель не
+        // производит вовсе (`SenderError::NeedsSegmentation`), значит и
+        // контрольная рука обязана лежать под `MAX_EFFICIENT_SIZE`.
+        let plain = vec![0u8; 512 * 1024];
+        let (adv_ok, parts_ok) = make_compressed_with_declared_d(&plain, plain.len() as u64, sdu);
+        let mut rx_ok = ResourceReceiver::accept(&adv_ok, sdu).unwrap();
+        for p in &parts_ok {
+            rx_ok.on_part(p);
+        }
+        match rx_ok.assemble(|s| Some(s.to_vec())).unwrap() {
+            AssembleOutcome::Complete(a) => assert_eq!(a.data.len(), plain.len()),
+            AssembleOutcome::Corrupt => panic!("честное объявление обязано собраться"),
+        }
+    }
+
     #[test]
     fn receiver_dedup_idempotent_parts() {
         let payload = b"dedupe".to_vec();
@@ -1038,6 +1223,221 @@ mod tests {
             AssembleOutcome::Complete(a) => assert_eq!(a.data, payload),
             AssembleOutcome::Corrupt => panic!(),
         }
+    }
+
+    /// `RES-EMPTY-HASHMAP-REQ-UNPARSEABLE`: REQ, который парный декодер не
+    /// разбирает, не имеет права уехать на провод.
+    ///
+    /// Пустая карта (`m = b""`, `t > 0`) достижима только от враждебного
+    /// пира, но исход был молчаливо-битый wire: флаг EXHAUSTED обязывает
+    /// `unpack_resource_req` прочитать `last_map_hash`, которого в пакете
+    /// нет, и разбор съезжал на 4 байта.
+    #[test]
+    fn an_empty_hashmap_never_emits_an_unparseable_request() {
+        use min_packet::resource::unpack_resource_req;
+
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (mut adv, _parts) = make_plain(&payload, sdu);
+        adv.m.clear(); // враждебная визитка: карты нет вовсе
+
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        assert_eq!(rx.hashmap_height, 0, "сцена: карта обязана быть пустой");
+        let req = rx.take_request().expect("REQ обязан быть сформирован");
+        let decoded = unpack_resource_req(&req).expect("REQ обязан разбираться");
+        assert!(
+            !decoded.wants_more_hashmap,
+            "без якоря флаг EXHAUSTED ставить нечем"
+        );
+        assert_eq!(decoded.hash, adv.h, "hash обязан лечь на своё место");
+        assert!(decoded.requested_hashes.is_empty());
+
+        // ── Контрольная рука: с НЕПУСТОЙ картой флаг по-прежнему ставится
+        // вместе с якорем, то есть механизм HMU не выключен заодно. ──
+        let big: Vec<u8> = (0..12_000u32).map(|x| (x % 251) as u8).collect();
+        let (mut adv2, parts2) = make_plain(&big, sdu);
+        assert!(
+            adv2.n as usize > HASHMAP_MAX_LEN,
+            "сцена: part'ов {} обязано быть больше одного сегмента карты",
+            adv2.n
+        );
+        adv2.m.truncate(HASHMAP_MAX_LEN * MAPHASH_LEN); // как `pack(0)`
+        let mut rx2 = ResourceReceiver::accept(&adv2, sdu).unwrap();
+        rx2.take_request();
+        let mut fed = 0usize;
+        let mut exhausted_req = None;
+        for p in parts2.iter().take(HASHMAP_MAX_LEN) {
+            fed += 1;
+            if rx2.on_part(p) != PartOutcome::NeedRequest {
+                continue;
+            }
+            let Some(bytes) = rx2.take_request() else {
+                break;
+            };
+            let d = unpack_resource_req(&bytes).expect("REQ обязан разбираться");
+            if d.wants_more_hashmap {
+                exhausted_req = Some(d);
+                break;
+            }
+        }
+        assert!(fed > 0, "справка об исполнении: part'ов скормлено {fed}");
+        let decoded2 = exhausted_req.expect("приёмник обязан дойти до края карты");
+        assert!(
+            decoded2.last_map_hash.is_some(),
+            "флаг EXHAUSTED обязан ехать с якорем"
+        );
+        assert_eq!(decoded2.hash, adv2.h, "hash обязан лечь на своё место");
+    }
+
+    /// `RES-SEGMENT-OFFSET-UNCHECKED`: `segment` приезжает с провода `u64`'ом
+    /// без потолка, а `i + segment * seg_len` в debug-сборке паникует на
+    /// переполнении — то есть ОДИН HMU-пакет ронял любую debug-сборку.
+    #[test]
+    fn one_hmu_packet_cannot_overflow_the_segment_offset() {
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, _parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        let before = rx.hashmap_height;
+
+        // Смещения, при которых `segment * HASHMAP_MAX_LEN` непредставимо.
+        let mut applied = 0usize;
+        for segment in [
+            u64::MAX,
+            u64::MAX / 2,
+            (usize::MAX / HASHMAP_MAX_LEN) as u64 + 1,
+        ] {
+            rx.on_hashmap_update(segment, &[0xAA; MAPHASH_LEN]);
+            applied += 1;
+        }
+        assert_eq!(applied, 3, "справка об исполнении: путь пройден трижды");
+        assert_eq!(
+            rx.hashmap_height, before,
+            "сегмент вне карты не имеет права её менять"
+        );
+
+        // Контрольная рука: законный сегмент 0 карту МЕНЯЕТ — иначе тест
+        // проходил бы и при «`absorb_hashmap` не делает ничего никогда».
+        let mut rx2 = ResourceReceiver::accept(&adv, sdu).unwrap();
+        rx2.hashmap[0] = None;
+        rx2.hashmap_height = 0;
+        rx2.on_hashmap_update(0, &[0xAA; MAPHASH_LEN]);
+        assert_eq!(rx2.hashmap_height, 1, "сегмент 0 обязан примениться");
+    }
+
+    /// `RES-PART-FANOUT-ONE-PACKET-FILLS-WINDOW`: один пакет кладётся в ОДИН
+    /// слот, даже если карта пира повторяет один и тот же `map_hash`.
+    ///
+    /// Замер бэклога: 2533 слота на 634 пакетах = 4.0×; контрфакт (карта без
+    /// дублей) — 1.00×. Здесь та же пара, только в масштабе окна.
+    #[test]
+    fn one_packet_fills_one_slot_not_the_whole_window() {
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (mut adv, parts) = make_plain(&payload, sdu);
+
+        // Враждебная карта: ВСЕ слоты несут `map_hash` первого part'а.
+        let dup = map_hash(&parts[0], &adv.r);
+        for slot in adv.m.chunks_exact_mut(MAPHASH_LEN) {
+            slot.copy_from_slice(&dup);
+        }
+
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        rx.take_request();
+        assert_eq!(rx.on_part(&parts[0]), PartOutcome::InFlight);
+        let (filled, total) = rx.parts();
+        assert_eq!(
+            filled, 1,
+            "один пакет обязан занять один слот из {total}, занял {filled}"
+        );
+
+        // Различитель сцены: окно БОЛЬШЕ одного слота, иначе «1» вышла бы
+        // сама собой и ничего не значила.
+        assert!(
+            rx.window > 1,
+            "сцена обязана иметь окно > 1, иначе фанаут негде наблюдать"
+        );
+
+        // Контрольная рука: честная карта — тот же пакет по-прежнему принят.
+        let (adv_ok, parts_ok) = make_plain(&payload, sdu);
+        let mut rx_ok = ResourceReceiver::accept(&adv_ok, sdu).unwrap();
+        rx_ok.take_request();
+        assert_eq!(rx_ok.on_part(&parts_ok[0]), PartOutcome::InFlight);
+        assert_eq!(rx_ok.parts().0, 1, "честный приём не пострадал");
+    }
+
+    /// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: таймаут приезжает ОТ ПИРА
+    /// и раньше присваивался голым, без верхнего зажима — сколь угодно
+    /// большое значение клинило Resource-передачу по этому Link'у навсегда.
+    #[test]
+    fn a_peer_supplied_part_timeout_is_clamped_above() {
+        use crate::consts::{
+            clamp_part_rtx_timeout, part_rtx_timeout_for_rtt, LINK_STALE_HORIZON, MAX_EXTRA_WAIT,
+            MAX_PART_RTX_TIMEOUT, MIN_PART_RTX_TIMEOUT, WATCHDOG_MAX_SLEEP,
+        };
+
+        // Арифметические плечи зажима.
+        assert_eq!(clamp_part_rtx_timeout(f64::MAX), MAX_PART_RTX_TIMEOUT);
+        assert_eq!(clamp_part_rtx_timeout(1e300), MAX_PART_RTX_TIMEOUT);
+        assert_eq!(clamp_part_rtx_timeout(0.0), MIN_PART_RTX_TIMEOUT);
+        assert_eq!(clamp_part_rtx_timeout(-1.0), MIN_PART_RTX_TIMEOUT);
+        assert_eq!(clamp_part_rtx_timeout(f64::NAN), PART_RTX_TIMEOUT);
+        assert_eq!(clamp_part_rtx_timeout(f64::INFINITY), PART_RTX_TIMEOUT);
+        assert_eq!(part_rtx_timeout_for_rtt(Some(1e300)), MAX_PART_RTX_TIMEOUT);
+        // Деривация потолка: цикл `MAX_RETRIES` укладывается в жизнь Link'а
+        // ВМЕСТЕ с откатом (`RES-RETRY-NO-BACKOFF`) — у RNS `max_extra_wait`
+        // тоже слагаемое `max_wait` (`Resource.py:631-632`), а не бесплатная
+        // добавка поверх бюджета.
+        assert!(
+            (MAX_RETRIES as f64 + 1.0) * MAX_PART_RTX_TIMEOUT + MAX_EXTRA_WAIT
+                <= LINK_STALE_HORIZON,
+            "потолок обязан быть выведен из горизонта Link'а с учётом отката"
+        );
+
+        // Боевой путь: приёмник, которому пир назначил «жди вечно», обязан
+        // ДОЙТИ до Failed. Без зажима дедлайн уезжал за 1e308 с и `tick`
+        // возвращал Idle до конца времён.
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        rx.set_part_rtx_timeout(f64::MAX);
+        rx.take_request();
+        rx.on_part(&parts[0]);
+
+        // Часы двигает НАСТОЯЩИЙ период драйвера (`Resource.py:137` = 1 с), а
+        // не «ровно на окно»: с откатом окна разной длины, и крупный шаг
+        // мерил бы не бюджет, а собственную грубость (`PKT-F7`).
+        let step = WATCHDOG_MAX_SLEEP;
+        let mut now = 0.0f64;
+        let mut ticks = 0usize;
+        let mut failed_at = None;
+        while now < LINK_STALE_HORIZON * 2.0 {
+            if rx.tick(now) == RxTick::Failed {
+                failed_at = Some(now);
+                break;
+            }
+            ticks += 1;
+            now += step;
+        }
+        let failed_at = failed_at.expect("зажатый таймаут обязан довести до Failed");
+        assert!(
+            ticks >= MAX_RETRIES as usize,
+            "справка об исполнении: тиков пройдено {ticks}"
+        );
+        // Верхняя граница = сам бюджет плюс округление драйвера, по одному
+        // периоду на каждое из `MAX_RETRIES + 1` окон.
+        let driver_rounding = (MAX_RETRIES as f64 + 1.0) * step;
+        assert!(
+            failed_at <= LINK_STALE_HORIZON + driver_rounding,
+            "отказ обязан наступить в пределах жизни Link'а, а не на {failed_at} с"
+        );
+        // И нижняя: бюджет обязан быть ИЗРАСХОДОВАН, иначе зажим ловил бы
+        // «сколь угодно большой таймаут» превращением его в мгновенный отказ.
+        assert!(
+            failed_at >= LINK_STALE_HORIZON * 0.9,
+            "зажатый цикл обязан выбрать почти весь горизонт, а не {failed_at} с"
+        );
     }
 
     /// RESOURCE-RETRY: потеря part'а оставляет `outstanding>0` и
@@ -1163,15 +1563,93 @@ mod tests {
             "первый пере-запрос обязан прийти по измеренному RTT, а не по {PART_RTX_TIMEOUT}: {at:?}"
         );
         // Второй и третий — тот самый retry-путь. ДО фикса интервал здесь
-        // прыгал на константные 6 с.
-        for w in at.windows(2) {
+        // прыгал на константные 6 с. База по-прежнему измеренная, но к ней
+        // добавляется откат `RES-RETRY-NO-BACKOFF`: окно n-й безответной
+        // попытки = `FAST_RTX + n * PER_RETRY_DELAY`.
+        for (n, w) in at.windows(2).enumerate() {
             let gap = w[1] - w[0];
+            let expected = FAST_RTX + crate::consts::retry_extra_wait(n as u32 + 1);
             assert!(
-                (gap - FAST_RTX).abs() < STEP * 1.5,
-                "интервал retry {gap} обязан остаться измеренным {FAST_RTX}, \
-                 а не откатиться к константе {PART_RTX_TIMEOUT}: {at:?}"
+                (gap - expected).abs() < STEP * 1.5,
+                "интервал retry {gap} обязан быть {expected} (измеренный \
+                 {FAST_RTX} + откат), а не константа {PART_RTX_TIMEOUT}: {at:?}"
             );
         }
+    }
+
+    /// `RES-RETRY-NO-BACKOFF`: окно каждой следующей безответной попытки
+    /// длиннее предыдущей на `PER_RETRY_DELAY` (`Resource.py:596-597`).
+    ///
+    /// Меряем НЕ «пере-запрос пришёл» — он приходил и до правки, — а сами
+    /// интервалы и суммарный бюджет тишины до `Failed`. Контрфакт считается
+    /// на той же сцене из констант: без отката все `MAX_RETRIES + 1` окон
+    /// одинаковы, и разница обязана быть ровно [`MAX_EXTRA_WAIT`].
+    #[test]
+    fn retry_windows_grow_by_per_retry_delay() {
+        use crate::consts::{MAX_EXTRA_WAIT, PER_RETRY_DELAY};
+        /// Делит нацело и `PART_RTX_TIMEOUT` (6 с), и `PER_RETRY_DELAY`
+        /// (0.5 с) — момент срабатывания попадает в сетку часов точно.
+        const STEP: f64 = 0.25;
+        /// Потолок прогона: заведомо больше бюджета обеих рук.
+        const HORIZON: f64 = 600.0;
+
+        let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        rx.take_request();
+        // Один part дошёл, дальше пир молчит навсегда.
+        assert_eq!(rx.on_part(&parts[0]), PartOutcome::InFlight);
+
+        let (mut at, mut ticks, mut failed_at) = (Vec::new(), 0usize, None);
+        let mut now = 0.0f64;
+        while now <= HORIZON {
+            ticks += 1;
+            match rx.tick(now) {
+                RxTick::Request(_) => at.push(now),
+                RxTick::Failed => {
+                    failed_at = Some(now);
+                    break;
+                }
+                RxTick::Idle => {}
+            }
+            now += STEP;
+        }
+        let failed_at = failed_at.expect("молчащий пир обязан довести до Failed");
+        // Справка об исполнении: путь пройден, а не «не упал».
+        assert_eq!(
+            at.len(),
+            MAX_RETRIES as usize,
+            "пере-запросов обязано быть MAX_RETRIES, получено {at:?}"
+        );
+        assert!(ticks > 600, "тиков прогнано: {ticks}");
+
+        // Каждое окно длиннее предыдущего ровно на PER_RETRY_DELAY.
+        for (k, w) in at.windows(2).enumerate() {
+            let gap = w[1] - w[0];
+            let expected = PART_RTX_TIMEOUT + (k as f64 + 1.0) * PER_RETRY_DELAY;
+            assert!(
+                (gap - expected).abs() < STEP,
+                "окно #{k} обязано быть {expected} с, получено {gap} с: {at:?}"
+            );
+        }
+
+        // ЗАМЕР против контрфакта: сколько всего тишины оплачено до отказа.
+        let without_backoff = (MAX_RETRIES as f64 + 1.0) * PART_RTX_TIMEOUT;
+        assert!(
+            (without_backoff - 102.0).abs() < f64::EPSILON,
+            "ДО: {without_backoff} с ровным темпом"
+        );
+        assert!(
+            (failed_at - 170.0).abs() < STEP,
+            "ПОСЛЕ: {failed_at} с с нарастающим окном"
+        );
+        assert!(
+            (failed_at - without_backoff - MAX_EXTRA_WAIT).abs() < STEP,
+            "разница обязана быть ровно MAX_EXTRA_WAIT = {MAX_EXTRA_WAIT} с, \
+             получено {}",
+            failed_at - without_backoff
+        );
     }
 
     /// RESOURCE-RETRY: при полной тишине peer'а `tick` исчерпывает
@@ -1184,7 +1662,10 @@ mod tests {
         let (adv, _parts) = make_plain(&payload, sdu);
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
         rx.take_request();
-        // Никогда не доставляем part'ы; тикаем, продвигая часы.
+        // Никогда не доставляем part'ы; тикаем, продвигая часы. Шаг обязан
+        // покрывать САМОЕ длинное окно: после `RES-RETRY-NO-BACKOFF` окна
+        // растут, и шага в один `PART_RTX_TIMEOUT` уже не хватает.
+        let step = PART_RTX_TIMEOUT + crate::consts::retry_extra_wait(MAX_RETRIES) + 0.5;
         let mut now = 0.0;
         let mut failed = false;
         for _ in 0..(MAX_RETRIES as usize + 3) {
@@ -1192,7 +1673,7 @@ mod tests {
                 failed = true;
                 break;
             }
-            now += PART_RTX_TIMEOUT + 0.5;
+            now += step;
         }
         assert!(failed, "приёмник обязан провалиться после MAX_RETRIES");
     }

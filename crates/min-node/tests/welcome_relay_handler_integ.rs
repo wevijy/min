@@ -151,6 +151,7 @@ fn make_fixture_inner(bob_applies_commit: bool) -> Fixture {
     if bob_applies_commit {
         bob_reg
             .apply_commit_for_group(
+                &bob,
                 &out_c.commit_bytes,
                 &alice_owner,
                 &alice_owner,

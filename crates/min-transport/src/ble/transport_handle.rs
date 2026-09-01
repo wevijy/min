@@ -28,6 +28,37 @@ use crate::transport::{Transport, TransportAddr, TransportEvent, SEND_ENQUEUE_TI
 /// per-peer negotiated MTU передаётся в [`BleInbound::PeerConnected`].
 pub const DEFAULT_BLE_MTU: u16 = 185;
 
+/// Минимальный ATT_MTU по BLE-спеке. Ниже согласование не опускается ни один
+/// контроллер, поэтому меньшее значение на входе — не «слабый пир», а мусор.
+///
+/// `BLE-FFI-MTU-UNVALIDATED-PANIC-ABORT`: диапазон живёт здесь, а не у
+/// проверяющего, потому что проверяющих двое — Kotlin-радио (`coerceIn`) и
+/// FFI-граница, — а пределы у них обязаны быть одни и те же.
+pub const MIN_BLE_MTU: u16 = 23;
+
+/// Максимальный ATT_MTU по BLE-спеке (`BluetoothGatt.requestMtu` не примет
+/// больше).
+pub const MAX_BLE_MTU: u16 = 517;
+
+const _: () = assert!(
+    MIN_BLE_MTU as usize > crate::ble::fragment::HEADER_SIZE,
+    "MIN_BLE_MTU должен оставлять место под BLE-заголовок фрагмента"
+);
+
+/// `BLE-HANDLE-PEER-MAP-UNCAPPED`: потолок одновременно известных BLE-пиров.
+///
+/// Карта `peers` наполняется по [`BleInbound::PeerConnected`], ключ — пиром
+/// **заявленный** identity-hash, а уборка одна — встречный
+/// [`BleInbound::PeerDisconnected`]. Без потолка сосед, повторяя connect с
+/// новым заявленным id, набивает карту фикциями, и цена не в памяти:
+/// [`BleTransportHandle::broadcast`] обходит карту целиком и на каждого зовёт
+/// `try_send_chunks_to`, а мест в общей очереди 64 — настоящий сосед начинает
+/// получать `BroadcastQueueFull`, то есть announce до него не доходит.
+///
+/// 32 — с запасом к железу: Android-стек держит порядка семи одновременных
+/// GATT-соединений, а BLE-mesh Min'а рассчитан на единицы соседей.
+pub const MAX_BLE_PEERS: usize = 32;
+
 /// Глубина очереди «handle → радио». Это же число — потолок фрагментов
 /// ОДНОГО пакета на адресном пути: пакет, которому нужно больше чанков, чем
 /// вмещает очередь целиком, не уедет даже в пустую очередь, и ждать ему
@@ -118,7 +149,19 @@ pub fn start_ble_transport() -> (BleTransportHandle, BleRadioPort) {
             };
             match ev {
                 BleInbound::PeerConnected { peer, mtu } => {
-                    peers_conv.write().await.insert(peer, mtu);
+                    // `BLE-HANDLE-PEER-MAP-UNCAPPED`: новый пир сверх потолка
+                    // отвергается; уже известный обновляет свой MTU как прежде.
+                    {
+                        let mut m = peers_conv.write().await;
+                        if !m.contains_key(&peer) && m.len() >= MAX_BLE_PEERS {
+                            tracing::debug!(
+                                cap = MAX_BLE_PEERS,
+                                "ble: peer cap reached, PeerConnected dropped"
+                            );
+                            continue;
+                        }
+                        m.insert(peer, mtu);
+                    }
                     if events_tx
                         .send(TransportEvent::PeerConnected(TransportAddr::Ble(peer)))
                         .await
@@ -275,7 +318,7 @@ impl BleTransportHandle {
     ///
     /// Цена честно такая: два параллельных отправителя, чьи пакеты вместе в
     /// очередь не влезают, могут удержать по половине резервации и отказать
-    /// ОБА. Зависнуть при этом нельзя — каждое ожидание ограничено
+    /// ОБА. Зависнуть при этом нельзя — ВЕСЬ набор резерваций ограничен одним
     /// [`SEND_ENQUEUE_TIMEOUT`], после которого держатель освобождает места, —
     /// но пока резервация держится, `capacity()` занижена, и broadcast-путь
     /// ([`Self::try_send_chunks_to`]) отказывает чаще. Сегодня это недостижимо:
@@ -294,14 +337,30 @@ impl BleTransportHandle {
         if chunks.len() > self.outbound_tx.max_capacity() {
             return Err(self.note_drop(peer, SendFailure::TooLongForQueue));
         }
-        let mut permits = Vec::with_capacity(chunks.len());
-        for _ in 0..chunks.len() {
-            match tokio::time::timeout(SEND_ENQUEUE_TIMEOUT, self.outbound_tx.reserve()).await {
-                Ok(Ok(permit)) => permits.push(permit),
-                Ok(Err(_)) => return Err(self.note_drop(peer, SendFailure::RadioGone)),
-                Err(_) => return Err(self.note_drop(peer, SendFailure::QueueStalled)),
+        // `BLE-SEND-RESERVE-TIMEOUT-MULTIPLIES-PER-FRAGMENT`: таймаут ОДИН на
+        // весь вызов, а не на итерацию. С таймаутом внутри цикла верхняя
+        // граница `send_to` была `chunks.len() × SEND_ENQUEUE_TIMEOUT`, и обе
+        // ручки держал сосед: число фрагментов задаёт его MTU (28 при
+        // минимальном GATT-MTU 23), темп слива — его connection-интервал (до
+        // 4 с). При таком темпе каждое отдельное ожидание укладывалось в 5 с,
+        // то есть страж не срабатывал ни разу, а сумма вешала `node_loop` на
+        // минуты — новый экземпляр `F12-TX-STALL-UNBOUNDED-AWAIT`, ради
+        // которого потолок и вводили.
+        let reserve_all = async {
+            let mut permits = Vec::with_capacity(chunks.len());
+            for _ in 0..chunks.len() {
+                match self.outbound_tx.reserve().await {
+                    Ok(permit) => permits.push(permit),
+                    Err(_) => return Err(SendFailure::RadioGone),
+                }
             }
-        }
+            Ok(permits)
+        };
+        let permits = match tokio::time::timeout(SEND_ENQUEUE_TIMEOUT, reserve_all).await {
+            Ok(Ok(permits)) => permits,
+            Ok(Err(why)) => return Err(self.note_drop(peer, why)),
+            Err(_) => return Err(self.note_drop(peer, SendFailure::QueueStalled)),
+        };
         for (permit, chunk) in permits.into_iter().zip(chunks) {
             permit.send(BleOutbound { to: peer, chunk });
         }

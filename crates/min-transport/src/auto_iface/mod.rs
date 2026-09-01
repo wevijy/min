@@ -285,6 +285,7 @@ pub fn start_auto_interface(
     let data_recv_task = tokio::spawn(data::recv_loop(
         Arc::clone(&data_sock),
         own_addr,
+        Arc::clone(&live_peers),
         ifac.clone(),
         data_tx,
         Arc::clone(&data_drops),

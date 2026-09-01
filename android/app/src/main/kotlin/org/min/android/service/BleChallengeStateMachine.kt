@@ -7,8 +7,13 @@ import uniffi.min_ffi.BleIdentityBinding
 
 /**
  * SEC-BLE: pure-Kotlin state machine для Ed25519 challenge/response
- * mutual-auth поверх GATT. Вынесен из [BleRadioManager] для unit-теста
+ * аутентификации поверх GATT. Вынесен из [BleRadioManager] для unit-теста
  * без BLE-стэка (Robolectric не нужен).
+ *
+ * **Проверка односторонняя, «mutual» здесь стояло неверно.** Контракт ниже
+ * это и показывает: челлендж шлёт только central, а peripheral переходит в
+ * `Authed` по факту ответа на чужой челлендж, ничего не проверив о
+ * собеседнике (`SEC-BLE-SYMMETRIC-AUTH`).
  *
  * Контракт ролей:
  *
@@ -29,7 +34,13 @@ import uniffi.min_ffi.BleIdentityBinding
  *      → state = `Authed`; до этого ВСЁ от peer'а дроп'ается.
  *
  * Любое чанк-data до `Authed` — drop (state-machine gate); вызывающему
- * НЕЛЬЗЯ толкать в `nodeApi.ingestBleChunk` пока [isAuthed] == false.
+ * НЕЛЬЗЯ толкать в `nodeApi.ingestBleChunk` пока [centralIsAuthed]/
+ * [peripheralIsAuthed] == false.
+ *
+ * **Ключ обеих карт состояния — транспортный адрес соединения.** Заявленный
+ * identity-hash ключом быть не может: его называет собеседник
+ * (`BLE-CENTRAL-FSM-KEYED-BY-CLAIMED-ID`), и сосед, назвавшийся чужим id,
+ * сбивал состояние уже проверенного пира.
  */
 class BleChallengeStateMachine(
     /** sign callback: (identityName, nonce) → 64B sig. Throws на FFI-ошибке. */
@@ -57,38 +68,49 @@ class BleChallengeStateMachine(
     /** RNG для nonce. Тест может подменить на детерминированный. */
     private val rng: () -> ByteArray = { defaultNonce() },
 ) {
-    // --- central state (по peer identity-hash, hex) ---
+    /**
+     * Central state — ключ **транспортный адрес**, не заявленный id.
+     *
+     * `BLE-CENTRAL-FSM-KEYED-BY-CLAIMED-ID`: ключом был hex, который прислал
+     * сам собеседник, поэтому сосед, назвавшийся чужим id, затирал `Authed`
+     * уже проверенного пира и его чанки начинали молча дропаться. Адрес
+     * соединения приходит от стека, подделать его в рамках одного линка
+     * нельзя; заявленная личность живёт **полем** состояния и проверяется
+     * привязкой.
+     */
     private val centralStates = ConcurrentHashMap<String, CentralState>()
 
     // --- peripheral state (по device address) ---
     private val peripheralStates = ConcurrentHashMap<String, PeripheralState>()
 
     /**
-     * Central: получили identity-hash peer'а из READ Identity-char.
-     * Возвращает 32B nonce, который вызывающему нужно WRITE в AUTH_CHALLENGE.
-     * State: → `CentralAwaitingResponse`.
+     * Central: получили identity-hash peer'а из READ Identity-char на
+     * соединении [deviceAddr]. Возвращает 32B nonce, который вызывающему нужно
+     * WRITE в AUTH_CHALLENGE. State: → `CentralAwaitingResponse`.
      */
-    fun centralOnIdentityClaimed(peerIdHashHex: String): ByteArray {
+    fun centralOnIdentityClaimed(deviceAddr: String, peerIdHashHex: String): ByteArray {
         val nonce = rng()
         require(nonce.size == NONCE_LEN) { "nonce must be $NONCE_LEN bytes" }
-        centralStates[peerIdHashHex] = CentralState.AwaitingResponse(nonce)
+        centralStates[deviceAddr] = CentralState.AwaitingResponse(peerIdHashHex, nonce)
         return nonce
     }
 
     /**
-     * Central: получили AUTH_RESPONSE NOTIFY. Layout: sig(64) || ed_pub(32)
-     * || x25519_pub(32) = 128 байт. Возвращает [AuthResult]:
+     * Central: получили AUTH_RESPONSE NOTIFY на соединении [deviceAddr].
+     * Layout: sig(64) || ed_pub(32) || x25519_pub(32) = 128 байт.
+     * Возвращает [AuthResult]:
      * - [AuthResult.Ok] — подпись валидна; `addressVerified` говорит, удалось ли
      *   ещё и сверить адрес → можно subscribe TX + write own_id в RX.
      * - [AuthResult.Reject] — bad length / verify fail / подмена адреса → drop peer.
      */
-    fun centralOnResponse(peerIdHashHex: String, response: ByteArray): AuthResult {
-        val state = centralStates[peerIdHashHex]
+    fun centralOnResponse(deviceAddr: String, response: ByteArray): AuthResult {
+        val state = centralStates[deviceAddr]
         if (state !is CentralState.AwaitingResponse) {
             return AuthResult.Reject("unexpected response in state=$state")
         }
+        val peerIdHashHex = state.claimedIdHex
         if (response.size != RESPONSE_LEN) {
-            centralStates[peerIdHashHex] = CentralState.Failed
+            centralStates[deviceAddr] = CentralState.Failed
             return AuthResult.Reject("response len=${response.size}, expected $RESPONSE_LEN")
         }
         val sig = response.copyOfRange(0, 64)
@@ -99,11 +121,11 @@ class BleChallengeStateMachine(
         val sigOk = try {
             verifyCallback(edPub, xPub, state.nonce, sig)
         } catch (t: Throwable) {
-            centralStates[peerIdHashHex] = CentralState.Failed
+            centralStates[deviceAddr] = CentralState.Failed
             return AuthResult.Reject("verify threw: ${t.message}")
         }
         if (!sigOk) {
-            centralStates[peerIdHashHex] = CentralState.Failed
+            centralStates[deviceAddr] = CentralState.Failed
             return AuthResult.Reject("Ed25519 verify failed")
         }
         // 2) Привязка пары ключей к объявленному адресу. Считает Rust: адрес =
@@ -113,17 +135,17 @@ class BleChallengeStateMachine(
         val binding = try {
             bindingCallback(peerIdHashHex, edPub, xPub)
         } catch (t: Throwable) {
-            centralStates[peerIdHashHex] = CentralState.Failed
+            centralStates[deviceAddr] = CentralState.Failed
             return AuthResult.Reject("binding threw: ${t.message}")
         }
         return when (binding) {
             BleIdentityBinding.MISMATCH -> {
-                centralStates[peerIdHashHex] = CentralState.Failed
+                centralStates[deviceAddr] = CentralState.Failed
                 AuthResult.Reject("identity binding mismatch for claimed=$peerIdHashHex")
             }
             // Знакомый пир доказал владение адресом.
             BleIdentityBinding.VERIFIED -> {
-                centralStates[peerIdHashHex] = CentralState.Authed
+                centralStates[deviceAddr] = CentralState.Authed(peerIdHashHex)
                 AuthResult.Ok(addressVerified = true)
             }
             // PQ-ключа пира у нас нет ⇒ сверять адрес НЕ с чем. Пропускаем с
@@ -132,7 +154,7 @@ class BleChallengeStateMachine(
             // визиток бессмысленно — для той же записи в path-table атакующему
             // достаточно прислать визитку.
             BleIdentityBinding.UNKNOWN_PEER -> {
-                centralStates[peerIdHashHex] = CentralState.Authed
+                centralStates[deviceAddr] = CentralState.Authed(peerIdHashHex)
                 AuthResult.Ok(addressVerified = false)
             }
         }
@@ -198,13 +220,22 @@ class BleChallengeStateMachine(
             else -> PeripheralIngestDecision.Drop
         }
 
-    /** Central: data-chunk пришёл через TX NOTIFY. */
-    fun centralIsAuthed(peerIdHashHex: String): Boolean =
-        centralStates[peerIdHashHex] is CentralState.Authed
+    /** Central: data-chunk пришёл через TX NOTIFY на соединении [deviceAddr]. */
+    fun centralIsAuthed(deviceAddr: String): Boolean =
+        centralStates[deviceAddr] is CentralState.Authed
 
-    /** Освободить state по дисконнекту peer'а. */
-    fun forgetCentral(peerIdHashHex: String) {
-        centralStates.remove(peerIdHashHex)
+    /**
+     * Личность, доказанная на соединении [deviceAddr], либо `null`, если
+     * handshake ещё не прошёл. Отдаём hex ИЗ состояния, а не из карты
+     * «identity → gatt»: обратный поиск по заявленному id и был поверхностью
+     * `BLE-CENTRAL-FSM-KEYED-BY-CLAIMED-ID`.
+     */
+    fun centralAuthedPeer(deviceAddr: String): String? =
+        (centralStates[deviceAddr] as? CentralState.Authed)?.peerIdHashHex
+
+    /** Освободить state по дисконнекту соединения. */
+    fun forgetCentral(deviceAddr: String) {
+        centralStates.remove(deviceAddr)
     }
 
     fun forgetPeripheral(deviceAddr: String) {
@@ -217,8 +248,10 @@ class BleChallengeStateMachine(
 
     sealed interface CentralState {
         /** Получили claimed id, отправили challenge, ждём response. */
-        data class AwaitingResponse(val nonce: ByteArray) : CentralState
-        data object Authed : CentralState
+        data class AwaitingResponse(val claimedIdHex: String, val nonce: ByteArray) : CentralState
+
+        /** Пир доказал владение [peerIdHashHex] на этом соединении. */
+        data class Authed(val peerIdHashHex: String) : CentralState
         data object Failed : CentralState
     }
 

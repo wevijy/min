@@ -77,10 +77,33 @@
 //! - порядок итерации `HashMap` в `min-node` меняет порядок отправки
 //!   ⇒ seeded loss-поток [`SimNet`] бьёт по разным пакетам.
 //!
-//! Гарантии, закреплённые determinism-тестами: под loss детерминирован
-//! `sent`; loss-free прогоны идентичны полностью. Метрики стабильны,
-//! бит-экзактность трейсов не обещается. Полный byte-детерминизм
-//! потребовал бы сидируемого RNG в крипто-пути — за периметром симулятора.
+//! Гарантии, закреплённые determinism-тестами
+//! (`tests/topology_sim.rs::same_seed_same_send_plan`): под loss
+//! детерминирован **план отправок** — последовательность пар
+//! `(отправитель, адресат)`, которую выбирает workload-RNG; на loss-free
+//! сцене стабильны `sent` и доставка. Бит-экзактность трейсов не обещается.
+//! Полный byte-детерминизм потребовал бы сидируемого RNG в крипто-пути — за
+//! периметром симулятора.
+//!
+//! ⚠️ **`SIM-LOSS-FREE-RUNS-ARE-NOT-IDENTICAL`: «loss-free прогоны идентичны
+//! полностью» — снято, было ложью.** Замер 2026-08-31: девять прогонов
+//! (`tcp_lan`, `loss_p = 0.0`, full_mesh 4, seed 7) дают одинаковые
+//! `sent`/`delivered`/`lost`/`p50`/`p95`, но `transport.bytes_on_wire` —
+//! **два разных значения** (509429 ×7, 514490 ×2, разброс 0.99%), а
+//! `transport.delivered` — 1613/1616, то есть частота расхождения 2 из 9.
+//! Тест, который эту гарантию «закреплял», сравнивал пару
+//! `(sent, delivered)` — обе половины на loss-free сцене приколочены, и
+//! ложное утверждение он поймать не мог. Байты сторожатся теперь ПОЛОСОЙ
+//! (`BYTES_ON_WIRE_SPREAD_CEIL`), а не равенством.
+//!
+//! ⚠️ **`SIM-SENT-IS-ARITHMETIC-NOT-EVIDENCE`: `sent` свидетельством о
+//! детерминизме не является.** `sent` инкрементируется ровно раз за итерацию
+//! цикла с фиксированным `period_ms`, то есть `sent = duration_ms /
+//! period_ms` при любом RNG: RNG выбирает, КТО шлёт, а не СКОЛЬКО. Замер:
+//! `ble_crowd`, seeds 1/2/3 × 2 повтора — `sent = 300` во всех шести
+//! (`300000/1000`). Контрфакт «`seed_from_u64` → `from_entropy`» оставил бы
+//! прежний assert зелёным; новая рука на том же контрфакте краснеет
+//! (проверено 2026-09-01).
 //!
 //! **Следствие для ПРИЁМКИ любых правок (2026-08-23).** Раз порядок отправки
 //! недетерминирован по построению и объявлен неустранимым, то **любая правка,
@@ -144,7 +167,7 @@ pub mod scenario_file;
 pub mod trace;
 
 pub use campaign::{Aggregate, CampaignJson, CampaignPoint, SeedRun, CAMPAIGN_SCHEMA_VERSION};
-pub use clock::VirtualClock;
+pub use clock::{VirtualClock, VIRTUAL_CLOCK_TICK_US};
 pub use geo::{derive_link, topology_from_positions, DeriveLink, Position, RadioProfile};
 pub use harness::{
     plain_send_lxmf, spawn_scenario, SimNodeHandle, SimRun, SpawnArgs, SIM_WALL_EPOCH_MS,

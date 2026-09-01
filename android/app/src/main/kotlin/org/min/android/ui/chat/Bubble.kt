@@ -196,8 +196,11 @@ fun Bubble(
                         value = imgBytes?.let { bytes ->
                             withContext(Dispatchers.Default) {
                                 runCatching {
-                                    android.graphics.BitmapFactory
-                                        .decodeByteArray(bytes, 0, bytes.size)
+                                    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: байты
+                                    // пришли по сети; без Options аллокация шла
+                                    // от размеров из заголовка.
+                                    org.min.android.ImageAttachment
+                                        .decodeInbound(bytes)
                                         ?.asImageBitmap()
                                 }.getOrNull()
                             }

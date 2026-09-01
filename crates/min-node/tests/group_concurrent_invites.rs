@@ -159,7 +159,13 @@ fn replayed_welcome_does_not_roll_the_group_back() {
         .expect("kp_resp")
         .expect("Some");
     bob_reg
-        .apply_commit_for_group(&out.commit_bytes, &alice_dest, &alice_dest, &mut bob_store)
+        .apply_commit_for_group(
+            &bob,
+            &out.commit_bytes,
+            &alice_dest,
+            &alice_dest,
+            &mut bob_store,
+        )
         .expect("Боб применяет commit");
     let epoch_now = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
     assert!(epoch_now > epoch_after_join, "epoch обязана была уехать");

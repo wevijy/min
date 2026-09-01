@@ -38,7 +38,7 @@ use openmls::group::{GroupId, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, KeyPackage, KeyPackageIn,
     LeafNodeIndex, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent,
-    ProtocolMessage, ProtocolVersion,
+    Proposal, ProtocolMessage, ProtocolVersion, QueuedProposal, Sender,
 };
 use openmls::schedule::{ExternalPsk, PreSharedKeyId, Psk};
 use openmls_basic_credential::SignatureKeyPair;
@@ -111,6 +111,12 @@ pub enum RatchetError {
     /// группы НЕ мутировано — staged-commit отброшен до merge.
     #[error("commit не авторизован (актор не имеет прав на действие)")]
     Unauthorized,
+    /// `X25519-LOW-ORDER-UNCHECKED`: X25519-половина гибрида дала нулевой
+    /// общий секрет — точка пира малопорядковая (RFC 7748 §6.1). ML-KEM-половина
+    /// сама по себе устояла бы, но гибрид по определению требует ОБЕИХ, и
+    /// молчаливое вырождение до KEM-only — это тихое понижение класса.
+    #[error("X25519-половина гибрида вырождена (малопорядковая точка пира)")]
+    DegenerateX25519,
     /// PQ-BODY-1 P3-B.4: офлайн PQ-конверт (ver=3) не разобран / не открылся
     /// (битый формат, неизвестный prefix/version, либо AEAD-tag не сошёлся —
     /// tamper / чужой ключ / неверный пре-ключ).
@@ -134,6 +140,14 @@ pub struct CommitAuthInfo {
     /// Credentials удаляемых членов (Remove-proposals), включая self-leave
     /// (когда единственный removed == committer).
     pub removed: Vec<Vec<u8>>,
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: подмножество [`Self::removed`] —
+    /// те, кого удаляет их СОБСТВЕННЫЙ Remove-proposal
+    /// ([`Session::propose_self_leave`]), а commit лишь накрывает выход.
+    ///
+    /// Отдельно от «removed == committer» потому, что коммиттер здесь —
+    /// другой участник: без этого поля добровольный выход читался бы как
+    /// `Kick` и требовал бы прав, которых у накрывающего может не быть.
+    pub self_removed: Vec<Vec<u8>>,
 }
 
 impl CommitAuthInfo {
@@ -142,12 +156,15 @@ impl CommitAuthInfo {
         !self.added.is_empty()
     }
 
-    /// Удаляемые члены, КРОМЕ самого коммиттера (self-leave не требует `Kick`).
-    /// Каждый такой removed требует `can(actor, Kick, target_role)`.
+    /// Удаляемые члены, КРОМЕ ушедших по своей воле: самого коммиттера
+    /// (self-leave одним commit'ом) и тех, чей выход накрыт по их
+    /// собственному proposal'у ([`Self::self_removed`]). Каждый оставшийся
+    /// требует `can(actor, Kick, target_role)`.
     pub fn removed_others(&self) -> impl Iterator<Item = &[u8]> {
         self.removed
             .iter()
             .filter(move |c| c.as_slice() != self.committer.as_slice())
+            .filter(move |c| !self.self_removed.contains(c))
             .map(Vec::as_slice)
     }
 }
@@ -815,20 +832,28 @@ impl Session {
                             .to_vec()
                     })
                     .collect();
-                // Remove-цели: credential leaf'а по индексу (ещё в дереве до merge).
-                let removed: Vec<Vec<u8>> = staged
-                    .remove_proposals()
-                    .filter_map(|p| {
-                        let idx = p.remove_proposal().removed();
-                        self.group
-                            .member(idx)
-                            .map(|c| c.serialized_content().to_vec())
-                    })
-                    .collect();
+                // Remove-цели: credential leaf'а по индексу (ещё в дереве до
+                // merge). `GROUP-SELF-REMOVE-NO-PROPOSAL`: отправитель
+                // Remove-proposal'а, совпадающий с удаляемым листом, —
+                // добровольный выход, а не Kick.
+                let mut removed: Vec<Vec<u8>> = Vec::new();
+                let mut self_removed: Vec<Vec<u8>> = Vec::new();
+                for p in staged.remove_proposals() {
+                    let idx = p.remove_proposal().removed();
+                    let Some(cred) = self.group.member(idx) else {
+                        continue;
+                    };
+                    let cred = cred.serialized_content().to_vec();
+                    if matches!(p.sender(), Sender::Member(from) if *from == idx) {
+                        self_removed.push(cred.clone());
+                    }
+                    removed.push(cred);
+                }
                 let info = CommitAuthInfo {
                     committer,
                     added,
                     removed,
+                    self_removed,
                 };
                 if !authorize(&info) {
                     // Отказ ДО merge ⇒ группа не мутирована.
@@ -866,6 +891,113 @@ impl Session {
             .merge_pending_commit(&self.identity.provider)
             .map_err(lib_err)?;
         serialize_out(&commit_out)
+    }
+
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: добровольный выход из группы —
+    /// Remove-proposal на СВОЙ собственный leaf (RFC 9420 §12.1.3).
+    /// Возвращает сериализованный `MlsMessageOut` для рассылки.
+    ///
+    /// Epoch здесь НЕ продвигается: proposal обязан накрыть commit'ом
+    /// кто-то другой ([`Session::commit_pending_proposals`]), и до его
+    /// прихода группа у нас остаётся рабочей. Рассылать proposal нужно
+    /// **всем** оставшимся, а не только тому, кто будет коммитить:
+    /// принятый по сети proposal входит в commit по ссылке
+    /// (`ProposalOrRefType::Reference`), и член, не видевший оригинала,
+    /// такой commit не проверит.
+    pub fn propose_self_leave(&mut self) -> Result<Vec<u8>, RatchetError> {
+        let proposal_out = self
+            .group
+            .leave_group(&self.identity.provider, &self.identity.signer)
+            .map_err(lib_err)?;
+        serialize_out(&proposal_out)
+    }
+
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: принимает standalone Remove-proposal
+    /// уходящего и ставит его в очередь pending-proposal'ов. Возвращает
+    /// `serialized_content()` credential'а уходящего (caller мапит его в
+    /// LXMF dest_hash своим носителем).
+    ///
+    /// **Fail-closed**: принимается ТОЛЬКО self-remove — Remove, чей
+    /// отправитель совпадает с удаляемым листом. Любой другой proposal
+    /// (Add / Update / PSK / Remove чужого листа) отдаёт
+    /// [`RatchetError::Unauthorized`] и в очередь НЕ попадает. Иначе никак:
+    /// очередь коммитится целиком и вслепую
+    /// ([`Session::commit_pending_proposals`]), поэтому всё, что в неё
+    /// пустили, будет применено к дереву.
+    pub fn apply_self_leave_proposal(
+        &mut self,
+        proposal_bytes: &[u8],
+    ) -> Result<Vec<u8>, RatchetError> {
+        let msg_in = MlsMessageIn::tls_deserialize_exact(proposal_bytes).map_err(codec_err)?;
+        let protocol_message: ProtocolMessage = match msg_in.extract() {
+            MlsMessageBodyIn::PublicMessage(pm) => pm.into(),
+            MlsMessageBodyIn::PrivateMessage(pm) => pm.into(),
+            _ => {
+                return Err(RatchetError::UnexpectedBody {
+                    expected: "Proposal (Public/Private)",
+                })
+            }
+        };
+        // SEC-1 P0: тот же `debug_assert!(false, ...)` на AEAD-decrypt fail,
+        // что и в `apply_commit_gated` — proposal при дефолтной политике
+        // тоже едет PrivateMessage'ем.
+        let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.group
+                .process_message(&self.identity.provider, protocol_message)
+        }))
+        .map_err(|_| {
+            RatchetError::Library("openmls panic in process_message (apply_proposal)".into())
+        })?
+        .map_err(lib_err)?;
+        match processed.into_content() {
+            ProcessedMessageContent::ProposalMessage(queued) => {
+                let leaver = self.self_leave_credential(&queued)?;
+                self.group
+                    .store_pending_proposal(self.identity.provider.storage(), *queued)
+                    .map_err(lib_err)?;
+                Ok(leaver)
+            }
+            _ => Err(RatchetError::UnsupportedContent),
+        }
+    }
+
+    /// Credential уходящего, если `queued` — именно self-remove; иначе
+    /// [`RatchetError::Unauthorized`]. См. [`Session::apply_self_leave_proposal`].
+    fn self_leave_credential(&self, queued: &QueuedProposal) -> Result<Vec<u8>, RatchetError> {
+        let Proposal::Remove(remove) = queued.proposal() else {
+            return Err(RatchetError::Unauthorized);
+        };
+        let removed = remove.removed();
+        let Sender::Member(from) = queued.sender() else {
+            return Err(RatchetError::Unauthorized);
+        };
+        if *from != removed {
+            return Err(RatchetError::Unauthorized);
+        }
+        self.group
+            .member(removed)
+            .map(|c| c.serialized_content().to_vec())
+            .ok_or_else(|| lib_err("self-leave: удаляемый leaf не найден в дереве"))
+    }
+
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: накрывает очередь pending-proposal'ов
+    /// одним commit'ом, мёрджит его локально и отдаёт байты для fan-out'а
+    /// оставшимся (каждый обязан вызвать [`Session::apply_commit`]).
+    ///
+    /// `None` ⇒ очередь пуста: пустой commit не создаём, он продвинул бы
+    /// epoch без причины и заставил всех перешифроваться зря.
+    pub fn commit_pending_proposals(&mut self) -> Result<Option<Vec<u8>>, RatchetError> {
+        if !self.group.has_pending_proposals() {
+            return Ok(None);
+        }
+        let (commit_out, _welcome, _group_info) = self
+            .group
+            .commit_to_pending_proposals(&self.identity.provider, &self.identity.signer)
+            .map_err(lib_err)?;
+        self.group
+            .merge_pending_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        Ok(Some(serialize_out(&commit_out)?))
     }
 
     /// A-S4c2: возвращает байты `serialized_content()` ЕДИНСТВЕННОГО другого

@@ -41,6 +41,12 @@ pub enum DataDrop {
     IfacMismatch,
     /// Байты пришли, но пакетом не оказались.
     Unparseable,
+    /// `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`: источник не может быть соседом по
+    /// L2 — он не link-local и не loopback.
+    ForeignSource,
+    /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`: источник по форме сосед, но в
+    /// таблице пиров его нет либо он пришёл с другого интерфейса.
+    UnknownSource,
 }
 
 /// Учёт молчаливых дропов data-плеча.
@@ -55,8 +61,12 @@ pub enum DataDrop {
 pub struct DataDropCounts {
     ifac_mismatch: AtomicU64,
     unparseable: AtomicU64,
+    foreign_source: AtomicU64,
+    unknown_source: AtomicU64,
     ifac_mismatch_spoken: AtomicU64,
     unparseable_spoken: AtomicU64,
+    foreign_source_spoken: AtomicU64,
+    unknown_source_spoken: AtomicU64,
 }
 
 impl DataDropCounts {
@@ -75,12 +85,27 @@ impl DataDropCounts {
         let (seen, spoken) = match kind {
             DataDrop::IfacMismatch => (&self.ifac_mismatch, &self.ifac_mismatch_spoken),
             DataDrop::Unparseable => (&self.unparseable, &self.unparseable_spoken),
+            DataDrop::ForeignSource => (&self.foreign_source, &self.foreign_source_spoken),
+            DataDrop::UnknownSource => (&self.unknown_source, &self.unknown_source_spoken),
         };
         if seen.fetch_add(1, Ordering::Relaxed) != 0 {
             return None;
         }
         spoken.fetch_add(1, Ordering::Relaxed);
         Some(match (kind, ifac_configured) {
+            (DataDrop::ForeignSource, _) => {
+                "auto_iface: датаграмма пришла с адреса, который соседом по L2 быть не \
+                 может (не link-local и не loopback) — data-сокет слушает [::], поэтому \
+                 до него достаёт VPN/tun/тетеринг/docker-мост, а при маршрутизируемом \
+                 IPv6 и внешняя сеть. Кадр погашен на границе, до разбора"
+            }
+            (DataDrop::UnknownSource, _) => {
+                "auto_iface: датаграмма от адреса, которого нет в таблице пиров (либо он \
+                 пришёл не с того интерфейса, на котором был обнаружен). До этого гейта \
+                 любой отправитель мог вкладывать кадры прямо в маршрутный слой, минуя \
+                 discovery. Если это настоящий сосед — он появится сам, как только его \
+                 peering-анонс будет принят"
+            }
             (DataDrop::IfacMismatch, _) => {
                 "auto_iface: кадр соседа не прошёл IFAC-сегмент — он в другом сегменте \
                  сети, либо в другом сегменте мы. Сосед при этом остаётся ВИДЕН \
@@ -126,6 +151,8 @@ impl DataDropCounts {
         match kind {
             DataDrop::IfacMismatch => self.ifac_mismatch.load(Ordering::Relaxed),
             DataDrop::Unparseable => self.unparseable.load(Ordering::Relaxed),
+            DataDrop::ForeignSource => self.foreign_source.load(Ordering::Relaxed),
+            DataDrop::UnknownSource => self.unknown_source.load(Ordering::Relaxed),
         }
     }
 
@@ -135,6 +162,8 @@ impl DataDropCounts {
         match kind {
             DataDrop::IfacMismatch => self.ifac_mismatch_spoken.load(Ordering::Relaxed),
             DataDrop::Unparseable => self.unparseable_spoken.load(Ordering::Relaxed),
+            DataDrop::ForeignSource => self.foreign_source_spoken.load(Ordering::Relaxed),
+            DataDrop::UnknownSource => self.unknown_source_spoken.load(Ordering::Relaxed),
         }
     }
 }
@@ -160,6 +189,38 @@ pub fn build_data_socket(port: u16) -> io::Result<UdpSocket> {
     UdpSocket::from_std(std_sock)
 }
 
+/// Решение приёмного гейта data-плеча по одному источнику.
+///
+/// `None` — источник принят; `Some(kind)` — кадр гасится с этой причиной.
+///
+/// Чистая функция, потому что настоящий UDP не умеет предъявить половину
+/// сцены: адрес вне link-local и вне loopback на loopback-стенде взять
+/// неоткуда, а именно он и есть механизм `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`.
+/// Чтобы отображение без вызова не читалось как покрытие
+/// (`TRANSPORT-LOG-SEAM-UNOBSERVED`), рядом стоит рука на настоящем сокете:
+/// она предъявляет ту половину, которую предъявить можно (несовпадение
+/// `scope_id`), и тем доказывает, что цикл эту функцию ЗОВЁТ.
+///
+/// - `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED` — форма адреса
+///   ([`super::group::is_link_neighbour_source`]).
+/// - `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE` — членство в таблице пиров, зеркало
+///   `AutoInterface.py:592-594` (`spawned_interfaces`), плюс сверка области:
+///   тот же `fe80::` адрес, приехавший с другого интерфейса (docker-мост,
+///   tun), — это не тот сосед.
+pub(crate) fn source_verdict(
+    sender: Ipv6Addr,
+    scope_id: u32,
+    known_scope: Option<u32>,
+) -> Option<DataDrop> {
+    if !super::group::is_link_neighbour_source(sender) {
+        return Some(DataDrop::ForeignSource);
+    }
+    if known_scope != Some(scope_id) {
+        return Some(DataDrop::UnknownSource);
+    }
+    None
+}
+
 /// Loop: recv UDP, drop self-echo, снимаем IFAC, парсим через `try_parse_packet`,
 /// эмитим вверх.
 ///
@@ -174,6 +235,7 @@ pub fn build_data_socket(port: u16) -> io::Result<UdpSocket> {
 pub(crate) async fn recv_loop(
     sock: Arc<UdpSocket>,
     own_addr: watch::Receiver<Ipv6Addr>,
+    live_peers: super::LivePeers,
     ifac: Option<IfacContext>,
     tx: mpsc::Sender<(Ipv6Addr, u32, IncomingPacket)>,
     drops: Arc<DataDropCounts>,
@@ -199,6 +261,26 @@ pub(crate) async fn recv_loop(
         let scope_id = src_v6.scope_id();
         if sender == *own_addr.borrow() {
             trace!("data: self-echo dropped");
+            continue;
+        }
+
+        // Гейт по источнику стоит ДО `apply_inbound` намеренно: он не читает
+        // ни ключей, ни HKDF-потока, а IFAC-разбор читает оба.
+        let known_scope = {
+            // Таблицу спрашиваем только у источника, прошедшего дешёвую
+            // проверку формы, — иначе флуд с маршрутизируемых адресов брал бы
+            // блокировку на каждую датаграмму.
+            if super::group::is_link_neighbour_source(sender) {
+                live_peers.read().await.get(&sender).copied()
+            } else {
+                None
+            }
+        };
+        if let Some(kind) = source_verdict(sender, scope_id, known_scope) {
+            if let Some(diag) = drops.diagnose(kind, ifac_configured) {
+                warn!(%sender, scope_id, len = n, "{diag}");
+            }
+            trace!(%sender, scope_id, len = n, ?kind, "data: источник отвергнут гейтом");
             continue;
         }
 
@@ -295,6 +377,18 @@ mod tests {
         IfacContext::new(Some(name), Some("pw"), 16)
     }
 
+    /// Таблица живых пиров сцены: loopback с `scope_id = 0`.
+    ///
+    /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE` поставил гейт «источник обязан быть
+    /// известным пиром», а обе стороны здешних сцен сидят на `::1` со
+    /// `scope_id = 0` — ровно то, что кладёт сюда `send_to`. Без этой строки
+    /// каждая сцена файла мерила бы новый гейт вместо своего механизма.
+    fn loopback_peers() -> super::super::LivePeers {
+        let mut map = std::collections::HashMap::new();
+        map.insert("::1".parse::<Ipv6Addr>().unwrap(), 0u32);
+        Arc::new(tokio::sync::RwLock::new(map))
+    }
+
     /// Одна отправка announce'а через РЕАЛЬНЫЙ UDP по loopback: `send_to` с
     /// одной стороны, `recv_loop` — с другой. `true` — пакет доехал наверх как
     /// `Announce`.
@@ -319,6 +413,17 @@ mod tests {
         rx_ifac: Option<IfacContext>,
         raw: Vec<u8>,
     ) -> bool {
+        delivered_over_udp_with_peers(tx_ifac, rx_ifac, raw, loopback_peers()).await
+    }
+
+    /// То же, но таблицу живых пиров задаёт вызывающий — этим и различаются
+    /// руки `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`.
+    async fn delivered_over_udp_with_peers(
+        tx_ifac: Option<IfacContext>,
+        rx_ifac: Option<IfacContext>,
+        raw: Vec<u8>,
+        peers: super::super::LivePeers,
+    ) -> bool {
         let sender = build_data_socket(0).expect("bind sender");
         let listener = Arc::new(build_data_socket(0).expect("bind listener"));
         let listener_port = listener.local_addr().unwrap().port();
@@ -328,6 +433,7 @@ mod tests {
         let task = tokio::spawn(recv_loop(
             listener,
             addr_rx,
+            peers,
             rx_ifac,
             packets_tx,
             Arc::new(DataDropCounts::default()),
@@ -348,6 +454,90 @@ mod tests {
         let outcome = tokio::time::timeout(DELIVERY_WINDOW, packets_rx.recv()).await;
         task.abort();
         matches!(outcome, Ok(Some((_, _, IncomingPacket::Announce(_)))))
+    }
+
+    /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE` на настоящем сокете.
+    ///
+    /// Три руки на ОДНОЙ сцене, различитель — только содержимое таблицы пиров:
+    /// байты, сокеты, адрес источника и IFAC у всех трёх одинаковы.
+    /// · пусто → кадр не доезжает (эталон: `AutoInterface.py:592-594`);
+    /// · источник с ДРУГОЙ областью → тоже не доезжает (тот же адрес с
+    ///   другого интерфейса — не тот сосед);
+    /// · источник с той же областью → доезжает, и это положительный контроль:
+    ///   без него «не доехало» было бы неотличимо от сломанного стенда.
+    #[tokio::test]
+    async fn the_data_plane_takes_frames_only_from_a_discovered_peer() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"src-gate").to_bytes();
+
+        let empty: super::super::LivePeers =
+            Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+        assert!(
+            !delivered_over_udp_with_peers(None, None, raw.clone(), empty).await,
+            "источника нет в таблице пиров — кадр обязан гаснуть до маршрутного слоя"
+        );
+
+        let wrong_scope: super::super::LivePeers = {
+            let mut map = std::collections::HashMap::new();
+            map.insert("::1".parse::<Ipv6Addr>().unwrap(), 42u32);
+            Arc::new(tokio::sync::RwLock::new(map))
+        };
+        assert!(
+            !delivered_over_udp_with_peers(None, None, raw.clone(), wrong_scope).await,
+            "тот же адрес с другой областью — не тот сосед"
+        );
+
+        assert!(
+            delivered_over_udp_with_peers(None, None, raw, loopback_peers()).await,
+            "ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ: известный пир с той же областью обязан доезжать, \
+             иначе две руки выше ничего не доказывают"
+        );
+    }
+
+    /// Полное перечисление решений гейта, включая половину, которую
+    /// loopback-стенд предъявить не может.
+    ///
+    /// Справка об исполнении — счётчик рассмотренного: сцена обязана
+    /// перебрать все свои случаи, иначе «ни один не упал» читалось бы как
+    /// «все проверены».
+    #[test]
+    fn the_source_gate_names_a_cause_for_every_kind_of_stranger() {
+        let ll: Ipv6Addr = "fe80::1".parse().unwrap();
+        let loopback: Ipv6Addr = "::1".parse().unwrap();
+        let routable: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let ula: Ipv6Addr = "fd00::1".parse().unwrap();
+
+        let scene: [(Ipv6Addr, u32, Option<u32>, Option<DataDrop>); 7] = [
+            // Форма адреса — `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`. Обе руки
+            // отвергаются ДАЖЕ будучи в таблице: форма проверяется первой.
+            (routable, 0, Some(0), Some(DataDrop::ForeignSource)),
+            (ula, 3, Some(3), Some(DataDrop::ForeignSource)),
+            // Членство — `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`.
+            (ll, 3, None, Some(DataDrop::UnknownSource)),
+            (loopback, 0, None, Some(DataDrop::UnknownSource)),
+            // Область: адрес известен, интерфейс другой.
+            (ll, 4, Some(3), Some(DataDrop::UnknownSource)),
+            // Принимаются только эти два.
+            (ll, 3, Some(3), None),
+            (loopback, 0, Some(0), None),
+        ];
+
+        let mut examined = 0usize;
+        for (addr, scope_id, known, expected) in scene {
+            assert_eq!(
+                source_verdict(addr, scope_id, known),
+                expected,
+                "источник {addr} scope={scope_id} known={known:?}"
+            );
+            examined += 1;
+        }
+        assert_eq!(examined, scene.len(), "перебраны все случаи сцены");
+        assert_eq!(
+            scene.iter().filter(|(.., v)| v.is_none()).count(),
+            2,
+            "принимающих случаев ровно два — если станет больше, гейт ослаб"
+        );
     }
 
     /// Семя, при котором кадр соседа С сегментом маскируется в СТРУКТУРНО
@@ -740,6 +930,7 @@ mod tests {
         let task = tokio::spawn(recv_loop(
             listener,
             addr_rx,
+            loopback_peers(),
             rx_ifac,
             packets_tx,
             Arc::clone(&drops),

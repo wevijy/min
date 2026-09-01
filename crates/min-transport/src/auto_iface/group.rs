@@ -39,6 +39,61 @@ pub fn unicast_discovery_port(discovery_port: u16) -> Option<u16> {
 /// Длина peering hash = `Identity.HASHLENGTH // 8 = 32` байта (полный SHA-256).
 pub const PEERING_HASH_LEN: usize = 32;
 
+/// Потолок таблицы пиров AutoInterface.
+///
+/// `AUTOIFACE-PEER-TABLE-UNCAPPED`: капа не было вовсе, а единственный гейт —
+/// [`peering_hash`] от [`DEFAULT_GROUP_ID`], то есть от **публичной константы
+/// RNS**, а не от секрета. Замер: 200 000 источников → 200 000 записей, 0
+/// отказов, 200 000 целей обратного announce за один тик, RSS +18.8 МБ. Вторая
+/// половина вреда — отражение: цель реверса выбирает атакующий, называя
+/// адресата адресом источника.
+///
+/// Число не выведено из эталона (у RNS капа нет) — это наша политика:
+/// L2-сегмент с более чем 256 узлами Min не тот случай, ради которого стоит
+/// держать неограниченную таблицу, а цена потолка при 256 пирах — 256
+/// 32-байтовых датаграмм за тик.
+pub const MAX_PEERS: usize = 256;
+
+/// Unicast link-local, `fe80::/10`.
+///
+/// Своего `Ipv6Addr::is_unicast_link_local` в stable-std нет (feature `ip`),
+/// поэтому предикат местный; проверка та же — старшие 10 бит.
+pub fn is_unicast_link_local(addr: Ipv6Addr) -> bool {
+    addr.segments()[0] & 0xffc0 == 0xfe80
+}
+
+/// Может ли датаграмма с этого источника вообще быть от соседа по L2.
+///
+/// `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`: все три UDP-сокета слушают `[::]`,
+/// тогда как эталон биндит каждый на link-local с областью интерфейса
+/// (`AutoInterface.py:292-296`, `:268-269`, `:333-337`). Бинд менять нельзя —
+/// наш link-local меняется под нами (`IFACE-AUTO-LIMITS` п.3), и сокет,
+/// прибитый к адресу, после смены оглох бы молча (причина записана в
+/// `discovery::build_unicast_socket`). Поэтому граница переносится на приём.
+///
+/// Loopback пропускается намеренно: он не достижим извне хоста по
+/// определению, а два процесса Min на одной машине — заявленный сценарий
+/// (`SO_REUSEPORT` в обоих `build_*_socket`, `IPV6_MULTICAST_LOOP=1`).
+/// Отсекается ровно то, что назвала запись: VPN/tun/тетеринг/docker-мост и
+/// маршрутизируемый IPv6 извне — у них источник ни link-local, ни loopback.
+pub fn is_link_neighbour_source(addr: Ipv6Addr) -> bool {
+    is_unicast_link_local(addr) || addr.is_loopback()
+}
+
+/// Пришла ли датаграмма с того самого интерфейса, на котором мы работаем.
+///
+/// Вторая половина [`is_link_neighbour_source`]: адрес `fe80::1` существует на
+/// каждом L2 одновременно, и без сверки области один и тот же сосед,
+/// пришедший с docker-моста, неотличим от соседа по Wi-Fi. Ядро кладёт
+/// `sin6_scope_id` = ifindex приёмного интерфейса ровно для link-local
+/// источников — на этом уже стоит `data::recv_loop` (BUG-2).
+///
+/// У не-link-local источника (loopback) области нет, и требовать её нечего:
+/// такой источник по определению локален для хоста.
+pub fn scope_matches_interface(addr: Ipv6Addr, scope_id: u32, own_ifindex: u32) -> bool {
+    !is_unicast_link_local(addr) || scope_id == own_ifindex
+}
+
 pub const ANNOUNCE_INTERVAL: Duration = Duration::from_millis(1600);
 pub const PEER_JOB_INTERVAL: Duration = Duration::from_secs(4);
 pub const PEERING_TIMEOUT: Duration = Duration::from_secs(22);
@@ -239,6 +294,41 @@ mod tests {
         assert_eq!(descope_link_local("::1"), "::1");
         // Без `fe80:` префикса — ничего не трогаем.
         assert_eq!(descope_link_local("2001:db8::1"), "2001:db8::1");
+    }
+
+    /// `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`: перечисление сцены, а не пример.
+    ///
+    /// Каждый адрес назван вместе с тем, чем он приезжает на сокет `[::]`:
+    /// именно эти источники запись назвала достижимыми вне своего L2.
+    #[test]
+    fn only_link_local_and_loopback_pass_as_neighbours() {
+        let accepted = [
+            "fe80::1",         // сосед по L2
+            "fe80::ff:fe00:1", // он же по EUI-64
+            "febf::1",         // верхняя граница fe80::/10
+            "::1",             // второй процесс Min на этой машине
+        ];
+        let refused = [
+            "2001:db8::1", // маршрутизируемый глобальный — «извне»
+            "fd00::1",     // ULA: docker-мост, тетеринг
+            "fec0::1",     // site-local, ниже границы fe80::/10
+            "fe7f::1",     // на один бит мимо префикса
+            "::",          // unspecified
+            "ff02::1",     // multicast как ИСТОЧНИК законным не бывает
+        ];
+        for a in accepted {
+            let addr: Ipv6Addr = a.parse().unwrap();
+            assert!(is_link_neighbour_source(addr), "{a} обязан приниматься");
+        }
+        for a in refused {
+            let addr: Ipv6Addr = a.parse().unwrap();
+            assert!(!is_link_neighbour_source(addr), "{a} обязан отвергаться");
+        }
+        assert_eq!(
+            accepted.len() + refused.len(),
+            10,
+            "рассмотрено 10 источников: расхождение значит, что сцену урезали"
+        );
     }
 
     #[test]

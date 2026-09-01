@@ -692,18 +692,6 @@ fn accept_welcome(
     anchor: Option<&min_lxmf::WelcomeOwnerAnchor>,
     source_hash: [u8; ADDRESS_LEN],
 ) {
-    // GROUP-FS F6 S4: dedup — на mesh-релее тот же Welcome может
-    // прийти 3-5 раз (direct от owner'а + relay-копии от member'ов).
-    // Без дедупа join_from_welcome будет вторично провален с epoch-
-    // mismatch + лишняя нагрузка. С дедупом — drop в первой же check.
-    let now_ms = clock.unix_ms_i64();
-    if group_registry.is_welcome_duplicate(welcome_bytes, now_ms) {
-        tracing::debug!(
-            source = %hex::encode(source_hash),
-            "GROUP-FS F6 S4: Welcome dedup — already saw recently, silent drop",
-        );
-        return;
-    }
     // `owner_dest_hash` этой записи — пин авторизации
     // (`apply_commit_for_group`): кто в нём, тот и распоряжается составом
     // группы. Задаётся он входящим Welcome'ом, поэтому здесь fail-closed.
@@ -758,6 +746,30 @@ fn accept_welcome(
             claimed_owner = %hex::encode(owner_for_entry),
             "GROUP-ROLES S6b: welcome owner не совпал с TOFU-pinned inviter'ом — \
              fail-closed drop (возможна member-self-substitution подмена owner'а)",
+        );
+        return;
+    }
+    // GROUP-FS F6 S4: dedup — на mesh-релее тот же Welcome может
+    // прийти 3-5 раз (direct от owner'а + relay-копии от member'ов).
+    // Без дедупа join_from_welcome будет вторично провален с epoch-
+    // mismatch + лишняя нагрузка. С дедупом — drop в первой же check.
+    //
+    // `WELCOME-DEDUP-MARKS-BEFORE-ANCHOR-CHECK`: отметка стоит ПОСЛЕ трёх
+    // гейтов подлинности, а не перед ними. Раньше она метила голые байты
+    // первой строкой функции, и член группы гасил подлинный Welcome
+    // владельца на всё окно `WELCOME_DEDUP_TTL_MS`, просто прислав новичку
+    // те же байты без якоря: его копию отбрасывал гейт `:726`, но байты уже
+    // были помечены, и настоящая копия падала в этот `return`. То есть
+    // защиту, писанную ровно против члена группы (SEC-1-P1b, комментарий
+    // выше), обходили не сломав, а опередив.
+    //
+    // Смысл дедупа при переносе цел: он существует против 3-5 релей-копий
+    // ОДНОГО подлинного Welcome'а, а всё, что стоит выше, — один verify.
+    let now_ms = clock.unix_ms_i64();
+    if group_registry.is_welcome_duplicate(welcome_bytes, now_ms) {
+        tracing::debug!(
+            source = %hex::encode(source_hash),
+            "GROUP-FS F6 S4: Welcome dedup — already saw recently, silent drop",
         );
         return;
     }
@@ -1195,6 +1207,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         // HUNT-C2: actor = LXMF-отправитель commit'а. `owner_dest_hash` пишется
         // из `source_hash` welcome'а ⇒ owner-commit'ы напрямую пройдут owner-pin.
         match group_registry.apply_commit_for_group(
+            me,
             commit_bytes,
             &lxmf.source_hash,
             &lxmf.source_hash,
@@ -1555,7 +1568,9 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             rc.new_role,
             // S6a: подписанный LXMF-timestamp = LWW-токен (под Ed25519-подписью
             // ⇒ relayer/replayer не подделает; convergence + replay-drop).
-            lxmf.timestamp,
+            // ROLE-LWW-TS-ATTACKER-CHOSEN: токен выбирает сам отправитель, и
+            // без потолка `ts = 1e18` делал регистр неперебиваемым навсегда.
+            crate::group_session::clamp_lww_ts(lxmf.timestamp, now_f64),
             store,
         ) {
             Ok(Some(applied)) => {
@@ -1629,7 +1644,9 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             mb.blocked,
             // подписанный LXMF-timestamp = LWW-токен (под Ed25519 ⇒ relayer/
             // replayer не подделает; convergence + replay-drop).
-            lxmf.timestamp,
+            // ROLE-LWW-TS-ATTACKER-CHOSEN: тот же потолок, что и у role_change
+            // — иначе один блок с `ts = 1e18` не снимается никаким unblock'ом.
+            crate::group_session::clamp_lww_ts(lxmf.timestamp, now_f64),
             store,
         ) {
             Ok(Some(applied_blocked)) => {
@@ -2948,6 +2965,56 @@ async fn relay_packet<T: Transport>(
     }
 }
 
+/// `LP-FORGED-DROPS-PENDING-HANDSHAKE`: сходится ли `LinkProof` с той
+/// pending-записью, которую он собирается снять.
+///
+/// [`min_packet::link::compute_link_id`] — чистый SHA-256 по полям
+/// broadcast'нутого `LinkRequest`, поэтому `link_id` вычисляет любой, кто LR
+/// слышал. Пять `remove`-сайтов арма [`IncomingPacket::LinkProof`] снимали
+/// запись ДО проверки подписи, а ветка `None` её не возвращала ⇒ один пакет с
+/// мусорной подписью сжигал чужой handshake и печатал пользователю ошибку от
+/// имени пира. Гейт стоит ПЕРЕД всеми пятью и повторяет их порядок — иначе
+/// ответ был бы про другую карту, чем та, из которой арм снимет запись.
+///
+/// `true` — записи нет ни в одной карте (пусть арм отработает штатный «LP без
+/// match») либо подпись сошлась с первой найденной; `false` — запись есть, а
+/// подпись не сошлась: трогать её нельзя. Честный исход в этом случае выдаст
+/// TTL-подметание, у которого он и живёт.
+fn lp_matches_pending_handshake(
+    lp: &min_packet::link::LinkProof,
+    pending_ratchet_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    pending_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
+    pending_delivery_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
+    pending_sync_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink>,
+    bundle_pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+) -> bool {
+    let verifies = |pending: &crate::link_initiator::PendingLink| {
+        crate::link_initiator::complete_initiated_link(pending, lp).is_some()
+    };
+    if let Some(prl) = pending_ratchet_links.get(&lp.link_id) {
+        return verifies(&prl.pending);
+    }
+    if let Some(pl) = pending_links.get(&lp.link_id) {
+        return verifies(&pl.pending);
+    }
+    if let Some(dl) = pending_delivery_links.get(&lp.link_id) {
+        return verifies(&dl.pending);
+    }
+    if let Some(sl) = pending_sync_links.get(&lp.link_id) {
+        return verifies(&sl.pending);
+    }
+    if let Some(pull) = bundle_pulls.get(&lp.link_id) {
+        return match &pull.phase {
+            BundlePullPhase::AwaitingLinkProof(pending) => verifies(pending),
+            // Дубль LP на уже поднятом Link'е: pending потрачен первым LP,
+            // сверять нечем. Арм обрабатывает такой LP идемпотентно
+            // (SIM-FIND-4) — запись возвращается на место как есть.
+            BundlePullPhase::AwaitingBundle { .. } => true,
+        };
+    }
+    true
+}
+
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
     let NodeContext {
         identity_name,
@@ -3130,6 +3197,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // иначе flood амплифицируется через verify-CPU и broadcast-IO.
     // Дефолты: 10/60s per source, до 4096 tracked sources (LRU-evict).
     let mut announce_per_source_rl = IncomingPerSourceLimiter::new();
+    // `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET`: у ответа на `PathRequest`
+    // теперь СВОЁ ведро, отдельное от бюджета собственных визиток.
+    //
+    // Ответ на чужой запрос — единственная визитка, темп которой задаёт не
+    // наш тик, а посторонний. Гейт у неё был ровно один и ОБЩИЙ —
+    // `announce_limiter`, то есть наведённые ответы пили из того же окна, из
+    // которого пьёт тик собственной визитки, визитка propagation-ноды и
+    // ответы F15; выжав окно, узел молча переставал объявлять себя. Per-source
+    // ограничителя у `PathRequest` нет по построению (`SEC-10`), дедуп по
+    // `relay.tag_cache` отвергнут намеренно, а `tag` — 16 случайных байт,
+    // поэтому повторить запрос ничего не стоит.
+    //
+    // Ведро стоит ДО сборки ответа, и это вторая половина лечения: визитка
+    // строилась и **подписывалась** до всякого гейта, то есть чужой пакет
+    // покупал у нас гибридную подпись (Ed25519 ∧ ML-DSA-65) безусловно.
+    // Ключи те же, что у входящего лимитера (`from` + адрес, о котором
+    // спрашивают), поэтому и оси те же: сосед-ретранслятор не запирает
+    // остальных, а суммарный темп ответов про один наш адрес ограничен
+    // глобально.
+    let mut path_answer_rl = IncomingPerSourceLimiter::new();
 
     let mut relay = RelayState::<TransportAddr>::new(our_transport_id);
     // SIM-FIND-13: подавление дублей relay'а LR — по хопам, как у Data и
@@ -3218,7 +3305,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     //
     // Живёт столько же, сколько Link (чистится там же, где `resource_links`, —
     // LINKCLOSE и STALE-teardown), плюс снимается самим отказом.
-    let mut tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)> = HashMap::new();
+    let mut tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload> = HashMap::new();
     // ANNOUNCE-A3b: идущие подтяжки PQ-бандла, keyed by link_id. Одна карта на
     // обе фазы (ждём LP → ждём Resource): снаружи это одна операция «получить
     // PQ-ключи пира», и её исход тоже один.
@@ -4057,6 +4144,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     "GROUP-FS F6 S3: gc_expired_buffered дропнул stale ct'ы",
                 );
             }
+            // `WELCOME-DEDUP-GC-NEVER-CALLED`: чистильщик дедуп-окна
+            // Welcome'ов существовал, но из продакшна не звался ни разу —
+            // карта росла на всё время жизни процесса и целиком уезжала
+            // в sealed-blob `group_prejoin` на каждом write-through.
+            let dedup_dropped = group_registry.gc_expired_welcome_dedup(now_ms);
+            if dedup_dropped > 0 {
+                tracing::debug!(
+                    dropped = dedup_dropped,
+                    "GROUP-FS F6 S4: gc_expired_welcome_dedup дропнул stale-записи",
+                );
+            }
         }
 
         _ = path_retry_tick.tick() => {
@@ -4217,6 +4315,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             .get(&dest)
                             .map(|e| e.public_identity.clone())
                         else {
+                            // `DELIVERY-BACKLOG-ENTRY-NEVER-REMOVED`: строка
+                            // уходит вместе с путём. Она не теряется — арм
+                            // announce того же адресата вернёт её обратно;
+                            // а без снятия множество росло бы на каждого, кто
+                            // ушёл с непустой очередью, и не убывало никогда.
+                            delivery_backlog.remove(&dest);
                             continue;
                         };
                         let in_flight = delivery_in_flight_transient_ids(
@@ -6375,9 +6479,45 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // Различитель — `tracked_uploads`, куда
                                         // строка попадает ТОЛЬКО при
                                         // `pl.to_propagation_node`.
-                                        let is_upload_to_node =
-                                            tracked_uploads.contains_key(&link_id);
-                                        resource_links.remove(&link_id);
+                                        // `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`:
+                                        // тот же различитель отмечает, что байты
+                                        // у ноды ЕСТЬ. Раньше этого вердикта
+                                        // `Accepted` от неё — ложь по построению.
+                                        let is_upload_to_node = match tracked_uploads
+                                            .get_mut(&link_id)
+                                        {
+                                            Some(t) => {
+                                                t.bytes_delivered = true;
+                                                true
+                                            }
+                                            None => false,
+                                        };
+                                        // `RESOURCE-PROOF-DROPS-WHOLE-LINK-CONTEXT`:
+                                        // proof закрывает ОДНУ передачу, а не
+                                        // Link. Голый `remove` уносил вместе с
+                                        // ней остальные исходящие этого Link'а
+                                        // (их отправители исчезали, и тело ехало
+                                        // заново с нуля вышестоящим повтором
+                                        // очереди — замер `two_attachments_one_link`:
+                                        // 3 старта вместо 2, 11.0 с против 2.8),
+                                        // приёмную половину — её
+                                        // part'ы перестают проходить гейт
+                                        // `resource_links.contains_key` — и
+                                        // занятый ею глобальный байт-бюджет.
+                                        // `forget_link_satellites` сюда НЕ
+                                        // годится, хотя уборку и делает: он
+                                        // сносит `tracked_uploads`, куда строкой
+                                        // выше записан `bytes_delivered = true`
+                                        // (его ждёт вердикт ноды), и эмитит
+                                        // sync-`Failed` — на успешном proof'е
+                                        // это ложь. Здесь нужен не teardown
+                                        // Link'а, а вопрос «осталось ли что-
+                                        // нибудь».
+                                        if link_resource_context_is_idle(
+                                            &resource_links, &link_id,
+                                        ) {
+                                            resource_links.remove(&link_id);
+                                        }
                                         if is_upload_to_node {
                                             debug!(
                                                 send_id = %sid,
@@ -6427,11 +6567,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // попросили, и первый же proof уносил бы
                                         // остальные передачи вместе с приёмной
                                         // половиной контекста.
-                                        let done = resource_links
-                                            .get(&link_id)
-                                            .map(|c| !c.has_pending_transfers())
-                                            .unwrap_or(true);
-                                        if done {
+                                        // `RESOURCE-PROOF-DROPS-WHOLE-LINK-CONTEXT`:
+                                        // гейт был, но спрашивал только
+                                        // исходящую половину — клиент, который
+                                        // на том же Link'е ЗАЛИВАЕТ свою почту
+                                        // и тут же её ЗАБИРАЕТ, терял заливку по
+                                        // первому же proof'у синка.
+                                        if link_resource_context_is_idle(
+                                            &resource_links, &link_id,
+                                        ) {
                                             resource_links.remove(&link_id);
                                         }
                                     }
@@ -6692,7 +6836,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 &mut resource_links,
                                                 &mut store, &path_table, &transport,
                                                 &propagation_gate,
-                                                &propagation_throttle,
+                                                &mut propagation_throttle,
                                                 clock.unix_secs_f64(),
                                             )
                                             .await;
@@ -7122,7 +7266,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             let for_propagation = my_propagation_dest
                                 .as_ref()
                                 .is_some_and(|d| pr.target_hash == d.hash);
-                            if for_delivery || for_propagation {
+                            // `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET`:
+                            // ведро ответов спрашиваем ДО сборки визитки —
+                            // подпись это самая дорогая часть ответа, и
+                            // раньше её покупал любой, кто прислал пакет.
+                            let answer_budget_ok = (for_delivery || for_propagation)
+                                && path_answer_rl.allow(from, pr.target_hash, now_pr);
+                            if (for_delivery || for_propagation) && !answer_budget_ok {
+                                tracing::debug!(
+                                    ?from,
+                                    target = %hex::encode(pr.target_hash),
+                                    "PathRequest answer skipped (per-source answer cap)",
+                                );
+                            }
+                            if answer_budget_ok {
                                 let dest = if for_delivery {
                                     &my_lxmf_dest
                                 } else {
@@ -7174,7 +7331,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         "PathRequest answer skipped (announce rate-cap)",
                                     );
                                 }
-            } else {
+            } else if !for_delivery && !for_propagation {
                                 // PKT-F15: чужой адрес — но путь к нему
                                 // можем знать мы. До этого ветка была
                                 // «not own — relay-only», и резолюция
@@ -7221,9 +7378,28 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             }
                         }
                         IncomingPacket::LinkProof(lp) => {
+                            // `LP-FORGED-DROPS-PENDING-HANDSHAKE`: verify ДО
+                            // снятия записи. `link_id` считает любой, кто
+                            // слышал broadcast'нутый LR, поэтому пять
+                            // `remove`-сайтов ниже сжигали чужой handshake
+                            // одним пакетом с мусорной подписью.
+                            if !lp_matches_pending_handshake(
+                                &lp,
+                                &pending_ratchet_links,
+                                &pending_links,
+                                &pending_delivery_links,
+                                &pending_sync_links,
+                                &bundle_pulls,
+                            ) {
+                                if let Some(sink) = events_tx.as_ref() {
+                                    sink.note_link_proof_verify_rejected();
+                                }
+                                tracing::debug!(?from,
+                                    link_id = %hex::encode(lp.link_id),
+                                    "LP не сошёлся с pending-записью — игнор, запись сохранена");
                             // A-S4c2: ratchet-Link LP — отдельная map от
                             // pending_links (post-LP-action разный).
-                            if let Some(prl) = pending_ratchet_links.remove(&lp.link_id) {
+                            } else if let Some(prl) = pending_ratchet_links.remove(&lp.link_id) {
                                 match crate::link_initiator::complete_initiated_link(
                                     &prl.pending, &lp,
                                 ) {
@@ -7511,10 +7687,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 if pl.to_propagation_node {
                                                     tracked_uploads.insert(
                                                         link_id,
-                                                        (
-                                                            pl.send_id.clone(),
-                                                            pl.outbox_id,
-                                                        ),
+                                                        TrackedUpload {
+                                                            send_id: pl
+                                                                .send_id
+                                                                .clone(),
+                                                            outbox_id: pl
+                                                                .outbox_id,
+                                                            // ADV ещё не ушёл
+                                                            // строкой ниже —
+                                                            // байтов у ноды нет.
+                                                            bytes_delivered:
+                                                                false,
+                                                        },
                                                     );
                                                 }
                                                 transport
@@ -8088,6 +8272,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     });
                                 }
                                 crate::pq_link::PqDispatch::Pending => {}
+                                crate::pq_link::PqDispatch::RespondBudgetExhausted => {
+                                    // `PQLINK-RESPOND-AMPLIFIES-TO-
+                                    // UNAUTHENTICATED-SOURCE`: LR к нашему
+                                    // destination'у собран, но PQ-ответ за
+                                    // него в этом окне уже не платим.
+                                    if let Some(sink) = &events_tx {
+                                        sink.note_pq_respond_budget_exhausted();
+                                    }
+                                }
                                 crate::pq_link::PqDispatch::GuardRejected => {
                                     // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`:
                                     // поведение то же, что у `Pending`
@@ -8156,6 +8349,44 @@ fn note_ratchet_link_closed(
 /// `LINK-COUNT-UNCAPPED`: снять с карт `node_loop` всё, что живёт ровно
 /// столько же, сколько сам Link.
 ///
+/// `RESOURCE-PROOF-DROPS-WHOLE-LINK-CONTEXT`: пусто ли на Link'е настолько,
+/// что per-Link Resource-контекст можно снести.
+///
+/// Спрашивается на proof'е ОДНОЙ передачи — там, где раньше стоял безусловный
+/// `remove`. Обе половины называются явно:
+///
+/// · исходящие — [`ResourceLinkContext::has_pending_transfers`];
+/// · входящие — [`ResourceLinkContext::incoming_count`], **положительный**
+///   различитель: число живых приёмников, а не «отказа не было».
+///
+/// ⚠️ Предсказание автора этой функции — «расширят первый предикат, и второй
+/// станет избыточным, но не ложным» — **сбылось в тот же день**:
+/// `HAS-PENDING-TRANSFERS-BLIND-TO-INBOUND` закрыта, и
+/// `has_pending_transfers` теперь сам спрашивает `incoming_count() > 0`.
+/// Второе слагаемое отсюда не убрано намеренно: оно осталось единственным
+/// местом, где условие названо ЧИСЛОМ живых приёмников, а не булевым ответом
+/// чужого предиката, и краснеет, если тот предикат снова сузят. Прежняя
+/// редакция этого докблока утверждала, что `has_pending_transfers` «про
+/// входящие не знает вовсе» — с закрытием той строки утверждение стало
+/// ложным и снято.
+///
+/// Возврат `true` для отсутствующего контекста — не «пусто по умолчанию», а
+/// «сносить уже нечего»: вызывающий сразу за этим зовёт `remove`.
+///
+/// Побочно закрывается и бюджет: снос возможен только при
+/// `incoming_count() == 0`, а `incoming_declared_bytes()` — сумма по той же
+/// карте приёмников, значит на этом пути она ноль и возвращать нечего. Возврат
+/// живого бюджета остаётся у `forget_link_satellites`, где Link умирает.
+fn link_resource_context_is_idle(
+    resource_links: &HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    link_id: &[u8; min_packet::LINK_ID_LEN],
+) -> bool {
+    resource_links
+        .get(link_id)
+        .map(|c| !c.has_pending_transfers() && c.incoming_count() == 0)
+        .unwrap_or(true)
+}
+
 /// Спутники заводятся на КАЖДОМ поднятом Link'е (`resource_links` — безусловно
 /// при establish, `bundle_served` — при первом запросе бандла, `sync_links` —
 /// на клиентском плече синка) и не имеют собственного срока жизни: их
@@ -8173,7 +8404,7 @@ fn forget_link_satellites(
     resource_budget: &mut crate::resource_budget::GlobalRxBudget,
     bundle_served: &mut std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], u8)>,
     sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
-    tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)>,
+    tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
     ratchet_registry: &mut RatchetRegistry,
     store: &min_store::Store,
     events_tx: &Option<EventSink>,
@@ -9161,7 +9392,7 @@ async fn delivery_tick<T: Transport>(
     // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: заливки, чей транспорт уже
     // закончился, а прикладной вердикт ноды ещё не пришёл. Третье состояние
     // «передача идёт», и единственная карта, которая его помнит.
-    tracked_uploads: &HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)>,
+    tracked_uploads: &HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
 ) -> (min_store::Store, RatchetRegistry, Vec<[u8; ADDRESS_LEN]>) {
     let mut needs_establish: Vec<[u8; ADDRESS_LEN]> = Vec::new();
     let now_ms = clock.unix_ms_i64();
@@ -9257,7 +9488,7 @@ async fn delivery_tick<T: Transport>(
         // Своего срока жизни у `tracked_uploads` нет, но и утечки нет:
         // `forget_link_satellites` снимает запись на смерти Link'а, то есть
         // «вердикт не придёт никогда» автоматически открывает гейт обратно.
-        let awaiting_upload_verdict = tracked_uploads.values().any(|(_, id)| *id == row.id);
+        let awaiting_upload_verdict = tracked_uploads.values().any(|u| u.outbox_id == row.id);
         let upload_in_flight = resource_in_flight
             || pending_uploads.values().any(|p| p.outbox_id == row.id)
             || awaiting_upload_verdict;
@@ -9720,6 +9951,21 @@ async fn send_upload_verdict<T: Transport>(
     );
 }
 
+/// Заливка на propagation-ноду, за которой мы следим до её прикладного
+/// вердикта (`PKT-F10b-UPLOAD-REJECT-SILENT`).
+///
+/// `bytes_delivered` — единственное, что отличает «нода могла принять» от
+/// «нода могла только сказать». Запись заводится ДО broadcast'а Resource-ADV
+/// (`to_propagation_node`-ветка), а флаг ставит уже Resource-proof ноды, то
+/// есть доказательство, что байты конверта у неё физически есть.
+/// `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: без него `Accepted` был
+/// вердиктом о ещё не отправленном конверте.
+struct TrackedUpload {
+    send_id: String,
+    outbox_id: i64,
+    bytes_delivered: bool,
+}
+
 /// `PKT-F10b-UPLOAD-REJECT-SILENT` (**клиент**): нода назвала причину отказа в
 /// нашей заливке.
 ///
@@ -9747,19 +9993,42 @@ async fn send_upload_verdict<T: Transport>(
 fn apply_upload_verdict(
     store: &min_store::Store,
     events_tx: &Option<EventSink>,
-    tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], (String, i64)>,
+    tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
     link_id: [u8; min_packet::LINK_ID_LEN],
     verdict: crate::propagation::UploadVerdict,
 ) {
-    // `remove`, а не `get`: повторный вердикт (ретрансмит ноды) не должен
-    // эмитить исход во второй раз.
-    let Some((send_id, outbox_id)) = tracked_uploads.remove(&link_id) else {
+    // `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: приём смотрим ДО того, как
+    // снять запись. Запись снимает только вердикт, который мы приняли, —
+    // преждевременный `Accepted` обязан остаться без последствий и не съесть
+    // право честного вердикта прийти позже.
+    let Some(tracked) = tracked_uploads.get(&link_id) else {
         debug!(
             link_id = %hex::encode(link_id),
             "PKT-F10b: вердикт на Link'е без нашей заливки — относить не к чему"
         );
         return;
     };
+    // Нода не может хранить то, чего не получила. `bytes_delivered` ставит
+    // Resource-proof ноды, а запись в карту заводится ещё ДО broadcast'а ADV —
+    // то есть без этой проверки `Accepted` принимался с момента объявления
+    // передачи, и один Link-пакет уносил строку из `in_flight` в
+    // `stored_on_node`, откуда её не берёт ни один из шести двигателей
+    // очереди. Прямая доставка адресату кончалась вместе с перезаливкой:
+    // `Delivered` не пришёл бы никогда, `Failed` — тоже.
+    if verdict == crate::propagation::UploadVerdict::Accepted && !tracked.bytes_delivered {
+        warn!(
+            link_id = %hex::encode(link_id),
+            outbox_id = tracked.outbox_id,
+            "PKT-F10b: `Accepted` раньше Resource-proof'а заливки — байты ноде \
+             ещё не отданы, строка очереди остаётся в расписании"
+        );
+        return;
+    }
+    let TrackedUpload {
+        send_id, outbox_id, ..
+    } = tracked_uploads
+        .remove(&link_id)
+        .expect("запись только что читалась по этому же ключу");
     let reject = match verdict {
         crate::propagation::UploadVerdict::Accepted => {
             // Терминал офлайн-пути, и он НЕ `Delivered`: конверт лежит на
@@ -10558,13 +10827,14 @@ fn offline_target_inner(
         .get(&dest)
         .map(|e| e.public_identity.clone())
         .or_else(|| {
-            store.known_dest_load_all().ok().and_then(|entries| {
-                entries
-                    .into_iter()
-                    .find(|kd| kd.dest_hash == dest)
-                    .and_then(|kd| {
-                        min_identity::PublicIdentity::from_stored_bytes(&kd.identity_pub).ok()
-                    })
+            // `OFFLINE-TARGET-SCANS-ALL-KNOWN-DESTS`: точечный запрос вместо
+            // загрузки ВСЕЙ таблицы в память ради одной визитки — тот же
+            // `known_dest_get`, каким ищет её соседняя `authorize_sync_dest`
+            // этой же рамки. В строке лежат `identity_pub` (до 2016 Б) и
+            // `mlkem_prekey` (1568 Б), и платить за них весь раз на каждое
+            // офлайн-сообщение не за что.
+            store.known_dest_get(dest).ok().flatten().and_then(|kd| {
+                min_identity::PublicIdentity::from_stored_bytes(&kd.identity_pub).ok()
             })
         })
         .ok_or(OfflineDecline::RecipientUnknown)?;
@@ -10722,6 +10992,23 @@ async fn try_pq_offline_propagation<T: Transport>(
         // фолбэком для узлов, чья визитка PN-полей не несёт (старый узел
         // либо чужая реализация).
         let cost = node_stamp_cost.unwrap_or(propagation_cfg.stamp_cost);
+        // `OFFLINE-STAMP-COST-FROM-NODE-UNBOUNDED`: цену объявляет ЧУЖОЙ узел
+        // (`pn_announce::decode` берёт `u32` как есть), и до этой проверки её
+        // не ограничивало ничто. Выше 256 штамп не существует вовсе
+        // (`stamp::stamp_valid` ложен безусловно), а `generate_envelope_stamp`
+        // — `loop` без предела итераций: поток пула жёг бы ядро навсегда, и
+        // `node_loop` встал бы на его `.await`. Отменить `spawn_blocking`
+        // нельзя, поэтому лечится вход, а не вызов: выше потолка мы просто не
+        // заливаем, и caller скажет пользователю честный `Failed`.
+        if cost > crate::config::MAX_ACCEPTED_STAMP_COST {
+            warn!(
+                send_id = %item.send_id,
+                announced = cost,
+                max = crate::config::MAX_ACCEPTED_STAMP_COST,
+                "PKT-F10d G6: узел просит цену выше потолка — заливка не делается"
+            );
+            return false;
+        }
         if node_stamp_cost.is_some_and(|c| c != propagation_cfg.stamp_cost) {
             info!(
                 announced = cost,
@@ -11094,17 +11381,33 @@ async fn deliver_propagation_queue<T: Transport>(
     propagation_cfg: &crate::config::PropagationConfig,
     events_tx: &Option<EventSink>,
 ) -> bool {
-    let queued = match store.propagation_list_for_dest(&dest_hash) {
+    let cap = propagation_cfg.max_concurrent_deliveries;
+    // `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: читаем не всю очередь, а
+    // столько строк, сколько эта итерация вообще способна использовать:
+    // уже летящие (их снимет дедуп ниже) + свободные слоты потолка + ОДНА
+    // сверх — по ней и виден придержанный остаток, ради которого функция
+    // возвращает `bool`. Без ограничения тик добора (500 мс) поднимал в
+    // память и расшифровывал тела ВСЕЙ очереди адресата, а брал не больше
+    // `max_concurrent_deliveries` = 4.
+    //
+    // `cap == 0` — потолка нет, взять придётся всё: ограничивать нечем.
+    let fetch_limit = if cap == 0 {
+        0
+    } else {
+        in_flight.len().saturating_add(cap).saturating_add(1)
+    };
+    let queued = match store.propagation_list_for_dest_limited(&dest_hash, fetch_limit) {
         Ok(q) if !q.is_empty() => q,
         Ok(_) => return false,
         Err(e) => {
-            warn!(error = %e, "propagation_list_for_dest failed");
+            warn!(error = %e, "propagation_list_for_dest_limited failed");
             return false;
         }
     };
     info!(
         dest = %hex::encode(dest_hash),
         n = queued.len(),
+        limit = fetch_limit,
         "propagation delivery: recipient online, initiating Link+Resource per envelope"
     );
     // `PROP-DELIVERY-FANOUT-UNCAPPED`: одно множество на дедуп и на потолок.
@@ -11115,7 +11418,6 @@ async fn deliver_propagation_queue<T: Transport>(
     // Resource'ом, всё ещё стоит в `propagation_list_for_dest` — следующий
     // announce поднимал бы ему ВТОРОЙ Link. С потолком это стало бы вдвойне
     // дорого: дубль занимал бы слот, которого ждёт неотправленный конверт.
-    let cap = propagation_cfg.max_concurrent_deliveries;
     let mut deferred = 0u64;
     for entry in queued {
         if in_flight.contains(&entry.transient_id) {
@@ -11389,7 +11691,10 @@ async fn serve_sync_request<T: Transport>(
     path_table: &PathTable,
     transport: &T,
     gate: &crate::propagation::PropagationGate,
-    throttle: &crate::propagation::PropagationThrottle,
+    // `SYNC-REJECTS-DO-NOT-FEED-THROTTLE`: `&mut`, потому что это плечо
+    // счётчик не только читает, но и кормит — иначе единственный рычаг
+    // частоты у оператора на `/get` не действует вовсе.
+    throttle: &mut crate::propagation::PropagationThrottle,
     now: f64,
 ) {
     use crate::propagation_sync::{
@@ -11405,6 +11710,9 @@ async fn serve_sync_request<T: Transport>(
     let dir = session.role.tx_dir();
     let our_role = session.role;
     let payload = req.data.clone().unwrap_or_default();
+    // Личность нужна раньше разбора: неразбираемый payload — тоже отказ, и
+    // счётчик обязан увидеть его наравне с остальными.
+    let vi = link_registry.verified_identity(&link_id);
 
     let respond = |resp: SyncResponse| {
         crate::link_state::build_response_packet(link_id, &dk, dir, request_id, Some(resp.encode()))
@@ -11415,6 +11723,7 @@ async fn serve_sync_request<T: Transport>(
         Err(e) => {
             warn!(link_id = %hex::encode(link_id), error = %e,
                 "PKT-F10d G1: /get payload не разобран");
+            throttle.record_reject(vi, now);
             let op = SyncRequest::peek_op(&payload).unwrap_or(SyncOp::List);
             transport
                 .broadcast(respond(SyncResponse::error(op, SyncStatus::InvalidData)).to_bytes())
@@ -11425,7 +11734,8 @@ async fn serve_sync_request<T: Transport>(
 
     // `PROP-NO-ADMISSION-NO-THROTTLE`: затроттленной личности синк тоже
     // отвечает `0xF6` (тем же счётчиком, что кормят отказы заливки).
-    let vi = link_registry.verified_identity(&link_id);
+    // Сам отказ `Throttled` счётчик НЕ кормит: он не про новую попытку
+    // достучаться, а про уже вынесенный вердикт.
     if throttle.is_throttled(vi, now) {
         warn!(
             link_id = %hex::encode(link_id),
@@ -11445,6 +11755,7 @@ async fn serve_sync_request<T: Transport>(
             status = ?auth,
             "PKT-F10d G1: /get отклонён — владение адресом не доказано"
         );
+        throttle.record_reject(vi, now);
         transport
             .broadcast(respond(SyncResponse::error(parsed.op, auth)).to_bytes())
             .await;
@@ -11515,8 +11826,26 @@ async fn serve_sync_request<T: Transport>(
                 .await;
         }
         SyncOp::Want => {
+            // `PROP-SYNC-WANT-RESTARTS-BODIES`: зеркало фильтра из арма `List`,
+            // которого здесь не было. Хранимую строку сносит только proof, то
+            // есть конверт доступен неограниченно, а каждый повторный `want` на
+            // тот же `transient_id` заводил ЕЩЁ ОДНУ передачу под новым `rhash`:
+            // копия конверта и его bz2-поток в `self.outgoing` (капа там нет)
+            // живут до `TxTick::Failed`, то есть целый retry-цикл. Запрос на 16
+            // id весит ~92 Б и поднимал до 16 передач по ~1 МиБ.
+            let in_flight: std::collections::HashSet<Vec<u8>> = resource_links
+                .get(&link_id)
+                .map(|rctx| rctx.delivery_in_flight_ids().map(|t| t.to_vec()).collect())
+                .unwrap_or_default();
             let mut to_send: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
             for tid in &parsed.want {
+                if in_flight.contains(tid.as_slice()) {
+                    tracing::debug!(
+                        tid = %hex::encode(tid),
+                        "PKT-F10d G1: конверт уже летит по этому Link'у — повтор не заводим"
+                    );
+                    continue;
+                }
                 match store.propagation_get_for_dest(tid, &parsed.dest_hash) {
                     Ok(Some(envelope)) => to_send.push((tid.to_vec(), envelope)),
                     Ok(None) => tracing::debug!(
@@ -11889,9 +12218,14 @@ async fn ingest_secure_app_body<T: Transport>(
 
 /// MSGR-GROUP G-S1: если incoming channel-post содержит `rel_from`, и
 /// мы — owner соответствующего roster'а — re-fan'им post на остальных
-/// member'ов (кроме self и rel_from). Sender-verify уже сделан на стороне
-/// `emit_lxmf_or_apply_receipt` (source==owner_identity); здесь — только
-/// rel_from-membership check + transport.broadcast.
+/// member'ов (кроме self и rel_from).
+///
+/// `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: прежняя редакция этой шапки
+/// утверждала, что sender-verify уже сделан выше и здесь остаётся только
+/// membership-проверка. Первая половина неверна: наверх приходит `source_hash`
+/// подписавшего, а `rel_from` отправитель ставит сам
+/// (`min-lxmf/src/build.rs`), и функция их не сверяла — счёт `source_hash` в
+/// её теле был **0**. Сверка теперь здесь, и стоит она ДО fan-out'а.
 /// SYNC-фаза relay: подготовить список wire-bytes для broadcast. Store
 /// `!Send`, поэтому всё, что требует ссылку на него, делается до .await.
 #[allow(clippy::type_complexity)]
@@ -11901,6 +12235,14 @@ fn prepare_relay_packets(
     store: &min_store::Store,
     me: &PrivateIdentity,
 ) -> Vec<Vec<u8>> {
+    // Посылка сверки автора ниже: `source_hash` доказан подписью. У
+    // непроверенного исхода `LxmfOutcome::from_parsed` обнуляет и
+    // `channel_id`, и `relayed_from` (SEC-5), то есть сюда он сегодня не
+    // доходит вовсе, — но инвариант, на котором стоит атрибуция, называется
+    // здесь, а не в комментарии к соседнему модулю.
+    if !lxmf.verified {
+        return Vec::new();
+    }
     let Some(roster_id_hex) = lxmf.channel_id.as_deref() else {
         return Vec::new();
     };
@@ -11948,11 +12290,35 @@ fn prepare_relay_packets(
     };
     // rel_from обязан быть реальным member'ом (forge защита). Сверяем
     // 32B Ed25519 против Ed25519-половины member_identity ([32..64] core).
-    if !members
+    let Some(author_member) = members
         .iter()
-        .any(|m| m.member_identity.get(32..64) == Some(&rel_from_bytes[..]))
-    {
+        .find(|m| m.member_identity.get(32..64) == Some(&rel_from_bytes[..]))
+    else {
         warn!(roster = %roster_id_hex, "relay: rel_from ∉ members — drop");
+        return Vec::new();
+    };
+    // `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: проверка выше отвечает на вопрос
+    // «существует ли такой автор», а не «он ли это прислал» — и второй никто
+    // не задавал. Автора называет само сообщение, а подписал его тот, чей
+    // `source_hash` в wire'е; владелец же пересобирал пост СВОЕЙ подписью
+    // (`build_channel_post_relayed`) с чужой атрибуцией и рассылал всем
+    // членам. Значит любой член выдавал себя за любого другого, а модерация
+    // (`roster_is_blocked`) обходилась сменой заявленного автора.
+    //
+    // Адрес автора выводится из той же `member_identity`, по которой ниже
+    // строится адресация fan-out'а, — ни path_table, ни Store для сверки не
+    // нужны.
+    let author_delivery =
+        min_identity::PublicIdentity::from_hybrid_bytes(&author_member.member_identity)
+            .ok()
+            .and_then(|p| min_identity::Destination::single_input(&p, "lxmf", &["delivery"]).ok())
+            .map(|d| d.hash);
+    if author_delivery != Some(lxmf.source_hash) {
+        warn!(
+            roster = %roster_id_hex,
+            source = %hex::encode(lxmf.source_hash),
+            "relay: заявленный автор не подписывал это сообщение — drop"
+        );
         return Vec::new();
     }
     // A-S4-group-wire S3 (D4): owner-only модерация канала — если автор

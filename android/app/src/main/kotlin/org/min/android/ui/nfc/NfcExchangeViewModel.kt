@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,6 +99,31 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         },
         onOutcome = { outcome -> viewModelScope.launch { handle(outcome) } },
     )
+
+    /**
+     * `NFC-CARD-ARMED-SURVIVES-BACKGROUNDING-AND-APPLOCK`: единственным
+     * снятием режима «показать» было разрушение композиции экрана
+     * (`DisposableEffect(Unit).onDispose`), а бэкграундинг её не разрушает.
+     * Телефон под PIN-гейтом продолжал отдавать визитку скрытому ридеру.
+     *
+     * Наблюдаем тот же ON_STOP, что гасит DEK в [MinApp]: уход ВСЕГО процесса
+     * в фон (не transient-переход в picker/сканер, иначе обмен ломался бы на
+     * каждом системном диалоге). Держатель гасится и там — на случай, если
+     * VM уже нет; здесь дополнительно приводится в правду роль в UI.
+     */
+    private val backgroundObserver = object : DefaultLifecycleObserver {
+        override fun onStop(owner: LifecycleOwner) = stopShowing()
+    }
+
+    init {
+        ProcessLifecycleOwner.get().lifecycle.addObserver(backgroundObserver)
+    }
+
+    override fun onCleared() {
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(backgroundObserver)
+        MinCardHolder.disarm()
+        super.onCleared()
+    }
 
     /** Пересчитать доступность NFC — она меняется из системных настроек. */
     fun refreshAvailability() {

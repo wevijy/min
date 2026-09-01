@@ -125,10 +125,19 @@ pub fn ensure_relayable(wire: &[u8]) -> Result<(), OversizeError> {
     check(wire.len(), ORIGINATOR_WIRE_MAX)
 }
 
+/// Потолок уже отрелеенного (HEADER_2) пакета: [`MTU`] минус резерв под IFAC.
+///
+/// Отдельной константой, потому что у числа два потребителя с разными
+/// входами: [`ensure_within_mtu`] меряет готовый буфер, а релей обязан
+/// решить ДО сериализации (`min_node::relay::prepare_relayed_data`,
+/// `RELAY-DOES-NOT-CHECK-MTU`). Два места, считающие `MTU - IFAC_MIN_SIZE`
+/// каждое по-своему, разъехались бы молча.
+pub const RELAYED_WIRE_MAX: usize = MTU - IFAC_MIN_SIZE;
+
 /// Проверка для уже отрелеенного (HEADER_2) пакета: влезает ли он в [`MTU`]
 /// с резервом под IFAC.
 pub fn ensure_within_mtu(wire: &[u8]) -> Result<(), OversizeError> {
-    check(wire.len(), MTU - IFAC_MIN_SIZE)
+    check(wire.len(), RELAYED_WIRE_MAX)
 }
 
 fn check(len: usize, max: usize) -> Result<(), OversizeError> {

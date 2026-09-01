@@ -212,6 +212,60 @@ async fn member_re_anchoring_with_own_key_cannot_become_owner() {
     );
 }
 
+/// `WELCOME-DEDUP-MARKS-BEFORE-ANCHOR-CHECK`: член группы не может отменить
+/// вступление новичка, опередив владельца копией без якоря.
+///
+/// Отметка «эти байты уже видели» стояла ПЕРЕД тремя гейтами подлинности,
+/// поэтому Bob'у хватало прислать Carol те же `welcome_bytes` обычным
+/// `min:mls_welcome` от себя: его копию отбрасывал гейт «нет якоря», но байты
+/// уже были помечены на `WELCOME_DEDUP_TTL_MS` = 5 минут, и подлинная копия
+/// Alice, приехавшая следом, гасла молча.
+///
+/// Достижимость — не гипотеза: владелец рассылает один и тот же залп и
+/// новичку, и каждому члену, поэтому `welcome_bytes` лежат у Bob'а дословно —
+/// в этом весь смысл member-relay. Сцена [`scene`] это и строит.
+///
+/// Рука утверждает, что **исполнила оба перехода**: первый Welcome обязан
+/// быть отброшен (иначе она не дошла до дедупа), второй — принят.
+#[tokio::test]
+async fn member_racing_with_an_unanchored_copy_cannot_cancel_the_join() {
+    let mut s = scene();
+
+    // 1. Bob опережает владельца: те же байты, но без якоря.
+    let forged =
+        min_lxmf::build_mls_welcome(&s.bob, lxmf_dest(&s.carol), 5.0, &s.welcome_for_carol);
+    let bob_pub = s.bob.public();
+    let after_forged = carol_owner_after(&mut s, forged, &bob_pub).await;
+    assert!(
+        after_forged.is_none(),
+        "справка об исполнении: копия без якоря обязана быть отброшена, \
+         иначе рука не дошла до дедупа; получили {after_forged:?}"
+    );
+
+    // 2. Подлинный якорь владельца приезжает следом — теми же байтами.
+    let alice_sig = s
+        .alice
+        .sign(&welcome_owner_anchor_msg(&s.welcome_for_carol));
+    let genuine = min_lxmf::build_mls_welcome_owner_proxy_anchored(
+        &s.bob,
+        lxmf_dest(&s.carol),
+        5.0,
+        &s.welcome_for_carol,
+        &lxmf_dest(&s.alice),
+        &s.alice.public_hybrid_bytes(),
+        &alice_sig,
+    );
+    let bob_pub = s.bob.public();
+    let owner = carol_owner_after(&mut s, genuine, &bob_pub).await;
+
+    assert_eq!(
+        owner,
+        Some(lxmf_dest(&s.alice)),
+        "подлинный Welcome владельца обязан пройти после отброшенной копии; \
+         его отсутствие = член группы отменил вступление одним пакетом"
+    );
+}
+
 /// Контроль: подлинный якорь owner'а проходит и пишет ИМЕННО Alice.
 /// Без него первые два теста прошли бы и на «дропаем всё подряд».
 #[tokio::test]

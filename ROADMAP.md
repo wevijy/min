@@ -35,7 +35,11 @@ checked against it name by name instead of inferred.
 
 There is no git remote and no public repository yet, and that is a decision
 rather than an omission: the project goes public when its basic quality is
-something to stand behind.
+something to stand behind. **This paragraph owns that fact**; its discriminator
+is `git remote -v` (empty on 2026-09-01). The day it stops being empty, every
+document repeating it turns false at once, so the push checklist includes
+`grep -rn 'git remote\|no public repository\|CI will run' *.md docs/` and
+fixing what that lists — starting here.
 
 Honest limits as of today: no external audit, no published build, no field
 validation, and group traffic distinguishable from one-to-one traffic — by the
@@ -47,9 +51,9 @@ the discriminator and padding alone would never have closed it.
 ## Milestones
 
 **Sequencing decision (2026-08-19):** publication comes *after* basic quality
-confidence, not before it. There is deliberately no git remote yet and no
-public repository. Releasing a messenger whose users would immediately meet a
-known data-loss defect would cost more trust than an early launch could buy.
+confidence, not before it (the state of the remote itself is stated once,
+above). Releasing a messenger whose users would immediately meet a known
+data-loss defect would cost more trust than an early launch could buy.
 The gates that catch regressions run locally in the meantime.
 
 ### v0.1 — Acceptance on the bench

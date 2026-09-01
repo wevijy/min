@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -16,12 +17,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.min.android.IdentityDek
 import org.min.android.MainActivity
 import org.min.android.MinApp
@@ -49,14 +55,30 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
     var isSet by remember { mutableStateOf(session.isSet()) }
     var showSet by remember { mutableStateOf(false) }
     var showLogout by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     fun persist(password: String) {
-        // Узел запущен (мы в Settings, requires=false) ⇒ DEK доступен.
-        val dek = IdentityDek.load(ctx) ?: return
-        val blob = recoveryWrapDek(dek, password)
-        session.persistPassword(Base64.encodeToString(blob, Base64.NO_WRAP))
-        isSet = true
-        showSet = false
+        // `RECOVERY-PASSWORD-KDF-ON-MAIN-THREAD`: тут синхронно шли открытие
+        // Keystore (GCM-unwrap DEK) и Argon2id `m=19456 KiB, t=2, p=1`
+        // (`crates/min-crypto/src/recovery.rs`) — прямо на UI-потоке. Зеркальный
+        // путь проверки того же пароля (`RecoveryGateScreen`) давно делает это
+        // в `Dispatchers.IO`: правильная форма проекту известна и была
+        // применена в одном сайте из двух.
+        if (busy) return
+        busy = true
+        scope.launch {
+            val blob = withContext(Dispatchers.IO) {
+                // Узел запущен (мы в Settings, requires=false) ⇒ DEK доступен.
+                val dek = IdentityDek.load(ctx) ?: return@withContext null
+                recoveryWrapDek(dek, password)
+            }
+            busy = false
+            if (blob == null) return@launch
+            session.persistPassword(Base64.encodeToString(blob, Base64.NO_WRAP))
+            isSet = true
+            showSet = false
+        }
     }
 
     Column(
@@ -187,5 +209,9 @@ private fun PasswordField(value: String, onChange: (String) -> Unit, label: Stri
         label = { Text(label) },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
+        // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: маскировка меняет только
+        // отрисовку. Отключить обучение и подсказки стороннюю клавиатуру просит
+        // `TYPE_TEXT_VARIATION_PASSWORD`, а его выставляет keyboardType.
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
     )
 }

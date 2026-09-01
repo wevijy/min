@@ -12,7 +12,7 @@ use min_node::config::{Config, TransportMode};
 use min_node::NodeEvent;
 use min_sim::{
     spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, PairSelection, RateScaling, Scenario,
-    SpawnArgs, Topology, Workload,
+    SpawnArgs, Topology, TraceEvent, TraceRecord, Workload,
 };
 
 /// Быстрый announce (1s) — та же ускоренная конвергенция, что в
@@ -549,14 +549,117 @@ async fn schedule_offline_online_cycles_announce_flow() {
     run.shutdown().await;
 }
 
-/// Детерминизм, две гарантии S1b (Clock-инъекция в node.rs):
+/// Длительность окна отправок determinism-сцены, мс.
+const DET_DURATION_MS: u64 = 20_000;
+/// Период отправок determinism-сцены, мс.
+const DET_PERIOD_MS: u64 = 1_000;
+/// Разброс `transport.bytes_on_wire` между двумя loss-free прогонами, который
+/// прибор признаёт нормой. Замер 2026-08-31 (девять прогонов, seed 7) даёт
+/// 0.99%; порог взят с пятикратным запасом — он сторожит ПОТЕРЮ СРАВНИМОСТИ
+/// прогонов, а не дрожание. Равенством его заменить нельзя: полный
+/// byte-детерминизм закрыт `SIM-DET-RNG` (OsRng в крипто-пути — red-line, и
+/// порядок итерации `HashMap` в min-node).
+const BYTES_ON_WIRE_SPREAD_CEIL: f64 = 0.05;
+
+/// Факты одного прогона determinism-сцены — разложенные по тому, что прибор
+/// закрепляет, и что не закрепляет.
+struct DetFacts {
+    /// e2e-`sent`. **Арифметика расписания**, см. шаг 1 теста.
+    sent: u64,
+    delivered: u64,
+    /// План отправок: `(отправитель, адресат)` в порядке команд. Единственная
+    /// величина сцены, которую выбирает workload-RNG, — на ней и проверяется
+    /// детерминизм.
+    plan: Vec<(u32, u32)>,
+    /// Транспортный слой: НЕ закреплён, сторожится полосой.
+    bytes_on_wire: u64,
+}
+
+/// Один прогон mesh-4 с заданным seed'ом и потерями; план отправок снимается
+/// с трейса, а не выводится — иначе рука утверждала бы про путь, который не
+/// исполняла.
+async fn determinism_run(seed: u64, loss_p: f64) -> DetFacts {
+    // S1b-телеметрия: sum(node_metrics.rx) обязан сходиться с e2e delivered
+    // (rx инкрементится на LxmfReceived — все workload-LXMF маркированы,
+    // дублей на wired-линке нет).
+    let scenario = Scenario {
+        seed,
+        nodes: 4,
+        topology: Topology::FullMesh,
+        default_link: LinkModel {
+            loss: LossModel::Uniform { p: loss_p },
+            ..wired_link()
+        },
+        link_overrides: Vec::new(),
+        schedule: Vec::new(),
+        medium: None,
+        propagation: None,
+        known_peers: Vec::new(),
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: DET_DURATION_MS,
+        workload: Workload::Uniform {
+            warmup_ms: 10_000,
+            period_ms: DET_PERIOD_MS,
+            payload_bytes: 64,
+            pairs: PairSelection::RandomPairs,
+            rate: RateScaling::PerNetwork,
+        },
+    };
+    let config_fn = |_: NodeId| fast_announce();
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn mesh-4");
+    let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
+    run.set_trace(trace_tx);
+    run.run().await.expect("workload run");
+    let report = run.shutdown().await;
+    let e2e = report.e2e.expect("e2e");
+    let rx_sum: u64 = report.node_metrics.iter().map(|m| m.rx).sum();
+    assert_eq!(
+        rx_sum, e2e.delivered,
+        "телеметрия узлов расходится с e2e-отчётом"
+    );
+
+    let mut plan = Vec::new();
+    while let Ok(record) = trace_rx.try_recv() {
+        if let TraceEvent::LxmfSent { node, to, .. } = record.event {
+            plan.push((node, to));
+        }
+    }
+    DetFacts {
+        sent: e2e.sent,
+        delivered: e2e.delivered,
+        plan,
+        bytes_on_wire: report.transport.bytes_on_wire,
+    }
+}
+
+/// Детерминизм прибора: что закреплено — и, отдельно, что НЕ закреплено.
 ///
-/// 1. **Под loss:** `sent` идентичен между прогонами — workload-RNG и
-///    SimNet-RNG детерминированы, расписание отправок едет по виртуальным
-///    часам.
-/// 2. **Без loss:** исход полностью детерминирован — `delivered == sent`
-///    в обоих прогонах. До S1b это флейкало даже без потерь: secure-establish
-///    TTL / watchdog'и меряли РЕАЛЬНОЕ время под paused-runtime.
+/// **`SIM-SENT-IS-ARITHMETIC-NOT-EVIDENCE`.** Прежняя редакция закрепляла
+/// «один seed ⇒ идентичный `sent` под loss». Это тождество, а не
+/// свидетельство: `sent` инкрементируется ровно раз за итерацию цикла с
+/// фиксированным `period_ms` (`harness.rs`, `run_uniform`), то есть
+/// `sent = duration_ms / period_ms` при ЛЮБОМ RNG — RNG выбирает, КТО шлёт,
+/// а не СКОЛЬКО. Контрфакт «заменить `seed_from_u64` на `from_entropy`»
+/// оставил бы тот assert зелёным, то есть рука не исполняла заявленный путь.
+/// Здесь арифметика названа арифметикой (шаг 1), детерминизм проверяется на
+/// величине, которую RNG действительно выбирает — на ПЛАНЕ отправок (шаг 2),
+/// а шаг 3 — положительный контроль: другой seed обязан дать другой план,
+/// иначе шаг 2 сторожит пустоту.
+///
+/// **`SIM-LOSS-FREE-RUNS-ARE-NOT-IDENTICAL`.** Прежняя редакция утверждала
+/// «loss-free ⇒ прогоны идентичны целиком», сравнивая при этом пару
+/// `(sent, delivered)`, обе половины которой на loss-free сцене приколочены.
+/// Замер 2026-08-31: девять прогонов (`tcp_lan`, `loss_p = 0.0`, full_mesh 4,
+/// seed 7) дают одинаковые `sent`/`delivered`/`lost`/`p50`/`p95`, но
+/// `transport.bytes_on_wire` — ДВА разных значения (509429 ×7, 514490 ×2,
+/// разброс 0.99%), а `transport.delivered` — 1613/1616. Поэтому шаг 4
+/// закрепляет ровно то, что держится, а байты сторожит полосой
+/// [`BYTES_ON_WIRE_SPREAD_CEIL`].
 ///
 /// **SIM-FIND-2 (2026-07-13):** `delivered` ПОД LOSS двумя прогонами НЕ
 /// совпадает (наблюдалось 16 vs 9 при p=0.1) и это НЕ часы: остаточная
@@ -566,64 +669,70 @@ async fn schedule_offline_online_cycles_announce_flow() {
 /// пакетам. Полный byte-детерминизм под loss = отдельный carry (SIM-DET-RNG,
 /// CONTINUITY SIM-1), НЕ гарантия S1b.
 #[tokio::test(start_paused = true)]
-async fn same_seed_same_counts() {
-    async fn one_run(loss_p: f64) -> (u64, u64) {
-        // S1b-телеметрия: sum(node_metrics.rx) обязан сходиться с e2e
-        // delivered (rx инкрементится на LxmfReceived — все workload-LXMF
-        // маркированы, дублей на wired-линке нет).
-        let scenario = Scenario {
-            seed: 42,
-            nodes: 4,
-            topology: Topology::FullMesh,
-            default_link: LinkModel {
-                loss: LossModel::Uniform { p: loss_p },
-                ..wired_link()
-            },
-            link_overrides: Vec::new(),
-            schedule: Vec::new(),
-            medium: None,
-            propagation: None,
-            known_peers: Vec::new(),
-            clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
-            delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
-            duration_ms: 20_000,
-            workload: Workload::Uniform {
-                warmup_ms: 10_000,
-                period_ms: 1_000,
-                payload_bytes: 64,
-                pairs: PairSelection::RandomPairs,
-                rate: RateScaling::PerNetwork,
-            },
-        };
-        let config_fn = |_: NodeId| fast_announce();
-        let mut run = spawn_scenario(SpawnArgs {
-            scenario: &scenario,
-            config_fn: &config_fn,
-        })
-        .expect("spawn mesh-4");
-        run.run().await.expect("workload run");
-        let report = run.shutdown().await;
-        let e2e = report.e2e.expect("e2e");
-        let rx_sum: u64 = report.node_metrics.iter().map(|m| m.rx).sum();
-        assert_eq!(
-            rx_sum, e2e.delivered,
-            "телеметрия узлов расходится с e2e-отчётом"
-        );
-        (e2e.sent, e2e.delivered)
-    }
+async fn same_seed_same_send_plan() {
+    const SEED: u64 = 42;
+    /// Второй seed для положительного контроля — любой другой.
+    const OTHER_SEED: u64 = 43;
+    let expected_sent = DET_DURATION_MS / DET_PERIOD_MS;
 
-    // (1) lossy: план отправок детерминирован.
-    let first = one_run(0.1).await;
-    let second = one_run(0.1).await;
-    assert_eq!(first.0, second.0, "один seed ⇒ идентичный sent под loss");
-
-    // (2) loss-free: полный детерминизм исхода (все таймеры виртуальны).
-    let clean_a = one_run(0.0).await;
-    let clean_b = one_run(0.0).await;
+    // Шаг 1: `sent` — арифметика расписания. Названа явно, чтобы её равенство
+    // между прогонами больше не читалось как свидетельство о RNG.
+    let lossy_a = determinism_run(SEED, 0.1).await;
     assert_eq!(
-        clean_a,
-        (clean_a.0, clean_a.0),
+        lossy_a.sent, expected_sent,
+        "sent обязан равняться duration_ms/period_ms — если это перестало \
+         быть тождеством, значит расписание отправок больше не метроном, и \
+         шаг 2 надо перечитывать"
+    );
+
+    // Шаг 2: под loss детерминирован ПЛАН отправок. Справка об исполнении —
+    // непустой план ровно на `sent` записей: пустой трейс дал бы зелёное
+    // сравнение двух пустых векторов.
+    let lossy_b = determinism_run(SEED, 0.1).await;
+    assert_eq!(
+        lossy_a.plan.len() as u64,
+        expected_sent,
+        "трейс не увидел заявленных отправок — рука не прошла путь"
+    );
+    assert_eq!(lossy_b.sent, expected_sent);
+    assert_eq!(
+        lossy_a.plan, lossy_b.plan,
+        "один seed ⇒ один план отправок (workload-RNG сидирован seed'ом \
+         сцены через WORKLOAD_SEED_SALT)"
+    );
+
+    // Шаг 3: положительный контроль. Без него шаг 2 зеленел бы и на
+    // несидированном RNG, если бы план оказался вырожденным.
+    let lossy_other = determinism_run(OTHER_SEED, 0.1).await;
+    assert_ne!(
+        lossy_a.plan, lossy_other.plan,
+        "другой seed обязан дать другой план: если планы совпали, workload-RNG \
+         не участвует в выборе пар и шаг 2 сторожит пустоту"
+    );
+
+    // Шаг 4: loss-free. Закреплено — `sent`, доставка и план; НЕ закреплены
+    // байты на проводе и число транспортных передач.
+    let clean_a = determinism_run(SEED, 0.0).await;
+    let clean_b = determinism_run(SEED, 0.0).await;
+    assert_eq!(
+        clean_a.delivered, clean_a.sent,
         "loss-free ⇒ delivered == sent (нет establish-timeout по real-clock)"
     );
-    assert_eq!(clean_a, clean_b, "loss-free ⇒ прогоны идентичны целиком");
+    assert_eq!(
+        (clean_a.sent, clean_a.delivered),
+        (clean_b.sent, clean_b.delivered),
+        "loss-free ⇒ sent и доставка стабильны"
+    );
+    assert_eq!(clean_a.plan, clean_b.plan, "loss-free ⇒ план стабилен");
+    let spread = (clean_a.bytes_on_wire as f64 - clean_b.bytes_on_wire as f64).abs()
+        / clean_a.bytes_on_wire.max(1) as f64;
+    assert!(
+        spread <= BYTES_ON_WIRE_SPREAD_CEIL,
+        "разброс bytes_on_wire {spread:.4} превысил полосу \
+         {BYTES_ON_WIRE_SPREAD_CEIL}: {} против {} — равенства прибор не \
+         обещает (SIM-DET-RNG), но такой разъезд означает потерю сравнимости \
+         прогонов",
+        clean_a.bytes_on_wire,
+        clean_b.bytes_on_wire
+    );
 }

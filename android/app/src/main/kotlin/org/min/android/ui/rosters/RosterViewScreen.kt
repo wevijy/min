@@ -207,9 +207,21 @@ fun RosterViewScreen(
                     app.nodeApi.rosterMembers(activeIdentity, rosterIdHex)
                 }
             },
-            // G-S2: только owner может remove'ить members (UI-gate; Rust
-            // не enforce'ит — для full enforcement нужно wire-сигналом
-            // удаления уведомить removed-peer'а, что carry).
+            // `ROSTER-REMOVE-UI-COMMENT-STALE`: прежняя редакция говорила
+            // «Rust не enforce'ит, нужен wire-сигнал removed-peer'у — carry».
+            // Оба утверждения устарели. Wire-сигнал есть
+            // (`min_lxmf::RosterRemoveRef`), а приёмник
+            // `apply_incoming_roster_remove`
+            // (`crates/min-node/src/node.rs:2286`) резолвит роль отправителя
+            // (`roster_actor_role`, owner-пин либо роль его строки; неопознан
+            // ⇒ drop) и гоняет её через ту же матрицу, что и группы:
+            // `roles::can(actor, Action::Kick, target, …)` — `node.rs:2352`.
+            // Не вправе ⇒ `warn!` + drop. Так что enforcement на проводе есть,
+            // и этот gate ему не замена.
+            // Замеченное расхождение (НЕ трогаем здесь — это поведение, не
+            // комментарий): UI строже провода. `roles::can` разрешает `Kick`
+            // и админу, а здесь исключать может только OWNER, — то есть админ
+            // видит запрет в интерфейсе, хотя его remove чужой узел бы принял.
             canRemove = (myRole == FfiRosterRole.OWNER),
             blockedProvider = {
                 withContext(Dispatchers.IO) {

@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.min.android.di.AppContainer
+import org.min.android.nfc.MinCardHolder
 import org.min.android.service.MinService
 import timber.log.Timber
 import uniffi.min_ffi.NodeApi
@@ -49,6 +50,14 @@ class MinApp : Application() {
             object : DefaultLifecycleObserver {
                 override fun onStop(owner: LifecycleOwner) {
                     AppContainer.lock()
+                    // `NFC-CARD-ARMED-SURVIVES-BACKGROUNDING-AND-APPLOCK`:
+                    // держатель визитки — process-global, а снимался только
+                    // разрушением композиции NFC-экрана. Приложение могло
+                    // стоять под PIN-гейтом и одновременно отдавать визитку
+                    // скрытому ридеру, связывая адрес с физическим присутствием
+                    // (докблок `MinCardHolder`). Уход процесса в фон — тот же
+                    // момент, что и relock, значит и снятие здесь же.
+                    MinCardHolder.disarm()
                     // SEC-9: ВСЕГДА зовём lockDek при backgrounding — обнуляет
                     // heap-копию DEK в Rust + сигналит live node_loop'у обнулить
                     // Store.dek (reactive путь после этого получит Err(Locked) и
@@ -60,6 +69,16 @@ class MinApp : Application() {
                 }
             },
         )
+        // `VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE`: плеер больше не пишет тело
+        // на диск, но у уже установленных копий в кэше лежат файлы прежних
+        // сессий — их надо снести один раз, иначе фикс не касается тех, у кого
+        // дефект и сработал.
+        sec9Scope.launch {
+            runCatching {
+                cacheDir.listFiles { f -> f.isFile && f.name.startsWith("voice_") }
+                    ?.forEach { it.delete() }
+            }
+        }
         // FGS только когда есть что гонять: до онбординга / без identity узла
         // нет — не показываем idle-нотификацию и не создаём Service впустую.
         // После онбординга Service поднимает MainActivity.onOnboardingComplete().

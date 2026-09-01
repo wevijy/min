@@ -4,6 +4,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
@@ -30,10 +31,37 @@ import javax.crypto.SecretKey
 private const val KEYSTORE = "AndroidKeyStore"
 
 /**
+ * `UI-EVENT-REDUCE-BLOCKS-MAIN-ON-KEYSTORE`: кэш handle'ов по alias.
+ *
+ * Каждый seal/unseal открывал `AndroidKeyStore` заново
+ * (`KeyStore.getInstance(...).load(null)` + `getEntry`), а редьюсер событий
+ * делает их пачками на главном потоке: `refreshGroups` — 3 на группу и
+ * зовётся из reduce с шести сайтов, `nameFor()` — до двух на входящее
+ * сообщение, входящий announce — ещё пара. `SecretKey` из
+ * `AndroidKeyStore` — не сам ключ, а ссылка на него в TEE: материал наружу
+ * не выходит, кэшируется только handle.
+ */
+private val masterKeyCache = ConcurrentHashMap<String, SecretKey>()
+
+/**
  * Вернуть существующий или создать новый AES-256-GCM `SecretKey`
  * для `alias` в `AndroidKeyStore`. Идемпотентно по alias.
  */
-internal fun getOrCreateKeystoreMasterKey(alias: String): SecretKey {
+internal fun getOrCreateKeystoreMasterKey(alias: String): SecretKey =
+    cachedMasterKey(alias, ::loadOrCreateKeystoreMasterKey)
+
+/**
+ * Шов кэша: [load] зовётся не более одного раза на alias. Отдельной функцией,
+ * потому что `AndroidKeyStore` в plain-JVM недоступен, а «сколько раз мы
+ * полезли в хранилище» — ровно то, что здесь чинится, и проверить это надо.
+ */
+internal fun cachedMasterKey(alias: String, load: (String) -> SecretKey): SecretKey =
+    // `computeIfAbsent`, а не `getOrPut`: второй — это get-затем-put, и на гонке
+    // (редьюсер + композиция читают запечатанное с разных потоков) загрузчик
+    // отработал бы дважды, вернув двум вызывающим разные handle'ы.
+    masterKeyCache.computeIfAbsent(alias) { load(it) }
+
+private fun loadOrCreateKeystoreMasterKey(alias: String): SecretKey {
     val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
     (ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
     val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)

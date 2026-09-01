@@ -449,12 +449,46 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (28, include_str!("migrations/0028_outbox_waiting_peer.sql")),
 ];
 
+/// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым
+/// текстом, а `Connection::open` создаёт файл по umask (обычно `0644`).
+/// SQLite копирует режим основного файла на `-journal`-сайдкар, поэтому
+/// одного `chmod` на `messages.db` достаточно.
+#[cfg(unix)]
+const DB_FILE_MODE: u32 = 0o600;
+
+/// `CLI-STORE-DIR-AND-DB-WORLD-READABLE`: выставить `messages.db` права
+/// `0600` сразу после создания/открытия. Делается ЗДЕСЬ, а не у каждого
+/// вызывающего: файл создаёт `Store::open`, и любой обходной путь
+/// (`min-cli`, `min-node`, FFI) иначе получал бы world-readable БД.
+#[cfg(unix)]
+fn harden_db_file_mode(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    // `:memory:` (и прочие не-файловые имена SQLite) файла не имеют —
+    // тогда и прав нет; молча пропускаем.
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(());
+    };
+    let mut perms = meta.permissions();
+    if perms.mode() & 0o777 != DB_FILE_MODE {
+        perms.set_mode(DB_FILE_MODE);
+        std::fs::set_permissions(path, perms)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn harden_db_file_mode(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
 impl Store {
     /// Открыть/создать БД по пути, прогнать миграции. `dek=Some` →
     /// чувствительные BLOB-колонки sealed at-rest (тот же device-DEK, что
     /// identity, разный HKDF-домен); `None` → legacy plaintext.
     pub fn open(path: impl AsRef<Path>, dek: Option<[u8; 32]>) -> Result<Self> {
+        let path = path.as_ref();
         let conn = Connection::open(path)?;
+        harden_db_file_mode(path)?;
         Self::configure(&conn)?;
         let mut store = Self {
             conn,
@@ -553,7 +587,39 @@ impl Store {
         Ok(())
     }
 
+    /// Чисто читающая проверка «мигрировать нечего»: `schema_version` уже на
+    /// `LATEST_SCHEMA_VERSION` И `PRAGMA user_version` её зеркалит.
+    /// Отсутствие таблицы (свежая БД) читается как версия 0.
+    fn schema_is_up_to_date(&self) -> Result<bool> {
+        let latest = MIGRATIONS.last().map_or(0, |&(v, _)| v);
+        let current: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if current != latest {
+            return Ok(false);
+        }
+        let user_version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+        Ok(user_version == latest)
+    }
+
     fn migrate(&mut self) -> Result<()> {
+        // `FFI-STORE-OPEN-IS-A-WRITE-TX`: `Store::open` зовёт `migrate()`
+        // безусловно, а тот безусловно писал `PRAGMA user_version` и
+        // коммитил ⇒ ЛЮБОЕ открытие БД было записью и требовало
+        // RESERVED-lock. При `journal_mode = DELETE` чисто читающий
+        // UI-вызов (`roster_posts`, `history`, `pq_bindings`) падал с
+        // `SQLITE_BUSY`, стоило узлу держать транзакцию входящих.
+        // Схема свежая ⇒ писать нечего, транзакцию не открываем вовсе.
+        if self.schema_is_up_to_date()? {
+            return Ok(());
+        }
         let tx = self.conn.transaction()?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY);",
@@ -1301,6 +1367,125 @@ mod tests {
             s.mls_state_find_by_marker(9, &[0x77; mls_state::MLS_FINGERPRINT_LEN])
                 .unwrap(),
             Some(OLD_PK.to_vec())
+        );
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// `FFI-STORE-OPEN-IS-A-WRITE-TX`: открытие БД с уже актуальной схемой
+    /// не имеет права брать write-lock. Прибор — второе соединение,
+    /// удерживающее RESERVED (`BEGIN IMMEDIATE`): до фикса `migrate()`
+    /// безусловно писал `PRAGMA user_version` и открытие висело весь
+    /// `busy_timeout` (5000 мс), а затем падало `SQLITE_BUSY`.
+    #[test]
+    fn open_on_current_schema_takes_no_write_lock() {
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        // Первое открытие создаёт схему (запись здесь законна).
+        drop(Store::open(&tmp, None).expect("create"));
+
+        let writer = Connection::open(&tmp).unwrap();
+        writer.execute_batch("PRAGMA busy_timeout = 0;").unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE;").unwrap(); // RESERVED-lock
+
+        let t0 = std::time::Instant::now();
+        let opened = Store::open(&tmp, None);
+        let waited = t0.elapsed();
+
+        writer.execute_batch("ROLLBACK;").unwrap();
+        drop(writer);
+
+        assert!(
+            opened.is_ok(),
+            "открытие при чужом write-lock'е обязано пройти, got {:?}",
+            opened.err()
+        );
+        assert!(
+            waited < std::time::Duration::from_millis(500),
+            "открытие ждало write-lock: {waited:?} (busy_timeout = 5000 мс)"
+        );
+        // Справка об исполнении: схема на месте, а не «открылось пустое».
+        let store = opened.unwrap();
+        let v: i64 = store
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
+        drop(store);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Быстрый путь не имеет права проглотить настоящую миграцию: БД с
+    /// отставшей `user_version` при полном `schema_version` чинится.
+    #[test]
+    fn stale_user_version_is_still_repaired_on_open() {
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        drop(Store::open(&tmp, None).expect("create"));
+
+        let conn = Connection::open(&tmp).unwrap();
+        conn.pragma_update(None, "user_version", 0i64).unwrap();
+        drop(conn);
+
+        let store = Store::open(&tmp, None).expect("reopen");
+        let uv: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            uv, LATEST_SCHEMA_VERSION,
+            "быстрый путь пропустил восстановление user_version"
+        );
+        drop(store);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// `CLI-STORE-DIR-AND-DB-WORLD-READABLE` (половина «файл БД»):
+    /// `Connection::open` создаёт файл по umask — обычно `0644`, то есть
+    /// тела сообщений при `dek=None` читает кто угодно на машине.
+    #[cfg(unix)]
+    #[test]
+    fn created_db_file_is_not_world_readable() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+
+        let store = Store::open(&tmp, None).expect("open");
+        // Справка об исполнении: файл действительно создан этим вызовом.
+        assert!(tmp.exists(), "БД не создана — сцена не та");
+        let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "режим БД {mode:o}, ожидалось 600");
+
+        // Второе открытие уже существующего файла режим не роняет.
+        drop(store);
+        let _ = Store::open(&tmp, None).expect("reopen");
+        let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "переоткрытие сбросило режим: {mode:o}");
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Контрфакт режима: чужие `0644`, выставленные до нас, чинятся.
+    #[cfg(unix)]
+    #[test]
+    fn preexisting_world_readable_db_is_hardened_on_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        drop(Store::open(&tmp, None).expect("create"));
+
+        let mut perms = std::fs::metadata(&tmp).unwrap().permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&tmp, perms).unwrap();
+        assert_eq!(
+            std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
+            0o644,
+            "сцена: файл действительно стал world-readable"
+        );
+
+        let _ = Store::open(&tmp, None).expect("reopen");
+        assert_eq!(
+            std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
+            0o600
         );
         let _ = std::fs::remove_file(&tmp);
     }

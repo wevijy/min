@@ -26,7 +26,8 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, trace, warn};
 
 use super::group::{
-    descope_link_local, peering_hash, unicast_discovery_port, PEERING_HASH_LEN, PEER_JOB_INTERVAL,
+    descope_link_local, is_link_neighbour_source, peering_hash, scope_matches_interface,
+    unicast_discovery_port, PEERING_HASH_LEN, PEER_JOB_INTERVAL,
 };
 use super::iface::{spawn_address_refresh, InterfaceLabel};
 
@@ -234,6 +235,7 @@ async fn recv_loop(
     sock: Arc<UdpSocket>,
     group_id: Vec<u8>,
     own_link_local: watch::Receiver<Ipv6Addr>,
+    own_ifindex: watch::Receiver<u32>,
     tx: mpsc::Sender<DiscoveryEvent>,
 ) {
     let mut buf = [0u8; 128];
@@ -251,6 +253,27 @@ async fn recv_loop(
         };
 
         let sender_addr = *src_v6.ip();
+
+        // `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`: сокет слушает `[::]` (причина
+        // — в `build_unicast_socket`: наш link-local меняется под нами, и
+        // сокет, прибитый к адресу, оглох бы молча), поэтому граница сегмента
+        // живёт ЗДЕСЬ. Эталон получает её от bind'а
+        // (`AutoInterface.py:292-296`, `:268-269`), мы — от источника.
+        //
+        // Гейт стоит ПЕРЕД self-echo намеренно: «эхо» с чужого интерфейса —
+        // это не наше эхо, а чужая датаграмма с нашим адресом источника, и
+        // кормить ею детектор несущей нельзя.
+        if !is_link_neighbour_source(sender_addr)
+            || !scope_matches_interface(sender_addr, src_v6.scope_id(), *own_ifindex.borrow())
+        {
+            trace!(
+                %sender_addr,
+                scope_id = src_v6.scope_id(),
+                own_ifindex = *own_ifindex.borrow(),
+                "drop: источник не сосед по нашему L2"
+            );
+            continue;
+        }
 
         // Self-echo: ядро отдаёт нам обратно наш же multicast, потому что
         // IPV6_MULTICAST_LOOP=1. Сверяемся с ТЕКУЩИМ адресом (п.3): со старым
@@ -314,6 +337,7 @@ fn spawn_mcast_leg(
     sock: Arc<UdpSocket>,
     cfg: &DiscoveryConfig,
     own_addr: watch::Receiver<Ipv6Addr>,
+    own_ifindex: watch::Receiver<u32>,
     tx: mpsc::Sender<DiscoveryEvent>,
 ) -> McastLeg {
     let announce = tokio::spawn(announce_loop(
@@ -323,7 +347,13 @@ fn spawn_mcast_leg(
         own_addr.clone(),
         cfg.announce_interval,
     ));
-    let recv = tokio::spawn(recv_loop(sock, cfg.group_id.clone(), own_addr, tx));
+    let recv = tokio::spawn(recv_loop(
+        sock,
+        cfg.group_id.clone(),
+        own_addr,
+        own_ifindex,
+        tx,
+    ));
     McastLeg { announce, recv }
 }
 
@@ -360,7 +390,13 @@ async fn rebuild_mcast_leg_on_ifindex_change(
                 // немоты, и он обязан быть виден.
                 let previous = std::mem::replace(
                     &mut leg,
-                    spawn_mcast_leg(Arc::new(sock), &cfg, own_addr.clone(), tx.clone()),
+                    spawn_mcast_leg(
+                        Arc::new(sock),
+                        &cfg,
+                        own_addr.clone(),
+                        ifindex_rx.clone(),
+                        tx.clone(),
+                    ),
                 );
                 drop(previous);
                 info!(
@@ -404,10 +440,16 @@ pub fn start(cfg: DiscoveryConfig, label: Arc<InterfaceLabel>) -> io::Result<Dis
         label,
     );
 
-    let leg = spawn_mcast_leg(Arc::clone(&sock), &cfg, own_addr.clone(), tx.clone());
+    let leg = spawn_mcast_leg(
+        Arc::clone(&sock),
+        &cfg,
+        own_addr.clone(),
+        own_ifindex.clone(),
+        tx.clone(),
+    );
     let mcast_leg_task = tokio::spawn(rebuild_mcast_leg_on_ifindex_change(
         cfg.clone(),
-        own_ifindex,
+        own_ifindex.clone(),
         own_addr.clone(),
         tx.clone(),
         leg,
@@ -419,7 +461,7 @@ pub fn start(cfg: DiscoveryConfig, label: Arc<InterfaceLabel>) -> io::Result<Dis
     let unicast_recv_task = {
         let group_id = cfg.group_id.clone();
         let own = own_addr.clone();
-        tokio::spawn(recv_loop(unicast_sock, group_id, own, tx))
+        tokio::spawn(recv_loop(unicast_sock, group_id, own, own_ifindex, tx))
     };
 
     Ok(DiscoveryHandle {
@@ -651,7 +693,8 @@ mod tests {
         let (_addr_tx, addr_rx) = watch::channel("fe80::dead".parse::<Ipv6Addr>().unwrap());
         let (tx, mut rx) = mpsc::channel(4);
         let group_id = super::super::group::DEFAULT_GROUP_ID.to_vec();
-        let task = tokio::spawn(recv_loop(listener, group_id, addr_rx, tx));
+        let (_index_tx, index_rx) = watch::channel(0u32);
+        let task = tokio::spawn(recv_loop(listener, group_id, addr_rx, index_rx, tx));
 
         // Токен нашего собственного адреса — то, что шлёт и анонс, и реверс.
         let loopback: Ipv6Addr = "::1".parse().unwrap();

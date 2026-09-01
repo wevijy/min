@@ -550,6 +550,24 @@ pub fn ingest_propagation_envelope(
         return IngestOutcome::Rejected(UploadReject::NotAdmitted);
     }
 
+    // `PROP-ENVELOPE-SINGLE-PACKET-SKIPS-REPLAY-GATE`: дедуп — РАНЬШЕ оплаты.
+    // Повтор уже принятого конверта отличим одним SHA-256 по его байтам и
+    // одним индексным `SELECT`'ом, тогда как проверка штампа стоит целый
+    // workblock (`ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: 2.78 мс на
+    // 90 байтах). Порядок ничего не пропускает: в очереди лежит только то,
+    // что уже прошло оплату, поэтому «дубль» здесь не может оказаться
+    // неоплаченным конвертом, а неоплаченный — дублем.
+    let hash = Sha256::digest(envelope_bytes);
+    let mut tid = [0u8; 16];
+    tid.copy_from_slice(&hash[..16]);
+    match store.propagation_contains(&tid) {
+        Ok(true) => return IngestOutcome::Duplicate,
+        Ok(false) => {}
+        // Спросить не смогли — не выдаём догадку за факт: идём общим путём,
+        // где ту же строку поймает `INSERT OR IGNORE`.
+        Err(e) => tracing::warn!(error = %e, "propagation_contains до оплаты сорвался"),
+    }
+
     // Оплата требуется, только если оператор не впустил этого загружающего.
     let must_pay = policy.enforce_stamps && !policy.uploader_allowed_unstamped;
     if must_pay && !crate::stamp::validate_envelope_stamp(envelope_bytes, policy.stamp_cost) {
@@ -562,9 +580,6 @@ pub fn ingest_propagation_envelope(
         return IngestOutcome::Rejected(UploadReject::InvalidStamp);
     }
 
-    let hash = Sha256::digest(envelope_bytes);
-    let mut tid = [0u8; 16];
-    tid.copy_from_slice(&hash[..16]);
     let stored = match store.propagation_store(&tid, &outer.dest_hash, envelope_bytes, now_ms, None)
     {
         Ok(stored) => stored,

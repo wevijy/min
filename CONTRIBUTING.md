@@ -20,7 +20,8 @@ Every change must pass, at the final commit:
 scripts/gate.sh rust     # fmt --check, then clippy -D warnings, then test --workspace
 ```
 
-That one script is what a hook runs and what CI will run, so there is only ever
+That one script is what a hook runs and what CI will run once CI exists —
+there is no `.github/workflows` at all today (`PROD-CI-GATE`) — so there is only ever
 one definition of "green". Individual stages: `scripts/gate.sh fmt|clippy|test`,
 and `scripts/gate.sh android` for the Android half.
 
@@ -36,9 +37,10 @@ measured at about 1.8 seconds together. That
 second check exists because this project commits with explicit paths (the git
 index is shared across worktrees), and `git commit -- <path>` will happily
 leave a newly created file untracked — a module declaration then builds fine
-on your disk and breaks every fresh clone. It has happened. `pre-push` runs the full Rust gate; since the project has no remote yet
-(a deliberate decision, see `ROADMAP.md`), that hook is dormant for now, so run
-`scripts/gate.sh rust` yourself before calling work done.
+on your disk and breaks every fresh clone. It has happened. `pre-push` runs the full Rust gate; while the project has no remote that hook
+is dormant, so run `scripts/gate.sh rust` yourself before calling work done.
+Whether the remote exists is stated once, in `ROADMAP.md`, and re-checked with
+`git remote -v` — not asserted again here.
 
 The stages are, explicitly:
 

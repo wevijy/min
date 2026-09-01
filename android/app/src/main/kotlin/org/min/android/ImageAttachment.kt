@@ -113,6 +113,53 @@ object ImageAttachment {
         }
     }
 
+    /**
+     * `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: потолок длинной стороны для
+     * **недоверенного** входящего изображения (аватар пира, картинка в пузыре).
+     *
+     * Потолок на проводе байтовый (`MAX_AVATAR_BYTES = 208`), а аллокация
+     * декодера считается от чисел в ЗАГОЛОВКЕ: 208 байт крафченого PNG
+     * объявляют сколько угодно пикселей. 1024 px по длинной стороне — это
+     * ≤ 4 МиБ в ARGB_8888, при том что показывается такая картинка в 240 dp.
+     */
+    const val MAX_INBOUND_EDGE = 1024
+
+    /**
+     * Степень двойки, ГАРАНТИРУЮЩАЯ кадр не длиннее [maxEdge].
+     *
+     * Отличается от [sampleSizeFor] намеренно и в другую сторону: тот
+     * останавливается, пока кадр ещё НЕ меньше потолка (исходящий путь ужимает
+     * дальше точным масштабированием и бережёт качество), здесь же нужна
+     * верхняя граница аллокации — доводить нечем и незачем.
+     */
+    internal fun inboundSampleSize(width: Int, height: Int, maxEdge: Int): Int {
+        require(maxEdge > 0) { "maxEdge must be positive" }
+        val edge = max(width, height)
+        var sample = 1
+        while (edge / sample > maxEdge) sample *= 2
+        return sample
+    }
+
+    /**
+     * Декодировать недоверенные байты с потолком по пикселям. `null` — байты
+     * не читаются как изображение.
+     *
+     * Прежде оба входящих сайта звали `decodeByteArray(bytes, 0, bytes.size)`
+     * **без `Options`**, то есть аллоцировали ровно столько, сколько попросил
+     * заголовок. Исходящий путь в этом же файле давно делал правильно
+     * (`inJustDecodeBounds` → `inSampleSize`) — асимметрия и была находкой.
+     */
+    fun decodeInbound(bytes: ByteArray, maxEdge: Int = MAX_INBOUND_EDGE): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = inboundSampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
     /** Наибольшая степень двойки, после которой кадр ещё не меньше потолка. */
     internal fun sampleSizeFor(width: Int, height: Int, maxEdge: Int): Int {
         var sample = 1

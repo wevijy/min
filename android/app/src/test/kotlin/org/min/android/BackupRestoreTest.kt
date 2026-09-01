@@ -115,4 +115,134 @@ class BackupRestoreTest {
         assertTrue(File(dir, "keep.txt").exists())
         dir.deleteRecursively()
     }
+
+    // ── RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK ────────────────────────────
+
+    private fun sceneWithAccount(): Pair<File, FakeStore> {
+        val dir = File.createTempFile("bk-stage", "").let { it.delete(); it.mkdirs(); it }
+        File(dir, "alice.identity").writeText("id-alice")
+        File(dir, "alice.seed").writeText("seed-alice")
+        File(dir, "alice").apply { mkdirs() }.let { File(it, "messages.db").writeText("db-alice") }
+        File(dir, "config.toml").writeText("cfg")
+        val store = FakeStore()
+        store.strings[MinApp.KEY_ACTIVE_ID] = "alice"
+        store.strings[RecoverySession.KEY_RECOVERY_BLOB] = "blob-alice"
+        store.bools[MinApp.KEY_ONBOARDED] = true
+        store.bools[RecoverySession.KEY_RECOVERY_SET] = true
+        store.bools[RecoverySession.KEY_REQUIRES_PASSPHRASE] = true
+        return dir to store
+    }
+
+    @Test
+    fun staging_moves_the_old_account_aside_instead_of_deleting_it() {
+        val (dir, store) = sceneWithAccount()
+        val point = BackupRestore.stageForRestore(dir, store)
+
+        // Из боевого каталога аккаунт ушёл — как и раньше.
+        assertFalse(File(dir, "alice.identity").exists())
+        assertFalse(File(dir, "alice.seed").exists())
+        assertFalse(File(dir, "alice").exists())
+        assertTrue("посторонний файл не трогаем", File(dir, "config.toml").exists())
+        // …но не в никуда: три записи лежат в staging.
+        assertEquals("перенесено записей", 3, point.staged)
+        assertEquals("перенос не удался для", emptyList<String>(), point.failed)
+        assertEquals("id-alice", File(point.staging, "alice.identity").readText())
+        assertEquals("db-alice", File(point.staging, "alice/messages.db").readText())
+        // B′ по-прежнему до B: указатели сняты.
+        assertEquals(null, store.string(MinApp.KEY_ACTIVE_ID))
+        assertFalse(store.bool(MinApp.KEY_ONBOARDED))
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun rollback_puts_the_old_account_and_its_pointers_back() {
+        val (dir, store) = sceneWithAccount()
+        val point = BackupRestore.stageForRestore(dir, store)
+        // Полу-записанный новый аккаунт: `backupImportApply` успел положить
+        // db и seed и упал до identity.
+        File(dir, "bob.seed").writeText("seed-bob")
+        File(dir, "alice").apply { mkdirs() }.let { File(it, "messages.db").writeText("db-bob") }
+
+        assertTrue("откат обязан быть полным", BackupRestore.rollbackRestore(dir, store, point))
+
+        assertEquals("id-alice", File(dir, "alice.identity").readText())
+        assertEquals("seed-alice", File(dir, "alice.seed").readText())
+        assertEquals(
+            "полу-записанный чужой store обязан уступить прежнему",
+            "db-alice",
+            File(dir, "alice/messages.db").readText(),
+        )
+        assertEquals("alice", store.string(MinApp.KEY_ACTIVE_ID))
+        assertEquals("blob-alice", store.string(RecoverySession.KEY_RECOVERY_BLOB))
+        assertTrue(store.bool(MinApp.KEY_ONBOARDED))
+        assertTrue(store.bool(RecoverySession.KEY_RECOVERY_SET))
+        assertTrue(store.bool(RecoverySession.KEY_REQUIRES_PASSPHRASE))
+        assertFalse("staging обязан исчезнуть после полного отката", point.staging.exists())
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun rollback_is_one_atomic_write_of_the_same_keyset_clear_took() {
+        val (dir, store) = sceneWithAccount()
+        val point = BackupRestore.stageForRestore(dir, store)
+        val writesAfterStaging = store.writes
+
+        BackupRestore.rollbackRestore(dir, store, point)
+
+        assertEquals("откат указателей — ровно один commit", writesAfterStaging + 1, store.writes)
+        assertEquals(
+            "ключи отката обязаны совпадать с ключами clearForRestore",
+            setOf(MinApp.KEY_ACTIVE_ID, RecoverySession.KEY_RECOVERY_BLOB),
+            store.lastStrings.keys,
+        )
+        assertEquals(
+            setOf(
+                MinApp.KEY_ONBOARDED,
+                RecoverySession.KEY_RECOVERY_SET,
+                RecoverySession.KEY_REQUIRES_PASSPHRASE,
+            ),
+            store.lastBools.keys,
+        )
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun a_successful_restore_leaves_no_staging_behind() {
+        val (dir, store) = sceneWithAccount()
+        val point = BackupRestore.stageForRestore(dir, store)
+        BackupRestore.discardRestorePoint(point)
+        assertFalse(point.staging.exists())
+        assertEquals("боевой каталог не должен нести следов", 1, dir.listFiles()!!.size)
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun the_leftovers_of_an_interrupted_attempt_do_not_become_the_next_rollback() {
+        // Процесс убили между staging и apply: staging пережил, точка отката —
+        // нет. Следующая попытка обязана начать со своей, а не подсунуть
+        // пользователю чужой аккаунт из прошлого захода.
+        val (dir, store) = sceneWithAccount()
+        val stale = File(dir, BackupRestore.STAGING_DIR_NAME).apply { mkdirs() }
+        File(stale, "mallory.identity").writeText("id-mallory")
+
+        val point = BackupRestore.stageForRestore(dir, store)
+
+        assertFalse(File(point.staging, "mallory.identity").exists())
+        assertEquals(3, point.staged)
+        BackupRestore.rollbackRestore(dir, store, point)
+        assertFalse("чужой identity не имеет права воскреснуть", File(dir, "mallory.identity").exists())
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun staging_never_swallows_its_own_directory() {
+        // Счётчик рассмотренного: перечень записей аккаунта не должен
+        // включать сам staging — иначе второй заход унёс бы его в себя.
+        val (dir, store) = sceneWithAccount()
+        val point = BackupRestore.stageForRestore(dir, store)
+        val again = BackupRestore.stageForRestore(dir, store)
+        assertEquals("во втором заходе уносить уже нечего", 0, again.staged)
+        assertEquals(point.staging.absolutePath, again.staging.absolutePath)
+        dir.deleteRecursively()
+    }
 }

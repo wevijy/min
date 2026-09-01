@@ -549,12 +549,25 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     // потерями», а вовсе не «поднять потолок под лоссом бесплатно». Настоящий
     // риск — лосс, растущий с числом частей в полёте (затор, коллизии эфира),
     // — этой сценой не моделируется и ею не опровергается.
-    for arm in [fast_before, fast_after, slow_before, slow_after] {
-        assert_eq!(
-            (arm.rounds, arm.parts_sent, arm.silence_windows),
-            (39, 81, 39),
-            "цена сцены одинакова во всех руках: {arm:?}"
-        );
+    //
+    // Окна тишины у быстрого и медленного линка расходятся на одно, и это
+    // НЕ про тиринг: внутри каждой скорости руки «до» и «после» совпадают.
+    // Причина — `RES-RETRY-NO-BACKOFF`: шаг драйвера в сцене фиксирован
+    // (`PART_RTX_TIMEOUT + TICK_SLACK`, слэк 0.5 с), а окно каждой следующей
+    // безответной попытки длиннее предыдущей на `PER_RETRY_DELAY` (те же
+    // 0.5 с), поэтому со второго подряд retry одного шага уже не хватает.
+    // До отката шаг покрывал окно всегда, и обе скорости давали 39.
+    for (link, before, after, silence) in [
+        ("быстрый", fast_before, fast_after, 40usize),
+        ("медленный", slow_before, slow_after, 39usize),
+    ] {
+        for arm in [before, after] {
+            assert_eq!(
+                (arm.rounds, arm.parts_sent, arm.silence_windows),
+                (39, 81, silence),
+                "цена сцены ({link}) одинакова в обеих руках: {arm:?}"
+            );
+        }
     }
 }
 
@@ -563,8 +576,13 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
 ///
 /// Здесь окно успевает вырасти настолько, что потолок начинает связывать, и
 /// поднятый потолок сокращает не раунды (их поровну), а сам эфир: девять
-/// передач и пятнадцать окон тишины. Окно тишины — [`PART_RTX_TIMEOUT`]
-/// + запас сцены, то есть ≈97 с молчания на одну сборку в 60 частей.
+/// передач и шесть окон тишины. Окно тишины — [`PART_RTX_TIMEOUT`]
+/// + запас сцены, то есть ≈39 с молчания на одну сборку в 60 частей.
+///
+/// ⚠️ Числа окон тишины пере-сняты с `RES-RETRY-NO-BACKOFF` (74→76, 59→70):
+/// окно retry теперь растёт на `PER_RETRY_DELAY` за попытку, и шаг драйвера
+/// в сцене иногда покрывает его за два прохода вместо одного. Направление
+/// находки не изменилось — восстановленный тир по-прежнему СНИМАЕТ окна.
 #[test]
 fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
     let before = lossy_transfer(RATE_LINK_FAST, DROP_ONE_IN_THREE, false);
@@ -584,8 +602,8 @@ fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
     );
     assert_eq!(
         (before.silence_windows, after.silence_windows),
-        (74, 59),
-        "окон part-таймаута: 74 -> 59"
+        (76, 70),
+        "окон part-таймаута: 76 -> 70"
     );
     assert_eq!(
         (before.rounds, after.rounds),

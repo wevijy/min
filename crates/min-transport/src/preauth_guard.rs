@@ -18,7 +18,7 @@
 //! (анти-amplification против spoofed-source) — примитив
 //! `min_crypto::cookie`; его round-trip вплетается в Link-SM на A4.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::preauth_frag::{peek_hs_id, FragError, HandshakeId, PreauthReassembler};
@@ -30,6 +30,21 @@ pub const DEFAULT_MAX_PER_SOURCE: usize = 4;
 pub const DEFAULT_TTL: Duration = Duration::from_secs(5);
 /// Дефолтное окно dedup завершённых/истёкших hs_id.
 pub const DEFAULT_SEEN_TTL: Duration = Duration::from_secs(30);
+/// Дефолтный потолок числа dedup-записей (`seen`).
+///
+/// `PREAUTH-SWEEP-IS-QUADRATIC`: у `seen` был TTL, но не было потолка, а
+/// [`PreauthGuard::sweep`] звался на КАЖДЫЙ `receive()` и делал полный
+/// `retain` по всей карте. Одно-фрагментный handshake завершается сразу и в
+/// `max_per_source` (тот считает только pending) не попадает — то есть `seen`
+/// рос свободно, и работа на пакет росла вместе с ним. Замер до правки:
+/// 2000 фрагментов → 99 мс, 4000 → 421, 8000 → 1725, 16000 → 7436,
+/// 32000 → 26992 (удвоение N учетверяет время) — инлайн на главном цикле узла.
+///
+/// Число — политика, а не эталон: у RNS dedup'а pre-auth handshake'ов нет
+/// вовсе. 4096 записей при `DEFAULT_SEEN_TTL` = 30 с покрывают ~136
+/// завершённых handshake'ов в секунду, чего гражданский узел не делает, а
+/// стоят ~200 КБ.
+pub const DEFAULT_MAX_SEEN: usize = 4096;
 
 /// Конфиг guard-слоя.
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +52,9 @@ pub struct GuardLimits {
     pub max_per_source: usize,
     pub ttl: Duration,
     pub seen_ttl: Duration,
+    /// Потолок числа dedup-записей. При переполнении вытесняется САМАЯ
+    /// СТАРАЯ — она же ближе всех к истечению по `seen_ttl`.
+    pub max_seen: usize,
 }
 
 impl Default for GuardLimits {
@@ -45,6 +63,7 @@ impl Default for GuardLimits {
             max_per_source: DEFAULT_MAX_PER_SOURCE,
             ttl: DEFAULT_TTL,
             seen_ttl: DEFAULT_SEEN_TTL,
+            max_seen: DEFAULT_MAX_SEEN,
         }
     }
 }
@@ -91,7 +110,20 @@ pub struct PreauthGuard {
     per_source: HashMap<TransportAddr, usize>,
     /// Недавно завершённые/истёкшие hs_id (dedup).
     seen: HashMap<HandshakeId, Instant>,
+    /// Тот же набор в порядке ВСТАВКИ. `seen_ttl` одинаков для всех записей,
+    /// поэтому порядок вставки = порядок истечения, и `sweep` снимает только
+    /// голову очереди вместо полного прохода по карте.
+    ///
+    /// Запись живёт в паре с отметкой: повторная вставка того же `hs_id`
+    /// (например `drop_handshake` по уже виденному) оставляет в очереди
+    /// устаревший элемент, и он опознаётся несовпадением отметки — тогда из
+    /// карты ничего не снимается.
+    seen_order: VecDeque<(HandshakeId, Instant)>,
     limits: GuardLimits,
+    /// Сколько записей `sweep` РАССМОТРЕЛ за жизнь guard'а. Прибор, а не
+    /// метрика: «работа на пакет не растёт» и «путь не исполнялся» без
+    /// счётчика рассмотренного неотличимы.
+    swept_entries: u64,
 }
 
 impl Default for PreauthGuard {
@@ -111,13 +143,27 @@ impl PreauthGuard {
             meta: HashMap::new(),
             per_source: HashMap::new(),
             seen: HashMap::new(),
+            seen_order: VecDeque::new(),
             limits,
+            swept_entries: 0,
         }
     }
 
     /// Число живых pending-буферов (тест/метрика).
     pub fn pending_count(&self) -> usize {
         self.meta.len()
+    }
+
+    /// Число живых dedup-записей. Не может превысить `limits.max_seen`.
+    pub fn seen_count(&self) -> usize {
+        self.seen.len()
+    }
+
+    /// Сколько записей [`PreauthGuard::sweep`] рассмотрел за всё время.
+    /// Монотонно растёт; растёт ЛИНЕЙНО по числу принятых фрагментов —
+    /// в этом и состоит лечение `PREAUTH-SWEEP-IS-QUADRATIC`.
+    pub fn swept_entries(&self) -> u64 {
+        self.swept_entries
     }
 
     /// Число pending-буферов для источника.
@@ -152,7 +198,7 @@ impl PreauthGuard {
                 if !is_new {
                     self.untrack(&hs_id);
                 }
-                self.seen.insert(hs_id, now);
+                self.note_seen(hs_id, now);
                 Ok(GuardOutcome::Complete(packet))
             }
             None => {
@@ -175,12 +221,20 @@ impl PreauthGuard {
     pub fn drop_handshake(&mut self, hs_id: &HandshakeId, now: Instant) {
         self.reasm.drop_handshake(hs_id);
         self.untrack(hs_id);
-        self.seen.insert(*hs_id, now);
+        self.note_seen(*hs_id, now);
     }
 
     /// Прунинг истёкших буферов (TTL) и dedup-записей (seen_ttl).
+    ///
+    /// Обе половины ограничены сверху и НЕ растут вместе с трафиком:
+    /// - `meta` живёт ровно столько, сколько буферов держит reassembler
+    ///   (запись заводится только когда тот принял фрагмент и вернул `None`,
+    ///   и снимается вместе с его буфером) ⇒ ≤ `ReassemblerLimits::max_buffers`;
+    /// - `seen` разбирается с головы `seen_order` до первой неистёкшей
+    ///   записи, а сама карта ограничена `limits.max_seen`.
     pub fn sweep(&mut self, now: Instant) {
         let ttl = self.limits.ttl;
+        self.swept_entries += self.meta.len() as u64;
         let expired: Vec<HandshakeId> = self
             .meta
             .iter()
@@ -190,11 +244,46 @@ impl PreauthGuard {
         for hs_id in expired {
             self.reasm.drop_handshake(&hs_id);
             self.untrack(&hs_id);
-            self.seen.insert(hs_id, now); // поздний дрип того же hs_id → Replayed
+            self.note_seen(hs_id, now); // поздний дрип того же hs_id → Replayed
         }
         let seen_ttl = self.limits.seen_ttl;
-        self.seen
-            .retain(|_, t| now.saturating_duration_since(*t) <= seen_ttl);
+        while let Some(&(hs_id, at)) = self.seen_order.front() {
+            if now.saturating_duration_since(at) <= seen_ttl {
+                break;
+            }
+            self.seen_order.pop_front();
+            self.swept_entries += 1;
+            self.forget_seen(hs_id, at);
+        }
+    }
+
+    /// Занести `hs_id` в dedup-окно, удерживая потолок `limits.max_seen`.
+    ///
+    /// Вытесняется самая старая запись — она же ближе всех к истечению по
+    /// `seen_ttl`. Размен назван вслух: под флудом одно-фрагментных
+    /// handshake'ов законный завершённый `hs_id` может выпасть из окна раньше
+    /// `seen_ttl` и стать replay-able. Это слабее прежнего обещания, но
+    /// прежнее обещание держалось неограниченной памятью и квадратичным
+    /// временем на главном цикле; у эталона такого окна нет вовсе.
+    fn note_seen(&mut self, hs_id: HandshakeId, now: Instant) {
+        self.seen.insert(hs_id, now);
+        self.seen_order.push_back((hs_id, now));
+        while self.seen_order.len() > self.limits.max_seen {
+            let Some((oldest, at)) = self.seen_order.pop_front() else {
+                break;
+            };
+            self.swept_entries += 1;
+            self.forget_seen(oldest, at);
+        }
+    }
+
+    /// Снять запись из `seen`, если она та самая, что стояла в очереди.
+    /// Несовпадение отметки означает устаревший элемент очереди (тот же
+    /// `hs_id` был занесён повторно) — карту он не трогает.
+    fn forget_seen(&mut self, hs_id: HandshakeId, at: Instant) {
+        if self.seen.get(&hs_id) == Some(&at) {
+            self.seen.remove(&hs_id);
+        }
     }
 
     /// Снять метаданные + декремент per-source.
@@ -285,6 +374,7 @@ mod tests {
             max_per_source: 1,
             ttl: Duration::from_secs(5),
             seen_ttl: Duration::from_secs(30),
+            ..Default::default()
         };
         let mut g = PreauthGuard::with_limits(limits, PreauthReassembler::new());
         let t0 = Instant::now();
@@ -313,6 +403,7 @@ mod tests {
             max_per_source: 4,
             ttl: Duration::from_secs(5),
             seen_ttl: Duration::from_secs(30),
+            ..Default::default()
         };
         let mut g = PreauthGuard::with_limits(limits, PreauthReassembler::new());
         let t0 = Instant::now();
@@ -344,6 +435,96 @@ mod tests {
             g.receive(&[0u8; 4], src(1), t0),
             Err(GuardError::MalformedHeader)
         );
+    }
+
+    /// Одно-фрагментный handshake от одного источника: сколько бы их ни
+    /// пришло, dedup-окно не растёт выше потолка, а работа `sweep` растёт
+    /// ЛИНЕЙНО по числу принятых фрагментов.
+    ///
+    /// `PREAUTH-SWEEP-IS-QUADRATIC`. Справка об исполнении — три счёта
+    /// РАССМОТРЕННОГО, а не «не упало»: `offered` (подано фрагментов),
+    /// `completed` (сколько путь `GuardOutcome::Complete` реально прошёл — он
+    /// и есть тот, что кладёт запись в `seen`) и `swept_entries()` (сколько
+    /// записей рассмотрел `sweep`). Расхождение `offered` и `completed`
+    /// значит, что фрагменты гасли раньше и вывод про `sweep` читать нельзя.
+    ///
+    /// Порог `swept < 4 * offered` — не подгонка под факт, а граница класса:
+    /// у квадратичной сцены то же число равно `offered^2 / 2`, то есть при
+    /// N = 4000 отличается от порога на три порядка.
+    #[test]
+    fn the_dedup_window_is_capped_and_sweep_work_stays_linear() {
+        let fr = PreauthFragmenter::new(40);
+        let limits = GuardLimits {
+            max_seen: 512,
+            ..Default::default()
+        };
+        let mut g = PreauthGuard::with_limits(limits, PreauthReassembler::new());
+        let t0 = Instant::now();
+        let s = src(1);
+
+        let offered = 4000u32;
+        let mut completed = 0u32;
+        for i in 0..offered {
+            let mut hs_id = [0u8; 16];
+            hs_id[..4].copy_from_slice(&i.to_be_bytes());
+            let frags = fr.fragment(hs_id, &[3u8; 10]);
+            assert_eq!(frags.len(), 1, "сцена — одно-фрагментный handshake");
+            if matches!(
+                g.receive(&frags[0], s, t0).unwrap(),
+                GuardOutcome::Complete(_)
+            ) {
+                completed += 1;
+            }
+        }
+
+        assert_eq!(
+            completed, offered,
+            "путь Complete исполнен на каждом фрагменте: {completed} из {offered}"
+        );
+        assert_eq!(
+            g.pending_for(&s),
+            0,
+            "одно-фрагментный handshake не занимает pending-слот — \
+             ровно поэтому max_per_source его не ловит"
+        );
+        assert!(
+            g.swept_entries() < 4 * u64::from(offered),
+            "sweep рассмотрел {} записей на {offered} фрагментов — это не линия",
+            g.swept_entries()
+        );
+        assert!(
+            g.seen_count() <= 512,
+            "dedup-окно {} при потолке 512",
+            g.seen_count()
+        );
+    }
+
+    /// Контроль на той же сцене: ниже потолка окно не режется, то есть
+    /// различитель — потолок, а не что-либо ещё в стенде.
+    #[test]
+    fn below_the_cap_the_dedup_window_keeps_everything() {
+        let fr = PreauthFragmenter::new(40);
+        let limits = GuardLimits {
+            max_seen: 512,
+            ..Default::default()
+        };
+        let mut g = PreauthGuard::with_limits(limits, PreauthReassembler::new());
+        let t0 = Instant::now();
+        let s = src(1);
+
+        for i in 0..512u32 {
+            let mut hs_id = [0u8; 16];
+            hs_id[..4].copy_from_slice(&i.to_be_bytes());
+            let frags = fr.fragment(hs_id, &[3u8; 10]);
+            g.receive(&frags[0], s, t0).unwrap();
+        }
+        assert_eq!(g.seen_count(), 512, "ровно до потолка ничего не вытеснено");
+
+        // И самый первый hs_id всё ещё ловится как replay.
+        let mut first = [0u8; 16];
+        first[..4].copy_from_slice(&0u32.to_be_bytes());
+        let frags = fr.fragment(first, &[3u8; 10]);
+        assert_eq!(g.receive(&frags[0], s, t0), Err(GuardError::Replayed));
     }
 
     /// drop_handshake снимает учёт и заносит в seen.

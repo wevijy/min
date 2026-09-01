@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::discovery::{own_announce_token, DiscoveryHandle};
-use super::group::{unicast_discovery_port, PEERING_HASH_LEN, PEER_JOB_INTERVAL};
+use super::group::{unicast_discovery_port, MAX_PEERS, PEERING_HASH_LEN, PEER_JOB_INTERVAL};
 use super::iface::InterfaceLabel;
 use super::peer_table::{CarrierEvent, PeerEvent, PeerTable};
 
@@ -139,6 +139,10 @@ pub fn start(
 
     let coordinator_task = tokio::spawn(async move {
         let mut table = PeerTable::with_default_timings();
+        // `AUTOIFACE-PEER-TABLE-UNCAPPED`: сколько отказов уже названо вслух.
+        // Доклад идёт на тике, а не на отказе: под флудом отказ приходит на
+        // каждую датаграмму, и строка на отказ была бы вторым усилителем.
+        let mut rejections_reported: u64 = 0;
         let mut peer_jobs = tokio::time::interval(PEER_JOB_INTERVAL);
         peer_jobs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -173,6 +177,22 @@ pub fn start(
                             CarrierEvent::Recovered => info!("{phrase}"),
                             CarrierEvent::NeverHeard | CarrierEvent::Lost => warn!("{phrase}"),
                         }
+                    }
+
+                    // `AUTOIFACE-PEER-TABLE-UNCAPPED`: отказ потолка иначе
+                    // молчалив, и «соседей нет» стало бы неотличимо от
+                    // «таблица забита чужими адресами».
+                    let rejected_now = table.rejected();
+                    if rejected_now > rejections_reported {
+                        warn!(
+                            since_last_tick = rejected_now - rejections_reported,
+                            total = rejected_now,
+                            cap = MAX_PEERS,
+                            "auto_iface: таблица пиров заполнена, новые соседи отвергаются — \
+                             либо в сегменте больше узлов, чем потолок, либо кто-то называет \
+                             новые адреса источника"
+                        );
+                        rejections_reported = rejected_now;
                     }
 
                     for addr in outcome.disconnected {

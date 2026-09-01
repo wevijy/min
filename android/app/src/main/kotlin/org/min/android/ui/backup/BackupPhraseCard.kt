@@ -61,11 +61,17 @@ import timber.log.Timber
  * `IdentityScreen` (аккаунт): фраза — это recovery-секрет, её место рядом с
  * экспортом/импортом бэкапа, а не в карточке профиля.
  *
- * U6 FT-3 (SECURITY P1) сохранён без изменений: при включённом app-lock показ
- * фразы идёт через [BackupGateDialog] (свежая верификация PIN/биометрии, без
- * disable-эскейпа). Замок выключен → прямой [IdentityViewModel.revealMnemonic].
+ * U6 FT-3 (SECURITY P1): при включённом app-lock показ фразы идёт через
+ * [BackupGateDialog] (свежая верификация PIN/биометрии, без disable-эскейпа).
+ * Замок выключен → прямой [IdentityViewModel.revealMnemonic].
  * VM переиспользуется через [viewModel] — фраза read-only из sealed-entropy,
  * отдельный инстанс безопасен.
+ *
+ * `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: третье состояние —
+ * [AppLockVault.SecretAccess.DENIED]. Гейт спрашивал `vault.isEnabled()`, а
+ * «Забыли PIN?» на экране-замке снимал ровно этот флаг, поэтому один тап на
+ * соседнем экране выдавал мнемонику. Решение принимает
+ * [AppLockVault.secretAccess], метка сброса переживает снятие замка.
  */
 @Composable
 fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
@@ -74,6 +80,7 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
     val ctx = LocalContext.current
     val vault = remember { AppLockVault.real(MinApp.from(ctx).prefs) }
     var showGate by rememberSaveable { mutableStateOf(false) }
+    var showDenied by rememberSaveable { mutableStateOf(false) }
 
     val shown = mnem
     if (shown is MnemonicUi.Shown) {
@@ -97,7 +104,14 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
         Spacer(Modifier.height(8.dp))
         Button(
             onClick = {
-                if (vault.isEnabled()) showGate = true else vm.revealMnemonic()
+                // `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: решение принимает
+                // vault, а не `isEnabled()`. Прежнее условие снималось одним тапом
+                // «Забыли PIN?» на экране-замке — тот выключал ровно этот флаг.
+                when (vault.secretAccess()) {
+                    AppLockVault.SecretAccess.GATED -> showGate = true
+                    AppLockVault.SecretAccess.DENIED -> showDenied = true
+                    AppLockVault.SecretAccess.OPEN -> vm.revealMnemonic()
+                }
             },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(10.dp),
@@ -136,6 +150,18 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
                 vm.revealMnemonic()
             },
             onDismiss = { showGate = false },
+        )
+    }
+    if (showDenied) {
+        AlertDialog(
+            onDismissRequest = { showDenied = false },
+            title = { Text(stringResource(R.string.id_gate_denied_title)) },
+            text = { Text(stringResource(R.string.id_gate_denied_body)) },
+            confirmButton = {
+                TextButton(onClick = { showDenied = false }) {
+                    Text(stringResource(R.string.close))
+                }
+            },
         )
     }
 }

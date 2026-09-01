@@ -268,3 +268,49 @@ fn apply_refuses_existing_then_force_overwrites() {
     std::fs::remove_dir_all(&src).ok();
     std::fs::remove_dir_all(&dst).ok();
 }
+
+/// `BACKUP-NAME-LEN-ASYMMETRIC-EXPORT` — потолок `BACKUP_NAME_MAX = 256`
+/// проверялся только при РАЗБОРЕ бандла. Экспорт принимал имя любой длины
+/// ⇒ выпускал копию, которую отвергал собственный импорт (257…65535), а
+/// с 65536 `as u16` усекал длину имени и граница «имя/БД» уезжала.
+#[test]
+fn export_refuses_name_that_import_would_reject() {
+    let dir = temp_dir("namelen");
+    let dek = vec![0x5Au8; 32];
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
+
+    // Ровно на потолке — контроль сцены: путь export→parse ИСПОЛНЯЕТСЯ.
+    let at_cap = "n".repeat(256);
+    let phrase = api
+        .identity_create(at_cap.clone(), false, false)
+        .unwrap()
+        .mnemonic
+        .expect("create returns mnemonic");
+    let blob = backup_export(
+        dir.to_string_lossy().into_owned(),
+        at_cap.clone(),
+        dek.clone(),
+        PASS.into(),
+    )
+    .unwrap();
+    let parsed = backup_import_parse(blob, PASS.into(), phrase).unwrap();
+    assert_eq!(parsed.name, at_cap, "256 символов — законная граница");
+
+    // На символ выше потолка экспорт обязан отказать здесь, а не отдать
+    // бандл, который потом не откроется.
+    let over_cap = "n".repeat(257);
+    api.identity_create(over_cap.clone(), false, false).unwrap();
+    let err = backup_export(
+        dir.to_string_lossy().into_owned(),
+        over_cap,
+        dek,
+        PASS.into(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, FfiError::InvalidArgument(ref m) if m.contains("name too long")),
+        "экспорт обязан отказать на длинном имени, got {err:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}

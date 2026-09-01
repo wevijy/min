@@ -240,6 +240,10 @@ pub fn responder_complete(
     let x_pub = X25519Pub::from(&x_priv).to_bytes();
     let init_x_pub = X25519Pub::from(bundle.x25519_pub);
     let x_ss = x_priv.diffie_hellman(&init_x_pub);
+    // `X25519-LOW-ORDER-UNCHECKED`: точка инициатора пришла в бандле с провода.
+    if !min_identity::x25519_shared_is_contributory(x_ss.as_bytes()) {
+        return Err(RatchetError::DegenerateX25519);
+    }
 
     let secret = hkdf_combine(x_ss.as_bytes(), mlkem_ss.as_slice(), context, PQXDH_INFO);
 
@@ -269,6 +273,10 @@ pub fn initiator_finish(
 
     let resp_x_pub = X25519Pub::from(response.x25519_pub);
     let x_ss = eph.x25519_priv.diffie_hellman(&resp_x_pub);
+    // `X25519-LOW-ORDER-UNCHECKED`: точка responder'а пришла в ответе с провода.
+    if !min_identity::x25519_shared_is_contributory(x_ss.as_bytes()) {
+        return Err(RatchetError::DegenerateX25519);
+    }
 
     Ok(hkdf_combine(
         x_ss.as_bytes(),
@@ -364,6 +372,10 @@ pub fn offline_seal_derive(
     let eph_pub = X25519Pub::from(&eph_priv).to_bytes();
     let peer = X25519Pub::from(*recipient_x25519_pub);
     let x_ss = eph_priv.diffie_hellman(&peer);
+    // `X25519-LOW-ORDER-UNCHECKED`: ключ получателя подан сырыми байтами, мимо `PublicIdentity`.
+    if !min_identity::x25519_shared_is_contributory(x_ss.as_bytes()) {
+        return Err(RatchetError::DegenerateX25519);
+    }
 
     let key = hkdf_combine(
         x_ss.as_bytes(),
@@ -393,6 +405,10 @@ pub fn offline_seal_recover(
 ) -> Result<Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>, RatchetError> {
     let eph = X25519Pub::from(*eph_x25519_pub);
     let x_ss = recipient_x25519_priv.diffie_hellman(&eph);
+    // `X25519-LOW-ORDER-UNCHECKED`: эфемерная точка отправителя пришла с провода.
+    if !min_identity::x25519_shared_is_contributory(x_ss.as_bytes()) {
+        return Err(RatchetError::DegenerateX25519);
+    }
     offline_seal_recover_from_dh(recipient_mlkem_dk, x_ss.as_bytes(), mlkem_ct, context)
 }
 
@@ -752,6 +768,63 @@ mod tests {
         assert_eq!(
             *sender.key, *recovered,
             "деривованный keypair замыкает seal"
+        );
+    }
+    /// Каноническая малопорядковая точка Curve25519 (порядок 8) — тот же
+    /// список, что у libsodium. X25519 с ней даёт 32 нуля при ЛЮБОМ секрете.
+    const LOW_ORDER_X25519: [u8; 32] = [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
+        0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
+        0xb8, 0x00,
+    ];
+
+    /// `X25519-LOW-ORDER-UNCHECKED` (responder): бандл инициатора приходит с
+    /// провода, и его X25519-половину никто, кроме этого гейта, не проверяет.
+    /// Молча приняв её, responder свёл бы гибрид к ML-KEM-only.
+    #[test]
+    fn responder_refuses_a_degenerate_initiator_point() {
+        let (_eph, mut bundle) = initiator_start();
+        // Контрольная рука на той же сцене: честный бандл проходит.
+        assert!(
+            responder_complete(&bundle, b"ctx").is_ok(),
+            "честный бандл обязан проходить"
+        );
+
+        bundle.x25519_pub = LOW_ORDER_X25519;
+        // `ResponderResponse` не Debug ⇒ `unwrap_err` неприменим; разбираем
+        // руками.
+        match responder_complete(&bundle, b"ctx") {
+            Err(RatchetError::DegenerateX25519) => {}
+            Err(other) => panic!("ожидался DegenerateX25519, получено {other:?}"),
+            Ok(_) => panic!("вырожденная точка инициатора принята"),
+        }
+    }
+
+    /// Тот же гейт с другой стороны: ответ responder'а тоже приходит с провода.
+    #[test]
+    fn initiator_refuses_a_degenerate_responder_point() {
+        let (eph, bundle) = initiator_start();
+        let (_secret, mut response) = responder_complete(&bundle, b"ctx").expect("responder");
+        response.x25519_pub = LOW_ORDER_X25519;
+        let err = initiator_finish(eph, &response, b"ctx").unwrap_err();
+        assert!(
+            matches!(err, RatchetError::DegenerateX25519),
+            "ожидался DegenerateX25519, получено {err:?}"
+        );
+    }
+
+    /// `offline_seal_recover`: эфемерная точка отправителя — с провода.
+    #[test]
+    fn offline_seal_recover_refuses_a_degenerate_ephemeral() {
+        let id = min_identity::PrivateIdentity::from_seeds([0x31u8; 32], [0x32u8; 32]);
+        let seed = id.mlkem_derivation_seed();
+        let (dk, _ek) = derive_static_mlkem_from_seed(&seed);
+        let x_priv = X25519Secret::from([0x33u8; 32]);
+        let err = offline_seal_recover(&dk, &x_priv, &LOW_ORDER_X25519, &[0u8; 1568], b"ctx")
+            .unwrap_err();
+        assert!(
+            matches!(err, RatchetError::DegenerateX25519),
+            "ожидался DegenerateX25519, получено {err:?}"
         );
     }
 }

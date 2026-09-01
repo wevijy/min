@@ -38,6 +38,20 @@ pub const MAX_CHUNK_LEN: usize = 1024 * 16;
 /// `RawChannelWriter.COMPRESSION_TRIES = 4` (`Buffer.py:217`).
 pub const COMPRESSION_TRIES: u32 = 4;
 
+/// Потолок нечитанных байт в [`RawChannelReader`]
+/// (`BUF-READER-BUFFER-UNBOUNDED`; у upstream'а нет).
+///
+/// Пер-сообщенческий страж бомбы ([`MAX_CHUNK_LEN`]) ограничивает ОДИН
+/// чанк и ничего не говорит про их СУММУ: `_handle_message`
+/// (`Buffer.py:150-164`) в цикле делает `_buffer.extend(...)`, а
+/// back-pressure у python приходит из блокирующего `BufferedReader` на
+/// другом конце — механизма, которого у sans-io ядра нет по построению.
+/// Пир, который просто не читает, набивал этим память узла без предела.
+///
+/// 64 чанка потолка: writer нарезает поток по [`MAX_CHUNK_LEN`], так что
+/// это ровно 64 сообщения, которые читатель не забрал.
+pub const MAX_BUFFER_LEN: usize = MAX_CHUNK_LEN * 64;
+
 /// `StreamDataMessage.MAX_DATA_LEN` (`Buffer.py:57`) = `Link.MDU - OVERHEAD`.
 /// **Запинено из РЕАЛЬНОГО python-rns runtime** (`Link.MDU=431`,
 /// `OVERHEAD=2+6=8`, дефолтный `Reticulum.MTU=500` — совпадает с
@@ -60,6 +74,20 @@ pub enum BufferError {
     /// exceeds maximum legitimate size")`.
     #[error("decompressed buffer chunk exceeds maximum legitimate size")]
     ChunkTooLarge,
+    /// `BUF-ACCEPTS-DATA-AFTER-EOF`: сообщение с данными пришло ПОСЛЕ
+    /// EOF-сентинела этого потока. У upstream'а такого отказа нет —
+    /// `_handle_message` дописывает в буфер и после `_eof`, то есть один
+    /// stream_id склеивает два потока (stream confusion).
+    #[error("stream data received after EOF")]
+    DataAfterEof,
+    /// `BUF-READER-BUFFER-UNBOUNDED`: непрочитанное превысило
+    /// [`MAX_BUFFER_LEN`]. Читатель не забирает байты, а писатель шлёт.
+    #[error("reader buffer overflow: {have} + {incoming} > {limit}")]
+    BufferOverflow {
+        have: usize,
+        incoming: usize,
+        limit: usize,
+    },
 }
 
 /// bz2-сжать чанк. Эквивалент `bz2.compress(data)` из `Buffer.py:243`
@@ -231,6 +259,10 @@ impl RawChannelReader {
     /// `Ok(Some(доступно_байт))`. Чужой stream → `Ok(None)` (python
     /// `return False`; caller роутит дальше/игнор). Битый bz2 →
     /// `Err` (python `unpack` кинул бы — мы не молча принимаем).
+    ///
+    /// Два отказа, которых у upstream'а НЕТ:
+    /// [`DataAfterEof`](BufferError::DataAfterEof) и
+    /// [`BufferOverflow`](BufferError::BufferOverflow) — см. их доки.
     pub fn on_message(
         &mut self,
         message: &StreamDataMessage,
@@ -238,11 +270,28 @@ impl RawChannelReader {
         if message.stream_id != self.stream_id {
             return Ok(None);
         }
+        // `BUF-ACCEPTS-DATA-AFTER-EOF`: до EOF-сентинела поток кончился.
+        // Проверка ДО декомпрессии — иначе отвергнутое сообщение всё равно
+        // оплачивалось бы разжатием (и bomb-guard'ом) за наш счёт.
+        // Повторный пустой сентинел безвреден и остаётся идемпотентным.
+        if self.eof && !message.data.is_empty() {
+            return Err(BufferError::DataAfterEof);
+        }
         let chunk = if message.compressed {
             decompress_chunk(&message.data)?
         } else {
             message.data.clone()
         };
+        // `BUF-READER-BUFFER-UNBOUNDED`: сумма чанков ограничена так же,
+        // как каждый по отдельности. Буфер НЕ мутируем до проверки —
+        // иначе отказ оставлял бы половину сообщения в потоке.
+        if self.buffer.len() + chunk.len() > MAX_BUFFER_LEN {
+            return Err(BufferError::BufferOverflow {
+                have: self.buffer.len(),
+                incoming: chunk.len(),
+                limit: MAX_BUFFER_LEN,
+            });
+        }
         self.buffer.extend(chunk);
         if message.eof {
             self.eof = true;
@@ -572,6 +621,87 @@ mod tests {
         assert!(reader.is_eof());
         let got = reader.read(usize::MAX).unwrap();
         assert_eq!(got, original, "writer↔reader round-trip байт-в-байт");
+    }
+
+    // ────────────── BUF-ACCEPTS-DATA-AFTER-EOF ──────────────────────
+
+    /// EOF-сентинел закрывает поток. До правки `_handle_message` дописывал
+    /// в тот же буфер и после него, то есть один `stream_id` склеивал два
+    /// потока, а читатель не мог отличить хвост первого от начала второго.
+    #[test]
+    fn s4c_data_after_eof_is_rejected() {
+        let mut r = RawChannelReader::new(3);
+        let data = |eof: bool, body: &[u8]| StreamDataMessage {
+            stream_id: 3,
+            eof,
+            compressed: false,
+            data: body.to_vec(),
+        };
+        assert_eq!(r.on_message(&data(false, b"first")).unwrap(), Some(5));
+        assert_eq!(r.on_message(&data(true, b"")).unwrap(), Some(5));
+        assert!(r.is_eof(), "справка: сентинел действительно принят");
+
+        // Хвост после EOF — отказ, и буфер от него НЕ вырос.
+        assert_eq!(
+            r.on_message(&data(false, b"second")),
+            Err(BufferError::DataAfterEof)
+        );
+        assert_eq!(r.available(), 5, "отвергнутое не должно попасть в буфер");
+        // Сжатый хвост отвергается там же — до разжатия.
+        let packed = compress_chunk(b"second").unwrap();
+        assert_eq!(
+            r.on_message(&StreamDataMessage {
+                stream_id: 3,
+                eof: false,
+                compressed: true,
+                data: packed,
+            }),
+            Err(BufferError::DataAfterEof)
+        );
+        // Повторный ПУСТОЙ сентинел безвреден: сеть дублирует кадры.
+        assert_eq!(r.on_message(&data(true, b"")).unwrap(), Some(5));
+        assert_eq!(r.read(usize::MAX), Some(b"first".to_vec()));
+    }
+
+    // ────────────── BUF-READER-BUFFER-UNBOUNDED ─────────────────────
+
+    /// ЗАМЕР: сколько нечитанного пир может положить в память узла. Сцена
+    /// одна — «читатель не читает»; различие рук только в потолке.
+    #[test]
+    fn s4c_reader_buffer_is_capped_between_messages() {
+        /// Сообщений в потоке — вчетверо больше, чем влезает в потолок.
+        const FLOOD: usize = (MAX_BUFFER_LEN / MAX_CHUNK_LEN) * 4;
+
+        let mut r = RawChannelReader::new(1);
+        let body = vec![0x5Au8; MAX_CHUNK_LEN];
+        let msg = StreamDataMessage {
+            stream_id: 1,
+            eof: false,
+            compressed: false,
+            data: body,
+        };
+        let (mut accepted, mut refused) = (0usize, 0usize);
+        for _ in 0..FLOOD {
+            match r.on_message(&msg) {
+                Ok(Some(_)) => accepted += 1,
+                Err(BufferError::BufferOverflow { .. }) => refused += 1,
+                other => panic!("неожиданный исход: {other:?}"),
+            }
+        }
+        assert_eq!(accepted + refused, FLOOD, "справка: скормлено {FLOOD}");
+        // Контрфакт — тот же поток без потолка: upstream принял бы ВСЁ.
+        assert_eq!(
+            FLOOD * MAX_CHUNK_LEN,
+            MAX_BUFFER_LEN * 4,
+            "ДО: 4 МиБ нечитанного за {FLOOD} сообщений"
+        );
+        assert_eq!(accepted, MAX_BUFFER_LEN / MAX_CHUNK_LEN);
+        assert_eq!(r.available(), MAX_BUFFER_LEN, "ПОСЛЕ: ровно потолок");
+
+        // Потолок — back-pressure, а не смерть потока: читатель забрал
+        // байты, и место снова есть.
+        assert_eq!(r.read(MAX_CHUNK_LEN).map(|v| v.len()), Some(MAX_CHUNK_LEN));
+        assert_eq!(r.on_message(&msg).unwrap(), Some(MAX_BUFFER_LEN));
     }
 
     #[test]

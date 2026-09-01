@@ -61,8 +61,15 @@ impl NonceCache {
                 break;
             }
         }
-        self.seen.insert(nonce, now_ms);
-        self.order.push_back(nonce);
+        // `NONCE-ORDER-GROWS-ON-POST-TTL-REACCEPT`: позицию в очереди заводит
+        // только НОВЫЙ nonce. Повторный приём после истечения TTL — штатный
+        // исход (см. `duplicate_after_ttl_is_fresh`), и безусловный
+        // `push_back` клал по второму экземпляру на каждый такой приём: `seen`
+        // перезаписывался, `order` рос. Форма — та же, что у сиблинга
+        // [`Self::populate_from`] тридцатью строками ниже.
+        if self.seen.insert(nonce, now_ms).is_none() {
+            self.order.push_back(nonce);
+        }
         true
     }
 
@@ -238,6 +245,50 @@ mod tests {
         let drained = t.drain_pending();
         assert_eq!(drained.len(), 2);
         assert_eq!(t.pending_len(), 0);
+    }
+
+    /// `NONCE-ORDER-GROWS-ON-POST-TTL-REACCEPT`: у кэша с потолком есть режим,
+    /// в котором потолок не включается ни разу, — и в нём очередь росла без
+    /// предела.
+    ///
+    /// Сцена — та самая: набор чуть МЕНЬШЕ ёмкости, повторяемый каждый TTL.
+    /// `seen` навсегда ниже потолка ⇒ ветка вытеснения по ёмкости не
+    /// исполняется, и единственное, что может расти, — `order`. Что сцена
+    /// именно такая, рука УТВЕРЖДАЕТ отдельным ассертом (`len` == размер
+    /// набора), а не предполагает: иначе равенство длин ниже могло бы
+    /// держаться на вытеснении, а не на фиксе.
+    ///
+    /// Число в контрфакте названо до прогона: без фикса `order` = 9 × 20 = 180
+    /// при `seen` = 9.
+    #[test]
+    fn post_ttl_reaccept_does_not_duplicate_order() {
+        const SET: u8 = 9;
+        const ROUNDS: i64 = 20;
+        let mut c = NonceCache::new(10, 1_000);
+        let mut accepted = 0u32;
+        for round in 0..ROUNDS {
+            for i in 1..=SET {
+                if c.check_and_record(n(i), round * 1_001) {
+                    accepted += 1;
+                }
+            }
+        }
+        assert_eq!(
+            accepted,
+            SET as u32 * ROUNDS as u32,
+            "справка об исполнении: каждый повтор обязан приниматься заново \
+             (иначе рука не прошла путь пост-TTL-приёма)"
+        );
+        assert_eq!(
+            c.len(),
+            SET as usize,
+            "потолок ёмкости в этой сцене не включается — она про очередь"
+        );
+        assert_eq!(
+            c.order.len(),
+            c.seen.len(),
+            "очередь и карта обязаны быть одной длины"
+        );
     }
 
     #[test]

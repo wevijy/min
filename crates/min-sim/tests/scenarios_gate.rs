@@ -52,8 +52,7 @@ fn every_radio_scenario_declares_a_medium() {
         .filter_map(|(name, text)| {
             let loaded = load_scenario_str(&text)
                 .unwrap_or_else(|e| panic!("сцена {name} не парсится: {e}"));
-            let radio = loaded.scenario.default_link.is_radio();
-            (radio && loaded.scenario.medium.is_none()).then_some(name)
+            (loaded.is_radio_scene() && loaded.scenario.medium.is_none()).then_some(name)
         })
         .collect();
     assert!(
@@ -75,7 +74,7 @@ fn the_radio_predicate_actually_selects_something() {
         .into_iter()
         .map(|(name, text)| {
             let loaded = load_scenario_str(&text).expect("сцена парсится");
-            (name, loaded.scenario.default_link.is_radio())
+            (name, loaded.is_radio_scene())
         })
         .partition(|(_, radio)| *radio);
     assert!(
@@ -88,4 +87,84 @@ fn the_radio_predicate_actually_selects_something() {
         "радийными признаны ВСЕ сцены — предикат is_radio потерял различающую \
          силу (проводные tcp_lan/tcp_wan обязаны в него не попадать)"
     );
+}
+
+/// Геометрическая сцена БЕЗ `[radio.link]` — дыра, которую набор не
+/// показывает (`SIM-SCENARIOS-GATE-BLIND-TO-MISSING-RADIO-LINK`).
+///
+/// При `topology.kind = "positions"` `default_link` перезаписывается на
+/// `radio.link`, а та `#[serde(default)]`: без секции она разрешается в
+/// [`min_sim::LinkModel::ideal`] — `bandwidth_bps = u64::MAX`,
+/// `mtu_policy = Drop`. Предикат `Fragment || bandwidth_bps <= 1_000_000`
+/// на ней ложен ⇒ сцена освобождалась от требования `[medium]`, а
+/// предупреждение раннера (под тем же предикатом) молчало.
+///
+/// Прибор находки: пробная сцена получила все рёбра с `bandwidth_bps` и
+/// `mtu` = `u64::MAX` и `latency_ms = 0`, `medium` в `summary.json`
+/// отсутствовал, предупреждения не было — при том, что дистанционные потери
+/// применились (p = 0.053 / 0.183). То есть сцена **по числам выглядела
+/// настоящим радио** и выдавала цифры ёмкости (доставка 0.450, p95 8250 мс)
+/// на канале с бесконечной полосой.
+///
+/// Сцена живёт в тесте, а не в `scenarios/`, потому что в дерево такую сцену
+/// класть незачем: её единственная работа — краснеть, если предикат снова
+/// перестанет её видеть. Второй тест гейта её тоже не ловит — он проверяет
+/// непустоту частей разбиения по ИМЕЮЩЕМУСЯ набору.
+#[test]
+fn a_geometric_scene_without_radio_link_is_still_a_radio_scene() {
+    const GEOMETRIC_WITHOUT_LINK: &str = r#"
+schema_version = 1
+name = "geo_without_radio_link"
+seed = 1
+nodes = 6
+duration_ms = 1000
+
+[topology]
+kind = "positions"
+
+[radio]
+max_range_m = 30.0
+layout = "uniform_disc"
+radius_m = 20.0
+"#;
+    let loaded = load_scenario_str(GEOMETRIC_WITHOUT_LINK).expect("сцена парсится");
+
+    // Справка об исполнении: путь, порождающий дыру, действительно пройден —
+    // `[radio.link]` отсутствует, и default_link стал идеальным каналом.
+    assert!(
+        loaded.positions.is_some(),
+        "сцена обязана быть геометрической, иначе тест сторожит не тот путь"
+    );
+    assert!(
+        !loaded.scenario.default_link.is_radio(),
+        "предикат по линку обязан быть ЛОЖЕН — в этом и дыра; если он стал \
+         истинным, `[radio.link]` перестал быть `serde(default)`, и находку \
+         надо перечитать"
+    );
+    assert_eq!(loaded.scenario.medium, None, "у сцены нет [medium]");
+
+    assert!(
+        loaded.is_radio_scene(),
+        "сцена объявила [radio], то есть меряет радио: без [medium] эфир в \
+         модели бесконечен, и цифры ёмкости недостоверны — гейт обязан её \
+         видеть"
+    );
+
+    // Различающая сила второй половины предиката: проводная сцена без
+    // `[radio]` радийной не становится.
+    const WIRED: &str = r#"
+schema_version = 1
+name = "wired"
+seed = 1
+nodes = 2
+duration_ms = 1000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+"#;
+    let wired = load_scenario_str(WIRED).expect("сцена парсится");
+    assert!(!wired.is_radio_scene(), "tcp_lan радийным быть не может");
 }

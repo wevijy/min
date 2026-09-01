@@ -24,7 +24,9 @@ use std::fs;
 use std::io::{BufWriter, Write as _};
 use std::path::PathBuf;
 
-use min_sim::{load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLevel};
+use min_sim::{
+    load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLevel, VIRTUAL_CLOCK_TICK_US,
+};
 
 struct Args {
     scenario_path: PathBuf,
@@ -181,6 +183,24 @@ fn main() -> anyhow::Result<()> {
                 m.tx_frames,
                 m.offered_frames,
             );
+            if m.contention_below_clock_tick {
+                // `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: печатаем НА
+                // stdout, рядом с самим числом. Тот же урок, что и у
+                // `SIM-RADIO-WITHOUT-MEDIUM`, где предупреждение уходило в
+                // stderr и не было прочитано ни разу за трек. Основной
+                // носитель недостоверности при этом не печать, а поле
+                // `contention_below_clock_tick` в `summary.json`.
+                println!(
+                    "ВНИМАНИЕ: окно конкуренции модели ({} мкс) меньше тика \
+                     виртуальных часов ({VIRTUAL_CLOCK_TICK_US} мкс) — \
+                     станции не разъезжаются по слотам, и коллизии выше \
+                     («{}», {:.1}%) отражают гранулярность часов, а не CSMA. \
+                     Цитировать их как замер нельзя.",
+                    m.model.max_initial_backoff_us(),
+                    m.collisions,
+                    m.collision_rate * 100.0,
+                );
+            }
             let shares: Vec<String> = m
                 .airtime_share_pct
                 .iter()
@@ -203,7 +223,7 @@ fn main() -> anyhow::Result<()> {
             // Молчаливая недостоверность — худший исход: цифры выглядят так
             // же, как честные. Предупреждаем ровно там, где это важно —
             // на радио-пресете без модели среды.
-            if loaded.scenario.default_link.is_radio() {
+            if loaded.is_radio_scene() {
                 eprintln!(
                     "ВНИМАНИЕ: радио-пресет без секции [medium] — эфир в модели \
                      бесконечен (нет airtime/CSMA/коллизий/очереди). Задержки и \

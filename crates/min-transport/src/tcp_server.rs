@@ -17,10 +17,11 @@
 //!
 //! Wire-формат HDLC и парсинг пакетов идентичны `tcp_client.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use min_packet::hdlc_encode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -40,6 +41,60 @@ const MAX_PENDING_FRAME: usize = 64 * 1024;
 /// успевает — `send().await` блокирует CLI (backpressure). Симметрично
 /// `auto_iface::start_discovery` (64).
 const OUTBOUND_PEER_CAPACITY: usize = 64;
+
+/// `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: потолок одновременных соединений.
+///
+/// Капа не было вовсе: замер дал 3000 попыток → 3000 установлено, **0
+/// отказов**, RSS 3.9 → 48 МБ. Число — та же политика, что у
+/// `auto_iface::group::MAX_PEERS` (256): столько соседей по одному слушающему
+/// порту у гражданского узла не бывает, а отказ дешевле, чем задача и очередь
+/// на 64 кадра под каждое лишнее соединение.
+pub const MAX_TCP_PEERS: usize = 256;
+
+/// Сколько соединение может молчать в ОБЕ стороны, прежде чем мы его закроем.
+///
+/// Вторая половина той же строки: у `handle_peer` таймаута простоя не было, и
+/// 3000 соединений держались после 7.5 с простоя все до одного.
+///
+/// Число выбрано так, чтобы живое соединение не могло его достичь по
+/// построению, а не по удаче: link-слой шлёт keepalive каждые
+/// `min_node::link_state::KEEPALIVE` = 360 с, поэтому соединение с любой живой
+/// сессией видит байты вдвое чаще потолка. Дедлайн сдвигают ОБА направления —
+/// и чтение, и запись, — так что пир, который только слушает наши анонсы,
+/// тоже остаётся.
+pub const PEER_IDLE_TIMEOUT: Duration = Duration::from_secs(720);
+
+/// `PARSE-FAILURE-WARNS-PER-PACKET`, усилители со стороны сервера: переполнение
+/// канала событий приходит на КАЖДОЕ соединение, пока consumer не разгребёт,
+/// поэтому говорим о нём один раз за процесс, а число оставляем счётчику.
+///
+/// ⚠️ Раньше сюда же приходил КАЖДЫЙ разобранный кадр. С
+/// `TCP-SERVER-SHARED-EVENT-CHANNEL` пакеты больше не дропаются вовсе —
+/// [`handle_peer`] ждёт слот, — и остаются только `PeerConnected` /
+/// `PeerDisconnected` из accept-задачи: ей ждать нельзя, иначе встанет сам
+/// accept. То есть ненулевой счётчик теперь означает потерянное СОБЫТИЕ
+/// соединения, а не потерянный пакет.
+static EVENTS_FULL: AtomicU64 = AtomicU64::new(0);
+static EVENTS_FULL_SPOKEN: AtomicU64 = AtomicU64::new(0);
+
+/// Учесть переполнение канала событий и решить, говорить ли вслух.
+fn note_events_full() -> bool {
+    if EVENTS_FULL.fetch_add(1, Ordering::Relaxed) != 0 {
+        return false;
+    }
+    EVENTS_FULL_SPOKEN.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// Сколько событий отброшено переполненным каналом за жизнь процесса.
+pub fn events_dropped_on_full() -> u64 {
+    EVENTS_FULL.load(Ordering::Relaxed)
+}
+
+/// Сколько раз об этом сказано вслух.
+pub fn events_dropped_spoken() -> u64 {
+    EVENTS_FULL_SPOKEN.load(Ordering::Relaxed)
+}
 
 /// Сообщение, приходящее из server-loop'а наверх в CLI.
 ///
@@ -113,6 +168,10 @@ pub struct ServerSender {
     /// выглядели одинаково, то есть потери не было видно вообще —
     /// ноль без различителя читается как «не было».
     dropped: Arc<AtomicU64>,
+    /// `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: сколько входящих соединений
+    /// отвергнуто потолком. Отказ без счётчика неотличим от «никто не
+    /// подключался».
+    refused: Arc<AtomicU64>,
 }
 
 impl ServerSender {
@@ -202,6 +261,11 @@ impl ServerSender {
     pub fn peer_count(&self) -> usize {
         lock_peers(&self.peers).len()
     }
+
+    /// Сколько входящих соединений отвергнуто потолком [`MAX_TCP_PEERS`].
+    pub fn refused_connections(&self) -> u64 {
+        self.refused.load(Ordering::Relaxed)
+    }
 }
 
 /// Хендл сервера: отдаёт CLI канал событий и [`ServerSender`].
@@ -233,8 +297,17 @@ pub async fn serve(addr: &str, ifac: Option<IfacContext>) -> Result<ServerHandle
     let peers: PeerMap = Arc::new(Mutex::new(HashMap::new()));
 
     let peers_for_accept = Arc::clone(&peers);
+    let refused = Arc::new(AtomicU64::new(0));
+    let refused_for_accept = Arc::clone(&refused);
     tokio::spawn(async move {
-        accept_loop(listener, events_tx, peers_for_accept, ifac).await;
+        accept_loop(
+            listener,
+            events_tx,
+            peers_for_accept,
+            refused_for_accept,
+            ifac,
+        )
+        .await;
     });
 
     Ok(ServerHandle {
@@ -243,18 +316,20 @@ pub async fn serve(addr: &str, ifac: Option<IfacContext>) -> Result<ServerHandle
         sender: ServerSender {
             peers,
             dropped: Arc::new(AtomicU64::new(0)),
+            refused,
         },
     })
 }
 
 /// SEC: ёмкость server-event-канала (backpressure: переполнение = drop
 /// пакета с warn, не unbounded-рост памяти).
-const SERVER_EVENTS_CAPACITY: usize = 1024;
+pub const SERVER_EVENTS_CAPACITY: usize = 1024;
 
 async fn accept_loop(
     listener: TcpListener,
     events_tx: mpsc::Sender<ServerEvent>,
     peers: PeerMap,
+    refused: Arc<AtomicU64>,
     ifac: Option<IfacContext>,
 ) {
     loop {
@@ -265,6 +340,25 @@ async fn accept_loop(
                 continue;
             }
         };
+        // `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`. Отказ ДО `set_nodelay` и
+        // до всякого выделения: ни задачи, ни очереди на 64 кадра лишнее
+        // соединение не получает. `stream` роняется здесь же, то есть FIN
+        // уходит сразу, — отказ виден отправителю, а не выглядит зависанием.
+        {
+            let taken = lock_peers(&peers).len();
+            if taken >= MAX_TCP_PEERS {
+                let total = refused.fetch_add(1, Ordering::Relaxed) + 1;
+                warn!(
+                    %peer_addr,
+                    taken,
+                    cap = MAX_TCP_PEERS,
+                    refused_total = total,
+                    "TCP: потолок соединений достигнут, входящее отвергнуто"
+                );
+                drop(stream);
+                continue;
+            }
+        }
         if let Err(e) = stream.set_nodelay(true) {
             warn!(error = %e, "не удалось set_nodelay на incoming");
         }
@@ -276,7 +370,12 @@ async fn accept_loop(
         match events_tx.try_send(ServerEvent::PeerConnected { from: peer_addr }) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(_)) => {
-                warn!(%peer_addr, "server events full — PeerConnected dropped");
+                if note_events_full() {
+                    warn!(%peer_addr, "server events full — PeerConnected dropped (дальше по \
+                          этой причине молча, счёт — events_dropped_on_full())");
+                } else {
+                    trace!(%peer_addr, "server events full — PeerConnected dropped");
+                }
             }
             Err(mpsc::error::TrySendError::Closed(_)) => return,
         }
@@ -296,7 +395,27 @@ async fn accept_loop(
     }
 }
 
-/// Один TCP-peer: select! между чтением входящих и per-peer mpsc исходящих.
+/// Один TCP-peer: select! между чтением входящих, отдачей разобранного
+/// наверх и per-peer mpsc исходящих.
+///
+/// `TCP-SERVER-SHARED-EVENT-CHANNEL`: разобранный пакет больше не кладётся
+/// в общий канал через `try_send` с дропом при переполнении. Слоты канала —
+/// общий ресурс без доли на источник, и при `try_send` их забирал тот, кто
+/// успел первым: замер на сцене «шумный + тихий» показывал, что пакеты
+/// тихого пира не доходят вовсе.
+///
+/// Теперь разобранное копится в `pending` этой задачи, а слот заказывается
+/// через `reserve()`. Три следствия:
+/// - **очередь ожидающих у `reserve()` — FIFO**, то есть освободившийся слот
+///   достаётся тому, кто ждёт дольше, а не тому, кто успел первым;
+/// - пока `pending` не пуст, сокет НЕ читается ⇒ шумный пир тормозится
+///   TCP-окном, а не молчаливым дропом. У эталона тот же исход достигается
+///   потоком на интерфейс (`TCPInterface.py:400-420`);
+/// - память ограничена как и была: читаем только с пустым `pending`, а
+///   `rx_buf` по-прежнему режется [`MAX_PENDING_FRAME`].
+///
+/// Дедлайн простоя сдвигает и отдача события: пир, чьи пакеты уходят
+/// наверх, работает, а не простаивает.
 async fn handle_peer(
     mut stream: TcpStream,
     peer_addr: SocketAddr,
@@ -306,11 +425,18 @@ async fn handle_peer(
 ) -> Result<(), ClientError> {
     let mut rx_buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
     let mut read_chunk = vec![0u8; READ_CHUNK];
+    let mut pending: VecDeque<IncomingPacket> = VecDeque::new();
+    // `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: дедлайн простоя. Сдвигают его
+    // ОБА направления, поэтому пир, который только слушает наши анонсы, живёт
+    // так же долго, как говорящий.
+    let mut idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
 
     loop {
         tokio::select! {
-            // Входящий чанк байт от peer'а.
-            read_res = stream.read(&mut read_chunk) => {
+            // Входящий чанк байт от peer'а. Читаем ТОЛЬКО когда разобранное
+            // уже отдано наверх — иначе шумный пир копил бы у себя очередь.
+            read_res = stream.read(&mut read_chunk), if pending.is_empty() => {
+                idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
                 match read_res {
                     Ok(0) => return Err(ClientError::PeerClosed),
                     Ok(n) => {
@@ -319,14 +445,32 @@ async fn handle_peer(
                         if rx_buf.len() > MAX_PENDING_FRAME {
                             return Err(ClientError::FrameTooLarge { limit: MAX_PENDING_FRAME });
                         }
-                        drain_frames(&mut rx_buf, peer_addr, &events_tx, ifac.as_ref())?;
+                        drain_frames(&mut rx_buf, peer_addr, &mut pending, ifac.as_ref());
                     }
                     Err(e) => return Err(ClientError::Io(e)),
                 }
             }
 
+            // Слот в общем канале событий. Ожидание здесь — не простой, а
+            // очередь: `reserve()` раздаёт освободившиеся слоты в порядке
+            // ожидания, и доля тихого пира от шумного больше не зависит.
+            permit = events_tx.reserve(), if !pending.is_empty() => {
+                let Ok(permit) = permit else {
+                    return Err(ClientError::PeerClosed);
+                };
+                let packet = pending
+                    .pop_front()
+                    .expect("ветка включена только при непустой очереди");
+                permit.send(ServerEvent::Packet {
+                    from: peer_addr,
+                    packet: Box::new(packet),
+                });
+                idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
+            }
+
             // Исходящий per-peer: отправить раму этому peer'у.
             out_res = out_rx.recv() => {
+                idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
                 match out_res {
                     Some(raw) => {
                         let framed = hdlc_encode(&apply_outbound(ifac.as_ref(), &raw));
@@ -341,32 +485,34 @@ async fn handle_peer(
                     None => return Ok(()), // sender side dropped (peer removed from map)
                 }
             }
+
+            // Простой в обе стороны. Без этой ветви соединение держалось
+            // сколько угодно: замер дал 3000 висящих после 7.5 с молчания,
+            // RSS 3.9 → 48 МБ.
+            _ = tokio::time::sleep_until(idle_deadline) => {
+                debug!(%peer_addr, timeout = ?PEER_IDLE_TIMEOUT, "peer idle timeout");
+                return Err(ClientError::IdleTimeout { after: PEER_IDLE_TIMEOUT });
+            }
         }
     }
 }
 
-/// Извлечь все законченные frames из `rx_buf`, распарсить и отправить наверх.
+/// Извлечь все законченные frames из `rx_buf`, распарсить и сложить в
+/// очередь задачи. Наверх они уходят ветвью `reserve()` в [`handle_peer`] —
+/// по слоту за раз и в порядке ожидания.
+///
+/// `TCP-SERVER-SHARED-EVENT-CHANNEL`: раньше отсюда шёл `try_send` с
+/// молчаливым дропом при переполнении, то есть один шумный пир вытеснял
+/// пакеты остальных.
 fn drain_frames(
     rx_buf: &mut Vec<u8>,
     peer_addr: SocketAddr,
-    events_tx: &mpsc::Sender<ServerEvent>,
+    pending: &mut VecDeque<IncomingPacket>,
     ifac: Option<&IfacContext>,
-) -> Result<(), ClientError> {
-    for packet in crate::tcp_client::parse_frames(rx_buf, Some(peer_addr), ifac) {
-        match events_tx.try_send(ServerEvent::Packet {
-            from: peer_addr,
-            packet: Box::new(packet),
-        }) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                // Backpressure: дропаем пакет (RNS best-effort датаграмма;
-                // альтернатива — unbounded-память под флудом).
-                warn!(%peer_addr, "server events full — packet dropped");
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                return Err(ClientError::PeerClosed);
-            }
-        }
-    }
-    Ok(())
+) {
+    pending.extend(crate::tcp_client::parse_frames(
+        rx_buf,
+        Some(peer_addr),
+        ifac,
+    ));
 }

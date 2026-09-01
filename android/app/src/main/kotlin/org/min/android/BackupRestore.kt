@@ -67,16 +67,132 @@ object BackupRestore {
     /**
      * B: удалить identity-файлы (`*.identity`, `*.seed`) и per-identity
      * store-каталоги. Вызывать ПОСЛЕ [clearForRestore] и teardown узла.
+     *
+     * Необратимо. Боевой путь восстановления с 2026-09-01 идёт не сюда, а в
+     * [stageForRestore] — см. `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
      */
     fun wipeIdentityFiles(filesDir: File) {
-        filesDir.listFiles()?.forEach { f ->
+        identityEntries(filesDir).forEach { f ->
+            if (f.isDirectory) f.deleteRecursively() else f.delete()
+        }
+    }
+
+    /** Что уносится восстановлением: `*.identity`, `*.seed`, `<name>/messages.db`. */
+    private fun identityEntries(filesDir: File): List<File> =
+        filesDir.listFiles().orEmpty().filter { f ->
             when {
-                f.isFile && (f.name.endsWith(".identity") || f.name.endsWith(".seed")) ->
-                    f.delete()
-                // per-identity store dir: `<name>/messages.db`
-                f.isDirectory && File(f, "messages.db").exists() ->
-                    f.deleteRecursively()
+                f.name == STAGING_DIR_NAME -> false
+                f.isFile -> f.name.endsWith(".identity") || f.name.endsWith(".seed")
+                f.isDirectory -> File(f, "messages.db").exists()
+                else -> false
             }
         }
+
+    /** Каталог, куда [stageForRestore] уносит прежний аккаунт до применения. */
+    const val STAGING_DIR_NAME = ".restore-staging"
+
+    /**
+     * Точка отката: перенесённые файлы прежнего аккаунта плюс снимок
+     * указателей, которые снял [clearForRestore].
+     */
+    data class RestorePoint(
+        val staging: File,
+        val activeIdentity: String?,
+        val onboarded: Boolean,
+        val recoveryBlob: String?,
+        val recoverySet: Boolean,
+        val requiresPassphrase: Boolean,
+        /** Сколько записей унесено — счётчик рассмотренного, а не «получилось». */
+        val staged: Int,
+        /** Записи, которые перенести не удалось: откат уже неполон. */
+        val failed: List<String>,
+    )
+
+    /**
+     * `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK` — B′+B одним шагом, но
+     * **обратимо**.
+     *
+     * Прежний порядок стирал прежний аккаунт ([wipeIdentityFiles]) ДО того,
+     * как `backupImportApply` хоть раз посмотрел на содержимое backup'а.
+     * Падение на шаге C или D (испорченный blob, нет места, отказ Keystore)
+     * оставляло пользователя без обоих аккаунтов сразу: старый удалён,
+     * новый не записан. Обратимости здесь не было никакой — только
+     * `runCatching { … }.isSuccess` и надпись «не удалось».
+     *
+     * Теперь файлы не удаляются, а переезжают в [STAGING_DIR_NAME] тем же
+     * `renameTo` (тот же том ⇒ переименование каталога, не копия — иначе на
+     * гигабайтной базе шаг стоил бы времени и места). Успех ⇒
+     * [discardRestorePoint], провал ⇒ [rollbackRestore].
+     *
+     * Порядок B′-до-B сохранён: снимок указателей снимается до
+     * [clearForRestore], сам clear — до переноса файлов. Окна, в котором
+     * `onboarded=true` указывает на отсутствующие файлы, по-прежнему нет.
+     */
+    fun stageForRestore(filesDir: File, store: LockStore): RestorePoint {
+        val point = RestorePoint(
+            staging = File(filesDir, STAGING_DIR_NAME),
+            activeIdentity = store.string(MinApp.KEY_ACTIVE_ID),
+            onboarded = store.bool(MinApp.KEY_ONBOARDED),
+            recoveryBlob = store.string(RecoverySession.KEY_RECOVERY_BLOB),
+            recoverySet = store.bool(RecoverySession.KEY_RECOVERY_SET),
+            requiresPassphrase = store.bool(RecoverySession.KEY_REQUIRES_PASSPHRASE),
+            staged = 0,
+            failed = emptyList(),
+        )
+        // Хвост прерванной попытки — уже не откат ни для чего: его точка
+        // отката не пережила процесс. Убираем, иначе он подменит собой новый.
+        point.staging.deleteRecursively()
+        clearForRestore(store)
+        point.staging.mkdirs()
+
+        var staged = 0
+        val failed = mutableListOf<String>()
+        for (entry in identityEntries(filesDir)) {
+            if (entry.renameTo(File(point.staging, entry.name))) {
+                staged++
+            } else {
+                failed += entry.name
+            }
+        }
+        return point.copy(staged = staged, failed = failed)
+    }
+
+    /**
+     * Откат: вернуть унесённое на место и восстановить указатели.
+     *
+     * Возвращает `true`, только если на место встало **всё**: частичный
+     * откат — это уже другое состояние, и звать его успешным нельзя.
+     */
+    fun rollbackRestore(filesDir: File, store: LockStore, point: RestorePoint): Boolean {
+        var restored = 0
+        var total = 0
+        for (entry in point.staging.listFiles().orEmpty()) {
+            total++
+            val target = File(filesDir, entry.name)
+            // Полу-записанный новый аккаунт уступает место прежнему: он
+            // недействителен по построению — `backupImportApply` не дошёл.
+            if (target.exists()) {
+                if (target.isDirectory) target.deleteRecursively() else target.delete()
+            }
+            if (entry.renameTo(target)) restored++
+        }
+        if (restored == total) point.staging.deleteRecursively()
+        store.write(
+            strings = mapOf(
+                MinApp.KEY_ACTIVE_ID to point.activeIdentity,
+                RecoverySession.KEY_RECOVERY_BLOB to point.recoveryBlob,
+            ),
+            bools = mapOf(
+                MinApp.KEY_ONBOARDED to point.onboarded,
+                RecoverySession.KEY_RECOVERY_SET to point.recoverySet,
+                RecoverySession.KEY_REQUIRES_PASSPHRASE to point.requiresPassphrase,
+            ),
+        )
+        return restored == total && point.failed.isEmpty()
+    }
+
+    /** Успешное восстановление: прежний аккаунт больше не нужен. */
+    fun discardRestorePoint(point: RestorePoint) {
+        point.staging.deleteRecursively()
     }
 }

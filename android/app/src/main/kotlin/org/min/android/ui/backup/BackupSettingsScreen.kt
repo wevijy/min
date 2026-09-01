@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -51,8 +53,37 @@ import uniffi.min_ffi.backupImportParse
 import uniffi.min_ffi.recoveryUnwrapDek
 import java.io.File
 
-/** Жёсткий потолок на читаемый backup-файл (anti-DoS, advisor). */
-private const val MAX_BACKUP_BYTES = 256L * 1024 * 1024
+/**
+ * `BACKUP-IMPORT-CAP-EXCEEDS-DEVICE-MEMORY` — потолок на читаемый backup-файл
+ * выводится из кучи процесса, а не из литерала.
+ *
+ * Прежний потолок был плоские 256 МиБ. Куча приложения Android без
+ * `largeHeap` — порядка 128–512 МиБ (и меньше на старых устройствах), а путь
+ * чтения держит файл в памяти не в одном экземпляре: растущий буфер
+ * [java.io.ByteArrayOutputStream] удваивается (до 2× на момент копирования)
+ * и `toByteArray()` делает третий, после чего массив уходит в
+ * `backupImportParse` рядом с разобранным `BackupContent`. То есть файл в
+ * четверть гигабайта убивал процесс `OutOfMemoryError` задолго до того, как
+ * потолок срабатывал, — «отказ по превышению» не наступал никогда.
+ *
+ * [BACKUP_HEAP_DIVISOR] — не замер, а заложенный запас: множитель пиковых
+ * копий на пути чтения не измерен (в plain-JVM его нечем снять), поэтому
+ * делитель взят с запасом над видимыми в коде тремя. Закрывается замером
+ * `Debug.getNativeHeapAllocatedSize()` / heap-dump'ом на устройстве, когда
+ * такой прогон появится; до тех пор величина заявлена как оценка.
+ */
+internal const val BACKUP_HEAP_DIVISOR = 8L
+
+/** Верхняя граница: больше этого backup не бывает даже на «толстой» куче. */
+internal const val BACKUP_CAP_CEILING_BYTES = 64L * 1024 * 1024
+
+/** Нижняя граница: на самой тощей куче восстановление всё же должно идти. */
+internal const val BACKUP_CAP_FLOOR_BYTES = 4L * 1024 * 1024
+
+/** Потолок для этой кучи. [maxHeapBytes] = `Runtime.getRuntime().maxMemory()`. */
+internal fun backupCapBytes(maxHeapBytes: Long): Long =
+    (maxHeapBytes / BACKUP_HEAP_DIVISOR)
+        .coerceIn(BACKUP_CAP_FLOOR_BYTES, BACKUP_CAP_CEILING_BYTES)
 
 /**
  * IDEXPORT #3-S3 — экран backup. **Экспорт:** обязательный
@@ -186,17 +217,27 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         (ctx as? MainActivity)?.onRestoreTeardown()
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
+                // B′+B: снять указатели (atomic) и УНЕСТИ identity-файлы в
+                // staging, а не удалить — `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
+                val point = BackupRestore.stageForRestore(app.filesDir, store)
+                // Прежний DEK — часть точки отката: шаг C его перезаписывает,
+                // а без него возвращённые файлы прежнего аккаунта нечем
+                // расшифровать (SEC-1). `clearForRestore` ключи DEK не
+                // трогает, поэтому читается он здесь, уже после staging.
+                val previousDek = runCatching { IdentityDek.load(ctx) }.getOrNull()
                 runCatching {
-                    // B′: очистить указатели/recovery (atomic).
-                    BackupRestore.clearForRestore(store)
-                    // B: стереть identity-файлы/store.
-                    BackupRestore.wipeIdentityFiles(app.filesDir)
                     // C: backup-DEK под живой Keystore-мастер (handoff).
                     IdentityDek.store(ctx, content.dek)
                     // D: записать identity (db→seed→identity-ПОСЛЕДНИМ).
                     backupImportApply(app.filesDir.absolutePath, content, true)
                     // E: указать восстановленный аккаунт (atomic).
                     BackupRestore.finalizeRestore(store, content.name)
+                }.onSuccess {
+                    BackupRestore.discardRestorePoint(point)
+                }.onFailure {
+                    // C или D упали ⇒ нового аккаунта нет. Вернуть прежний.
+                    previousDek?.let { dek -> runCatching { IdentityDek.store(ctx, dek) } }
+                    BackupRestore.rollbackRestore(app.filesDir, store, point)
                 }.isSuccess
             }
             busy = false
@@ -207,6 +248,11 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 (ctx as? MainActivity)?.onOnboardingComplete()
                 note = ctx.getString(R.string.backup_restored)
             } else {
+                // Откат вернул прежний аккаунт и указатели, но узел уже снят
+                // шагом A — поднять заново, иначе «неудача» выглядит как
+                // потеря аккаунта, которой больше нет.
+                app.resetNode()
+                (ctx as? MainActivity)?.onOnboardingComplete()
                 note = ctx.getString(R.string.backup_restore_fail)
             }
         }
@@ -350,8 +396,17 @@ private enum class ExportStage { IDLE, ACK, RECOVERY, PASS }
 /** SAVE = SAF CreateDocument (на диск); SHARE = FileProvider + ACTION_SEND. */
 private enum class ExportMode { SAVE, SHARE }
 
-/** Читать поток с жёстким потолком [MAX_BACKUP_BYTES]; превышение → null. */
-private fun readCapped(input: java.io.InputStream): ByteArray? {
+/**
+ * Читать поток с потолком [cap] (по умолчанию — [backupCapBytes] от кучи
+ * процесса); превышение → `null`.
+ *
+ * Потолок проверяется ДО записи в буфер: иначе последний прочитанный кусок
+ * успел бы удвоить буфер ровно на границе.
+ */
+internal fun readCapped(
+    input: java.io.InputStream,
+    cap: Long = backupCapBytes(Runtime.getRuntime().maxMemory()),
+): ByteArray? {
     val buf = java.io.ByteArrayOutputStream()
     val chunk = ByteArray(64 * 1024)
     var total = 0L
@@ -359,7 +414,7 @@ private fun readCapped(input: java.io.InputStream): ByteArray? {
         val n = input.read(chunk)
         if (n < 0) break
         total += n
-        if (total > MAX_BACKUP_BYTES) return null
+        if (total > cap) return null
         buf.write(chunk, 0, n)
     }
     return buf.toByteArray()
@@ -507,6 +562,12 @@ private fun SecretDialog(onSubmit: (String, String) -> Unit, onDismiss: () -> Un
                     onValueChange = { words = it.take(256) },
                     label = { Text(stringResource(R.string.backup_mnem_label)) },
                     singleLine = false,
+                    // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: BIP39-фраза —
+                    // мастер-секрет identity, а поле не имело ни маскировки, ни
+                    // keyboardOptions вовсе: слова уезжали в словарь клавиатуры.
+                    // Маскировку не ставим намеренно — 24 слова вслепую не
+                    // вводятся, — но обучение IME отключаем.
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
             }
         },
@@ -598,5 +659,10 @@ private fun PassField(value: String, onChange: (String) -> Unit, label: String) 
         label = { Text(label) },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
+        // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: маскировка — это только
+        // отрисовка; отключить обучение IME просит TYPE_TEXT_VARIATION_PASSWORD,
+        // который выставляет keyboardType. Через это поле проходят и
+        // backup-пароль, и recovery-пароль.
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
     )
 }

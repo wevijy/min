@@ -319,12 +319,39 @@ class MainActivity : FragmentActivity() {
      * активный экран; recents-thumbnail затирается тем же флагом.
      */
     fun setScreenSecure(extraSecure: Boolean) {
-        val secure = MinApp.from(this).selfScreenSecurity || extraSecure
-        if (secure) {
+        lastExtraSecure = extraSecure
+        // `APPLOCK-DOES-NOT-BLANK-RECENTS-SNAPSHOT`: в формуле не было замка,
+        // а снимок задачи система делает ДО гейта. Решение — в
+        // [ScreenSecurityPolicy] (там же и проверяется).
+        val policy = ScreenSecurityPolicy.decide(
+            selfBlock = MinApp.from(this).selfScreenSecurity,
+            extraSecure = extraSecure,
+            appLockEnabled = appLockVault.isEnabled(),
+            sdkInt = Build.VERSION.SDK_INT,
+        )
+        if (policy.flagSecure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(policy.recentsSnapshot)
+        }
+    }
+
+    /**
+     * Последняя причина текущего экрана — чтобы пересчитать политику, не
+     * потеряв её. Замок включают, не покидая приложения, поэтому формулу
+     * надо пересобрать перед снимком задачи, а не только на входе в экран.
+     */
+    private var lastExtraSecure = false
+
+    override fun onPause() {
+        super.onPause()
+        // Снимок для «Недавних» система делает при уходе в фон: политику
+        // пересчитываем здесь, иначе включённый в этой же сессии app-lock
+        // применился бы только со следующего запуска.
+        setScreenSecure(lastExtraSecure)
     }
 
     // SCRSEC-2 M3: детект скриншота окна через ScreenCaptureCallback (API 34+).

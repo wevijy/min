@@ -4,8 +4,9 @@ All notable changes to Min are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-**There has been no release yet.** Everything below is unreleased work on
-`main`. The first tag will be `v0.1.0`, cut when the v0.1 milestone in
+**There has been no release yet** (`git tag` carries no version tag).
+Everything below is unreleased work on `main`. The first tag will be `v0.1.0`,
+cut when the v0.1 milestone in
 `ROADMAP.md` is met — bench acceptance on two devices, not an empty backlog.
 
 For the full history, `git log` is authoritative; this file summarises what a
@@ -47,11 +48,12 @@ user or a packager would care about.
   45 seconds became 10 out of 10.
 - Group messages from an unknown sender were dropped silently.
 - AutoInterface could not start without an explicitly named device.
+- With no transport enabled, a sent message was not persisted anywhere while
+  the UI said it would be delivered later; it is now queued as
+  `awaiting_transport` and survives a restart.
 
 ### Known issues
-- With no transport enabled, a sent message is not persisted anywhere while
-  the UI says it will be delivered later (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`).
-- Group traffic is distinguishable from one-to-one traffic by packet size
-  alone (`GROUP-META-SIZE-CLASS-VISIBLE`).
+- Group traffic is distinguishable from one-to-one traffic by the frame class
+  in byte `[0]`, not by length (`GROUP-META-SIZE-CLASS-VISIBLE`).
 - An add-member burst reveals which recipient is the new member
   (`GROUP-BURST-SORTS-RECIPIENTS`).
