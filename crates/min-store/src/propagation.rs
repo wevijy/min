@@ -1019,17 +1019,17 @@ mod tests {
         );
 
         store
-            .propagation_store(&tid16(1), D1, &vec![0u8; 100], 5_000, None)
+            .propagation_store(&tid16(1), D1, &[0u8; 100], 5_000, None)
             .unwrap();
         store
-            .propagation_store(&tid16(2), D1, &vec![0u8; 30], 7_000, None)
+            .propagation_store(&tid16(2), D1, &[0u8; 30], 7_000, None)
             .unwrap();
         store
-            .propagation_store(&tid16(3), D2, &vec![0u8; 7], 3_000, None)
+            .propagation_store(&tid16(3), D2, &[0u8; 7], 3_000, None)
             .unwrap();
         // Дубль по transient_id не считается дважды.
         store
-            .propagation_store(&tid16(3), D2, &vec![0u8; 7], 9_000, None)
+            .propagation_store(&tid16(3), D2, &[0u8; 7], 9_000, None)
             .unwrap();
 
         // Четыре величины заведомо разные числа — перепутанные местами
