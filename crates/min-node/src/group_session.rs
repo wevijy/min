@@ -3233,6 +3233,16 @@ impl GroupRegistry {
         let mut fresh = Vec::new();
         for (dest, cred) in pairs {
             if !in_tree.iter().any(|c| c == cred) {
+                // GROUP-SESSION-CREDENTIAL-DROP-SILENT: единственный молчащий
+                // отброс сессионного слоя (рука D, 2026-09-01: 93 кандидата →
+                // 9 → 1). Причина названа в логе, чтобы «участник не
+                // резолвится» отличался от «ничего не приходило».
+                tracing::debug!(
+                    group_id = %hex::encode(group_id),
+                    dest = %hex::encode(dest),
+                    cred_len = cred.len(),
+                    "credential пира не найден в MLS-дереве группы — пара отброшена"
+                );
                 continue;
             }
             if entry.dest_hash_map.get(dest) == Some(cred) {
