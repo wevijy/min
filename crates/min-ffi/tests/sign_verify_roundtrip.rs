@@ -1,6 +1,10 @@
 //! SEC-BLE: end-to-end roundtrip of the Ed25519 auth helpers.
-//! One-way by construction: the central verifies the peripheral, the
-//! peripheral never challenges back (`SEC-BLE-SYMMETRIC-AUTH`).
+//!
+//! The helpers are symmetric primitives; the protocol that uses them became
+//! symmetric too on 2026-09-01 (`SEC-BLE-SYMMETRIC-AUTH` closed). The old
+//! header here said "one-way by construction: the peripheral never
+//! challenges back" — that is no longer true: `peripheralOnPeerProof` runs
+//! the same verify + id-binding over the central before `Authed`.
 //!
 //! Покрывает stateful path (`NodeApi::identity_sign_ble_auth` +
 //! `NodeApi::identity_public_keys`) и stateless verifier

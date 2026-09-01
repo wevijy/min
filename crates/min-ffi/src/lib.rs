@@ -741,8 +741,11 @@ pub struct IdentityInfo {
 
 /// SEC-BLE: публичные ключи identity, раздельно. Нужны Kotlin-стороне
 /// `BleRadioManager` для challenge/response handshake. Проверка
-/// **односторонняя**: central челленджит peripheral, обратного челленджа нет
-/// (`SEC-BLE-SYMMETRIC-AUTH`) — слово «mutual» здесь стояло неверно.
+/// **двусторонняя с 2026-09-01** (`SEC-BLE-SYMMETRIC-AUTH` закрыта): central
+/// челленджит peripheral, peripheral встречным nonce'ом челленджит central и
+/// не ставит `Authed`, пока тот не докажет заявленный id. До этой даты здесь
+/// стояло «односторонняя», и это было верно — слово «mutual» вернулось в
+/// текст не по невнимательности, а потому что механизм появился.
 /// `ed25519_pub` идёт в AUTH_RESPONSE payload (peripheral), а получатель
 /// (central) пересчитывает `SHA256(x25519_pub || ed25519_pub)[:16]` для
 /// сверки с identity-hash, объявленным в Identity-char. Без X25519 нельзя
