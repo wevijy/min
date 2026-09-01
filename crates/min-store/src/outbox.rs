@@ -713,12 +713,24 @@ impl Store {
     /// `SendReceipt` конкретному пузырю в UI. Статус-переход делает caller
     /// через [`Store::outbox_mark_delivered`] (он же гасит дубли ACK своим
     /// `WHERE status IN (...)`). Обе колонки plain ⇒ работает при locked-Store.
-    pub fn outbox_by_msg_hash(&self, msg_hash: &[u8; 16]) -> Result<Option<(i64, Option<String>)>> {
+    ///
+    /// `ACK-MATCHES-ROW-WITHOUT-CHECKING-SENDER`: поиск заскоплен на
+    /// `dest_hash` — адресата строки. `msg_hash` сам по себе ключ НЕ
+    /// авторизующий: он снимается с подписанного wire'а, и подтверждение от
+    /// пира B без этого предиката закрывало строку очереди к пиру A. Тот же
+    /// предикат снимает неадверсарный исход `LIMIT 1` — две строки к разным
+    /// адресатам с одинаковым хэшем больше не конкурируют.
+    pub fn outbox_by_msg_hash(
+        &self,
+        msg_hash: &[u8; 16],
+        dest_hash: &[u8; ADDRESS_LEN],
+    ) -> Result<Option<(i64, Option<String>)>> {
         let row = self
             .conn
             .query_row(
-                "SELECT id, send_id FROM outbox WHERE msg_hash = ?1 ORDER BY id DESC LIMIT 1",
-                params![&msg_hash[..]],
+                "SELECT id, send_id FROM outbox WHERE msg_hash = ?1 AND dest_hash = ?2 \
+                 ORDER BY id DESC LIMIT 1",
+                params![&msg_hash[..], &dest_hash[..]],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
@@ -1649,7 +1661,10 @@ mod tests {
         let (frame, flags) = store.outbox_retry_frame(id).unwrap().unwrap();
         assert_eq!(frame, b"mls-ciphertext");
         assert_eq!(flags, 0b0000_0010);
-        let (found, _) = store.outbox_by_msg_hash(&[0xAB; 16]).unwrap().unwrap();
+        let (found, _) = store
+            .outbox_by_msg_hash(&[0xAB; 16], &[1; ADDRESS_LEN])
+            .unwrap()
+            .unwrap();
         assert_eq!(found, id);
     }
 
@@ -1742,6 +1757,36 @@ mod tests {
             .is_none());
     }
 
+    /// `ACK-MATCHES-ROW-WITHOUT-CHECKING-SENDER`: delivery-ACK опознаётся по
+    /// `msg_hash` подписанного тела, но закрывать он имеет право только строку
+    /// СВОЕГО адресата. Без предиката по `dest_hash` подтверждение от пира B
+    /// гасит строку очереди к пиру A — и то же самое неадверсарно ловит
+    /// `LIMIT 1` при двух строках с одинаковым хэшем.
+    #[test]
+    fn msg_hash_lookup_is_scoped_to_dest() {
+        let store = Store::open_in_memory().unwrap();
+        let mine = store
+            .outbox_insert([1; ADDRESS_LEN], b"to peer A", 1000)
+            .unwrap();
+        store
+            .outbox_set_retry_frame(mine, b"ct", 2, &[0xAB; 16])
+            .unwrap();
+        // Свой ACK строку находит — положительный контроль, что предикат не
+        // просто «всегда None».
+        let (found, _) = store
+            .outbox_by_msg_hash(&[0xAB; 16], &[1; ADDRESS_LEN])
+            .unwrap()
+            .unwrap();
+        assert_eq!(found, mine);
+        assert!(
+            store
+                .outbox_by_msg_hash(&[0xAB; 16], &[2; ADDRESS_LEN])
+                .unwrap()
+                .is_none(),
+            "строка к пиру A нашлась по подтверждению от пира B"
+        );
+    }
+
     /// Rotate secure-сессии (A-S4c2): старый шифротекст новой сессией не
     /// откроется ⇒ кадры к этому peer'у сбрасываются, а к другим — нет.
     #[test]
@@ -1764,7 +1809,10 @@ mod tests {
         assert!(store.outbox_retry_frame(other).unwrap().is_some());
         // msg_hash переживает сброс — ACK на уже улетевший кадр всё ещё
         // найдёт строку (сообщение могло дойти прямо перед rotate).
-        let (found, _) = store.outbox_by_msg_hash(&[0xA1; 16]).unwrap().unwrap();
+        let (found, _) = store
+            .outbox_by_msg_hash(&[0xA1; 16], &[1; ADDRESS_LEN])
+            .unwrap()
+            .unwrap();
         assert_eq!(found, mine);
     }
 

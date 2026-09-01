@@ -5,9 +5,9 @@
 //! Kotlin-пути своё значение зажимают (`BleRadioManager.negotiatedMtu` и
 //! `onMtuChanged` → `coerceIn(MIN_MTU, MAX_MTU)`). Осталось **место** стража:
 //! валидация держалась на дальней половине шва — `assert` в
-//! `BleFragmenter::new`, при `panic = "abort"` в release. Экспортированный
-//! `ble_peer_connected` зовут не только Kotlin-радио, и страж на входе стоит
-//! дешевле, чем доверие к чужому `coerceIn`.
+//! `BleFragmenter::new`, а release тогда стоял на `panic = "abort"`.
+//! Экспортированный `ble_peer_connected` зовут не только Kotlin-радио, и
+//! страж на входе стоит дешевле, чем доверие к чужому `coerceIn`.
 //!
 //! Различитель именно на границе: узел здесь не запущен, поэтому непроверенное
 //! значение доходит до `push_ble_inbound` и возвращает `NotRunning`. Отказ

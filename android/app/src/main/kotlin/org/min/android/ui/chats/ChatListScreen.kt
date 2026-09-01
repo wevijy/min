@@ -52,6 +52,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.StatusChip
 import org.min.android.ui.theme.minColors
 
@@ -232,6 +233,11 @@ fun ChatListScreen(
                 }
             }
         }
+        // `FFI-CONFIG-ERRORS-SWALLOWED`: узел поднялся на дефолтах, потому что
+        // `config.toml` не разобрался. Место — сразу под шапкой главного
+        // экрана: это состояние всего узла, а не отдельного чата, и молчать о
+        // нём нельзя (решение автора 2026-09-01, вариант 3).
+        ui.configFallback?.let { ConfigIgnoredBanner(it) }
         if (searchOpen) {
             OutlinedTextField(
                 value = searchQuery,

@@ -65,6 +65,15 @@
     <string name="ban_none">Network unavailable · turn on Wi-Fi or connect to a node</string>
     <string name="ban_local">Nearby: %1$d · messages going local</string>
 
+    <!-- FFI-CONFIG-ERRORS-SWALLOWED: the node started, but not on your settings -->
+    <string name="cfg_ignored_title">Node settings were not applied</string>
+    <string name="cfg_ignored_read">The settings file could not be read. The node is running on defaults.</string>
+    <string name="cfg_ignored_malformed">There is a typo in the settings file. The node is running on defaults.</string>
+    <string name="cfg_ignored_unsupported">The settings file asks for something the node cannot do yet. The node is running on defaults.</string>
+    <string name="cfg_ignored_unknown">The settings file was not applied. The node is running on defaults.</string>
+    <string name="cfg_ignored_detail">Details</string>
+    <string name="cfg_ignored_dismiss">Dismiss</string>
+
     <!-- UI-REDESIGN M1: status chip (chat list) + folder tabs -->
     <string name="status_online">Online · %1$d nearby</string>
     <string name="status_local">Local · %1$d nearby</string>
@@ -533,7 +542,7 @@
     <string name="nfc_reading">Hold your phone against your friend\'s.</string>
     <string name="nfc_stop">Stop</string>
     <string name="nfc_reading_progress">Read %1$d of %2$d</string>
-    <string name="nfc_no_hardware">This device has no NFC. Use a QR code instead.</string>
+    <string name="nfc_no_hardware">This device has no NFC. Use the card link below, or a QR code.</string>
     <string name="nfc_disabled">NFC is off. Turn it on in system settings.</string>
     <string name="nfc_open_settings">NFC settings</string>
     <string name="nfc_added">Contact added: %1$s</string>
@@ -542,6 +551,13 @@
     <string name="nfc_err_interrupted">The tap was interrupted. Tap again and hold.</string>
     <string name="nfc_err_rejected">The card failed verification — its keys do not match its address.</string>
     <string name="nfc_err_export">Could not build your card.</string>
+    <!-- ONBOARD-1: the card link — a second carrier for the same material. -->
+    <string name="intro_link_title">Card link</string>
+    <string name="intro_link_hint">The link carries the whole card, so you can hand it over any way you like, without meeting. What is inside is public — the same material an announce puts on the air.</string>
+    <string name="intro_link_copy">Build my link</string>
+    <string name="intro_link_copied">Link ready — copy</string>
+    <string name="intro_link_paste_hint">Paste a min://intro… link</string>
+    <string name="intro_link_add">Add from link</string>
     <string name="image_send_title">Send photo</string>
     <string name="image_send_body">Shrunk from %1$s to %2$s, so it travels in %3$d packets instead of %4$d. The original goes as-is and will occupy the air for a long time.</string>
     <string name="image_send_compressed">Send shrunk</string>

@@ -66,13 +66,13 @@ async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
     let chunks_per_packet = PACKET_LEN.div_ceil(MIN_BLE_MTU as usize - HEADER_SIZE);
     assert_eq!(chunks_per_packet, 28, "арифметика сцены разошлась с файлом");
 
-    // Забиваем очередь, ничего не сливая: два пакета уезжают целиком.
+    // Забиваем очередь, ничего не сливая: столько пакетов уезжает целиком.
     let packet = vec![0xAB; PACKET_LEN];
     let addr = TransportAddr::Ble(PEER);
     let prefill = BLE_OUTBOUND_QUEUE_DEPTH / chunks_per_packet;
     assert_eq!(
-        prefill, 2,
-        "очередь вмещает не два пакета — сцена сдвинулась"
+        prefill, 32,
+        "очередь вмещает не столько пакетов — сцена сдвинулась"
     );
     for _ in 0..prefill {
         handle

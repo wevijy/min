@@ -33,7 +33,7 @@ does not become an unwitting node for someone else's traffic unless you say so.
 
 ```
 crates/                        Rust workspace, 14 members
-  min-identity   Ed25519 + X25519, identity and destination hashing
+  min-identity   Ed25519 + X25519 + ML-DSA-65, identity and destination hashing
   min-packet     Reticulum wire format, HDLC framing
   min-crypto     AEAD suites, HKDF, ratchet primitives
   min-lxmf       LXMF messaging layer

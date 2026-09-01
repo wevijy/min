@@ -458,8 +458,9 @@ fn backup_bundle_encode(
             out.extend_from_slice(db);
             Ok(out)
         }
-        // PROD-FFI-PANIC: вместо `panic!` (раскрутка через UniFFI под
-        // panic=abort прервала бы процесс) возвращаем ошибку вызывающему.
+        // PROD-FFI-PANIC: вместо `panic!` (барьер UniFFI такую панику ловит,
+        // но отдаёт её нетипизированным `InternalException`, а не `FfiError`)
+        // возвращаем ошибку вызывающему.
         // Реальный путь (`backup_export`) уже валидирует длину выше (:507),
         // так что это defense-in-depth, а не достижимая ветка в проде.
         other => Err(FfiError::InvalidArgument(format!(
@@ -2219,6 +2220,40 @@ pub struct NodeApi {
     /// инъектится в каждый `EventSink` через `with_metrics`, snapshot'ится
     /// методом [`NodeApi::metrics`] для on-device диагностики тихой потери.
     metrics: Arc<Metrics>,
+    /// `FFI-CONFIG-ERRORS-SWALLOWED`: чем кончилась ПОСЛЕДНЯЯ загрузка
+    /// `config.toml`. `None` — подмены не было (файл разобран, либо его нет,
+    /// что законно и означает «все дефолты»). `Some` — узел поднялся на
+    /// дефолтах, а настройки пользователя не применены.
+    ///
+    /// Поле, а не событие: `warn!` в logcat читает разработчик, а не
+    /// владелец телефона, и до 2026-09-01 факт подмены наружу не выходил
+    /// вовсе. Sync-`Mutex` (не tokio) — пишется из `spawn_blocking`-плеча и
+    /// читается синхронным геттером, `await` под lock'ом не берётся.
+    config_fallback: std::sync::Mutex<Option<ConfigFallback>>,
+}
+
+/// `FFI-CONFIG-ERRORS-SWALLOWED`: причина, по которой узел работает не на том
+/// конфиге, который просил пользователь.
+///
+/// **Почему не текст одной строкой.** `kind` — машинный различитель
+/// ([`NodeApi::config_error_kind`], те же три ветки `ConfigError`), по нему
+/// Kotlin выбирает формулировку и подсказку; `detail` — техническая строка
+/// от загрузчика для «подробностей».
+///
+/// **Про секреты.** `detail` — это `Display` самого `ConfigError`, а он
+/// намеренно узкий: `read`/`malformed` печатают только путь
+/// (`min-node/src/config.rs:805,814`), `unsupported` — путь и
+/// [`min_node::config::IfacUnsupported`], который перечисляет сегменты ПО
+/// ИМЕНИ и passphrase в себя не берёт (`config.rs:854-856`). Разбор TOML
+/// с куском строки живёт в `#[source]` и сюда не попадает.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ConfigFallback {
+    /// `"read"` | `"malformed"` | `"unsupported"`.
+    pub kind: String,
+    /// Техническая причина от загрузчика (без секретов, см. докблок типа).
+    pub detail: String,
+    /// Путь к файлу, который не применился.
+    pub path: String,
 }
 
 /// Дефолт-фильтр logcat-слоя для dev-сборки (`debug_assertions` включены).
@@ -2333,7 +2368,7 @@ impl NodeApi {
         init_android_tracing();
         // DEK приходит из НАШЕГО Android Keystore (Slice 3) — всегда ровно
         // 32B (AES-256). Неверная длина = баг вызывающего → FfiError
-        // (под panic=abort это убивало процесс вместо возврата ошибки).
+        // (паника вместо этого дала бы `InternalException` без названной причины).
         let dek = dek
             .map(|d| {
                 <[u8; 32]>::try_from(d.as_slice()).map_err(|_| {
@@ -2350,7 +2385,7 @@ impl NodeApi {
             .enable_all()
             .build()
             .map_err(|e| FfiError::Transport(format!("failed to create tokio runtime: {e}")))?;
-        Ok(Arc::new(Self {
+        let api = Arc::new(Self {
             config_dir: PathBuf::from(config_dir),
             dek: std::sync::Mutex::new(match dek {
                 Some(d) => DekState::Unlocked(Zeroizing::new(d)),
@@ -2363,7 +2398,43 @@ impl NodeApi {
             ble_inbound: Mutex::new(None),
             ble_outbound: Mutex::new(None),
             metrics: Arc::new(Metrics::default()),
-        }))
+            config_fallback: std::sync::Mutex::new(None),
+        });
+        // `FFI-CONFIG-ERRORS-SWALLOWED`: прочитать конфиг СРАЗУ, а не ждать
+        // первого `start_*`. Иначе у экрана нет ответа на «применились ли мои
+        // настройки» ровно в тот момент, когда приложение открылось и узел
+        // ещё не запущен, — то есть в самом частом. Стоимость — один разбор
+        // маленького TOML на процесс; посадку не меняет (значение только
+        // запоминается), а каждый `start_*` его потом обновляет.
+        let _ = api.load_config();
+        Ok(api)
+    }
+
+    /// `FFI-CONFIG-ERRORS-SWALLOWED`: применились ли настройки пользователя.
+    ///
+    /// `None` — применились (или файла нет, что и означает «все дефолты»).
+    /// `Some` — узел РАБОТАЕТ, но на дефолтах: `config.toml` не разобрался, и
+    /// то, что в нём просили (relay-режим, propagation-нода, IFAC), сейчас
+    /// выключено. Молчать об этом нельзя — до 2026-09-01 факт уходил только в
+    /// `warn!`, то есть никуда.
+    ///
+    /// Отдаётся геттером, а не событием: значение переживает start/stop и
+    /// читается экраном в любой момент, тогда как событие пришлось бы поймать
+    /// ровно в момент старта. Обновляется на каждой загрузке конфига
+    /// (`prepare_node` в каждом `start_*`, плюс `ble_power_mode`), поэтому
+    /// исправленный пользователем файл плашку снимает.
+    ///
+    /// Вариант 4 (`Config::resolve_ifac() -> Result`, 6 сайтов → `Transport`)
+    /// это НЕ заменяет и не отменяет: он отказывает в точке употребления,
+    /// когда узел уже поднялся на дефолтах, а здесь называется причина.
+    pub fn config_fallback(&self) -> Option<ConfigFallback> {
+        match self.config_fallback.lock() {
+            Ok(guard) => guard.clone(),
+            // Poison'нутый mutex = сказать нечего, но молчать хуже, чем
+            // ошибиться в сторону тревоги: это ровно тот случай, ради
+            // которого строка заведена.
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     /// PROD-OBS-CRASH Part 2: snapshot счётчиков rx/tx/dropped/spooled
@@ -5061,21 +5132,50 @@ impl NodeApi {
     /// Загрузить `config.toml` из `<config_dir>/config.toml`. Отсутствие
     /// файла → default (silent). Ошибка парсинга → warn + default, чтобы
     /// бытовая опечатка не блокировала запуск узла.
+    ///
+    /// `FFI-CONFIG-ERRORS-SWALLOWED`: факт подмены запоминается в
+    /// [`NodeApi::config_fallback`], иначе он остаётся только в logcat.
     fn load_config(&self) -> min_node::config::Config {
-        Self::load_config_at(&self.config_dir.join("config.toml"))
+        let (config, fallback) = Self::load_config_reporting(&self.config_dir.join("config.toml"));
+        self.remember_config_fallback(fallback);
+        config
     }
 
-    /// PROD-ASYNC-BLOCKING-IO: версия `load_config` без `&self` (принимает путь)
-    /// — для вызова из `spawn_blocking`-замыкания.
-    fn load_config_at(path: &std::path::Path) -> min_node::config::Config {
+    /// `FFI-CONFIG-ERRORS-SWALLOWED`: та же посадка, что была (`warn` +
+    /// дефолт, узел стартует — решение автора 2026-09-01, fail-closed
+    /// отвергнут), но теперь она ВОЗВРАЩАЕТ факт подмены, а не только
+    /// печатает его.
+    ///
+    /// Пара, а не `Result`: вызывающему всегда нужен конфиг — и на подмене
+    /// тоже. `Result` заставил бы каждого решать заново, стартовать ли, и
+    /// ровно так вернулся бы отвергнутый fail-closed.
+    fn load_config_reporting(
+        path: &std::path::Path,
+    ) -> (min_node::config::Config, Option<ConfigFallback>) {
         match min_node::config::Config::load_or_default(path) {
-            Ok(cfg) => cfg,
+            Ok(cfg) => (cfg, None),
             Err(e) => {
-                tracing::warn!(error = %e, kind = Self::config_error_kind(&e),
+                let kind = Self::config_error_kind(&e);
+                tracing::warn!(error = %e, kind,
                     path = %path.display(),
                     "failed to parse config.toml, falling back to defaults");
-                min_node::config::Config::default()
+                (
+                    min_node::config::Config::default(),
+                    Some(ConfigFallback {
+                        kind: kind.to_string(),
+                        detail: e.to_string(),
+                        path: path.display().to_string(),
+                    }),
+                )
             }
+        }
+    }
+
+    /// Запомнить исход последней загрузки. Пишется и `None` — иначе
+    /// исправленный пользователем конфиг оставлял бы плашку висеть навсегда.
+    fn remember_config_fallback(&self, fallback: Option<ConfigFallback>) {
+        if let Ok(mut guard) = self.config_fallback.lock() {
+            *guard = fallback;
         }
     }
 
@@ -5086,10 +5186,12 @@ impl NodeApi {
     /// Разбор исчерпывающий намеренно: новый вариант `ConfigError` не уедет
     /// молча в ветку «прочее» — он здесь не соберётся.
     ///
-    /// ⚠️ Посадку НЕ меняет. `load_config_at` как подменял конфиг дефолтом,
-    /// так и подменяет; различитель кладётся в лог, чтобы развилку
-    /// `FFI-CONFIG-ERRORS-SWALLOWED` (fail-closed / `warn`+default / проброс
-    /// в UI) решали, глядя на причину, а не на все отказы разом.
+    /// ⚠️ Посадку НЕ меняет. `load_config_reporting` как подменял конфиг
+    /// дефолтом, так и подменяет — развилка `FFI-CONFIG-ERRORS-SWALLOWED`
+    /// решена автором 2026-09-01 в пользу варианта 3 («сказать в
+    /// интерфейсе»), и этот различитель — то, ЧТО там говорится: он уходит
+    /// в [`ConfigFallback::kind`] и наружу через
+    /// [`NodeApi::config_fallback`].
     fn config_error_kind(err: &min_node::config::ConfigError) -> &'static str {
         use min_node::config::ConfigError;
         match err {
@@ -5117,15 +5219,19 @@ impl NodeApi {
         let store_path = self.store_path(identity)?;
         let config_path = self.config_dir.join("config.toml");
         let dek = self.dek_unlocked()?;
-        tokio::task::spawn_blocking(move || {
+        let (me, store, config, fallback) = tokio::task::spawn_blocking(move || {
             let me = Self::read_identity_with_dek(&id_path, dek)?;
             let store = min_store::Store::open(&store_path, dek)
                 .map_err(|e| FfiError::Store(e.to_string()))?;
-            let config = Self::load_config_at(&config_path);
-            Ok::<_, FfiError>((me, store, config))
+            let (config, fallback) = Self::load_config_reporting(&config_path);
+            Ok::<_, FfiError>((me, store, config, fallback))
         })
         .await
-        .map_err(|e| FfiError::Io(format!("prepare_node join: {e}")))?
+        .map_err(|e| FfiError::Io(format!("prepare_node join: {e}")))??;
+        // `FFI-CONFIG-ERRORS-SWALLOWED`: запоминаем ПОСЛЕ join'а — в замыкании
+        // `self` нет по построению (оно `move` и переживает воркер).
+        self.remember_config_fallback(fallback);
+        Ok((me, store, config))
     }
 
     /// SEC-9: получить байт-копию текущего DEK для передачи в
@@ -5262,9 +5368,11 @@ fn ble_peer_id(bytes: &[u8]) -> Result<[u8; ADDRESS_LEN], FfiError> {
 ///
 /// Место стража здесь, а не «где-нибудь». MTU уходит в карту `peers` и оттуда —
 /// в `BleFragmenter::new`, который на `mtu <= HEADER_SIZE` **паникует**
-/// (документированный инвариант, не runtime-вход), а в release-профиле стоит
-/// `panic = "abort"` — то есть непроверенное число с этой границы роняло бы
-/// процесс целиком. Kotlin-плечо своё значение зажимает
+/// (документированный инвариант, не runtime-вход). До `PROD-FFI-PANIC` в
+/// release стоял `panic = "abort"`, и непроверенное число с этой границы
+/// роняло бы процесс целиком; сегодня барьер UniFFI такую панику ловит, но
+/// отдаёт её `InternalException`'ом вместо названной причины отказа.
+/// Kotlin-плечо своё значение зажимает
 /// (`BleRadioManager.negotiatedMtu`/`onMtuChanged` → `coerceIn(MIN_MTU, MAX_MTU)`),
 /// но валидация, живущая только на дальней половине шва, не валидация:
 /// экспортированный `ble_peer_connected` зовут снаружи Kotlin'а те же тесты и
@@ -5521,7 +5629,7 @@ mod backup_tests {
     #[test]
     fn bundle_encode_rejects_bad_entropy_len() {
         // PROD-FFI-PANIC: неподдерживаемая длина entropy → `Err`, не `panic!`
-        // (раскрутка через UniFFI под panic=abort прервала бы процесс).
+        // (паника на границе ловится, но приходит `InternalException`'ом).
         let dek = [0x42u8; 32];
         let bad = [0u8; 24]; // ни 16 (V1), ни 32 (V2)
         assert!(matches!(
@@ -5743,20 +5851,19 @@ mod ifac_two_segment_android_path_tests {
     //! Замер к `IFAC-SEGMENT-CHOSEN-AT-RANDOM`: что получает УЗЕЛ на
     //! Android-пути, когда в `config.toml` два IFAC-сегмента.
     //!
-    //! Прибор ставится на `NodeApi::load_config_at` — ровно ту функцию, через
-    //! которую конфиг приходит в `prepare_node` и в `ble_power_mode`. Вопрос
-    //! не «падает ли», а «какой конфиг доехал»: `load_config_at` ловит ЛЮБУЮ
-    //! ошибку разбора и подменяет её дефолтом, поэтому отказ `load_or_default`
-    //! наверх не выходит.
+    //! Прибор ставится на `NodeApi::load_config_reporting` — ровно ту
+    //! функцию, через которую конфиг приходит в `prepare_node` и в
+    //! `ble_power_mode`. Вопрос не «падает ли», а «какой конфиг доехал»: она
+    //! ловит ЛЮБУЮ ошибку разбора и подменяет её дефолтом, поэтому отказ
+    //! `load_or_default` наверх не выходит.
     //!
-    //! ⚠️ **Рука пришпиливает посадку СОМНИТЕЛЬНУЮ, а не одобренную.** Она
-    //! утверждает то, что дерево делает СЕГОДНЯ, и это поведение признано
-    //! регрессом, а не выбранным решением: до `validate_ifac` Android получал
-    //! IFAC включённым (пусть и на случайно выбранном сегменте), после — не
-    //! получает вовсе. **Читать её как санкцию нельзя.** Развилка
-    //! (fail-closed / `warn`+default / проброс в UI) вынесена отдельной
-    //! строкой бэклога; когда её решат, руку менять ВМЕСТЕ с посадкой — тем
-    //! она и полезна, что молча посадку поменять не даст.
+    //! ⚠️ **Посадка та же, но она больше не молчит.** Развилка
+    //! `FFI-CONFIG-ERRORS-SWALLOWED` решена автором 2026-09-01: вариант 3,
+    //! «сказать в интерфейсе»; fail-closed отвергнут («отказ запускаться
+    //! вовсе — может быть неправильным фиксом»). Поэтому подмена дефолтом
+    //! осталась, а третья половина руки требует, чтобы на ТОЙ ЖЕ сцене факт
+    //! подмены был виден снаружи — через [`NodeApi::config_fallback`].
+    //! Уберут сообщение — рука покраснеет.
     //!
     //! **Замер на `cbfd654`, по 10 запусков на состояние:**
     //!
@@ -5804,12 +5911,12 @@ passphrase = "SECRET-BRAVO"
         ));
         std::fs::write(&path, TWO_IFAC_SEGMENTS).expect("write scene");
 
-        // Половина 1 — какую ветку выберет `load_config_at`.
+        // Половина 1 — какую ветку выберет загрузчик.
         let raw = min_node::config::Config::load_or_default(&path);
         let branch = if raw.is_err() { "Err" } else { "Ok" };
 
         // Половина 2 — что РЕАЛЬНО доехало до узла.
-        let delivered = NodeApi::load_config_at(&path);
+        let (delivered, fallback) = NodeApi::load_config_reporting(&path);
         let sections = delivered.interface.len();
         let ifac = if matches!(delivered.resolve_ifac(), Ok(Some(_))) {
             "on"
@@ -5827,8 +5934,16 @@ passphrase = "SECRET-BRAVO"
         let on_disk = std::fs::read_to_string(&path).expect("read back");
         let _ = std::fs::remove_file(&path);
 
+        // Половина 3 — виден ли факт подмены снаружи (решение автора,
+        // вариант 3). До 2026-09-01 здесь было нечего смотреть.
+        let reported = fallback
+            .as_ref()
+            .map(|f| f.kind.as_str())
+            .unwrap_or("<молчит>");
+
         println!(
             "FFI-ARM branch={branch} delivered_sections={sections} ifac={ifac} \
+             reported={reported} \
              scene_sections={scene_sections} scene_ifac_material={scene_ifac_material}"
         );
         assert_eq!(on_disk, TWO_IFAC_SEGMENTS, "на диск легла не та сцена");
@@ -5855,6 +5970,101 @@ passphrase = "SECRET-BRAVO"
             matches!(delivered.resolve_ifac(), Ok(None)),
             "IFAC-контекст на подменённом дефолте обязан быть None"
         );
+        assert_eq!(
+            reported, "unsupported",
+            "подмена обязана быть названа наружу, а не только в warn!"
+        );
+        let fallback = fallback.expect("сверено строкой выше");
+        assert!(
+            fallback.path.contains("min-ffi-two-ifac"),
+            "сообщение обязано назвать файл, о котором речь: {}",
+            fallback.path
+        );
+        assert!(
+            !fallback.detail.contains("SECRET-"),
+            "техническая причина не имеет права нести passphrase: {}",
+            fallback.detail
+        );
+    }
+
+    /// Красная рука варианта 3, целиком по БОЕВОМУ пути: `NodeApi` с этим
+    /// файлом в `config_dir`, загрузка боевыми экспортами
+    /// (`new` → `load_config`, затем `ble_power_mode`), чтение через
+    /// экспортированный `config_fallback`.
+    ///
+    /// Утверждает ИСПОЛНЕНИЕ перехода, а не отсутствие падения: четыре
+    /// состояния, из которых два обязаны различаться, и КОНТРОЛЬ — узел над
+    /// валидным конфигом обязан молчать. Без контроля «сказал» неотличимо от
+    /// «кричит всегда». До лечения средняя ступень давала `None`, то есть
+    /// совпадала с контролем.
+    #[test]
+    fn the_node_says_out_loud_that_it_ignored_the_config() {
+        let broken = scene_dir("broken");
+        std::fs::write(broken.join("config.toml"), TWO_IFAC_SEGMENTS).expect("write scene");
+        let control = scene_dir("control");
+        std::fs::write(control.join("config.toml"), "[transport]\nmode = \"on\"\n")
+            .expect("write control");
+
+        let api = NodeApi::new(broken.to_string_lossy().into_owned(), None).expect("NodeApi");
+        // Ступень 1 — узел ещё не запускали, а вопрос «применились ли мои
+        // настройки» уже имеет ответ.
+        let at_construction = api.config_fallback().map(|f| f.kind);
+        // Ступень 2 — боевой экспорт, конфиг он перечитывает сам.
+        let _ = api.ble_power_mode();
+        let after_load = api.config_fallback().map(|f| f.kind);
+
+        // Ступень 3 — пользователь исправил файл, оставил один сегмент.
+        std::fs::write(
+            broken.join("config.toml"),
+            "[interface.wlan0]\nmode = \"full\"\n",
+        )
+        .expect("fix scene");
+        let _ = api.ble_power_mode();
+        let after_fix = api.config_fallback().map(|f| f.kind);
+
+        // Контроль — отдельный узел над валидным конфигом.
+        let ok_api = NodeApi::new(control.to_string_lossy().into_owned(), None).expect("NodeApi");
+        let control_kind = ok_api.config_fallback().map(|f| f.kind);
+
+        let _ = std::fs::remove_dir_all(&broken);
+        let _ = std::fs::remove_dir_all(&control);
+
+        println!(
+            "FFI-ARM cfg-visible steps=4 at_construction={at_construction:?} \
+             after_load={after_load:?} after_fix={after_fix:?} control={control_kind:?}"
+        );
+
+        assert_eq!(
+            at_construction.as_deref(),
+            Some("unsupported"),
+            "узел поднялся на дефолтах и обязан сказать об этом наружу"
+        );
+        assert_eq!(
+            after_load.as_deref(),
+            Some("unsupported"),
+            "повторная загрузка того же файла обязана давать тот же ответ"
+        );
+        assert_eq!(
+            after_fix, None,
+            "исправленный файл обязан снимать сообщение, иначе плашка вечная"
+        );
+        assert_eq!(
+            control_kind, None,
+            "контроль: над валидным конфигом прибор обязан молчать"
+        );
+    }
+
+    /// Каталог сцены. Отдельный на каждое состояние — `NodeApi` держит путь,
+    /// а не содержимое, и две сцены в одном каталоге мешали бы друг другу.
+    fn scene_dir(tag: &str) -> std::path::PathBuf {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "min-ffi-cfgsay-{tag}-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).expect("scene dir");
+        dir
     }
 }
 
@@ -5876,7 +6086,8 @@ mod config_error_kind_tests {
     //! теперь есть чем.
     //!
     //! Прибор ставится на `NodeApi::config_error_kind` — ту же функцию, через
-    //! которую боевой `load_config_at` печатает `kind` в свой `warn!`. То есть
+    //! которую боевой `load_config_reporting` и печатает `kind` в `warn!`, и
+    //! кладёт его в [`ConfigFallback::kind`] для экрана. То есть
     //! рука меряет боевой разбор, а не свою копию `match`.
     use super::*;
     use min_node::config::ConfigError;
@@ -5965,6 +6176,147 @@ network_name = "bravo"
         assert!(
             matched,
             "вариант `Unsupported` не достаётся вызывающей стороне: {err}"
+        );
+    }
+}
+
+/// `RELEASE-ABORT-MAKES-CATCH-UNWIND-INERT`: зонд для красной руки барьера
+/// `PROD-FFI-PANIC`. Экспорт настоящий (тот же `#[uniffi::export]`, тот же
+/// сгенерированный scaffolding), но существует ТОЛЬКО под `cfg(test)` — в
+/// cdylib, который уезжает в APK, его нет, и bindgen его не видит.
+///
+/// Нужен потому, что барьер нельзя доказать чтением: «паника не пересекает
+/// границу» — утверждение о поведении, и закрывается оно вызовом, у которого
+/// паника внутри, а снаружи — статус.
+#[cfg(test)]
+#[uniffi::export]
+pub fn ffi_panic_barrier_probe() -> u32 {
+    panic!("{PANIC_BARRIER_MARKER}");
+}
+
+/// Маркер, по которому красная рука узнаёт СВОЮ панику, а не чужую ошибку.
+#[cfg(test)]
+const PANIC_BARRIER_MARKER: &str = "PROD-FFI-PANIC probe: паника внутри экспорта";
+
+#[cfg(test)]
+// Печать здесь — справка об ИСПОЛНЕНИИ перехода (какой код статуса вернула
+// граница), а не отладочный след; workspace-линт `print_stdout` снят адресно.
+#[allow(clippy::print_stdout)]
+mod ffi_panic_barrier_tests {
+    //! `RELEASE-ABORT-MAKES-CATCH-UNWIND-INERT`: барьер `PROD-FFI-PANIC`.
+    //!
+    //! **Что здесь доказывается.** Не «unwind включён» (это утверждение о
+    //! конфигурации, и оно ничего не говорит о поведении), а: паника,
+    //! случившаяся ВНУТРИ вызова через FFI-границу, наружу уходит статусом,
+    //! процесс продолжает жить и досчитывает утверждения после вызова.
+    //!
+    //! **Почему барьер перечисляющий, а не выборочный.** Обёртку вокруг тела
+    //! ставит не человек, а макрос: `#[uniffi::export]` разворачивается в
+    //! `::uniffi::rust_call(call_status, || { … })`
+    //! (`uniffi_macros-0.31.1/src/export/scaffolding.rs:250`; у async тот же
+    //! вызов поллит future, `rustfuture/future.rs:96`), а `rust_call` — это
+    //! `panic::catch_unwind` (`uniffi_core-0.31.1/src/ffi/rustcalls.rs:207`).
+    //! Экспорт БЕЗ барьера написать нельзя: барьер приходит вместе с
+    //! атрибутом. Поэтому здесь не список экспортов (он протухнет к
+    //! следующему), а зонд на механизм плюс трипвайр на единственное, чем
+    //! этот механизм обесточивается разом, — `panic` в `[profile.release]`.
+    //!
+    //! **Счётчик рассмотренного (снят командой, в тесте не живёт):**
+    //! `grep -c '#\[uniffi::export\]' crates/min-ffi/src/lib.rs` и разбор
+    //! блоков дали 7 свободных функций + 85 методов `NodeApi` = 92 экспорта;
+    //! у всех 92 обёртка одна и та же и приходит из макроса.
+    use super::*;
+    use uniffi::RustCallStatusCode;
+
+    /// Красная рука. Утверждает ИСПОЛНЕНИЕ перехода: `reached_after_call`
+    /// печатается только если строка после вызова вообще выполнилась, а
+    /// `code=2` бывает ровно на панике — успех даёт `0`, `Err` из тела даёт
+    /// `1`. До лечения (`panic = "abort"`) этот вызов не возвращался вовсе:
+    /// процесс умирал внутри, и печатать было бы некому.
+    #[test]
+    fn a_panic_inside_an_export_leaves_the_border_as_a_status() {
+        let mut status = uniffi::RustCallStatus::default();
+
+        // Тот самый символ, который зовёт Kotlin: сгенерирован макросом для
+        // `ffi_panic_barrier_probe`, а не написан здесь руками.
+        let returned = uniffi_min_ffi_fn_func_ffi_panic_barrier_probe(&mut status);
+
+        let code = match status.code {
+            RustCallStatusCode::Success => 0,
+            RustCallStatusCode::Error => 1,
+            RustCallStatusCode::UnexpectedError => 2,
+            RustCallStatusCode::Cancelled => 3,
+        };
+        // `error_buf` на этой ветке — сериализованная строка сообщения
+        // (`rustcalls.rs:228-240`), владеет ею вызывающий.
+        let buf = std::mem::ManuallyDrop::into_inner(status.error_buf);
+        let message = String::from_utf8(buf.destroy_into_vec()).expect("сообщение — UTF-8");
+
+        println!(
+            "ARM ffi-panic-barrier reached_after_call=1 code={code} returned={returned} \
+             marker_in_message={}",
+            message.contains(PANIC_BARRIER_MARKER)
+        );
+
+        assert_eq!(
+            code, 2,
+            "паника обязана прийти как UnexpectedError, а не как успех/Err"
+        );
+        assert!(
+            message.contains(PANIC_BARRIER_MARKER),
+            "статус несёт чужое сообщение, значит поймана не наша паника: {message}"
+        );
+        assert_eq!(
+            returned, 0,
+            "на панике возвращается FfiDefault, а не мусор из недосчитанного тела"
+        );
+    }
+
+    /// Литерал-трипвайр на единственный рычаг, обесточивающий все 92 барьера
+    /// разом. Сторожит ЗНАЧЕНИЕ в `[profile.release]`, а не имя настройки:
+    /// вернувший `abort` увидит красное здесь, а не в отладке гибели процесса
+    /// на устройстве. Тест читает файл, потому что `cfg!` про профиль
+    /// вызывающего ничего не знает — тесты собираются с unwind всегда
+    /// (cargo игнорирует `panic` для test-профиля), и любая проверка «изнутри»
+    /// ответила бы `unwind` даже при `abort` в файле.
+    #[test]
+    fn the_release_profile_still_unwinds() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).expect("workspace Cargo.toml");
+
+        let release = text
+            .split("[profile.release]")
+            .nth(1)
+            .expect("секция [profile.release] исчезла из манифеста");
+        // Секция кончается на следующем заголовке таблицы в начале строки.
+        let release = match release.find("\n[") {
+            Some(i) => &release[..i],
+            None => release,
+        };
+        let panic_lines: Vec<&str> = release
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("panic"))
+            .collect();
+
+        println!(
+            "ARM release-profile panic_lines={} value={:?}",
+            panic_lines.len(),
+            panic_lines.first()
+        );
+
+        assert_eq!(
+            panic_lines.len(),
+            1,
+            "в [profile.release] обязана быть ровно одна строка panic: {panic_lines:?}"
+        );
+        assert_eq!(
+            panic_lines[0], "panic = \"unwind\"",
+            "PROD-FFI-PANIC: `abort` обесточивает catch_unwind по всему дереву — \
+             и щиты min-ratchet, и барьер UniFFI на каждом из экспортов"
         );
     }
 }

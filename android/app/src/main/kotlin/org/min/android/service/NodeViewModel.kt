@@ -41,6 +41,7 @@ import org.min.android.ui.chats.orderedForFeed
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.AttachmentBlob
+import uniffi.min_ffi.ConfigFallback
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.RosterInfo
@@ -121,6 +122,14 @@ data class ChannelPost(
 )
 
 data class NodeUiState(
+    /**
+     * `FFI-CONFIG-ERRORS-SWALLOWED`: узел РАБОТАЕТ, но не на тех настройках,
+     * которые просил пользователь (`config.toml` не разобрался, подставлены
+     * дефолты). `null` — применились. Решение автора 2026-09-01, вариант 3:
+     * fail-closed отвергнут, поэтому единственный способ не соврать молчанием
+     * — сказать это на экране.
+     */
+    val configFallback: ConfigFallback? = null,
     val running: Boolean = false,
     val peers: Set<String> = emptySet(),
     val nearby: List<NearbyPeer> = emptyList(),
@@ -443,6 +452,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         loadMyDestHash()
         restorePendingCreateNames()
         refreshRosters()
+        refreshConfigFallback()
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
@@ -470,6 +480,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     loadGroupHistory()
                     refreshRosters()
                 }
+                // `FFI-CONFIG-ERRORS-SWALLOWED`: момент появления binder'а =
+                // сервис поднял узел, то есть `start_*` уже перечитал конфиг.
+                // Значение из `init` снято до этого и могло отстать на одну
+                // правку файла.
+                refreshConfigFallback()
                 binder.events.collect { ev -> reduce(ev) }
             }
         }
@@ -595,6 +610,25 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             // Единица 12: тот же адрес — ключ чата «Избранное».
             _state.update { it.copy(savedChatHash = hex) }
         }
+    }
+
+    /**
+     * `FFI-CONFIG-ERRORS-SWALLOWED`: перечитать вердикт узла о `config.toml`.
+     *
+     * Дёшево (Rust отдаёт запомненное значение под sync-mutex'ом, файл не
+     * трогает), identity не требует и до старта узла работает: `NodeApi::new`
+     * читает конфиг сразу, а каждый `start_*` обновляет. Поэтому зовётся из
+     * `init` (приложение открылось) и на появление binder'а (сервис поднял
+     * узел с, возможно, только что переписанным файлом).
+     *
+     * Отказ FFI глотается в `null` намеренно: плашка — диагностика, и падать
+     * из-за неё экран не должен.
+     */
+    fun refreshConfigFallback() {
+        val fallback = runCatching {
+            getApplication<MinApp>().nodeApi.configFallback()
+        }.onFailure { Timber.w(it, "configFallback failed") }.getOrNull()
+        _state.update { it.copy(configFallback = fallback) }
     }
 
     /** F11-S3: пересчитать `state.groups` из `GroupStore`. Cheap O(N) read. */

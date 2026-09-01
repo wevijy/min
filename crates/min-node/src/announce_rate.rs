@@ -277,6 +277,8 @@ fn bump<K: Copy + Eq + std::hash::Hash>(map: &mut HashMap<K, SourceBucket>, key:
     }
 }
 
+/// `EVICT-OLDEST-THIRD-COPY`: сама выборка минимума живёт одной копией в
+/// [`crate::relay::evict_oldest`]; здесь остаётся только условие переполнения.
 fn evict_oldest_if_full<K: Copy + Eq + std::hash::Hash>(
     map: &mut HashMap<K, SourceBucket>,
     max_entries: usize,
@@ -284,13 +286,7 @@ fn evict_oldest_if_full<K: Copy + Eq + std::hash::Hash>(
     if map.len() < max_entries {
         return;
     }
-    if let Some(oldest_key) = map
-        .iter()
-        .min_by_key(|(_, b)| b.window_start)
-        .map(|(k, _)| *k)
-    {
-        map.remove(&oldest_key);
-    }
+    crate::relay::evict_oldest(map, |b: &SourceBucket| b.window_start);
 }
 
 impl Default for IncomingPerSourceLimiter {

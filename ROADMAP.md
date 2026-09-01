@@ -72,9 +72,14 @@ in the loop.*
 3. **`GROUP-META-SIZE-CLASS-VISIBLE` — accepted for v1**, not fixed. A relay
    can still tell group traffic from one-to-one traffic, by the frame class in
    byte `[0]` rather than by length. Moving group metadata onto
-   Resource-over-Link costs roughly 14× the packets for a six-member group,
-   and there is currently no way to measure what that buys — the simulator
-   cannot express groups. Revisited after `SIM-GROUP-SCENE`.
+   Resource-over-Link costs roughly 14× the packets for a six-member group —
+   a calculation, never a measurement. The instrument is no longer the blocker:
+   `SIM-GROUP-SCENE` shipped in `d4bdfa5` (2026-08-23), and the scene
+   `crates/min-sim/scenarios/group_air_cost.toml` now runs the kp-exchange,
+   Welcome, Commit and fan-out for real and measures what a group costs on the
+   air today. What stays unmeasured is the other arm — nobody has built the
+   Resource-over-Link variant to compare against — so the 14× is still
+   unchecked, and that comparison is what a revisit needs.
 4. **Bench acceptance** — the scenario list from the v1 cut, run by a human on
    two devices plus a node.
 5. **`UI-TELEGRAM-POLISH-V1`** — a deliberate final pass over the screens,
@@ -143,9 +148,11 @@ other people. This is the milestone that gates publication.*
   `IFACE-AUTO-REVERSE-PORT` closed in `81c606d`;
   `IFACE-AUTO-IFAC-NOT-PER-IFACE` split into three lines, and its live half is
   `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
-- **Instrument debt** — the simulator cannot express groups as a class at all
-  (`SIM-GROUP-SCENE`, which was named here and in no backlog line until
-  2026-08-24), and several gates are load-sensitive. A gate that goes green
+- **Instrument debt** — several gates are load-sensitive. The group-shaped
+  hole in the simulator is closed (`SIM-GROUP-SCENE`, `d4bdfa5`, 2026-08-23);
+  it is kept here only for its lesson — the work was named in this document
+  and in no backlog line until 2026-08-24, i.e. the backlog entry postdated
+  its own fix by a day. A gate that goes green
   because nothing ran is worse than no gate. Two such gates were repaired on
   2026-08-24: a timeout that a helper read as a drop, which turned three of
   five assertions in one file into no assertion at all (`a0705a3`), and a drop

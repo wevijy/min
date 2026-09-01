@@ -2882,7 +2882,9 @@ mod node_helper_tests {
     /// `outbox_by_msg_hash` — путь входящего delivery-ACK'а.
     #[tokio::test]
     async fn queued_before_first_session_row_is_visible_to_peer_return() {
-        use super::{handle_send_lxmf_secure_routed, DeliveryPolicy, PendingSecureSend};
+        use super::{
+            handle_send_lxmf_secure_routed, DeliveryPolicy, PendingSecureSend, SendRequest,
+        };
         use crate::clock::Clock;
         use crate::link_state::LinkRegistry;
         use crate::ratchet_session::RatchetRegistry;
@@ -2933,14 +2935,16 @@ mod node_helper_tests {
         let content = b"pinned before the first session".to_vec();
         let (store, _registry) = handle_send_lxmf_secure_routed(
             Clock::real(),
-            "s-queued".to_string(),
-            bob_dest,
-            Vec::new(),
-            content.clone(),
-            None,
-            None,
-            None,
-            Vec::new(),
+            SendRequest {
+                send_id: "s-queued".to_string(),
+                recipient_hash: bob_dest,
+                title: Vec::new(),
+                content: content.clone(),
+                ttl_secs: None,
+                reply_quote: None,
+                image: None,
+                files: Vec::new(),
+            },
             &me,
             store,
             registry,
@@ -2988,11 +2992,53 @@ mod node_helper_tests {
         let msg_hash = min_identity::truncated_hash(&wire);
         assert_eq!(
             store
-                .outbox_by_msg_hash(&msg_hash)
+                .outbox_by_msg_hash(&msg_hash, &bob_dest)
                 .unwrap()
                 .map(|(id, _)| id),
             Some(row.id),
             "ACK по хэшу подписанного тела находит именно эту строку"
+        );
+    }
+
+    /// `ACK-MATCHES-ROW-WITHOUT-CHECKING-SENDER`: `apply_incoming_delivery_ack`
+    /// получает `peer_hash` отправителя ACK'а и обязан им пользоваться, а не
+    /// только логировать. Строка очереди к Бобу не имеет права закрываться
+    /// подтверждением, пришедшим от Мэллори с тем же `msg_hash`.
+    #[test]
+    fn delivery_ack_from_stranger_does_not_close_row() {
+        use super::apply_incoming_delivery_ack;
+        use min_store::outbox::Status;
+        use min_store::Store;
+
+        let bob = [0xB0; ADDRESS_LEN];
+        let mallory = [0x33; ADDRESS_LEN];
+        let msg_hash = [0xAB; 16];
+
+        let store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert(bob, b"body", 1_000).unwrap();
+        store
+            .outbox_set_retry_frame(id, b"ct", 2, &msg_hash)
+            .unwrap();
+        store.outbox_promote_to_in_flight_until(id, 5_000).unwrap();
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().status,
+            Status::InFlight,
+            "исходное состояние сцены"
+        );
+
+        apply_incoming_delivery_ack(&None, &store, mallory, msg_hash);
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().status,
+            Status::InFlight,
+            "ACK от постороннего закрыл строку, адресованную Бобу"
+        );
+
+        // Положительный контроль: путь живой, ACK самого Боба строку закрывает.
+        apply_incoming_delivery_ack(&None, &store, bob, msg_hash);
+        assert_eq!(
+            store.outbox_get(id).unwrap().unwrap().status,
+            Status::DeliveredLxmf,
+            "свой ACK строку не закрыл — тест проверяет мёртвый путь"
         );
     }
 }
@@ -3321,6 +3367,23 @@ mod outbox_replay_resource_tests {
             None,
         )
         .unwrap();
+        // `OUTBOX-PAYLOAD-KIND`: дискриминатор `process_outbox_row`
+        // («сырой LXMF wire» = `payload[..ADDRESS_LEN] == dest_hash`) держится
+        // на том, что у DataPacket'а dest лежит на `[2..2+ADDRESS_LEN]`, а не с
+        // нулевого байта. До сих пор этот инвариант был только комментарием у
+        // дискриминатора; здесь он литерал-трипвайр. Сдвинется раскладка
+        // заголовка в `min-packet` — и КАЖДАЯ opportunistic-строка станет
+        // «сырым LXMF» и умрёт `mark_dead` вместо отправки, молча.
+        assert_eq!(
+            &wire[2..2 + ADDRESS_LEN],
+            &dest[..],
+            "dest DataPacket'а уехал со смещения 2 — дискриминатор ослеп"
+        );
+        assert_ne!(
+            &wire[..ADDRESS_LEN],
+            &dest[..],
+            "DataPacket опознаётся как сырой LXMF wire"
+        );
         let mut store = min_store::Store::open_in_memory().unwrap();
         let outbox_id = store.outbox_insert(dest, &wire, 1_000).unwrap();
         assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
@@ -3929,14 +3992,16 @@ mod queue_rebuild_refuses_multi_file {
         let store = Store::open_in_memory().unwrap();
         let (store, _registry) = handle_send_lxmf_secure_routed(
             Clock::real(),
-            "s-files".to_string(),
-            bob_dest,
-            Vec::new(),
-            b"body".to_vec(),
-            None,
-            None,
-            None,
-            files,
+            SendRequest {
+                send_id: "s-files".to_string(),
+                recipient_hash: bob_dest,
+                title: Vec::new(),
+                content: b"body".to_vec(),
+                ttl_secs: None,
+                reply_quote: None,
+                image: None,
+                files,
+            },
             &me,
             store,
             RatchetRegistry::new(my_dest),

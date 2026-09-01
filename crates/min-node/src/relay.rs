@@ -544,7 +544,12 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
 /// Ключ параметризован: SIM-FIND-13 S2 добавил вторую таблицу с ключом
 /// `link_id`. Он тоже 16-байтовый, и захардкоженный `[u8; TRUNCATED_HASH_LEN]`
 /// продолжал бы компилироваться — то есть связка по ширине была бы молчаливой.
-fn evict_oldest<K: Copy + Eq + std::hash::Hash, V>(
+///
+/// `EVICT-OLDEST-THIRD-COPY`: `pub(crate)`, потому что второй пользователь —
+/// [`crate::announce_rate`], где та же выборка минимума лежала копией.
+/// Третий сайт (`min-path::PathTable::evict_oldest_if_full`) слить нельзя:
+/// направление зависимости обратное — `min-node` зависит от `min-path`.
+pub(crate) fn evict_oldest<K: Copy + Eq + std::hash::Hash, V>(
     map: &mut HashMap<K, V>,
     at: impl Fn(&V) -> Instant,
 ) {

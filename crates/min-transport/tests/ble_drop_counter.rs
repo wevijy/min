@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Подключить пира и НЕ дренировать outbound: очередь (64) заполнится и
-/// начнёт отбрасывать. Возвращаем `port`, чтобы `inbound_tx` не закрылся —
+/// Подключить пира и НЕ дренировать outbound: очередь заполнится и начнёт
+/// отбрасывать. Возвращаем `port`, чтобы `inbound_tx` не закрылся —
 /// иначе converter-task выйдет и пир «отключится» сам по себе.
 async fn handle_with_stalled_radio(peer: [u8; ADDRESS_LEN]) -> (BleTransportHandle, BleRadioPort) {
     let (h, port) = start_ble_transport();
@@ -95,16 +95,28 @@ async fn ble_counts_its_own_drops_when_the_radio_stops_draining() {
     let (h, _port) = handle_with_stalled_radio([0x21; ADDRESS_LEN]).await;
     assert_eq!(h.dropped_frames(), 0, "до отправок дропов быть не может");
 
-    // Очередь 64 чанка. Шлём заведомо больше, чем влезет; `broadcast` —
+    // Шлём заведомо больше кадров, чем вмещает очередь; `broadcast` —
     // best-effort путь, он не ждёт места, а отбрасывает пакет целиком.
+    // Число берётся ОТ глубины очереди, а не литералом: сцена обязана
+    // переполнять её и после того, как глубину поменяли под резерв
+    // (`BLE-OUTBOUND-QUEUE-SHARED-PEER-CONTROLLED-MTU`) — прежние 100 кадров
+    // после этого перестали переполнять что-либо и тест зеленел бы впустую.
+    let rounds = BLE_OUTBOUND_QUEUE_DEPTH + 36;
     let mut refused = 0usize;
-    for _ in 0..100 {
+    for _ in 0..rounds {
         if h.broadcast(vec![0xAB; 64]).await == 0 {
             refused += 1;
         }
     }
 
-    assert!(refused > 0, "сцена не воспроизвела переполнение");
+    // Справка об исполнении: кадр при MTU 185 — ровно один чанк, поэтому
+    // отказов обязано быть ровно столько, на сколько кадров мы перебрали
+    // глубину. «> 0» пропустило бы сцену, переполнившуюся на единицу.
+    assert_eq!(
+        refused,
+        rounds - BLE_OUTBOUND_QUEUE_DEPTH,
+        "сцена переполнила очередь не на столько кадров, на сколько собиралась"
+    );
     assert_eq!(
         h.dropped_frames(),
         refused as u64,
@@ -139,7 +151,9 @@ async fn multi_transport_breakdown_names_the_choking_iface() {
     let (healthy, drained) = handle_with_draining_radio([0x32; ADDRESS_LEN]).await;
     let mt = MultiTransport::new(vec![Iface::Ble(stalled), Iface::Ble(healthy)]);
 
-    for sent in 1..=100u64 {
+    // Как и выше: раундов больше, чем глубина очереди, иначе захлебнуться
+    // застоявшемуся плечу не на чем.
+    for sent in 1..=(BLE_OUTBOUND_QUEUE_DEPTH as u64 + 36) {
         mt.broadcast(vec![0xEF; 64]).await;
         wait_until_drained(&drained, sent).await;
     }

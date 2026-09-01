@@ -65,6 +65,15 @@
     <string name="ban_none">Сеть недоступна · включите Wi-Fi или подключитесь к узлу</string>
     <string name="ban_local">Рядом: %1$d · сообщения идут локально</string>
 
+    <!-- FFI-CONFIG-ERRORS-SWALLOWED: узел стартовал, но не на тех настройках -->
+    <string name="cfg_ignored_title">Настройки узла не применены</string>
+    <string name="cfg_ignored_read">Файл настроек не прочитался. Узел работает на значениях по умолчанию.</string>
+    <string name="cfg_ignored_malformed">В файле настроек опечатка. Узел работает на значениях по умолчанию.</string>
+    <string name="cfg_ignored_unsupported">Файл настроек просит того, чего узел пока не умеет. Узел работает на значениях по умолчанию.</string>
+    <string name="cfg_ignored_unknown">Файл настроек не применён. Узел работает на значениях по умолчанию.</string>
+    <string name="cfg_ignored_detail">Подробности</string>
+    <string name="cfg_ignored_dismiss">Скрыть</string>
+
     <!-- UI-REDESIGN M1: статус-чип (Список чатов) + folder-tabs -->
     <string name="status_online">В сети · %1$d рядом</string>
     <string name="status_local">Локально · %1$d рядом</string>
@@ -535,7 +544,7 @@
     <string name="nfc_reading">Приложите свой телефон к телефону друга.</string>
     <string name="nfc_stop">Остановить</string>
     <string name="nfc_reading_progress">Считано %1$d из %2$d</string>
-    <string name="nfc_no_hardware">На этом устройстве нет NFC. Знакомьтесь через QR-код.</string>
+    <string name="nfc_no_hardware">На этом устройстве нет NFC. Знакомьтесь по ссылке-визитке ниже или через QR-код.</string>
     <string name="nfc_disabled">NFC выключен. Включите его в настройках системы.</string>
     <string name="nfc_open_settings">Настройки NFC</string>
     <string name="nfc_added">Контакт добавлен: %1$s</string>
@@ -544,6 +553,13 @@
     <string name="nfc_err_interrupted">Касание прервалось. Приложите ещё раз и подержите.</string>
     <string name="nfc_err_rejected">Визитка не прошла проверку — ключи не сходятся с адресом.</string>
     <string name="nfc_err_export">Не удалось собрать визитку.</string>
+    <!-- ONBOARD-1: ссылка-визитка — второй носитель того же материала. -->
+    <string name="intro_link_title">Ссылка-визитка</string>
+    <string name="intro_link_hint">Ссылка везёт визитку целиком, поэтому её можно передать любым способом и не встречаясь. Материал в ней публичный — тот же, что уходит в эфир announce\'ом.</string>
+    <string name="intro_link_copy">Собрать мою ссылку</string>
+    <string name="intro_link_copied">Ссылка готова — скопировать</string>
+    <string name="intro_link_paste_hint">Вставьте ссылку min://intro…</string>
+    <string name="intro_link_add">Добавить по ссылке</string>
     <string name="image_send_title">Отправить фото</string>
     <string name="image_send_body">Снимок ужат с %1$s до %2$s, чтобы уйти по сети за %3$d пакетов вместо %4$d. Оригинал уйдёт целиком и займёт эфир надолго.</string>
     <string name="image_send_compressed">Отправить ужатое</string>

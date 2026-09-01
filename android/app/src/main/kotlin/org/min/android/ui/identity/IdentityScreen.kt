@@ -360,7 +360,11 @@ private fun IdentityBody(
 /**
  * ONBOARD-1-NFC: вход в обмен по касанию. Рядом с QR намеренно — это тот же
  * жест знакомства, только несущий визитку целиком (QR потолок ёмкости не
- * пускает: полный бандл 6915 Б против 2953 Б у QR v40).
+ * пускает: визитка 7018 Б + до 64 Б имени против 2953 Б у QR v40 в binary/L).
+ * 7018 — это `INTRO_CARD_FIXED_LEN` (`crates/min-node/src/pq_bundle_session.rs:476`);
+ * 6915 Б, стоявшие здесь раньше, — размер МОНОЛИТНОГО PQ-бандла ДО его
+ * деления на части А/Б (`crates/min-ratchet/src/pq_bundle.rs:168`), то есть
+ * не то, что везёт визитка.
  */
 @Composable
 private fun NfcEntryButton(onClick: () -> Unit) {

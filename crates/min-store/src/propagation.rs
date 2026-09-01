@@ -19,6 +19,25 @@ use crate::{Result, Store, StoreError};
 /// (unit-proven `min_crypto::at_rest` `domain_separation_same_dek_isolated`).
 const PROP_BLOB_DOMAIN: &[u8] = b"min-store-prop-v1";
 
+/// `PROP-NODE-STATS-ABSENT`: снимок очереди пересылки для оператора.
+///
+/// «Кто заливает» сюда НЕ входит и входить не может: таблица
+/// `propagation_queue` (миграция `0004`) колонки загружающего не имеет, и
+/// заводить её значило бы вести на ноде журнал «кто, когда и кому» — ровно
+/// те метаданные, ради отсутствия которых нода и не читает конверты.
+/// Ответ на третий вопрос оператора — отказ по построению, а не пробел.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropagationStats {
+    /// Строк в очереди.
+    pub rows: i64,
+    /// Сумма `msg_size` (открытая длина конвертов, не размер sealed-блоба).
+    pub bytes: i64,
+    /// Различных получателей.
+    pub dests: i64,
+    /// Момент приёма самой старой строки; `None` — очередь пуста.
+    pub oldest_received_at_ms: Option<i64>,
+}
+
 /// Одна очередённая для пересылки LXMF-запись.
 #[derive(Debug, Clone)]
 pub struct PropagationEntry {
@@ -318,6 +337,33 @@ impl Store {
             [cutoff],
         )?;
         Ok(n)
+    }
+
+    /// `PROP-NODE-STATS-ABSENT`: «сколько лежит» одним запросом.
+    ///
+    /// Отдельно от [`Self::propagation_total_bytes`], а не вместо него:
+    /// тот считает ОДНУ величину и зовётся из горячего пути вытеснения
+    /// (`propagation_evict_to_fit`), этот — четыре и зовётся из GC-тика.
+    /// Слить их значило бы считать `COUNT(DISTINCT dest_hash)` на каждой
+    /// вставке конверта.
+    ///
+    /// `oldest_received_at_ms` = `None` на пустой очереди (SQL `MIN` по
+    /// нулю строк — NULL), и это отличается от «самая старая строка
+    /// пришла в эпоху 0».
+    pub fn propagation_stats(&self) -> Result<PropagationStats> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(msg_size), 0), COUNT(DISTINCT dest_hash), \
+             MIN(received_at_ms) FROM propagation_queue",
+            [],
+            |r| {
+                Ok(PropagationStats {
+                    rows: r.get(0)?,
+                    bytes: r.get(1)?,
+                    dests: r.get(2)?,
+                    oldest_received_at_ms: r.get(3)?,
+                })
+            },
+        )?)
     }
 
     /// Суммарный размер очереди в байтах (по открытым `msg_size`, не по
@@ -952,6 +998,50 @@ mod tests {
             s.propagation_list_for_dest(D2).unwrap().len(),
             1,
             "чужая очередь не тронута"
+        );
+    }
+
+    /// `PROP-NODE-STATS-ABSENT`: снимок отвечает на «сколько лежит» и
+    /// различает пустую очередь от очереди с эпохой 0.
+    #[test]
+    fn stats_answer_how_much_is_queued() {
+        use crate::propagation::PropagationStats;
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(
+            store.propagation_stats().unwrap(),
+            PropagationStats {
+                rows: 0,
+                bytes: 0,
+                dests: 0,
+                oldest_received_at_ms: None,
+            },
+            "на пустой очереди `oldest` = None, а не 0"
+        );
+
+        store
+            .propagation_store(&tid16(1), D1, &vec![0u8; 100], 5_000, None)
+            .unwrap();
+        store
+            .propagation_store(&tid16(2), D1, &vec![0u8; 30], 7_000, None)
+            .unwrap();
+        store
+            .propagation_store(&tid16(3), D2, &vec![0u8; 7], 3_000, None)
+            .unwrap();
+        // Дубль по transient_id не считается дважды.
+        store
+            .propagation_store(&tid16(3), D2, &vec![0u8; 7], 9_000, None)
+            .unwrap();
+
+        // Четыре величины заведомо разные числа — перепутанные местами
+        // колонки видны, а не гасят друг друга.
+        assert_eq!(
+            store.propagation_stats().unwrap(),
+            PropagationStats {
+                rows: 3,
+                bytes: 137,
+                dests: 2,
+                oldest_received_at_ms: Some(3_000),
+            }
         );
     }
 }

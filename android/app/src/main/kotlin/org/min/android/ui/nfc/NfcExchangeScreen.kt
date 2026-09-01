@@ -17,14 +17,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
@@ -95,6 +101,11 @@ fun NfcExchangeScreen(
 
                 NfcState.READY -> NfcRoles(ui = ui, vm = vm, activity = activity)
             }
+
+            // ONBOARD-1: ссылка стоит ВНЕ `when (ui.nfc)` намеренно — она и
+            // нужна ровно там, где касание недоступно. Гейт по NFC сделал бы
+            // единственный полный носитель недостижимым на аппарате без радио.
+            IntroLinkSection(vm = vm)
 
             ui.notice?.let { NfcNoticeRow(notice = it, onOpenChat = onOpenChat) }
         }
@@ -184,6 +195,62 @@ private fun NfcUnavailable(message: String, action: Pair<String, () -> Unit>?) {
     }
 }
 
+/**
+ * ONBOARD-1: второй носитель той же визитки — текстовая ссылка.
+ *
+ * Отдельный composable, а не блок в теле экрана: большой `@Composable`
+ * вылезает за dex-лимит в 256 регистров и падает `VerifyError` при загрузке
+ * класса (та же причина, по которой разбит остальной экран).
+ *
+ * Поле ввода на `remember`, НЕ на `rememberSaveable`: saveable уезжает в
+ * `Bundle` активности, и `PlaintextUiStatePolicyTest` перечисляет там каждое
+ * имя поимённо. Ссылка публична, но заводить ей запись в реестре ради поля,
+ * которое не жалко потерять при повороте, незачем.
+ */
+@Composable
+private fun IntroLinkSection(vm: NfcExchangeViewModel) {
+    var pasted by remember { mutableStateOf("") }
+
+    Spacer(Modifier.height(4.dp))
+    Text(
+        stringResource(R.string.intro_link_title),
+        color = MaterialTheme.colorScheme.onBackground,
+        style = MaterialTheme.typography.titleSmall,
+    )
+    Text(
+        stringResource(R.string.intro_link_hint),
+        color = MaterialTheme.minColors.text2,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    Spacer(Modifier.height(4.dp))
+    OutlinedButton(
+        onClick = {
+            vm.dismissNotice()
+            vm.exportLink()
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(stringResource(R.string.intro_link_copy))
+    }
+    OutlinedTextField(
+        value = pasted,
+        onValueChange = { pasted = it },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        placeholder = { Text(stringResource(R.string.intro_link_paste_hint)) },
+    )
+    Button(
+        onClick = {
+            vm.dismissNotice()
+            vm.importLink(pasted)
+        },
+        enabled = pasted.isNotBlank(),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(stringResource(R.string.intro_link_add))
+    }
+}
+
 /** Исход последнего касания. Строки резолвятся здесь, а не в VM. */
 @Composable
 private fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Unit) {
@@ -203,6 +270,17 @@ private fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Unit
         is NfcNotice.Interrupted -> NoticeText(stringResource(R.string.nfc_err_interrupted))
         is NfcNotice.Rejected -> NoticeText(stringResource(R.string.nfc_err_rejected))
         is NfcNotice.ExportFailed -> NoticeText(stringResource(R.string.nfc_err_export))
+
+        is NfcNotice.LinkReady -> {
+            val clipboard = LocalClipboardManager.current
+            val copied = stringResource(R.string.intro_link_copied)
+            Button(
+                onClick = { clipboard.setText(AnnotatedString(notice.link)) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(copied)
+            }
+        }
     }
 }
 

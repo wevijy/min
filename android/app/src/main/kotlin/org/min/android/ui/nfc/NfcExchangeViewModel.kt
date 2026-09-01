@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
+import org.min.android.IntroUri
 import org.min.android.MinApp
 import org.min.android.PrefSealer
 import org.min.android.SealingContactPrefs
@@ -51,6 +52,14 @@ sealed interface NfcNotice {
 
     /** Не собралась своя визитка (нет identity / ошибка FFI). */
     class ExportFailed(val message: String) : NfcNotice
+
+    /**
+     * ONBOARD-1: своя визитка собрана и завёрнута в ссылку — осталось
+     * скопировать. Отдельный исход, а не поле состояния: копирование это
+     * действие пользователя, и кнопка для него живёт там же, где остальные
+     * исходы.
+     */
+    class LinkReady(val link: String) : NfcNotice
 }
 
 data class NfcExchangeUi(
@@ -135,36 +144,79 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Режим «показать»: собрать свою визитку и отдать её HCE-сервису.
-     * До этого момента сервис отвечает отказом — визитка не раздаётся молча.
+     * Собрать СВОЮ визитку. Общее у касания и у ссылки — носители разные,
+     * материал один и тот же.
+     *
+     * Метка в визитке — ровно то имя, что уходит в announce (`identity_name`
+     * в `profile::encode`). Она непроверяема, и это честно: адрес
+     * доказывается ключами, имя — подсказка.
+     *
+     * `null` ⇒ исход уже выставлен в состояние, вызывающему делать нечего.
      */
-    fun startShowing() {
+    private suspend fun ownCard(): ByteArray? {
         val app = getApplication<MinApp>()
         val identity = app.activeIdentity
         if (identity == null) {
             _state.value = _state.value.copy(notice = NfcNotice.ExportFailed("no identity"))
+            return null
+        }
+        val card = withContext(Dispatchers.IO) {
+            runCatching { app.nodeApi.introCardExport(identity, identity) }
+        }
+        return card.getOrElse { e ->
+            Timber.w(e, "визитка не собралась")
+            _state.value = _state.value.copy(
+                notice = NfcNotice.ExportFailed(e.message ?: "export"),
+            )
+            null
+        }
+    }
+
+    /**
+     * Режим «показать»: собрать свою визитку и отдать её HCE-сервису.
+     * До этого момента сервис отвечает отказом — визитка не раздаётся молча.
+     */
+    fun startShowing() {
+        viewModelScope.launch {
+            val card = ownCard() ?: return@launch
+            MinCardHolder.arm(card)
+            _state.value = _state.value.copy(role = NfcRole.SHOWING, progress = null)
+        }
+    }
+
+    /**
+     * ONBOARD-1: та же визитка, но носителем — текстовая ссылка.
+     *
+     * Ссылка нужна там, где касание недоступно: у одного из двоих нет NFC,
+     * или знакомство идёт вообще не рядом. QR сюда не годится — визитка
+     * (7018 Б + до 64 Б имени) в него не влезает, потолок v40 в binary/L —
+     * 2953 Б.
+     *
+     * Материал в ссылке публичный: то же, что уходит announce'ом. Поэтому
+     * буфер обмена здесь не то же, что фраза восстановления.
+     */
+    fun exportLink() {
+        viewModelScope.launch {
+            val card = ownCard() ?: return@launch
+            _state.value = _state.value.copy(notice = NfcNotice.LinkReady(IntroUri.build(card)))
+        }
+    }
+
+    /**
+     * ONBOARD-1: принять визитку из вставленной ссылки.
+     *
+     * Дальше — ровно тот же [importCard], что и у касания: разбор ссылки
+     * решает только «чьи это байты доехали», а годятся ли они, отвечает
+     * `intro_card_import` в Rust. Второй проверки здесь заводить нельзя,
+     * иначе у правила появится второй владелец.
+     */
+    fun importLink(raw: String) {
+        val card = IntroUri.parse(raw)
+        if (card == null) {
+            _state.value = _state.value.copy(notice = NfcNotice.NotOurCard)
             return
         }
-        viewModelScope.launch {
-            val card = withContext(Dispatchers.IO) {
-                // Метка в визитке — ровно то имя, что уходит в announce
-                // (`identity_name` в `profile::encode`). Она непроверяема, и
-                // это честно: адрес доказывается ключами, имя — подсказка.
-                runCatching { app.nodeApi.introCardExport(identity, identity) }
-            }
-            card.fold(
-                onSuccess = {
-                    MinCardHolder.arm(it)
-                    _state.value = _state.value.copy(role = NfcRole.SHOWING, progress = null)
-                },
-                onFailure = { e ->
-                    Timber.w(e, "nfc: визитка не собралась")
-                    _state.value = _state.value.copy(
-                        notice = NfcNotice.ExportFailed(e.message ?: "export"),
-                    )
-                },
-            )
-        }
+        viewModelScope.launch { importCard(card) }
     }
 
     fun stopShowing() {

@@ -59,6 +59,15 @@ impl Transport for Iface {
         }
     }
 
+    fn mtu(&self) -> Option<usize> {
+        match self {
+            Iface::Server(t) => t.mtu(),
+            Iface::Client(t) => t.mtu(),
+            Iface::Auto(t) => t.mtu(),
+            Iface::Ble(t) => t.mtu(),
+        }
+    }
+
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         match self {
             Iface::Server(h) => Transport::broadcast(h, bytes).await,

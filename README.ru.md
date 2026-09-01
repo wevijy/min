@@ -33,7 +33,7 @@ Bluetooth LE, локальной Wi-Fi и TCP. Два телефона в одн
 
 ```
 crates/                        Rust-workspace, 14 крейтов
-  min-identity   Ed25519 + X25519, хеширование личности и адресата
+  min-identity   Ed25519 + X25519 + ML-DSA-65, хеширование личности и адресата
   min-packet     wire-формат Reticulum, HDLC-кадрирование
   min-crypto     AEAD-сюиты, HKDF, примитивы ратчета
   min-lxmf       слой сообщений LXMF

@@ -88,6 +88,25 @@ struct PathWaiter {
 /// уходит opportunistic). Флашится в [`SECURE_FLUSH_TICK_MS`]-тике когда
 /// `is_established`; establish-timeout ([`SECURE_SEND_ESTABLISH_TTL`]) →
 /// `Failed` + outbox `mark_dead`.
+/// `NODE-HELPERS-TAKE-TOO-MANY-ARGUMENTS`: тело исходящего 1-1 сообщения в том
+/// виде, в каком оно приходит из командного слоя. Восемь полей ехали россыпью
+/// через три сигнатуры подряд и всегда вместе — здесь они один аргумент.
+///
+/// Это НЕ клон [`PendingSecureSend`], хотя множества полей пересекаются:
+/// у той нет адресата (он ключ карты очереди), зато есть состояние очереди
+/// (`outbox_id`, `enqueued_at`, `wire_ts`), которого у запроса ещё нет и быть
+/// не может — строка очереди заводится позже самого запроса.
+struct SendRequest {
+    send_id: String,
+    recipient_hash: [u8; ADDRESS_LEN],
+    title: Vec<u8>,
+    content: Vec<u8>,
+    ttl_secs: Option<u32>,
+    reply_quote: Option<String>,
+    image: Option<(String, Vec<u8>)>,
+    files: Vec<(String, Vec<u8>)>,
+}
+
 struct PendingSecureSend {
     send_id: String,
     outbox_id: i64,
@@ -2219,7 +2238,7 @@ fn apply_incoming_delivery_ack(
     peer_hash: [u8; ADDRESS_LEN],
     msg_hash: [u8; 16],
 ) {
-    let found = match store.outbox_by_msg_hash(&msg_hash) {
+    let found = match store.outbox_by_msg_hash(&msg_hash, &peer_hash) {
         Ok(v) => v,
         Err(e) => {
             warn!(error = %e, "MSGR-DELIVERY: lookup по msg_hash сорвался — ACK потерян");
@@ -3813,14 +3832,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 {
                     let (st, reg) = handle_send_secure(
                         clock,
-                        send_id,
-                        recipient_hash,
-                        title,
-                        content,
-                        ttl_secs,
-                        reply_quote,
-                        image,
-                        files,
+                        SendRequest {
+                            send_id,
+                            recipient_hash,
+                            title,
+                            content,
+                            ttl_secs,
+                            reply_quote,
+                            image,
+                            files,
+                        },
                         &me,
                         store,
                         ratchet_registry,
@@ -3877,14 +3898,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     };
                     let (st, reg) = handle_send_lxmf_secure_routed(
                         clock,
-                        send_id,
-                        recipient_hash,
-                        title,
-                        content,
-                        ttl_secs,
-                        reply_quote,
-                        image,
-                        files,
+                        SendRequest {
+                            send_id,
+                            recipient_hash,
+                            title,
+                            content,
+                            ttl_secs,
+                            reply_quote,
+                            image,
+                            files,
+                        },
                         &me,
                         store,
                         ratchet_registry,
@@ -5025,14 +5048,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     for item in queue {
                         let (st, reg) = handle_send_secure(
                             clock,
-                            item.send_id,
-                            dest,
-                            item.title,
-                            item.content,
-                            item.ttl_secs,
-                            item.reply_quote,
-                            item.image,
-                            item.files,
+                            SendRequest {
+                                send_id: item.send_id,
+                                recipient_hash: dest,
+                                title: item.title,
+                                content: item.content,
+                                ttl_secs: item.ttl_secs,
+                                reply_quote: item.reply_quote,
+                                image: item.image,
+                                files: item.files,
+                            },
                             &me,
                             store,
                             ratchet_registry,
@@ -5186,6 +5211,24 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     }
                     Ok(_) => {}
                     Err(e) => warn!(error = %e, "propagation_gc failed"),
+                }
+                // `PROP-NODE-STATS-ABSENT`: у оператора ноды не было ни
+                // одного способа ответить «сколько лежит». Снимок идёт тем
+                // же тиком, что и GC, — то есть после уборки, а не до неё:
+                // число «лежит» иначе включало бы уже протухшее.
+                //
+                // «Кто заливает» здесь нет и не будет: см. док
+                // `min_store::propagation::PropagationStats` — колонки
+                // загружающего в очереди не существует намеренно.
+                match store.propagation_stats() {
+                    Ok(st) => info!(
+                        rows = st.rows,
+                        bytes = st.bytes,
+                        dests = st.dests,
+                        oldest_received_at_ms = ?st.oldest_received_at_ms,
+                        "propagation queue"
+                    ),
+                    Err(e) => warn!(error = %e, "propagation_stats failed"),
                 }
             }
             // `PREKEY-WANTED-NEVER-EXPIRES`: протухшие отметки намерения.
@@ -9275,14 +9318,7 @@ async fn handle_dek_unlock(
 #[allow(clippy::too_many_arguments)]
 async fn handle_send_lxmf_secure_routed<T: Transport>(
     clock: Clock,
-    send_id: String,
-    recipient_hash: [u8; ADDRESS_LEN],
-    title: Vec<u8>,
-    content: Vec<u8>,
-    ttl_secs: Option<u32>,
-    reply_quote: Option<String>,
-    image: Option<(String, Vec<u8>)>,
-    files: Vec<(String, Vec<u8>)>,
+    req: SendRequest,
     me: &PrivateIdentity,
     mut store: min_store::Store,
     mut registry: RatchetRegistry,
@@ -9299,6 +9335,16 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     // уезжает Resource'ом, его состояние живёт в этой карте.
     resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
 ) -> (min_store::Store, RatchetRegistry) {
+    let SendRequest {
+        send_id,
+        recipient_hash,
+        title,
+        content,
+        ttl_secs,
+        reply_quote,
+        image,
+        files,
+    } = req;
     // `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: отказ ДО строки очереди —
     // иначе она бы легла с молча усечённым списком, и об усечении не узнал бы
     // никто (`SECURE_MULTI_FILE_UNSUPPORTED`).
@@ -9448,14 +9494,16 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         }
         return handle_send_secure(
             clock,
-            send_id,
-            recipient_hash,
-            title,
-            content,
-            ttl_secs,
-            reply_quote,
-            image,
-            files,
+            SendRequest {
+                send_id,
+                recipient_hash,
+                title,
+                content,
+                ttl_secs,
+                reply_quote,
+                image,
+                files,
+            },
             me,
             store,
             registry,
@@ -9995,14 +10043,16 @@ async fn reencrypt_and_send_queued<T: Transport>(
     };
     handle_send_secure(
         clock,
-        msg.send_id,
-        msg.dest_hash,
-        msg.title,
-        msg.content,
-        msg.ttl_secs,
-        msg.reply_quote,
-        msg.image,
-        msg.files,
+        SendRequest {
+            send_id: msg.send_id,
+            recipient_hash: msg.dest_hash,
+            title: msg.title,
+            content: msg.content,
+            ttl_secs: msg.ttl_secs,
+            reply_quote: msg.reply_quote,
+            image: msg.image,
+            files: msg.files,
+        },
         me,
         store,
         registry,
@@ -10498,14 +10548,7 @@ async fn send_delivery_acks<T: Transport>(
 #[allow(clippy::too_many_arguments)]
 async fn handle_send_secure<T: Transport>(
     clock: Clock,
-    send_id: String,
-    recipient_hash: [u8; ADDRESS_LEN],
-    _title: Vec<u8>,
-    content: Vec<u8>,
-    ttl_secs: Option<u32>,
-    reply_quote: Option<String>,
-    image: Option<(String, Vec<u8>)>,
-    files: Vec<(String, Vec<u8>)>,
+    req: SendRequest,
     me: &PrivateIdentity,
     mut store: min_store::Store,
     mut registry: RatchetRegistry,
@@ -10525,6 +10568,16 @@ async fn handle_send_secure<T: Transport>(
     // поверх того же secure-Link'а, а его состояние живёт здесь.
     resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
 ) -> (min_store::Store, RatchetRegistry) {
+    let SendRequest {
+        send_id,
+        recipient_hash,
+        title: _title,
+        content,
+        ttl_secs,
+        reply_quote,
+        image,
+        files,
+    } = req;
     if !registry.is_established(&recipient_hash) {
         emit(
             events_tx,

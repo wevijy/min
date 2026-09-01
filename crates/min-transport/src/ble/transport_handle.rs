@@ -59,13 +59,36 @@ const _: () = assert!(
 /// GATT-соединений, а BLE-mesh Min'а рассчитан на единицы соседей.
 pub const MAX_BLE_PEERS: usize = 32;
 
+/// Худшее ЗАКОННОЕ число фрагментов одного Reticulum-пакета: потолок пакета
+/// при минимальном GATT-MTU. Считается, а не пишется литералом: обе ширины
+/// уже объявлены рядом, а разъехавшийся литерал был бы тем самым числом,
+/// которое никто не пересчитает.
+pub const WORST_CHUNKS_PER_PACKET: usize = (min_packet::link::RNS_MTU as usize)
+    .div_ceil(MIN_BLE_MTU as usize - crate::ble::fragment::HEADER_SIZE);
+
+/// Гарантированная доля ОДНОГО соседа в общей очереди — один худший законный
+/// пакет. Меньше нельзя: отправка атомарна по пакету
+/// ([`BleTransportHandle::try_send_chunks_to`]), поэтому доля, в которую не
+/// влезает целый пакет, означала бы «этот сосед не может слать никогда».
+pub const PER_PEER_RESERVE: usize = WORST_CHUNKS_PER_PACKET;
+
 /// Глубина очереди «handle → радио». Это же число — потолок фрагментов
 /// ОДНОГО пакета на адресном пути: пакет, которому нужно больше чанков, чем
 /// вмещает очередь целиком, не уедет даже в пустую очередь, и ждать ему
-/// нечего (см. [`BleTransportHandle::send_packet_to`]). Для реальных
-/// Reticulum-пакетов (≤500 Б) при минимальном GATT-MTU 23 нужно ≤28
-/// фрагментов, то есть потолок недостижим — это граница, не wire-кейс.
-pub const BLE_OUTBOUND_QUEUE_DEPTH: usize = 64;
+/// нечего (см. [`BleTransportHandle::send_packet_to`]).
+///
+/// `BLE-OUTBOUND-QUEUE-SHARED-PEER-CONTROLLED-MTU`: раньше здесь стояло 64, и
+/// этого не хватало на резерв. Замер 2026-09-01: три пира на MIN_BLE_MTU,
+/// один broadcast, радио молчит — кадр уезжал **2 пирам из 3** (56 из 64 мест
+/// занимали первые двое, третьему нужно было ещё 28). Решение автора —
+/// **резерв на каждого пира**, а резерв в один худший пакет на каждого из
+/// [`MAX_BLE_PEERS`] и задаёт эту глубину.
+///
+/// Байты при этом ограничены не глубиной, а числом пиров: чтобы занять много
+/// мест, сосед обязан объявить МАЛЫЙ MTU, а тогда и чанки у него мелкие.
+/// Верхняя граница полезной нагрузки в очереди — `MAX_BLE_PEERS` × доля ×
+/// размер чанка, и произведение держит потолок пакета, а не глубина.
+pub const BLE_OUTBOUND_QUEUE_DEPTH: usize = MAX_BLE_PEERS * PER_PEER_RESERVE;
 
 /// Период `sweep`'а незавершённых reassembly-буферов (C3 TTL-очистка).
 /// Меньше `fragment::PARTIAL_BUFFER_TTL` ⇒ протухший буфер выселяется
@@ -86,11 +109,62 @@ pub enum BleInbound {
     },
 }
 
+/// Занятые пирами места в общей очереди: `identity-hash → число чанков,
+/// которые уже лежат в очереди и ещё не выброшены радио`.
+type Inflight = Arc<std::sync::Mutex<HashMap<[u8; ADDRESS_LEN], usize>>>;
+
+/// Одно учётное место в общей очереди, занятое ОДНИМ чанком конкретного пира.
+///
+/// Учёт обязан кончаться там, где чанк реально покидает очередь, а покидает он
+/// её у радио — то есть в коде, которого у нас нет. Единственный крючок,
+/// который там всё-таки есть, — `Drop`: радио забирает [`BleOutbound`] из
+/// канала и роняет его, записав в GATT. Поэтому счётчик уменьшает не
+/// отправитель, а этот сторож, уезжающий вместе с чанком.
+#[derive(Debug)]
+struct QueueSlot {
+    inflight: Inflight,
+    peer: [u8; ADDRESS_LEN],
+}
+
+impl Drop for QueueSlot {
+    fn drop(&mut self) {
+        let mut m = self
+            .inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = m.get_mut(&self.peer) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                // Пустая запись — это выросшая на дисконнектах карта, а не
+                // «сосед с нулём мест»: разницы между ними нет, а память есть.
+                m.remove(&self.peer);
+            }
+        }
+    }
+}
+
 /// Один outbound-чанк ОТ handle К радио (конкретному пиру).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct BleOutbound {
     pub to: [u8; ADDRESS_LEN],
     pub chunk: Vec<u8>,
+    /// Учётное место в очереди; освобождается, когда радио роняет структуру.
+    /// Приватное поле: конструирует `BleOutbound` только этот модуль, и место
+    /// обязано браться вместе с чанком, а не отдельно от него.
+    _slot: Option<QueueSlot>,
+}
+
+impl Clone for BleOutbound {
+    /// Копия НЕ несёт учётного места, и это не упущение: место занято
+    /// оригиналом, а второй сторож на то же место списал бы его дважды.
+    /// Клон здесь — снимок данных для диагностики, а не второй чанк в очереди.
+    fn clone(&self) -> Self {
+        Self {
+            to: self.to,
+            chunk: self.chunk.clone(),
+            _slot: None,
+        }
+    }
 }
 
 /// Сторона радио: S3 FFI / `MockBleTransport` держат это, чтобы
@@ -117,6 +191,11 @@ pub struct BleTransportHandle {
     /// заводили («какой линк захлёбывается»). Дропы при этом были настоящие и
     /// уходили в `trace!`, то есть невидимы даже в debug-логе.
     dropped: Arc<std::sync::atomic::AtomicU64>,
+    /// `BLE-OUTBOUND-QUEUE-SHARED-PEER-CONTROLLED-MTU`: сколько мест общей
+    /// очереди занято каждым пиром прямо сейчас. Без этого счёта резерв был бы
+    /// только внутри одного `broadcast`'а, а обделяет соседа как раз ОСТАТОК
+    /// от предыдущих — очередь между вызовами не пустеет сама.
+    inflight: Inflight,
     _converter_task: JoinHandle<()>,
 }
 
@@ -215,6 +294,7 @@ pub fn start_ble_transport() -> (BleTransportHandle, BleRadioPort) {
             peers,
             outbound_tx,
             dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            inflight: Arc::new(std::sync::Mutex::new(HashMap::new())),
             _converter_task: converter_task,
         },
         BleRadioPort {
@@ -245,6 +325,10 @@ enum SendFailure {
     BroadcastQueueFull,
     /// Broadcast: место было на проверке, но его забрали до `try_send`.
     BroadcastRaceLost,
+    /// Broadcast: доля ЭТОГО пира исчерпана, хотя в очереди место есть.
+    /// Отдельной причиной от [`Self::BroadcastQueueFull`], потому что диагноз
+    /// другой: там очередь занята всеми, здесь — сосед выбрал своё.
+    PeerReserveSpent,
 }
 
 impl SendFailure {
@@ -255,6 +339,7 @@ impl SendFailure {
             Self::QueueStalled => "outbound-очередь не сливается",
             Self::BroadcastQueueFull => "очередь не вмещает пакет целиком (broadcast)",
             Self::BroadcastRaceLost => "try_send отказал после проверки ёмкости",
+            Self::PeerReserveSpent => "доля пира в очереди исчерпана (broadcast)",
         }
     }
 
@@ -265,9 +350,10 @@ impl SendFailure {
         match self {
             Self::TooLongForQueue => io::ErrorKind::InvalidInput,
             Self::RadioGone => io::ErrorKind::BrokenPipe,
-            Self::QueueStalled | Self::BroadcastQueueFull | Self::BroadcastRaceLost => {
-                io::ErrorKind::TimedOut
-            }
+            Self::QueueStalled
+            | Self::BroadcastQueueFull
+            | Self::BroadcastRaceLost
+            | Self::PeerReserveSpent => io::ErrorKind::TimedOut,
         }
     }
 
@@ -280,6 +366,57 @@ impl BleTransportHandle {
     /// Сколько BLE-пиров подключено.
     pub async fn peer_count(&self) -> usize {
         self.peers.read().await.len()
+    }
+
+    /// Сколько мест общей очереди гарантировано КАЖДОМУ из `active` соседей.
+    ///
+    /// Доля считается от числа активных пиров, а не от константы, и это не
+    /// украшение: пока сосед один, отбирать у него очередь не в чью пользу —
+    /// он вправе занять её целиком и отдаёт долю ровно по мере того, как
+    /// появляются другие. `active = 0` в вызовах не встречается (доля нужна
+    /// только когда кому-то шлют), но деление обязано быть определено и здесь.
+    fn share_per_peer(active: usize) -> usize {
+        BLE_OUTBOUND_QUEUE_DEPTH / active.max(1)
+    }
+
+    /// Занять `n` мест в очереди под `peer`.
+    ///
+    /// `limit` — потолок его доли; `None` = учесть без проверки. Учёт нужен
+    /// ОБОИМ путям (иначе доля считалась бы по неполной картине), а проверка —
+    /// только broadcast'у: у адресного пути свой сторож, одно резервирование
+    /// `permit`'ов на весь вызов с единым таймаутом, и второй потолок поверх
+    /// него превратил бы «подождать и уехать» в «отказать».
+    ///
+    /// Возвращает по сторожу на каждое место. Не доехали до очереди — сторожа
+    /// дропаются и места возвращаются сами; отдельного отката нет по
+    /// построению.
+    fn claim(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        n: usize,
+        limit: Option<usize>,
+    ) -> Option<Vec<QueueSlot>> {
+        {
+            let mut m = self
+                .inflight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let used = m.get(&peer).copied().unwrap_or(0);
+            if let Some(limit) = limit {
+                if used + n > limit {
+                    return None;
+                }
+            }
+            *m.entry(peer).or_insert(0) += n;
+        }
+        Some(
+            (0..n)
+                .map(|_| QueueSlot {
+                    inflight: Arc::clone(&self.inflight),
+                    peer,
+                })
+                .collect(),
+        )
     }
 
     /// Фрагментировать пакет под MTU пира и запушить чанки в outbound.
@@ -361,8 +498,18 @@ impl BleTransportHandle {
             Ok(Err(why)) => return Err(self.note_drop(peer, why)),
             Err(_) => return Err(self.note_drop(peer, SendFailure::QueueStalled)),
         };
-        for (permit, chunk) in permits.into_iter().zip(chunks) {
-            permit.send(BleOutbound { to: peer, chunk });
+        // Учёт без потолка: места уже зарезервированы `permit`'ами выше, и
+        // отказывать здесь было бы поздно. `None` вернуться не может — с
+        // `limit: None` проверки нет вовсе.
+        let slots = self
+            .claim(peer, chunks.len(), None)
+            .expect("учёт без потолка не отказывает");
+        for ((permit, chunk), slot) in permits.into_iter().zip(chunks).zip(slots) {
+            permit.send(BleOutbound {
+                to: peer,
+                chunk,
+                _slot: Some(slot),
+            });
         }
         Ok(())
     }
@@ -399,15 +546,32 @@ impl BleTransportHandle {
     ///
     /// Фрагменты приходят уже нарезанными: [`Self::fanout`] режет один раз на
     /// различный MTU, а не на каждого пира.
-    fn try_send_chunks_to(&self, peer: [u8; ADDRESS_LEN], chunks: Vec<Vec<u8>>) -> bool {
+    fn try_send_chunks_to(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        chunks: Vec<Vec<u8>>,
+        active_peers: usize,
+    ) -> bool {
+        // Доля спрашивается ПЕРВОЙ, до свободной ёмкости, и порядок несёт
+        // смысл: сосед, выбравший своё, обязан получить отказ и тогда, когда
+        // очередь наполовину пуста, — иначе это не резерв, а «кто успел».
+        let Some(slots) = self.claim(peer, chunks.len(), Some(Self::share_per_peer(active_peers)))
+        else {
+            self.note_drop(peer, SendFailure::PeerReserveSpent);
+            return false;
+        };
         if self.outbound_tx.capacity() < chunks.len() {
             self.note_drop(peer, SendFailure::BroadcastQueueFull);
             return false;
         }
-        for chunk in chunks {
+        for (chunk, slot) in chunks.into_iter().zip(slots) {
             if self
                 .outbound_tx
-                .try_send(BleOutbound { to: peer, chunk })
+                .try_send(BleOutbound {
+                    to: peer,
+                    chunk,
+                    _slot: Some(slot),
+                })
                 .is_err()
             {
                 self.note_drop(peer, SendFailure::BroadcastRaceLost);
@@ -424,12 +588,20 @@ impl BleTransportHandle {
     /// один и тот же `DEFAULT_BLE_MTU`, и при N пирах это были N полных
     /// фрагментаций одного пакета.
     async fn fanout(&self, except: Option<[u8; ADDRESS_LEN]>, bytes: &[u8]) -> usize {
-        let snapshot: Vec<([u8; ADDRESS_LEN], u16)> = {
+        // Активных пиров считаем ДО фильтра `except`, адресатов — после.
+        // Делитель доли — все подключённые, а не получатели этого кадра: место
+        // в очереди занимает и тот, кого мы сейчас пропускаем, и его чанки
+        // никуда не делись. Считать по получателям значило бы менять долю от
+        // кадра к кадру при неизменном составе соседей.
+        let (active_peers, snapshot): (usize, Vec<([u8; ADDRESS_LEN], u16)>) = {
             let m = self.peers.read().await;
-            m.iter()
-                .filter(|(p, _)| except != Some(**p))
-                .map(|(p, mtu)| (*p, *mtu))
-                .collect()
+            (
+                m.len(),
+                m.iter()
+                    .filter(|(p, _)| except != Some(**p))
+                    .map(|(p, mtu)| (*p, *mtu))
+                    .collect(),
+            )
         };
         let mut by_mtu: BTreeMap<u16, Vec<Vec<u8>>> = BTreeMap::new();
         let mut sent = 0;
@@ -438,7 +610,7 @@ impl BleTransportHandle {
                 .entry(mtu)
                 .or_insert_with(|| BleFragmenter::new(mtu).fragment_packet(bytes))
                 .clone();
-            if self.try_send_chunks_to(peer, chunks) {
+            if self.try_send_chunks_to(peer, chunks, active_peers) {
                 sent += 1;
             }
         }
@@ -462,6 +634,22 @@ impl Transport for BleTransportHandle {
     /// через `announce.capacity_bps`. Появится интервал — здесь и считать.
     fn capacity_bps(&self) -> Option<u64> {
         None
+    }
+
+    /// `RELAY-DOES-NOT-CHECK-MTU`: **знаем, и это не 500 Б.**
+    ///
+    /// GATT-MTU здесь ни при чём — он задаёт размер ЧАНКА, а не пакета:
+    /// Reticulum-кадр режется [`BleFragmenter`] и собирается обратно, то есть
+    /// фрагментация для вышележащего слоя прозрачна. Потолок задаёт приёмная
+    /// сторона, и он назван константой — [`crate::ble::fragment::
+    /// MAX_REASSEMBLY_BYTES`]: буфер сверх неё реассемблер отвергает.
+    ///
+    /// Ответ уверенный, а не «наверное», потому что оба конца BLE-плеча — Min:
+    /// пир опознаётся identity-хешем в handshake, а формат фрагмента наш.
+    /// Постороннего RNS-узла на этом плече быть не может по построению — в
+    /// отличие от TCP и AutoInterface, которые отвечают `None`.
+    fn mtu(&self) -> Option<usize> {
+        Some(crate::ble::fragment::MAX_REASSEMBLY_BYTES)
     }
 
     /// `QUEUE-2`: до этого метода BLE отвечал дефолтным нулём, и разбивка

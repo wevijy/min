@@ -42,7 +42,7 @@ use min_path::PathTable;
 /// Reference: `RNS/Reticulum.py:141` `DEFAULT_PER_HOP_TIMEOUT = 6`, который
 /// `RNS/Link.py:75` переименовывает в `ESTABLISHMENT_TIMEOUT_PER_HOP`, а
 /// `RNS/Transport.py:1574` использует для транзитного `proof_timeout`.
-pub const ESTABLISHMENT_TIMEOUT_PER_HOP: Duration = Duration::from_secs(6);
+pub(crate) const ESTABLISHMENT_TIMEOUT_PER_HOP: Duration = Duration::from_secs(6);
 
 /// Потолок окна ожидания `LinkProof`.
 ///
@@ -55,7 +55,7 @@ pub const ESTABLISHMENT_TIMEOUT_PER_HOP: Duration = Duration::from_secs(6);
 /// Той же величиной ограничены и Link'и Resource-плеча, у которых реестра
 /// сессий нет: там потолок стережёт не согласованность, а RAM — `hops` в него
 /// приходит из чужой визитки (см. расхождение 3 в доке модуля).
-pub const LINK_PROOF_WAIT_MAX: Duration = crate::ratchet_session::RATCHET_PENDING_TTL;
+pub(crate) const LINK_PROOF_WAIT_MAX: Duration = crate::ratchet_session::RATCHET_PENDING_TTL;
 
 /// Расстояние до адресата в хопах — из таблицы путей в RAM, затем из строки
 /// `known_destinations` на диске.
@@ -69,7 +69,7 @@ pub const LINK_PROOF_WAIT_MAX: Duration = crate::ratchet_session::RATCHET_PENDIN
 /// но у RAM-таблицы есть cap `MAX_KNOWN_DESTINATIONS` — вытеснённый путь
 /// остаётся только на диске. `path_table = None` — для вызывающих, у которых
 /// под рукой лишь store (плечо Resource'а).
-pub fn hops_to(
+pub(crate) fn hops_to(
     dest: &[u8; ADDRESS_LEN],
     path_table: Option<&PathTable>,
     store: Option<&min_store::Store>,
@@ -92,7 +92,7 @@ pub fn hops_to(
 /// в окно — иначе backoff тихо превратится в один-единственный выстрел. Ровно
 /// поэтому близкий пир (`hops` 0 или 1) получает тот же бюджет, что и до
 /// `PKT-F16`: 6 × 1 = 6 с оказалось бы КОРОЧЕ сегодняшних 10 с.
-pub fn link_proof_wait(base: Duration, hops: Option<u8>) -> Duration {
+pub(crate) fn link_proof_wait(base: Duration, hops: Option<u8>) -> Duration {
     let scaled = ESTABLISHMENT_TIMEOUT_PER_HOP * u32::from(hops.unwrap_or(0).max(1));
     scaled.max(base).min(LINK_PROOF_WAIT_MAX)
 }

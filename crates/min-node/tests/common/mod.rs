@@ -45,6 +45,14 @@ use std::time::Duration;
 /// хуже, чем не запуститься.
 pub fn tmp_db(tag: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    // Подмести вчерашнее — один раз на процесс, на входе, а не на выходе.
+    // Точка выбрана потому, что она единственная общая у всех 39 тест-бинарей;
+    // на выходе такой точки нет и быть не может (см. `TMP_LEFTOVER_TTL`).
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| {
+        let cutoff = std::time::SystemTime::now() - TMP_LEFTOVER_TTL;
+        sweep_stale_scene_dirs(&std::env::temp_dir(), cutoff);
+    });
     let dir = std::env::temp_dir().join(format!(
         "min-{}-{tag}-{}-{}-{}",
         env!("CARGO_CRATE_NAME"),
@@ -134,4 +142,68 @@ pub fn discard_scene_dirs(db_paths: &[PathBuf]) {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
+}
+
+/// Сколько остатки живут до подметания. Ровно сутки, и число это не круглое
+/// «на всякий случай».
+///
+/// `TEST-TMPDIR-LEFTOVERS`: явную уборку выше зовут **2 сцены из 39**
+/// (`grep -rn discard_scene_dirs crates/min-node/tests`), и разнести её по
+/// остальным 37 механически нельзя — часть читает БД ПОСЛЕ остановки узлов,
+/// поэтому вызов обязан стоять после чтения, а не после `join`. Отсюда вторая
+/// половина: то, что явная уборка не забрала, забирается по возрасту.
+///
+/// Сутки — потому что уборка ПО ВОЗРАСТУ обязана не столкнуться с правилом
+/// «каталог упавшей сцены — улика». Улику читают в тот же заход, а не через
+/// день; при замеренной выработке 524 МБ в сутки (2132 каталога в `/tmp`
+/// 2026-09-01, все с сегодняшней меткой `now_ms` в имени) суточная отсечка
+/// держит tmpfs в пределах ~0.5 ГБ из 16 ГБ вместо неограниченного роста.
+/// Заодно она делает неважной тонкость с mtime каталога: он не обновляется
+/// при записи в лежащий внутри файл, но ни одна сцена не живёт сутки.
+pub const TMP_LEFTOVER_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Подмести остатки прошлых прогонов в `root`: всё наше, что старше
+/// `older_than`. Возвращает **число убранных входов** — не «получилось ли»:
+/// ноль без счётчика значит «не видно», а не «нечего было убирать».
+///
+/// Отсечка передаётся аргументом, а не берётся из часов внутри, чтобы у
+/// сборщика была сцена: тест двигает границу, а не системное время.
+///
+/// Две половины, и обе несущие. **Префикс** — что вообще наше (`min-`; его
+/// носят и каталоги сцен `min-node`, и файлы `min-store-sec9-*.db`, и
+/// `min-ffi-*`). **Возраст** — что уже мертво. Знающий только префикс стёр бы
+/// живую сцену соседнего бинаря, знающий только возраст — чужой
+/// `systemd-private-*`.
+///
+/// Ошибки игнорируются молча и поодиночке: уборка не имеет права уронить
+/// зелёный тест, а вход, который в этот момент удаляет соседний процесс, —
+/// нормальное состояние, а не отказ.
+pub fn sweep_stale_scene_dirs(root: &std::path::Path, older_than: std::time::SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(|n| n.starts_with("min-")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if modified >= older_than {
+            continue;
+        }
+        let path = entry.path();
+        let gone = if meta.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if gone.is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
