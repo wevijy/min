@@ -27,10 +27,15 @@ use crate::{now_ms, Result, Store, StoreError};
 pub const MLS_STATE_DOMAIN: &[u8] = b"min-ratchet-state-v1";
 
 /// Длина `fingerprint`-половины restore-маркера. Зеркалит
-/// `min_ratchet::StateFingerprint::fingerprint` и `min_packet`-константу
-/// `RESTORE_MARKER_LEN - 8`; дублируется здесь, чтобы min-store не тянул
-/// openmls ради 16 байт (min-store — низкий слой, min-ratchet — высокий).
+/// `min_ratchet::StateFingerprint::fingerprint`; дублируется здесь, чтобы
+/// min-store не тянул openmls ради 16 байт (min-store — низкий слой,
+/// min-ratchet — высокий).
 pub const MLS_FINGERPRINT_LEN: usize = 16;
+
+/// Длина `salt`-половины restore-маркера (RESTORE-MARKER-UNLINKABLE, волна 4
+/// рука N). Совпадает по ширине с [`MLS_FINGERPRINT_LEN`] — оба под один
+/// SHA-256 — отдельная константа только ради читаемых сигнатур.
+pub const MLS_RESTORE_SALT_LEN: usize = 16;
 
 /// A-S1-RESTORE-SCAN-PREAUTH: денормализованный `StateFingerprint` строки
 /// `mls_state`, по которому responder ищет сессию для restore-LR ОДНИМ
@@ -127,41 +132,64 @@ impl Store {
         Ok(new)
     }
 
-    /// A-S1-RESTORE-SCAN-PREAUTH: найти `credential_pk` строки, чей
-    /// денормализованный индекс совпадает с restore-маркером — ОДИН SELECT по
-    /// `idx_mls_state_marker`, без чтения и расшифровки blob'ов.
+    /// A-S1-RESTORE-SCAN-PREAUTH + RESTORE-MARKER-UNLINKABLE (волна 4 рука
+    /// N): найти `credential_pk` строки, чей `fingerprint` блиндируется в
+    /// `blinded` под данный `salt` — индексный SELECT по `idx_mls_state_marker`
+    /// (ведущая колонка `epoch`, leftmost-prefix), дальше дешёвое сравнение
+    /// хэшей по кандидатам этого `epoch`'а, БЕЗ unseal ни одного blob'а.
     ///
-    /// Заменил `mls_state_list_credentials` + перебор с `unseal` на каждой
-    /// строке: тот перебор запускался неаутентифицированным 24-байтным
-    /// маркером с провода (см. `0024_mls_state_marker_index.sql`).
+    /// Раньше здесь стоял точный `WHERE epoch = ? AND fingerprint = ?`:
+    /// `fingerprint` на проводе был бы неизменной величиной на каждом
+    /// реконнекте одной пары — пассивный наблюдатель коррелирует сессии
+    /// (замер волны 3). Теперь инициатор шлёт свежий `salt` на каждой
+    /// попытке и `blinded = SHA-256(fingerprint‖salt)[:16]`
+    /// (`min_packet::link::blind_restore_fingerprint` — байт-идентичная копия
+    /// формулы здесь, см. коммент [`blind`]); точным equality колонкой это
+    /// сравнить нельзя, сравнение обязано идти по каждому кандидату.
+    ///
+    /// Заменил (в A-S1-RESTORE-SCAN-PREAUTH) `mls_state_list_credentials` +
+    /// перебор с `unseal` на КАЖДОЙ строке таблицы — здесь unseal не
+    /// участвует вообще: стоимость — `O(строк на этом epoch'е)` дешёвых
+    /// SHA-256 (обычно 0-1-N чужих 1:1-сессий на этом epoch'е у узла, не
+    /// размер таблицы целиком), не `O(N)` таблицы с расшифровкой.
     ///
     /// Строки с NULL-индексом (записаны до v24 / не MLS-снимок) не матчатся
     /// никогда — fail-closed, инициатор откатится на vanilla-LR.
     ///
-    /// Совпадение по индексу ещё не является доказательством: caller обязан
+    /// Совпадение здесь ещё не является доказательством: caller обязан
     /// перепроверить fingerprint по расшифрованному snapshot'у (защита от
-    /// рассинхрона индекса и blob'а).
+    /// рассинхрона индекса и blob'а) — не изменилось относительно
+    /// предыдущей версии.
     pub fn mls_state_find_by_marker(
         &self,
         epoch: u64,
-        fingerprint: &[u8; MLS_FINGERPRINT_LEN],
+        salt: &[u8; MLS_RESTORE_SALT_LEN],
+        blinded: &[u8; MLS_FINGERPRINT_LEN],
     ) -> Result<Option<Vec<u8>>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         // `epoch as i64` — тот же каст, что на записи (`write_row`). u64 с
         // провода > i64::MAX станет отрицательным и честно не найдёт ничего.
-        let found = self
-            .conn
-            .query_row(
-                "SELECT credential_pk FROM mls_state \
-                 WHERE epoch = ? AND fingerprint = ? \
-                 ORDER BY updated_at_ms DESC LIMIT 1",
-                params![epoch as i64, &fingerprint[..]],
-                |r| r.get::<_, Vec<u8>>(0),
-            )
-            .ok();
-        Ok(found)
+        let mut stmt = self.conn.prepare(
+            "SELECT credential_pk, fingerprint FROM mls_state \
+             WHERE epoch = ? ORDER BY updated_at_ms DESC",
+        )?;
+        let candidates = stmt
+            .query_map(params![epoch as i64], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (credential_pk, stored_fingerprint) in candidates {
+            let Ok(fp) = <[u8; MLS_FINGERPRINT_LEN]>::try_from(stored_fingerprint.as_slice())
+            else {
+                continue; // malformed индекс — пропускаем, fail-closed
+            };
+            if blind(&fp, salt) == *blinded {
+                return Ok(Some(credential_pk));
+            }
+        }
+        Ok(None)
     }
 
     /// A-S1 S4a: удалить snapshot. `Ok(true)` если строка была и удалена,
@@ -239,6 +267,26 @@ fn write_row(
         ],
     )?;
     Ok(())
+}
+
+/// `SHA-256(fingerprint ‖ salt)[:16]` — байт-идентичная копия
+/// `min_packet::link::blind_restore_fingerprint`. Дублирована (не
+/// импортирована), потому что min-store не зависит от min-packet — та же
+/// причина, что у [`MLS_FINGERPRINT_LEN`] выше. Изменение формулы на одной
+/// стороне без другой ломает matching МОЛЧА (`NoMatch` на каждой попытке),
+/// а не компиляцией — обе стороны нужно менять вместе.
+fn blind(
+    fingerprint: &[u8; MLS_FINGERPRINT_LEN],
+    salt: &[u8; MLS_RESTORE_SALT_LEN],
+) -> [u8; MLS_FINGERPRINT_LEN] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(fingerprint);
+    hasher.update(salt);
+    let digest = hasher.finalize();
+    let mut out = [0u8; MLS_FINGERPRINT_LEN];
+    out.copy_from_slice(&digest[..MLS_FINGERPRINT_LEN]);
+    out
 }
 
 fn seal_state(dek: Option<&[u8; 32]>, plain: &[u8]) -> Vec<u8> {
@@ -355,6 +403,10 @@ mod tests {
         }
     }
 
+    fn salt_of(b: u8) -> [u8; MLS_RESTORE_SALT_LEN] {
+        [b; MLS_RESTORE_SALT_LEN]
+    }
+
     #[test]
     fn find_by_marker_returns_only_exact_epoch_and_fingerprint() {
         let mut s = Store::open_in_memory().unwrap();
@@ -363,23 +415,55 @@ mod tests {
         s.mls_state_save(pk_a, b"a", Some(idx(7, 0xAA))).unwrap();
         s.mls_state_save(pk_b, b"b", Some(idx(7, 0xBB))).unwrap();
 
+        let salt = salt_of(0x01);
+        let blinded_a = blind(&[0xAA; MLS_FINGERPRINT_LEN], &salt);
+        let blinded_b = blind(&[0xBB; MLS_FINGERPRINT_LEN], &salt);
+        let blinded_stranger = blind(&[0xCC; MLS_FINGERPRINT_LEN], &salt);
+
+        // Два кандидата на epoch 7 — блиндирование выбирает СВОЙ, не первый
+        // попавшийся.
         assert_eq!(
-            s.mls_state_find_by_marker(7, &[0xAA; MLS_FINGERPRINT_LEN])
-                .unwrap(),
+            s.mls_state_find_by_marker(7, &salt, &blinded_a).unwrap(),
             Some(pk_a.to_vec())
         );
-        // Тот же epoch, чужой fingerprint — НЕ матч (иначе перебор epoch'ов
-        // неаутентифицированными маркерами снова называл бы случайного пира).
         assert_eq!(
-            s.mls_state_find_by_marker(7, &[0xCC; MLS_FINGERPRINT_LEN])
+            s.mls_state_find_by_marker(7, &salt, &blinded_b).unwrap(),
+            Some(pk_b.to_vec())
+        );
+        // Тот же epoch, blinded от НИЧЬЕГО fingerprint'а — НЕ матч (иначе
+        // перебор epoch'ов неаутентифицированными маркерами снова называл бы
+        // случайного пира).
+        assert_eq!(
+            s.mls_state_find_by_marker(7, &salt, &blinded_stranger)
                 .unwrap(),
             None
         );
-        // Правильный fingerprint, чужой epoch — тоже нет.
+        // Правильный blinded, чужой epoch — тоже нет.
         assert_eq!(
-            s.mls_state_find_by_marker(8, &[0xAA; MLS_FINGERPRINT_LEN])
-                .unwrap(),
+            s.mls_state_find_by_marker(8, &salt, &blinded_a).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn find_by_marker_finds_target_among_many_candidates_on_same_epoch() {
+        // RESTORE-MARKER-UNLINKABLE (волна 4 рука N): точное equality-сравнение
+        // колонкой заменено перебором кандидатов ОДНОГО epoch'а — доказываем,
+        // что перебор действительно находит СВОЙ среди многих, а не только
+        // когда кандидат один (как в тесте выше).
+        let mut s = Store::open_in_memory().unwrap();
+        const N: u8 = 64;
+        for i in 0..N {
+            let pk = vec![i; 32];
+            s.mls_state_save(&pk, b"snap", Some(idx(7, i))).unwrap();
+        }
+        let salt = salt_of(0x09);
+        let target = 40u8;
+        let blinded = blind(&[target; MLS_FINGERPRINT_LEN], &salt);
+        assert_eq!(
+            s.mls_state_find_by_marker(7, &salt, &blinded).unwrap(),
+            Some(vec![target; 32]),
+            "N={N} кандидатов на одном epoch'е — верный найден"
         );
     }
 
@@ -389,8 +473,10 @@ mod tests {
         // Такая строка не должна матчиться ничем, включая NULL-подобный маркер.
         let mut s = Store::open_in_memory().unwrap();
         s.mls_state_save(PK, b"legacy", None).unwrap();
+        let salt = salt_of(0x00);
+        let blinded = blind(&[0x00; MLS_FINGERPRINT_LEN], &salt);
         assert!(s
-            .mls_state_find_by_marker(0, &[0x00; MLS_FINGERPRINT_LEN])
+            .mls_state_find_by_marker(0, &salt, &blinded)
             .unwrap()
             .is_none());
     }
@@ -401,8 +487,10 @@ mod tests {
         // должно ни паниковать, ни случайно совпасть с реальной строкой.
         let mut s = Store::open_in_memory().unwrap();
         s.mls_state_save(PK, b"x", Some(idx(1, 0x11))).unwrap();
+        let salt = salt_of(0x02);
+        let blinded = blind(&[0x11; MLS_FINGERPRINT_LEN], &salt);
         assert!(s
-            .mls_state_find_by_marker(u64::MAX, &[0x11; MLS_FINGERPRINT_LEN])
+            .mls_state_find_by_marker(u64::MAX, &salt, &blinded)
             .unwrap()
             .is_none());
     }
@@ -414,13 +502,15 @@ mod tests {
         let mut s = Store::open_in_memory().unwrap();
         s.mls_state_save(PK, b"v1", Some(idx(1, 0x11))).unwrap();
         s.mls_state_save(PK, b"v2", Some(idx(2, 0x22))).unwrap();
+        let salt = salt_of(0x03);
+        let blinded1 = blind(&[0x11; MLS_FINGERPRINT_LEN], &salt);
+        let blinded2 = blind(&[0x22; MLS_FINGERPRINT_LEN], &salt);
         assert!(s
-            .mls_state_find_by_marker(1, &[0x11; MLS_FINGERPRINT_LEN])
+            .mls_state_find_by_marker(1, &salt, &blinded1)
             .unwrap()
             .is_none());
         assert_eq!(
-            s.mls_state_find_by_marker(2, &[0x22; MLS_FINGERPRINT_LEN])
-                .unwrap(),
+            s.mls_state_find_by_marker(2, &salt, &blinded2).unwrap(),
             Some(PK.to_vec())
         );
     }
@@ -432,9 +522,10 @@ mod tests {
         let mut s = Store::open(&tmp, Some(dek)).unwrap();
         s.mls_state_save(PK, b"x", Some(idx(1, 0x11))).unwrap();
         s.lock();
+        let salt = salt_of(0x04);
+        let blinded = blind(&[0x11; MLS_FINGERPRINT_LEN], &salt);
         assert!(matches!(
-            s.mls_state_find_by_marker(1, &[0x11; MLS_FINGERPRINT_LEN])
-                .unwrap_err(),
+            s.mls_state_find_by_marker(1, &salt, &blinded).unwrap_err(),
             StoreError::Locked
         ));
         let _ = std::fs::remove_file(&tmp);

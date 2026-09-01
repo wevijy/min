@@ -46,14 +46,18 @@ pub const LINK_ID_LEN: usize = 16;
 const LR_HEADER_LEN: usize = crate::mtu::HEADER_MINSIZE_SINGLE; // 27
 const LR_PAYLOAD_MIN: usize = ECPUB_LEN * 2; // 64
 const LR_PAYLOAD_MAX: usize = ECPUB_LEN * 2 + SIGNALLING_LEN; // 67
-/// A-S1-persist-startup-wiring S2: размер restore-marker'а в LR-payload =
-/// 8B epoch (u64 BE) + 16B fingerprint = 24B (mirror `min_ratchet::
-/// StateFingerprint`).
-pub const RESTORE_MARKER_LEN: usize = 8 + 16; // 24
+/// A-S1-persist-startup-wiring S2 + RESTORE-MARKER-UNLINKABLE (волна 4, рука
+/// N): размер restore-marker'а в LR-payload = 8B epoch (u64 BE) + 16B salt +
+/// 16B blinded-fingerprint = 40B. До правки маркер нёс голый 16B
+/// `fingerprint` (mirror `min_ratchet::StateFingerprint`) неизменным между
+/// реконнектами одной пары — пассивный наблюдатель коррелировал сессии по
+/// нему (замер волны 3). `salt` свежий на каждой попытке ⇒ `blinded =
+/// SHA-256(fingerprint‖salt)[:16]` меняется каждый реконнект.
+pub const RESTORE_MARKER_LEN: usize = 8 + 16 + 16; // 40
 /// LR-payload без signalling + с restore-marker'ом.
-const LR_PAYLOAD_RESTORE_MIN: usize = LR_PAYLOAD_MIN + RESTORE_MARKER_LEN; // 88
+const LR_PAYLOAD_RESTORE_MIN: usize = LR_PAYLOAD_MIN + RESTORE_MARKER_LEN; // 104
 /// LR-payload с signalling + с restore-marker'ом.
-const LR_PAYLOAD_RESTORE_MAX: usize = LR_PAYLOAD_MAX + RESTORE_MARKER_LEN; // 91
+const LR_PAYLOAD_RESTORE_MAX: usize = LR_PAYLOAD_MAX + RESTORE_MARKER_LEN; // 107
                                                                            // S6-A4: greedy-декодер больше не матчит фикс-размеры, но size-консты
                                                                            // остаются документацией wire-ладдера; compile-time проверка связности
                                                                            // (заодно потребляет LR_PAYLOAD_RESTORE_MIN в lib-сборке).
@@ -85,37 +89,90 @@ pub fn parse_signalling(bytes: [u8; SIGNALLING_LEN]) -> (u32, u8) {
 /// A-S1-persist-startup-wiring S2: marker, который initiator кладёт в LR,
 /// если у него есть persisted MLS-state для целевого `destination_hash`.
 /// Responder сравнивает с собственным [`Session::state_fingerprint`] —
-/// match → resume без handshake; mismatch (epoch ИЛИ fingerprint) → reject
-/// → initiator fallback'ится regular-LR (без marker'а).
+/// match → resume без handshake; mismatch (epoch ИЛИ blinded-значение) →
+/// reject → initiator fallback'ится regular-LR (без marker'а).
 ///
-/// Wire-layout (24 байт): `epoch [u8; 8] BE ‖ fingerprint [u8; 16]`.
-/// **Min-extension** (не существует в python-RNS) — vanilla RNS-peer
-/// отвергнет LR из-за `BadPayloadLen` (88/91 не в его таблице). Это
+/// Wire-layout (40 байт): `epoch [u8; 8] BE ‖ salt [u8; 16] ‖ blinded [u8;
+/// 16]`. **Min-extension** (не существует в python-RNS) — vanilla RNS-peer
+/// отвергнет LR из-за `BadPayloadLen` (104/107 не в его таблице). Это
 /// ожидаемое поведение fallback'а.
+///
+/// ## RESTORE-MARKER-UNLINKABLE (волна 4, рука N)
+///
+/// До этой правки маркер нёс голый `fingerprint` — 16 байт, неизменных на
+/// каждом реконнекте одной и той же пары на одном и том же MLS-epoch'е.
+/// LR уходит `broadcast`'ом и не шифруется (парсер читает сырые pubkey'и с
+/// нулевого смещения), а инициатор при этом каждый раз генерит свежую
+/// эфемерную identity (`link_initiator.rs:101`) — то есть ВСЁ в LR не
+/// слинкуемо между реконнектами, КРОМЕ этих 16 байт. Пассивный наблюдатель
+/// на любом плече коррелировал реконнекты одной пары по неизменному
+/// значению (замер волны 3: `LR len=118 marker_at=Some(94) needle_len=24`,
+/// из 118 байт между реконнектами меняются 64 — обе pubkey — маркер нет).
+///
+/// Лечение: `salt` — свежие 16 байт на КАЖДОЙ попытке, `blinded =
+/// SHA-256(fingerprint ‖ salt)[:16]` — [`blind_restore_fingerprint`].
+/// `epoch` остаётся открытым текстом намеренно (leak «счётчик активности»
+/// принимается — это ведущая колонка индекса `idx_mls_state_marker` на
+/// стороне ответчика, `min-store/src/mls_state.rs`); снимается только
+/// коррелятор, не сам факт восстановления. Ответчик, вместо точного
+/// `WHERE epoch = ? AND fingerprint = ?`, перебирает кандидатов на этом
+/// `epoch`'е (обычно 0-1-N чужих 1:1-сессий на одном epoch'е у узла, не
+/// размер таблицы целиком) и сравнивает блиндированные значения — БЕЗ
+/// unseal ни одного blob'а на этом пути (unseal — только на попадании,
+/// ровно как раньше).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RestoreMarker {
     pub epoch: u64,
-    pub fingerprint: [u8; 16],
+    /// Свежие 16 байт на каждой попытке — то, что не даёт `blinded`
+    /// повторяться между реконнектами.
+    pub salt: [u8; 16],
+    /// `SHA-256(fingerprint ‖ salt)[:16]` — см. [`blind_restore_fingerprint`].
+    pub blinded: [u8; 16],
 }
 
 impl RestoreMarker {
     fn pack(&self) -> [u8; RESTORE_MARKER_LEN] {
         let mut out = [0u8; RESTORE_MARKER_LEN];
         out[..8].copy_from_slice(&self.epoch.to_be_bytes());
-        out[8..].copy_from_slice(&self.fingerprint);
+        out[8..24].copy_from_slice(&self.salt);
+        out[24..RESTORE_MARKER_LEN].copy_from_slice(&self.blinded);
         out
     }
 
     fn unpack(buf: &[u8]) -> Self {
         let mut epoch_b = [0u8; 8];
         epoch_b.copy_from_slice(&buf[..8]);
-        let mut fingerprint = [0u8; 16];
-        fingerprint.copy_from_slice(&buf[8..RESTORE_MARKER_LEN]);
+        let mut salt = [0u8; 16];
+        salt.copy_from_slice(&buf[8..24]);
+        let mut blinded = [0u8; 16];
+        blinded.copy_from_slice(&buf[24..RESTORE_MARKER_LEN]);
         Self {
             epoch: u64::from_be_bytes(epoch_b),
-            fingerprint,
+            salt,
+            blinded,
         }
     }
+}
+
+/// Вычислить blinded-значение restore-маркера: `SHA-256(fingerprint ‖
+/// salt)[:16]`. Секрет — `fingerprint` (производная общего MLS-секрета
+/// пары); свежий `salt` на каждой попытке не даёт значению повторяться
+/// между реконнектами (см. докблок [`RestoreMarker`]).
+///
+/// **Инвариант:** это единственное определение формулы для стороны
+/// инициатора (`min-node/src/link_initiator.rs`, `pq_link.rs`). Сторона
+/// ответчика (`min-store/src/mls_state.rs`) не может зависеть от
+/// `min-packet` (layering: min-store — низкий слой) и держит байт-идентичную
+/// копию формулы под тем же обоснованием, что и `MLS_FINGERPRINT_LEN` там же
+/// — изменение одной стороны без другой ломает matching молча, не компиляцией.
+pub fn blind_restore_fingerprint(fingerprint: &[u8; 16], salt: &[u8; 16]) -> [u8; 16] {
+    let mut hasher = Sha256::new();
+    hasher.update(fingerprint);
+    hasher.update(salt);
+    let digest = hasher.finalize();
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,8 +296,8 @@ impl LinkRequest {
         }
         let payload = &buf[ctx_pos + 1..];
         // S6-A4: greedy size-декомпозиция опциональных компонентов
-        // {pq:1568, marker:24, signalling:3} — попарно well-separated
-        // (1568 > 24+3, 24 > 3) ⇒ каждая комбинация даёт уникальный размер,
+        // {pq:1568, marker:40, signalling:3} — попарно well-separated
+        // (1568 > 40+3, 40 > 3) ⇒ каждая комбинация даёт уникальный размер,
         // greedy с `>=` декодирует однозначно. leftover ≠ 0 ⇒ невалидный LR.
         // (vanilla RNS-peer на 88/91/PQ-LR получит BadPayloadLen и dropнет.)
         let bad_len = || LinkParseError::BadPayloadLen {
@@ -623,9 +680,14 @@ mod tests {
         for (i, b) in fp.iter_mut().enumerate() {
             *b = 0xE0 + i as u8;
         }
+        let mut salt = [0u8; 16];
+        for (i, b) in salt.iter_mut().enumerate() {
+            *b = 0xD0 + i as u8;
+        }
         RestoreMarker {
             epoch: 42,
-            fingerprint: fp,
+            salt,
+            blinded: blind_restore_fingerprint(&fp, &salt),
         }
     }
 
@@ -678,7 +740,8 @@ mod tests {
         let lr = LinkRequest {
             restore_marker: Some(RestoreMarker {
                 epoch: 0x0102030405060708,
-                fingerprint: [0xAA; 16],
+                salt: [0xBB; 16],
+                blinded: [0xAA; 16],
             }),
             ..fixed_lr()
         };
@@ -693,7 +756,7 @@ mod tests {
 
     #[test]
     fn reject_invalid_payload_lengths() {
-        // Payload 70 (между MAX=67 и RESTORE_MIN=88) — ни в одном из 4 valid
+        // Payload 70 (между MAX=67 и RESTORE_MIN=104) — ни в одном из 4 valid
         // sizes → BadPayloadLen. fixed_lr().to_bytes() = 19+67=86, обрезаем
         // до 19+70=89 НЕ работает (truncate only reduces); extending байтами
         // даст 70-byte payload.

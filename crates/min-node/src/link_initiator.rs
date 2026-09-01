@@ -18,10 +18,11 @@
 use min_identity::ADDRESS_LEN;
 use min_identity::{PrivateIdentity, PublicIdentity};
 use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
-    RestoreMarker, MODE_AES256_CBC, RNS_MTU,
+    blind_restore_fingerprint, compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof,
+    LinkRequest, RestoreMarker, MODE_AES256_CBC, RNS_MTU,
 };
 use min_ratchet::StateFingerprint;
+use rand::RngCore;
 
 /// Pending-инициированный Link: ждём `LRPROOF` (`link_id`-match).
 pub struct PendingLink {
@@ -91,8 +92,13 @@ pub fn build_direct_link_request(
 /// (без marker'а). Vanilla python-rns peer отвергает 88/91 как
 /// `BadPayloadLen` — это идентичный путь fallback'а.
 ///
-/// `marker.epoch / marker.fingerprint` берутся из
-/// [`min_ratchet::Session::state_fingerprint`] на persisted session'е.
+/// `marker.epoch` берётся из [`min_ratchet::Session::state_fingerprint`] на
+/// persisted session'е; `marker.salt` — свежие 16 байт на КАЖДЫЙ вызов
+/// (RESTORE-MARKER-UNLINKABLE, волна 4 рука N): без этого маркер был бы
+/// детерминированной функцией одного `fingerprint` и повторялся байт-в-байт
+/// на каждом реконнекте той же пары — коррелятор на неаутентифицированном
+/// broadcast-LR. `marker.blinded = SHA-256(fingerprint‖salt)[:16]` — см.
+/// докблок [`RestoreMarker`].
 pub fn build_restore_link_request(
     dest_hash: [u8; ADDRESS_LEN],
     responder_long_term_pub: [u8; 64],
@@ -103,6 +109,10 @@ pub fn build_restore_link_request(
     let mut my_ed25519_pub = [0u8; 32];
     my_ed25519_pub.copy_from_slice(&ephemeral.public().to_bytes()[32..]);
 
+    let mut salt = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut salt);
+    let blinded = blind_restore_fingerprint(&fingerprint.fingerprint, &salt);
+
     let lr = LinkRequest {
         destination_hash: dest_hash,
         hops: 0,
@@ -111,7 +121,8 @@ pub fn build_restore_link_request(
         signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
         restore_marker: Some(RestoreMarker {
             epoch: fingerprint.epoch,
-            fingerprint: fingerprint.fingerprint,
+            salt,
+            blinded,
         }),
         initiator_mlkem_ek: None, // S6-A4b: PQ-leg wiring (restore-leg P2-1)
     };
@@ -231,10 +242,15 @@ mod tests {
             fingerprint: [0x7Eu8; 16],
         };
         let restore = build_restore_link_request([0x03; ADDRESS_LEN], peer.public().to_bytes(), fp);
+        let marker = restore
+            .lr
+            .restore_marker
+            .expect("restore-marker должен попасть на wire");
+        assert_eq!(marker.epoch, 42);
         assert_eq!(
-            restore.lr.restore_marker.map(|m| (m.epoch, m.fingerprint)),
-            Some((42, [0x7Eu8; 16])),
-            "restore-marker должен попасть на wire"
+            marker.blinded,
+            blind_restore_fingerprint(&[0x7Eu8; 16], &marker.salt),
+            "blinded = SHA-256(fingerprint‖salt)[:16] над правильным fingerprint'ом и salt'ом с wire"
         );
         // Регрессия для invariant'а из A-S1 S2: marker НЕ contributes в link_id.
         let regular = build_direct_link_request([0x03; ADDRESS_LEN], peer.public().to_bytes());
@@ -255,7 +271,7 @@ mod tests {
         let regular_bytes = regular.lr.to_bytes();
         assert!(
             restore_bytes.len() > regular_bytes.len(),
-            "restore-LR должен быть длиннее vanilla (marker = 24B)"
+            "restore-LR должен быть длиннее vanilla (marker = 40B)"
         );
     }
 

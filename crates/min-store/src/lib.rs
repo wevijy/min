@@ -1374,13 +1374,23 @@ mod tests {
         assert_eq!(row.blob, b"pre-v24-snapshot");
         assert_eq!(row.version, 3);
 
-        // Индекс NULL ⇒ строка не матчится ничем (fail-closed).
+        // Индекс NULL ⇒ строка не матчится ничем (fail-closed); значения
+        // salt/blinded здесь не load-bearing — NULL-индекс не даёт кандидатов
+        // независимо от них (RESTORE-MARKER-UNLINKABLE, волна 4 рука N).
         assert!(s
-            .mls_state_find_by_marker(0, &[0x00; mls_state::MLS_FINGERPRINT_LEN])
+            .mls_state_find_by_marker(
+                0,
+                &[0x00; mls_state::MLS_RESTORE_SALT_LEN],
+                &[0x00; mls_state::MLS_FINGERPRINT_LEN]
+            )
             .unwrap()
             .is_none());
         assert!(s
-            .mls_state_find_by_marker(3, &[0xFF; mls_state::MLS_FINGERPRINT_LEN])
+            .mls_state_find_by_marker(
+                3,
+                &[0xFF; mls_state::MLS_RESTORE_SALT_LEN],
+                &[0xFF; mls_state::MLS_FINGERPRINT_LEN]
+            )
             .unwrap()
             .is_none());
 
@@ -1398,9 +1408,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(new_v, 4);
+        // Load-bearing: blinded обязан быть посчитан от РЕАЛЬНОГО fingerprint'а
+        // (0x77) тем же salt'ом — иначе тест перестанет проверять, что
+        // write-through индекса действительно находится по маркеру.
+        let salt = [0x88u8; mls_state::MLS_RESTORE_SALT_LEN];
+        let blinded = {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update([0x77u8; mls_state::MLS_FINGERPRINT_LEN]);
+            hasher.update(salt);
+            let digest = hasher.finalize();
+            let mut out = [0u8; mls_state::MLS_FINGERPRINT_LEN];
+            out.copy_from_slice(&digest[..mls_state::MLS_FINGERPRINT_LEN]);
+            out
+        };
         assert_eq!(
-            s.mls_state_find_by_marker(9, &[0x77; mls_state::MLS_FINGERPRINT_LEN])
-                .unwrap(),
+            s.mls_state_find_by_marker(9, &salt, &blinded).unwrap(),
             Some(OLD_PK.to_vec())
         );
         let _ = std::fs::remove_file(&tmp);

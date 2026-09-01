@@ -38,14 +38,15 @@ use min_crypto::suite::SUITE_TAG_XCHACHA_PQ_HYBRID;
 use min_identity::ADDRESS_LEN;
 use min_identity::{mldsa_verify, PrivateIdentity, PublicIdentity, ML_DSA_65_PUB_LEN};
 use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof_pq, LinkProof, LinkRequest,
-    MODE_AES256_CBC, RNS_MTU,
+    blind_restore_fingerprint, compute_link_id, signalling_bytes, signed_data_for_proof_pq,
+    LinkProof, LinkRequest, MODE_AES256_CBC, RNS_MTU,
 };
 use min_packet::LINK_ID_LEN;
 use min_ratchet::pqxdh::{
     initiator_finish, initiator_start, link_handshake_context, responder_complete, InitiatorBundle,
     InitiatorEphemeral, ResponderResponse,
 };
+use rand::RngCore;
 use zeroize::Zeroizing;
 
 /// Pending-инициированный PQ-Link: ждём PQ-`LRPROOF` (`link_id`-match).
@@ -149,6 +150,12 @@ pub fn build_pq_restore_link_request(
     let mut initiator_ed25519_pub = [0u8; 32];
     initiator_ed25519_pub.copy_from_slice(&ed_eph.public().to_bytes()[32..]);
 
+    // RESTORE-MARKER-UNLINKABLE (волна 4 рука N): свежий salt на каждый
+    // вызов — mirror classical `link_initiator::build_restore_link_request`.
+    let mut salt = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut salt);
+    let blinded = blind_restore_fingerprint(&fingerprint.fingerprint, &salt);
+
     let lr = LinkRequest {
         destination_hash: dest_hash,
         hops: 0,
@@ -157,7 +164,8 @@ pub fn build_pq_restore_link_request(
         signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
         restore_marker: Some(min_packet::link::RestoreMarker {
             epoch: fingerprint.epoch,
-            fingerprint: fingerprint.fingerprint,
+            salt,
+            blinded,
         }),
         initiator_mlkem_ek: Some(Box::new(bundle.mlkem_ek)),
     };
@@ -1011,10 +1019,15 @@ mod tests {
             built.lr.initiator_mlkem_ek.is_some(),
             "restore-LR несёт ML-KEM EK"
         );
+        let marker = built
+            .lr
+            .restore_marker
+            .expect("restore-marker должен попасть на wire");
+        assert_eq!(marker.epoch, 7);
         assert_eq!(
-            built.lr.restore_marker.map(|m| (m.epoch, m.fingerprint)),
-            Some((7, [0x99u8; 16])),
-            "restore-marker на wire"
+            marker.blinded,
+            blind_restore_fingerprint(&[0x99u8; 16], &marker.salt),
+            "blinded = SHA-256(fingerprint‖salt)[:16] над правильным fingerprint'ом и salt'ом с wire"
         );
         // Полный handshake над restore-LR ⇒ симметричный base.
         let (lp, resp_base) = respond_pq_link(&built.lr, &responder).expect("respond");
