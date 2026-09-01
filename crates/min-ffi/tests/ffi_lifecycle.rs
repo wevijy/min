@@ -46,6 +46,7 @@ async fn recv_with_timeout(api: &NodeApi, timeout: Duration) -> Option<NodeEvent
     tokio::time::timeout(timeout, api.recv_event())
         .await
         .ok()
+        .and_then(|r| r.ok())
         .flatten()
 }
 
@@ -271,12 +272,12 @@ fn recv_event_returns_none_after_stop() {
         .unwrap();
         api.stop().await.expect("stop failed");
 
-        // После stop канал должен быть закрыт → None.
+        // После stop канал должен быть закрыт → Ok(None).
         // На баге recv_event повиснет → timeout → Err.
         let result = tokio::time::timeout(Duration::from_secs(2), api.recv_event()).await;
         assert!(
-            matches!(result, Ok(None)),
-            "expected Ok(None) after stop, got {result:?}"
+            matches!(result, Ok(Ok(None))),
+            "expected Ok(Ok(None)) after stop, got {result:?}"
         );
     });
 

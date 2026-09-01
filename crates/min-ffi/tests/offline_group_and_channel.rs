@@ -209,14 +209,14 @@ fn mls_group_message_after_transport_off_is_lost() {
         let mut group_id_hex = None;
         for _ in 0..40 {
             match tokio::time::timeout(Duration::from_secs(5), api.recv_event()).await {
-                Ok(Some(NodeEvent::GroupCreated {
+                Ok(Ok(Some(NodeEvent::GroupCreated {
                     group_id_hex: ref id,
                     ..
-                })) => {
+                }))) => {
                     group_id_hex = Some(id.clone());
                     break;
                 }
-                Ok(Some(_)) => continue,
+                Ok(Ok(Some(_))) => continue,
                 _ => break,
             }
         }

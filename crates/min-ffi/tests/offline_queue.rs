@@ -222,14 +222,14 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
         let mut heard = false;
         for _ in 0..20 {
             match tokio::time::timeout(Duration::from_secs(3), bob.recv_event()).await {
-                Ok(Some(NodeEvent::AnnounceReceived {
+                Ok(Ok(Some(NodeEvent::AnnounceReceived {
                     ref destination_hash_hex,
                     ..
-                })) if *destination_hash_hex == alice_dest => {
+                }))) if *destination_hash_hex == alice_dest => {
                     heard = true;
                     break;
                 }
-                Ok(Some(_)) => continue,
+                Ok(Ok(Some(_))) => continue,
                 _ => break,
             }
         }
@@ -278,6 +278,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
             let ev = tokio::time::timeout(Duration::from_secs(5), bob.recv_event())
                 .await
                 .ok()
+                .and_then(|r| r.ok())
                 .flatten()
                 .expect("bob recv timeout (queued/sending)");
             if let NodeEvent::SendReceipt {
@@ -306,6 +307,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
             let ev = tokio::time::timeout(Duration::from_secs(3), alice.recv_event())
                 .await
                 .ok()
+                .and_then(|r| r.ok())
                 .flatten()
                 .expect("alice recv timeout (lxmf)");
             if let NodeEvent::LxmfReceived {

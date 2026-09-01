@@ -2132,26 +2132,25 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
 /// Состояние одного активного запуска node_loop. Хранится в `Mutex<Option<...>>`
 /// внутри `NodeApi`: `None` = NotRunning, `Some(...)` = AlreadyRunning.
 ///
-/// `events_tx` живёт здесь, чтобы при `stop()` (через `state.take()`) дропался
-/// **один из двух** sender'ов канала событий. Второй sender — клон в `ctx`
-/// внутри `node_loop` — дропается когда loop завершается через `cancel.cancel()`.
-/// Только после дропа обоих senders mpsc-канал закрывается → `recv_event`
-/// возвращает `None`. Phase 2 known limit (3) из CONTINUITY.md.
+/// `PANIC-IN-BACKGROUND-TASK-IS-SILENT`: прежняя редакция держала здесь ещё
+/// два "keep-alive" sender'а (`events_tx`/`receipts_tx`), единственная цель
+/// которых была не давать mpsc-каналам закрыться раньше `stop()`. Эффект был
+/// побочный и вредный: `node_loop` — единственный держатель ДРУГОГО клона тех
+/// же sender'ов (`ctx.events_tx`, см. `finalize_start`), и он дропает свой
+/// клон при ЛЮБОМ завершении задачи (`cancel()`, ошибка, паника — unwind
+/// дропает стек, включая `ctx`). Второй клон в `RunState` переживал это и
+/// держал канал открытым до явного `stop()`, поэтому `recv_event` не
+/// получала `None` и не бросала ошибку, пока паникнувший `node_loop` не
+/// заметит вызывающий вручную. Проверено: `EventSink` внутри `node_loop`
+/// нигде не клонируется (`grep -n "events_tx.clone\|EventSink::new"
+/// crates/min-node/src/node.rs` — 0 совпадений), поэтому лишний клон не
+/// защищал от преждевременного закрытия ни в одном легитимном сценарии —
+/// только маскировал незапрошенный. `join` — единственный способ отличить
+/// «канал закрылся, потому что позвали `stop()`» от «`node_loop` умер сам»:
+/// см. `NodeApi::event_channel_closed`.
 struct RunState {
     cancel: CancellationToken,
     join: JoinHandle<anyhow::Result<()>>,
-    /// Sender нужен **только чтобы существовать** — на `stop()` через
-    /// `state.take()` он дропается, что вместе с дропом второго клона
-    /// в `node_loop` закрывает канал.
-    #[allow(dead_code)]
-    events_tx: mpsc::Sender<CoreEvent>,
-    /// PROD-FFI-DROP-PATHS #2: reliable receipts-полоса. Как `events_tx`,
-    /// существует **только чтобы держать канал открытым** до `stop()` —
-    /// дроп вместе со вторым клоном в `node_loop` закрывает `receipts_rx`
-    /// синхронно с `events_rx` (biased-select в `recv_event` тогда корректно
-    /// возвращает `None`).
-    #[allow(dead_code)]
-    receipts_tx: mpsc::UnboundedSender<CoreEvent>,
     /// Канал команд → `node_loop`. `send_lxmf` пушит `NodeCommand::SendLxmf`
     /// через `try_send`.
     commands_tx: mpsc::Sender<CoreCommand>,
@@ -3913,8 +3912,12 @@ impl NodeApi {
         }
     }
 
-    /// Long-poll события из канала. `None` — узел остановлен и канал закрыт.
-    /// Kotlin Flow дёргает в цикле.
+    /// Long-poll события из канала. `Ok(None)` — узел не запущен (канал ещё
+    /// не открыт) либо был штатно остановлен через `stop()`. `Err` —
+    /// `node_loop` завершился САМ, до `stop()` (паника или внутренняя
+    /// ошибка) — `PANIC-IN-BACKGROUND-TASK-IS-SILENT`. Kotlin Flow дёргает
+    /// в цикле; `Err` здесь — единственный сигнал вызывающему, что узел умер
+    /// незапрошенно (без него `Ok(None)` неотличим от «пока нет событий»).
     ///
     /// **Single-consumer контракт.** Внутри держит lock на receiver через
     /// `Mutex` — два одновременных `recv_event()` приведут ко взаимной
@@ -3922,21 +3925,25 @@ impl NodeApi {
     /// единственного слушателя (один Kotlin Flow). Для fan-out — multicast'ить
     /// уже на Kotlin стороне (`SharedFlow`).
     ///
-    /// Lock берётся **только** на `events_rx`, не на `state` — иначе
-    /// висящий `recv_event` deadlock'нул бы `stop()`.
-    pub async fn recv_event(&self) -> Option<NodeEvent> {
+    /// Lock на `events_rx`/`receipts_rx` держится всё время вызова; на
+    /// `state` берётся лишь `try_lock` внутри [`Self::event_channel_closed`]
+    /// — не блокирующе, поэтому висящий `recv_event` не deadlock'ит `stop()`.
+    pub async fn recv_event(&self) -> Result<Option<NodeEvent>, FfiError> {
         let mut eguard = self.events_rx.lock().await;
         let mut rguard = self.receipts_rx.lock().await;
-        let erx = eguard.as_mut()?;
-        let rrx = rguard.as_mut()?;
+        let (erx, rrx) = match (eguard.as_mut(), rguard.as_mut()) {
+            (Some(e), Some(r)) => (e, r),
+            _ => return Ok(None),
+        };
         // PROD-FFI-DROP-PATHS #2: дренируем две полосы. `biased` отдаёт
         // приоритет reliable receipts-полосе (статусы доставки/spool не
         // отстают за всплеском droppable событий). Обе полосы закрываются
-        // синхронно на `stop()` (оба клона sender'а в `RunState` + клон в
-        // `node_loop` дропаются вместе) ⇒ `None` из любой ветки = узел
-        // остановлен. Loop: пропускаем `None`'ы из `convert_core_event`
-        // (core-event без FFI-mirror'а, напр. `SessionDesyncDetected`).
-        // Cancel-safety: `recv` cancel-safe; select! не теряет сообщение.
+        // синхронно — `node_loop` держит единственный клон каждого sender'а
+        // (`finalize_start`) и дропает оба клона вместе при своём
+        // завершении, любом. Loop: пропускаем `None`'ы из
+        // `convert_core_event` (core-event без FFI-mirror'а, напр.
+        // `SessionDesyncDetected`). Cancel-safety: `recv` cancel-safe;
+        // select! не теряет сообщение.
         loop {
             let core = tokio::select! {
                 biased;
@@ -3946,11 +3953,40 @@ impl NodeApi {
             match core {
                 Some(core) => {
                     if let Some(ev) = convert_core_event(core) {
-                        return Some(ev);
+                        return Ok(Some(ev));
                     }
                 }
-                None => return None,
+                None => return self.event_channel_closed().await,
             }
+        }
+    }
+
+    /// Оба mpsc-канала событий закрылись (0 sender'ов). Различает, ПОЧЕМУ:
+    /// `stop()` синхронно забирает `RunState` (`state.take()`) ДО
+    /// `cancel()`/`join`, поэтому к моменту, когда её собственный дроп
+    /// `RunState` и последующий выход `node_loop` закроют канал, `self.state`
+    /// уже `None`. Если же в момент закрытия `self.state` всё ещё держит
+    /// `RunState` — значит `stop()` никто не звал, и `node_loop` закрыл
+    /// канал сам: паника (unwind дропает `ctx`) либо возврат `Err` изнутри
+    /// цикла. `PANIC-IN-BACKGROUND-TASK-IS-SILENT`: раньше оба случая
+    /// давали неотличимый `None`.
+    ///
+    /// `try_lock`, не `lock().await`: если `stop()` прямо сейчас держит
+    /// `state`, закрытие — её работа, ждать нечего.
+    async fn event_channel_closed(&self) -> Result<Option<NodeEvent>, FfiError> {
+        let Ok(mut guard) = self.state.try_lock() else {
+            return Ok(None);
+        };
+        let Some(state) = guard.take() else {
+            return Ok(None);
+        };
+        drop(guard);
+        match state.join.await {
+            Ok(Ok(())) => Ok(None),
+            Ok(Err(e)) => Err(FfiError::Transport(format!(
+                "node_loop exited before stop(): {e}"
+            ))),
+            Err(e) => Err(FfiError::Transport(format!("node_loop panicked: {e}"))),
         }
     }
 
@@ -4876,8 +4912,7 @@ impl NodeApi {
             seconds: 0,
             config,
             events_tx: Some(
-                EventSink::new(events_tx.clone(), receipts_tx.clone())
-                    .with_metrics(self.metrics.clone()),
+                EventSink::new(events_tx, receipts_tx).with_metrics(self.metrics.clone()),
             ),
             shutdown: Some(cancel.clone()),
             commands: Some(commands_rx),
@@ -4907,8 +4942,6 @@ impl NodeApi {
         *guard = Some(RunState {
             cancel,
             join,
-            events_tx,
-            receipts_tx,
             commands_tx,
         });
         Ok(())
@@ -6318,5 +6351,113 @@ mod ffi_panic_barrier_tests {
             "PROD-FFI-PANIC: `abort` обесточивает catch_unwind по всему дереву — \
              и щиты min-ratchet, и барьер UniFFI на каждом из экспортов"
         );
+    }
+}
+
+/// `PANIC-IN-BACKGROUND-TASK-IS-SILENT`: до фикса `recv_event` не отличала
+/// «`stop()` закрыл канал» от «`node_loop` умер сам» — обе давали
+/// неотличимый `None`, и вызывающий (Kotlin) висел вечно, ожидая событие,
+/// которое никогда не придёт.
+///
+/// **Почему стенд без сети/identity/транспорта — не подмена предмета.**
+/// `recv_event`/`event_channel_closed` работают только с каналами, `state`
+/// (`RunState`) и `JoinHandle` — им всё равно, что именно исполняется в
+/// заспавненной задаче. Задача здесь держит ровно те клоны `events_tx`/
+/// `receipts_tx`, что держал бы настоящий `node_loop` через `EventSink`
+/// (`finalize_start`), и роняется по-настоящему (`panic!`, реальный unwind,
+/// реальный `JoinError`) — это тот же механизм, тестируемый на минимальном
+/// стенде, а не пересказ ожидаемого поведения.
+#[cfg(test)]
+mod event_channel_closed_tests {
+    use super::*;
+
+    /// `NodeApi` без рантайма/identity — годится, только когда `recv_event`
+    /// вызывается на runtime'е самого теста (`rt.block_on`), а не через
+    /// `self.runtime`/`finalize_start`.
+    fn bare_api() -> NodeApi {
+        NodeApi {
+            config_dir: PathBuf::new(),
+            dek: std::sync::Mutex::new(DekState::Absent),
+            runtime: std::sync::Mutex::new(None),
+            state: Mutex::new(None),
+            events_rx: Mutex::new(None),
+            receipts_rx: Mutex::new(None),
+            ble_inbound: Mutex::new(None),
+            ble_outbound: Mutex::new(None),
+            metrics: Arc::new(Metrics::default()),
+            config_fallback: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Красная рука. Утверждает ИСПОЛНЕНИЕ перехода: `recv_event` обязана
+    /// вернуться (не зависнуть до таймаута) и вернуть `Err`, когда задача на
+    /// месте `node_loop` паникует ДО того, как кто-либо позвал `stop()`.
+    /// На прежнем коде (`RunState` с keep-alive `events_tx`/`receipts_tx`)
+    /// внешний `timeout` истекает — паника задачи никак не закрывает канал,
+    /// потому что второй клон каждого sender'а пережидает её в `RunState`.
+    #[test]
+    fn recv_event_reports_node_loop_death_before_stop() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(2)
+            .build()
+            .expect("runtime стенда");
+
+        rt.block_on(async {
+            let api = bare_api();
+
+            let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
+            let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
+            let (commands_tx, _commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
+            let cancel = CancellationToken::new();
+
+            // Стенд-ин для node_loop: держит ровно те клоны, что держал бы
+            // настоящий (через `EventSink` в `finalize_start`), и роняется —
+            // без сети/identity/транспорта, которые предмету теста не нужны.
+            let join = tokio::spawn(async move {
+                let _keep_channels_open_until_panic = (events_tx, receipts_tx);
+                panic!("simulated node_loop crash — event_channel_closed_tests");
+                #[allow(unreachable_code)]
+                Ok::<(), anyhow::Error>(())
+            });
+
+            *api.events_rx.lock().await = Some(events_rx);
+            *api.receipts_rx.lock().await = Some(receipts_rx);
+            *api.state.lock().await = Some(RunState {
+                cancel,
+                join,
+                commands_tx,
+            });
+
+            let result = tokio::time::timeout(std::time::Duration::from_secs(5), api.recv_event())
+                .await
+                .expect(
+                    "recv_event зависла — не заметила смерть задачи \
+                     (PANIC-IN-BACKGROUND-TASK-IS-SILENT)",
+                );
+
+            match result {
+                Err(FfiError::Transport(msg)) => {
+                    assert!(
+                        msg.contains("panicked"),
+                        "сообщение обязано называть панику, а не подменять её: {msg}"
+                    );
+                }
+                other => panic!("expected Err(FfiError::Transport(..)) с паникой, got {other:?}"),
+            }
+
+            // `state` уже забран `event_channel_closed`: повторный вызов не
+            // обязан снова докладывать о той же смерти (иначе Kotlin увидел
+            // бы бесконечный поток ошибок вместо одного терминального
+            // сигнала) — он либо тихо получает `Ok(None)` (канал закрыт,
+            // `state` пуст), либо истекает по таймауту (то же самое, другим
+            // прибором).
+            let second =
+                tokio::time::timeout(std::time::Duration::from_millis(200), api.recv_event()).await;
+            assert!(
+                !matches!(second, Ok(Err(_))),
+                "второй recv_event повторил ошибку вместо Ok(None)/timeout: {second:?}"
+            );
+        });
     }
 }
