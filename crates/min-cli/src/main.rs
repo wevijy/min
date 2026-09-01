@@ -179,6 +179,18 @@ enum Command {
         #[arg(long, default_value_t = 15)]
         path_timeout: u64,
     },
+    /// `PROP-NODE-STATS-ABSENT`: снимок propagation-очереди по запросу —
+    /// сколько строк лежит, сколько байт, скольким получателям, когда
+    /// пришла самая старая. Раньше единственный способ был читать
+    /// tracing-лог `"propagation queue"` (GC-тик, раз в цикл); здесь то же
+    /// число сразу. "Кто заливает" не отвечается — таблица `propagation_queue`
+    /// эту метадату не хранит по построению.
+    PropagationStats {
+        /// Имя persistent identity, чья БД читается
+        /// (`~/.config/min/<name>/messages.db`).
+        #[arg(long)]
+        identity: String,
+    },
 }
 
 #[tokio::main]
@@ -242,6 +254,7 @@ async fn main() -> Result<()> {
             to_pub,
             timeout,
         } => link_initiator(identity, server, to, to_pub, timeout).await,
+        Command::PropagationStats { identity } => propagation_stats_cmd(identity, &cfg),
     }
 }
 
@@ -719,6 +732,51 @@ async fn run_auto(
     .await
 }
 
+/// `PROP-NODE-STATS-ABSENT`: человекочитаемый снимок propagation-очереди.
+/// Форматирование отделено от I/O (как [`link_established_report`]) — тест
+/// не открывает Store. "Кто заливает" сюда не входит и входить не может:
+/// таблица `propagation_queue` колонки загружающего не имеет (см. док
+/// [`min_store::propagation::PropagationStats`]).
+fn format_propagation_stats(
+    enabled: bool,
+    max_queue_bytes: i64,
+    stats: &min_store::propagation::PropagationStats,
+) -> String {
+    let oldest = match stats.oldest_received_at_ms {
+        Some(ms) => ms.to_string(),
+        None => "-- (очередь пуста)".to_string(),
+    };
+    format!(
+        "propagation queue\n\
+         enabled   : {enabled}\n\
+         rows      : {}\n\
+         bytes     : {} / {max_queue_bytes} (max_queue_bytes)\n\
+         dests     : {}\n\
+         oldest_ms : {oldest}\n",
+        stats.rows, stats.bytes, stats.dests,
+    )
+}
+
+/// `PROP-NODE-STATS-ABSENT`: прочитать propagation-очередь по запросу.
+/// Тот же путь Store, что у `run_server`/`send` (SQLite WAL + `busy_timeout`
+/// закрывают гонку с работающим узлом) — не нужен отдельный wire-протокол,
+/// снимок нужен оператору локально, на той же машине, где лежит БД.
+fn propagation_stats_cmd(identity_name: String, cfg: &Config) -> Result<()> {
+    let store_p = store_path(&identity_name)?;
+    let store = min_node::node::open_store(&store_p)
+        .with_context(|| format!("open min-store {}", store_p.display()))?;
+    let stats = store.propagation_stats().context("propagation_stats")?;
+    print!(
+        "{}",
+        format_propagation_stats(
+            cfg.propagation.enabled,
+            cfg.propagation.max_queue_bytes,
+            &stats
+        )
+    );
+    Ok(())
+}
+
 /// Блок «link established» для stdout. Секретов не несёт: session key печатать
 /// нельзя — кто прочитал вывод, расшифровал трафик этого Link'а. Сверку сторон
 /// даёт само тестовое сообщение: оно запечатано этим же ключом, и разбор его
@@ -1109,5 +1167,37 @@ mod tests {
             check_mnemonic_sink(false, false).is_err(),
             "не-TTY без --allow-non-tty обязан быть отказом"
         );
+    }
+
+    /// `PROP-NODE-STATS-ABSENT`: отчёт называет все четыре числа снимка
+    /// (перепутанные местами колонки видны, а не гасят друг друга).
+    #[test]
+    fn propagation_stats_report_shows_queue_snapshot() {
+        let stats = min_store::propagation::PropagationStats {
+            rows: 3,
+            bytes: 900,
+            dests: 2,
+            oldest_received_at_ms: Some(5_000),
+        };
+        let report = format_propagation_stats(true, 50_000_000, &stats);
+        assert!(report.contains("rows      : 3"), "{report}");
+        assert!(report.contains("bytes     : 900 / 50000000"), "{report}");
+        assert!(report.contains("dests     : 2"), "{report}");
+        assert!(report.contains("oldest_ms : 5000"), "{report}");
+    }
+
+    /// Пустая очередь отличается от очереди с эпохой 0 — тот же инвариант,
+    /// что у `PropagationStats::oldest_received_at_ms` в `min-store`, здесь
+    /// проверен на уровне текста отчёта, а не только структуры.
+    #[test]
+    fn propagation_stats_report_distinguishes_empty_from_epoch_zero() {
+        let stats = min_store::propagation::PropagationStats {
+            rows: 0,
+            bytes: 0,
+            dests: 0,
+            oldest_received_at_ms: None,
+        };
+        let report = format_propagation_stats(false, 0, &stats);
+        assert!(report.contains("очередь пуста"), "{report}");
     }
 }
