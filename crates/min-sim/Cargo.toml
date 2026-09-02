@@ -44,5 +44,8 @@ name = "run_scenario"
 [[example]]
 name = "run_campaign"
 
+[[example]]
+name = "welcome_relay_cost"
+
 [lints]
 workspace = true
