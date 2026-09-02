@@ -552,6 +552,34 @@ pub struct PropagationConfig {
     /// клиент пушит LXMF для оффлайн-получателя (Шаг 4.5 Phase 3 client-side).
     /// `None` = клиент не использует propagation (fail как раньше).
     pub node_dest_hex: Option<String>,
+    /// `PROP-PEER-SYNC-ABSENT`, слой 1. **Нода:** с какими СОСЕДНИМИ
+    /// propagation-нодами оператор разрешает синхронизировать очередь.
+    /// Элемент — hex-destination-hash соседней ноды (48 симв = `ADDRESS_LEN`),
+    /// тот же формат, что [`Self::node_dest_hex`], а НЕ хеш ядра ключей из
+    /// [`Self::allow_unstamped_from`]: сюда мы дозваниваемся, а не сверяем
+    /// предъявленное имя.
+    ///
+    /// # Почему список оператора, а не автопиринг (решение автора 2026-09-03)
+    ///
+    /// У эталона тут развилка, живущая флагами: `autopeer` /
+    /// `autopeer_maxdepth` набирают соседей по announce, `static_peers` /
+    /// `from_static_only` держат ровно то, что вписал оператор
+    /// (`LXMRouter.py:91-92`). **Взята вторая ветка, и первая не строится даже
+    /// под флагом.** Причина — метадата-приватность, а не простота: автопиринг
+    /// требует, чтобы узел ПУБЛИЧНО объявлял себя propagation-нодой и принимал
+    /// незнакомых соседей, после чего состав сети нод перечисляется любым
+    /// наблюдателем, слушающим announce. Для гражданского мессенджера это и
+    /// есть та карта, которую собирать не надо.
+    ///
+    /// Имя `peers`, а не `static_peers`: «static» у эталона противопоставлено
+    /// динамически набранным, а у нас другого рода пиров не бывает — приставка
+    /// обещала бы несуществующую вторую половину. Греп-якорь на эталонные
+    /// имена (`static_peers`, `autopeer`, `from_static_only`, `max_peers`)
+    /// живёт в этом абзаце намеренно.
+    ///
+    /// **Ограничителя `max_peers` нет** и он не нужен: длину списка задаёт
+    /// оператор руками, а защищал `max_peers` от автонабора.
+    pub peers: Vec<String>,
     /// **Нода:** сколько конвертов доставки узел ведёт ОДНОВРЕМЕННО, когда
     /// получатель вернулся к непустой очереди.
     ///
@@ -630,6 +658,7 @@ impl Default for PropagationConfig {
             max_queue_bytes: DEFAULT_MAX_QUEUE_BYTES,
             max_queue_bytes_per_dest: DEFAULT_MAX_QUEUE_BYTES_PER_DEST,
             node_dest_hex: None,
+            peers: Vec::new(),
             max_concurrent_deliveries: DEFAULT_MAX_CONCURRENT_DELIVERIES,
             throttle_after_rejects: 0,
             throttle_secs: DEFAULT_THROTTLE_SECS,
@@ -725,6 +754,43 @@ impl PropagationConfig {
                 Err(e) => {
                     tracing::warn!(entry = %h, error = %e,
                         "propagation.allowed_uploaders: не hex — запись игнорируется");
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Разобранный [`Self::peers`] (`PROP-PEER-SYNC-ABSENT`, слой 1).
+    ///
+    /// Третья копия того же разбора, что у соседей по `impl`, и по той же
+    /// причине отдельная: формат элемента совпадает с
+    /// [`Self::node_dest_hex`], а не со списками хешей ядра. Нечитаемый
+    /// элемент отбрасывается с warn'ом — молча принять «список из нуля пиров»
+    /// значило бы выключить синк целиком там, где оператор его включал, и
+    /// отличить это от «пиров не задано» было бы нечем.
+    ///
+    /// Порядок сохраняется, дубликаты **не** снимаются: и то и другое —
+    /// решение уровня таблицы пиров ([`crate::prop_peer::PeerTable`]), которой
+    /// известен собственный адрес узла; разбор конфига своего адреса не знает.
+    pub fn peer_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
+        self.peers
+            .iter()
+            .filter_map(|h| match hex::decode(h) {
+                Ok(b) => match <[u8; ADDRESS_LEN]>::try_from(b) {
+                    Ok(arr) => Some(arr),
+                    Err(b) => {
+                        tracing::warn!(
+                            entry = %h,
+                            got = b.len(),
+                            want = ADDRESS_LEN,
+                            "propagation.peers: не та ширина хеша — запись игнорируется"
+                        );
+                        None
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(entry = %h, error = %e,
+                        "propagation.peers: не hex — запись игнорируется");
                     None
                 }
             })
@@ -1113,6 +1179,56 @@ mod tests {
         .unwrap();
         let parsed = cfg.propagation.allow_unstamped_hashes();
         assert_eq!(parsed, vec![[0xAB; ADDRESS_LEN]]);
+    }
+
+    /// `PROP-PEER-SYNC-ABSENT`, слой 1. До лечения `PropagationConfig` стоит
+    /// под `deny_unknown_fields`, поэтому список пиров оператора не просто
+    /// игнорируется — он валит разбор конфига ЦЕЛИКОМ, то есть узел с таким
+    /// конфигом не стартует вовсе.
+    #[test]
+    fn propagation_peers_list_parses() {
+        let a = "ab".repeat(ADDRESS_LEN);
+        let b = "cd".repeat(ADDRESS_LEN);
+        let parsed =
+            toml::from_str::<Config>(&format!("[propagation]\npeers = [\"{a}\", \"{b}\"]\n"));
+        assert!(
+            parsed.is_ok(),
+            "конфиг не принял propagation.peers: {:?}",
+            parsed.err()
+        );
+        let cfg = parsed.unwrap();
+        assert_eq!(
+            cfg.propagation.peer_hashes(),
+            vec![[0xAB; ADDRESS_LEN], [0xCD; ADDRESS_LEN]],
+            "порядок списка оператора обязан сохраниться"
+        );
+    }
+
+    /// Нечитаемая запись выбрасывается поштучно, а не роняет секцию и не
+    /// превращает список в пустой: оператор, у которого одна строка с
+    /// опечаткой, должен потерять именно её.
+    #[test]
+    fn propagation_peers_drop_unreadable_entries() {
+        let good = hex::encode([0xAB; ADDRESS_LEN]);
+        let cfg: Config = toml::from_str(&format!(
+            "propagation.peers = [\"{good}\", \"zz\", \"0123\"]"
+        ))
+        .unwrap();
+        assert_eq!(
+            cfg.propagation.peers.len(),
+            3,
+            "сырой список не фильтруется"
+        );
+        assert_eq!(cfg.propagation.peer_hashes(), vec![[0xAB; ADDRESS_LEN]]);
+    }
+
+    /// Дефолт — пустой список: пиринг выключен, пока оператор не назвал соседей
+    /// поимённо. Автонабора, который мог бы наполнить список сам, нет.
+    #[test]
+    fn propagation_peers_default_is_empty() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert!(cfg.propagation.peers.is_empty());
+        assert!(cfg.propagation.peer_hashes().is_empty());
     }
 
     #[test]
