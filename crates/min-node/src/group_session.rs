@@ -192,6 +192,13 @@ pub const OUTSTANDING_EXPIRE_MS: i64 = PENDING_INVITE_TTL_MS;
 /// раздуть память спамом нерасшифровываемых сообщений.
 pub const BUFFER_PER_GROUP_MAX: usize = 16;
 
+/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: DoS-кап на отложенные commit'ы на группу
+/// (FIFO, старейший вытесняется). Кап МЕНЬШЕ [`BUFFER_PER_GROUP_MAX`]
+/// намеренно: каждый входящий commit прогоняет всю очередь через
+/// `apply_commit_gated`, то есть очередь — это множитель crypto-работы на
+/// пакет, а не просто память. 8 — потолок этого множителя.
+pub const DEFERRED_COMMITS_PER_GROUP_MAX: usize = 8;
+
 /// GROUP-FS F6 S3: TTL буферизованного app-msg'а. После этого срока
 /// `gc_expired_buffered` дропает сообщение даже если flush не был
 /// вызван (например, Commit потерян → буфер не очищается через flush).
@@ -339,6 +346,33 @@ pub struct OutstandingRetry {
 pub struct OutstandingExpired {
     pub group_id: Vec<u8>,
     pub target_cred: Vec<u8>,
+}
+
+/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: commit, который сейчас не ложится, но
+/// может лечь позже. Две причины, обе восстановимые:
+/// * гейт не увидел прав актора — повышение до Admin'а до нас ещё не доехало
+///   (fan-out `min:role_change` оппортунистический);
+/// * epoch commit'а больше нашего — мы пропустили предыдущий commit, а
+///   MLS-цепочка линейна.
+///
+/// Актор хранится вместе с байтами: гейт [`GroupRegistry::apply_commit_for_group`]
+/// решает по паре (actor, commit), и при повторе она обязана быть той же.
+#[derive(Debug, Clone)]
+struct DeferredCommit {
+    commit_bytes: Vec<u8>,
+    actor_dest: [u8; ADDRESS_LEN],
+    actor_identity: [u8; ADDRESS_LEN],
+}
+
+/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: исход одной попытки применить commit.
+/// Отделён от `Option<HandleCommitOut>` тем, что различает «мусор/не наша
+/// группа» (`Dropped`, забыть) и «сейчас не ложится» (`Deferred`, отложить).
+/// До этой развилки оба исхода были одним `Ok(None)`, и именно слипание
+/// делало отставание невосстановимым.
+enum CommitStep {
+    Applied(HandleCommitOut),
+    Deferred(Vec<u8>),
+    Dropped,
 }
 
 #[derive(Debug, Clone)]
@@ -1708,6 +1742,12 @@ pub struct GroupRegistry {
     /// расшифровались (наш epoch отстаёт от sender'а). На `apply_commit`
     /// flush повторяет decrypt; gc сбрасывает по TTL.
     buffered_app_msgs: HashMap<Vec<u8>, VecDeque<BufferedAppMsg>>,
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: per-group очередь commit'ов, которые
+    /// не легли, но ещё могут лечь (см. [`DeferredCommit`]). Прогоняется на
+    /// каждый входящий commit до неподвижной точки. В RAM (mirror
+    /// `buffered_app_msgs`): потеря ничего не хоронит — commit приедет снова
+    /// повтором `outstanding_fanouts` отправителя.
+    deferred_commits: HashMap<Vec<u8>, VecDeque<DeferredCommit>>,
     /// GROUP-FS F6 S4: дедуп-окно недавно увиденных Welcome'ов.
     /// Ключ = `blake3(welcome_bytes)[..32]` (детерминистично, не linkable
     /// в wire); значение = `first_seen_ms`. На повторный Welcome с тем же
@@ -1766,6 +1806,7 @@ impl GroupRegistry {
             mint_window: VecDeque::new(),
             outstanding_fanouts: HashMap::new(),
             buffered_app_msgs: HashMap::new(),
+            deferred_commits: HashMap::new(),
             recent_welcomes: HashMap::new(),
             pending_qr_tokens: HashMap::new(),
             expected_welcome_owners: HashMap::new(),
@@ -2850,7 +2891,16 @@ impl GroupRegistry {
     /// → дефолт `Member`), и через [`Session::apply_commit_gated`] каждое
     /// Add-/Remove-действие проверяется `can`-матрицей ДО merge. Self-действия
     /// (rotate own key = update-only; self-leave = removed == committer)
-    /// проходят всегда. Отказ ⇒ silent drop (группа не мутирована).
+    /// проходят всегда.
+    ///
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: отказ гейта — **не** silent drop.
+    /// Commit, не легший по восстановимой причине (роль актора до нас ещё не
+    /// доехала / его epoch больше нашего), уходит в очередь отложенных и
+    /// перепрогоняется на каждый следующий входящий commit — до неподвижной
+    /// точки. Прежняя редакция байты выбрасывала, и пропущенное звено линейной
+    /// MLS-цепочки делало ВСЁ последующее неприменимым навсегда. Наружу
+    /// возвращается epoch ПОСЛЕДНЕГО применённого commit'а, то есть один
+    /// вызов может поднять нас сразу на несколько ступеней.
     ///
     /// Роль цели Remove резолвится credential→dest_hash через
     /// `dest_hash_map`; на sparse-map (welcomed-member) неизвестная цель =
@@ -2873,13 +2923,59 @@ impl GroupRegistry {
         actor_identity: &[u8; ADDRESS_LEN],
         store: &mut min_store::Store,
     ) -> Result<Option<HandleCommitOut>, GroupRegistryError> {
+        let (group_id, applied_now) =
+            match self.apply_commit_once(me, commit_bytes, actor_dest, actor_identity, store)? {
+                CommitStep::Dropped => return Ok(None),
+                CommitStep::Applied(out) => (out.group_id.clone(), Some(out)),
+                CommitStep::Deferred(group_id) => {
+                    self.defer_commit(&group_id, commit_bytes, actor_dest, actor_identity);
+                    (group_id, None)
+                }
+            };
+        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: любое движение — применённый commit
+        // ЛИБО новая отложенная запись — повод перепрогнать очередь. Второе
+        // не лишнее: недостающее знание (роль актора) могло доехать между
+        // отказом и этим пакетом, и тогда очередь размотается именно здесь.
+        let drained = self.drain_deferred(me, &group_id, store);
+        // Наружу отдаём ПОСЛЕДНЮЮ epoch'у: caller эмитит по ней
+        // `GroupCommitApplied` и по ней же перепрогоняет буфер app-msg'ей.
+        Ok(drained.or(applied_now))
+    }
+
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: одна попытка применить commit, без
+    /// очереди отложенных. Разделение нужно, чтобы `drain_deferred` мог
+    /// звать ту же логику, не уходя в рекурсию.
+    fn apply_commit_once(
+        &mut self,
+        me: &PrivateIdentity,
+        commit_bytes: &[u8],
+        actor_dest: &[u8; ADDRESS_LEN],
+        actor_identity: &[u8; ADDRESS_LEN],
+        store: &mut min_store::Store,
+    ) -> Result<CommitStep, GroupRegistryError> {
         let group_id = match min_ratchet::peek_group_id(commit_bytes) {
             Ok(g) => g,
-            Err(_) => return Ok(None), // malformed → silent drop
+            Err(_) => return Ok(CommitStep::Dropped), // malformed → silent drop
         };
         let Some(entry) = self.groups.get_mut(&group_id) else {
-            return Ok(None); // не наша группа / stale
+            return Ok(CommitStep::Dropped); // не наша группа / stale
         };
+
+        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: commit из будущего. MLS-цепочка
+        // линейна, поэтому пропущенное звено делает следующий commit
+        // неприменимым НАВСЕГДА — и до этой правки его тут же выбрасывали.
+        // Epoch читается из публичной шапки, до всякой обработки.
+        if let Ok(commit_epoch) = min_ratchet::peek_epoch(commit_bytes) {
+            if commit_epoch > entry.session.current_epoch() {
+                tracing::debug!(
+                    group = %hex::encode(&group_id),
+                    commit_epoch,
+                    our_epoch = entry.session.current_epoch(),
+                    "ROLE-CHANGE-FANOUT-NO-RESYNC: commit из будущего — откладываем",
+                );
+                return Ok(CommitStep::Deferred(group_id));
+            }
+        }
 
         // actor: owner-pin (mixed LXMF dest / identity_hash) → role_table →
         // Member (дефолт ⇒ форж/непривилегированный не авторизован).
@@ -2925,15 +3021,46 @@ impl GroupRegistry {
             true
         };
 
+        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: снимок ДО обработки. Докблок
+        // `apply_commit_gated` обещает «отказ ДО merge ⇒ группа не мутирована»,
+        // и про саму группу это правда — но `process_message` до гейта уже
+        // съел секрет эпохи ради forward secrecy. Замер: второй заход на те же
+        // байты даёт `The requested secret was deleted to preserve forward
+        // secrecy`, то есть без отката отвергнутый commit становится
+        // неприменимым НАВСЕГДА — даже когда роль актора наконец доедет.
+        // Цена — одна лишняя сериализация на commit; commit'ы редки.
+        let pre_gate = entry.session.snapshot()?;
         match entry.session.apply_commit_gated(commit_bytes, gate) {
             Ok(()) => {}
             Err(RatchetError::Unauthorized) => {
                 tracing::warn!(
                     group = %hex::encode(&group_id),
                     actor = %hex::encode(actor_dest),
-                    "HUNT-C2: входящий commit отклонён — актор не вправе Add/Remove; drop",
+                    "HUNT-C2: входящий commit отклонён — актор не вправе Add/Remove; \
+                     откладываем до прихода роли актора",
                 );
-                return Ok(None);
+                // `ROLE-CHANGE-FANOUT-NO-RESYNC`: отказ гейта — это НЕ вердикт
+                // «форж», а вердикт «по нашему знанию актор не вправе». Знание
+                // приезжает отдельным пакетом (`min:role_change`) и может
+                // опоздать; выбросив байты здесь, мы теряли единственный
+                // экземпляр звена цепочки. Форжу отложенность ничего не даёт:
+                // роль ему не доедет никогда, и запись просто вытеснится.
+                //
+                // Откат обязателен: без него отложенные байты — мусор (секрет
+                // эпохи уже съеден `process_message`). Не удался откат ⇒
+                // откладывать нечего, честнее забыть.
+                match Session::from_snapshot(&pre_gate) {
+                    Ok(rolled_back) => entry.session = rolled_back,
+                    Err(e) => {
+                        tracing::warn!(
+                            group = %hex::encode(&group_id),
+                            error = ?e,
+                            "ROLE-CHANGE-FANOUT-NO-RESYNC: откат сессии не удался — commit забыт",
+                        );
+                        return Ok(CommitStep::Dropped);
+                    }
+                }
+                return Ok(CommitStep::Deferred(group_id));
             }
             Err(e) => return Err(GroupRegistryError::Ratchet(e)),
         }
@@ -2960,10 +3087,100 @@ impl GroupRegistry {
             .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
         entry.persisted_version = new_version;
 
-        Ok(Some(HandleCommitOut {
+        Ok(CommitStep::Applied(HandleCommitOut {
             group_id,
             new_epoch,
         }))
+    }
+
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: положить commit в очередь отложенных.
+    /// Кап [`DEFERRED_COMMITS_PER_GROUP_MAX`] вытесняет старейшего (FIFO);
+    /// дубль тех же байт не занимает второго места (повтор fan-out'а — штатное
+    /// событие, см. `tick_outstanding`).
+    fn defer_commit(
+        &mut self,
+        group_id: &[u8],
+        commit_bytes: &[u8],
+        actor_dest: &[u8; ADDRESS_LEN],
+        actor_identity: &[u8; ADDRESS_LEN],
+    ) {
+        let queue = self.deferred_commits.entry(group_id.to_vec()).or_default();
+        if queue.iter().any(|d| d.commit_bytes == commit_bytes) {
+            return;
+        }
+        if queue.len() >= DEFERRED_COMMITS_PER_GROUP_MAX {
+            queue.pop_front();
+        }
+        queue.push_back(DeferredCommit {
+            commit_bytes: commit_bytes.to_vec(),
+            actor_dest: *actor_dest,
+            actor_identity: *actor_identity,
+        });
+    }
+
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: прогнать очередь отложенных commit'ов
+    /// **до неподвижной точки** — один применённый commit открывает дорогу
+    /// следующему по цепочке, поэтому одного прохода мало.
+    ///
+    /// Возвращает исход ПОСЛЕДНЕГО применённого commit'а (`None` — очередь
+    /// не сдвинулась). Записи, которые всё ещё не ложатся, остаются в
+    /// очереди; те, что оказались мусором (`Dropped`) или упали ошибкой
+    /// хранилища, выбывают — повторять их нечем.
+    fn drain_deferred(
+        &mut self,
+        me: &PrivateIdentity,
+        group_id: &[u8],
+        store: &mut min_store::Store,
+    ) -> Option<HandleCommitOut> {
+        let mut last: Option<HandleCommitOut> = None;
+        while let Some(pending) = self.deferred_commits.remove(group_id) {
+            let mut progressed = false;
+            let mut leftover: VecDeque<DeferredCommit> = VecDeque::new();
+            for deferred in pending {
+                match self.apply_commit_once(
+                    me,
+                    &deferred.commit_bytes,
+                    &deferred.actor_dest,
+                    &deferred.actor_identity,
+                    store,
+                ) {
+                    Ok(CommitStep::Applied(out)) => {
+                        progressed = true;
+                        last = Some(out);
+                    }
+                    Ok(CommitStep::Deferred(_)) => leftover.push_back(deferred),
+                    Ok(CommitStep::Dropped) => {}
+                    Err(e) => {
+                        tracing::warn!(
+                            group = %hex::encode(group_id),
+                            error = ?e,
+                            "ROLE-CHANGE-FANOUT-NO-RESYNC: отложенный commit упал ошибкой — снят",
+                        );
+                    }
+                }
+            }
+            if !leftover.is_empty() {
+                self.deferred_commits.insert(group_id.to_vec(), leftover);
+            }
+            if !progressed {
+                break;
+            }
+        }
+        if let Some(out) = &last {
+            tracing::debug!(
+                group = %hex::encode(group_id),
+                new_epoch = out.new_epoch,
+                still_deferred = self.deferred_count_for_group(group_id),
+                "ROLE-CHANGE-FANOUT-NO-RESYNC: очередь отложенных размотана",
+            );
+        }
+        last
+    }
+
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: сколько commit'ов группы ждут своего
+    /// звена (тесты + диагностика).
+    pub fn deferred_count_for_group(&self, group_id: &[u8]) -> usize {
+        self.deferred_commits.get(group_id).map_or(0, |q| q.len())
     }
 
     /// GROUP-FS F8 S1: удалить члена из существующей группы.
@@ -3406,6 +3623,7 @@ impl GroupRegistry {
             .retain(|(_, gid), _| gid.as_slice() != group_id);
         self.outstanding_fanouts.remove(group_id);
         self.buffered_app_msgs.remove(group_id);
+        self.deferred_commits.remove(group_id);
 
         Ok(LeaveOutcome { fanout_targets })
     }
