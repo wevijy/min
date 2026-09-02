@@ -207,3 +207,61 @@ pub fn sweep_stale_scene_dirs(root: &std::path::Path, older_than: std::time::Sys
     }
     removed
 }
+
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: свести broadcast-кадры к
+/// СООБЩЕНИЯМ.
+///
+/// Групповая мета за `min_packet::mtu::ORIGINATOR_WIRE_MAX` уходит нарезкой
+/// (`min:group_meta_frag`), поэтому «сколько кадров» перестало отвечать на
+/// вопрос «сколько сообщений»: один Welcome — это 10–24 кадра. Функция
+/// расшифровывает кадры ключом получателя, склеивает нарезку по
+/// `(source_hash, blob_id)` и отдаёт по одному исходному signed-wire на
+/// сообщение, в порядке завершения.
+///
+/// Что она НЕ прячет, и это её главное свойство: незавершённая нарезка не
+/// отдаётся вовсе. У теста, ожидавшего сообщение, счёт станет нулевым, а не
+/// «почти единицей» — потерянный фрагмент обязан краснеть, потому что в
+/// продакшне он хоронит сообщение целиком.
+///
+/// Кадры, не расшифровываемые этим ключом (адресованные другому получателю),
+/// пропускаются молча — сцена вправе слать нескольким.
+pub fn group_meta_messages(
+    frames: &[Vec<u8>],
+    recipient: &min_identity::PrivateIdentity,
+) -> Vec<Vec<u8>> {
+    use std::collections::{BTreeMap, HashMap};
+
+    type FragKey = (
+        [u8; min_identity::ADDRESS_LEN],
+        [u8; min_lxmf::GROUP_META_FRAG_ID_LEN],
+    );
+    let mut bufs: HashMap<FragKey, (u8, BTreeMap<u8, Vec<u8>>)> = HashMap::new();
+    let mut out: Vec<Vec<u8>> = Vec::new();
+
+    for frame in frames {
+        let Ok(dp) = min_packet::DataPacket::from_bytes(frame) else {
+            continue;
+        };
+        let Ok(wire) = min_crypto::decrypt(recipient, &dp.encrypted_token) else {
+            continue;
+        };
+        let Ok(parsed) = min_lxmf::parse(&wire) else {
+            continue;
+        };
+        let Some(frag) = parsed.group_meta_frag else {
+            out.push(wire);
+            continue;
+        };
+        let key: FragKey = (parsed.source_hash, frag.blob_id);
+        let slot = bufs.entry(key).or_insert((frag.total, BTreeMap::new()));
+        if slot.0 != frag.total {
+            continue;
+        }
+        slot.1.insert(frag.index, frag.chunk.clone());
+        if slot.1.len() == slot.0 as usize {
+            let (_, chunks) = bufs.remove(&key).expect("только что вставлен");
+            out.push(chunks.into_values().flatten().collect());
+        }
+    }
+    out
+}

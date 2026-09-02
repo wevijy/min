@@ -802,6 +802,7 @@ pub(super) async fn handle_command<T: Transport>(
             let signed_lxmf = min_lxmf::build_read_receipt(me, peer_hash, now_f64, read_to_f64);
             send_opportunistic(
                 transport,
+                me,
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
@@ -889,6 +890,7 @@ pub(super) async fn handle_command<T: Transport>(
                 min_lxmf::build_reaction(me, peer_hash, now_f64, target_ts_f64, &emoji);
             send_opportunistic(
                 transport,
+                me,
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
@@ -923,6 +925,7 @@ pub(super) async fn handle_command<T: Transport>(
             let signed_lxmf = min_lxmf::build_typing(me, peer_hash, now_f64);
             send_opportunistic(
                 transport,
+                me,
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
@@ -966,6 +969,7 @@ pub(super) async fn handle_command<T: Transport>(
             let signed_lxmf = min_lxmf::build_avatar(me, peer_hash, now_f64, &avatar);
             send_opportunistic(
                 transport,
+                me,
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
@@ -1004,6 +1008,7 @@ pub(super) async fn handle_command<T: Transport>(
                 min_lxmf::build_screen_policy(me, peer_hash, now_f64, no_screenshot, no_forward);
             send_opportunistic(
                 transport,
+                me,
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
@@ -1037,6 +1042,7 @@ pub(super) async fn handle_command<T: Transport>(
             let signed_lxmf = min_lxmf::build_screenshot_taken(me, peer_hash, now_f64);
             send_opportunistic(
                 transport,
+                me,
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
@@ -1129,6 +1135,7 @@ pub(super) async fn handle_command<T: Transport>(
                     );
                     let sent = send_opportunistic(
                         transport,
+                        me,
                         member_hash,
                         &recipient_pub,
                         &signed,
@@ -1220,6 +1227,7 @@ pub(super) async fn handle_command<T: Transport>(
                 );
                 let sent = send_opportunistic(
                     transport,
+                    me,
                     dest.hash,
                     &member_pub,
                     &signed,
@@ -1285,6 +1293,7 @@ pub(super) async fn handle_command<T: Transport>(
                 let signed_lxmf = min_lxmf::build_kp_request(me, *peer_hash, now_f64);
                 send_opportunistic(
                     transport,
+                    me,
                     *peer_hash,
                     &recipient_pub,
                     &signed_lxmf,
@@ -1414,6 +1423,7 @@ pub(super) async fn handle_command<T: Transport>(
                     min_lxmf::build_mls_app_msg(me, dest_hash, now_f64, &group_id, &ciphertext);
                 let outcome = send_opportunistic(
                     transport,
+                    me,
                     dest_hash,
                     &recipient_pub,
                     &signed_lxmf,
@@ -1557,6 +1567,7 @@ pub(super) async fn handle_command<T: Transport>(
             let signed_lxmf = min_lxmf::build_kp_request(me, member_dest_hash, now_f64);
             send_opportunistic(
                 transport,
+                me,
                 member_dest_hash,
                 &recipient_pub,
                 &signed_lxmf,
@@ -1626,6 +1637,7 @@ pub(super) async fn handle_command<T: Transport>(
                     min_lxmf::build_mls_commit(me, dest_hash, now_f64, &outcome.commit_bytes);
                 send_opportunistic(
                     transport,
+                    me,
                     dest_hash,
                     &member_pub,
                     &signed_lxmf,
@@ -1669,6 +1681,7 @@ pub(super) async fn handle_command<T: Transport>(
                 let signed_lxmf = min_lxmf::build_mls_kicked(me, kicked_dest, now_f64, &group_id);
                 send_opportunistic(
                     transport,
+                    me,
                     kicked_dest,
                     &target_pub,
                     &signed_lxmf,
@@ -1734,6 +1747,7 @@ pub(super) async fn handle_command<T: Transport>(
                 let signed_lxmf = min_lxmf::build_mls_left(me, dest_hash, now_f64, &group_id);
                 send_opportunistic(
                     transport,
+                    me,
                     dest_hash,
                     &member_pub,
                     &signed_lxmf,
@@ -1835,6 +1849,7 @@ pub(super) async fn handle_command<T: Transport>(
             let signed = min_lxmf::build_qr_invite(me, inviter_dest_hash, now_f64, &token);
             send_opportunistic(
                 transport,
+                me,
                 inviter_dest_hash,
                 &recipient_pub,
                 &signed,
@@ -1926,6 +1941,7 @@ pub(super) async fn handle_command<T: Transport>(
                         );
                         send_opportunistic(
                             transport,
+                            me,
                             dest_hash,
                             &member_pub,
                             &signed_lxmf,
@@ -2102,6 +2118,7 @@ async fn dispatch_member_block<T: Transport>(
         );
         send_opportunistic(
             transport,
+            me,
             dest_hash,
             &member_pub,
             &signed_lxmf,

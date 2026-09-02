@@ -450,7 +450,11 @@ pub async fn send_announce(addr: &str, packet: &AnnouncePacket) -> Result<(), Cl
 // ----- Persistent handle для node_loop (Шаг 4 Phase 2c) -----
 
 /// Buffer outbound bytes между caller и writer task.
-const OUTBOUND_CAPACITY: usize = 64;
+///
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: было 64 — см. разбор у
+/// `tcp_server::OUTBOUND_PEER_CAPACITY`, откуда взято и число. Здесь очередь
+/// одна на всё соединение, поэтому она же и есть весь исходящий бюджет узла-клиента.
+const OUTBOUND_CAPACITY: usize = 512;
 /// Buffer events между reader task и caller.
 const CLIENT_EVENTS_CAPACITY: usize = 64;
 

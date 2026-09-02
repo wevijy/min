@@ -1042,6 +1042,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         min_lxmf::build_kp_response(me, *recipient_dest, now_f64, &kp_bytes);
                     send_opportunistic(
                         transport,
+                        me,
                         *recipient_dest,
                         recipient_pub,
                         &signed_lxmf,
@@ -1233,6 +1234,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         );
                         send_opportunistic(
                             transport,
+                            me,
                             *dest_hash,
                             member_pub,
                             &signed_lxmf,
@@ -1260,6 +1262,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                             min_lxmf::build_mls_commit(me, *dest_hash, now_f64, &out.commit_bytes);
                         send_opportunistic(
                             transport,
+                            me,
                             *dest_hash,
                             member_pub,
                             &signed_lxmf,
@@ -1555,6 +1558,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
         };
         send_opportunistic(
             transport,
+            me,
             dest_hash,
             &target_pub,
             &signed_lxmf,
@@ -1909,6 +1913,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
         let signed = min_lxmf::build_kp_request(me, scanner_dest, now_f64);
         send_opportunistic(
             transport,
+            me,
             scanner_dest,
             &recipient_pub,
             &signed,
@@ -4082,7 +4087,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 let signed_lxmf =
                     min_lxmf::build_kp_request(&me, peer_hash, now_f64);
                 send_opportunistic(
-                    &transport, peer_hash, &recipient_pub, &signed_lxmf, &mut blocked_sends,
+                    &transport, &me, peer_hash, &recipient_pub, &signed_lxmf, &mut blocked_sends,
                     &events_tx,
                     &mut store,
                     clock.unix_ms_i64(),
@@ -4148,6 +4153,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             if blocked_send_needs_pull(&blocked_sends, &bundle_pulls) => {
             drive_blocked_sends(
                 &mut blocked_sends,
+                &me,
                 &mut bundle_pulls,
                 &path_table,
                 &mut store,
@@ -4299,7 +4305,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     }
                     }
                 };
-                send_opportunistic(&transport, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends, &events_tx, &mut store, clock.unix_ms_i64()).await;
+                send_opportunistic(&transport, &me, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends, &events_tx, &mut store, clock.unix_ms_i64()).await;
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
                     group = %hex::encode(&retry.group_id),
@@ -6375,7 +6381,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             let n = queued.len();
                                                             for wire in queued {
                                                                 send_opportunistic(
-                                                                    &transport, peer, &bp,
+                                                                    &transport, &me, peer, &bp,
                                                                     &wire,
                                                                     &mut blocked_sends,
                                                                     &events_tx,
@@ -7257,6 +7263,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // здесь попытка ОДНА, и для незнакомца она
                                 // заведомо пустая.
                                 if let Some((src, wire)) = outcome.needs_bundle {
+                                    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`:
+                                    // нарезка — ОДНО сообщение, и слот
+                                    // очереди ей положен один. См.
+                                    // `absorb_frag_before_hold`.
+                                    let to_hold =
+                                        absorb_frag_before_hold(&mut group_registry, src, wire);
+                                    if let Some(wire) = to_hold {
                                     // Копия — цена того, что `hold` забирает
                                     // тело себе, а решение «легло ли» приходит
                                     // после. Она ограничена `MAX_HELD_WIRE`
@@ -7289,6 +7302,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                              сообщение ПОТЕРЯНО (повтора у этого \
                                              потока нет)"
                                         );
+                                    }
                                     }
                                     if let PqReadiness::NeedsBundle(core_pub) =
                                         pq_readiness(&src, &path_table, &store)
@@ -13370,6 +13384,9 @@ fn blocked_send_needs_pull(
 #[allow(clippy::too_many_arguments)]
 async fn drive_blocked_sends<T: Transport>(
     blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: выпуск придержанных идёт
+    // через `send_opportunistic`, а та подписывает фрагменты нарезки.
+    me: &PrivateIdentity,
     bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     path_table: &PathTable,
     // `&mut`, а не `&`: `Store` не `Sync` (см. `begin_propagation_sync`).
@@ -13463,6 +13480,7 @@ async fn drive_blocked_sends<T: Transport>(
                     for wire in queued {
                         send_opportunistic(
                             transport,
+                            me,
                             peer,
                             &bound_pub,
                             &wire,
@@ -13513,6 +13531,255 @@ async fn drive_blocked_sends<T: Transport>(
     blocked_since.retain(|peer, _| blocked_sends.contains_key(peer));
 }
 
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: накладные LXMF-обвязки одного
+/// фрагмента нарезки над самим чанком — всё, что
+/// [`min_lxmf::build_group_meta_frag`] дописывает вокруг `chunk`, в ХУДШЕМ
+/// случае: `index`/`total` со значением `>= 128` стоят в msgpack'е по два
+/// байта вместо одного, и нарезка из 200 частей иначе вылезла бы за бюджет
+/// ровно на последних сорока фрагментах.
+///
+/// Число снято прибором, а не выведено: `build_group_meta_frag` с чанком
+/// 1/100/200 Б даёт 165 Б накладных при малых `index`/`total` и 167 при
+/// больших (замер 2026-09-02). Пинит его
+/// `tests/wire_group_meta_budget.rs::group_meta_frag_chunk_is_the_exact_boundary`
+/// — не повтором арифметики, а сборкой настоящего пакета на границе.
+const GROUP_META_FRAG_LXMF_OVERHEAD: usize = 167;
+
+/// Сколько байт исходного signed-wire несёт один фрагмент. Считается из
+/// бюджета originator'а, а не пишется литералом: смена ширины адреса или
+/// AEAD-сюиты пересчитывает его сама.
+pub const GROUP_META_FRAG_CHUNK_BYTES: usize = min_packet::mtu::ORIGINATOR_WIRE_MAX
+    - min_packet::mtu::HEADER_MINSIZE_SINGLE
+    - min_packet::mtu::SINGLE_ENVELOPE_OVERHEAD
+    - GROUP_META_FRAG_LXMF_OVERHEAD;
+
+// Накладные выше сняты в bin8-режиме msgpack'а (чанк < 256 Б); при чанке
+// от 256 Б они на байт больше, и константа стала бы враньём молча.
+const _: () = assert!(GROUP_META_FRAG_CHUNK_BYTES < 256);
+const _: () = assert!(GROUP_META_FRAG_CHUNK_BYTES > 0);
+// Приёмный декодер режет чанк своим cap'ом — отправитель обязан быть под ним.
+const _: () =
+    assert!(GROUP_META_FRAG_CHUNK_BYTES as u64 <= min_lxmf::MAX_GROUP_META_FRAG_CHUNK_BYTES);
+
+/// `index`/`total` — `u8`, значит частей не больше 255.
+const MAX_GROUP_META_FRAG_PARTS: usize = u8::MAX as usize;
+
+/// Сколько раз повторять фрагмент, отброшенный переполненной очередью пира.
+///
+/// `broadcast` роняет кадр на полной очереди намеренно
+/// (`try_send`, `F12-TX-STALL-UNBOUNDED-AWAIT`), и для одиночного пакета цена
+/// потери — один пакет. У нарезки цена другая: приёмник склеивает по
+/// полноте, значит потеря ОДНОЙ части хоронит всё сообщение целиком, а
+/// повтора у этого потока нет. Замер на `group_5node_scale` до повторов:
+/// `lost=12 parts=23 dropped=12` — половина нарезки не ушла ни к кому.
+///
+/// Ограниченный повтор, а не ожидание: `send().await` здесь запрещён тем же
+/// `F12-TX-STALL-UNBOUNDED-AWAIT`. Потолок задержки на фрагмент —
+/// `RETRIES × BACKOFF`.
+const GROUP_META_FRAG_SEND_RETRIES: usize = 8;
+
+/// Пауза между повторами фрагмента: за это время writer-задача пира успевает
+/// снять кадры с очереди. Ноль (`yield_now`) недостаточен — очередь снимает
+/// не планировщик, а завершившаяся запись в сокет.
+const GROUP_META_FRAG_SEND_BACKOFF: Duration = Duration::from_millis(2);
+
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: годится ли уже подписанный
+/// `min:`-wire под опаковую нарезку.
+///
+/// Гейт не «это мета-сообщение», а «приёмник это соберёт И РАЗБЕРЁТ»:
+/// собранный wire уходит в [`dispatch_group_meta_fields`], а тот берёт
+/// сообщение только с пустыми `content`/`title` и хотя бы одним из
+/// перечисленных ниже полей. Нарезать что-то ещё значило бы заменить
+/// негабарит потерей: получатель собрал бы фрагменты, не нашёл, кому отдать
+/// склейку, и выбросил бы её молча — а сегодня такое сообщение хотя бы
+/// доезжает по TCP/BLE.
+///
+/// Перечень зеркалит поля, которые читает `dispatch_group_meta_fields`
+/// (`lxmf.*` в его теле). Разъезд перечней fail-safe в одну сторону: забытое
+/// здесь поле просто не нарежется — то есть поведение останется сегодняшним.
+/// Собственный фрагмент (`group_meta_frag`) сюда не попадает ни при каком
+/// перечне: ни одного из этих полей у него нет.
+fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
+    if !m.content.is_empty() || !m.title.is_empty() {
+        return false;
+    }
+    m.kp_request
+        || m.kp_response.is_some()
+        || m.mls_welcome.is_some()
+        || m.mls_commit.is_some()
+        || m.group_msg.is_some()
+        || m.welcome_relay.is_some()
+        || m.mls_left.is_some()
+        || m.mls_kicked.is_some()
+        || m.qr_invite_token.is_some()
+        || m.role_change.is_some()
+        || m.member_block.is_some()
+}
+
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: нарезать уже подписанный
+/// `signed_lxmf` на фрагменты и разослать их вместо одного негабаритного
+/// кадра. Возвращает число отправленных частей либо `None`, если нарезка
+/// неприменима (не тот класс сообщения / частей вышло больше
+/// [`MAX_GROUP_META_FRAG_PARTS`]) — тогда вызывающий шлёт как раньше.
+///
+/// Режется **байтовый поток**, а не структура: чанк непрозрачен, каждый
+/// фрагмент — самостоятельное подписанное `min:`-сообщение, поэтому приёмный
+/// путь (`parse`/`verify`/диспетчер) не меняется вообще. Подпись исходного
+/// сообщения едет внутри чанков и проверяется после склейки —
+/// [`handle_incoming_group_meta`] прогоняет собранный wire через те же
+/// `parse`+`verify`, что и нефрагментированный.
+///
+/// `blob_id` — случайные байты, а не счётчик: приёмник ключует буфер парой
+/// `(source_hash, blob_id)`, и совпадение двух нарезок одного отправителя
+/// склеило бы разные сообщения в одно.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: свести нарезку к ОДНОМУ
+/// придерживаемому сообщению.
+///
+/// Глубина `held_inbound::MAX_HELD_PER_SENDER` = 8 взята симметрично
+/// [`MAX_BLOCKED_SENDS_PER_PEER`] и считает **сообщения**. Нарезка — одно
+/// сообщение, но приходит N пакетами, и уложенная в очередь поштучно тратит N
+/// слотов из восьми. Замер на `group_5node_capstone` (нарезки 17–24 части):
+/// **62 отказа `RefusedDepth` против 0 на базе того же дерева**, а потерянная
+/// часть хоронит сообщение целиком — повтора у этого потока нет.
+///
+/// Поэтому фрагмент поглощается сборочным буфером ДО очереди, а придерживается
+/// уже склейка:
+/// * `Some(wire)` — придержать это (склейка либо вовсе не фрагмент);
+/// * `None` — фрагмент учтён буфером, придерживать нечего.
+///
+/// Буфер тот же, что у проверенного пути (`handle_incoming_group_meta`), ключ
+/// тот же `(source_hash, blob_id)`, поэтому нарезка, начатая до подтяжки
+/// бандла и дособранная после, склеивается без разрыва.
+///
+/// ⚠️ Цена, названная явно: `GroupRegistry::frag_bufs` теперь наполняется и
+/// НЕпроверенным отправителем. Его потолок — `MAX_FRAG_BUFS` = 64 буфера по
+/// ≤ 255 частей ≤ `MAX_GROUP_META_FRAG_CHUNK_BYTES`, то есть до ~8 МБ против
+/// `MAX_HELD_BYTES` = 1 МБ у очереди удержания. Сузить его — вопрос к линии
+/// A5/DoS-капов, а не к этой правке: константа живёт в `group_session.rs`.
+fn absorb_frag_before_hold(
+    group_registry: &mut crate::group_session::GroupRegistry,
+    src: [u8; ADDRESS_LEN],
+    wire: Vec<u8>,
+) -> Option<Vec<u8>> {
+    let frag = min_lxmf::parse(&wire).ok().and_then(|m| m.group_meta_frag);
+    match frag {
+        Some(frag) => group_registry.record_fragment(src, &frag),
+        None => Some(wire),
+    }
+}
+
+async fn send_group_meta_segmented<T: Transport>(
+    transport: &T,
+    me: &PrivateIdentity,
+    dest_hash: [u8; ADDRESS_LEN],
+    recipient_pub: &PublicIdentity,
+    signed_lxmf: &[u8],
+    now_ms: i64,
+) -> Option<usize> {
+    let parsed = min_lxmf::parse(signed_lxmf).ok()?;
+    if !is_segmentable_group_meta(&parsed) {
+        return None;
+    }
+    let total = signed_lxmf.len().div_ceil(GROUP_META_FRAG_CHUNK_BYTES);
+    if total == 0 || total > MAX_GROUP_META_FRAG_PARTS {
+        // Явный отказ, а не молчаливое обрезание: 255 частей — это 53 040 Б
+        // исходного wire, и сообщение крупнее означает, что где-то выше
+        // сняли cap, а не что нарезке не повезло.
+        tracing::warn!(
+            dest_hash = %hex::encode(dest_hash),
+            len = signed_lxmf.len(),
+            parts = total,
+            cap = MAX_GROUP_META_FRAG_PARTS,
+            "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: групповая мета не режется — \
+             частей больше, чем вмещает индекс фрагмента"
+        );
+        return None;
+    }
+    let mut blob_id = [0u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
+    {
+        use rand::RngCore;
+        rand::thread_rng().fill_bytes(&mut blob_id);
+    }
+    let timestamp = now_ms as f64 / 1000.0;
+    let mut lost = 0usize;
+    let mut retries = 0usize;
+    let dropped_before = transport.dropped_frames();
+    for (index, chunk) in signed_lxmf.chunks(GROUP_META_FRAG_CHUNK_BYTES).enumerate() {
+        let frag = min_lxmf::build_group_meta_frag(
+            me,
+            dest_hash,
+            timestamp,
+            &blob_id,
+            index as u8,
+            total as u8,
+            chunk,
+        );
+        let envelope = min_crypto::encrypt(recipient_pub, &frag);
+        let wire = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE).to_bytes();
+        // Различитель самой нарезки: если хоть один фрагмент вылез за бюджет,
+        // лечение не состоялось, и молчать об этом нельзя — снаружи это
+        // выглядело бы ровно как вылеченный дефект.
+        if let Err(e) = min_packet::mtu::ensure_relayable(&wire) {
+            tracing::error!(
+                dest_hash = %hex::encode(dest_hash),
+                len = e.len,
+                budget = e.max,
+                index,
+                total,
+                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: ФРАГМЕНТ сам за бюджетом — \
+                 пересчитайте GROUP_META_FRAG_CHUNK_BYTES"
+            );
+        }
+        // Различитель «очередь полна» против «пиров нет»: у первого повтор
+        // осмыслен, у второго он только жжёт потолок задержки. Отличает их
+        // счётчик дропов — он растёт лишь когда кадр отброшен очередью.
+        let before = transport.dropped_frames();
+        let mut sent = transport.broadcast(wire.clone()).await;
+        let mut attempt = 0usize;
+        while sent == 0
+            && transport.dropped_frames() > before
+            && attempt < GROUP_META_FRAG_SEND_RETRIES
+        {
+            attempt += 1;
+            tokio::time::sleep(GROUP_META_FRAG_SEND_BACKOFF).await;
+            sent = transport.broadcast(wire.clone()).await;
+        }
+        if sent == 0 {
+            lost += 1;
+        }
+        retries += attempt;
+        // Точка передачи управления между частями: без неё цикл `try_send`'ов
+        // не даёт writer'у пира ни одного шанса встать на процессор, и
+        // очередь наполняется до потолка за один тик.
+        tokio::task::yield_now().await;
+    }
+    // `QUEUE-2`, но с другой ценой: у нецелой отправки терялся ОДИН хинт, а
+    // у нарезки потеря любого фрагмента хоронит ВСЁ сообщение — приёмник
+    // держит остальные части, а склейка не случится никогда. Поэтому здесь
+    // не debug, а warn, и считается именно число фрагментов, не дошедших ни
+    // до кого.
+    if lost > 0 {
+        tracing::warn!(
+            dest_hash = %hex::encode(dest_hash),
+            lost,
+            parts = total,
+            dropped = transport.dropped_frames().saturating_sub(dropped_before),
+            "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: часть фрагментов не ушла \
+             ни к кому — нарезка НЕ СОБЕРЁТСЯ, сообщение потеряно"
+        );
+    }
+    tracing::debug!(
+        dest_hash = %hex::encode(dest_hash),
+        len = signed_lxmf.len(),
+        parts = total,
+        lost,
+        retries,
+        chunk = GROUP_META_FRAG_CHUNK_BYTES,
+        "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: групповая мета нарезана"
+    );
+    Some(total)
+}
+
 /// REFACTOR-2: best-effort opportunistic LXMF hint send. Encrypts the already
 /// signed LXMF bytes to `recipient_pub` (AES-256-CBC envelope via
 /// `min_crypto::encrypt`), wraps in a `DataPacket{dest, CONTEXT_NONE}` and
@@ -13521,6 +13788,12 @@ async fn drive_blocked_sends<T: Transport>(
 #[allow(clippy::too_many_arguments)]
 async fn send_opportunistic<T: Transport>(
     transport: &T,
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: своя identity нужна здесь,
+    // потому что нарезка негабаритной групповой меты ПОДПИСЫВАЕТ каждый
+    // фрагмент. Резать раньше — до постановки в очередь придержанных —
+    // нельзя: `MAX_BLOCKED_SENDS_PER_PEER` = 8, а Welcome@6 и add-burst дают
+    // десятки частей, то есть первая же нарезка выбила бы очередь целиком.
+    me: &PrivateIdentity,
     dest_hash: [u8; ADDRESS_LEN],
     recipient_pub: &PublicIdentity,
     signed_lxmf: &[u8],
@@ -13631,6 +13904,17 @@ async fn send_opportunistic<T: Transport>(
     // решение и по той же причине, что `sender::pack_observed` на 1-1 пути.
     // Нарезка крупного группового трафика Resource'ом — отдельный слайс.
     if let Err(e) = min_packet::mtu::ensure_relayable(&wire) {
+        // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: с этого места превышение
+        // не только фиксируется, но и лечится — там, где приёмник умеет
+        // собрать нарезку обратно. Точка выбрана здесь, а не на сайтах
+        // сборки меты, ровно потому, что тот же путь проходят выпущенные из
+        // очереди придержанные отправки: сайтов сборки 26, а этот один.
+        if send_group_meta_segmented(transport, me, dest_hash, recipient_pub, signed_lxmf, now_ms)
+            .await
+            .is_some()
+        {
+            return OpportunisticSend::Sent;
+        }
         tracing::warn!(
             dest_hash = %hex::encode(dest_hash),
             len = e.len,

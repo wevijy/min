@@ -24,6 +24,8 @@ use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
+mod common;
+
 /// MockTransport — фиксирует все broadcast'ы Bob'а, чтобы достать его
 /// forwarded `min:mls_welcome` к Carol.
 struct MockTransport {
@@ -206,14 +208,20 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
 
     // --- Извлекаем Bob's forwarded packet, расшифровываем как Carol. ---
     let pkts = broadcasts.lock().unwrap().clone();
-    assert_eq!(pkts.len(), 1, "ровно один forward packet к Carol");
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: Welcome-relay за
+    // `ORIGINATOR_WIRE_MAX` уезжает нарезкой, поэтому «ровно один» считается
+    // по СООБЩЕНИЯМ, а разбирается склейка. Кадр `pkts[0]` теперь лишь
+    // фрагмент — парсить его как LXMF было бы проверкой оболочки нарезки, а
+    // не пересланного Welcome.
+    let msgs = common::group_meta_messages(&pkts, &carol);
+    assert_eq!(msgs.len(), 1, "ровно один forward к Carol");
     let dp = DataPacket::from_bytes(&pkts[0]).expect("DataPacket::from_bytes");
     assert_eq!(
         dp.target,
         min_packet::DataTarget::Single(carol_dest),
         "адрес = Carol"
     );
-    let lxmf_wire = min_crypto::decrypt(&carol, &dp.encrypted_token).expect("Carol decrypt");
+    let lxmf_wire = msgs.into_iter().next().expect("склеенное сообщение");
     let lxmf = min_lxmf::parse(&lxmf_wire).expect("parse forwarded LXMF");
     min_lxmf::verify(&lxmf, &bob.public(), &lxmf_wire)
         .expect("verify forwarded LXMF (signed by Bob = relayer)");

@@ -24,6 +24,8 @@ use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};
 
+mod common;
+
 /// Ловит broadcast'ы: ответный `min:kp_resp` уезжает именно так.
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -104,11 +106,14 @@ async fn bob_answers_kp_request(
         "kp_req обязан быть поглощён group-meta обработчиком"
     );
 
-    assert_eq!(
-        transport.broadcasts.lock().unwrap().len(),
-        1,
-        "ровно один kp_resp в эфир"
-    );
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: считаем СООБЩЕНИЯ, а не
+    // кадры. kp_resp несёт KeyPackage и вылезает за `ORIGINATOR_WIRE_MAX`,
+    // поэтому уезжает нарезкой; «кадров ровно один» стало утверждением о
+    // размере сообщения, а не о том, что ответ один. Склейка через
+    // `common::group_meta_messages` краснеет и от лишнего ответа, и от
+    // недосланной части.
+    let msgs = common::group_meta_messages(&transport.broadcasts.lock().unwrap(), alice);
+    assert_eq!(msgs.len(), 1, "ровно один kp_resp в эфир");
 
     // Те же байты KeyPackage'а, что уехали в kp_resp: повтор от ТОГО ЖЕ
     // источника ничего не чеканит и отдаёт выданное (`KP-REQ-NO-RATE-LIMIT`).

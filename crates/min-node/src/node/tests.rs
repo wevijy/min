@@ -45,6 +45,15 @@ mod queue1_blocked_send_drops {
         }
     }
 
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: своя identity, которой
+    /// `send_opportunistic` подписывает фрагменты нарезки. Сцены этого модуля
+    /// меряют очередь придержанных, а не нарезку, поэтому identity одна на
+    /// модуль и генерируется однажды.
+    fn test_me() -> &'static PrivateIdentity {
+        static ME: std::sync::OnceLock<PrivateIdentity> = std::sync::OnceLock::new();
+        ME.get_or_init(PrivateIdentity::generate)
+    }
+
     /// Адресат, известный ТОЛЬКО по core-ключам: ровно то состояние, ради
     /// которого очередь придержанных и существует (`ANNOUNCE-A5`).
     fn core_only_peer() -> ([u8; ADDRESS_LEN], PublicIdentity) {
@@ -85,6 +94,7 @@ mod queue1_blocked_send_drops {
         for i in 0..=MAX_BLOCKED_SENDS_PER_PEER {
             let outcome = send_opportunistic(
                 &t,
+                test_me(),
                 dest,
                 &peer,
                 &[i as u8; 32],
@@ -144,6 +154,7 @@ mod queue1_blocked_send_drops {
         for i in 0..=MAX_BLOCKED_SENDS_PER_PEER {
             send_opportunistic(
                 &t,
+                test_me(),
                 dest,
                 &peer,
                 &[i as u8; 32],
@@ -175,6 +186,7 @@ mod queue1_blocked_send_drops {
         for (d, p) in &peers {
             send_opportunistic(
                 &t,
+                test_me(),
                 *d,
                 p,
                 &[0u8; 32],
@@ -193,6 +205,7 @@ mod queue1_blocked_send_drops {
         let (extra_dest, extra_peer) = core_only_peer();
         let outcome = send_opportunistic(
             &t,
+            test_me(),
             extra_dest,
             &extra_peer,
             &[0u8; 32],
@@ -226,6 +239,7 @@ mod queue1_blocked_send_drops {
         for i in 0..3u8 {
             send_opportunistic(
                 &t,
+                test_me(),
                 dest,
                 &peer,
                 &[i; 32],
@@ -245,6 +259,7 @@ mod queue1_blocked_send_drops {
         let mut bundle_pulls = HashMap::new();
         drive_blocked_sends(
             &mut blocked,
+            test_me(),
             &mut bundle_pulls,
             &path_table,
             &mut store,
@@ -281,6 +296,7 @@ mod queue1_blocked_send_drops {
             assert_eq!(
                 send_opportunistic(
                     &t,
+                    test_me(),
                     dest,
                     &peer,
                     b"x",
@@ -303,6 +319,7 @@ mod queue1_blocked_send_drops {
         assert_eq!(
             send_opportunistic(
                 &t,
+                test_me(),
                 extra,
                 &extra_pub,
                 b"x",
@@ -324,6 +341,7 @@ mod queue1_blocked_send_drops {
         assert_eq!(
             send_opportunistic(
                 &t,
+                test_me(),
                 existing,
                 &some_pub,
                 b"y",
@@ -351,6 +369,7 @@ mod queue1_blocked_send_drops {
         let mut bundle_pulls = HashMap::new();
         drive_blocked_sends(
             &mut blocked,
+            test_me(),
             &mut bundle_pulls,
             &path_table,
             &mut store,
@@ -382,6 +401,7 @@ mod queue1_blocked_send_drops {
         for i in 0..3u8 {
             send_opportunistic(
                 &t,
+                test_me(),
                 dest,
                 &peer,
                 &[i; 32],
@@ -422,6 +442,7 @@ mod queue1_blocked_send_drops {
         for at in [t0, t0 + BLOCKED_SEND_TTL - Duration::from_secs(1)] {
             drive_blocked_sends(
                 &mut blocked,
+                test_me(),
                 &mut bundle_pulls,
                 &path_table,
                 &mut store,
@@ -442,6 +463,7 @@ mod queue1_blocked_send_drops {
 
         drive_blocked_sends(
             &mut blocked,
+            test_me(),
             &mut bundle_pulls,
             &path_table,
             &mut store,

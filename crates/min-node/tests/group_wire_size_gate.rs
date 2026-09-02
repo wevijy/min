@@ -25,10 +25,15 @@
 //!
 //! Два разных исхода, которые до правки выглядели одинаково («ушло»):
 //!
-//! 1. **За MTU-бюджетом, но доставляется.** Наши транспорты переживают
-//!    (TCP — HDLC-кадр любой длины, BLE — своя фрагментация). Потеря только
-//!    на RNS-интерфейсе с жёстким MTU 500. Требование: не отказ, а **видимый
-//!    warn** (до правки — ни строчки).
+//! 1. **За MTU-бюджетом.** ⚠️ Требование этой руки ПЕРЕВЕРНУТО
+//!    `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` (2026-09-02). Раньше пакет
+//!    уезжал целым и от нас требовался лишь **видимый warn**: наши транспорты
+//!    переживают (TCP — HDLC-кадр любой длины, BLE — своя фрагментация), а
+//!    терялось только на RNS-интерфейсе с жёстким MTU 500. Теперь такой пакет
+//!    не уезжает целым вовсе — он **режется** на `min:group_meta_frag`, и
+//!    требование стало другим: в эфире ни одного негабаритного кадра, warn
+//!    `GROUP-WIRE-NO-SIZE-GATE` не звучит, а в логе стоит нарезка. Прежний
+//!    warn остаётся на месте как страж пути, по которому нарезка НЕ пошла.
 //! 2. **За cap'ом поля `min:mls_app_msg`.** `encode_payload` молча вырезает
 //!    поле и отдаёт валидный пустой meta-LXMF; получатель его игнорирует, а
 //!    отправитель до правки получал `Delivered`. Требование: **`Failed`**.
@@ -99,11 +104,15 @@ fn real_length_text() -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn group_message_at_real_length_is_visible_and_over_cap_fails() {
+async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     let logs = LogSink::default();
     let _ = tracing_subscriber::fmt()
         .with_writer(logs.clone())
-        .with_max_level(tracing::Level::WARN)
+        // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: нарезка отчитывается
+        // на `debug`, а положительный различитель шага 3 — именно она.
+        // Отсутствие прежнего warn'а само по себе доказывало бы только то,
+        // что ничего не отправлено.
+        .with_max_level(tracing::Level::DEBUG)
         .with_ansi(false)
         .try_init();
 
@@ -239,14 +248,29 @@ async fn group_message_at_real_length_is_visible_and_over_cap_fails() {
     .expect("bob GroupMessageReceived");
     assert_eq!(got, plaintext, "bob: byte-equal plaintext");
 
-    // …и это превышение теперь ВИДНО. До правки opportunistic-путь звал
-    // `to_bytes()` без единой проверки бюджета — ни warn, ни события.
+    // …и уезжает оно теперь НАРЕЗКОЙ, а не одним негабаритным кадром.
+    //
+    // Три показания читаются вместе, и ни одно не заменяет другие:
+    // * байт-в-байт доставка выше — положительный контроль: путь исполнялся;
+    // * строка нарезки — тот же путь исполнил ИМЕННО сегментацию;
+    // * молчание `GROUP-WIRE-NO-SIZE-GATE` — целым пакет не ушёл.
+    // Одно только молчание warn'а было бы верно и у неотправленного
+    // сообщения, поэтому оно здесь третьим, а не единственным.
     let text = logs.text();
     assert!(
-        text.contains("GROUP-WIRE-NO-SIZE-GATE")
-            && text.contains("opportunistic-пакет за размерным бюджетом"),
-        "групповое сообщение на {} Б уехало за бюджет молча; лог:\n{}",
+        text.contains("групповая мета нарезана"),
+        "сообщение на {} Б обязано было уехать нарезкой; лог:\n{}",
         plaintext.len(),
+        text
+    );
+    assert!(
+        !text.contains("GROUP-WIRE-NO-SIZE-GATE"),
+        "негабаритный opportunistic-пакет всё ещё уходит целым; лог:\n{}",
+        text
+    );
+    assert!(
+        !text.contains("нарезка НЕ СОБЕРЁТСЯ"),
+        "часть фрагментов не ушла — сообщение доехало бы только случайно; лог:\n{}",
         text
     );
 

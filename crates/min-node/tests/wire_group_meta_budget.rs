@@ -168,3 +168,108 @@ fn resource_parts_per_class_are_measured() {
         "нарезка укладывается в единицы частей",
     );
 }
+
+// ---------------------------------------------------------------------------
+// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: send-половина — нарезка.
+// ---------------------------------------------------------------------------
+
+/// Полный wire ОДНОГО фрагмента нарезки с чанком `chunk_len`.
+/// `index`/`total` — вход, а не константа: в msgpack'е значение `>= 128`
+/// стоит два байта вместо одного, и нарезка из двух сотен частей иначе
+/// вылезла бы за бюджет только на последних сорока фрагментах.
+fn frag_wire_len(chunk_len: usize, index: u8, total: u8) -> usize {
+    let sender = PrivateIdentity::generate();
+    let recipient = PrivateIdentity::generate();
+    let dest = lxmf_dest(&recipient.public());
+    let chunk = vec![0x55u8; chunk_len];
+    let blob_id = [0x66u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
+
+    let lxmf = min_lxmf::build_group_meta_frag(
+        &sender,
+        dest,
+        1_700_000_000.0,
+        &blob_id,
+        index,
+        total,
+        &chunk,
+    );
+    let envelope = identity_encrypt(&recipient.public(), &lxmf);
+    DataPacket::new(dest, envelope, CONTEXT_NONE)
+        .to_bytes()
+        .len()
+}
+
+/// Накладные фрагмента над чанком постоянны внутри msgpack-класса и
+/// различаются между классами. Замер, а не арифметика: именно этим числом
+/// выведен `GROUP_META_FRAG_CHUNK_BYTES`.
+#[test]
+fn group_meta_frag_overhead_is_measured() {
+    // bin8-класс чанка (< 256 Б) — тот, в котором нарезка и работает.
+    let lo_small = frag_wire_len(1, 0, 1) - 1;
+    let lo_big = frag_wire_len(200, 0, 1) - 200;
+    assert_eq!(
+        lo_small, lo_big,
+        "накладные фрагмента не зависят от длины чанка внутри класса"
+    );
+
+    // Тот же чанк, но `index`/`total` за 127: ровно два байта дороже.
+    let hi = frag_wire_len(200, 254, 255) - 200;
+    assert_eq!(
+        (lo_big, hi),
+        (265, 267),
+        "накладные фрагмента на проводе: малые / большие index+total",
+    );
+    // Из них 100 Б — заголовок пакета и конверт, остальное LXMF-обвязка.
+    assert_eq!(
+        hi - mtu::HEADER_MINSIZE_SINGLE - mtu::SINGLE_ENVELOPE_OVERHEAD,
+        167,
+        "LXMF-обвязка фрагмента (число, из которого выведен чанк)",
+    );
+}
+
+/// Приговор send-половины: фрагмент с чанком
+/// [`min_node::GROUP_META_FRAG_CHUNK_BYTES`] влезает в бюджет originator'а
+/// ровно на байте, а на байт длиннее — уже нет.
+///
+/// Рука сторожит **число, а не имя**: увеличение константы ломает первую
+/// половину, уменьшение — вторую. Литерал рядом стоит затем, чтобы тихая
+/// смена значения была видна в диффе.
+#[test]
+fn group_meta_frag_chunk_is_the_exact_boundary() {
+    let chunk = min_node::GROUP_META_FRAG_CHUNK_BYTES;
+    assert_eq!(chunk, 208, "чанк нарезки (замер 2026-09-02)");
+
+    // Худший случай индексации — им и меряем: он же и самый длинный.
+    let at = frag_wire_len(chunk, 254, 255);
+    let over = frag_wire_len(chunk + 1, 254, 255);
+    assert_eq!(
+        at,
+        mtu::ORIGINATOR_WIRE_MAX,
+        "фрагмент с полным чанком обязан лечь ровно в бюджет",
+    );
+    assert!(
+        over > mtu::ORIGINATOR_WIRE_MAX,
+        "чанк на байт длиннее ({over} Б) обязан вылезти за {} — иначе бюджет \
+         недобран",
+        mtu::ORIGINATOR_WIRE_MAX,
+    );
+
+    // Цена нарезки в частях для замеренных классов. Режется ВЕСЬ signed-wire
+    // LXMF'а, то есть пакет без заголовка и конверта.
+    let w6 = welcome_wire_len(WELCOME_ARTIFACT_6_MEMBERS)
+        - mtu::HEADER_MINSIZE_SINGLE
+        - mtu::SINGLE_ENVELOPE_OVERHEAD;
+    let c6 = commit_wire_len(COMMIT_ARTIFACT_6_MEMBERS)
+        - mtu::HEADER_MINSIZE_SINGLE
+        - mtu::SINGLE_ENVELOPE_OVERHEAD;
+    assert_eq!(
+        (parts_needed(w6, chunk), parts_needed(c6, chunk)),
+        (10, 7),
+        "частей нарезки: Welcome@6 / Commit@6",
+    );
+    // Потолок индекса — `u8`; замеренные классы от него на порядок.
+    assert!(
+        parts_needed(w6, chunk) < 255,
+        "нарезка обязана укладываться в 255 частей",
+    );
+}

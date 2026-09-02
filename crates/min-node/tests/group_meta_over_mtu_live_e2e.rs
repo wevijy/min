@@ -1,40 +1,45 @@
-//! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` — красная рука на **живой сцене**:
-//! групповая мета уходит одним кадром за MTU, и это снято числом, а не выведено
-//! из отсутствия проверки в коде.
+//! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` — **приёмка лечения** на живой
+//! сцене: групповая мета больше не уходит одним кадром за MTU, а режется на
+//! фрагменты `min:group_meta_frag`, и это снято числом, а не выведено из
+//! наличия кода нарезки.
 //!
-//! ## Почему нужна ещё одна рука сверх синтетической
+//! ## Чем рука была до лечения
 //!
-//! `group_meta_burst_over_mtu` меряет сборщик: подставляет длины MLS-артефактов
-//! и считает длину пакета. Здесь артефакты настоящие — их производит живой
-//! `openmls` на живом узле, — и число выходит ВДВОЕ больше синтетического
-//! (4016 Б против 2031), потому что реальные credential'ы несут PQ-материал.
+//! Тем же самым, но с обратным ожиданием: она пинила дефект (ровно один
+//! негабаритный SINGLE-кадр, 4016 Б на этой сцене против синтетических 2031 —
+//! реальные `openmls`-credential'ы несут PQ-материал). Замер 2026-09-02 после
+//! send-половины: негабаритных кадров **0**, нарезка Welcome — 19 частей по
+//! 208 Б, Боб в группе с тем же `group_id`.
 //!
 //! ## Различитель
 //!
 //! Не «дошло / не дошло»: наши транспорты несут кадр любой длины (TCP — HDLC,
-//! BLE — своя фрагментация), поэтому группа складывается и сегодня. Считаются
-//! **кадры, разбирающиеся как `Data` к SINGLE-адресату и превысившие**
-//! [`mtu::ORIGINATOR_WIRE_MAX`] — ровно тот класс, который не проедет по плечу
-//! с честным MTU 500. Кадры к `link_id` (части Resource'а, LP) в счёт не входят
-//! по построению: их режет сам Resource.
+//! BLE — своя фрагментация), поэтому группа складывалась и до лечения.
+//! Считаются **кадры, разбирающиеся как `Data` к SINGLE-адресату и
+//! превысившие** [`mtu::ORIGINATOR_WIRE_MAX`] — ровно тот класс, который не
+//! проедет по плечу с честным MTU 500. Кадры к `link_id` (части Resource'а,
+//! LP) в счёт не входят по построению: их режет сам Resource.
 //!
-//! Контроль, без которого число читать нельзя: **Боб обязан оказаться в группе
-//! с тем же `group_id`**. Иначе «кадр за бюджетом» мог бы быть чем угодно, а
-//! ноль — означать «до отправки меты сцена не дошла».
+//! ## Почему ноля недостаточно, и что стоит рядом
 //!
-//! ⚠️ **Рука краснеет, когда строку вылечат** — и это её работа: сегодня она
-//! пинит дефект (ровно один негабаритный кадр), а лечение (мета уезжает
-//! Resource'ом поверх Link'а) обязано увести это число в ноль. Тот же приём,
-//! что у `wire_group_meta_budget::welcome_and_commit_never_fit_one_packet`.
-//! Правя её под лечение, поменяйте и ожидание, и заголовок.
+//! Ноль негабаритных кадров получился бы и у сцены, которая до отправки меты
+//! не дошла. Поэтому рука держит **две справки об исполнении**, и обе
+//! обязательны:
+//!
+//! 1. **Боб оказался в группе с тем же `group_id`** — мета доехала и
+//!    разобралась, то есть склейка на приёмной стороне исполнилась;
+//! 2. **кадры Алисы расшифрованы ключом Боба и разобраны**: среди них есть
+//!    нарезка из `total >= 2` частей, и присутствуют ВСЕ её индексы. Это
+//!    утверждение «путь нарезки исполнен», а не «ничего не упало» — без него
+//!    ноль негабарита читался бы и как «мету вообще не слали».
 //!
 //! ## Что показал замер сверх самого размера
 //!
 //! Счётчики той же руки: `pq_bundle_pull_started=1`, `pull_bound=2`,
 //! `opportunistic_released=1` — то есть мета придерживается до привязки пира и
 //! выпускается **тиком** `drive_blocked_sends`, а не на арме собранного
-//! бандла. Значит «отдать мету Resource'ом по ещё живому Link'у подтяжки» —
-//! окно гонки, а не путь: в этой сцене оно не сработало ни разу.
+//! бандла. Отсюда и место нарезки: она стоит в `send_opportunistic`, через
+//! которую проходит и выпуск придержанного, а не на 26 сайтах сборки меты.
 
 #![allow(clippy::print_stdout)]
 
@@ -117,6 +122,39 @@ fn fast_announce_config() -> Config {
     c
 }
 
+/// Нарезки, найденные в кадрах Алисы: `blob_id -> (total, множество
+/// присутствующих index)`. Кадры расшифровываются ключом Боба — то есть рука
+/// утверждает, что видела ИМЕННО фрагменты, а не «кадров стало больше».
+fn group_meta_fragments(
+    frames: &[Vec<u8>],
+    recipient: &PrivateIdentity,
+) -> std::collections::HashMap<[u8; 8], (u8, std::collections::HashSet<u8>)> {
+    let mut out: std::collections::HashMap<[u8; 8], (u8, std::collections::HashSet<u8>)> =
+        std::collections::HashMap::new();
+    for f in frames {
+        let Some(IncomingPacket::Data(d)) = try_parse_packet(f) else {
+            continue;
+        };
+        if d.target.as_link().is_some() {
+            continue;
+        }
+        let Ok(plain) = min_crypto::decrypt(recipient, &d.encrypted_token) else {
+            continue;
+        };
+        let Ok(msg) = min_lxmf::parse(&plain) else {
+            continue;
+        };
+        let Some(frag) = msg.group_meta_frag else {
+            continue;
+        };
+        let e = out
+            .entry(frag.blob_id)
+            .or_insert((frag.total, Default::default()));
+        e.1.insert(frag.index);
+    }
+    out
+}
+
 /// Негабаритные кадры к SINGLE-адресату — ровно тот класс, который на плече с
 /// MTU 500 не проедет. Кадры к `link_id` (Resource-части, LP) сюда не входят
 /// по построению: их режет сам Resource.
@@ -133,9 +171,12 @@ fn oversize_single_frames(frames: &[Vec<u8>]) -> Vec<usize> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn group_meta_leaves_one_oversize_single_packet() {
+async fn group_meta_leaves_no_oversize_single_packet() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
+    // Второй хендл того же ключа: сам `bob` уезжает в контекст узла, а
+    // расшифровать кадры Алисы иначе нечем.
+    let bob_priv = PrivateIdentity::from_private_bytes(&bob.private_bytes());
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let alice_dest_hash = alice_lxmf.hash;
@@ -282,18 +323,40 @@ async fn group_meta_leaves_one_oversize_single_packet() {
         snap_b.rx,
     );
 
-    assert_eq!(
-        oversize_a.len(),
-        1,
-        "ожидался ровно один негабаритный SINGLE-кадр (групповая мета); \
-         получено {oversize_a:?} при бюджете {}",
-        mtu::ORIGINATOR_WIRE_MAX,
-    );
     assert!(
-        oversize_a[0] > mtu::ORIGINATOR_WIRE_MAX * 8,
-        "мета {} Б обязана быть кратно за бюджетом {} — если сжалась, \
-         пересчитайте посылку строки",
-        oversize_a[0],
+        oversize_a.is_empty(),
+        "негабаритных SINGLE-кадров обязано не остаться; получено {oversize_a:?} \
+         при бюджете {}",
         mtu::ORIGINATOR_WIRE_MAX,
     );
+
+    // Справка об исполнении: путь нарезки ПРОЙДЕН, а не «не упал».
+    let frags = group_meta_fragments(&frames_a, &bob_priv);
+    println!(
+        "нарезок={} состав={:?}",
+        frags.len(),
+        frags
+            .iter()
+            .map(|(id, (total, seen))| (hex::encode(id), *total, seen.len()))
+            .collect::<Vec<_>>(),
+    );
+    let biggest = frags
+        .values()
+        .map(|(total, _)| *total)
+        .max()
+        .expect("Алиса обязана была нарезать групповую мету хотя бы раз");
+    assert!(
+        biggest >= 2,
+        "нарезка из {biggest} части — это не нарезка; мета уехала мимо \
+         сегментации",
+    );
+    for (blob_id, (total, seen)) in &frags {
+        assert_eq!(
+            seen.len(),
+            *total as usize,
+            "нарезка {} неполна: {} частей из {total}",
+            hex::encode(blob_id),
+            seen.len(),
+        );
+    }
 }

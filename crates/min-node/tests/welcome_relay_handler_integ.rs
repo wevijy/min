@@ -15,6 +15,8 @@ use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
+mod common;
+
 /// MockTransport — фиксирует все broadcast'ы для assertions.
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -244,10 +246,19 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
     assert!(handled, "relay arm вернул handled=true");
 
     let pkts = broadcasts.lock().unwrap();
-    assert_eq!(pkts.len(), 1, "ровно один forward packet к Carol");
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: Welcome не влезает в
+    // `ORIGINATOR_WIRE_MAX` и уезжает нарезкой, поэтому «ровно один» теперь
+    // про СООБЩЕНИЕ, а не про кадр. Незавершённая нарезка склейкой не
+    // отдаётся — недосланная часть краснеет здесь же.
+    assert_eq!(
+        common::group_meta_messages(&pkts, &fx.carol).len(),
+        1,
+        "ровно один forward к Carol"
+    );
     assert!(
-        pkts[0].windows(ADDRESS_LEN).any(|w| w == fx.carol_dest),
-        "DataPacket destination = Carol'ин dest_hash",
+        pkts.iter()
+            .all(|p| p.windows(ADDRESS_LEN).any(|w| w == fx.carol_dest)),
+        "DataPacket destination = Carol'ин dest_hash у КАЖДОГО кадра нарезки",
     );
     let _ = fx.gid;
 }
@@ -497,14 +508,16 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
     );
 
     let pkts = broadcasts.lock().unwrap();
+    // Счёт по СООБЩЕНИЯМ — см. разбор у первой руки этого файла.
     assert_eq!(
-        pkts.len(),
+        common::group_meta_messages(&pkts, &fx.carol).len(),
         1,
         "с того же пакета обязан уйти ровно один forward к Carol'е"
     );
     assert!(
-        pkts[0].windows(ADDRESS_LEN).any(|w| w == fx.carol_dest),
-        "DataPacket destination = Carol'ин dest_hash",
+        pkts.iter()
+            .all(|p| p.windows(ADDRESS_LEN).any(|w| w == fx.carol_dest)),
+        "DataPacket destination = Carol'ин dest_hash у КАЖДОГО кадра нарезки",
     );
 }
 
