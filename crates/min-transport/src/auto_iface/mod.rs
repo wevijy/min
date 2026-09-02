@@ -7,8 +7,8 @@
 //! - data UDP socket (порт 42671, unicast, raw Reticulum packets без HDLC).
 //!
 //! `IFACE-AUTO-LIMITS` — четыре пробела, записанные как out-of-scope 3d.
-//! Состояние на 2026-08-10 (единственный канонический статус — `CONTINUITY.md
-//! §Open backlog`, здесь пины на код):
+//! Состояние на 2026-08-10 (канонический статус этих строк ведётся во
+//! внутреннем трекере задач, здесь пины на код):
 //! - п.1 IFAC (`ifac_netname`/`ifac_netkey`) — **закрыт**: `data::send_to` /
 //!   `data::recv_loop` зовут `ifac::apply_outbound`/`apply_inbound` ровно как
 //!   TCP-плечо. Дефолт `None` — узел с IFAC и узел без него иначе перестают

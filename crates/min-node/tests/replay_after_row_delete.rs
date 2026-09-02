@@ -311,12 +311,12 @@ fn replay_window_bounds_are_pinned_by_number() {
         min_node::nonce_cache::DEFAULT_CAPACITY,
         10_000,
         "ёмкость replay-кэша изменилась: назови новую цену (записей в памяти \
-         на каждый принятый пакет) в CONTINUITY §REPLAY-WINDOW-IS-CACHE-BOUNDED"
+         на каждый принятый пакет) в задаче `REPLAY-WINDOW-IS-CACHE-BOUNDED`"
     );
     assert_eq!(
         min_node::nonce_cache::DEFAULT_TTL_MS,
         60 * 60 * 1_000,
-        "TTL replay-кэша изменился: назови новое окно в CONTINUITY \
-         §REPLAY-WINDOW-IS-CACHE-BOUNDED"
+        "TTL replay-кэша изменился: назови новое окно в задаче \
+         `REPLAY-WINDOW-IS-CACHE-BOUNDED`"
     );
 }

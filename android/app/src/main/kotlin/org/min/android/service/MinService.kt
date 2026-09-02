@@ -49,7 +49,9 @@ import uniffi.min_ffi.NodeEvent
 /**
  * Foreground Service — драйвер node lifecycle (Phase 4d). Владелец NodeApi —
  * MinApp (app-scoped singleton, decision A): Service ссылается, НЕ создаёт/не
- * `destroy()`'ит (отклонение от blueprint-sketch, обосновано в CONTINUITY).
+ * `destroy()`'ит. Отклонение от blueprint-sketch осознанное: tokio-рантайм
+ * внутри `NodeApi` живёт всё время работы процесса, поэтому владение
+ * app-scoped, а не привязано к жизни Service'а (см. `MinApp.kt`).
  * Единственный consumer `recvEvent` → fan-out в SharedFlow для UI.
  */
 class MinService : Service() {

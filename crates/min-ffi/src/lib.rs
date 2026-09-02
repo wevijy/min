@@ -1394,7 +1394,7 @@ pub enum NodeEvent {
         addr: String,
     },
     /// Link-сессия установлена. Сейчас всегда `role=Responder` (initiator
-    /// keepalive не wired, см. CONTINUITY: Task #31 known limit).
+    /// keepalive не wired — известный лимит Phase 2, задача Task #31).
     LinkEstablished {
         link_id_hex: String,
         role: LinkRole,

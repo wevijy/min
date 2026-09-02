@@ -240,7 +240,7 @@ mod tests {
     }
 
     /// Golden — sha256("reticulum")[:32 hex] = первые 16 байт = eac4d70bfb1c16e45e39485e31e1f5cc.
-    /// Сверено с `python-rns` (см. CONTINUITY.md "3d wire-format").
+    /// Сверено с `python-rns` при разборе 3d wire-format.
     #[test]
     fn multicast_group_link_temporary_default() {
         let g = compute_multicast_group(
