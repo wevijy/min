@@ -30,6 +30,11 @@ pub struct GroupInboxEntry {
     /// `NodeEvent::GroupMessageReceived.plaintext`).
     pub plaintext: Vec<u8>,
     pub ts_ms: i64,
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: не-`None` ⇒ строка написана
+    /// при выключенных транспортах и в сеть ещё не уходила; значение —
+    /// `send_id`, под которым её отдадут `node_loop` на ближайшем старте.
+    /// `None` ⇒ обычная строка истории.
+    pub pending_send_id: Option<String>,
 }
 
 /// Внутренний row (sealed-blob ещё не распечатан).
@@ -40,6 +45,7 @@ struct RawGroupInbox {
     mine: bool,
     plaintext: Vec<u8>,
     ts_ms: i64,
+    pending_send_id: Option<String>,
 }
 
 impl Store {
@@ -72,37 +78,65 @@ impl Store {
     /// legacy-plaintext строки молча мигрируются на повторном чтении
     /// (mirror `inbox_list` re-seal-on-read pattern).
     pub fn group_history(&self, group_id: &[u8], limit: i64) -> Result<Vec<GroupInboxEntry>> {
-        let raws: Vec<RawGroupInbox> = {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, group_id, sender, mine, plaintext, ts_ms \
-                 FROM group_inbox WHERE group_id = ?1 \
-                 ORDER BY ts_ms ASC, id ASC LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![group_id, limit], |r| {
-                let sender_vec: Vec<u8> = r.get(2)?;
-                let mut sender = [0u8; ADDRESS_LEN];
-                if sender_vec.len() == ADDRESS_LEN {
-                    sender.copy_from_slice(&sender_vec);
-                }
-                Ok(RawGroupInbox {
-                    id: r.get(0)?,
-                    group_id: r.get(1)?,
-                    sender,
-                    mine: r.get::<_, i64>(3)? != 0,
-                    plaintext: r.get(4)?,
-                    ts_ms: r.get(5)?,
-                })
-            })?;
-            let mut out: Vec<RawGroupInbox> = Vec::new();
-            for r in rows {
-                out.push(r?);
-            }
-            out
-        };
+        let raws = self.group_inbox_raw(
+            "SELECT id, group_id, sender, mine, plaintext, ts_ms, pending_send_id \
+             FROM group_inbox WHERE group_id = ?1 \
+             ORDER BY ts_ms ASC, id ASC LIMIT ?2",
+            params![group_id, limit],
+        )?;
+        self.group_inbox_open(raws)
+    }
 
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: строки, написанные при
+    /// выключенных транспортах и ещё не ушедшие в сеть — по всем группам
+    /// сразу. Разбирает их startup-drain на стороне FFI.
+    ///
+    /// Порядок — по возрастанию `ts_ms`: пользователь увидит их уехавшими в том
+    /// же порядке, в каком писал.
+    pub fn group_inbox_list_pending(&self, limit: i64) -> Result<Vec<GroupInboxEntry>> {
+        let raws = self.group_inbox_raw(
+            "SELECT id, group_id, sender, mine, plaintext, ts_ms, pending_send_id \
+             FROM group_inbox WHERE pending_send_id IS NOT NULL \
+             ORDER BY ts_ms ASC, id ASC LIMIT ?1",
+            params![limit],
+        )?;
+        self.group_inbox_open(raws)
+    }
+
+    /// Общий разбор строк `group_inbox` в сыром виде (sealed-blob не тронут).
+    fn group_inbox_raw(
+        &self,
+        sql: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<Vec<RawGroupInbox>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(args, |r| {
+            let sender_vec: Vec<u8> = r.get(2)?;
+            let mut sender = [0u8; ADDRESS_LEN];
+            if sender_vec.len() == ADDRESS_LEN {
+                sender.copy_from_slice(&sender_vec);
+            }
+            Ok(RawGroupInbox {
+                id: r.get(0)?,
+                group_id: r.get(1)?,
+                sender,
+                mine: r.get::<_, i64>(3)? != 0,
+                plaintext: r.get(4)?,
+                ts_ms: r.get(5)?,
+                pending_send_id: r.get(6)?,
+            })
+        })?;
+        let mut out: Vec<RawGroupInbox> = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Расшифровка + lazy re-seal (mirror `inbox_list` pattern).
+    fn group_inbox_open(&self, raws: Vec<RawGroupInbox>) -> Result<Vec<GroupInboxEntry>> {
         let mut out: Vec<GroupInboxEntry> = Vec::with_capacity(raws.len());
         for raw in raws {
-            // Decrypt + lazy re-seal (mirror inbox_list pattern).
             let (plaintext, was_legacy) = self.open_col(&raw.plaintext)?;
             if was_legacy {
                 let sq = self.seal_col(&plaintext)?;
@@ -118,9 +152,50 @@ impl Store {
                 mine: raw.mine,
                 plaintext,
                 ts_ms: raw.ts_ms,
+                pending_send_id: raw.pending_send_id,
             });
         }
         Ok(out)
+    }
+
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: положить исходящее
+    /// сообщение группы, которое ещё не уходило в сеть (транспортов не было).
+    ///
+    /// Всегда `mine = 1`: ждать транспорта может только своё сообщение.
+    /// Строка сразу видна в истории группы — в этом и смысл выбранного дома:
+    /// пузырь стоит там, где пользователь его написал, а не в чужой ленте 1-1.
+    pub fn group_inbox_insert_pending(
+        &self,
+        group_id: &[u8],
+        sender: [u8; ADDRESS_LEN],
+        plaintext: &[u8],
+        ts_ms: i64,
+        send_id: &str,
+    ) -> Result<i64> {
+        let sealed = self.seal_col(plaintext)?;
+        self.conn.execute(
+            "INSERT INTO group_inbox (group_id, sender, mine, plaintext, ts_ms, pending_send_id) \
+             VALUES (?1, ?2, 1, ?3, ?4, ?5)",
+            params![group_id, &sender[..], sealed, ts_ms, send_id],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Снять ждущую строку: её место займёт запись, которую сделает
+    /// `node_loop` после отправки (`group_inbox_insert` с `mine = 1`).
+    /// Оставить её здесь значило бы два одинаковых пузыря в чате.
+    ///
+    /// Гейт по `pending_send_id`, а не по `id`: у записи узла эта колонка
+    /// `NULL`, поэтому удаление не может задеть уже отправленное — даже если
+    /// узел успел вставить свою строку раньше, чем мы дошли сюда.
+    ///
+    /// Возвращает `true`, если строка была и снята.
+    pub fn group_inbox_drop_pending(&self, send_id: &str) -> Result<bool> {
+        let affected = self.conn.execute(
+            "DELETE FROM group_inbox WHERE pending_send_id = ?1",
+            params![send_id],
+        )?;
+        Ok(affected > 0)
     }
 
     /// PROD-STORE-RETENTION: оставить только `keep_last_n` самых свежих строк
@@ -220,6 +295,69 @@ mod tests {
         assert_eq!(h2[0].plaintext, b"d");
         assert_eq!(store.group_inbox_gc(2).unwrap(), 0, "повторный GC — no-op");
         assert_eq!(store.group_inbox_gc(0).unwrap(), 2);
+    }
+
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: ждущая строка видна в
+    /// истории СВОЕЙ группы сразу — пузырь стоит там, где его написали.
+    #[test]
+    fn pending_row_shows_up_in_its_own_group_history() {
+        let store = Store::open_in_memory().unwrap();
+        let gid = vec![0xEE; 32];
+        store
+            .group_inbox_insert_pending(
+                &gid,
+                [4u8; ADDRESS_LEN],
+                "без сети".as_bytes(),
+                500,
+                "sid-1",
+            )
+            .unwrap();
+        let items = store.group_history(&gid, 100).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].mine, "ждать транспорта может только своё");
+        assert_eq!(items[0].plaintext, "без сети".as_bytes());
+        assert_eq!(items[0].pending_send_id.as_deref(), Some("sid-1"));
+        // Чужая группа её не видит — колонка не ломает изоляцию.
+        assert!(store.group_history(&[0x11; 32], 100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pending_list_sees_only_pending_rows_and_drop_removes_exactly_one() {
+        let store = Store::open_in_memory().unwrap();
+        let g1 = vec![1u8; 32];
+        let g2 = vec![2u8; 32];
+        // Обычные строки (уже отправленная и принятая) в выборку попасть
+        // не должны — иначе дренаж отправил бы их повторно.
+        store
+            .group_inbox_insert(&g1, [9u8; ADDRESS_LEN], true, "уже ушло".as_bytes(), 100)
+            .unwrap();
+        store
+            .group_inbox_insert(&g1, [8u8; ADDRESS_LEN], false, "пришло".as_bytes(), 200)
+            .unwrap();
+        store
+            .group_inbox_insert_pending(&g1, [7u8; ADDRESS_LEN], "ждёт-1".as_bytes(), 300, "sid-a")
+            .unwrap();
+        store
+            .group_inbox_insert_pending(&g2, [7u8; ADDRESS_LEN], "ждёт-2".as_bytes(), 400, "sid-b")
+            .unwrap();
+
+        let pending = store.group_inbox_list_pending(100).unwrap();
+        assert_eq!(pending.len(), 2, "ровно две ждущие строки из четырёх");
+        assert_eq!(pending[0].plaintext, "ждёт-1".as_bytes());
+        assert_eq!(pending[0].group_id, g1, "группа ждущей строки не потеряна");
+        assert_eq!(pending[1].plaintext, "ждёт-2".as_bytes());
+        assert_eq!(pending[1].group_id, g2);
+
+        assert!(store.group_inbox_drop_pending("sid-a").unwrap());
+        assert!(
+            !store.group_inbox_drop_pending("sid-a").unwrap(),
+            "повторное снятие — no-op, а не удаление чужого"
+        );
+        assert_eq!(store.group_inbox_list_pending(100).unwrap().len(), 1);
+        // Обычные строки той же группы уцелели.
+        let h1 = store.group_history(&g1, 100).unwrap();
+        assert_eq!(h1.len(), 2);
+        assert!(h1.iter().all(|e| e.pending_send_id.is_none()));
     }
 
     #[test]
