@@ -2004,11 +2004,30 @@ pub(super) async fn handle_command<T: Transport>(
                         },
                     );
                     // Fan-out signed min:role_change оставшимся членам
-                    // (HIT-only opportunistic, mirror F8 mls_left). Path-miss
-                    // = silent drop: S5 anchor / S6a-конвергенция лечат
-                    // расхождение. `now_f64` (выше) = тот же ts, что в self-apply.
+                    // (HIT-only opportunistic, mirror F8 mls_left).
+                    // `now_f64` (выше) = тот же ts, что в self-apply.
+                    //
+                    // `ROLE-CHANGE-FANOUT-NO-RESYNC`: рассылка была
+                    // ОДНОРАЗОВОЙ — промах пути забывался молча, и член,
+                    // бывший офлайн в момент повышения, не узнавал о нём
+                    // никогда. Запись в очередь повторов идёт ДО попытки
+                    // отправки и на каждого члена, а не только на промах:
+                    // opportunistic-отправка по известному пути теряется тоже,
+                    // и различить эти два исхода отправитель не может.
                     let role_byte = applied.to_u8();
+                    let now_ms = clock.unix_ms_i64();
                     for cred in group_registry.other_members_credentials(&group_id) {
+                        group_registry.record_outstanding(
+                            group_id.clone(),
+                            cred.clone(),
+                            crate::group_session::FanoutKind::RoleChange {
+                                target_dest: target_dest_hash,
+                                new_role: role_byte,
+                                ts: now_f64,
+                            },
+                            crate::group_session::ROLE_CHANGE_NEVER_EPOCH_ACKED,
+                            now_ms,
+                        );
                         let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                             path_table.destinations().find_map(|(d, entry)| {
                                 (entry.public_identity.sign_pub_bytes().as_slice()
@@ -2019,7 +2038,8 @@ pub(super) async fn handle_command<T: Transport>(
                             tracing::debug!(
                                 cred = %hex::encode(&cred),
                                 group = %hex::encode(&group_id),
-                                "GROUP-ROLES S4: role_change fan-out — no path, silent drop",
+                                "GROUP-ROLES S4: role_change fan-out — no path, \
+                                 повтор ждёт в очереди",
                             );
                             continue;
                         };
@@ -2056,6 +2076,10 @@ pub(super) async fn handle_command<T: Transport>(
                             "GROUP-ROLES S4: role_change fan-out sent opportunistic",
                         );
                     }
+                    // Очередь повторов обязана пережить рестарт: «навсегда» из
+                    // записи бэклога живёт ровно столько, сколько узел помнит
+                    // о неразосланном (mirror add-member, node.rs).
+                    group_registry.persist_prejoin(me, store);
                 }
                 Ok(None) => {
                     tracing::debug!(
@@ -2419,6 +2443,221 @@ mod blocklist_snapshot_tests {
         assert!(
             group_blocklist_events(&reg, b"no such group").is_empty(),
             "неизвестная группа ⇒ ни одного события",
+        );
+    }
+}
+
+/// `ROLE-CHANGE-FANOUT-NO-RESYNC`, ОТПРАВЛЯЮЩАЯ половина.
+///
+/// Приёмная половина (очередь отложенных commit'ов, `a74d711`) научила
+/// опоздавшего члена размотать цепочку, КОГДА роль до него доедет. Здесь
+/// меряется, доедет ли она вообще: рассылка `min:role_change` была
+/// одноразовой, промах пути = silent drop, и после арма у узла не оставалось
+/// ничего, чем повторить.
+///
+/// Сцена — production-арм целиком (`handle_command`), а не выдержка из него:
+/// запись, которую надо было завести, живёт именно в арме, и вынесенный
+/// хелпер доказывал бы только сам себя.
+#[cfg(test)]
+mod role_change_fanout_retry_tests {
+    use super::*;
+    use crate::group_session::{FanoutKind, GroupRegistry, OUTSTANDING_RETRY_MIN_MS};
+    use crate::roles::Role;
+    use min_identity::PrivateIdentity;
+    use min_transport::{Transport, TransportAddr, TransportEvent};
+
+    /// Эфир, в который ничего не уходит: сцена меряет ПАМЯТЬ узла о
+    /// неразосланном, а не факт отправки.
+    struct NullTransport;
+    impl Transport for NullTransport {
+        async fn broadcast(&self, _b: Vec<u8>) -> usize {
+            0
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+            0
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    fn lxmf_dest(who: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+        min_identity::Destination::single_input(&who.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash
+    }
+
+    /// Владелец + двое членов в MLS-группе. `path_table` НЕ заполняется —
+    /// это и есть промах пути из записи: у обоих адресатов рассылки пути нет.
+    struct Scene {
+        alice: PrivateIdentity,
+        alice_dest: [u8; ADDRESS_LEN],
+        bob_dest: [u8; ADDRESS_LEN],
+        gid: Vec<u8>,
+        reg: GroupRegistry,
+        store: min_store::Store,
+    }
+
+    fn build_scene() -> Scene {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let carol = PrivateIdentity::generate();
+        let alice_dest = lxmf_dest(&alice);
+        let bob_dest = lxmf_dest(&bob);
+        let carol_dest = lxmf_dest(&carol);
+
+        let mut store = min_store::Store::open_in_memory().expect("store");
+        let mut reg = GroupRegistry::new();
+        let gid = reg
+            .create_group(&alice, &[bob_dest, carol_dest], &mut store, 1_000)
+            .expect("create_group");
+
+        for (who, dest) in [(&bob, bob_dest), (&carol, carol_dest)] {
+            let mut joiner = GroupRegistry::new();
+            let kp = joiner
+                .handle_kp_request(who, alice_dest, 1_000)
+                .expect("kp_req");
+            reg.handle_kp_response(dest, &kp, &mut store)
+                .expect("kp_resp")
+                .expect("pending найден");
+        }
+        assert_eq!(
+            reg.other_members_credentials(&gid).len(),
+            2,
+            "предусловие сцены: адресатов рассылки ровно двое",
+        );
+
+        Scene {
+            alice,
+            alice_dest,
+            bob_dest,
+            gid,
+            reg,
+            store,
+        }
+    }
+
+    /// Прогнать production-арм `ChangeGroupRole` поверх сцены.
+    async fn promote_bob_to_admin(s: &mut Scene) {
+        let my_lxmf_dest =
+            min_identity::Destination::single_input(&s.alice.public(), "lxmf", &["delivery"])
+                .unwrap();
+        // Пустая таблица путей = промах пути на каждом адресате.
+        let mut path_table = PathTable::new();
+        let mut limiter = AnnounceRateLimiter::new(9_600, 2.0, std::time::Duration::from_secs(60));
+        let mut ratchet_registry = RatchetRegistry::new(s.alice_dest);
+        let mut pq_link_state = crate::pq_link::PqLinkState::new([0xC0; 32]);
+        let link_registry = crate::link_state::LinkRegistry::new();
+
+        handle_command(
+            Clock::real(),
+            NodeCommand::ChangeGroupRole {
+                group_id: s.gid.clone(),
+                target_dest_hash: s.bob_dest,
+                new_role: Role::Admin.to_u8(),
+            },
+            &s.alice,
+            &[],
+            &my_lxmf_dest,
+            &mut limiter,
+            &mut path_table,
+            &mut s.store,
+            &NullTransport,
+            &None,
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+            &mut ratchet_registry,
+            &mut s.reg,
+            &PathfinderConfig::default(),
+            &mut pq_link_state,
+            &mut HashMap::new(),
+            &link_registry,
+            &mut HashMap::new(),
+        )
+        .await;
+    }
+
+    /// Главная рука. На дефектной редакции `outstanding_count()` = 0: смена
+    /// роли, не доехавшая с первого раза, забыта навсегда.
+    #[tokio::test]
+    async fn a_promotion_that_missed_every_path_is_still_remembered() {
+        let mut s = build_scene();
+        promote_bob_to_admin(&mut s).await;
+
+        // Справка об исполнении: без неё «0 отложенных» значило бы «арм не
+        // дошёл до рассылки», а не «рассылке нечего оставить после себя».
+        assert_eq!(
+            s.reg.role_of(&s.gid, &s.bob_dest),
+            Some(Role::Admin),
+            "справка об исполнении: арм дошёл до apply — роль применена локально",
+        );
+
+        assert_eq!(
+            s.reg.outstanding_count(),
+            2,
+            "промах пути обязан оставить по записи на каждого из двух членов",
+        );
+    }
+
+    /// Вторая половина лечения: записанное действительно повторяется, и
+    /// повтор несёт ИСХОДНЫЙ `ts`. `apply_role_change` — LWW-регистр по
+    /// подписанному LXMF-timestamp'у, поэтому повтор со свежим `ts`
+    /// затирал бы более позднее решение другого админа.
+    #[tokio::test]
+    async fn the_repeat_carries_the_original_timestamp_not_a_fresh_one() {
+        let mut s = build_scene();
+        let ts_before = Clock::real().unix_secs_f64();
+        promote_bob_to_admin(&mut s).await;
+        let ts_after = Clock::real().unix_secs_f64();
+
+        // Тики отсчитываются от реальных часов: `record_outstanding` кладёт
+        // `last_sent_ms` от них же, и синтетический ноль дал бы «повторов нет»
+        // по отрицательной дельте, а не по существу.
+        let t_after_ms = Clock::real().unix_ms_i64();
+        let mut seen: Vec<f64> = Vec::new();
+        for tick in 1..=2 {
+            let (retries, expired) = s
+                .reg
+                .tick_outstanding(t_after_ms + tick * OUTSTANDING_RETRY_MIN_MS);
+            assert!(expired.is_empty(), "TTL ещё не вышел");
+            assert_eq!(
+                retries.len(),
+                2,
+                "справка об исполнении: тик #{tick} действительно вернул повторы",
+            );
+            for r in retries {
+                let FanoutKind::RoleChange {
+                    target_dest,
+                    new_role,
+                    ts,
+                } = r.kind
+                else {
+                    panic!(
+                        "повтор смены роли обязан быть RoleChange, а не {:?}",
+                        r.kind
+                    );
+                };
+                assert_eq!(target_dest, s.bob_dest);
+                assert_eq!(new_role, Role::Admin.to_u8());
+                seen.push(ts);
+            }
+        }
+
+        let first = seen[0];
+        assert!(
+            (ts_before..=ts_after).contains(&first),
+            "ts повтора {first} обязан быть тем, что арм подписал в окне \
+             [{ts_before}, {ts_after}]",
+        );
+        assert!(
+            seen.iter().all(|t| *t == first),
+            "все четыре повтора обязаны нести ОДИН ts: {seen:?}",
         );
     }
 }

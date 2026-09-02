@@ -4325,9 +4325,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 // поля, которое `encode_payload` вырежет по
                 // cap'у, значит каждый тик класть в эфир
                 // пустой meta-LXMF. Пропускаем и говорим.
-                let signed_lxmf = if let Some((w, c, target)) =
-                    retry_burst.get(&retry.group_id)
-                {
+                // `ROLE-CHANGE-FANOUT-NO-RESYNC`: burst берётся по group_id, а
+                // тот смену роли от приглашения не отличает — без этого фильтра
+                // повтор роли молча уезжал бы add-пакетом.
+                let burst_parts = retry
+                    .kind
+                    .rides_the_add_burst()
+                    .then(|| retry_burst.get(&retry.group_id))
+                    .flatten();
+                let signed_lxmf = if let Some((w, c, target)) = burst_parts {
                     min_lxmf::build_mls_add_burst_anchored(
                         &me,
                         dest_hash,
@@ -4379,6 +4385,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             &me, dest_hash, clock.unix_ms_i64() as f64 / 1000.0, c,
                         )
                     }
+                    // `ROLE-CHANGE-FANOUT-NO-RESYNC`: время повтора здесь НЕ
+                    // берётся у часов. `apply_role_change` — LWW-регистр по
+                    // подписанному LXMF-timestamp'у, и свежий ts у повтора
+                    // затирал бы более позднее решение другого админа.
+                    crate::group_session::FanoutKind::RoleChange {
+                        target_dest,
+                        new_role,
+                        ts,
+                    } => min_lxmf::build_role_change(
+                        &me,
+                        dest_hash,
+                        *ts,
+                        &retry.group_id,
+                        target_dest,
+                        *new_role,
+                    ),
                     }
                 };
                 send_opportunistic(
@@ -4404,11 +4426,30 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     kind = match retry.kind {
                         crate::group_session::FanoutKind::Welcome(_) => "welcome",
                         crate::group_session::FanoutKind::Commit(_) => "commit",
+                        crate::group_session::FanoutKind::RoleChange { .. } => "role_change",
                     },
                     "F6 S3 retry: fan-out повтор",
                 );
             }
             for expired in expired_fanouts {
+                // `ROLE-CHANGE-FANOUT-NO-RESYNC`: истёкшая смена роли — не
+                // провалившееся ПРИГЛАШЕНИЕ. `GroupMemberInviteFailed` здесь
+                // соврал бы UI по разу на каждого члена группы.
+                if let crate::group_session::FanoutKind::RoleChange {
+                    target_dest,
+                    new_role,
+                    ..
+                } = &expired.kind
+                {
+                    tracing::debug!(
+                        group = %hex::encode(&expired.group_id),
+                        target = %hex::encode(target_dest),
+                        new_role,
+                        "GROUP-ROLES: повтор смены роли истёк по TTL, до члена \
+                         она так и не доехала",
+                    );
+                    continue;
+                }
                 // target_cred хранит sign_pub новых членов — для UI
                 // mapping'а на dest_hash используем path_table. Если
                 // path пропал → шлём всё-нули dest (UI отрисует как
