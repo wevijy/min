@@ -910,6 +910,40 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
     blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
 ) -> bool {
+    handle_incoming_group_meta_pushing(
+        clock,
+        tx,
+        store,
+        me,
+        transport,
+        path_table,
+        group_registry,
+        lxmf,
+        blocked_sends,
+        None,
+    )
+    .await
+}
+
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: тот же обработчик, но с
+/// Resource-передатчиком под рукой. Публичная обёртка выше оставлена
+/// байт-в-байт прежней намеренно: её зовут напрямую два десятка тестовых
+/// сайтов, и у них Link'ов нет по построению — там `None` не «забыли», а
+/// единственный истинный ответ.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
+    clock: Clock,
+    tx: &Option<EventSink>,
+    store: &mut min_store::Store,
+    me: &PrivateIdentity,
+    transport: &T,
+    path_table: &PathTable,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    lxmf: &crate::events::LxmfOutcome,
+    // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
+    blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    mut push: Option<&mut MetaResourcePush<'_>>,
+) -> bool {
     if let Some(frag) = lxmf.group_meta_frag.as_ref() {
         let Some(reassembled) = group_registry.record_fragment(lxmf.source_hash, frag) else {
             // Фрагмент учтён (либо отвергнут по DoS/рассинхрон-гейту в
@@ -956,6 +990,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
             group_registry,
             &inner,
             blocked_sends,
+            push.as_deref_mut(),
         )
         .await;
     }
@@ -969,6 +1004,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         group_registry,
         lxmf,
         blocked_sends,
+        push,
     )
     .await
 }
@@ -988,6 +1024,8 @@ async fn dispatch_group_meta_fields<T: Transport>(
     lxmf: &crate::events::LxmfOutcome,
     // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
     blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
+    mut push: Option<&mut MetaResourcePush<'_>>,
 ) -> bool {
     // Только meta-msg (content/title пустые) обрабатываем как group-meta.
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
@@ -1050,6 +1088,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         tx,
                         store,
                         clock.unix_ms_i64(),
+                        push.as_deref_mut(),
                     )
                     .await;
                     tracing::debug!(
@@ -1242,6 +1281,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                             tx,
                             store,
                             clock.unix_ms_i64(),
+                            push.as_deref_mut(),
                         )
                         .await;
                         tracing::debug!(
@@ -1270,6 +1310,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                             tx,
                             store,
                             clock.unix_ms_i64(),
+                            push.as_deref_mut(),
                         )
                         .await;
                         tracing::debug!(
@@ -1566,6 +1607,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tx,
             store,
             clock.unix_ms_i64(),
+            push.as_deref_mut(),
         )
         .await;
         tracing::debug!(
@@ -1921,6 +1963,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tx,
             store,
             clock.unix_ms_i64(),
+            push,
         )
         .await;
         tracing::debug!(
@@ -4042,6 +4085,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     &pathfinder_cfg,
                     &mut pq_link_state,
                     &mut blocked_sends,
+                    &link_registry,
+                    &mut resource_links,
                 ).await;
             }
         }
@@ -4091,6 +4136,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     &events_tx,
                     &mut store,
                     clock.unix_ms_i64(),
+                    Some(&mut MetaResourcePush::new(
+                    &ratchet_registry,
+                    &link_registry,
+                    &mut resource_links,
+                )),
                 )
                 .await;
                 tracing::debug!(
@@ -4162,6 +4212,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 clock.unix_ms_i64(),
                 &mut blocked_since,
                 tokio::time::Instant::now(),
+                Some(&mut MetaResourcePush::new(
+                    &ratchet_registry,
+                    &link_registry,
+                    &mut resource_links,
+                )),
             )
             .await;
         }
@@ -4305,7 +4360,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     }
                     }
                 };
-                send_opportunistic(&transport, &me, dest_hash, &member_pub, &signed_lxmf, &mut blocked_sends, &events_tx, &mut store, clock.unix_ms_i64()).await;
+                send_opportunistic(
+                    &transport,
+                    &me,
+                    dest_hash,
+                    &member_pub,
+                    &signed_lxmf,
+                    &mut blocked_sends,
+                    &events_tx,
+                    &mut store,
+                    clock.unix_ms_i64(),
+                    Some(&mut MetaResourcePush::new(
+                        &ratchet_registry,
+                        &link_registry,
+                        &mut resource_links,
+                    )),
+                )
+                .await;
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
                     group = %hex::encode(&retry.group_id),
@@ -4669,6 +4740,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     &events_tx, &mut group_registry,
                     &mut blocked_sends, &mut bundle_pulls,
                     background_delivery, now,
+                    Some(&mut MetaResourcePush::new(
+                        &ratchet_registry,
+                        &link_registry,
+                        &mut resource_links,
+                    )),
                 )
                 .await;
             }
@@ -5951,6 +6027,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 &mut blocked_sends,
                                                                 background_delivery,
                                                                 &mut pending_acks,
+                                                                Some(&mut MetaResourcePush::new(
+                                                                    &ratchet_registry,
+                                                                    &link_registry,
+                                                                    &mut resource_links,
+                                                                )),
                                                             )
                                                             .await;
                                                         }
@@ -6387,6 +6468,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                     &events_tx,
                                                                     &mut store,
                                                                     clock.unix_ms_i64(),
+                                                                    Some(&mut MetaResourcePush::new(
+                                                                        &ratchet_registry,
+                                                                        &link_registry,
+                                                                        &mut resource_links,
+                                                                    )),
                                                                 )
                                                                 .await;
                                                             }
@@ -6458,6 +6544,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         &mut group_registry,
                                                         &mut blocked_sends,
                                                         background_delivery,
+                                                        Some(&mut MetaResourcePush::new(
+                                                            &ratchet_registry,
+                                                            &link_registry,
+                                                            &mut resource_links,
+                                                        )),
                                                     )
                                                     .await;
                                                 }
@@ -6639,6 +6730,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 &mut blocked_sends,
                                                                 background_delivery,
                                                                 &mut pending_acks,
+                                                                Some(&mut MetaResourcePush::new(
+                                                                    &ratchet_registry,
+                                                                    &link_registry,
+                                                                    &mut resource_links,
+                                                                )),
                                                             )
                                                             .await;
                                                         }
@@ -6772,7 +6868,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             } else {
                                             let relay_pkts =
                                                 prepare_relay_packets(clock, &lxmf, &store, &me);
-                                            let consumed = handle_incoming_group_meta(
+                                            let consumed = handle_incoming_group_meta_pushing(
                                                 clock,
                                                 &events_tx,
                                                 &mut store,
@@ -6782,6 +6878,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 &mut group_registry,
                                                 &lxmf,
                                                 &mut blocked_sends,
+                                                Some(&mut MetaResourcePush::new(
+                                                    &ratchet_registry,
+                                                    &link_registry,
+                                                    &mut resource_links,
+                                                )),
                                             )
                                             .await;
                                             if !consumed {
@@ -7337,7 +7438,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 if let Some(lxmf) = outcome.lxmf {
                                     let relay_pkts =
                                         prepare_relay_packets(clock, &lxmf, &store, &me);
-                                    let consumed = handle_incoming_group_meta(
+                                    let consumed = handle_incoming_group_meta_pushing(
                                         clock,
                                         &events_tx,
                                         &mut store,
@@ -7347,6 +7448,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         &mut group_registry,
                                         &lxmf,
                                         &mut blocked_sends,
+                                        Some(&mut MetaResourcePush::new(
+                                            &ratchet_registry,
+                                            &link_registry,
+                                            &mut resource_links,
+                                        )),
                                     )
                                     .await;
                                     if !consumed {
@@ -12550,6 +12656,8 @@ async fn ingest_secure_app_body<T: Transport>(
     blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     background_delivery: bool,
     pending_acks: &mut Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
+    push: Option<&mut MetaResourcePush<'_>>,
 ) {
     // MSGR-DELIVERY: хэш ровно того подписанного wire'а, который хэшировал
     // отправитель.
@@ -12587,7 +12695,7 @@ async fn ingest_secure_app_body<T: Transport>(
         pending_acks.push((peer_dest, msg_hash));
     }
     let relay_pkts = prepare_relay_packets(clock, &lxmf, store, me);
-    let consumed = handle_incoming_group_meta(
+    let consumed = handle_incoming_group_meta_pushing(
         clock,
         events_tx,
         store,
@@ -12597,6 +12705,7 @@ async fn ingest_secure_app_body<T: Transport>(
         group_registry,
         &lxmf,
         blocked_sends,
+        push,
     )
     .await;
     if !consumed {
@@ -13134,6 +13243,8 @@ async fn replay_held_inbound<T: Transport>(
     group_registry: &mut crate::group_session::GroupRegistry,
     blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     background_delivery: bool,
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
+    mut push: Option<&mut MetaResourcePush<'_>>,
 ) {
     // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь забрана из ОЗУ — снимаем и
     // зеркало. Здесь, а не у двух вызывающих: `take` и снятие зеркала обязаны
@@ -13175,7 +13286,7 @@ async fn replay_held_inbound<T: Transport>(
         }
         parsed += 1;
         let relay_pkts = prepare_relay_packets(clock, &lxmf, store, me);
-        let consumed = handle_incoming_group_meta(
+        let consumed = handle_incoming_group_meta_pushing(
             clock,
             events_tx,
             store,
@@ -13185,6 +13296,7 @@ async fn replay_held_inbound<T: Transport>(
             group_registry,
             &lxmf,
             blocked_sends,
+            push.as_deref_mut(),
         )
         .await;
         if !consumed {
@@ -13228,6 +13340,8 @@ async fn drive_held_inbound<T: Transport>(
     bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     background_delivery: bool,
     now: tokio::time::Instant,
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
+    mut push: Option<&mut MetaResourcePush<'_>>,
 ) {
     // Срок годности — первым: разбирать то, что уже никого не дождётся, смысла
     // нет, а слот освободить надо.
@@ -13263,6 +13377,7 @@ async fn drive_held_inbound<T: Transport>(
                     group_registry,
                     blocked_sends,
                     background_delivery,
+                    push.as_deref_mut(),
                 )
                 .await;
             }
@@ -13404,6 +13519,11 @@ async fn drive_blocked_sends<T: Transport>(
     // четыре десятка вызовов не за что.
     blocked_since: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     now: tokio::time::Instant,
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: выпуск придержанной
+    // меты — тот же `send_opportunistic`, значит и Resource-путь ему доступен
+    // ровно там же. Замер живой сцены (`opportunistic_released=1`) говорит,
+    // что Welcome выпускается именно этим тиком, а не армом бандла.
+    mut push: Option<&mut MetaResourcePush<'_>>,
 ) {
     // Метки заводим до обхода, снимаем — после: ключ, ушедший из очереди на
     // этом же проходе, не должен оставить за собой вечную метку.
@@ -13488,6 +13608,7 @@ async fn drive_blocked_sends<T: Transport>(
                             events_tx,
                             store,
                             now_ms,
+                            push.as_deref_mut(),
                         )
                         .await;
                     }
@@ -13668,6 +13789,127 @@ fn absorb_frag_before_hold(
     }
 }
 
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: всё, что нужно, чтобы
+/// толкнуть негабаритную групповую мету Resource'ом по УЖЕ ПОДНЯТОМУ Link'у.
+///
+/// Три ссылки, а не одна: `ratchet` отвечает на вопрос «есть ли Link к этому
+/// адресату» (`established_link_id` — та же связь, по которой ходит 1-1
+/// доставка `MSGR-DELIVERY`), `links` даёт ключ/роль/RTT сессии, а
+/// `resource_links` — сам передатчик. Структура собирается на месте вызова и
+/// живёт ровно одно выражение, поэтому `&RatchetRegistry` здесь никогда не
+/// встречается рядом с `&mut` того же реестра в соседних аргументах.
+///
+/// Link здесь НЕ поднимается. Это осознанная граница части 2: подъём Link'а
+/// ради меты — отдельная работа (пришлось бы вести LR/LP-ожидание и очередь
+/// отложенных пушей, как у PQ-бандла), а сегментация части 1 остаётся полом,
+/// который работает и без всякого Link'а.
+pub(crate) struct MetaResourcePush<'a> {
+    pub ratchet: &'a RatchetRegistry,
+    pub links: &'a LinkRegistry,
+    pub resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+}
+
+impl<'a> MetaResourcePush<'a> {
+    pub fn new(
+        ratchet: &'a RatchetRegistry,
+        links: &'a LinkRegistry,
+        resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    ) -> Self {
+        Self {
+            ratchet,
+            links,
+            resource_links,
+        }
+    }
+}
+
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: отдать негабаритную
+/// групповую мету Resource'ом поверх уже поднятого Link'а к адресату.
+///
+/// Образец — ответ PQ-бандла (`A3b: PQ-bundle answered via Resource`): тот же
+/// `start_send_untracked` с collision-retry ≤2 и новым `resource_random`, тот
+/// же `DataPacket::new_for_link`, тот же `set_rtt` ДО создания sender'а
+/// (`PKT-F6b`: иначе передача заводится с консервативным `ASSUMED_RTT` и
+/// ретрансмиссии считаются не по той сцене).
+///
+/// Полезная нагрузка — **тот же signed-wire**, что уехал бы одним пакетом:
+/// приёмная сторона у собранного Resource'а уже есть и не меняется ни на
+/// байт (`ingest_link_lxmf` → `handle_incoming_group_meta`), потому что этим
+/// же путём сегодня приезжает обычный LXMF-Resource. Конверт
+/// `min_crypto::encrypt` здесь не нужен и был бы вреден: Link уже шифрует
+/// каждый part'ом (`seal_link`), а второй слой сделал бы склейку неразбираемой
+/// для приёмника.
+///
+/// Почему это не заменяет нарезку: Resource — точка-точка по поднятому Link'у,
+/// а мета обязана уезжать и туда, где Link'а нет (в том числе форвардом через
+/// участника группы). Поэтому `false` здесь — не ошибка, а штатный ответ
+/// «Link'а нет», после которого вызывающий режет по части 1.
+///
+/// Бюджет кадра держится по построению, а не проверкой: части Resource'а
+/// нарезаны по `min_resource::consts::SDU` = [`min_packet::mtu::LINK_MDU`], и
+/// LINK-пакет с такой нагрузкой ровно равен
+/// [`min_packet::mtu::ORIGINATOR_WIRE_MAX`]. Пинит это утверждение
+/// `tests/group_meta_resource_push.rs` — он меряет каждый порождённый кадр, а
+/// не повторяет арифметику.
+async fn push_group_meta_via_resource<T: Transport>(
+    transport: &T,
+    push: &mut MetaResourcePush<'_>,
+    dest_hash: [u8; ADDRESS_LEN],
+    signed_lxmf: &[u8],
+) -> bool {
+    let Some(link_id) = push.ratchet.established_link_id(&dest_hash) else {
+        return false;
+    };
+    // Ключ и роль — одним lookup'ом, как на `PKT-F12-mtu-policy`-пути: AAD
+    // внешнего слоя направленный (anti-reflection), и угаданная роль означала
+    // бы, что пир не откроет ни одной части.
+    let Some((link_key, link_role)) = push
+        .links
+        .derived_key(&link_id)
+        .zip(push.links.get(&link_id).map(|s| s.role))
+    else {
+        return false;
+    };
+    let rctx = push
+        .resource_links
+        .entry(link_id)
+        .or_insert_with(|| ResourceLinkContext::new(link_key, link_id, link_role));
+    rctx.set_rtt(push.links.rtt(&link_id));
+    // Collision-retry ≤2 с новым `resource_random` — тот же инвариант, что у
+    // остальных `start_send`-сайтов (advisor R4a).
+    let mut adv: Option<(u8, Vec<u8>)> = None;
+    for attempt in 0..3 {
+        match rctx.start_send_untracked(signed_lxmf, &random4(), &random4()) {
+            Ok(a) => {
+                adv = Some(a);
+                break;
+            }
+            Err(e) if attempt < 2 => warn!(
+                error = %e, attempt,
+                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: meta start_send collision, retry"
+            ),
+            Err(e) => warn!(
+                error = %e,
+                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: meta start_send failed"
+            ),
+        }
+    }
+    // Не удалось завести передачу — молча возвращаем `false`, и мета уедет
+    // нарезкой. Это ровно тот исход, ради которого нарезка остаётся полом.
+    let Some((ctx, payload)) = adv else {
+        return false;
+    };
+    let pkt = DataPacket::new_for_link(link_id, payload, ctx);
+    transport.broadcast(pkt.to_bytes()).await;
+    info!(
+        dest_hash = %hex::encode(dest_hash),
+        link_id = %hex::encode(link_id),
+        bytes = signed_lxmf.len(),
+        "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: групповая мета ушла Resource'ом \
+         поверх поднятого Link'а"
+    );
+    true
+}
 async fn send_group_meta_segmented<T: Transport>(
     transport: &T,
     me: &PrivateIdentity,
@@ -13813,6 +14055,12 @@ async fn send_opportunistic<T: Transport>(
     // сделала бы future узла не-`Send`.
     store: &mut min_store::Store,
     now_ms: i64,
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: Resource-передатчик
+    // по уже поднятому Link'у, если у сайта он под рукой. `None` — законный
+    // ответ «контекста нет», а не забытый аргумент: у части сайтов (тесты
+    // модуля, пути без Link'ов) его и не может быть, и тогда работает пол
+    // части 1 — нарезка.
+    mut push: Option<&mut MetaResourcePush<'_>>,
 ) -> OpportunisticSend {
     // ANNOUNCE-A5, fail-closed: адресату, известному только по слим-визитке,
     // отправить нельзя ФИЗИЧЕСКИ, а не «нежелательно». `min_crypto::encrypt`
@@ -13909,6 +14157,27 @@ async fn send_opportunistic<T: Transport>(
         // собрать нарезку обратно. Точка выбрана здесь, а не на сайтах
         // сборки меты, ровно потому, что тот же путь проходят выпущенные из
         // очереди придержанные отправки: сайтов сборки 26, а этот один.
+        //
+        // Часть 2 стоит ПЕРЕД частью 1 и только внутри этой ветки: Resource
+        // берётся, когда Link к адресату уже поднят, и тогда вместо N
+        // самостоятельных Data-кадров едет одна передача с proof-of-receipt.
+        // Габаритная мета сюда не заходит вовсе — короткое групповое
+        // сообщение остаётся одним дешёвым пакетом, как было.
+        //
+        // Гейт класса общий с нарезкой (`is_segmentable_group_meta`), и это
+        // не украшение: приёмная сторона у собранного Resource'а отдаёт wire
+        // в `handle_incoming_group_meta`, то есть ровно тому диспетчеру, под
+        // который написан перечень полей. Разъедься гейты — мета уехала бы
+        // Resource'ом туда, где её никто не разберёт.
+        if let Some(p) = push.as_mut() {
+            if min_lxmf::parse(signed_lxmf)
+                .ok()
+                .is_some_and(|m| is_segmentable_group_meta(&m))
+                && push_group_meta_via_resource(transport, p, dest_hash, signed_lxmf).await
+            {
+                return OpportunisticSend::Sent;
+            }
+        }
         if send_group_meta_segmented(transport, me, dest_hash, recipient_pub, signed_lxmf, now_ms)
             .await
             .is_some()

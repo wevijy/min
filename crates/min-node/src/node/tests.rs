@@ -102,6 +102,7 @@ mod queue1_blocked_send_drops {
                 &events_tx,
                 &mut store,
                 0,
+                None,
             )
             .await;
             // Контрольная рука: пока кап не выбран, исход обязан быть `Held`.
@@ -162,6 +163,7 @@ mod queue1_blocked_send_drops {
                 &events_tx,
                 &mut store,
                 0,
+                None,
             )
             .await;
         }
@@ -194,6 +196,7 @@ mod queue1_blocked_send_drops {
                 &events_tx2,
                 &mut store,
                 0,
+                None,
             )
             .await;
         }
@@ -213,6 +216,7 @@ mod queue1_blocked_send_drops {
             &events_tx2,
             &mut store,
             0,
+            None,
         )
         .await;
         assert_eq!(outcome, OpportunisticSend::Dropped);
@@ -247,6 +251,7 @@ mod queue1_blocked_send_drops {
                 &events_tx,
                 &mut store,
                 0,
+                None,
             )
             .await;
         }
@@ -268,6 +273,7 @@ mod queue1_blocked_send_drops {
             0,
             &mut HashMap::new(),
             tokio::time::Instant::now(),
+            None,
         )
         .await;
 
@@ -303,7 +309,8 @@ mod queue1_blocked_send_drops {
                     &mut blocked,
                     &events_tx,
                     &mut store,
-                    0
+                    0,
+                    None,
                 )
                 .await,
                 OpportunisticSend::Held
@@ -326,7 +333,8 @@ mod queue1_blocked_send_drops {
                 &mut blocked,
                 &events_tx,
                 &mut store,
-                0
+                0,
+                None,
             )
             .await,
             OpportunisticSend::Dropped
@@ -348,7 +356,8 @@ mod queue1_blocked_send_drops {
                 &mut blocked,
                 &events_tx,
                 &mut store,
-                0
+                0,
+                None,
             )
             .await,
             OpportunisticSend::Held
@@ -378,6 +387,7 @@ mod queue1_blocked_send_drops {
             0,
             &mut HashMap::new(),
             tokio::time::Instant::now(),
+            None,
         )
         .await;
 
@@ -409,6 +419,7 @@ mod queue1_blocked_send_drops {
                 &events_tx,
                 &mut store,
                 0,
+                None,
             )
             .await;
         }
@@ -451,6 +462,7 @@ mod queue1_blocked_send_drops {
                 0,
                 &mut since,
                 at,
+                None,
             )
             .await;
             assert_eq!(
@@ -472,6 +484,7 @@ mod queue1_blocked_send_drops {
             0,
             &mut since,
             t0 + BLOCKED_SEND_TTL,
+            None,
         )
         .await;
         assert!(blocked.is_empty(), "по сроку годности очередь снята");
@@ -4166,5 +4179,409 @@ mod ratchet_rx_snapshot_is_pointwise {
         let (pt, _dest, _pub) = table_of(4);
         let stranger = PrivateIdentity::generate().public().hash();
         assert!(ratchet_peer_pub_snapshot(&pt, Some(stranger)).is_empty());
+    }
+}
+
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: негабаритная групповая
+/// мета уезжает Resource'ом там, где Link к адресату уже поднят, — и это
+/// снято числом, а не выведено из наличия кода.
+///
+/// Различитель у руки один и тот же на обе стороны развилки: **чему адресован
+/// каждый порождённый кадр**. Нарезка части 1 порождает SINGLE-кадры к адресу
+/// получателя; Resource — LINK-кадры к `link_id`. Поэтому две руки этого
+/// модуля отличаются ровно одним аргументом (`push`), а ожидание у них
+/// зеркальное: с контекстом — ноль SINGLE-кадров, без него — их несколько.
+/// Пара обязательна: одиночная зелёная рука «есть LINK-кадры» была бы верна и
+/// у сцены, где нарезка молча уехала вдобавок.
+///
+/// Замер 2026-09-02 на одном и том же грузе (`mls_commit`, signed-wire
+/// **3148 Б**): Resource — **9 кадров, максимум 475 Б**; нарезка — **16
+/// кадров, максимум 473 Б**. 475 — это ровно `ORIGINATOR_WIRE_MAX`, то есть
+/// Resource-путь садится на потолок без зазора, и запаса на будущий рост
+/// LINK-заголовка у него нет.
+#[cfg(test)]
+mod group_meta_resource_push {
+    use super::*;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_packet::{DataPacket, DataTarget};
+    use std::sync::{Arc, Mutex};
+
+    /// Транспорт-отвод: кадр никуда не едет, но остаётся в списке. Длину не
+    /// режет — рука меряет РАЗМЕР, а не потерю.
+    struct TapTransport {
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+    impl Transport for TapTransport {
+        async fn broadcast(&self, b: Vec<u8>) -> usize {
+            self.sent.lock().expect("mutex").push(b);
+            1
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, b: Vec<u8>) -> usize {
+            self.sent.lock().expect("mutex").push(b);
+            1
+        }
+        async fn send_to(&self, _a: TransportAddr, b: Vec<u8>) -> std::io::Result<()> {
+            self.sent.lock().expect("mutex").push(b);
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    fn ident(name: &str) -> (PrivateIdentity, [u8; ADDRESS_LEN], [u8; 32]) {
+        let pid = PrivateIdentity::generate();
+        let dest = Destination::single_input(&pid.public(), name, &["delivery"])
+            .expect("dest")
+            .hash;
+        let pub32 = pid.public().sign_pub_bytes();
+        (pid, dest, pub32)
+    }
+
+    /// Полный MLS-handshake ровно до состояния `Established` у ОТПРАВИТЕЛЯ:
+    /// именно его читает `RatchetRegistry::established_link_id`, то есть
+    /// именно он и есть «Link к адресату поднят» в терминах узла. Сцена
+    /// собирается настоящим handshake'ом, а не вставкой записи в реестр:
+    /// подделанная запись сказала бы «да» и тогда, когда у узла её быть не
+    /// может.
+    #[allow(clippy::too_many_arguments)]
+    fn established_sender(
+        alice_pid: &PrivateIdentity,
+        alice_dest: [u8; ADDRESS_LEN],
+        alice_pub: [u8; 32],
+        bob_pid: &PrivateIdentity,
+        bob_dest: [u8; ADDRESS_LEN],
+        bob_pub: [u8; 32],
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+    ) -> RatchetRegistry {
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_a = min_store::Store::open_in_memory().expect("store-a");
+        let mut store_b = min_store::Store::open_in_memory().expect("store-b");
+
+        alice.start_initiator(bob_dest, alice_pid).expect("start");
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .expect("on_link_established");
+        let RatchetAction::SendOnLink {
+            wrapper_flags,
+            plain: bundle_req,
+            ..
+        } = &acts[0]
+        else {
+            panic!("ожидался SendOnLink(BUNDLE_REQUEST)")
+        };
+        let wire = wrap_for_ratchet(
+            bundle_req,
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            *wrapper_flags,
+            &link_key,
+        );
+        let alice_lookup = |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> {
+            (*dh == alice_dest).then_some(alice_pub)
+        };
+        let bob_acts = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .expect("bob BUNDLE_REQUEST");
+        let RatchetAction::SendOnLink {
+            wrapper_flags: rf,
+            plain: response_kp,
+            ..
+        } = &bob_acts[0]
+        else {
+            panic!("ожидался SendOnLink(RESPONSE_AND_KP)")
+        };
+        let wire_response = wrap_for_ratchet(
+            response_kp,
+            &link_id,
+            min_crypto::LINK_DIR_RESPONDER,
+            *rf,
+            &link_key,
+        );
+        let bob_lookup =
+            |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> { (*dh == bob_dest).then_some(bob_pub) };
+        let alice_acts = alice
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &wire_response,
+                alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
+            .expect("alice RESPONSE_AND_KP");
+        assert!(
+            alice_acts
+                .iter()
+                .any(|a| matches!(a, RatchetAction::Established { .. })),
+            "предусловие сцены не исполнено: handshake не дошёл до Established"
+        );
+        assert_eq!(
+            alice.established_link_id(&bob_dest),
+            Some(link_id),
+            "предусловие сцены: узел обязан видеть Link к адресату"
+        );
+        alice
+    }
+
+    /// Живая сессия Link'а под тем же ключом: из неё Resource-путь берёт
+    /// ключ, роль и RTT.
+    fn link_session(link_id: [u8; 16], link_key: [u8; 64]) -> LinkRegistry {
+        let mut reg = LinkRegistry::new();
+        let now = std::time::Instant::now();
+        let evicted = reg.insert(crate::link_state::LinkSession {
+            link_id,
+            derived_key: Zeroizing::new(link_key),
+            role: crate::link_state::LinkRole::Initiator,
+            target_kind: crate::link_state::LinkTargetKind::Delivery,
+            state: crate::link_state::LinkState::Active,
+            activated_at: now,
+            last_inbound: now,
+            last_keepalive_sent: None,
+            verified_identity: None,
+            rtt: Some(0.05),
+            responder_lp_wire: None,
+        });
+        assert!(evicted.is_none(), "первая сессия никого не вытесняет");
+        reg
+    }
+
+    /// Групповая мета заведомо за бюджетом одного кадра: `mls_commit` на
+    /// 3000 Б. Число выбрано не «покрупнее», а под гейт: оно ниже
+    /// `MAX_COMMIT_BYTES` (иначе поле вырезалось бы молча) и выше
+    /// `ORIGINATOR_WIRE_MAX`, то есть ветка превышения ОБЯЗАНА исполниться.
+    fn oversize_group_meta(me: &PrivateIdentity, dest: [u8; ADDRESS_LEN]) -> Vec<u8> {
+        // Начинка НЕсжимаемая, и это не украшение: `min-resource` жмёт груз
+        // перед нарезкой, и повторяющийся байт схлопывал бы 3000 Б в одну
+        // часть — рука отчиталась бы «Resource уложился в бюджет», ни разу
+        // не пройдя многочастную ветку. Замер до правки: `frames=2`,
+        // `max=285`. Генератор детерминированный: сцена обязана быть одной и
+        // той же от прогона к прогону.
+        let commit: Vec<u8> = (0..3000u32)
+            .map(|i| {
+                let mut x = i.wrapping_mul(2_654_435_761);
+                x ^= x >> 13;
+                x = x.wrapping_mul(1_274_126_177);
+                (x >> 24) as u8
+            })
+            .collect();
+        assert!((commit.len() as u64) < min_lxmf::MAX_COMMIT_BYTES);
+        let wire = min_lxmf::build_mls_commit(me, dest, 1.0, &commit);
+        let parsed = min_lxmf::parse(&wire).expect("собранная мета обязана парситься");
+        assert!(
+            is_segmentable_group_meta(&parsed),
+            "предусловие сцены: без этого гейта не исполнится ни одна из двух веток"
+        );
+        wire
+    }
+
+    /// Кадр разобрать и сказать, кому он адресован. `None` — это не Data
+    /// (в этих сценах не встречается, но молчаливое «не Single» было бы
+    /// ложью в пользу лечения).
+    fn target_of(frame: &[u8]) -> DataTarget {
+        DataPacket::from_bytes(frame)
+            .expect("каждый кадр этих сцен — Data")
+            .target
+    }
+
+    /// Рука с контекстом: Link поднят ⇒ мета уезжает Resource'ом, ни одного
+    /// SINGLE-кадра не порождено, и КАЖДЫЙ кадр обеих сторон передачи влезает
+    /// в бюджет originator'а.
+    ///
+    /// Справка об исполнении здесь двойная и обе половины обязательны:
+    /// приёмник СОБРАЛ ровно тот байтовый wire, который отправляли (значит
+    /// путь пройден целиком, а не оборвался на объявлении), и число
+    /// измеренных кадров больше одного (значит мерили не только ADV).
+    #[tokio::test]
+    async fn oversize_meta_goes_by_resource_when_a_link_is_up() {
+        let (alice_pid, alice_dest, alice_pub) = ident("lxmf");
+        let (bob_pid, bob_dest, bob_pub) = ident("lxmf");
+        let link_id = [0x3Cu8; 16];
+        let link_key = [0x7Eu8; 64];
+
+        let ratchet = established_sender(
+            &alice_pid, alice_dest, alice_pub, &bob_pid, bob_dest, bob_pub, link_id, link_key,
+        );
+        let links = link_session(link_id, link_key);
+        let mut resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
+            HashMap::new();
+
+        let bob_public = bob_pid.public();
+        assert!(
+            bob_public.is_pq_bound(),
+            "предусловие сцены: непривязанный адресат ушёл бы в очередь придержанных"
+        );
+        let wire = oversize_group_meta(&alice_pid, bob_dest);
+        assert!(
+            wire.len() > min_packet::mtu::ORIGINATOR_WIRE_MAX,
+            "предусловие сцены: мета обязана быть за бюджетом"
+        );
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = TapTransport {
+            sent: Arc::clone(&sent),
+        };
+        let mut store = min_store::Store::open_in_memory().expect("store");
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+
+        let outcome = send_opportunistic(
+            &transport,
+            &alice_pid,
+            bob_dest,
+            &bob_public,
+            &wire,
+            &mut blocked,
+            &None,
+            &mut store,
+            0,
+            Some(&mut MetaResourcePush::new(
+                &ratchet,
+                &links,
+                &mut resource_links,
+            )),
+        )
+        .await;
+        assert_eq!(outcome, OpportunisticSend::Sent);
+
+        // Догоняем передачу до конца тем же способом, каким её гоняет
+        // `node_loop`: ответы приёмника заворачиваем в `new_for_link`, кадры
+        // считаем по дороге. Без этого рука померила бы один ADV и объявила
+        // бюджет соблюдённым, ничего не зная о частях.
+        let mut rx =
+            ResourceLinkContext::new(link_key, link_id, crate::events::LinkRole::Responder);
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        let mut assembled: Option<Vec<u8>> = None;
+        let mut pending: Vec<Vec<u8>> = std::mem::take(&mut *sent.lock().expect("mutex"));
+        for _round in 0..64 {
+            if pending.is_empty() {
+                break;
+            }
+            let mut next: Vec<Vec<u8>> = Vec::new();
+            for frame in pending.drain(..) {
+                frames.push(frame.clone());
+                let pkt = DataPacket::from_bytes(&frame).expect("Data");
+                let out = rx.on_link_packet(pkt.context, &pkt.encrypted_token, 1.0);
+                if let Some(done) = out.completed_lxmf {
+                    assembled = Some(done);
+                }
+                for (ctx, payload) in out.sends {
+                    let back = DataPacket::new_for_link(link_id, payload, ctx);
+                    let tx_ctx = resource_links
+                        .get_mut(&link_id)
+                        .expect("контекст отправителя");
+                    let fwd = tx_ctx.on_link_packet(back.context, &back.encrypted_token, 1.0);
+                    for (c, p) in fwd.sends {
+                        next.push(DataPacket::new_for_link(link_id, p, c).to_bytes());
+                    }
+                }
+            }
+            pending = next;
+        }
+
+        assert_eq!(
+            assembled.as_deref(),
+            Some(&wire[..]),
+            "справка об исполнении: приёмник обязан собрать ровно отправленный wire"
+        );
+        // Порог не «больше одного»: у однокадровой передачи бюджет частей не
+        // измерялся бы вовсе. Замер этой сцены — 9 кадров при wire 3148 Б.
+        assert!(
+            frames.len() >= 4,
+            "справка об исполнении: частей почти не было (кадров {}) — груз              сжался, и многочастная ветка не пройдена",
+            frames.len()
+        );
+        let singles = frames
+            .iter()
+            .filter(|f| matches!(target_of(f), DataTarget::Single(_)))
+            .count();
+        assert_eq!(
+            singles, 0,
+            "нарезка исполнилась ВДОБАВОК к Resource'у — мета уехала дважды"
+        );
+        let over = frames
+            .iter()
+            .filter(|f| f.len() > min_packet::mtu::ORIGINATOR_WIRE_MAX)
+            .count();
+        assert_eq!(
+            over,
+            0,
+            "кадров за бюджетом {}: {} из {} (максимум {} Б)",
+            min_packet::mtu::ORIGINATOR_WIRE_MAX,
+            over,
+            frames.len(),
+            frames.iter().map(|f| f.len()).max().unwrap_or(0),
+        );
+    }
+
+    /// Контрфактная рука: тот же самый вызов с ВЫКЛЮЧЕННЫМ Resource-контекстом
+    /// (`push = None`). Пол части 1 обязан остаться на месте — мета уезжает
+    /// нарезкой SINGLE-кадров, и ни один из них не за бюджетом.
+    ///
+    /// Без этой руки зелёная соседка означала бы лишь «что-то уехало»: она не
+    /// отличила бы лечение от подмены одного пути другим.
+    #[tokio::test]
+    async fn without_a_link_the_same_meta_still_goes_segmented() {
+        let (alice_pid, _alice_dest, _alice_pub) = ident("lxmf");
+        let (bob_pid, bob_dest, _bob_pub) = ident("lxmf");
+        let bob_public = bob_pid.public();
+        let wire = oversize_group_meta(&alice_pid, bob_dest);
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = TapTransport {
+            sent: Arc::clone(&sent),
+        };
+        let mut store = min_store::Store::open_in_memory().expect("store");
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+
+        let outcome = send_opportunistic(
+            &transport,
+            &alice_pid,
+            bob_dest,
+            &bob_public,
+            &wire,
+            &mut blocked,
+            &None,
+            &mut store,
+            0,
+            None,
+        )
+        .await;
+        assert_eq!(outcome, OpportunisticSend::Sent);
+
+        let frames = sent.lock().expect("mutex").clone();
+        // Замер этой сцены — 16 кадров при wire 3148 Б и чанке
+        // `GROUP_META_FRAG_CHUNK_BYTES`.
+        assert!(
+            frames.len() >= 4,
+            "справка об исполнении: нарезка обязана дать несколько кадров, дала {}",
+            frames.len()
+        );
+        let links = frames
+            .iter()
+            .filter(|f| matches!(target_of(f), DataTarget::Link(_)))
+            .count();
+        assert_eq!(
+            links, 0,
+            "Link'а нет — LINK-адресованных кадров быть не может"
+        );
+        let over = frames
+            .iter()
+            .filter(|f| f.len() > min_packet::mtu::ORIGINATOR_WIRE_MAX)
+            .count();
+        assert_eq!(
+            over, 0,
+            "нарезка обязана держаться под бюджетом originator'а"
+        );
     }
 }

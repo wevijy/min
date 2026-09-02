@@ -34,6 +34,13 @@ pub(super) async fn handle_command<T: Transport>(
     pq_link_state: &mut crate::pq_link::PqLinkState,
     // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
     blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: реестр Link'ов и
+    // Resource-передатчики. Нужны здесь потому, что негабаритная групповая
+    // мета рождается и на командном пути (Commit смены роли, снятие
+    // участника), а Resource берётся ровно там, где Link к адресату уже
+    // поднят.
+    link_registry: &LinkRegistry,
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
 ) {
     match cmd {
         NodeCommand::SendLxmf {
@@ -810,6 +817,11 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 store,
                 clock.unix_ms_i64(),
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
             )
             .await;
             tracing::debug!(
@@ -898,6 +910,11 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 store,
                 clock.unix_ms_i64(),
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
             )
             .await;
             tracing::debug!(
@@ -933,6 +950,11 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 store,
                 clock.unix_ms_i64(),
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
             )
             .await;
             tracing::debug!(
@@ -977,6 +999,11 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 store,
                 clock.unix_ms_i64(),
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
             )
             .await;
             tracing::debug!(
@@ -1016,6 +1043,11 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 store,
                 clock.unix_ms_i64(),
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
             )
             .await;
             tracing::debug!(
@@ -1050,6 +1082,11 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 store,
                 clock.unix_ms_i64(),
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
             )
             .await;
             tracing::debug!(
@@ -1143,6 +1180,11 @@ pub(super) async fn handle_command<T: Transport>(
                         events_tx,
                         store,
                         clock.unix_ms_i64(),
+                        Some(&mut MetaResourcePush::new(
+                            &*ratchet_registry,
+                            link_registry,
+                            &mut *resource_links,
+                        )),
                     )
                     .await;
                     tracing::debug!(
@@ -1235,6 +1277,11 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     store,
                     clock.unix_ms_i64(),
+                    Some(&mut MetaResourcePush::new(
+                        &*ratchet_registry,
+                        link_registry,
+                        &mut *resource_links,
+                    )),
                 )
                 .await;
                 tracing::debug!(
@@ -1301,6 +1348,11 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     store,
                     clock.unix_ms_i64(),
+                    Some(&mut MetaResourcePush::new(
+                        &*ratchet_registry,
+                        link_registry,
+                        &mut *resource_links,
+                    )),
                 )
                 .await;
                 tracing::debug!(
@@ -1431,6 +1483,11 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     store,
                     clock.unix_ms_i64(),
+                    Some(&mut MetaResourcePush::new(
+                        &*ratchet_registry,
+                        link_registry,
+                        &mut *resource_links,
+                    )),
                 )
                 .await;
                 match outcome {
@@ -1575,6 +1632,11 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 store,
                 clock.unix_ms_i64(),
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
             )
             .await;
             tracing::debug!(
@@ -1645,6 +1707,11 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     store,
                     clock.unix_ms_i64(),
+                    Some(&mut MetaResourcePush::new(
+                        &*ratchet_registry,
+                        link_registry,
+                        &mut *resource_links,
+                    )),
                 )
                 .await;
                 tracing::debug!(
@@ -1689,6 +1756,11 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     store,
                     clock.unix_ms_i64(),
+                    Some(&mut MetaResourcePush::new(
+                        &*ratchet_registry,
+                        link_registry,
+                        &mut *resource_links,
+                    )),
                 )
                 .await;
                 tracing::debug!(
@@ -1755,6 +1827,11 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     store,
                     clock.unix_ms_i64(),
+                    Some(&mut MetaResourcePush::new(
+                        &*ratchet_registry,
+                        link_registry,
+                        &mut *resource_links,
+                    )),
                 )
                 .await;
                 tracing::debug!(
@@ -1782,6 +1859,11 @@ pub(super) async fn handle_command<T: Transport>(
                 store,
                 events_tx,
                 blocked_sends,
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
             )
             .await;
         }
@@ -1802,6 +1884,11 @@ pub(super) async fn handle_command<T: Transport>(
                 store,
                 events_tx,
                 blocked_sends,
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
             )
             .await;
         }
@@ -1857,6 +1944,11 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 store,
                 clock.unix_ms_i64(),
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
             )
             .await;
             // GROUP-ROLES S6b: TOFU-pin. Запоминаем inviter как доверенного
@@ -1949,6 +2041,11 @@ pub(super) async fn handle_command<T: Transport>(
                             events_tx,
                             store,
                             clock.unix_ms_i64(),
+                            Some(&mut MetaResourcePush::new(
+                                &*ratchet_registry,
+                                link_registry,
+                                &mut *resource_links,
+                            )),
                         )
                         .await;
                         tracing::debug!(
@@ -2042,6 +2139,8 @@ async fn dispatch_member_block<T: Transport>(
     events_tx: &Option<EventSink>,
     // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
     blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
+    mut push: Option<&mut MetaResourcePush<'_>>,
 ) {
     let actor_dest = lxmf_dest_hash_of(&me.public());
     let actor_identity = me.public().hash();
@@ -2126,6 +2225,7 @@ async fn dispatch_member_block<T: Transport>(
             events_tx,
             store,
             clock.unix_ms_i64(),
+            push.as_deref_mut(),
         )
         .await;
         tracing::debug!(
