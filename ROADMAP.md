@@ -3,8 +3,8 @@
 Русская версия: [ROADMAP.ru.md](ROADMAP.ru.md)
 
 > **This file says where the project is going and why.** It is *not* a task
-> tracker: the single source of truth for what is open is `CONTINUITY.md` →
-> §Open backlog. Closed work lives in the git log.
+> tracker: the single source of truth for what is open is GitHub Issues.
+> Closed work lives in the git log.
 
 ## Vision
 
@@ -29,9 +29,9 @@ remains before v1 is not more features, and it is no longer a defect list.**
 Every blocking line is closed or accepted; what is left is the human
 acceptance run on real hardware, plus the final UI pass held back on purpose.
 
-`CONTINUITY.md` → §Open backlog now carries a milestone label on every line
-(`→v0.1` / `→v0.2` / `→v0.3` / `→v1.0` / `→post-v1`), so the split below can be
-checked against it name by name instead of inferred.
+Internally, every open line carries a milestone label (`→v0.1` / `→v0.2` /
+`→v0.3` / `→v1.0` / `→post-v1`), so the split below is checked against the
+backlog name by name instead of inferred.
 
 There is no git remote and no public repository yet, and that is a decision
 rather than an omission: the project goes public when its basic quality is

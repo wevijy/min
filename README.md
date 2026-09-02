@@ -108,7 +108,7 @@ cargo run -p min-cli -- run --auto            # auto-detect a local interface
 | | |
 |---|---|
 | Where the project is going | `ROADMAP.md` |
-| Open task list (single source of truth) | `CONTINUITY.md` → §Open backlog |
+| Open task list (single source of truth) | GitHub Issues, once this repository is published |
 | Protocol and wire constants | `docs/protocol-stack.md` |
 | Path of a message: queues, ticks, silent losses | `docs/data-path.md` |
 | Reliability per packet type | `docs/packet-reliability-matrix.md` |
@@ -122,10 +122,10 @@ cargo run -p min-cli -- run --auto            # auto-detect a local interface
 Min has not been audited. The threat model that guided the design is in
 `docs/threat-model-and-defense-layers.md`, and the honest limits — what is
 protected, what is merely obscured, and what is visible to a network observer —
-are stated there rather than glossed over. Notable open items are tracked in
-`CONTINUITY.md`; for example, a relay can tell group traffic from one-to-one
-traffic by the frame class in byte `[0]` — without key material and without
-measuring a length.
+are stated there rather than glossed over. Notable open items are tracked as
+GitHub issues once this repository is published; for example, a relay can
+tell group traffic from one-to-one traffic by the frame class in byte `[0]` —
+without key material and without measuring a length.
 
 To report a vulnerability, see `SECURITY.md`.
 

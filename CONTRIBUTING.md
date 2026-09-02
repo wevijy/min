@@ -5,9 +5,9 @@
 ## Before you write code
 
 Min is pre-release and moves fast. The **single source of truth for what is
-open** is `CONTINUITY.md` → §Open backlog — not the issue tracker, not
-`ROADMAP.md`, and not the git log. If you plan to work on something, check
-there first and say so in an issue, so two people do not fix the same thing.
+open** is GitHub Issues — not `ROADMAP.md`, and not the git log. If you plan
+to work on something, check there first and say so, so two people do not fix
+the same thing.
 
 `ROADMAP.md` says where the project is heading and why. `docs/` explains how
 things work; `docs/archive/` is history and is explicitly **not** current.
