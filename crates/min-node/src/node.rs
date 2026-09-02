@@ -2967,7 +2967,7 @@ async fn relay_packet<T: Transport>(
         IncomingPacket::Data(d) => {
             // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: `None` у
             // `prepare_relayed_data` имеет РОВНО ОДНУ причину — `hops >=
-            // MAX_HOPS` (`relay.rs:604`). Считаем здесь, а не внутри функции:
+            // MAX_HOPS` (`relay.rs:702`). Считаем здесь, а не внутри функции:
             // она чистая, и это её единственный боевой вызывающий (второй —
             // `#[test]` в `relay.rs`). Появится второй боевой — счётчик
             // придётся переносить внутрь, иначе он начнёт занижать.
