@@ -113,9 +113,8 @@ cargo run -p min-cli -- run --auto            # auto-detect a local interface
 | Path of a message: queues, ticks, silent losses | `docs/data-path.md` |
 | Reliability per packet type | `docs/packet-reliability-matrix.md` |
 | Threat model and defense layers | `docs/threat-model-and-defense-layers.md` |
-| Function-by-function diff against python-rns | `docs/rns-diff/` |
 | Known field bugs | `docs/known-issues.md` |
-| Historical and superseded design docs | `docs/archive/` |
+| How the network works, bottom up | `docs/network-walkthrough.md` |
 
 ## Security
 

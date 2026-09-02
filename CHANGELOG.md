@@ -35,7 +35,6 @@ user or a packager would care about.
 - Backup passphrase policy tightened from an OR-gate to an AND-gate.
 - Local profile photos are stored as bytes rather than a content URI, which
   also fixed the photo being lost on restart.
-- `CONTINUITY.md` compressed from 6479 lines to about 560.
 
 ### Fixed
 - Cold-start stall under packet loss: a ~19-second window in which every send

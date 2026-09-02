@@ -10,7 +10,8 @@ to work on something, check there first and say so, so two people do not fix
 the same thing.
 
 `ROADMAP.md` says where the project is heading and why. `docs/` explains how
-things work; `docs/archive/` is history and is explicitly **not** current.
+things work. Some documents there carry a banner marking part of their content
+as superseded — read the banner first; it names what replaced the claim.
 
 ## The gate
 

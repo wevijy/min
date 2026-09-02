@@ -113,9 +113,8 @@ cargo run -p min-cli -- run --auto            # автовыбор локаль�
 | Путь сообщения: очереди, тики, тихие потери | `docs/data-path.md` |
 | Надёжность по каждому типу пакета | `docs/packet-reliability-matrix.md` |
 | Модель угроз и слои защиты | `docs/threat-model-and-defense-layers.md` |
-| Пофункциональная сверка с python-rns | `docs/rns-diff/` |
 | Полевые баги | `docs/known-issues.md` |
-| Исторические и отменённые дизайн-доки | `docs/archive/` |
+| Как работает сеть, снизу вверх | `docs/network-walkthrough.md` |
 
 ## Безопасность
 

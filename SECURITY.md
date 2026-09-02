@@ -4,27 +4,22 @@
 
 **Do not open a public issue for a security problem.**
 
-> ⚠️ **There is no reporting channel yet.** Min has not been released, and
-> this repository has no remote (`git remote -v` → empty), so it cannot be
-> reached from outside. An earlier version of this section pointed at “the
-> address in the repository's commit history” — that history is anonymised and
-> carries exactly one address, a placeholder nobody reads. Do not use it.
->
-> Choosing a channel that exists is a precondition of publication, tracked
-> internally as `SECURITY-MD-REPORT-CHANNEL-ABSENT`. Until it is chosen, this
-> section promises nothing.
+Use **GitHub's private vulnerability reporting**: the **Security** tab of this
+repository → **Report a vulnerability**. The report is visible only to the
+maintainers. That is the channel — there is no security mailing address, and
+none is planned.
 
-Once this repository is published, this section will name a channel that
-actually exists, and GitHub's private vulnerability reporting (Security →
-Report a vulnerability) will be enabled alongside it.
+> ⚠️ **The channel opens together with the repository.** Min has not been
+> released and the repository is not public yet, so until publication there is
+> nowhere to send a report. Private vulnerability reporting is switched on as
+> part of publishing, not after it.
 
-Please include: what you found, how to reproduce it, which commit you tested,
+Please include: what you found, how to reproduce it, which version you tested,
 and what an attacker gains. A proof of concept helps more than a description.
 
-Once a channel exists, the targets are an acknowledgement within **7 days** and
-an assessment within **30 days**. Min is a small pre-release project maintained
-in spare time; these are honest targets, not an SLA — and they start counting
-only when there is somewhere to send a report.
+The targets are an acknowledgement within **7 days** and an assessment within
+**30 days**. Min is a small pre-release project maintained in spare time; these
+are honest targets, not an SLA.
 
 ## Scope
 
@@ -78,18 +73,17 @@ None yet. There has been no release; only `main` is maintained.
 
 **Не открывайте публичный issue по проблеме безопасности.**
 
-> ⚠️ **Канала сообщения об уязвимости пока нет.** Релиза не было, у
-> репозитория нет remote'а (`git remote -v` → пусто), снаружи до него не
-> дотянуться. Прежняя редакция отправляла «по адресу из истории
-> коммитов» — история обезличена и несёт ровно один адрес-заглушку,
-> который никто не читает. Пользоваться им не надо.
->
-> Выбор существующего канала — предусловие публикации, отслеживается
-> внутри как строка `SECURITY-MD-REPORT-CHANNEL-ABSENT`.
+Пользуйтесь **приватным каналом GitHub**: вкладка **Security** этого
+репозитория → **Report a vulnerability**. Отчёт видят только мейнтейнеры. Это
+и есть канал: почтового адреса для сообщений об уязвимостях нет и не
+планируется.
 
-Когда канал появится, укажите, что нашли, как воспроизвести, на каком
-коммите проверяли и что получает атакующий. Ответ — в течение 7 дней,
-оценка — в течение 30; сроки считаются с момента, когда есть куда писать.
+> ⚠️ **Канал открывается вместе с репозиторием.** Релиза не было, репозиторий
+> ещё не публичный, и до публикации отправить отчёт некуда. Приватные
+> сообщения об уязвимостях включаются как часть выкатки, а не после неё.
+
+Укажите, что нашли, как воспроизвести, на какой версии проверяли и что
+получает атакующий. Ответ — в течение 7 дней, оценка — в течение 30.
 
 Min **не проходил аудит**, и часть слабостей уже известна и отслеживается —
 см. список выше; полный список будет отслеживаться как GitHub issues после
