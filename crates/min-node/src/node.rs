@@ -1496,22 +1496,25 @@ async fn dispatch_group_meta_fields<T: Transport>(
     // `min:mls_welcome` к target_dest_hash (HIT-only). Failure'ы
     // (peek malformed / not member / no path к target) — silent drop.
     //
-    // SEC-1 P1 owner-proxy v1 (closes `[SEC-1-P1-welcome-relay-records-
-    // relayer]`): relayer rewrap'ит welcome через
-    // `build_mls_welcome_with_owner_override(... owner=<owner_dest_hash>)`,
-    // вытащив owner'а из своей собственной GroupEntry. Receiver
-    // (`handle_welcome` в (3)) предпочтёт override перед relayer'ом —
-    // final recipient записывает реального owner'а группы.
+    // `[SEC-1-P1-welcome-relay-records-relayer]` закрыт: relayer переносит
+    // **owner-anchor** (`welcome_owner_sig`) неизменным, и получатель
+    // выводит владельца из подписанного pubkey'я, а не из отправителя.
+    // Unsigned `mls_welcome_owner_override` источником доверия больше не
+    // является — он едет подсказкой и на приёме для anchor-пути игнорируется.
     //
-    // Legacy fallback: если getter возвращает `None` (V1/V2 entry без
-    // owner_dest_hash), шлём без override'а — receiver откатится на
-    // `source_hash` (= relayer), это **прежнее** поведение carry, не хуже
-    // baseline'а.
+    // ⚠️ Прежний текст этого блока протух и снят целиком, а не поправлен
+    // по частям: подпись владельца, стоявшая тут как `TODO P1` («v1 = proxy
+    // без подписи»), легла в `GROUP-ROLES S5 / S8c`, а описанный рядом
+    // «legacy fallback: нет override ⇒ receiver откатится на source_hash»
+    // отменён в `SEC-1-P1b` — Welcome без anchor'а теперь отбрасывается
+    // целиком (`accept_welcome`, fail-closed).
     //
-    // TODO P1: подпись owner'а над `(group_id || welcome_bytes_hash)` —
-    // full SEC-1 closure. v1 = proxy без подписи: compromised-relayer
-    // может подменить owner'а, но это та же доверительная модель что и
-    // pre-fix (relayer уже был trusted-neighbor через am_member_of).
+    // Подмену anchor'а закрывает НЕ переносчик: `welcome_bytes` лежат у
+    // любого relayer'а, и подписать их своим ключом может кто угодно.
+    // Ловит её сверка pubkey'я с создателем группы (leaf 0) внутри
+    // MLS-состояния — замер в `tests/welcome_anchor_substitution_by_member.rs`
+    // (рядовой участник переподписывает якорь → новичок не вступает,
+    // отказ приходит именно из сверки leaf 0).
     if let Some(ref relay) = lxmf.welcome_relay {
         let target = relay.target_dest_hash;
         // GROUP-BURST-SORTS-RECIPIENTS: target = мы ⇒ это НАШ Welcome, просто
@@ -1576,6 +1579,24 @@ async fn dispatch_group_meta_fields<T: Transport>(
             );
             return true;
         };
+        // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 3 закрыта решением
+        // автора 2026-09-02: **пересылать чужой Welcome может любой участник**,
+        // роль здесь не читается намеренно.
+        //
+        // Сужение до владельца/админов было написано и снято, а не «не дошли
+        // руки». Оно не покупает авторизации: рядовой участник, переподписавший
+        // owner-anchor своим ключом, новичка в группу НЕ вводит — подмену ловит
+        // сверка pubkey'я с создателем группы (leaf 0), независимо от того, кто
+        // был переносчиком (`tests/welcome_anchor_substitution_by_member.rs`).
+        // Купило бы оно только метаданные (меньше узлов знает, что X зовут в
+        // группу G), а стоило — до 0.444 вступлений на цепочке из 6 узлов при
+        // 2% потерь на хоп (замер на `min-sim`, `examples/welcome_relay_cost.rs`).
+        //
+        // ⚠️ Не путать с ПРИГЛАСИТЬ: право добавить участника ролевое и живёт
+        // не здесь, а у каждого получателя в `apply_commit_gated`
+        // (`can(actor_role, Invite, ...)`). Переносчик Commit'а не создаёт.
+        // Если сужение когда-нибудь вернут — это решение про метаданные, а не
+        // про доступ, и цену ему мерить той же рукой.
         let signed_lxmf = match owner_override {
             Some(owner) => min_lxmf::build_mls_welcome_owner_proxy_anchored(
                 me,
