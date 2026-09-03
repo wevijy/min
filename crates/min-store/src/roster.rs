@@ -29,6 +29,12 @@ pub struct RosterPostRow {
     pub content: Vec<u8>,
     pub lxmf_timestamp_f64: f64,
     pub received_at_ms: i64,
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: не-`None` ⇒ пост написан
+    /// при выключенных транспортах и в сеть ещё не уходил. Значение —
+    /// идентификатор самой ждущей строки, по которому startup-drain снимает
+    /// пометку. `None` ⇒ обычный пост (принятый от автора либо уже
+    /// разосланный).
+    pub pending_send_id: Option<String>,
 }
 
 /// Что может делать roster: канал (broadcast) vs группа (peer-to-peer).
@@ -425,37 +431,126 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        let mut stmt = self.conn.prepare(
-            "SELECT id, source_hash, content, lxmf_timestamp_f64, received_at_ms \
+        let mut out = self.roster_posts_query(
+            "SELECT id, roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms, \
+                    pending_send_id \
              FROM roster_posts WHERE roster_id = ?1 \
              ORDER BY lxmf_timestamp_f64 DESC LIMIT ?2",
+            params![&roster_id[..], limit as i64],
         )?;
+        // ORDER BY DESC + LIMIT даёт N последних; разворот в ASC для UI.
+        out.reverse();
+        Ok(out)
+    }
+
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: посты, написанные при
+    /// выключенных транспортах и ещё не ушедшие в сеть — по всем roster'ам
+    /// сразу. Разбирает их startup-drain на стороне FFI.
+    ///
+    /// Порядок — по возрастанию `lxmf_timestamp_f64`: посты уедут в том
+    /// порядке, в каком их писали.
+    pub fn roster_posts_list_pending(&self, limit: usize) -> Result<Vec<RosterPostRow>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        self.roster_posts_query(
+            "SELECT id, roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms, \
+                    pending_send_id \
+             FROM roster_posts WHERE pending_send_id IS NOT NULL \
+             ORDER BY lxmf_timestamp_f64 ASC, id ASC LIMIT ?1",
+            params![limit as i64],
+        )
+    }
+
+    /// Общий разбор выборки `roster_posts` (колонки в порядке SELECT'а выше).
+    fn roster_posts_query(
+        &self,
+        sql: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<Vec<RosterPostRow>> {
+        let mut stmt = self.conn.prepare(sql)?;
         let dek_ref = self.dek.as_deref();
         let rows = stmt
-            .query_map(params![&roster_id[..], limit as i64], |r| {
+            .query_map(args, |r| {
                 let id: i64 = r.get(0)?;
-                let sh: Vec<u8> = r.get(1)?;
-                let sealed: Vec<u8> = r.get(2)?;
-                let ts: f64 = r.get(3)?;
-                let ra: i64 = r.get(4)?;
-                Ok((id, sh, sealed, ts, ra))
+                let rid: Vec<u8> = r.get(1)?;
+                let sh: Vec<u8> = r.get(2)?;
+                let sealed: Vec<u8> = r.get(3)?;
+                let ts: f64 = r.get(4)?;
+                let ra: i64 = r.get(5)?;
+                let pending: Option<String> = r.get(6)?;
+                Ok((id, rid, sh, sealed, ts, ra, pending))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut out = Vec::with_capacity(rows.len());
-        for (id, sh, sealed, ts, ra) in rows {
+        for (id, rid, sh, sealed, ts, ra, pending) in rows {
             let (plain, _) = open_with(dek_ref, &sealed)?;
             out.push(RosterPostRow {
                 id,
-                roster_id: *roster_id,
+                roster_id: bytes_to_roster_id(&rid)?,
                 source_hash: bytes_to_address(&sh)?,
                 content: plain,
                 lxmf_timestamp_f64: ts,
                 received_at_ms: ra,
+                pending_send_id: pending,
             });
         }
-        // ORDER BY DESC + LIMIT даёт N последних; разворот в ASC для UI.
-        out.reverse();
         Ok(out)
+    }
+
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: положить свой пост, который
+    /// ещё не уходил в сеть (транспортов не было).
+    ///
+    /// В отличие от [`Self::roster_post_insert`] — обычный `INSERT`, а не
+    /// `INSERT OR IGNORE`: dedup по `(roster_id, source_hash, lxmf_ts)` сторожит
+    /// ретрансмиты ЧУЖОГО поста, а здесь автор мы, и молчаливое «уже есть»
+    /// означало бы ровно ту потерю, которую строка лечит. Совпадение
+    /// `lxmf_timestamp_f64` до микросекунды у двух своих постов подряд
+    /// вернётся ошибкой уникальности, и caller об этом узнает.
+    pub fn roster_post_insert_pending(
+        &self,
+        roster_id: &[u8; 16],
+        source_hash: &[u8; ADDRESS_LEN],
+        content: &[u8],
+        lxmf_timestamp_f64: f64,
+        received_at_ms: i64,
+        send_id: &str,
+    ) -> Result<i64> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let sealed = seal_with(self.dek.as_deref(), content);
+        self.conn.execute(
+            "INSERT INTO roster_posts \
+             (roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms, \
+              pending_send_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                &roster_id[..],
+                &source_hash[..],
+                &sealed,
+                lxmf_timestamp_f64,
+                received_at_ms,
+                send_id,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Снять пометку «ждёт транспорта»: пост разослан, строка остаётся лентой.
+    ///
+    /// Здесь `UPDATE`, а не `DELETE` (как у `group_inbox`), и разница не
+    /// косметическая: свою копию roster-поста узел не пишет — `roster_post_
+    /// insert` вызывается только на ВХОДЯЩИЙ пост (`min-node/src/node.rs`).
+    /// Удалив строку, мы стёрли бы единственный экземпляр написанного.
+    ///
+    /// Возвращает `true`, если пометка была и снята.
+    pub fn roster_post_clear_pending(&self, send_id: &str) -> Result<bool> {
+        let affected = self.conn.execute(
+            "UPDATE roster_posts SET pending_send_id = NULL WHERE pending_send_id = ?1",
+            params![send_id],
+        )?;
+        Ok(affected > 0)
     }
 
     /// Подсчёт постов roster'а (для UI badge / debug).
@@ -509,6 +604,14 @@ fn bytes_to_array16(v: &[u8]) -> Result<[u8; 16]> {
 
 /// BLOB → адрес ([`ADDRESS_LEN`] байт). Отдельно от [`bytes_to_array16`]
 /// именно потому, что ширины разные и путать их нельзя.
+/// Тот же разбор, что [`bytes_to_address`], но для 16-байтового `roster_id`.
+/// Нужен там, где `roster_id` приходит СТРОКОЙ (выборка по всем roster'ам),
+/// а не задан caller'ом.
+fn bytes_to_roster_id(v: &[u8]) -> Result<[u8; 16]> {
+    v.try_into()
+        .map_err(|_| StoreError::Migration(format!("expected 16B roster_id blob, got {}", v.len())))
+}
+
 fn bytes_to_address(v: &[u8]) -> Result<[u8; ADDRESS_LEN]> {
     v.try_into().map_err(|_| {
         StoreError::Migration(format!(
@@ -737,6 +840,70 @@ mod tests {
         assert!(matches!(e2, StoreError::Locked));
         drop(s);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: ждущий пост виден в ленте
+    /// СВОЕГО roster'а сразу и помечен ждущим, а обычные посты — нет.
+    #[test]
+    fn pending_post_shows_up_in_its_own_feed_and_only_pending_is_listed() {
+        let s = Store::open_in_memory().unwrap();
+        let owner = ident(0x21);
+        let r1 = s
+            .roster_create(&owner, "ch1", RosterPolicy::Channel, 1)
+            .unwrap();
+        let r2 = s
+            .roster_create(&owner, "gr2", RosterPolicy::Group, 2)
+            .unwrap();
+        let me = [0x31u8; ADDRESS_LEN];
+        // Обычный (принятый) пост в выборку ждущих попасть не должен — иначе
+        // дренаж разослал бы чужое.
+        s.roster_post_insert(&r1, &[0x32u8; ADDRESS_LEN], "чужой".as_bytes(), 10.0, 100)
+            .unwrap();
+        s.roster_post_insert_pending(&r1, &me, "мой ждёт".as_bytes(), 20.0, 200, "pid-1")
+            .unwrap();
+        s.roster_post_insert_pending(&r2, &me, "и тут ждёт".as_bytes(), 30.0, 300, "pid-2")
+            .unwrap();
+
+        let feed = s.roster_posts_list(&r1, 50).unwrap();
+        assert_eq!(feed.len(), 2, "ждущий пост стоит в ленте рядом с обычным");
+        assert_eq!(feed[0].pending_send_id, None, "чужой пост не ждущий");
+        assert_eq!(feed[1].content, "мой ждёт".as_bytes());
+        assert_eq!(feed[1].pending_send_id.as_deref(), Some("pid-1"));
+
+        let pending = s.roster_posts_list_pending(50).unwrap();
+        assert_eq!(pending.len(), 2, "ровно два ждущих из трёх постов");
+        assert_eq!(pending[0].roster_id, r1, "roster ждущего поста не потерян");
+        assert_eq!(pending[1].roster_id, r2);
+        assert_eq!(pending[1].content, "и тут ждёт".as_bytes());
+    }
+
+    /// Снятие пометки НЕ удаляет строку: своей копии roster-поста узел не
+    /// пишет, поэтому удаление стёрло бы единственный экземпляр написанного.
+    #[test]
+    fn clearing_pending_keeps_the_post_in_the_feed() {
+        let s = Store::open_in_memory().unwrap();
+        let rid = s
+            .roster_create(&ident(0x22), "ch", RosterPolicy::Channel, 1)
+            .unwrap();
+        s.roster_post_insert_pending(
+            &rid,
+            &[0x33u8; ADDRESS_LEN],
+            "ушёл".as_bytes(),
+            40.0,
+            400,
+            "pid-x",
+        )
+        .unwrap();
+        assert!(s.roster_post_clear_pending("pid-x").unwrap());
+        assert!(
+            !s.roster_post_clear_pending("pid-x").unwrap(),
+            "повторное снятие — no-op"
+        );
+        assert!(s.roster_posts_list_pending(50).unwrap().is_empty());
+        let feed = s.roster_posts_list(&rid, 50).unwrap();
+        assert_eq!(feed.len(), 1, "строка осталась — она и есть пузырь в ленте");
+        assert_eq!(feed[0].content, "ушёл".as_bytes());
+        assert_eq!(feed[0].pending_send_id, None);
     }
 
     // ROSTER R-S4: channel-post persistence.

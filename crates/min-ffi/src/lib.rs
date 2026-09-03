@@ -950,6 +950,11 @@ pub struct GroupHistoryItem {
     /// `NodeEvent::GroupMessageReceived.plaintext`).
     pub text: String,
     pub ts_ms: i64,
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: `true` ⇒ сообщение
+    /// написано при выключенных транспортах и в сеть ещё не уходило. UI обязан
+    /// отличать его от отправленного: пузырь стоит в чате, но «доставлено» о
+    /// нём соврало бы.
+    pub pending: bool,
 }
 
 /// Одна строка истории чата (inbox или outbox) из on-device `messages.db`.
@@ -1157,6 +1162,271 @@ fn drain_awaiting_transport(store: &min_store::Store, commands_tx: &mpsc::Sender
     tracing::info!(sent, total, "разобрана очередь ожидания транспорта");
 }
 
+/// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: отдать узлу сообщения
+/// MLS-групп, написанные при выключенных транспортах.
+///
+/// Строка не удаляется, а лишь теряет пометку — как и у roster-постов.
+/// Удаление напрашивалось (узел на отправке пишет свою строку истории,
+/// `group_inbox_insert` с `mine = 1`, и две одинаковых были бы поломкой), но
+/// **замер 2026-09-03 его отверг**: до этой записи у узла четыре ранних
+/// выхода, и один из них — `no known members yet (pending invites)`, то есть
+/// «группа из одного», названный срез v1. На той сцене удаление давало
+/// `group_history` = 0 строк вместо 1: ровно ту потерю, ради которой строка и
+/// заводилась.
+///
+/// Пометка снимается ПОСЛЕ постановки в очередь: переполнение канала тогда
+/// просто оставляет сообщение ждать следующего старта.
+///
+/// ⚠️ Остаток, `UNCONFIRMED`: когда у группы есть участники, узел свою строку
+/// напишет, и в чате окажутся две — наша и его. Подавить дубль можно только на
+/// стороне `min-node` (пропустить исходящую запись, если сообщение пришло из
+/// очереди ожидания), это вне границы правки. Различитель, которым это
+/// проверяется: 2-node сцена с группой, у которой есть принятый участник, —
+/// сколько строк отдаст `group_history` после разбора очереди.
+fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Sender<CoreCommand>) {
+    let entries = match store.group_inbox_list_pending(COMMANDS_BUFFER as i64) {
+        Ok(e) if !e.is_empty() => e,
+        Ok(_) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "не удалось прочитать ждущие сообщения групп");
+            return;
+        }
+    };
+    let total = entries.len();
+    let mut sent = 0usize;
+    for entry in entries {
+        let Some(send_id) = entry.pending_send_id.clone() else {
+            // Выборка идёт по `pending_send_id IS NOT NULL`, так что сюда не
+            // попасть; молчать всё равно нельзя — строка застряла бы навсегда.
+            tracing::warn!(
+                group_inbox_id = entry.id,
+                "ждущая строка группы без идентификатора — пропуск"
+            );
+            continue;
+        };
+        let cmd = CoreCommand::SendGroupMessage {
+            send_id: send_id.clone(),
+            group_id: entry.group_id,
+            plaintext: entry.plaintext,
+        };
+        if commands_tx.try_send(cmd).is_err() {
+            // Строка не снята — уйдёт следующим стартом узла.
+            tracing::warn!(
+                sent,
+                total,
+                "очередь команд переполнена: остаток ждущих сообщений групп ждёт дальше"
+            );
+            break;
+        }
+        match store.group_inbox_clear_pending(&send_id) {
+            Ok(true) => {}
+            Ok(false) => tracing::warn!(%send_id, "ждущая строка группы исчезла до снятия"),
+            Err(e) => {
+                tracing::warn!(error = %e, %send_id, "снять пометку со строки группы не удалось")
+            }
+        }
+        sent += 1;
+    }
+    tracing::info!(sent, total, "разобраны ждущие сообщения групп");
+}
+
+/// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: разослать посты каналов и
+/// roster-групп, написанные при выключенных транспортах.
+///
+/// Команды строит [`build_roster_post_commands`] — тот же экземпляр решения
+/// «чья ветка», которым пользуется [`NodeApi::roster_post`]. `send_id` у копий
+/// новые: сколько их будет, знает только состав участников на момент возврата
+/// сети, и знать это заранее нельзя.
+///
+/// Пометка снимается `UPDATE`, а не удалением строки: свою копию roster-поста
+/// узел не пишет (`roster_post_insert` вызывается только на входящий пост), и
+/// удаление стёрло бы единственный экземпляр написанного.
+///
+/// Пометка снимается и когда рассылать некому (roster из одного владельца):
+/// это ровно тот исход, который онлайн-`roster_post` отдаёт как `Ok` с пустым
+/// fan-out'ом. Оставить пост ждущим значило бы показывать «ожидает сети» до
+/// первого участника.
+fn drain_pending_roster_posts(
+    store: &min_store::Store,
+    me: &PrivateIdentity,
+    commands_tx: &mpsc::Sender<CoreCommand>,
+) {
+    let rows = match store.roster_posts_list_pending(COMMANDS_BUFFER) {
+        Ok(r) if !r.is_empty() => r,
+        Ok(_) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "не удалось прочитать ждущие посты roster'ов");
+            return;
+        }
+    };
+    let total = rows.len();
+    let mut sent = 0usize;
+    for row in rows {
+        let Some(marker) = row.pending_send_id.clone() else {
+            tracing::warn!(
+                roster_post_id = row.id,
+                "ждущий пост без идентификатора — пропуск"
+            );
+            continue;
+        };
+        let roster_row = match store.roster_get(&row.roster_id) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                tracing::warn!(marker, "roster ждущего поста исчез — пропуск");
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, marker, "roster ждущего поста не читается");
+                continue;
+            }
+        };
+        let roster_id_hex = hex::encode(row.roster_id);
+        let content = String::from_utf8_lossy(&row.content).into_owned();
+        let copies = match build_roster_post_commands(
+            store,
+            me,
+            &roster_row,
+            &row.roster_id,
+            &roster_id_hex,
+            &content,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(error = %e, marker, "не удалось собрать копии ждущего поста");
+                continue;
+            }
+        };
+        let wanted = copies.len();
+        let mut enqueued = 0usize;
+        for copy in copies {
+            if commands_tx.try_send(copy.cmd).is_err() {
+                break;
+            }
+            enqueued += 1;
+        }
+        if enqueued == 0 && wanted > 0 {
+            // Ни одна копия не поставилась — пост остаётся ждущим целиком.
+            tracing::warn!(
+                sent,
+                total,
+                "очередь команд переполнена: остаток ждущих постов ждёт дальше"
+            );
+            break;
+        }
+        if enqueued < wanted {
+            // Частичный успех оставляем успехом — как это делает
+            // `roster_post` (HUNT-C5): повторная рассылка ВСЕМ дала бы дубли
+            // тем, кому копия уже ушла.
+            tracing::warn!(
+                enqueued,
+                wanted,
+                "часть копий ждущего поста не поставилась в очередь команд"
+            );
+        }
+        match store.roster_post_clear_pending(&marker) {
+            Ok(true) => {}
+            Ok(false) => tracing::warn!(marker, "ждущий пост исчез до снятия пометки"),
+            Err(e) => tracing::warn!(error = %e, marker, "снять пометку с поста не удалось"),
+        }
+        sent += 1;
+    }
+    tracing::info!(sent, total, "разобраны ждущие посты roster'ов");
+}
+
+/// Одна готовая копия roster-поста: команда плюс то, что о ней нужно знать
+/// отправляющему (идентификатор для квитанции и адресат для «кому не ушло»).
+struct RosterPostCopy {
+    send_id: String,
+    /// LXMF dest-hash получателя этой копии — по нему UI резолвит имя, когда
+    /// копия не поставилась в очередь команд.
+    dest_hash: [u8; ADDRESS_LEN],
+    cmd: CoreCommand,
+}
+
+/// Я ли владелец этого roster'а. Роль хранится локально, но сверяется с
+/// `owner_identity` строки: одного `my_role` мало, если roster переписали.
+fn roster_am_owner(row: &min_store::roster::RosterRow, priv_id: &PrivateIdentity) -> bool {
+    row.my_role == RosterRole::Owner && row.owner_identity == priv_id.public_hybrid_bytes()
+}
+
+/// MSGR-CHANNEL/GROUP permission gate (Rust-side, НЕ только UI):
+/// Channel — постит только Owner; Group — любой участник, включая владельца.
+fn roster_post_gate(
+    row: &min_store::roster::RosterRow,
+    priv_id: &PrivateIdentity,
+) -> Result<(), FfiError> {
+    match row.policy {
+        min_store::roster::RosterPolicy::Channel if !roster_am_owner(row, priv_id) => Err(
+            FfiError::InvalidArgument("only channel owner can post".into()),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Команды одной публикации в roster: у владельца — по копии каждому
+/// участнику кроме себя (`rel_from = None`, владелец и есть автор), у
+/// участника — одна копия владельцу с `rel_from = свой Ed25519`, которую
+/// владелец потом ретранслирует остальным (`prepare_relay_packets`, G-S1).
+/// Пустой результат ⇒ раздавать некому: roster состоит из одного владельца.
+///
+/// Вынесено из [`NodeApi::roster_post`] ради ОДНОГО экземпляра решения «чья
+/// ветка». `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: те же команды строит
+/// startup-drain для постов, написанных без транспорта, и вторая копия этого
+/// решения разошлась бы с первой на ближайшей правке — ровно так первая
+/// версия `drain_awaiting_transport` увела 1-1 мимо secure-роутинга.
+///
+/// G-S1: `rel_from` — 32B Ed25519 verifying-key участника (ровно 64 hex).
+/// Hybrid-байты владельца сюда НЕ годятся: `parse_rel_from_slice` отбросил бы
+/// их по длине, и атрибуция терялась бы безмолвно.
+fn build_roster_post_commands(
+    store: &min_store::Store,
+    priv_id: &PrivateIdentity,
+    row: &min_store::roster::RosterRow,
+    rid: &[u8; 16],
+    roster_id_hex: &str,
+    content: &str,
+) -> Result<Vec<RosterPostCopy>, FfiError> {
+    let aspect_refs: Vec<&str> = LXMF_ASPECTS.to_vec();
+    let make =
+        |recipient: &[u8], rel_from_hex: Option<String>| -> Result<RosterPostCopy, FfiError> {
+            let pub_id = PublicIdentity::from_hybrid_bytes(recipient)
+                .map_err(|e| FfiError::Identity(format!("roster recipient identity: {e}")))?;
+            let dest = Destination::single_input(&pub_id, LXMF_APP, &aspect_refs)
+                .map_err(|e| FfiError::Identity(format!("dest: {e}")))?;
+            let send_id = generate_send_id();
+            Ok(RosterPostCopy {
+                send_id: send_id.clone(),
+                dest_hash: dest.hash,
+                cmd: CoreCommand::SendLxmf {
+                    send_id,
+                    recipient_hash: dest.hash,
+                    title: Vec::new(),
+                    content: content.as_bytes().to_vec(),
+                    ttl_secs: None,
+                    reply_quote: None,
+                    image: None,
+                    files: Vec::new(),
+                    channel_id_hex: Some(roster_id_hex.to_string()),
+                    rel_from_hex,
+                },
+            })
+        };
+    if roster_am_owner(row, priv_id) {
+        let owner_id = priv_id.public_hybrid_bytes();
+        let members = store
+            .roster_list_members(rid)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        members
+            .into_iter()
+            .filter(|m| m.member_identity != owner_id)
+            .map(|m| make(&m.member_identity, None))
+            .collect()
+    } else {
+        let my_id_hex = hex::encode(priv_id.public().sign_pub_bytes());
+        Ok(vec![make(&row.owner_identity, Some(my_id_hex))?])
+    }
+}
+
 /// Сторона Link-сессии. Сейчас узел эмитит только Responder
 /// (initiator-side keepalive не wired).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -1344,6 +1614,9 @@ pub struct ChannelPostInfo {
     pub content: String,
     pub lxmf_timestamp_f64: f64,
     pub received_at_ms: i64,
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: `true` ⇒ пост написан при
+    /// выключенных транспортах и ещё не разослан. См. [`GroupHistoryItem::pending`].
+    pub pending: bool,
 }
 
 /// FFI-уровневое событие. Аналог `min_node::NodeEvent` с UTF-8 lossy
@@ -2963,144 +3236,58 @@ impl NodeApi {
         })
         .await
         .map_err(|e| FfiError::Io(format!("roster_post join: {e}")))??;
-        let owner_id = priv_id.public_hybrid_bytes(); // S8c: 2016B hybrid
-                                                      // MSGR-CHANNEL/GROUP permission gates:
-                                                      //   Channel: только Owner. Member-attempt → InvalidArgument.
-                                                      //   Group   : Owner → direct fan-out (rel_from=None).
-                                                      //             Member → send to OWNER one-shot с rel_from=my_pubkey;
-                                                      //             owner-side re-fan через `prepare_relay_packets`
-                                                      //             в node_loop (G-S1).
-        let am_owner = row.my_role == RosterRole::Owner && row.owner_identity == owner_id;
-        match row.policy {
-            min_store::roster::RosterPolicy::Channel => {
-                if !am_owner {
-                    return Err(FfiError::InvalidArgument(
-                        "only channel owner can post".into(),
-                    ));
-                }
-            }
-            min_store::roster::RosterPolicy::Group => {
-                // Любой member (incl. owner) может постить.
-            }
+        roster_post_gate(&row, &priv_id)?;
+        let copies =
+            build_roster_post_commands(&store, &priv_id, &row, &rid, &roster_id_hex, &content)?;
+        if copies.is_empty() {
+            // Раздавать некому (roster из одного владельца) — до узла ветка не
+            // доходит, и это не отказ.
+            return Ok(RosterPostOutcome {
+                send_ids: Vec::new(),
+                skipped_members: Vec::new(),
+            });
         }
-        let aspect_refs: Vec<&str> = LXMF_ASPECTS.to_vec();
         let mut send_ids = Vec::new();
         // HUNT-C5: `member_identity_hex` участников, которым fan-out не поставился
         // (Full-буфер). Наполняется только на owner-пути; отдаётся в UI.
         let mut skipped_members: Vec<String> = Vec::new();
-        if am_owner {
-            // Direct fan-out на остальных members. rel_from=None
-            // (owner — оригинальный автор).
-            let members = store
-                .roster_list_members(&rid)
-                .map_err(|e| FfiError::Store(e.to_string()))?;
-            let recipients: Vec<_> = members
-                .into_iter()
-                .filter(|m| m.member_identity != owner_id)
-                .collect();
-            if recipients.is_empty() {
-                return Ok(RosterPostOutcome {
-                    send_ids: Vec::new(),
-                    skipped_members: Vec::new(),
-                });
-            }
-            let guard = self.state.lock().await;
-            let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-            let total = recipients.len();
-            for (idx, member) in recipients.into_iter().enumerate() {
-                let member_pub = PublicIdentity::from_hybrid_bytes(&member.member_identity)
-                    .map_err(|e| FfiError::Identity(format!("member identity: {e}")))?;
-                let dest = Destination::single_input(&member_pub, LXMF_APP, &aspect_refs)
-                    .map_err(|e| FfiError::Identity(format!("dest: {e}")))?;
-                let send_id = generate_send_id();
-                let cmd = CoreCommand::SendLxmf {
-                    send_id: send_id.clone(),
-                    recipient_hash: dest.hash,
-                    title: Vec::new(),
-                    content: content.clone().into_bytes(),
-                    ttl_secs: None,
-                    reply_quote: None,
-                    image: None,
-                    files: Vec::new(),
-                    channel_id_hex: Some(roster_id_hex.clone()),
-                    rel_from_hex: None,
-                };
-                // C5: НЕ рвём fan-out на первой `Full`. Ранний `?` бросал бы
-                // первую `Full` наружу, теряя уже-накопленные send_id'ы →
-                // caller видит «пост не отправлен» → ретрай → повторный фанаут
-                // ВСЕМ → дубли у members, которым уже поставилось. Full →
-                // warn + skip (не теряя доставленных); Closed → NotRunning
-                // (узел лёг — жёсткий выход, дальнейший fan-out бессмыслен).
-                match state.commands_tx.try_send(cmd) {
-                    Ok(()) => send_ids.push(send_id),
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        return Err(FfiError::NotRunning);
-                    }
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        // dest_hash (не identity-pubkey): UI резолвит имя через
-                        // contact-store по dest_hash. `dest` ещё в scope (hash Copy).
-                        skipped_members.push(hex::encode(dest.hash));
-                        tracing::warn!(
-                            member_idx = idx,
-                            delivered = send_ids.len(),
-                            total,
-                            "roster_post fan-out: command buffer full, skipping member"
-                        );
-                    }
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        let total = copies.len();
+        for (idx, copy) in copies.into_iter().enumerate() {
+            // C5: НЕ рвём fan-out на первой `Full`. Ранний `?` бросал бы
+            // первую `Full` наружу, теряя уже-накопленные send_id'ы →
+            // caller видит «пост не отправлен» → ретрай → повторный фанаут
+            // ВСЕМ → дубли у members, которым уже поставилось. Full →
+            // warn + skip (не теряя доставленных); Closed → NotRunning
+            // (узел лёг — жёсткий выход, дальнейший fan-out бессмыслен).
+            match state.commands_tx.try_send(copy.cmd) {
+                Ok(()) => send_ids.push(copy.send_id),
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    return Err(FfiError::NotRunning);
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    // dest_hash (не identity-pubkey): UI резолвит имя через
+                    // contact-store по dest_hash.
+                    skipped_members.push(hex::encode(copy.dest_hash));
+                    tracing::warn!(
+                        member_idx = idx,
+                        delivered = send_ids.len(),
+                        total,
+                        "roster_post fan-out: command buffer full, skipping member"
+                    );
                 }
             }
-            // C5: тотальный провал (НИ один member не поставился) →
-            // `Transport`-ошибка, чтобы caller знал (узел перегружен, повтор
-            // позже). Частичный успех → `Ok(outcome)`: UI видит доставленные И
-            // `skipped_members` (HUNT-C5-residual: «кому не доставлено»), НЕ
-            // провоцируя полный ретрай-фанаут (дубли доставленным).
-            if send_ids.is_empty() && !skipped_members.is_empty() {
-                return Err(FfiError::Transport(
-                    "command buffer full: no roster members enqueued".into(),
-                ));
-            }
-        } else {
-            // GROUP member-side: один single LXMF на OWNER, с rel_from=me.
-            // Owner re-fans это другим member'ам (G-S1 prepare_relay_packets
-            // в node_loop). Wire-form идентичен owner-направленному
-            // channel-post'у плюс min:rel_from.
-            let owner_pub = PublicIdentity::from_hybrid_bytes(&row.owner_identity)
-                .map_err(|e| FfiError::Identity(format!("owner identity: {e}")))?;
-            let dest = Destination::single_input(&owner_pub, LXMF_APP, &aspect_refs)
-                .map_err(|e| FfiError::Identity(format!("dest: {e}")))?;
-            let send_id = generate_send_id();
-            // BUT current SendLxmf не несёт rel_from — нужно расширить.
-            // Простой path: внутри handler если channel_id_hex+rel_from
-            // оба заданы, билдер использует build_channel_post_relayed.
-            // G-S1: rel_from = моя identity (член группы). Owner re-fan'нет
-            // при receive (prepare_relay_packets), используя этот hex как
-            // membership-check + attribution для других members.
-            // G-S1: rel_from = 32B Ed25519 verifying-key члена (ровно
-            // REL_FROM_HEX_LEN=64 hex). `owner_id` выше = 2016B hybrid — НЕ
-            // годится как rel_from (parse_rel_from_slice дропнул бы по длине,
-            // атрибуция терялась бы безмолвно). Owner матчит этот ключ против
-            // Ed25519-половины member_identity ([32..64] core) в
-            // prepare_relay_packets.
-            let my_id_hex = hex::encode(priv_id.public().sign_pub_bytes());
-            let cmd = CoreCommand::SendLxmf {
-                send_id: send_id.clone(),
-                recipient_hash: dest.hash,
-                title: Vec::new(),
-                content: content.into_bytes(),
-                ttl_secs: None,
-                reply_quote: None,
-                image: None,
-                files: Vec::new(),
-                channel_id_hex: Some(roster_id_hex.clone()),
-                rel_from_hex: Some(my_id_hex),
-            };
-            // Member shares my_id_hex; owner re-fans. На данном
-            // первом cut owner получит post БЕЗ rel_from-attribution →
-            // re-fan не сработает (rel_from обязателен для re-fan).
-            // Member-side посты ВИДНЫ owner'у, но НЕ доходят до других
-            // members — carry. Решение: G-S1b — `SendLxmf.rel_from_hex`.
-            self.dispatch_command(cmd).await?;
-            send_ids.push(send_id);
+        }
+        // C5: тотальный провал (НИ один member не поставился) →
+        // `Transport`-ошибка, чтобы caller знал (узел перегружен, повтор
+        // позже). Частичный успех → `Ok(outcome)`: UI видит доставленные И
+        // `skipped_members` (HUNT-C5-residual: «кому не доставлено»), НЕ
+        // провоцируя полный ретрай-фанаут (дубли доставленным).
+        if send_ids.is_empty() && !skipped_members.is_empty() {
+            return Err(FfiError::Transport(
+                "command buffer full: no roster members enqueued".into(),
+            ));
         }
         Ok(RosterPostOutcome {
             send_ids,
@@ -3130,6 +3317,7 @@ impl NodeApi {
                 content: String::from_utf8_lossy(&r.content).into_owned(),
                 lxmf_timestamp_f64: r.lxmf_timestamp_f64,
                 received_at_ms: r.received_at_ms,
+                pending: r.pending_send_id.is_some(),
             })
             .collect())
     }
@@ -3515,6 +3703,7 @@ impl NodeApi {
                 mine: e.mine,
                 text: String::from_utf8_lossy(&e.plaintext).into_owned(),
                 ts_ms: e.ts_ms,
+                pending: e.pending_send_id.is_some(),
             })
             .collect();
         Ok(items)
@@ -4113,6 +4302,105 @@ impl NodeApi {
                 file_name: first_file.map(|f| f.name.as_bytes()),
                 file_bytes: first_file.map(|f| f.bytes.as_slice()),
             })
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(send_id)
+    }
+
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: положить сообщение
+    /// MLS-группы в очередь «ждёт транспорта» — когда
+    /// [`Self::send_group_message`] отказал `NotRunning`.
+    ///
+    /// Та же сцена, что у [`Self::queue_lxmf_offline`], и тот же store-direct
+    /// путь: узла нет, командный путь отказывает ДО любой записи в БД.
+    /// Отличается только дом ждущей строки. У 1-1 это `outbox`, у группы —
+    /// `group_inbox`, то есть история той самой группы: у группового поста нет
+    /// одного адресата, а `outbox.dest_hash` объявлен `NOT NULL`, и подставить
+    /// туда чей-нибудь адрес значило бы показать пост в ленте 1-1 с этим
+    /// человеком. Решение автора 2026-09-03.
+    ///
+    /// Сообщение сразу видно в истории группы с пометкой `pending` — пузырь
+    /// стоит там, где его написали, и не врёт про доставку.
+    ///
+    /// Возвращает `send_id` — тот же, что вернул бы `send_group_message`, и
+    /// именно под ним startup-drain отдаст сообщение узлу.
+    pub fn queue_group_message_offline(
+        &self,
+        identity: String,
+        send_id_hint: Option<String>,
+        group_id_hex: String,
+        plaintext: String,
+    ) -> Result<String, FfiError> {
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
+        if plaintext.is_empty() {
+            return Err(FfiError::InvalidArgument("empty message".into()));
+        }
+        let send_id = send_id_hint.unwrap_or_else(generate_send_id);
+        // Тот же отправитель, что проставит узел после реальной отправки
+        // (`my_lxmf_dest_hash(me)`), — иначе строка до и после разбора
+        // выглядела бы пришедшей от разных людей.
+        let sender = self.saved_dest_hash(&identity)?;
+        let store = self.open_store(&identity)?;
+        store
+            .group_inbox_insert_pending(
+                &group_id,
+                sender,
+                plaintext.as_bytes(),
+                current_time_ms(),
+                &send_id,
+            )
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(send_id)
+    }
+
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: положить пост в канал или
+    /// roster-группу в очередь «ждёт транспорта» — когда [`Self::roster_post`]
+    /// отказал `NotRunning`.
+    ///
+    /// Дом ждущей строки — `roster_posts`, лента этого самого канала: причина
+    /// та же, что у [`Self::queue_group_message_offline`], и здесь она даже
+    /// жёстче — у поста владельца адресатов столько же, сколько участников.
+    ///
+    /// Permission-gate тот же, что у `roster_post`: канал — только владелец.
+    /// Иначе очередь приняла бы пост, который на старте узла всё равно
+    /// отвергнут, — потеря, только отложенная.
+    ///
+    /// Возвращает идентификатор ЖДУЩЕЙ СТРОКИ, а не будущей отправки. Разослан
+    /// пост будет по копии на участника, у каждой свой `send_id`, и знать их
+    /// заранее нельзя: состав участников на момент возврата сети может быть
+    /// уже другим.
+    pub fn queue_roster_post_offline(
+        &self,
+        identity: String,
+        roster_id_hex: String,
+        content: String,
+    ) -> Result<String, FfiError> {
+        let rid = parse_roster_id_hex(&roster_id_hex)?;
+        if content.is_empty() {
+            return Err(FfiError::InvalidArgument("empty message".into()));
+        }
+        let priv_id = self.read_identity(&self.identity_path(&identity)?)?;
+        let source_hash = self.saved_dest_hash(&identity)?;
+        let store = self.open_store(&identity)?;
+        let row = store
+            .roster_get(&rid)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+            .ok_or_else(|| FfiError::NotFound(format!("roster {roster_id_hex}")))?;
+        roster_post_gate(&row, &priv_id)?;
+        let now_ms = current_time_ms();
+        let send_id = generate_send_id();
+        store
+            .roster_post_insert_pending(
+                &rid,
+                &source_hash,
+                content.as_bytes(),
+                // Тот же источник времени, что и `received_at_ms`: у ленты
+                // сортировка по wire-ts, и разъехавшиеся часы поставили бы
+                // собственный пост не туда, куда его положил пользователь.
+                now_ms as f64 / 1000.0,
+                now_ms,
+                &send_id,
+            )
             .map_err(|e| FfiError::Store(e.to_string()))?;
         Ok(send_id)
     }
@@ -4932,6 +5220,14 @@ impl NodeApi {
         // разошлась бы с первой молча — ровно так первая версия этой правки и
         // увела 1-1 в opportunistic-путь, который PQ-BODY-1 закрыл.
         drain_awaiting_transport(&ctx.store, &commands_tx);
+        // `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: то же самое для трёх
+        // оставшихся отправителей — `send_group_message` и обеих веток
+        // `roster_post`. Ждущие строки живут в чатах (`group_inbox` /
+        // `roster_posts`), а не в `outbox`, поэтому и разбираются отдельно.
+        // Порядок после 1-1: личная переписка вперёд групповой рассылки, если
+        // ёмкости канала команд хватит не на всё.
+        drain_pending_group_messages(&ctx.store, &commands_tx);
+        drain_pending_roster_posts(&ctx.store, &ctx.me, &commands_tx);
 
         let runtime_handle = self.runtime_handle()?;
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
