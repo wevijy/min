@@ -30,6 +30,7 @@ pub mod pn_announce;
 pub mod pq_bundle_session;
 pub mod pq_link;
 pub mod profile;
+pub mod prop_peer;
 pub mod propagation;
 pub mod propagation_sync;
 pub mod ratchet_session;

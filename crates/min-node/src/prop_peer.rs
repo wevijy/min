@@ -1,0 +1,390 @@
+//! `PROP-PEER-SYNC-ABSENT`, слой 2: состояние соседней propagation-ноды.
+//!
+//! Слой 1 ([`crate::config::PropagationConfig::peers`]) даёт сырой список
+//! оператора. Здесь он превращается в таблицу, которую можно опрашивать: кто
+//! сосед, отвечал ли он в последний раз, и когда к нему идти снова.
+//!
+//! Pure logic: ни сокетов, ни tokio, ни часов внутри. Время приходит
+//! аргументом `now_ms` — той же осью, которой пользуется остальной узел
+//! (`min_store::now_ms()`), и под `Clock::virtual_paused` сравнение остаётся
+//! между одними часами.
+//!
+//! # Пир не выбывает из списка НИКОГДА, и это следствие решения автора
+//!
+//! У эталона есть `MAX_UNREACHABLE` (14 суток, `LXMPeer.py:39`), по истечении
+//! которых пир удаляется. Но удаление там стоит под явным условием
+//! **`if not peer_id in self.static_peers`** (`LXMRouter.py:2034-2035`): пира,
+//! вписанного оператором руками, эталон не выбрасывает ни при какой
+//! недостижимости. Он выбрасывает только НАБРАННЫХ автопирингом — то есть
+//! ровно ту половину, которой у нас по решению автора 2026-09-03 нет.
+//!
+//! Поэтому аналога `MAX_UNREACHABLE` здесь нет и заводить его нельзя: при
+//! списке-от-оператора он не гейтил бы ничего и был бы надгробием. Удаление
+//! пира из таблицы — правка `config.toml`, а не таймер. Единственное, что
+//! делает недостижимость, — разводит попытки во времени
+//! ([`backoff_ms`]).
+//!
+//! Различитель, если это когда-нибудь станет неверно: появится источник пиров,
+//! отличный от конфига. Тогда вернётся и вопрос о сроке жизни записи.
+//!
+//! # Чего здесь нет намеренно
+//!
+//! - **`peering_key` / `peering_cost`** — PoW-ключ, которым эталон ограничивает
+//!   автопиринг (`LXMPeer.py:227-265`). Ограничивать список, набранный руками,
+//!   работой незачем: допуск задан тем, что оператор вписал строку.
+//! - **`max_peers`** — защита от автонабора, см. докблок поля `peers`.
+//! - **`unhandled_messages` / `peer_distribution`** — очередь «что этому пиру
+//!   ещё не отдано». Это слой 3 (сам синк), и он упирается в блокеры, названные
+//!   в строке бэклога: направления «узел→узел» на проводе нет ни одного, а
+//!   второго слоя дедупа (`locally_processed_transient_ids`) нет вовсе.
+
+use min_identity::ADDRESS_LEN;
+
+/// Шаг разведения попыток после каждого подряд идущего отказа.
+///
+/// Паритет с эталоном: `LXMPeer.SYNC_BACKOFF_STEP = 12*60` секунд
+/// (`LXMPeer.py:45`), рост линейный — `sync_backoff += STEP` на каждый
+/// неудавшийся Link (`LXMPeer.py:321-322`), сброс в ноль при успехе
+/// (`LXMPeer.py:330`).
+pub const PEER_SYNC_BACKOFF_STEP_MS: u64 = 12 * 60 * 1_000;
+
+/// Потолок интервала между попытками. **У эталона потолка нет** — там
+/// линейный рост ничем не ограничен.
+///
+/// # Почему потолок появился именно у нас
+///
+/// Он появился вместе с решением «пиры только из конфига». Без потолка
+/// линейный рост — это и есть механизм отставки: пир, лежавший сутки,
+/// опрашивается дальше раз в сутки, и вернувшегося соседа узел замечает через
+/// сутки. У эталона это терпимо, потому что там недостижимый пир в конце
+/// концов удаляется (`MAX_UNREACHABLE`); у нас он не удаляется никогда, и
+/// неограниченный рост означал бы тихую вечную ссылку вместо отставки.
+///
+/// Цена потолка — одна попытка Link в час на пира. Список пиров написан руками
+/// и потому мал, так что цена не масштабируется; при автопиринге, где список
+/// растёт сам, тот же потолок был бы неверен.
+///
+/// **Число выбрано под свойство, а не снято прибором:** свойство — «время
+/// заметить вернувшегося соседа ограничено сверху», и оно верно при любом
+/// конечном потолке. Конкретный час опровергается наблюдением оператора
+/// «сосед вернулся, а очередь стояла дольше, чем терпимо»; прибора, который
+/// назвал бы терпимое, сегодня нет.
+pub const PEER_SYNC_BACKOFF_MAX_MS: u64 = 60 * 60 * 1_000;
+
+/// Через сколько идти к пиру после `consecutive_failures` отказов подряд.
+///
+/// `0` отказов — идти немедленно: это либо новый пир, либо только что
+/// ответивший.
+pub fn backoff_ms(consecutive_failures: u32) -> u64 {
+    u64::from(consecutive_failures)
+        .saturating_mul(PEER_SYNC_BACKOFF_STEP_MS)
+        .min(PEER_SYNC_BACKOFF_MAX_MS)
+}
+
+/// Что узел помнит про соседнюю propagation-ноду.
+///
+/// Поля закрыты не из вкуса: `next_attempt_ms` — производная от
+/// `consecutive_failures`, и пересчитывается она ровно в двух переходах
+/// ([`PropPeer::record_reachable`] / [`PropPeer::record_unreachable`]).
+/// Открытое поле позволило бы сдвинуть срок, не тронув счётчик, и тогда
+/// «сколько раз подряд не ответил» перестало бы отвечать за «когда пойдём».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropPeer {
+    dest_hash: [u8; ADDRESS_LEN],
+    alive: bool,
+    last_heard_ms: Option<u64>,
+    consecutive_failures: u32,
+    next_attempt_ms: u64,
+}
+
+impl PropPeer {
+    /// Новый пир: ещё ни разу не слышан, идти к нему можно немедленно.
+    ///
+    /// `alive = false`, а не `true`: «не проверяли» и «отвечает» — разные
+    /// вещи, и оптимистичный старт соврал бы оператору в первом же отчёте.
+    pub fn new(dest_hash: [u8; ADDRESS_LEN]) -> Self {
+        Self {
+            dest_hash,
+            alive: false,
+            last_heard_ms: None,
+            consecutive_failures: 0,
+            next_attempt_ms: 0,
+        }
+    }
+
+    /// Destination-hash пира — то, куда к нему дозваниваться.
+    pub fn dest_hash(&self) -> &[u8; ADDRESS_LEN] {
+        &self.dest_hash
+    }
+
+    /// Отвечал ли пир в последнюю попытку. `false` у нового пира означает
+    /// «не проверяли», а не «лежит»; различает их [`Self::last_heard_ms`].
+    pub fn is_alive(&self) -> bool {
+        self.alive
+    }
+
+    /// Когда пир отвечал в последний раз. `None` — не отвечал ни разу за всё
+    /// время жизни таблицы.
+    pub fn last_heard_ms(&self) -> Option<u64> {
+        self.last_heard_ms
+    }
+
+    /// Сколько отказов подряд. Это и есть счётчик недостижимости: он гейтит
+    /// [`Self::next_attempt_ms`], а не срок жизни записи — из списка оператора
+    /// пир не выбывает (см. шапку модуля).
+    pub fn consecutive_failures(&self) -> u32 {
+        self.consecutive_failures
+    }
+
+    /// Не раньше какого момента идти к пиру снова.
+    pub fn next_attempt_ms(&self) -> u64 {
+        self.next_attempt_ms
+    }
+
+    /// Пора ли идти к пиру.
+    pub fn is_due(&self, now_ms: u64) -> bool {
+        now_ms >= self.next_attempt_ms
+    }
+
+    /// Пир ответил: backoff снимается целиком, следующая попытка не отложена.
+    pub fn record_reachable(&mut self, now_ms: u64) {
+        self.alive = true;
+        self.last_heard_ms = Some(now_ms);
+        self.consecutive_failures = 0;
+        self.next_attempt_ms = now_ms;
+    }
+
+    /// Пир не ответил: счётчик растёт, следующая попытка отодвигается на
+    /// [`backoff_ms`] от текущего момента.
+    pub fn record_unreachable(&mut self, now_ms: u64) {
+        self.alive = false;
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        self.next_attempt_ms = now_ms.saturating_add(backoff_ms(self.consecutive_failures));
+    }
+
+    /// Сколько пир молчит к моменту `now_ms`.
+    ///
+    /// `None` — либо пир жив, либо не был слышан ни разу: «молчит 0 мс» и
+    /// «никогда не отвечал» — разные ответы, и складывать их в одно число
+    /// значило бы потерять тот, который интересен оператору.
+    pub fn unreachable_for_ms(&self, now_ms: u64) -> Option<u64> {
+        if self.alive {
+            return None;
+        }
+        Some(now_ms.saturating_sub(self.last_heard_ms?))
+    }
+}
+
+/// Соседи, с которыми оператор разрешил синхронизировать очередь.
+///
+/// Порядок — как в конфиге: список написан руками, и переставлять его значило
+/// бы затруднить оператору сверку с тем, что он вписал.
+#[derive(Debug, Clone, Default)]
+pub struct PeerTable {
+    peers: Vec<PropPeer>,
+}
+
+impl PeerTable {
+    /// Собрать таблицу из разобранного [`crate::config::PropagationConfig::peer_hashes`].
+    ///
+    /// Два решения, которые разбор конфига принять не мог, потому что своего
+    /// адреса не знает:
+    ///
+    /// 1. **Собственный адрес узла отбрасывается.** Он попадает в список не по
+    ///    невнимательности, а при раскатке одного `config.toml` на парк нод.
+    ///    Оставленный, он дал бы узлу синк с самим собой: Link в собственный
+    ///    `lxmf.propagation`, и каждая своя же запись — «новая» для пира,
+    ///    которым узел сам и является.
+    /// 2. **Дубликаты снимаются.** Один сосед, вписанный дважды, получил бы две
+    ///    независимые записи состояния: два счётчика отказов, два срока
+    ///    следующей попытки, вдвое больше Link'ов к одному адресу.
+    ///
+    /// `own_propagation_dest` = `None` означает «узел propagation-нодой не
+    /// работает». Тогда отбрасывать нечего — но и таблица ему не нужна;
+    /// решение «строить ли её вообще» принимает вызывающий.
+    pub fn from_config(
+        entries: &[[u8; ADDRESS_LEN]],
+        own_propagation_dest: Option<&[u8; ADDRESS_LEN]>,
+    ) -> Self {
+        let mut peers: Vec<PropPeer> = Vec::with_capacity(entries.len());
+        for hash in entries {
+            if own_propagation_dest.is_some_and(|own| own == hash) {
+                tracing::warn!(
+                    entry = %hex::encode(hash),
+                    "propagation.peers: собственный адрес узла — запись игнорируется"
+                );
+                continue;
+            }
+            if peers.iter().any(|p| p.dest_hash() == hash) {
+                tracing::warn!(
+                    entry = %hex::encode(hash),
+                    "propagation.peers: адрес повторён — запись игнорируется"
+                );
+                continue;
+            }
+            peers.push(PropPeer::new(*hash));
+        }
+        Self { peers }
+    }
+
+    /// Сколько соседей в таблице.
+    pub fn len(&self) -> usize {
+        self.peers.len()
+    }
+
+    /// Пуста ли таблица — то есть выключен ли пиринг.
+    pub fn is_empty(&self) -> bool {
+        self.peers.is_empty()
+    }
+
+    /// Числится ли адрес соседом. Это же — приёмный различитель для слоя 3:
+    /// входящий, предъявивший личность, становится пиром, только если его
+    /// propagation-destination стоит в списке оператора (аналог
+    /// `from_static_only`, `LXMRouter.py:2101`).
+    pub fn contains(&self, dest_hash: &[u8; ADDRESS_LEN]) -> bool {
+        self.peers.iter().any(|p| p.dest_hash() == dest_hash)
+    }
+
+    /// Соседи в порядке конфига.
+    pub fn iter(&self) -> impl Iterator<Item = &PropPeer> {
+        self.peers.iter()
+    }
+
+    /// Сосед под запись исхода попытки.
+    pub fn get_mut(&mut self, dest_hash: &[u8; ADDRESS_LEN]) -> Option<&mut PropPeer> {
+        self.peers.iter_mut().find(|p| p.dest_hash() == dest_hash)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: [u8; ADDRESS_LEN] = [0xAA; ADDRESS_LEN];
+    const B: [u8; ADDRESS_LEN] = [0xBB; ADDRESS_LEN];
+
+    #[test]
+    fn new_peer_is_due_immediately_and_not_claimed_alive() {
+        let p = PropPeer::new(A);
+        assert!(p.is_due(0), "к новому пиру идём сразу");
+        assert!(!p.is_alive(), "«не проверяли» не равно «отвечает»");
+        assert_eq!(p.last_heard_ms(), None);
+        assert_eq!(p.consecutive_failures(), 0);
+        assert_eq!(
+            p.unreachable_for_ms(1_000),
+            None,
+            "не слышанный ни разу пир молчит не «0 мс», а неизвестно сколько"
+        );
+    }
+
+    /// Справка об исполнении для перехода «не ответил»: проверяется не то, что
+    /// вызов не упал, а что счётчик ВЫРОС и срок следующей попытки СДВИНУЛСЯ,
+    /// причём ровно на шаг эталона.
+    #[test]
+    fn each_failure_grows_the_counter_and_moves_the_deadline() {
+        let mut p = PropPeer::new(A);
+        let mut seen = Vec::new();
+        for step in 1..=3u64 {
+            let now = step * 1_000;
+            p.record_unreachable(now);
+            seen.push((p.consecutive_failures(), p.next_attempt_ms() - now));
+            assert!(!p.is_alive());
+            assert!(!p.is_due(now), "сразу после отказа идти рано");
+        }
+        assert_eq!(
+            seen,
+            vec![
+                (1, PEER_SYNC_BACKOFF_STEP_MS),
+                (2, 2 * PEER_SYNC_BACKOFF_STEP_MS),
+                (3, 3 * PEER_SYNC_BACKOFF_STEP_MS),
+            ],
+            "рост линейный и с шагом эталона — три перехода реально исполнены"
+        );
+    }
+
+    #[test]
+    fn backoff_is_capped_and_the_cap_is_reached() {
+        let uncapped = PEER_SYNC_BACKOFF_MAX_MS / PEER_SYNC_BACKOFF_STEP_MS;
+        assert!(uncapped >= 2, "сцена: потолок выше одного шага");
+        assert_eq!(
+            backoff_ms(u32::try_from(uncapped).expect("шагов до потолка мало")),
+            PEER_SYNC_BACKOFF_MAX_MS
+        );
+        assert_eq!(backoff_ms(u32::MAX), PEER_SYNC_BACKOFF_MAX_MS);
+        assert_eq!(backoff_ms(0), 0);
+    }
+
+    /// Ответивший пир снимает backoff целиком: следующая попытка не отложена,
+    /// счётчик обнулён. Иначе один ответ посреди долгого молчания оставлял бы
+    /// пира в часовом интервале навсегда.
+    #[test]
+    fn answer_clears_the_whole_backoff() {
+        let mut p = PropPeer::new(A);
+        for step in 1..=5u64 {
+            p.record_unreachable(step * 1_000);
+        }
+        assert_eq!(
+            p.consecutive_failures(),
+            5,
+            "сцена: backoff действительно набран"
+        );
+        assert!(!p.is_due(6_000));
+
+        p.record_reachable(6_000);
+        assert!(p.is_alive());
+        assert_eq!(p.consecutive_failures(), 0);
+        assert_eq!(p.last_heard_ms(), Some(6_000));
+        assert!(p.is_due(6_000), "после ответа идти можно немедленно");
+        assert_eq!(p.unreachable_for_ms(6_000), None);
+    }
+
+    /// Пир, молчавший дольше эталонного `MAX_UNREACHABLE`, остаётся в таблице:
+    /// удаляет его правка конфига, а не таймер. Рука сторожит именно то
+    /// свойство, которым наша ветка развилки отличается от автопиринга.
+    #[test]
+    fn long_silent_peer_stays_in_the_table() {
+        const REFERENCE_MAX_UNREACHABLE_MS: u64 = 14 * 24 * 60 * 60 * 1_000;
+        let mut table = PeerTable::from_config(&[A], None);
+        let p = table.get_mut(&A).expect("пир заведён");
+        p.record_reachable(0);
+        p.record_unreachable(1_000);
+
+        let long_after = REFERENCE_MAX_UNREACHABLE_MS + 1_000;
+        let p = table.get_mut(&A).expect("пир на месте");
+        assert_eq!(
+            p.unreachable_for_ms(long_after),
+            Some(long_after),
+            "молчание считается от последнего ответа"
+        );
+        assert_eq!(table.len(), 1, "срок молчания не удаляет пира из списка");
+        assert!(table.contains(&A));
+        assert!(
+            table.get_mut(&A).expect("пир на месте").is_due(long_after),
+            "к молчащему пиру всё равно идём — потолок backoff'а не даёт ссылке стать вечной"
+        );
+    }
+
+    #[test]
+    fn table_drops_own_address_and_duplicates_keeping_order() {
+        let table = PeerTable::from_config(&[B, A, B, A], Some(&A));
+        assert_eq!(table.len(), 1);
+        assert!(table.contains(&B));
+        assert!(!table.contains(&A), "собственный адрес не сосед");
+        assert_eq!(
+            table.iter().map(|p| *p.dest_hash()).collect::<Vec<_>>(),
+            vec![B]
+        );
+    }
+
+    #[test]
+    fn table_without_own_address_keeps_config_order() {
+        let table = PeerTable::from_config(&[B, A], None);
+        assert_eq!(
+            table.iter().map(|p| *p.dest_hash()).collect::<Vec<_>>(),
+            vec![B, A],
+            "порядок оператора сохранён"
+        );
+        assert!(!table.is_empty());
+        assert!(PeerTable::default().is_empty());
+    }
+}
