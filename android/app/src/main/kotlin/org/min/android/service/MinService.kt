@@ -146,9 +146,11 @@ class MinService : Service() {
 
     /**
      * FT-net2 bug-2-discovery: взять device-level MulticastLock (idempotent).
-     * Зовётся когда РЕАЛЬНО стартует wifi-содержащий режим (start_auto /
-     * start_ble_auto). `applicationContext` — Service base-context жив весь
-     * lifetime FGS. setReferenceCounted(false): один логический держатель.
+     * Зовётся когда РЕАЛЬНО стартует wifi-содержащая комбинация
+     * (`start_combined` с wifi=true — см. [applyTransport]; `start_auto` /
+     * `start_ble_auto` из Kotlin не зовутся). `applicationContext` —
+     * Service base-context жив весь lifetime FGS.
+     * setReferenceCounted(false): один логический держатель.
      */
     private fun acquireMulticast() {
         if (multicastLock?.isHeld == true) return
@@ -189,9 +191,11 @@ class MinService : Service() {
     }
 
     /**
-     * Поднять [BleRadioManager] по `ble://<hex>` из start_ble/
-     * start_ble_auto. Общий хвост BLE-only и комбинированного режима
-     * (DRY). Радио живёт в Service (FGS) — переживает бэкграунд.
+     * Поднять [BleRadioManager] по `ble://<hex>` из `start_ble`
+     * (BLE-only ветка [onStartCommand]) либо `start_combined` (ветка
+     * [applyTransport]) — общий хвост двух живых путей (DRY).
+     * `start_ble_auto` тот же url возвращает, но из Kotlin не
+     * вызывается. Радио живёт в Service (FGS) — переживает бэкграунд.
      */
     private fun spawnBleRadio(url: String, identityName: String) {
         val ownId = parseBleUrlId(url)
@@ -209,7 +213,9 @@ class MinService : Service() {
     /**
      * FT-net bug-2: применить целевой набор транспортов (независимые тогглы
      * Wi-Fi/BLE). Маппинг на единственный FFI node_loop:
-     * off→stop · wifi→start_auto · ble→start_ble · both→start_ble_auto.
+     * off→stop · любая непустая комбинация (tcp/wifi/ble)→`start_combined`
+     * с независимыми флагами. Отдельных `start_auto`/`start_ble_auto`
+     * здесь нет — они экспортированы, но из Kotlin не вызываются.
      *
      * Switch = **bare-stop** текущего режима (`bleRadio.stop` + `nodeApi.stop`)
      * затем старт целевого. НЕ через [shutdown] — он ставит `shuttingDown=true`

@@ -137,8 +137,8 @@ data class NodeUiState(
     val messages: Map<String, List<ChatMsg>> = emptyMap(),
     // FT-net bug-2: независимые тогглы транспортов. Любая комбинация
     // (off/wifi/ble/both) маппится MinService.applyTransport в один
-    // FFI-режим (stop/start_auto/start_ble/start_ble_auto) — узел держит
-    // один node_loop за раз.
+    // FFI-вызов (stop либо start_combined с флагами tcp/wifi/ble) —
+    // узел держит один node_loop за раз.
     val wifiOn: Boolean = false,
     val bleOn: Boolean = false,
     // ANDROID-TCP-CLIENT: активен исходящий персистентный TCP-клиент к
@@ -2598,7 +2598,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * комбинация (off/wifi/ble/both) уходит в [MinService] через
      * [MinService.ACTION_SET_TRANSPORT]; сервис (владелец [BleRadioManager],
      * живёт в FGS) делает bare-stop текущего режима и старт целевого —
-     * один FFI node_loop за раз (start_auto / start_ble / start_ble_auto).
+     * один FFI node_loop за раз (start_combined с флагами tcp/wifi/ble).
      *
      * Multicast-lock держим здесь (process-global; Wi-Fi link-local
      * multicast иначе аппаратно фильтруется Wi-Fi чипом без удержанного

@@ -224,7 +224,7 @@ class MainActivity : FragmentActivity() {
         // памяти). Восстановление (`unlockDek`) было привязано ТОЛЬКО к
         // LockGate.onUnlocked — т.е. срабатывало лишь когда задан PIN. Без
         // PIN (дефолт) LockGate не показывается → DEK оставался None →
-        // любой `read_identity` (start_auto/start_ble транспорт-рестарт,
+        // любой `read_identity` (start_combined/start_ble транспорт-рестарт,
         // history-load, send) падал «DEK не предоставлен»: ломалась и
         // переписка, И discovery (узел не мог пере-стартовать announce).
         // Фикс: когда app-lock ВЫКЛ — восстановить DEK прямо здесь (DEK из
