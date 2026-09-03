@@ -45,9 +45,14 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   What a relay learns is only that a conversation is a group one; it does not
   learn the members, the group id, or any content. Padding cannot fix this (it
   can only lengthen a packet and does not touch byte `[0]`); the fix is to move
-  group metadata onto Resource-over-Link, measured at roughly 14× the packet
-  count for a six-member group, which is deferred until there is a way to
-  measure what that buys. Tracked as `GROUP-META-SIZE-CLASS-VISIBLE`.
+  group metadata onto Resource-over-Link. An earlier revision of this file said
+  that cost "roughly 14× the packet count for a six-member group" and called it
+  measured; it was neither measured nor right. Measurement on the group scene
+  puts Resource at **0.64–0.93×** of the current slicing — cheaper, because
+  slicing pays a per-message overhead on every fragment and Resource pays it
+  once. The limitation stands for v1, but not for the reason once given here:
+  the cost argument has been withdrawn, and the decision is open to revisit.
+  Tracked as `GROUP-META-SIZE-CLASS-VISIBLE`.
 - **The live handshake is authenticated classically.** ML-DSA-65 is verified on
   static material (contact cards, PQ bundles) but is not on the automatic Link
   path. Post-quantum resistance for 1:1 comes from PQXDH → MLS and the offline

@@ -72,14 +72,17 @@ in the loop.*
 3. **`GROUP-META-SIZE-CLASS-VISIBLE` — accepted for v1**, not fixed. A relay
    can still tell group traffic from one-to-one traffic, by the frame class in
    byte `[0]` rather than by length. Moving group metadata onto
-   Resource-over-Link costs roughly 14× the packets for a six-member group —
-   a calculation, never a measurement. The instrument is no longer the blocker:
-   `SIM-GROUP-SCENE` shipped in `d4bdfa5` (2026-08-23), and the scene
-   `crates/min-sim/scenarios/group_air_cost.toml` now runs the kp-exchange,
-   Welcome, Commit and fan-out for real and measures what a group costs on the
-   air today. What stays unmeasured is the other arm — nobody has built the
-   Resource-over-Link variant to compare against — so the 14× is still
-   unchecked, and that comparison is what a revisit needs.
+   Resource-over-Link was estimated at roughly 14× the packets for a six-member
+   group. ⚠️ **That estimate has been refuted by measurement, and it was wrong
+   in sign rather than in precision.** Both arms now exist and were run on the
+   group scene: Resource costs **0.64–0.93×** of the slicing arm — cheaper, not
+   14× dearer, across eight readings on two scenes. The mechanism is
+   structural: slicing makes every fragment a separate signed LXMF message and
+   pays 167 bytes of overhead on each, while Resource pays that once. The 14×
+   was a calculation that was never checked, and it stood in this document as
+   if it had been measured. What is left is therefore a design question, not a
+   cost one, and the acceptance for v1 has to be restated on its own grounds
+   rather than inherited from a number that no longer holds.
 4. **Bench acceptance** — the scenario list from the v1 cut, run by a human on
    two devices plus a node.
 5. **`UI-TELEGRAM-POLISH-V1`** — a deliberate final pass over the screens,
