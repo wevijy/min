@@ -207,6 +207,36 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
     }
 }
 
+/// `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`: core-ключ, УЖЕ привязанный к
+/// этому адресу, независимо от того, замкнут ли он PQ-бандлом.
+///
+/// Отличается от [`crate::pq_bundle_session::bound_identity`] вопросом, а не
+/// источником: тот отвечает «проверен ли пир» и потому отбрасывает core-only
+/// запись, а здесь нужно «какой ключ занял слот». Оба носителя по построению
+/// держат ПЕРВЫЙ увиденный ключ — RAM через `kept_identity` в
+/// `PathTable::record_at`, диск через `DO UPDATE SET` без `identity_pub`, —
+/// поэтому это одно значение, а не два мнения. Спрашиваются оба, потому что
+/// `PathTable::gc` может убрать RAM-запись при живой строке на диске.
+///
+/// Возвращается `None` ровно тогда, когда об адресе не известно ничего: слот
+/// свободен, визитку принимаем как TOFU-подсказку (цена слима A5,
+/// зафиксирована в `unknown_peer_announce_is_accepted_as_core_only_hint`).
+fn pinned_core_key(
+    dest: &[u8; ADDRESS_LEN],
+    table: &PathTable,
+    store: Option<&min_store::Store>,
+) -> Option<[u8; min_identity::CORE_PUBLIC_LEN]> {
+    table
+        .get(dest)
+        .map(|e| e.public_identity.to_bytes())
+        .or_else(|| {
+            store
+                .and_then(|s| s.known_dest_get(*dest).ok().flatten())
+                .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok())
+                .map(|id| id.to_bytes())
+        })
+}
+
 /// Обработать входящий announce: verify подписи, persist в known_destinations,
 /// record в PathTable. Возвращает `Some(AnnounceOutcome)` если verify прошёл,
 /// `None` если announce отвергнут.
@@ -238,6 +268,37 @@ pub fn handle_incoming_announce(
             "announce за потолком хопов — путь не пишем"
         );
         return None;
+    }
+    // `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`: остаток закрытой
+    // `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`. Та закрыла КЛЮЧИ на обоих
+    // носителях, но МАРШРУТ оставила сменяемым, и это было сознательно: после
+    // слима A5 визитка всегда core-only, значит для пира, чей PQ-бандл ещё не
+    // подтянут, она — единственный источник `next_hop`. Запретить core-only
+    // визитке трогать путь нельзя: узел перестал бы освежать маршрут почти ко
+    // всем.
+    //
+    // Но «той же визитке» и «любой визитке» — разные разрешения. Адрес
+    // коммитит к core-ключам (`PublicIdentity::hash` хеширует их вместе с
+    // ML-DSA), поэтому у ЧЕСТНОЙ визитки на занятый адрес core-ключ ровно тот,
+    // что уже стоит в записи; подобрать другой = сломать SHA-256. Значит
+    // сверка с занявшим слот ключом штатное обновление пути пропускает целиком
+    // и отсекает ровно перехват. Без неё `verify` адрес не сверял вовсе
+    // (сверка стоит под `if let Some(mldsa_public)`), и визитка с чужими
+    // core-ключами доезжала до `known_dest_upsert` и `PathTable::record_at`.
+    //
+    // Схождение сети это не ломает: TOFU-первопроходца по-прежнему сменяет
+    // документированный путь `ANNOUNCE-A5-COREONLY-TOFU` —
+    // `known_dest_forget_unverified` + `PathTable::remove` по доказательству
+    // `PqBundleError::AddressMismatch`, — а он чистит ОБА носителя, то есть и
+    // эту привязку.
+    if let Some(pinned) = pinned_core_key(&announce.destination_hash, table, store) {
+        if pinned != announce.public_key {
+            warn!(
+                destination = %hex::encode(announce.destination_hash),
+                "визитка с чужим core-ключом на занятый адрес — путь не трогаем"
+            );
+            return None;
+        }
     }
     let known = crate::pq_bundle_session::bound_identity(&announce.destination_hash, table, store);
     let known_mldsa = known.as_ref().and_then(|id| id.mldsa_public());
@@ -3794,6 +3855,211 @@ mod slim_announce_tests {
             row.mlkem_prekey,
             Some(vec![7u8; 1568]),
             "офлайн пре-ключ из бандла не стёрт визиткой с prekey_len = 0"
+        );
+    }
+
+    /// `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`. Остаток закрытой
+    /// `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`: та закрыла КЛЮЧИ на обоих
+    /// носителях, а МАРШРУТ остался сменяемым. У пира, известного только по
+    /// core-ключу, `bound_identity` даёт `None` ⇒ адресная сверка в
+    /// `AnnouncePacket::verify` не выполняется вовсе, и визитка с чужими
+    /// core-ключами на тот же адрес доезжала до `known_dest_upsert` и
+    /// `PathTable::record_at`, переставляя `next_hop` на атакующего.
+    ///
+    /// Цена ровно та и не больше: ключи не подменяются (тест
+    /// `core_only_announce_never_rebinds_a_known_identity` в `min-path`),
+    /// поэтому это DoS-по-маршруту, а не подмена личности.
+    #[test]
+    fn core_only_peer_route_is_not_rebound_by_foreign_core_key() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let victim = PrivateIdentity::generate();
+        let attacker = PrivateIdentity::generate();
+        let victim_dest =
+            Destination::single_input(&victim.public(), "lxmf", &["delivery"]).unwrap();
+
+        // Сцена: пир известен ТОЛЬКО по core-ключу — PQ-бандл ещё не подтянут.
+        // Это штатное состояние после слима A5, а не редкий угол.
+        let mut honest = AnnouncePacket::build(&victim, &victim_dest, [0x01; 10], b"honest");
+        honest.hops = 1;
+        honest.transport_id = Some([0xAA; ADDRESS_LEN]);
+        let mut table = PathTable::new();
+        assert!(
+            handle_incoming_announce(clock, &honest, &mut table, Some(&store)).is_some(),
+            "предусловие: честная визитка принята, путь заведён"
+        );
+        let seeded = table.get(&victim_dest.hash).expect("путь заведён");
+        assert!(
+            !seeded.is_pq_bound(),
+            "предусловие сцены: запись core-only — иначе тест меряет уже закрытый гейт A5"
+        );
+        assert_eq!(
+            seeded.transport_id,
+            Some([0xAA; ADDRESS_LEN]),
+            "предусловие: маршрут ведёт через честный релей"
+        );
+
+        // Подделка: чужие core-ключи на тот же адрес, честная самоподпись,
+        // метка эмиссии ВЫШЕ честной — правило повторов её не отсеет, то есть
+        // отвергнуть её может только привязка ключа к адресу.
+        let forged = forge_announce_for(&attacker, &victim_dest);
+        assert!(forged.verify(None).is_ok(), "подпись подделки безупречна");
+        assert_eq!(
+            forged.transport_id,
+            Some([0xEE; ADDRESS_LEN]),
+            "заготовка: подделка называет СВОЙ next_hop"
+        );
+
+        assert!(
+            handle_incoming_announce(clock, &forged, &mut table, Some(&store)).is_none(),
+            "визитка с чужим core-ключом на занятый адрес обязана быть отвергнута"
+        );
+        let entry = table.get(&victim_dest.hash).expect("путь жертвы на месте");
+        assert_eq!(
+            entry.transport_id,
+            Some([0xAA; ADDRESS_LEN]),
+            "маршрут в RAM уведён на атакующего"
+        );
+        assert_eq!(
+            entry.public_identity.to_bytes(),
+            victim.public().to_bytes(),
+            "ключ жертвы на месте (закрыто ранее — контроль сцены)"
+        );
+        let row = store
+            .known_dest_get(victim_dest.hash)
+            .unwrap()
+            .expect("persist");
+        assert_eq!(
+            row.next_hop,
+            Some([0xAA; ADDRESS_LEN]),
+            "маршрут на диске уведён на атакующего"
+        );
+    }
+
+    /// **Контрольная рука** к тесту выше. Штатный сценарий, ради которого
+    /// core-only визитке вообще разрешено трогать путь (`min-path/src/lib.rs`,
+    /// комментарий `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`): после слима A5
+    /// визитка ВСЕГДА core-only, значит для пира, чей бандл ещё не подтянут,
+    /// она — единственный источник маршрута. Пир переехал / сменил релей ⇒
+    /// `next_hop` обязан поехать за ним.
+    ///
+    /// Без этой руки зелёный тест выше не отличает «закрыли подмену» от
+    /// «выключили обновление пути вообще».
+    #[test]
+    fn core_only_peer_route_still_follows_its_own_next_announce() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let peer = PrivateIdentity::generate();
+        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"]).unwrap();
+
+        let mut first = AnnouncePacket::build(&peer, &dest, [0x01; 10], b"peer");
+        first.hops = 1;
+        first.transport_id = Some([0xAA; ADDRESS_LEN]);
+        let mut table = PathTable::new();
+        assert!(
+            handle_incoming_announce(clock, &first, &mut table, Some(&store)).is_some(),
+            "предусловие: первая визитка принята"
+        );
+        assert!(
+            !table.get(&dest.hash).unwrap().is_pq_bound(),
+            "предусловие сцены: запись core-only"
+        );
+
+        // Тот же пир, тот же core-ключ, метка эмиссии выше, ДРУГОЙ релей.
+        let mut moved = AnnouncePacket::build(&peer, &dest, [0x21; 10], b"peer");
+        moved.hops = 3;
+        moved.transport_id = Some([0xBB; ADDRESS_LEN]);
+        assert!(
+            handle_incoming_announce(clock, &moved, &mut table, Some(&store)).is_some(),
+            "штатное обновление пути сломано: свою же визитку пир протолкнуть не может"
+        );
+
+        let entry = table.get(&dest.hash).expect("путь");
+        assert_eq!(
+            entry.transport_id,
+            Some([0xBB; ADDRESS_LEN]),
+            "RAM: маршрут обязан поехать за пиром"
+        );
+        assert_eq!(entry.hops, 3, "RAM: hops освежились");
+        let row = store.known_dest_get(dest.hash).unwrap().expect("persist");
+        assert_eq!(
+            row.next_hop,
+            Some([0xBB; ADDRESS_LEN]),
+            "диск: маршрут обязан поехать за пиром"
+        );
+        assert_eq!(row.hops, 3, "диск: hops освежились");
+    }
+
+    /// **Вторая контрольная рука, к самому лечению.** Привязка ключа к слоту
+    /// делает непроверенную запись несменяемой, и это уже было замечено:
+    /// документированный выход — `ANNOUNCE-A5-COREONLY-TOFU`
+    /// (`Store::known_dest_forget_unverified` + `PathTable::remove` по
+    /// доказательству `PqBundleError::AddressMismatch`, `node.rs`). Пока он
+    /// чистит ОБА носителя, слот открывается следующей визитке и сеть
+    /// сходится.
+    ///
+    /// Если эта рука покраснеет, лечение выше заперло пира до истечения TTL —
+    /// то есть заменило DoS-по-маршруту на DoS-по-адресу.
+    #[test]
+    fn route_pin_is_released_by_the_documented_tofu_forget() {
+        let clock = Clock::real();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let victim = PrivateIdentity::generate();
+        let squatter = PrivateIdentity::generate();
+        let victim_dest =
+            Destination::single_input(&victim.public(), "lxmf", &["delivery"]).unwrap();
+
+        // Слот занял НЕ тот, кому адрес принадлежит (TOFU-первопроходец).
+        let squat = forge_announce_for(&squatter, &victim_dest);
+        let mut table = PathTable::new();
+        assert!(
+            handle_incoming_announce(clock, &squat, &mut table, Some(&store)).is_some(),
+            "предусловие: о свободном адресе проверять нечего, визитка принята"
+        );
+        assert_eq!(
+            table.get(&victim_dest.hash).unwrap().transport_id,
+            Some([0xEE; ADDRESS_LEN]),
+            "предусловие: слот занят захватчиком"
+        );
+
+        // Настоящий владелец в этот момент протолкнуться не может — так и
+        // задумано, иначе привязки не существует.
+        let mut honest = AnnouncePacket::build(&victim, &victim_dest, [0x21; 10], b"honest");
+        honest.transport_id = Some([0xAA; ADDRESS_LEN]);
+        assert!(
+            handle_incoming_announce(clock, &honest, &mut table, Some(&store)).is_none(),
+            "предусловие: пока слот занят, чужой core-ключ его не сменяет"
+        );
+
+        // Бандл приехал и не сошёлся с адресом — доказательство ошибки.
+        // Ровно то, что делает `node.rs` на `PqBundleError::AddressMismatch`.
+        assert!(
+            store
+                .known_dest_forget_unverified(victim_dest.hash)
+                .unwrap(),
+            "непроверенная строка обязана удаляться — иначе схождения нет"
+        );
+        assert!(table.remove(&victim_dest.hash), "RAM-зеркало тоже очищено");
+
+        // Слот открыт: следующая визитка заводит адрес заново.
+        assert!(
+            handle_incoming_announce(clock, &honest, &mut table, Some(&store)).is_some(),
+            "после документированного забывания слот обязан открыться"
+        );
+        assert_eq!(
+            table.get(&victim_dest.hash).unwrap().transport_id,
+            Some([0xAA; ADDRESS_LEN]),
+            "сеть сошлась на настоящем владельце"
+        );
+        let row = store
+            .known_dest_get(victim_dest.hash)
+            .unwrap()
+            .expect("persist");
+        assert_eq!(row.next_hop, Some([0xAA; ADDRESS_LEN]));
+        assert_eq!(
+            row.identity_pub,
+            victim.public().to_bytes().to_vec(),
+            "и ключ в строке теперь принадлежит владельцу адреса"
         );
     }
 }
