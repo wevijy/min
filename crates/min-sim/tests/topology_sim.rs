@@ -666,8 +666,8 @@ async fn determinism_run(seed: u64, loss_p: f64) -> DetFacts {
 /// недетерминированность = OsRng узла (link_id/эфемерные ключи/ML-KEM —
 /// crypto-RNG менять нельзя, red-line) + порядок итерации HashMap ⇒ порядок
 /// пакетов между прогонами различен ⇒ seeded loss-поток бьёт по разным
-/// пакетам. Полный byte-детерминизм под loss = отдельный carry (SIM-DET-RNG,
-/// CONTINUITY SIM-1), НЕ гарантия S1b.
+/// пакетам. Полный byte-детерминизм под loss = отдельный carry (`SIM-DET-RNG`
+/// в рамках `SIM-1`, обе записи внутренние), НЕ гарантия S1b.
 #[tokio::test(start_paused = true)]
 async fn same_seed_same_send_plan() {
     const SEED: u64 = 42;
