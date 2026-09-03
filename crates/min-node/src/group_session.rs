@@ -307,11 +307,55 @@ pub struct HandleKpRespOut {
 /// GROUP-FS F6 S3: тип отложенного fan-out'а. Owner хранит pending
 /// Welcome (новому члену) и pending Commit (каждому existing-члену),
 /// перепосылает раз в 60s до ack'а или expire.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Eq` снят вместе с добавлением [`FanoutKind::RoleChange`]: подписанный
+/// LXMF-timestamp — `f64`, а `Eq` на нём не существует.
+#[derive(Debug, Clone, PartialEq)]
 pub enum FanoutKind {
     Welcome(Vec<u8>),
     Commit(Vec<u8>),
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`, отправляющая половина: повтор
+    /// `min:role_change`. Байты не хранятся — LXMF пересобирается на каждый
+    /// повтор, потому что подпись накрывает адресата, а он у каждого свой.
+    ///
+    /// `ts` — **тот самый** подписанный timestamp, что ушёл в первой
+    /// рассылке, а не время повтора: [`GroupRegistry::apply_role_change`] —
+    /// LWW-регистр по нему, и повтор со свежим `ts` затирал бы более позднее
+    /// решение другого админа.
+    RoleChange {
+        target_dest: [u8; ADDRESS_LEN],
+        new_role: u8,
+        ts: f64,
+    },
 }
+
+impl FanoutKind {
+    /// Едет ли повтор единым add-пакетом (`build_mls_add_burst_anchored`).
+    ///
+    /// Burst собирает Welcome+Commit ОДНОГО приглашения, и берётся он в
+    /// `node_loop` по group_id — то есть по признаку, который смены роли не
+    /// отличает. Подставить burst вместо повтора роли значило бы роль не
+    /// отправить вовсе, а адресату прислать второй раз уже полученное.
+    ///
+    /// Сплошной `match`, а не `matches!`: следующий вариант обязан выбрать
+    /// сторону, а не получить `false` молчанием.
+    pub fn rides_the_add_burst(&self) -> bool {
+        match self {
+            FanoutKind::Welcome(_) | FanoutKind::Commit(_) => true,
+            FanoutKind::RoleChange { .. } => false,
+        }
+    }
+}
+
+/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: `target_epoch` для повтора смены роли.
+///
+/// Ack по epoch'е для неё не существует: смена роли epoch группы не двигает,
+/// а [`GroupRegistry::ack_outstanding_for_group`] снимает записи по правилу
+/// «хоть один член дошёл до этой epoch'и» — то есть чужой app-msg снимал бы
+/// повтор, адресованный тому, кто как раз ничего не получил. Значение,
+/// которого наблюдаемая epoch достичь не может, оставляет единственным
+/// ограничителем TTL (`OUTSTANDING_EXPIRE_MS`).
+pub const ROLE_CHANGE_NEVER_EPOCH_ACKED: u64 = u64::MAX;
 
 #[derive(Debug, Clone)]
 struct OutstandingFanout {
@@ -346,6 +390,11 @@ pub struct OutstandingRetry {
 pub struct OutstandingExpired {
     pub group_id: Vec<u8>,
     pub target_cred: Vec<u8>,
+    /// Что именно истекло. `GroupMemberInviteFailed` — событие о
+    /// ПРИГЛАШЕНИИ; истёкший [`FanoutKind::RoleChange`] приглашением не
+    /// является, и без этого поля каждая смена роли через час выдавала бы
+    /// в UI по ложному «не удалось пригласить» на каждого члена.
+    pub kind: FanoutKind,
 }
 
 /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: commit, который сейчас не ложится, но
@@ -1472,6 +1521,42 @@ fn put_count(out: &mut Vec<u8>, n: usize) {
 /// строкового литерала уже однажды уехал на трейлинг-пробеле.
 const FANOUT_TAG_WELCOME: u8 = 0x01;
 const FANOUT_TAG_COMMIT: u8 = 0x02;
+const FANOUT_TAG_ROLE_CHANGE: u8 = 0x03;
+
+/// Длина payload'а [`FanoutKind::RoleChange`] на диске: адресат + байт роли +
+/// биты `f64`-timestamp'а. Проверяется при разборе — короче/длиннее значит
+/// битый снимок, а не «разберём сколько получится».
+const ROLE_CHANGE_FANOUT_PAYLOAD_LEN: usize = ADDRESS_LEN + 1 + 8;
+
+/// Сериализация [`FanoutKind::RoleChange`]. `ts` едет битами `f64`
+/// (`to_bits`), а не десятичной записью: LWW сравнивает ровно то число,
+/// которое подписано, и округление на кругу сделало бы повтор не-доминирующим.
+fn encode_role_change_fanout(target_dest: &[u8; ADDRESS_LEN], new_role: u8, ts: f64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ROLE_CHANGE_FANOUT_PAYLOAD_LEN);
+    out.extend_from_slice(target_dest);
+    out.push(new_role);
+    out.extend_from_slice(&ts.to_bits().to_be_bytes());
+    out
+}
+
+fn decode_role_change_fanout(payload: &[u8]) -> Result<FanoutKind, GroupRegistryError> {
+    if payload.len() != ROLE_CHANGE_FANOUT_PAYLOAD_LEN {
+        return Err(GroupRegistryError::Registry(format!(
+            "prejoin blob: role_change fanout — {} байт при ожидаемых {}",
+            payload.len(),
+            ROLE_CHANGE_FANOUT_PAYLOAD_LEN
+        )));
+    }
+    let mut target_dest = [0u8; ADDRESS_LEN];
+    target_dest.copy_from_slice(&payload[..ADDRESS_LEN]);
+    let mut ts_bits = [0u8; 8];
+    ts_bits.copy_from_slice(&payload[ADDRESS_LEN + 1..]);
+    Ok(FanoutKind::RoleChange {
+        target_dest,
+        new_role: payload[ADDRESS_LEN],
+        ts: f64::from_bits(u64::from_be_bytes(ts_bits)),
+    })
+}
 
 /// Порядок секций снимка. Меняется ⇒ меняется магия, иначе старый blob
 /// разобрался бы как новый и дал бы правдоподобный мусор.
@@ -1519,12 +1604,27 @@ fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
         put_count(&mut out, queue.len());
         for f in queue {
             put_blob(&mut out, &f.target_cred);
-            let (tag, payload) = match &f.kind {
-                FanoutKind::Welcome(b) => (FANOUT_TAG_WELCOME, b),
-                FanoutKind::Commit(b) => (FANOUT_TAG_COMMIT, b),
-            };
-            out.push(tag);
-            put_blob(&mut out, payload);
+            match &f.kind {
+                FanoutKind::Welcome(b) => {
+                    out.push(FANOUT_TAG_WELCOME);
+                    put_blob(&mut out, b);
+                }
+                FanoutKind::Commit(b) => {
+                    out.push(FANOUT_TAG_COMMIT);
+                    put_blob(&mut out, b);
+                }
+                FanoutKind::RoleChange {
+                    target_dest,
+                    new_role,
+                    ts,
+                } => {
+                    out.push(FANOUT_TAG_ROLE_CHANGE);
+                    put_blob(
+                        &mut out,
+                        &encode_role_change_fanout(target_dest, *new_role, *ts),
+                    );
+                }
+            }
             out.extend_from_slice(&f.target_epoch.to_be_bytes());
             out.extend_from_slice(&(f.last_sent_ms as u64).to_be_bytes());
             out.extend_from_slice(&(f.expires_at_ms as u64).to_be_bytes());
@@ -1616,6 +1716,7 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
             let kind = match tag {
                 FANOUT_TAG_WELCOME => FanoutKind::Welcome(payload),
                 FANOUT_TAG_COMMIT => FanoutKind::Commit(payload),
+                FANOUT_TAG_ROLE_CHANGE => decode_role_change_fanout(&payload)?,
                 other => {
                     return Err(GroupRegistryError::Registry(format!(
                         "prejoin blob: неизвестный тег fanout 0x{other:02x}"
@@ -3892,6 +3993,7 @@ impl GroupRegistry {
                     expired.push(OutstandingExpired {
                         group_id: group_id.clone(),
                         target_cred: o.target_cred.clone(),
+                        kind: o.kind.clone(),
                     });
                     return false;
                 }
@@ -4723,6 +4825,63 @@ mod tests {
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].group_id, g);
         assert_eq!(reg.outstanding_count(), 0, "expired снят из реестра");
+    }
+
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: единый add-пакет собирается по
+    /// group_id, поэтому классификация обязана жить рядом с вариантом, а не в
+    /// `node_loop`, где под рукой один только group_id.
+    #[test]
+    fn only_an_invitation_rides_the_add_burst() {
+        assert!(FanoutKind::Welcome(vec![1]).rides_the_add_burst());
+        assert!(FanoutKind::Commit(vec![2]).rides_the_add_burst());
+        assert!(
+            !FanoutKind::RoleChange {
+                target_dest: [0xD2; ADDRESS_LEN],
+                new_role: 1,
+                ts: 7.0,
+            }
+            .rides_the_add_burst(),
+            "смена роли, уехавшая add-пакетом, не уехала вовсе",
+        );
+    }
+
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: повтор смены роли не имеет ack'а по
+    /// epoch'е — иначе чужой app-msg снимал бы его с того, кто как раз
+    /// ничего не получил. И на TTL он выходит наружу СО СВОИМ типом: без
+    /// этого caller эмитил бы «не удалось пригласить» на каждого члена.
+    #[test]
+    fn a_role_change_retry_survives_every_epoch_ack_and_expires_as_itself() {
+        let mut reg = GroupRegistry::new();
+        let g = vec![0xAA; 8];
+        let kind = FanoutKind::RoleChange {
+            target_dest: [0xD1; ADDRESS_LEN],
+            new_role: 1,
+            ts: 42.5,
+        };
+        reg.record_outstanding(
+            g.clone(),
+            vec![1; 32],
+            kind,
+            ROLE_CHANGE_NEVER_EPOCH_ACKED,
+            1_000,
+        );
+        // Справка об исполнении: ack действительно ЗВАЛСЯ, и на epoch'е,
+        // какой в группе не бывает, — и всё равно ничего не снял.
+        assert_eq!(reg.ack_outstanding_for_group(&g, u64::MAX - 1), 0);
+        assert_eq!(reg.outstanding_count(), 1, "повтор пережил ack");
+
+        let (_, expired) = reg.tick_outstanding(1_000 + OUTSTANDING_EXPIRE_MS);
+        assert_eq!(expired.len(), 1);
+        assert!(
+            matches!(expired[0].kind, FanoutKind::RoleChange { .. }),
+            "тип обязан доехать до caller'а: {:?}",
+            expired[0].kind,
+        );
+        assert_eq!(
+            reg.outstanding_count(),
+            0,
+            "TTL — единственный ограничитель"
+        );
     }
 
     #[test]
@@ -6167,6 +6326,19 @@ mod tests {
                         last_sent_ms: i64::MIN,
                         expires_at_ms: i64::MAX,
                     },
+                    OutstandingFanout {
+                        target_cred: vec![0xC3; 32],
+                        kind: FanoutKind::RoleChange {
+                            target_dest: [0xD3; ADDRESS_LEN],
+                            new_role: 1,
+                            // Дробный ts — как раз то, что теряет десятичная
+                            // запись, а LWW сравнивает побитово.
+                            ts: 1_756_000_000.125,
+                        },
+                        target_epoch: ROLE_CHANGE_NEVER_EPOCH_ACKED,
+                        last_sent_ms: 3,
+                        expires_at_ms: 4,
+                    },
                 ],
             )],
             recent_welcomes: vec![([0x33; 32], 777)],
@@ -6197,12 +6369,30 @@ mod tests {
 
         let (gid, queue) = &back.outstanding_fanouts[0];
         assert_eq!(gid, &vec![7, 7]);
-        assert_eq!(queue.len(), 2);
+        assert_eq!(queue.len(), 3);
         assert!(matches!(&queue[0].kind, FanoutKind::Welcome(b) if b == &vec![0xE1; 8]));
         assert!(matches!(&queue[1].kind, FanoutKind::Commit(b) if b.is_empty()));
         assert_eq!(queue[0].target_epoch, u64::MAX);
         assert_eq!(queue[1].last_sent_ms, i64::MIN);
         assert_eq!(queue[1].expires_at_ms, i64::MAX);
+        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: повтор смены роли переживает
+        // рестарт целиком — иначе «навсегда» из записи бэклога вернулось бы
+        // через первый же перезапуск отправителя.
+        let FanoutKind::RoleChange {
+            target_dest,
+            new_role,
+            ts,
+        } = &queue[2].kind
+        else {
+            panic!("третья запись обязана быть RoleChange: {:?}", queue[2].kind);
+        };
+        assert_eq!(target_dest, &[0xD3; ADDRESS_LEN]);
+        assert_eq!(*new_role, 1);
+        assert_eq!(
+            ts.to_bits(),
+            1_756_000_000.125_f64.to_bits(),
+            "ts обязан вернуться БИТ В БИТ — LWW сравнивает подписанное число",
+        );
 
         assert_eq!(back.recent_welcomes, vec![([0x33; 32], 777)]);
         assert_eq!(back.pending_qr_tokens[0].1.group_id, vec![5]);
