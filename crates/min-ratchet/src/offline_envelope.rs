@@ -29,10 +29,11 @@ use min_crypto::suite::CryptoSuite;
 use min_identity::PrivateIdentity;
 
 use crate::pqxdh::{
-    offline_seal_context, offline_seal_derive, offline_seal_recover_from_dh, OfflineDecapKey,
-    MLKEM1024_CT_LEN, MLKEM1024_EK_LEN,
+    offline_seal_context, offline_seal_derive, offline_seal_recover, offline_seal_recover_from_dh,
+    OfflineDecapKey, MLKEM1024_CT_LEN, MLKEM1024_EK_LEN,
 };
 use crate::RatchetError;
+use x25519_dalek::StaticSecret as X25519Secret;
 
 /// Версия офлайн PQ-конверта = версия propagation-конверта на wire
 /// (single-source `min_crypto::propagation`, чтобы номер жил в одном месте).
@@ -213,6 +214,39 @@ pub fn open_offline_envelope(
         return Err(RatchetError::DegenerateX25519);
     }
     let key = offline_seal_recover_from_dh(recipient_mlkem_dk, &x_ss, &outer.mlkem_ct, &ctx)?;
+    let aad = build_aad(&outer.eph_x25519_pub, &outer.mlkem_ct);
+    let body = aead::open(&key, &aad, outer.aead_wire)
+        .map_err(|e: AeadError| RatchetError::OfflineEnvelope(format!("aead open: {e}")))?;
+    Ok((outer.dest_hash, body))
+}
+
+/// `PREKEY-ROTATION` S1: то же открытие, но ОБЕ приватные половины подаются
+/// явно — из ротируемого слота ([`crate::prekey_rotation`]), а не из личности.
+///
+/// Отличие от [`open_offline_envelope`] ровно одно и оно принципиальное: там
+/// X25519-половина берётся у `PrivateIdentity` (долговременный enc-ключ, тот
+/// же, что в уравнении адреса), и ротироваться она поэтому не может. Здесь
+/// X25519 — ключ слота, и после стирания слота обе половины гибрида исчезают
+/// вместе. Ротация одной только ML-KEM-половины оставила бы прямую секретность
+/// висеть на единственном примитиве.
+///
+/// Функция **пробная**: вызывающий перебирает живые слоты, и «не тот слот»
+/// здесь штатный исход, а не происшествие.
+pub fn open_offline_envelope_with_keys(
+    recipient_x25519_priv: &X25519Secret,
+    recipient_mlkem_dk: &OfflineDecapKey,
+    bytes: &[u8],
+) -> Result<([u8; DEST_HASH_LEN], Vec<u8>), RatchetError> {
+    let outer = parse_offline_envelope(bytes)?;
+    let ctx = offline_seal_context(&outer.dest_hash);
+    // Low-order-проверка эфемерной точки живёт внутри `offline_seal_recover`.
+    let key = offline_seal_recover(
+        recipient_mlkem_dk,
+        recipient_x25519_priv,
+        &outer.eph_x25519_pub,
+        &outer.mlkem_ct,
+        &ctx,
+    )?;
     let aad = build_aad(&outer.eph_x25519_pub, &outer.mlkem_ct);
     let body = aead::open(&key, &aad, outer.aead_wire)
         .map_err(|e: AeadError| RatchetError::OfflineEnvelope(format!("aead open: {e}")))?;
