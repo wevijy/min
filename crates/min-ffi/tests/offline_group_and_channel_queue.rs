@@ -55,10 +55,12 @@ fn rt() -> tokio::runtime::Runtime {
 /// Справка об исполнении: квитанция приходит только на команду, реально
 /// принятую `node_loop`. Её отсутствие означает, что дренаж до узла не дошёл,
 /// и это ровно тот случай, который рука обязана отличить от «всё хорошо».
-async fn first_send_receipt(api: &NodeApi, budget: usize) -> Option<String> {
+async fn first_send_receipt(api: &NodeApi, budget: usize) -> Option<(String, min_ffi::SendStatus)> {
     for _ in 0..budget {
         match tokio::time::timeout(Duration::from_secs(5), api.recv_event()).await {
-            Ok(Ok(Some(NodeEvent::SendReceipt { send_id, .. }))) => return Some(send_id),
+            Ok(Ok(Some(NodeEvent::SendReceipt { send_id, status }))) => {
+                return Some((send_id, status))
+            }
             Ok(Ok(Some(_))) => continue,
             _ => return None,
         }
@@ -166,11 +168,35 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
 
         // Справка об исполнении: квитанция пришла под ТЕМ ЖЕ `send_id` ⇒
         // дренаж забрал именно нашу строку и отдал её узлу.
-        let receipt = first_send_receipt(&api, 40).await;
+        let (receipt_id, receipt_status) = first_send_receipt(&api, 40)
+            .await
+            .expect("узел не прислал квитанции — дренаж до него не дошёл");
         assert_eq!(
-            receipt.as_deref(),
-            Some(send_id.as_str()),
-            "узел не получил отложенное сообщение группы под его send_id"
+            receipt_id, send_id,
+            "узел получил не наше отложенное сообщение группы"
+        );
+        // Различитель сцены: группа обязана пережить рестарт узла. Не переживи
+        // она — узел отвергнет сообщение до записи в историю, и рука мерила бы
+        // не дренаж, а потерю MLS-состояния.
+        assert!(
+            !matches!(
+                receipt_status,
+                min_ffi::SendStatus::Failed { ref reason } if reason.contains("unknown")
+            ),
+            "узел не узнал группу после рестарта: {receipt_status:?}"
+        );
+        // ЗАМЕР 2026-09-03: у «группы из одного» узел отвечает
+        // `Failed { "no known members yet (pending invites)" }` и своей строки
+        // истории НЕ пишет. Это и есть довод против удаления ждущей строки:
+        // удалив её, мы потеряли бы сообщение целиком в том самом срезе, ради
+        // которого строка бэклога заведена.
+        assert!(
+            matches!(
+                receipt_status,
+                min_ffi::SendStatus::Failed { ref reason } if reason.contains("no known members")
+            ),
+            "сцена «группа из одного» изменилась: {receipt_status:?} — перечитать, \
+             пишет ли узел теперь свою строку истории"
         );
 
         api.stop().await.ok();
@@ -180,8 +206,7 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
         assert_eq!(
             after.len(),
             before + 1,
-            "строк ровно столько же: ждущую сняли, её место заняла запись узла — \
-             два одинаковых пузыря были бы своей поломкой"
+            "написанное на месте и не раздвоилось: пометку сняли, строку — нет"
         );
         let sent = after.last().unwrap();
         assert_eq!(sent.text, "напишу в группу без сети");
@@ -291,7 +316,7 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
 
         // Справка об исполнении: узел принял команду отправки — значит дренаж
         // построил fan-out по ЭТОЙ ветке и дошёл до узла.
-        let receipt = first_send_receipt(&api, 40)
+        let (receipt, _) = first_send_receipt(&api, 40)
             .await
             .expect("узел не получил ни одной копии отложенного поста");
         api.stop().await.ok();
@@ -391,7 +416,7 @@ fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
             .await
             .expect("alice listen");
 
-        let receipt = first_send_receipt(&member, 40)
+        let (receipt, _) = first_send_receipt(&member, 40)
             .await
             .expect("узел не получил отложенный пост участника");
         member.stop().await.ok();

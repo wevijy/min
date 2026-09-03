@@ -181,18 +181,22 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Снять ждущую строку: её место займёт запись, которую сделает
-    /// `node_loop` после отправки (`group_inbox_insert` с `mine = 1`).
-    /// Оставить её здесь значило бы два одинаковых пузыря в чате.
+    /// Снять пометку «ждёт транспорта»: сообщение отдано узлу, строка остаётся
+    /// историей.
     ///
-    /// Гейт по `pending_send_id`, а не по `id`: у записи узла эта колонка
-    /// `NULL`, поэтому удаление не может задеть уже отправленное — даже если
-    /// узел успел вставить свою строку раньше, чем мы дошли сюда.
+    /// `UPDATE`, а не `DELETE`, и это выбор по замеру, а не по вкусу. Узел
+    /// пишет свою строку истории (`group_inbox_insert`, `mine = 1`) только
+    /// после того, как ему было что отправить, и **до неё у него четыре
+    /// ранних выхода**: группа неизвестна, MLS-encrypt не вышел, ciphertext за
+    /// cap'ом и — измерено 2026-09-03 — `no known members yet (pending
+    /// invites)`. Последний это ровно «группа из одного», то есть тот срез,
+    /// ради которого строка и заводилась: удаление ждущей строки теряло там
+    /// сообщение начисто (`group_history`: 0 строк вместо 1).
     ///
-    /// Возвращает `true`, если строка была и снята.
-    pub fn group_inbox_drop_pending(&self, send_id: &str) -> Result<bool> {
+    /// Возвращает `true`, если пометка была и снята.
+    pub fn group_inbox_clear_pending(&self, send_id: &str) -> Result<bool> {
         let affected = self.conn.execute(
-            "DELETE FROM group_inbox WHERE pending_send_id = ?1",
+            "UPDATE group_inbox SET pending_send_id = NULL WHERE pending_send_id = ?1",
             params![send_id],
         )?;
         Ok(affected > 0)
@@ -348,16 +352,17 @@ mod tests {
         assert_eq!(pending[1].plaintext, "ждёт-2".as_bytes());
         assert_eq!(pending[1].group_id, g2);
 
-        assert!(store.group_inbox_drop_pending("sid-a").unwrap());
+        assert!(store.group_inbox_clear_pending("sid-a").unwrap());
         assert!(
-            !store.group_inbox_drop_pending("sid-a").unwrap(),
-            "повторное снятие — no-op, а не удаление чужого"
+            !store.group_inbox_clear_pending("sid-a").unwrap(),
+            "повторное снятие — no-op, а не правка чужой строки"
         );
         assert_eq!(store.group_inbox_list_pending(100).unwrap().len(), 1);
-        // Обычные строки той же группы уцелели.
+        // Снятие пометки НЕ удаляет написанное: строка осталась в истории.
         let h1 = store.group_history(&g1, 100).unwrap();
-        assert_eq!(h1.len(), 2);
+        assert_eq!(h1.len(), 3, "было три строки в g1 — столько и осталось");
         assert!(h1.iter().all(|e| e.pending_send_id.is_none()));
+        assert_eq!(h1[2].plaintext, "ждёт-1".as_bytes());
     }
 
     #[test]

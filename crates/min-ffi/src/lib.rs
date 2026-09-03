@@ -1162,6 +1162,177 @@ fn drain_awaiting_transport(store: &min_store::Store, commands_tx: &mpsc::Sender
     tracing::info!(sent, total, "разобрана очередь ожидания транспорта");
 }
 
+/// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: отдать узлу сообщения
+/// MLS-групп, написанные при выключенных транспортах.
+///
+/// Строка не удаляется, а лишь теряет пометку — как и у roster-постов.
+/// Удаление напрашивалось (узел на отправке пишет свою строку истории,
+/// `group_inbox_insert` с `mine = 1`, и две одинаковых были бы поломкой), но
+/// **замер 2026-09-03 его отверг**: до этой записи у узла четыре ранних
+/// выхода, и один из них — `no known members yet (pending invites)`, то есть
+/// «группа из одного», названный срез v1. На той сцене удаление давало
+/// `group_history` = 0 строк вместо 1: ровно ту потерю, ради которой строка и
+/// заводилась.
+///
+/// Пометка снимается ПОСЛЕ постановки в очередь: переполнение канала тогда
+/// просто оставляет сообщение ждать следующего старта.
+///
+/// ⚠️ Остаток, `UNCONFIRMED`: когда у группы есть участники, узел свою строку
+/// напишет, и в чате окажутся две — наша и его. Подавить дубль можно только на
+/// стороне `min-node` (пропустить исходящую запись, если сообщение пришло из
+/// очереди ожидания), это вне границы правки. Различитель, которым это
+/// проверяется: 2-node сцена с группой, у которой есть принятый участник, —
+/// сколько строк отдаст `group_history` после разбора очереди.
+fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Sender<CoreCommand>) {
+    let entries = match store.group_inbox_list_pending(COMMANDS_BUFFER as i64) {
+        Ok(e) if !e.is_empty() => e,
+        Ok(_) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "не удалось прочитать ждущие сообщения групп");
+            return;
+        }
+    };
+    let total = entries.len();
+    let mut sent = 0usize;
+    for entry in entries {
+        let Some(send_id) = entry.pending_send_id.clone() else {
+            // Выборка идёт по `pending_send_id IS NOT NULL`, так что сюда не
+            // попасть; молчать всё равно нельзя — строка застряла бы навсегда.
+            tracing::warn!(
+                group_inbox_id = entry.id,
+                "ждущая строка группы без идентификатора — пропуск"
+            );
+            continue;
+        };
+        let cmd = CoreCommand::SendGroupMessage {
+            send_id: send_id.clone(),
+            group_id: entry.group_id,
+            plaintext: entry.plaintext,
+        };
+        if commands_tx.try_send(cmd).is_err() {
+            // Строка не снята — уйдёт следующим стартом узла.
+            tracing::warn!(
+                sent,
+                total,
+                "очередь команд переполнена: остаток ждущих сообщений групп ждёт дальше"
+            );
+            break;
+        }
+        match store.group_inbox_clear_pending(&send_id) {
+            Ok(true) => {}
+            Ok(false) => tracing::warn!(%send_id, "ждущая строка группы исчезла до снятия"),
+            Err(e) => {
+                tracing::warn!(error = %e, %send_id, "снять пометку со строки группы не удалось")
+            }
+        }
+        sent += 1;
+    }
+    tracing::info!(sent, total, "разобраны ждущие сообщения групп");
+}
+
+/// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: разослать посты каналов и
+/// roster-групп, написанные при выключенных транспортах.
+///
+/// Команды строит [`build_roster_post_commands`] — тот же экземпляр решения
+/// «чья ветка», которым пользуется [`NodeApi::roster_post`]. `send_id` у копий
+/// новые: сколько их будет, знает только состав участников на момент возврата
+/// сети, и знать это заранее нельзя.
+///
+/// Пометка снимается `UPDATE`, а не удалением строки: свою копию roster-поста
+/// узел не пишет (`roster_post_insert` вызывается только на входящий пост), и
+/// удаление стёрло бы единственный экземпляр написанного.
+///
+/// Пометка снимается и когда рассылать некому (roster из одного владельца):
+/// это ровно тот исход, который онлайн-`roster_post` отдаёт как `Ok` с пустым
+/// fan-out'ом. Оставить пост ждущим значило бы показывать «ожидает сети» до
+/// первого участника.
+fn drain_pending_roster_posts(
+    store: &min_store::Store,
+    me: &PrivateIdentity,
+    commands_tx: &mpsc::Sender<CoreCommand>,
+) {
+    let rows = match store.roster_posts_list_pending(COMMANDS_BUFFER) {
+        Ok(r) if !r.is_empty() => r,
+        Ok(_) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "не удалось прочитать ждущие посты roster'ов");
+            return;
+        }
+    };
+    let total = rows.len();
+    let mut sent = 0usize;
+    for row in rows {
+        let Some(marker) = row.pending_send_id.clone() else {
+            tracing::warn!(
+                roster_post_id = row.id,
+                "ждущий пост без идентификатора — пропуск"
+            );
+            continue;
+        };
+        let roster_row = match store.roster_get(&row.roster_id) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                tracing::warn!(marker, "roster ждущего поста исчез — пропуск");
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, marker, "roster ждущего поста не читается");
+                continue;
+            }
+        };
+        let roster_id_hex = hex::encode(row.roster_id);
+        let content = String::from_utf8_lossy(&row.content).into_owned();
+        let copies = match build_roster_post_commands(
+            store,
+            me,
+            &roster_row,
+            &row.roster_id,
+            &roster_id_hex,
+            &content,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(error = %e, marker, "не удалось собрать копии ждущего поста");
+                continue;
+            }
+        };
+        let wanted = copies.len();
+        let mut enqueued = 0usize;
+        for copy in copies {
+            if commands_tx.try_send(copy.cmd).is_err() {
+                break;
+            }
+            enqueued += 1;
+        }
+        if enqueued == 0 && wanted > 0 {
+            // Ни одна копия не поставилась — пост остаётся ждущим целиком.
+            tracing::warn!(
+                sent,
+                total,
+                "очередь команд переполнена: остаток ждущих постов ждёт дальше"
+            );
+            break;
+        }
+        if enqueued < wanted {
+            // Частичный успех оставляем успехом — как это делает
+            // `roster_post` (HUNT-C5): повторная рассылка ВСЕМ дала бы дубли
+            // тем, кому копия уже ушла.
+            tracing::warn!(
+                enqueued,
+                wanted,
+                "часть копий ждущего поста не поставилась в очередь команд"
+            );
+        }
+        match store.roster_post_clear_pending(&marker) {
+            Ok(true) => {}
+            Ok(false) => tracing::warn!(marker, "ждущий пост исчез до снятия пометки"),
+            Err(e) => tracing::warn!(error = %e, marker, "снять пометку с поста не удалось"),
+        }
+        sent += 1;
+    }
+    tracing::info!(sent, total, "разобраны ждущие посты roster'ов");
+}
+
 /// Одна готовая копия roster-поста: команда плюс то, что о ней нужно знать
 /// отправляющему (идентификатор для квитанции и адресат для «кому не ушло»).
 struct RosterPostCopy {
@@ -5049,6 +5220,14 @@ impl NodeApi {
         // разошлась бы с первой молча — ровно так первая версия этой правки и
         // увела 1-1 в opportunistic-путь, который PQ-BODY-1 закрыл.
         drain_awaiting_transport(&ctx.store, &commands_tx);
+        // `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: то же самое для трёх
+        // оставшихся отправителей — `send_group_message` и обеих веток
+        // `roster_post`. Ждущие строки живут в чатах (`group_inbox` /
+        // `roster_posts`), а не в `outbox`, поэтому и разбираются отдельно.
+        // Порядок после 1-1: личная переписка вперёд групповой рассылки, если
+        // ёмкости канала команд хватит не на всё.
+        drain_pending_group_messages(&ctx.store, &commands_tx);
+        drain_pending_roster_posts(&ctx.store, &ctx.me, &commands_tx);
 
         let runtime_handle = self.runtime_handle()?;
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
