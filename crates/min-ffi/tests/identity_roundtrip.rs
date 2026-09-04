@@ -95,39 +95,6 @@ fn identity_load_missing_returns_not_found() {
 }
 
 #[test]
-fn identity_list_returns_sorted_hashed_stems() {
-    // SEC-13: имена файлов теперь = hex(sha256(salt||name)[..8]). Тест
-    // подтверждает что list возвращает sorted hash-стемы (не human-name),
-    // и что non-identity файлы не попадают в выборку. Human-name → hash
-    // mapping (если/когда понадобится UI) = отдельная задача.
-    let dir = temp_dir("list");
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-
-    api.identity_create("charlie".to_string(), false, false)
-        .unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
-    api.identity_create("bob".to_string(), false, false)
-        .unwrap();
-    std::fs::write(dir.join("not-an-identity.txt"), b"noise").unwrap();
-
-    let names = api.identity_list().unwrap();
-    assert_eq!(names.len(), 3);
-    let mut sorted = names.clone();
-    sorted.sort();
-    assert_eq!(names, sorted, "identity_list must return sorted stems");
-    for n in &names {
-        assert_eq!(n.len(), 16, "stem must be 16 hex chars");
-        assert!(n.chars().all(|c| c.is_ascii_hexdigit()), "stem must be hex");
-    }
-    // Все имена различны (collision-resistance в этом каталоге).
-    let unique: std::collections::HashSet<_> = names.iter().collect();
-    assert_eq!(unique.len(), 3);
-
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
 fn legacy_named_identity_migrates_on_load() {
     // SEC-13: pre-existing `{name}.identity` (legacy filename) на первом
     // identity_load переименовывается атомарно в hashed-stem. Содержимое
@@ -195,16 +162,6 @@ fn install_salt_file_is_created_and_stable() {
     assert_eq!(mode, 0o600);
 
     std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn identity_list_on_missing_dir_is_empty() {
-    let dir = temp_dir("nodir");
-    std::fs::remove_dir_all(&dir).ok();
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-
-    let names = api.identity_list().unwrap();
-    assert!(names.is_empty());
 }
 
 // ---- FT-4: identity_rename ----

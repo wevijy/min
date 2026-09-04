@@ -207,11 +207,14 @@ fn start_auto_blocked_when_listen_is_running() {
         .await
         .unwrap();
 
-        // Любая комбинация start_listen/start_auto должна валиться AlreadyRunning.
+        // Любая комбинация start_listen/start_combined должна валиться AlreadyRunning.
         let err = api
-            .start_auto(
+            .start_combined(
                 "alice".to_string(),
-                "lo".to_string(),
+                None,
+                true,
+                false,
+                Some("lo".to_string()),
                 "delivery".to_string(),
             )
             .await

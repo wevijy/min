@@ -16,7 +16,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.service.BleRadioManager
-import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
 
 /**
@@ -93,49 +92,5 @@ class BleRuntimeIntegrationInstrumentedTest {
 
         // (4) Чистый stop FFI-узла (канал событий закрывается штатно).
         api.stop()
-    }
-
-    /**
-     * Шаг 6 S7 — комбинированный `start_ble_auto` JNI-вызываем на
-     * устройстве через настоящий uniffi-мост.
-     *
-     * **Что доказывает:** регенерённый binding + `.so` содержат новый
-     * `startBleAuto`-символ, он реально достижим из Kotlin и доходит
-     * до своей логики (Wi-Fi link-local discovery), возвращая
-     * структурный `FfiException`, а НЕ `UnsatisfiedLinkError`/краш.
-     *
-     * **Граница (честно):** Wi-Fi-half (`find_link_local`) на эмуляторе
-     * фейлится — нет multicast-capable link-local iface; это
-     * **pre-existing `start_auto` honest-boundary** (его doc-comment:
-     * «live e2e ... в CI не покрывается»), НЕ дефект S7. Реальный
-     * комбинированный BLE+Wi-Fi runtime = S6b (железо); движок
-     * `MultiTransport[Ble,Auto]`+node_loop доказан S6a `ble_relay_e2e`.
-     */
-    // Block-body + runBlocking как statement (НЕ expression-body):
-    // expression-body с не-Unit последним выражением манглит имя
-    // (`-dXXX`) и метод перестаёт быть `void` → JUnit InvalidTestClass.
-    @Test
-    fun start_ble_auto_ffi_symbol_jni_callable_on_device() {
-        runBlocking {
-            val dek = ByteArray(32) { (it * 3 + 2).toByte() }
-            val api = NodeApi(dir.absolutePath, dek)
-            api.identityCreate("bob", false, false)
-
-            var threw = false
-            try {
-                // Эмулятор без usable link-local iface ⇒ Wi-Fi-half
-                // фейлится структурным FfiException (не крашем). Главное —
-                // символ JNI-достижим и логика исполняется.
-                api.startBleAuto("bob", "nonexistent-iface-zzz", "delivery")
-            } catch (e: FfiException) {
-                threw = true
-            }
-            assertTrue(
-                "startBleAuto должен быть JNI-вызываем и вернуть FfiException " +
-                    "(Wi-Fi-half на эмуляторе — pre-existing start_auto-граница)",
-                threw,
-            )
-            runCatching { api.stop() }
-        }
     }
 }

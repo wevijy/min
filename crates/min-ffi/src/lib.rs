@@ -2827,7 +2827,7 @@ impl NodeApi {
         }
 
         let io = |e: std::io::Error| FfiError::Io(e.to_string());
-        // 1) identity-файл (presence-marker для identity_list) — первым.
+        // 1) identity-файл (presence-marker) — первым.
         std::fs::rename(&old_id, &new_id).map_err(io)?;
         // 2) seed (может отсутствовать у legacy/imported identity).
         if old_seed.exists() {
@@ -3051,26 +3051,6 @@ impl NodeApi {
         } else {
             BleIdentityBinding::Mismatch
         })
-    }
-
-    pub fn identity_list(&self) -> Result<Vec<String>, FfiError> {
-        if !self.config_dir.exists() {
-            return Ok(Vec::new());
-        }
-        let entries =
-            std::fs::read_dir(&self.config_dir).map_err(|e| FfiError::Io(e.to_string()))?;
-        let mut names = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some(IDENTITY_EXT) {
-                continue;
-            }
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                names.push(stem.to_string());
-            }
-        }
-        names.sort();
-        Ok(names)
     }
 
     // ──────────────── ROSTER R-S3 — owner-managed channels/groups ────────────
@@ -3846,75 +3826,14 @@ impl NodeApi {
         Ok(resolved_peer)
     }
 
-    /// Запустить AutoInterface-узел (multicast peer discovery + UDP data plane).
-    /// Возвращает URL-формат собственного link-local адреса (`udp://[fe80::1%2]`).
-    ///
-    /// Live e2e требует валидный multicast-capable интерфейс с link-local IPv6
-    /// и (под Linux) обычно root для veth — в CI не покрывается, см.
-    /// `scripts/e2e_auto_iface.sh`.
-    pub async fn start_auto(
-        &self,
-        identity: String,
-        device: String,
-        aspect: String,
-    ) -> Result<String, FfiError> {
-        use min_transport::auto_iface::{
-            discovery_config_for, find_link_local, start_auto_interface,
-        };
-
-        let mut guard = self.state.lock().await;
-        if guard.is_some() {
-            return Err(FfiError::AlreadyRunning);
-        }
-
-        // PROD-ASYNC-BLOCKING-IO: blocking prep вынесен в spawn_blocking.
-        let (me, store, config) = self.prepare_node(&identity).await?;
-        let aspect_refs: Vec<&str> = vec![aspect.as_str()];
-        let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
-            .map_err(|e| FfiError::Identity(e.to_string()))?;
-
-        let (own_addr, ifindex) = find_link_local(&device)
-            .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
-        // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: группа из `[auto_iface]`.
-        let cfg = discovery_config_for(
-            &config.auto_iface_group_id(),
-            device.clone(),
-            ifindex,
-            own_addr,
-        );
-        // IFAC на data-плече Wi-Fi (`IFACE-AUTO-LIMITS` п.1): тот же резолв
-        // из конфига, что у TCP (:2984, :3025). Нет IFAC-сегмента — `None`.
-        let ifac = config
-            .resolve_ifac()
-            .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
-        let handle = start_auto_interface(cfg, ifac)
-            .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
-
-        let transport = MultiTransport::new(vec![Iface::Auto(handle)]);
-        self.finalize_start(
-            &mut guard,
-            identity,
-            me,
-            my_lxmf_dest,
-            store,
-            config,
-            transport,
-            None,
-        )
-        .await?;
-        Ok(format!("udp://[{own_addr}%{ifindex}]"))
-    }
-
     /// Шаг 6 S3: запустить узел поверх BLE-транспорта. BLE-радио живёт
     /// на Kotlin-стороне (arch-final.md:54) — Rust сокеты не открывает.
-    /// Зеркало [`start_auto`], транспорт = [`start_ble_transport`].
+    /// Транспорт = [`start_ble_transport`].
     ///
     /// Kotlin после `start_ble`: advertise свой identity (возврат
     /// `ble://<hex>`, ADDRESS_LEN байт), на connect → [`ble_peer_connected`], сырые
     /// GATT-нотификации → [`ingest_ble_chunk`], а исходящие тянет
     /// long-poll'ом [`recv_ble_outbound`] и пишет через GATT.
-    ///
-    /// [`start_auto`]: NodeApi::start_auto
     pub async fn start_ble(&self, identity: String, aspect: String) -> Result<String, FfiError> {
         let mut guard = self.state.lock().await;
         if guard.is_some() {
@@ -3945,96 +3864,23 @@ impl NodeApi {
         Ok(format!("ble://{own_id_hex}"))
     }
 
-    /// Шаг 6 S7: **комбинированный dual-transport** — один `node_loop`
-    /// держит BLE **и** AutoInterface(Wi-Fi) ОДНОВРЕМЕННО
-    /// (`MultiTransport[Iface::Ble, Iface::Auto]`), пакет с одного
-    /// транспорта релеится на другой (G9-anti-loop, S2.5; движок
-    /// доказан S6a). Ровно user-требование «включал bluetooth И wifi
-    /// и передавал сигнал любым».
-    ///
-    /// Merge [`start_auto`] (Wi-Fi: `device`→link-local→DiscoveryConfig)
-    /// + [`start_ble`] (BLE port). Возврат `ble://<hex>` (ADDRESS_LEN байт) — Kotlin
-    /// `BleRadioManager` использует его для advertise (Wi-Fi-сторона
-    /// в Rust, Kotlin-драйвер не нужен; multicast-lock держит caller).
-    ///
-    /// [`start_auto`]: NodeApi::start_auto
-    /// [`start_ble`]: NodeApi::start_ble
-    pub async fn start_ble_auto(
-        &self,
-        identity: String,
-        device: String,
-        aspect: String,
-    ) -> Result<String, FfiError> {
-        use min_transport::auto_iface::{
-            discovery_config_for, find_link_local, start_auto_interface,
-        };
-
-        let mut guard = self.state.lock().await;
-        if guard.is_some() {
-            return Err(FfiError::AlreadyRunning);
-        }
-
-        // PROD-ASYNC-BLOCKING-IO: blocking prep вынесен в spawn_blocking.
-        let (me, store, config) = self.prepare_node(&identity).await?;
-        let aspect_refs: Vec<&str> = vec![aspect.as_str()];
-        let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
-            .map_err(|e| FfiError::Identity(e.to_string()))?;
-        let own_id_hex = hex::encode(me.public().hash());
-
-        // Wi-Fi half (может фейлиться — делаем ДО спавна BLE).
-        let (own_addr, ifindex) = find_link_local(&device)
-            .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
-        // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: группа из `[auto_iface]`.
-        let cfg = discovery_config_for(
-            &config.auto_iface_group_id(),
-            device.clone(),
-            ifindex,
-            own_addr,
-        );
-        let ifac = config
-            .resolve_ifac()
-            .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
-        let auto_handle = start_auto_interface(cfg, ifac)
-            .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
-
-        // BLE half (инфраллибельно).
-        let (ble_handle, port) = start_ble_transport();
-
-        // Оба iface в одном node_loop — G9 (S2.5) гасит relay-петлю.
-        let transport = MultiTransport::new(vec![Iface::Ble(ble_handle), Iface::Auto(auto_handle)]);
-        self.finalize_start(
-            &mut guard,
-            identity,
-            me,
-            my_lxmf_dest,
-            store,
-            config,
-            transport,
-            Some(port),
-        )
-        .await?;
-        Ok(format!("ble://{own_id_hex}"))
-    }
-
     /// ANDROID-TCP-CLIENT (additive): запустить узел с ПРОИЗВОЛЬНОЙ комбинацией
     /// транспортов в ОДНОМ `node_loop` — TCP-client `и` Wi-Fi(AutoInterface) `и`
     /// BLE одновременно (`MultiTransport[Iface::Client?, Iface::Auto?, Iface::Ble?]`).
     /// Снимает взаимоисключение TCP↔Wi-Fi/BLE: подключение к фикс-узлу больше не
     /// гасит локальный mesh — пакет с любого iface релеится на остальные (G9
-    /// anti-loop, как [`start_ble_auto`]).
+    /// anti-loop).
     ///
-    /// Обобщает [`start_client`]/[`start_auto`]/[`start_ble`]/[`start_ble_auto`]:
+    /// Обобщает [`start_client`]/[`start_ble`]:
     /// `tcp_peer`/`wifi`/`ble` независимы. `wifi=true` требует `device` (имя
     /// интерфейса). Fallible-половины (TCP connect, Wi-Fi link-local) стартуют
     /// ДО инфаллибельной BLE — ошибка не оставляет полузапущенный node_loop.
     /// Пустая комбинация (всё false / tcp_peer=None) = `InvalidArgument` (off-
-    /// ветку Kotlin не зовёт FFI вовсе). Возврат `ble://<hex>` (ADDRESS_LEN байт, как
-    /// `start_ble_auto`): Kotlin `spawnBleRadio` использует его лишь когда `ble`.
+    /// ветку Kotlin не зовёт FFI вовсе). Возврат `ble://<hex>` (ADDRESS_LEN байт):
+    /// Kotlin `spawnBleRadio` использует его лишь когда `ble`.
     ///
     /// [`start_client`]: NodeApi::start_client
-    /// [`start_auto`]: NodeApi::start_auto
     /// [`start_ble`]: NodeApi::start_ble
-    /// [`start_ble_auto`]: NodeApi::start_ble_auto
     pub async fn start_combined(
         &self,
         identity: String,
@@ -4542,27 +4388,6 @@ impl NodeApi {
             .map_err(|_| FfiError::InvalidArgument("peer_credential_pk_hex: not hex".into()))?;
         self.dispatch_command(CoreCommand::ResetRatchet { peer_credential_pk })
             .await
-    }
-
-    /// MSGR-READ: отправить empty-content LXMF read-receipt пиру.
-    /// `read_to_f64` = MAX(lxmf_timestamp_f64) входящих от пира — клиент
-    /// строит через `inbox_max_lxmf_timestamp` (helper в min-store),
-    /// либо берёт максимум по локальной in-memory history. HIT-only:
-    /// если path не известен, node silent-дропает (cursor устаревает
-    /// быстрее propagation). Команда асинхронная, статуса не возвращает
-    /// (метаданное; UI узнаёт о применении через `ReadReceiptApplied`
-    /// на стороне отправителя).
-    pub async fn send_read_receipt(
-        &self,
-        peer_hash_hex: String,
-        read_to_f64: f64,
-    ) -> Result<(), FfiError> {
-        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
-        self.dispatch_command(CoreCommand::SendReadReceipt {
-            peer_hash,
-            read_to_f64,
-        })
-        .await
     }
 
     /// MSGR-READ: high-level helper для UI «пользователь открыл чат с
