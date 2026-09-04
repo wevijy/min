@@ -93,6 +93,55 @@
 //! - `relayed` после лечения не отличим от базы (диапазоны пересекаются);
 //! - контроль `L` у соседнего узла прошёл меньше 5 из 5;
 //! - `tx_by_ctx[PathRequest] == 0` на базе (прибор мёртв, читать нечего).
+//!
+//! # РЕЗУЛЬТАТ (дописан после прогонов; пред-регистрация выше не правилась)
+//!
+//! Рамка всех четырёх рук: тот же worktree, профиль `release`, собственный
+//! `CARGO_TARGET_DIR`, пять seed'ов `[1..5]`.
+//!
+//! | рука | оригиналов | ретрансляций | усиление | `legit_near` | `legit_far` |
+//! |---|---|---|---|---|---|
+//! | база, 10 Гц (до кода лечения, `f27317f`) | 405 | 3240 | **8.00** | 5/5 | 5/5 |
+//! | база, 20 Гц — рычаг темпа | 805 | 6440 | 8.00 | 5/5 | 5/5 |
+//! | **контрфакт** 10 Гц (лечение в дереве, порог = `INFINITY`) | 405 | 3240 | **8.00** | 5/5 | 5/5 |
+//! | лечение, 10 Гц | 405 | **56** | **0.14** | 5/5 | 5/5 |
+//! | лечение, 5 Гц (подпорог) | 205 | 1640 | 8.00 | 5/5 | 5/5 |
+//!
+//! **Сработал исход A**: медиана базы 8.00 при пороге чтения 4.0. Величина
+//! линейна по темпу атакующего — удвоение числа запросов дало 3240 → 6440
+//! (×1.99 при пороге чтения 1.5), то есть релей и был тем, что счёт
+//! ограничивало. Вторая посылка исхода B тем самым опровергнута замером, а не
+//! рассуждением.
+//!
+//! **Диапазоны не пересекаются**: база `[8.00..8.00]`, лечение
+//! `[0.14..0.14]`, между ними множитель 58. ⚠️ Но разброс здесь **нулевой по
+//! построению сцены**, а не потому, что измерение точное: линк идеальный,
+//! `medium` выключен, топология не geo, и seed'ы разводят только генерацию
+//! идентичностей и RNG среды — ни то, ни другое решения ретранслировать не
+//! касается. Поэтому «непересечение диапазонов» здесь свидетельствует слабее,
+//! чем на сцене с настоящим разбросом, и говорить о нём как о статистике
+//! нельзя. Что действительно свидетельствует — **контрфакт**: та же строка
+//! сцены, то же дерево, единственный подменённый рычаг (порог детектора), и
+//! число возвращается к базовому байт-в-байт (3240). Гейт при этом краснеет —
+//! то есть потолок 1.00 сторожит не пустоту, и это проверено, а не заявлено.
+//!
+//! **Обе контрольные руки зелёные на всех пяти seed'ах**, и `legit_far` тоже:
+//! опасение «поток атакующего съест бюджет соседа глубже по цепочке»
+//! не подтвердилось, и вот почему — узел 0 гасит поток на третьем запросе,
+//! поэтому дальше по линии идут 2 запроса атакующего и 5 легитимных, что даёт
+//! у узла 1 частоту 0.75 Гц. Детектор всплеска у него не включается вовсе.
+//! Именно этим он и отличается от квоты: та бы вычла эти 7 из бюджета.
+//!
+//! **Что стоит подпороговая рука.** 8.00 на 5 Гц — это не дефект, а
+//! измеренная ГРАНИЦА лечения: поток ниже порога проходит целиком, и цена
+//! этого — до 8 ретрансляций в секунду с каждого соседа на узел. Такова же
+//! цена у эталона. Граница названа числом, а не умолчанием, и у неё есть своя
+//! рука (`sub_threshold_path_requests_are_not_limited`).
+
+// Замерный прогон печатает числа человеку, который его читает: правило
+// «в библиотеке только tracing» (workspace-линт `print_stdout`) к прибору
+// не относится. Снято адресно, как в `prop_fanout_cap` и `clock_hazard`.
+#![allow(clippy::print_stdout)]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -114,8 +163,16 @@ use rand::{RngCore, SeedableRng};
 const HONEST_NODES: u32 = 8;
 /// Сколько уникальных `PathRequest` шлёт атакующий за прогон.
 const ATTACK_REQUESTS: usize = 400;
-/// Пауза между запросами атакующего (виртуальные мс) — 10 запросов в секунду.
+/// Пауза между запросами атакующего (виртуальные мс) — 10 запросов в секунду,
+/// выше порога `min_node::relay::PATH_REQUEST_BURST_FREQ_HZ` = 8.
 const ATTACK_INTERVAL_MS: u64 = 100;
+/// Подпороговая рука: 5 запросов в секунду. Максимум, которого достигает
+/// скользящая частота при этом темпе, — 7.5 Гц (три отсчёта через 200 мс,
+/// `n / span = 3 / 0.4`), то есть запас до порога есть и он не случайный.
+const SUB_THRESHOLD_INTERVAL_MS: u64 = 200;
+/// Запросов на подпороговой руке. Вдвое меньше: темп вдвое ниже, а окно
+/// прогона держим тем же.
+const SUB_THRESHOLD_REQUESTS: usize = 200;
 /// Сколько запросов шлёт легитимный сосед за тот же прогон.
 const LEGIT_REQUESTS: usize = 5;
 /// Пауза между легитимными запросами — они размазаны по всему окну шторма,
@@ -194,7 +251,7 @@ fn fresh_request(rng: &mut impl RngCore) -> (Vec<u8>, [u8; TAG_LEN]) {
 /// Наблюдатель: копит теги всех `PathRequest`, которые услышал.
 type SeenTags = Arc<Mutex<Vec<[u8; TAG_LEN]>>>;
 
-async fn run_scene(seed: u64, attack_requests: usize) -> StormRun {
+async fn run_scene(seed: u64, attack_requests: usize, interval_ms: u64) -> StormRun {
     let scenario = Scenario {
         seed,
         nodes: HONEST_NODES,
@@ -207,7 +264,7 @@ async fn run_scene(seed: u64, attack_requests: usize) -> StormRun {
         known_peers: Vec::new(),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: false,
-        duration_ms: WARMUP_MS + attack_requests as u64 * ATTACK_INTERVAL_MS + DRAIN_MS,
+        duration_ms: WARMUP_MS + attack_requests as u64 * interval_ms + DRAIN_MS,
         workload: Workload::None,
     };
     let config_fn = |_: NodeId| relay_config();
@@ -240,7 +297,7 @@ async fn run_scene(seed: u64, attack_requests: usize) -> StormRun {
 
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed ^ ATTACK_SEED_SALT);
     let mut legit_tags: Vec<[u8; TAG_LEN]> = Vec::with_capacity(LEGIT_REQUESTS);
-    let legit_every = (LEGIT_INTERVAL_MS / ATTACK_INTERVAL_MS) as usize;
+    let legit_every = (LEGIT_INTERVAL_MS / interval_ms) as usize;
     let mut legit_sent = 0usize;
     for i in 0..attack_requests {
         let (bytes, _) = fresh_request(&mut rng);
@@ -251,7 +308,7 @@ async fn run_scene(seed: u64, attack_requests: usize) -> StormRun {
             legit.broadcast(bytes).await;
             legit_sent += 1;
         }
-        tokio::time::sleep(Duration::from_millis(ATTACK_INTERVAL_MS)).await;
+        tokio::time::sleep(Duration::from_millis(interval_ms)).await;
     }
     assert_eq!(
         legit_sent, LEGIT_REQUESTS,
@@ -308,20 +365,20 @@ fn median(mut xs: Vec<f64>) -> f64 {
 }
 
 /// Прогон одного seed'а в собственном однопоточном paused-рантайме.
-fn run_point(seed: u64, attack_requests: usize) -> StormRun {
+fn run_point(seed: u64, attack_requests: usize, interval_ms: u64) -> StormRun {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
         .build()
         .expect("paused runtime");
-    runtime.block_on(run_scene(seed, attack_requests))
+    runtime.block_on(run_scene(seed, attack_requests, interval_ms))
 }
 
-fn campaign(attack_requests: usize) -> Vec<StormRun> {
+fn campaign(attack_requests: usize, interval_ms: u64) -> Vec<StormRun> {
     std::thread::scope(|scope| {
         let handles: Vec<_> = SEEDS
             .iter()
-            .map(|seed| scope.spawn(move || run_point(*seed, attack_requests)))
+            .map(|seed| scope.spawn(move || run_point(*seed, attack_requests, interval_ms)))
             .collect();
         handles
             .into_iter()
@@ -330,12 +387,10 @@ fn campaign(attack_requests: usize) -> Vec<StormRun> {
     })
 }
 
-#[test]
-fn path_request_relay_is_rate_limited() {
-    let runs = campaign(ATTACK_REQUESTS);
-    for (seed, r) in SEEDS.iter().zip(&runs) {
+fn report(label: &str, runs: &[StormRun]) -> Vec<f64> {
+    for (seed, r) in SEEDS.iter().zip(runs) {
         println!(
-            "seed {seed}: originals {} tx_total {} relayed {} amp {:.2} \
+            "{label} seed {seed}: originals {} tx_total {} relayed {} amp {:.2} \
              legit_near {}/{LEGIT_REQUESTS} legit_far {}/{LEGIT_REQUESTS}",
             r.originals,
             r.tx_total,
@@ -347,19 +402,105 @@ fn path_request_relay_is_rate_limited() {
     }
     let amps: Vec<f64> = runs.iter().map(StormRun::amplification).collect();
     println!(
-        "median amp {:.2}  min {:.2}  max {:.2}",
+        "{label}: median amp {:.2}  min {:.2}  max {:.2}",
         median(amps.clone()),
         amps.iter().cloned().fold(f64::INFINITY, f64::min),
         amps.iter().cloned().fold(0.0_f64, f64::max)
     );
+    amps
+}
 
-    // Живой контроль прибора: без него ноль читается как «не видно».
-    for r in &runs {
+/// Живой контроль прибора: без него ноль читается как «не видно», а не как
+/// «не было».
+fn assert_instrument_alive(runs: &[StormRun]) {
+    for r in runs {
         assert!(
             r.tx_total >= r.originals,
             "прибор мёртв: передач PathRequest {} при {} оригиналах",
             r.tx_total,
             r.originals
         );
+    }
+}
+
+/// Потолок усиления под штормом. Замер лечения на этой точке — **0.14** на
+/// всех пяти seed'ах (56 ретрансляций на 405 оригиналов); база до лечения —
+/// **8.00** на всех пяти. Потолок 1.0 стоит между ними и означает буквально
+/// «шторм не размножается»: ретрансляций меньше, чем оригиналов.
+const AMPLIFICATION_CEILING_UNDER_STORM: f64 = 1.0;
+
+/// Пол усиления на ПОДпороговом темпе. Тот же прибор, что и у потолка выше,
+/// но читает противоположное: детектор всплеска обязан НЕ срабатывать на
+/// трафике ниже своего порога.
+///
+/// Это не сторож значения константы (такой сторож следовал бы за ней и не
+/// краснел бы никогда — `feedback_guardrail_watches_wrong_pair`), а сторож
+/// ФОРМЫ механизма. Квота вида «N за окно» на этой руке покраснеет: она
+/// режет и подпороговый поток тоже, а детектор всплеска — нет. Ровно этим
+/// свойством легитимный трафик и защищён, и оно измеримо отдельно от
+/// основного числа.
+const AMPLIFICATION_FLOOR_SUB_THRESHOLD: f64 = 4.0;
+
+#[test]
+fn path_request_relay_is_rate_limited_under_storm() {
+    let runs = campaign(ATTACK_REQUESTS, ATTACK_INTERVAL_MS);
+    let amps = report("storm", &runs);
+    assert_instrument_alive(&runs);
+
+    let worst = amps.iter().cloned().fold(0.0_f64, f64::max);
+    assert!(
+        worst <= AMPLIFICATION_CEILING_UNDER_STORM,
+        "усиление {worst:.2} ретрансляции на запрос при потолке \
+         {AMPLIFICATION_CEILING_UNDER_STORM:.2} (замер до лечения 8.00, \
+         после 0.14). Ищи путь ретрансляции PathRequest, обошедший \
+         relay::PathRequestRelayLimiter, либо порог, поднятый выше темпа \
+         сцены ({} запросов в секунду).",
+        1000 / ATTACK_INTERVAL_MS
+    );
+
+    // Контрольная рука — читается ВМЕСТЕ с числом выше. Без неё зелёный
+    // потолок не отличает «ограничили шторм» от «сломали path-request».
+    for (seed, r) in SEEDS.iter().zip(&runs) {
+        assert_eq!(
+            r.legit_near, LEGIT_REQUESTS,
+            "seed {seed}: легитимный сосед того же узла получил \
+             {}/{LEGIT_REQUESTS} ретрансляций — поток одного соседа запер \
+             остальных, то есть лимитер ключуется не на соседе",
+            r.legit_near
+        );
+        assert_eq!(
+            r.legit_far, LEGIT_REQUESTS,
+            "seed {seed}: до дальнего конца линии дошло \
+             {}/{LEGIT_REQUESTS} легитимных запросов",
+            r.legit_far
+        );
+    }
+}
+
+/// Подпороговый темп: детектор не срабатывает, ретрансляция идёт как прежде.
+///
+/// Это ГРАНИЦА лечения, названная числом, а не умолчанием: поток ниже
+/// [`min_node::relay::PATH_REQUEST_BURST_FREQ_HZ`] проходит целиком, и цена
+/// этого — до порога ретрансляций в секунду с каждого соседа. Такова же цена
+/// у эталона (`RNS Interface.should_ingress_limit_pr`), и наличие границы
+/// здесь записано замером, а не обещанием, что её нет.
+#[test]
+fn sub_threshold_path_requests_are_not_limited() {
+    let runs = campaign(SUB_THRESHOLD_REQUESTS, SUB_THRESHOLD_INTERVAL_MS);
+    let amps = report("sub-threshold", &runs);
+    assert_instrument_alive(&runs);
+
+    let worst = amps.iter().cloned().fold(f64::INFINITY, f64::min);
+    assert!(
+        worst >= AMPLIFICATION_FLOOR_SUB_THRESHOLD,
+        "усиление {worst:.2} на подпороговом темпе ({} запросов в секунду) \
+         при поле {AMPLIFICATION_FLOOR_SUB_THRESHOLD:.2}. Механизм из \
+         детектора всплеска превратился в квоту — она режет и штатный трафик, \
+         а именно этого лечение обязано не делать.",
+        1000 / SUB_THRESHOLD_INTERVAL_MS
+    );
+    for r in &runs {
+        assert_eq!(r.legit_near, LEGIT_REQUESTS);
+        assert_eq!(r.legit_far, LEGIT_REQUESTS);
     }
 }

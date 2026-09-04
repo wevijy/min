@@ -3065,7 +3065,25 @@ async fn relay_packet<T: Transport>(
         }
         IncomingPacket::PathRequest(pr) => {
             if relay.tag_cache.try_record(pr.target_hash, pr.tag, now) {
-                if let Some(r) = prepare_relayed_path_request(pr, relay.our_transport_id) {
+                // `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: до этого гейта
+                // уникальный `(target_hash, tag)` покупал у нас
+                // безусловный `broadcast_except`, а `tag` — 16 байт,
+                // выбирает отправитель, и подписи у `PathRequest` нет.
+                // Замер `min-sim` (линия из 8 узлов, 5 seed'ов):
+                // 8.00 ретрансляции на запрос, линейно по темпу
+                // атакующего. Разбор порогов и почему это детектор
+                // всплеска, а не квота — у
+                // `relay::PathRequestRelayLimiter`.
+                //
+                // Гейт стоит ПОСЛЕ дедупа намеренно: копия, вернувшаяся
+                // по петле, — не новая нагрузка от соседа, и заряжать её
+                // значило бы считать степень узла темпом атакующего.
+                if !relay.path_request_rl.should_relay(from, now) {
+                    tracing::trace!(
+                        ?from, target = %hex::encode(pr.target_hash),
+                        "релей: всплеск path-request'ов от соседа, drop"
+                    );
+                } else if let Some(r) = prepare_relayed_path_request(pr, relay.our_transport_id) {
                     let n = transport.broadcast_except(from, r.to_bytes()).await;
                     tracing::debug!(
                         ?from, target = %hex::encode(pr.target_hash),
@@ -3464,10 +3482,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // наш тик, а посторонний. Гейт у неё был ровно один и ОБЩИЙ —
     // `announce_limiter`, то есть наведённые ответы пили из того же окна, из
     // которого пьёт тик собственной визитки, визитка propagation-ноды и
-    // ответы F15; выжав окно, узел молча переставал объявлять себя. Per-source
-    // ограничителя у `PathRequest` нет по построению (`SEC-10`), дедуп по
-    // `relay.tag_cache` отвергнут намеренно, а `tag` — 16 случайных байт,
-    // поэтому повторить запрос ничего не стоит.
+    // ответы F15; выжав окно, узел молча переставал объявлять себя. Дедуп по
+    // `relay.tag_cache` для этой цели отвергнут намеренно: `tag` — 16
+    // случайных байт, выбирает отправитель, поэтому повторить запрос ничего
+    // не стоит.
+    //
+    // ⚠️ Здесь стояло «Per-source ограничителя у `PathRequest` нет по
+    // построению (`SEC-10`)» — с 2026-09-04 это НЕВЕРНО и снято вместе с
+    // причиной: путь РЕТРАНСЛЯЦИИ path-request'а ограничен детектором
+    // всплеска (`relay::PathRequestRelayLimiter`,
+    // `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`). Ведро ниже — про ОТВЕТ на
+    // запрос, это другой механизм и другой расход (наша подпись, не наш
+    // эфир), поэтому лимитер релея его не заменяет.
     //
     // Ведро стоит ДО сборки ответа, и это вторая половина лечения: визитка
     // строилась и **подписывалась** до всякого гейта, то есть чужой пакет
@@ -5513,7 +5539,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     // transport-source. Гасим CPU-вектор (Ed25519-verify) и
                     // IO-вектор (relay-broadcast) ещё до dispatch'а. Не
                     // ограничивает Data/PathRequest/Link* — у них свои
-                    // защиты (proof_index, relay.tag_cache, LinkRegistry).
+                    // защиты (proof_index, LinkRegistry, а у path-request'а
+                    // с 2026-09-04 `relay.tag_cache` ПЛЮС детектор всплеска
+                    // `relay::PathRequestRelayLimiter` внутри `relay_packet`).
                     if let IncomingPacket::Announce(a) = &*packet {
                         // P0: считаем ДО лимитера — базис доли служебного трафика.
                         if let Some(sink) = &events_tx {

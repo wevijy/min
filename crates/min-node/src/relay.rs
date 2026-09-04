@@ -1062,6 +1062,249 @@ pub fn prepare_relayed_proof(src: &ProofPacket) -> Option<ProofPacket> {
     Some(relayed)
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: детектор всплеска path-request'ов.
+// ───────────────────────────────────────────────────────────────────────────
+
+/// Порог частоты входящих `PathRequest` от ОДНОГО соседа, Гц.
+///
+/// Reference: `RNS/Interfaces/Interface.py::IC_PR_BURST_FREQ = 8`
+/// (`should_ingress_limit_pr`). Число взято у эталона целиком, а не подобрано:
+/// у нас нет своего замера продовых частот path-request'а, и выдумывать порог
+/// там, где есть измеренный чужой, значит поставить литерал без источника.
+///
+/// Что порог означает для НАШЕЙ нагрузки: узел, разрешающий один адрес, шлёт
+/// не больше `PATHFINDER_R + 1 = 2` запросов за `request_timeout_secs = 15`
+/// (`config::PathfinderConfig`), то есть ≈0.13 Гц. Восемь герц — это ~60
+/// одновременных разрешений с одного соседа, чего штатная работа не даёт.
+pub const PATH_REQUEST_BURST_FREQ_HZ: f64 = 8.0;
+
+/// Сколько ограничение держится после того, как частота упала ниже порога.
+///
+/// Reference: `IC_BURST_HOLD = 15` с. Гистерезис — не украшение: без него
+/// поток, идущий ровно по порогу, включал бы и выключал лимитер на каждом
+/// пакете, и половина всплеска проходила бы.
+pub const PATH_REQUEST_BURST_HOLD: Duration = Duration::from_secs(15);
+
+/// Возраст, после которого отсчёт выбывает из окна частоты.
+///
+/// Reference: `PR_FREQ_DECAY = 1 / PR_MINFREQ_HZ = 10` с.
+pub const PATH_REQUEST_FREQ_DECAY: Duration = Duration::from_secs(10);
+
+/// Глубина окна отсчётов. Reference: `IA_FREQ_SAMPLES = 48`.
+pub const PATH_REQUEST_FREQ_SAMPLES: usize = 48;
+
+/// Меньше этого числа отсчётов в окне — частота не считается вовсе.
+///
+/// Reference: `IC_DEQUE_MIN_SAMPLE = 2` при условии `n > MIN_SAMPLE`, то есть
+/// эталон начинает считать с трёх. Смысл — не объявлять всплеском два запроса,
+/// пришедших подряд: `n / span` на двух отсчётах произвольно велико.
+pub const PATH_REQUEST_FREQ_MIN_SAMPLES: usize = 3;
+
+/// Потолок отслеживаемых соседей. Тот же, что у [`REVERSE_PATH_CAP`] и
+/// [`TAG_CACHE_CAP`], и по той же причине: ключ приходит из транспорта, но на
+/// `auto_iface` его младшие биты выбирает сам отправитель
+/// (`ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`), поэтому карта обязана
+/// иметь предел. Вытеснение — старейшего по последнему обращению.
+pub const PATH_REQUEST_MAX_SOURCES: usize = REVERSE_PATH_CAP;
+
+/// Окно частоты одного соседа плюс состояние гистерезиса.
+struct PathRequestSource {
+    /// Моменты приёма — не-дублирующихся `PathRequest`, см.
+    /// [`PathRequestRelayLimiter::should_relay`].
+    samples: std::collections::VecDeque<Instant>,
+    /// Момент включения ограничения; `None` — ограничение выключено.
+    burst_since: Option<Instant>,
+    /// Для вытеснения при переполнении карты.
+    last_seen: Instant,
+}
+
+/// `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: ограничитель ретрансляции
+/// `PathRequest`, ключуемый на СОСЕДЕ, от которого запрос пришёл.
+///
+/// # Зачем
+///
+/// Уникальный `(target_hash, tag)` давал безусловный `broadcast_except` всем
+/// соседям. `tag` — 16 байт, выбирает отправитель, подписи у `PathRequest`
+/// нет, поэтому повтор запроса не стоит ничего, а покупает по одной
+/// ретрансляции у КАЖДОГО узла меша. Замер (`min-sim`,
+/// `tests/path_request_storm.rs`, линия из 8 узлов, 5 seed'ов): **8.00
+/// ретрансляции на один запрос**, и величина линейна по темпу атакующего —
+/// удвоение числа запросов дало ×1.99.
+///
+/// # Почему детектор ВСПЛЕСКА, а не квота
+///
+/// Соседняя строка бэклога `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`
+/// описывает дефект квоты: ограничитель визиток — фиксированное окно
+/// (10 за 60 с, `announce_rate::PER_ORIGINATOR_ANNOUNCE_CAPACITY`), и всё
+/// сверх квоты он ДРОПАЕТ. У квоты два следствия, и оба здесь не нужны:
+///
+/// 1. Квоту забирает тот, кто быстрее. Поток в 10 Гц выбирает окно за
+///    секунды, и медленный легитимный сосед, попавший в ту же корзину,
+///    получает ноль до конца окна. Детектор всплеска не срабатывает вовсе,
+///    пока частота ниже порога, поэтому штатный трафик он не трогает — не
+///    «трогает мало», а не трогает.
+/// 2. Дропнутая визитка невосстановима: следующей может не быть 240 с, и
+///    маршрут к новому адресату стирается. Дропнутый `PathRequest` —
+///    запрос, и он повторяется по построению, со СВЕЖИМ тегом
+///    (`pathfinder::random_tag`, `PATHFINDER_R`), то есть повтор не упирается
+///    ни в наш дедуп, ни в чужую память. Именно поэтому здесь дроп допустим,
+///    а там нет.
+///
+/// # Что остаётся ценой, и это замерено, а не предположено
+///
+/// Ограничение — на СОСЕДА, поэтому поток одного соседа не запирает
+/// остальных: у узла, соседнего и с атакующим, и с легитимным источником,
+/// легитимные запросы проходят полностью (замер: 5 из 5 на всех seed'ах).
+/// Глубже по цепочке различитель пропадает — там оба потока приходят от
+/// ОДНОГО соседа-ретранслятора, и первые несколько запросов всплеска,
+/// успевшие пройти до срабатывания детектора, включают его и у следующего
+/// узла. Число этой цены снимается тем же тестом (`legit_far`) и стоит в его
+/// шапке; лечится оно не здесь, а тем, что запрос повторяется.
+///
+/// # Реализация
+///
+/// Зеркалит `Interface.should_ingress_limit_pr` эталона: скользящее окно
+/// отметок времени, частота `n / span`, включение при превышении порога,
+/// выключение — только когда частота упала И прошёл [`PATH_REQUEST_BURST_HOLD`].
+///
+/// Отличий от эталона два, оба намеренные:
+/// - эталон выбрасывает по ОДНОМУ просроченному отсчёту за вызов, здесь
+///   выбрасываются все — иначе частота ещё долго считается по окну, которого
+///   уже нет, и отвечает не на тот вопрос;
+/// - эталон в вызове, который снимает ограничение, всё равно отвечает
+///   «ограничивать»; здесь такой запрос проходит. Лишний дроп на хвосте
+///   всплеска ничего не охраняет.
+pub struct PathRequestRelayLimiter<A> {
+    sources: HashMap<A, PathRequestSource>,
+    burst_freq_hz: f64,
+    hold: Duration,
+    decay: Duration,
+    max_samples: usize,
+    min_samples: usize,
+    max_sources: usize,
+}
+
+impl<A: Copy + Eq + std::hash::Hash> Default for PathRequestRelayLimiter<A> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<A: Copy + Eq + std::hash::Hash> PathRequestRelayLimiter<A> {
+    pub fn new() -> Self {
+        Self {
+            sources: HashMap::new(),
+            burst_freq_hz: PATH_REQUEST_BURST_FREQ_HZ,
+            hold: PATH_REQUEST_BURST_HOLD,
+            decay: PATH_REQUEST_FREQ_DECAY,
+            max_samples: PATH_REQUEST_FREQ_SAMPLES,
+            min_samples: PATH_REQUEST_FREQ_MIN_SAMPLES,
+            max_sources: PATH_REQUEST_MAX_SOURCES,
+        }
+    }
+
+    /// Тестовая инъекция порогов — production-call всегда [`Self::new`].
+    pub fn with_thresholds(burst_freq_hz: f64, hold: Duration, decay: Duration) -> Self {
+        Self {
+            burst_freq_hz,
+            hold,
+            decay,
+            ..Self::new()
+        }
+    }
+
+    /// Ретранслировать ли `PathRequest`, пришедший от `from` в момент `now`?
+    ///
+    /// Зовётся **после** дедупа по `(target_hash, tag)` и только для новых
+    /// запросов: копия, вернувшаяся по петле, не есть новая нагрузка от
+    /// соседа, и заряжать её значило бы считать степень узла темпом
+    /// атакующего — в меше степени `d` каждый запрос приходит `d` раз.
+    pub fn should_relay(&mut self, from: A, now: Instant) -> bool {
+        let max_samples = self.max_samples;
+        let decay = self.decay;
+        let min_samples = self.min_samples;
+        let burst_freq_hz = self.burst_freq_hz;
+        let hold = self.hold;
+
+        if !self.sources.contains_key(&from) && self.sources.len() >= self.max_sources {
+            evict_oldest(&mut self.sources, |s: &PathRequestSource| s.last_seen);
+        }
+        let source = self
+            .sources
+            .entry(from)
+            .or_insert_with(|| PathRequestSource {
+                samples: std::collections::VecDeque::with_capacity(max_samples),
+                burst_since: None,
+                last_seen: now,
+            });
+        source.last_seen = now;
+        if source.samples.len() == max_samples {
+            source.samples.pop_front();
+        }
+        source.samples.push_back(now);
+        while source
+            .samples
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > decay)
+        {
+            source.samples.pop_front();
+        }
+
+        let freq = source.frequency_hz(now, min_samples);
+        match source.burst_since {
+            Some(since) => {
+                if freq < burst_freq_hz && now.saturating_duration_since(since) > hold {
+                    source.burst_since = None;
+                    true
+                } else {
+                    false
+                }
+            }
+            None => {
+                if freq > burst_freq_hz {
+                    source.burst_since = Some(now);
+                    false
+                } else {
+                    true
+                }
+            }
+        }
+    }
+
+    /// Сколько соседей отслеживается (для тестов потолка).
+    pub fn tracked_sources(&self) -> usize {
+        self.sources.len()
+    }
+
+    /// Ограничен ли сейчас этот сосед — только для тестов и логов; решение
+    /// принимает [`Self::should_relay`].
+    pub fn is_limiting(&self, from: &A) -> bool {
+        self.sources
+            .get(from)
+            .is_some_and(|s| s.burst_since.is_some())
+    }
+}
+
+impl PathRequestSource {
+    /// `n / span` по окну. Меньше `min_samples` отсчётов — ноль: на двух
+    /// подряд пришедших запросах отношение произвольно велико и всплеском не
+    /// является.
+    fn frequency_hz(&self, now: Instant, min_samples: usize) -> f64 {
+        if self.samples.len() < min_samples {
+            return 0.0;
+        }
+        let Some(oldest) = self.samples.front() else {
+            return 0.0;
+        };
+        let span = now.saturating_duration_since(*oldest).as_secs_f64();
+        if span <= 0.0 {
+            return 0.0;
+        }
+        self.samples.len() as f64 / span
+    }
+}
+
 /// Состояние, которое нужно ТОЛЬКО релею: три dedup-окна, tag-кеш, обратные
 /// пути и собственный transport_id.
 ///
@@ -1071,6 +1314,9 @@ pub fn prepare_relayed_proof(src: &ProofPacket) -> Option<ProofPacket> {
 /// окружения цикла.
 pub struct RelayState<A> {
     pub tag_cache: TagCache,
+    /// `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: ограничитель ретрансляции
+    /// path-request'ов, ключ — сосед-источник.
+    pub path_request_rl: PathRequestRelayLimiter<A>,
     /// Подавление дублей relay'а LinkRequest (`SIM-FIND-13`).
     pub lr_dedup: PacketDedup,
     /// Подавление дублей relay'а Data (`SIM-FIND-10`).
@@ -1087,10 +1333,11 @@ pub struct RelayState<A> {
     pub our_transport_id: [u8; ADDRESS_LEN],
 }
 
-impl<A: Clone + PartialEq> RelayState<A> {
+impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
     pub fn new(our_transport_id: [u8; ADDRESS_LEN]) -> Self {
         Self {
             tag_cache: TagCache::new(),
+            path_request_rl: PathRequestRelayLimiter::new(),
             lr_dedup: PacketDedup::new(LR_RELAY_MEMORY_TTL),
             data_dedup: PacketDedup::new(DATA_RELAY_MEMORY_TTL),
             announce_dedup: PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL),
@@ -2350,5 +2597,129 @@ mod tests {
             &mut dedup,
             Instant::now()
         )));
+    }
+
+    // ─── `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: детектор всплеска ────────────
+
+    /// Адреса-соседи для тестов лимитера. `u32` вместо `TransportAddr` —
+    /// лимитер дженерик по ключу, а тесту нужна ровно различимость ключей.
+    const NEIGHBOUR_A: u32 = 1;
+    const NEIGHBOUR_B: u32 = 2;
+
+    /// Подать `n` запросов от `who` с шагом `step` и вернуть, сколько из них
+    /// разрешено ретранслировать. Счёт РАССМОТРЕННОГО возвращается вместе с
+    /// ним: ноль допусков сам по себе не отличает «задушено» от «не звали».
+    fn feed(
+        limiter: &mut PathRequestRelayLimiter<u32>,
+        who: u32,
+        start: Instant,
+        n: usize,
+        step: Duration,
+    ) -> (usize, usize) {
+        let mut allowed = 0;
+        for i in 0..n {
+            if limiter.should_relay(who, start + step * i as u32) {
+                allowed += 1;
+            }
+        }
+        (allowed, n)
+    }
+
+    #[test]
+    fn quiet_neighbour_is_never_limited() {
+        let mut l = PathRequestRelayLimiter::<u32>::new();
+        let t0 = Instant::now();
+        // 0.5 Гц — вчетверо ниже порога 8 Гц и вчетверо выше штатного
+        // темпа разрешения одного адреса (≈0.13 Гц).
+        let (allowed, considered) = feed(&mut l, NEIGHBOUR_A, t0, 40, Duration::from_secs(2));
+        assert_eq!(
+            (allowed, considered),
+            (40, 40),
+            "детектор всплеска сработал на трафике ниже порога — это квота, а не детектор"
+        );
+        assert!(!l.is_limiting(&NEIGHBOUR_A));
+    }
+
+    #[test]
+    fn burst_above_threshold_is_limited() {
+        let mut l = PathRequestRelayLimiter::<u32>::new();
+        let t0 = Instant::now();
+        // 20 Гц — вдвое выше порога.
+        let (allowed, considered) = feed(&mut l, NEIGHBOUR_A, t0, 100, Duration::from_millis(50));
+        assert_eq!(considered, 100);
+        assert!(
+            allowed < 5,
+            "всплеск 20 Гц пропустил {allowed} из {considered} запросов"
+        );
+        assert!(l.is_limiting(&NEIGHBOUR_A));
+    }
+
+    /// Ось соседа — то самое свойство, ради которого лимитер ключуется на
+    /// `from`: поток одного соседа не запирает остальных.
+    #[test]
+    fn burst_from_one_neighbour_does_not_lock_another() {
+        let mut l = PathRequestRelayLimiter::<u32>::new();
+        let t0 = Instant::now();
+        let (flood_allowed, _) = feed(&mut l, NEIGHBOUR_A, t0, 100, Duration::from_millis(50));
+        assert!(flood_allowed < 5, "сосед A не задушен, тест бессмыслен");
+
+        // B шлёт редко, вперемешку по времени с потоком A.
+        let (allowed, considered) = feed(&mut l, NEIGHBOUR_B, t0, 5, Duration::from_secs(1));
+        assert_eq!(
+            (allowed, considered),
+            (5, 5),
+            "легитимный сосед B потерял запросы из-за потока соседа A"
+        );
+    }
+
+    /// Гистерезис: после того как поток стих, ограничение держится ещё
+    /// [`PATH_REQUEST_BURST_HOLD`], и только потом снимается.
+    #[test]
+    fn limit_holds_after_burst_stops_then_releases() {
+        let mut l = PathRequestRelayLimiter::<u32>::new();
+        let t0 = Instant::now();
+        feed(&mut l, NEIGHBOUR_A, t0, 100, Duration::from_millis(50));
+        assert!(l.is_limiting(&NEIGHBOUR_A));
+
+        // Поток стих; внутри окна удержания запрос ещё не проходит.
+        let inside_hold = t0 + PATH_REQUEST_BURST_HOLD / 2;
+        assert!(!l.should_relay(NEIGHBOUR_A, inside_hold));
+        assert!(l.is_limiting(&NEIGHBOUR_A));
+
+        // За окном удержания и при упавшей частоте — снимается.
+        let after_hold = t0 + PATH_REQUEST_BURST_HOLD + Duration::from_secs(1);
+        assert!(l.should_relay(NEIGHBOUR_A, after_hold));
+        assert!(!l.is_limiting(&NEIGHBOUR_A));
+    }
+
+    /// Два запроса подряд — не всплеск. `n / span` на паре отсчётов
+    /// произвольно велико, и без нижней границы по числу отсчётов детектор
+    /// срабатывал бы на любых двух пакетах, пришедших в одну миллисекунду.
+    #[test]
+    fn two_back_to_back_requests_are_not_a_burst() {
+        let mut l = PathRequestRelayLimiter::<u32>::new();
+        let t0 = Instant::now();
+        let (allowed, considered) = feed(&mut l, NEIGHBOUR_A, t0, 2, Duration::from_millis(1));
+        assert_eq!((allowed, considered), (2, 2));
+        assert!(!l.is_limiting(&NEIGHBOUR_A));
+    }
+
+    /// Карта соседей имеет потолок: ключ приходит из транспорта, но на
+    /// `auto_iface` его младшие биты выбирает сам отправитель
+    /// (`ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`), то есть без
+    /// потолка это memory-DoS.
+    #[test]
+    fn source_map_is_capped() {
+        let mut l = PathRequestRelayLimiter::<u32>::new();
+        let t0 = Instant::now();
+        let over = PATH_REQUEST_MAX_SOURCES + 100;
+        for i in 0..over {
+            l.should_relay(i as u32, t0 + Duration::from_millis(i as u64));
+        }
+        assert_eq!(
+            l.tracked_sources(),
+            PATH_REQUEST_MAX_SOURCES,
+            "рассмотрено {over} соседей, потолок {PATH_REQUEST_MAX_SOURCES}"
+        );
     }
 }
