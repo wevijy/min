@@ -816,6 +816,91 @@ fn roster_leave_invalid_hex_length_ignored() {
     assert!(m.roster_leave.is_none());
 }
 
+// --- ONBOARD-3 join-wire: min:rost_join (+ парный min:channel) ---
+
+#[test]
+fn build_roster_join_roundtrip_and_signed() {
+    let alice = PrivateIdentity::generate();
+    let owner_dest = [3u8; DESTINATION_LEN];
+    let rid = roster_id_hex();
+    let sig = [0x5Au8; ROSTER_JOIN_SIG_LEN];
+    let w = build_roster_join(&alice, owner_dest, 1.0, &rid, &sig);
+    let m = parse(&w).expect("parse join");
+    assert_eq!(m.roster_join_sig, Some(sig), "подпись доезжает целиком");
+    assert_eq!(
+        m.channel_id.as_deref(),
+        Some(rid.as_str()),
+        "roster_id едет парным min:channel — на нём же держится скип inbox'а",
+    );
+    assert!(m.title.is_empty() && m.content.is_empty());
+    // SEC-5 surface: соседние roster-поля не выписаны.
+    assert!(m.roster_leave.is_none());
+    assert!(m.roster_remove.is_none());
+    assert!(m.relayed_from.is_none());
+    verify(&m, &alice.public(), &w).expect("verify signature");
+}
+
+/// Контроль к предыдущей руке: сборщик БЕЗ join-подписи не выписывает ключ
+/// вовсе. Без него «поле пришло» не отличить от «поле выписывается всегда».
+#[test]
+fn channel_post_carries_no_join_key() {
+    let alice = PrivateIdentity::generate();
+    let bob_dest = [3u8; DESTINATION_LEN];
+    let rid = roster_id_hex();
+    let w = build_channel_post(&alice, bob_dest, 1.0, b"post", &rid);
+    let m = parse(&w).expect("parse post");
+    assert_eq!(m.channel_id.as_deref(), Some(rid.as_str()));
+    assert!(m.roster_join_sig.is_none());
+    assert!(!w.windows(13).any(|c| c == b"min:rost_join"));
+}
+
+/// Одинокая подпись без channel-метки адресует ноль roster'ов. Encode такую
+/// пару не выписывает вовсе — проверяем по БАЙТАМ провода, а не по разбору:
+/// разбор молчаливо игнорирует и то, что всё-таки уехало.
+#[test]
+fn join_sig_without_channel_tag_is_not_written() {
+    let alice = PrivateIdentity::generate();
+    let owner_dest = [3u8; DESTINATION_LEN];
+    let sig = [0x5Au8; ROSTER_JOIN_SIG_LEN];
+    // Тот же сборщик, но с заведомо невалидной channel-меткой: encode её
+    // отфильтрует, и подпись обязана уйти следом.
+    let w = build_roster_join(&alice, owner_dest, 1.0, "не-hex", &sig);
+    assert!(
+        !w.windows(13).any(|c| c == b"min:rost_join"),
+        "без валидного min:channel подпись на провод не идёт",
+    );
+    let m = parse(&w).expect("parse");
+    assert!(m.roster_join_sig.is_none());
+    assert!(m.channel_id.is_none());
+}
+
+/// Forward-compat: чужая длина подписи ⇒ поле игнорируется, parse не падает.
+/// Одновременно это страж паники на несовпадающей длине.
+#[test]
+fn join_sig_of_wrong_length_ignored() {
+    for len in [0usize, 32, 63, 65, 128] {
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 2).unwrap();
+        rmp::encode::write_str(&mut f, "min:channel").unwrap();
+        rmp::encode::write_str(&mut f, &roster_id_hex()).unwrap();
+        rmp::encode::write_str(&mut f, "min:rost_join").unwrap();
+        rmp::encode::write_bin(&mut f, &vec![0x11u8; len]).unwrap();
+        let wire = wire_with_fields(b"", &f);
+        let m = parse(&wire).expect("parse");
+        assert!(
+            m.roster_join_sig.is_none(),
+            "длина {len} принята, а должна быть отвергнута",
+        );
+        // Парная channel-метка при этом уцелела — игнорируется ровно поле.
+        assert!(
+            m.channel_id.is_some(),
+            "длина {len}: channel-метка потеряна"
+        );
+    }
+}
+
 // --- GROUP-FS F3: KeyPackage exchange (min:kp_req / min:kp_resp) ---
 
 #[test]

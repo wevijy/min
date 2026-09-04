@@ -412,6 +412,31 @@ pub fn build_roster_leave(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// `ONBOARD-3` join-wire: empty-meta-msg от вступившего по ссылке к владельцу
+/// roster'а — `fields[0xFD]={"min:channel": roster_id_hex,
+/// "min:rost_join": invite_sig}`. Владелец пересобирает подписанный payload
+/// инвайта из своей же строки roster'а, проверяет подпись и заводит
+/// отправителя в `roster_members` — до этого его в фан-ауте постов нет вовсе.
+///
+/// `invite_sig` — последние [`ROSTER_JOIN_SIG_LEN`] байт invite-blob'а
+/// (`min_store::roster_invite::RosterInvite::invite_sig`). SEC-5
+/// (`from_parsed`) обнуляет `roster_join_sig` при !verified.
+pub fn build_roster_join(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    roster_id_hex: &str,
+    invite_sig: &[u8; ROSTER_JOIN_SIG_LEN],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        channel_id_hex: Some(roster_id_hex),
+        roster_join_sig: Some(invite_sig),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// GROUP-remove-wire: empty-meta-msg от owner'а к каждому оставшемуся
 /// member'у — `fields[0xFD]={"min:rost_rem_r": roster_id_hex,
 /// "min:rost_rem_m": member_identity_hex}`. Receiver: если member == me →

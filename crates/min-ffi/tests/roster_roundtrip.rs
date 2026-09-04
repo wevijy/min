@@ -54,8 +54,8 @@ fn create_channel_returns_invite_blob_owner_role() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
-fn accept_invite_cross_identity_makes_subscriber_member_role() {
+#[tokio::test]
+async fn accept_invite_cross_identity_makes_subscriber_member_role() {
     let dir = temp_dir("accept");
     let dek = vec![0x55u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
@@ -70,6 +70,7 @@ fn accept_invite_cross_identity_makes_subscriber_member_role() {
     // Bob принимает invite — у него roster появляется с my_role=Member.
     let info = api
         .roster_accept("bob".into(), created.invite_bytes.clone())
+        .await
         .unwrap();
     assert_eq!(info.roster_id_hex, created.roster_id_hex);
     assert_eq!(info.my_role, FfiRosterRole::Member);
@@ -87,8 +88,8 @@ fn accept_invite_cross_identity_makes_subscriber_member_role() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
-fn accept_tampered_invite_rejected() {
+#[tokio::test]
+async fn accept_tampered_invite_rejected() {
     let dir = temp_dir("tamper");
     let dek = vec![0x66u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
@@ -101,7 +102,7 @@ fn accept_tampered_invite_rejected() {
     let mut tampered = created.invite_bytes.clone();
     // Флипаем байт в name-области (после header 79B).
     tampered[80] ^= 0x01;
-    let err = api.roster_accept("bob".into(), tampered).unwrap_err();
+    let err = api.roster_accept("bob".into(), tampered).await.unwrap_err();
     assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
 
     std::fs::remove_dir_all(&dir).ok();
@@ -163,8 +164,8 @@ fn add_remove_member_by_hex_idempotent() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
-fn share_by_owner_succeeds_and_by_member_fails() {
+#[tokio::test]
+async fn share_by_owner_succeeds_and_by_member_fails() {
     let dir = temp_dir("share");
     let dek = vec![0x88u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
@@ -176,6 +177,7 @@ fn share_by_owner_succeeds_and_by_member_fails() {
         .unwrap();
     // Bob accept'нул — это уже member-копия (тот же roster_id).
     api.roster_accept("bob".into(), created.invite_bytes.clone())
+        .await
         .unwrap();
 
     // Alice (owner) делает свежий invite.
@@ -249,6 +251,7 @@ async fn post_by_non_owner_rejected_before_state_lock() {
         .unwrap();
     // Bob accept'нул → my_role=Member.
     api.roster_accept("bob".into(), created.invite_bytes.clone())
+        .await
         .unwrap();
 
     let err = api

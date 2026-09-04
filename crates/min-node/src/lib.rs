@@ -38,6 +38,7 @@ pub mod relay;
 pub mod resource_budget;
 pub mod resource_session;
 pub mod roles;
+pub mod roster_join;
 pub mod sender;
 pub mod spool;
 pub mod stamp;

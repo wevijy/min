@@ -1824,6 +1824,14 @@ pub enum NodeEvent {
         roster_id_hex: String,
         member_source_hash_hex: String,
     },
+    /// `ONBOARD-3` join-wire: owner проверил подпись инвайта в join-request'е
+    /// и завёл вступившего по ссылке членом (node.rs уже выполнил
+    /// `roster_add_member`). UI обновляет список members.
+    /// `member_source_hash_hex` = truncated 16B dest_hash вступившего.
+    RosterMemberJoined {
+        roster_id_hex: String,
+        member_source_hash_hex: String,
+    },
     /// GROUP-remove-wire S2: owner roster'а удалил member M; этот event
     /// эмитится у member'а **не равного M** (другой участник). node.rs уже
     /// выполнил `roster_remove_member`. UI обновляет список members.
@@ -2226,6 +2234,13 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             roster_id_hex,
             member_source_hash,
         } => NodeEvent::RosterMemberLeft {
+            roster_id_hex,
+            member_source_hash_hex: hex::encode(member_source_hash),
+        },
+        CoreEvent::RosterMemberJoined {
+            roster_id_hex,
+            member_source_hash,
+        } => NodeEvent::RosterMemberJoined {
             roster_id_hex,
             member_source_hash_hex: hex::encode(member_source_hash),
         },
@@ -3086,33 +3101,67 @@ impl NodeApi {
     }
 
     /// Принять invite (subscribe-side): валидирует sig владельца, сохраняет
-    /// roster локально как `my_role=member`. НЕ шлёт join-request владельцу
-    /// (для C-S1 owner добавляет членов вручную; join-request — отдельный
-    /// слайс, если понадобится).
-    pub fn roster_accept(
+    /// roster локально как `my_role=member` и `ONBOARD-3` — просит владельца
+    /// завести себя членом, вернув ему подпись из того же invite'а.
+    ///
+    /// Без второй половины вступление одностороннее: фан-аут постов владелец
+    /// строит по `roster_list_members` СВОЕЙ базы, где вступившего по ссылке
+    /// нет, — канал виден, постов нет.
+    ///
+    /// Просьба — best-effort: узел может быть не поднят, а roster у себя мы
+    /// уже записали, и терять запись из-за этого нельзя. Отказ уходит в лог,
+    /// вступление остаётся `Ok`.
+    ///
+    /// PROD-ASYNC-BLOCKING-IO (C4): SQLite open/migrate + два запроса —
+    /// синхронный FS прямо на tokio-воркере; уводим на blocking-пул тем же
+    /// паттерном, что `roster_post`.
+    pub async fn roster_accept(
         &self,
         identity: String,
         invite_bytes: Vec<u8>,
     ) -> Result<RosterInfo, FfiError> {
         let invite = roster_invite::parse_invite(&invite_bytes)
             .map_err(|e| FfiError::InvalidArgument(format!("invite parse: {e}")))?;
-        let store = self.open_store(&identity)?;
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
         let now_ms = current_time_ms();
-        store
-            .roster_join(
-                invite.roster_id,
-                &invite.owner_identity,
-                &invite.name,
-                invite.policy,
-                invite.created_at_ms,
-                now_ms,
-            )
-            .map_err(|e| FfiError::Store(e.to_string()))?;
-        let row = store
-            .roster_get(&invite.roster_id)
-            .map_err(|e| FfiError::Store(e.to_string()))?
-            .ok_or_else(|| FfiError::Store("roster vanished after insert".into()))?;
-        row_to_info(&row)
+        let invite_sig = invite.invite_sig;
+        let row = tokio::task::spawn_blocking(move || {
+            let store = min_store::Store::open(&store_path, dek)
+                .map_err(|e| FfiError::Store(e.to_string()))?;
+            store
+                .roster_join(
+                    invite.roster_id,
+                    &invite.owner_identity,
+                    &invite.name,
+                    invite.policy,
+                    invite.created_at_ms,
+                    now_ms,
+                )
+                .map_err(|e| FfiError::Store(e.to_string()))?;
+            store
+                .roster_get(&invite.roster_id)
+                .map_err(|e| FfiError::Store(e.to_string()))?
+                .ok_or_else(|| FfiError::Store("roster vanished after insert".into()))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("roster_accept join: {e}")))??;
+        let info = row_to_info(&row)?;
+        if let Err(e) = self
+            .dispatch_command(CoreCommand::SendRosterJoin {
+                roster_id_hex: info.roster_id_hex.clone(),
+                invite_sig: invite_sig.to_vec(),
+            })
+            .await
+        {
+            tracing::warn!(
+                error = ?e,
+                roster = %info.roster_id_hex,
+                "ONBOARD-3: join-request владельцу не поставлен в очередь \
+                 (roster записан локально; владелец узнает при следующем вступлении)",
+            );
+        }
+        Ok(info)
     }
 
     /// Все roster'ы текущей identity (owned + joined), DESC по `joined_at_ms`.

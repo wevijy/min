@@ -1129,6 +1129,88 @@ pub(super) async fn handle_command<T: Transport>(
                 Err(e) => warn!(error = ?e, "SendRosterLeave builder failed"),
             }
         }
+        NodeCommand::SendRosterJoin {
+            roster_id_hex,
+            invite_sig,
+        } => {
+            // `ONBOARD-3`: вступивший по ссылке просит владельца завести его
+            // членом. `roster_accept` уже записал roster локально, здесь
+            // только wire.
+            let Ok(sig) = <[u8; min_lxmf::ROSTER_JOIN_SIG_LEN]>::try_from(invite_sig.as_slice())
+            else {
+                warn!(
+                    len = invite_sig.len(),
+                    "SendRosterJoin: подпись не той длины — drop",
+                );
+                return;
+            };
+            let Some(roster_id) = parse_roster_id_hex_node(&roster_id_hex) else {
+                warn!(roster = %roster_id_hex, "SendRosterJoin: невалидный roster_id");
+                return;
+            };
+            // Ключ владельца берём из СВОЕЙ строки roster'а, а не из
+            // `path_table`: он приехал вместе со ссылкой. Гейт по пути отнял
+            // бы единственный шанс вступить у того, кто ссылку только что
+            // отсканировал, — `broadcast` внутри `send_opportunistic` пути не
+            // требует, он нужен был лишь ради чужого публичного ключа (то же
+            // рассуждение у fan-out'а `SendRosterRemove` ниже).
+            let owner_identity = match store.roster_get(&roster_id) {
+                Ok(Some(row)) => row.owner_identity,
+                Ok(None) => {
+                    warn!(roster = %roster_id_hex, "SendRosterJoin: roster не найден локально");
+                    return;
+                }
+                Err(e) => {
+                    warn!(error = %e, "SendRosterJoin: roster_get failed");
+                    return;
+                }
+            };
+            let owner_pub = match min_identity::PublicIdentity::from_hybrid_bytes(&owner_identity) {
+                Ok(p) => p,
+                Err(e) => {
+                    warn!(error = %e, "SendRosterJoin: owner_identity невалидна");
+                    return;
+                }
+            };
+            let owner_hash =
+                match min_identity::Destination::single_input(&owner_pub, "lxmf", &["delivery"]) {
+                    Ok(d) => d.hash,
+                    Err(e) => {
+                        warn!(error = %e, "SendRosterJoin: dest владельца не строится");
+                        return;
+                    }
+                };
+            let timestamp = clock.unix_secs_f64();
+            let signed =
+                min_lxmf::build_roster_join(me, owner_hash, timestamp, &roster_id_hex, &sig);
+            // `send_opportunistic`, а не свой `identity_encrypt`: только он
+            // держит fail-closed ANNOUNCE-A5 и придержит просьбу до
+            // `PqBundleBound`, если бандл владельца ещё не подтянут
+            // (`ROSTER-REMOVE-A5-UNBOUND` — тот же класс).
+            let sent = send_opportunistic(
+                transport,
+                me,
+                owner_hash,
+                &owner_pub,
+                &signed,
+                blocked_sends,
+                events_tx,
+                store,
+                clock.unix_ms_i64(),
+                Some(&mut MetaResourcePush::new(
+                    &*ratchet_registry,
+                    link_registry,
+                    &mut *resource_links,
+                )),
+            )
+            .await;
+            tracing::debug!(
+                owner = %hex::encode(owner_hash),
+                roster = %roster_id_hex,
+                outcome = ?sent,
+                "SendRosterJoin: join-request отправлен",
+            );
+        }
         NodeCommand::SendRosterRemove {
             member_hash,
             roster_id_hex,

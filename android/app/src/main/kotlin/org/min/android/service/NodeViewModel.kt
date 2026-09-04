@@ -1559,6 +1559,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { st -> st.copy(rostersChangedTick = st.rostersChangedTick + 1) }
                 refreshRosters()
             }
+            is NodeEvent.RosterMemberJoined -> {
+                // ONBOARD-3: owner проверил join-request по ссылке, Rust уже
+                // выполнил roster_add_member. UI bumps tick, как у Left.
+                _state.update { st -> st.copy(rostersChangedTick = st.rostersChangedTick + 1) }
+                refreshRosters()
+            }
             is NodeEvent.RosterMemberRemoved -> {
                 // GROUP-remove-wire S3: я-другой-member, owner удалил кого-то.
                 // Rust выполнил roster_remove_member. UI bumps tick.

@@ -196,6 +196,24 @@ pub(crate) const MIN_ROST_REM_M_KEY: &str = "min:rost_rem_m";
 /// 64 байта member_identity (Ed25519 sign + X25519 enc) × 2 hex = 128 char.
 pub const MEMBER_IDENTITY_HEX_LEN: usize = 128;
 
+/// `ONBOARD-3` join-wire: подпись владельца, вырезанная из invite-blob
+/// (`MRI1`), которую вступивший по ссылке возвращает владельцу как
+/// доказательство «ссылка у меня действительно есть». Обратно
+/// невоспроизводима без приватного ключа владельца, поэтому одного этого
+/// поля хватает: остальное содержимое инвайта владелец знает по своей же
+/// строке roster'а и пересобирает сам.
+///
+/// Roster_id едет НЕ здесь, а в парном [`MIN_CHANNEL_KEY`] — той же метке,
+/// что у channel-post'а. Это не экономия ключа: `is_channel_post` в
+/// `min-node/src/handlers.rs` держится именно за `min:channel`, и без него
+/// пустой join-request завёл бы у владельца пустую строку в переписке.
+/// Body = `bin` ровно [`ROSTER_JOIN_SIG_LEN`] байт; чужая длина ⇒ `None`
+/// (forward-compat, mirror `min:qr_invite`). SEC-5 strip on !verified.
+pub(crate) const MIN_ROST_JOIN_KEY: &str = "min:rost_join";
+
+/// Ed25519-подпись владельца в invite-blob — 64 байта.
+pub const ROSTER_JOIN_SIG_LEN: usize = 64;
+
 /// GROUP-FS F3: KeyPackage-request marker. Owner просит у будущего члена
 /// его свежий MLS KeyPackage. Boolean=true (mirror `min:typing`); body/title
 /// пустые. Отправитель = адрес запрашивающего (по source_hash).

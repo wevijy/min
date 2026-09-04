@@ -535,6 +535,7 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.member_block.is_some()
         || lxmf.roster_leave.is_some()
         || lxmf.roster_remove.is_some()
+        || lxmf.roster_join_sig.is_some()
         // Группа (MLS): обмен ключами, мембершип, application-сообщения.
         || lxmf.kp_request
         || lxmf.kp_response.is_some()

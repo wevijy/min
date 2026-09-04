@@ -25,6 +25,8 @@ pub(crate) struct MinFields {
     pub(crate) typing: bool,
     pub(crate) roster_leave: Option<String>,
     pub(crate) roster_remove: Option<RosterRemoveRef>,
+    /// `ONBOARD-3`: подпись владельца из invite-blob (`min:rost_join`).
+    pub(crate) roster_join_sig: Option<[u8; ROSTER_JOIN_SIG_LEN]>,
     pub(crate) kp_request: bool,
     pub(crate) kp_response: Option<Vec<u8>>,
     pub(crate) mls_welcome: Option<Vec<u8>>,
@@ -275,6 +277,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8]) -> MinFields {
             rost_rem_r = parse_roster_id_hex_slice(val);
         } else if key == MIN_ROST_REM_M_KEY.as_bytes() {
             rost_rem_m = parse_member_identity_hex_slice(val);
+        } else if key == MIN_ROST_JOIN_KEY.as_bytes() {
+            out.roster_join_sig = parse_roster_join_sig_slice(val);
         } else if key == MIN_KP_REQ_KEY.as_bytes() {
             // GROUP-FS F3: ожидаем boolean true (mirror min:typing).
             // Любой другой тип/значение ⇒ kp_request=false (forward-compat).

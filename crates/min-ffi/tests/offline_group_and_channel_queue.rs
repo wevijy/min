@@ -350,8 +350,8 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
 /// Ветка другая — не fan-out, а один LXMF владельцу с `rel_from`, — поэтому
 /// мерится отдельно. Роль проверена до отправки: с `my_role == Owner` рука
 /// ушла бы в ветку выше и мерила бы не то.
-#[test]
-fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
     let (owner, dir_o) = api_with_identity("grp-owner", "bob");
     let (member, dir_m) = api_with_identity("grp-member", "alice");
 
@@ -364,6 +364,7 @@ fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
         .expect("owner заводит roster store-direct");
     let joined = member
         .roster_accept("alice".to_string(), created.invite_bytes)
+        .await
         .expect("invite принимается store-direct");
     let rid = joined.roster_id_hex.clone();
 
@@ -375,8 +376,7 @@ fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
     );
     assert_eq!(joined.policy, FfiRosterPolicy::Group);
 
-    let test_rt = rt();
-    test_rt.block_on(async {
+    {
         // Справка об исполнении: дошли до отказа ПО СВОЕЙ ветке (участника).
         let err = member
             .roster_post(
@@ -429,7 +429,7 @@ fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
         let feed = member.roster_posts("alice".to_string(), rid, 50).unwrap();
         assert_eq!(feed.len(), 1, "лента не раздвоилась");
         assert!(!feed[0].pending, "пост ушёл — пометка обязана исчезнуть");
-    });
+    }
     std::fs::remove_dir_all(&dir_o).ok();
     std::fs::remove_dir_all(&dir_m).ok();
 }
@@ -437,8 +437,8 @@ fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
 /// Гейт публикации в канал держится и в очереди: не-владелец, написавший в
 /// канал при выключенном транспорте, получает отказ СРАЗУ, а не молчаливую
 /// строку, которую узел отвергнет на старте.
-#[test]
-fn queue_refuses_a_channel_post_from_a_non_owner() {
+#[tokio::test]
+async fn queue_refuses_a_channel_post_from_a_non_owner() {
     let (owner, dir_o) = api_with_identity("gate-owner", "bob");
     let (member, dir_m) = api_with_identity("gate-member", "alice");
     let created = owner
@@ -450,6 +450,7 @@ fn queue_refuses_a_channel_post_from_a_non_owner() {
         .unwrap();
     let joined = member
         .roster_accept("alice".to_string(), created.invite_bytes)
+        .await
         .unwrap();
     assert_eq!(joined.my_role, FfiRosterRole::Member);
     assert_eq!(joined.policy, FfiRosterPolicy::Channel);

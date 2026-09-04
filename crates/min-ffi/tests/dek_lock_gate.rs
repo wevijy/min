@@ -49,7 +49,9 @@ async fn store_write_after_lock_dek_is_refused_not_passthrough() {
 
     // Положительный контроль: путь ИСПОЛНЯЕТСЯ при живом DEK, имя ложится
     // запечатанным — в сыром файле его нет.
-    api.roster_accept("bob".into(), invite.clone()).unwrap();
+    api.roster_accept("bob".into(), invite.clone())
+        .await
+        .unwrap();
     assert_eq!(api.roster_list("bob".into()).unwrap().len(), 1);
     assert!(
         !db_contains(&bob_db, NAME.as_bytes()),
@@ -66,7 +68,7 @@ async fn store_write_after_lock_dek_is_refused_not_passthrough() {
     api.lock_dek().await.unwrap();
 
     // Тот же путь при залоченном DEK: отказ, а не passthrough-запись.
-    let err = api.roster_accept("bob".into(), invite).unwrap_err();
+    let err = api.roster_accept("bob".into(), invite).await.unwrap_err();
     assert!(
         matches!(err, FfiError::DekLocked),
         "locked DEK ⇒ DekLocked, got {err:?}"

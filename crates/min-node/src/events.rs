@@ -258,6 +258,15 @@ pub enum NodeEvent {
         roster_id_hex: String,
         member_source_hash: [u8; ADDRESS_LEN],
     },
+    /// `ONBOARD-3` join-wire: owner получил от вступившего по ссылке
+    /// join-request с подписью инвайта, проверил её и завёл отправителя
+    /// членом (`roster_join::apply_incoming_roster_join` уже выполнил
+    /// `roster_add_member`). Подделка / чужой roster / не-owner события не
+    /// дают — silent drop, как у `RosterMemberLeft`. UI обновляет список.
+    RosterMemberJoined {
+        roster_id_hex: String,
+        member_source_hash: [u8; ADDRESS_LEN],
+    },
     /// GROUP-remove-wire: owner roster'а R удалил member M. Этот event
     /// эмитится у member'а **который НЕ был удалён** (другой участник
     /// группы). Sender верифицирован как owner. node.rs уже выполнил
@@ -789,6 +798,21 @@ pub enum NodeCommand {
         owner_hash: [u8; ADDRESS_LEN],
         roster_id_hex: String,
     },
+    /// `ONBOARD-3` join-wire: вступивший по ссылке просит владельца завести
+    /// его в roster R. Caller (`NodeApi::roster_accept`) уже выполнил
+    /// локально `roster_join(R)`; здесь только wire.
+    ///
+    /// Адрес владельца и его публичный ключ узел берёт из СВОЕЙ строки
+    /// roster'а, а не из `path_table`: ключ владельца приехал вместе со
+    /// ссылкой, и гейт по пути отнял бы единственный шанс вступить у того,
+    /// кто ссылку только что отсканировал (`broadcast` пути не требует).
+    /// Тем же рассуждением живёт fan-out `SendRosterRemove`.
+    SendRosterJoin {
+        roster_id_hex: String,
+        /// Подпись владельца из invite-blob, [`min_lxmf::ROSTER_JOIN_SIG_LEN`]
+        /// байт. `Vec`, а не массив: команда переезжает границу FFI.
+        invite_sig: Vec<u8>,
+    },
     /// GROUP-remove-wire: owner посылает сигнал «member M исключён из
     /// roster R». Caller (Android) уже выполнил `roster_remove_member`
     /// локально. Нотификаций две и они независимы: исключённому (HIT-only,
@@ -1088,6 +1112,10 @@ pub struct LxmfOutcome {
     /// `roster_delete(R)` (если M == me, эмитит RosterRemovedSelf), либо
     /// `roster_remove_member` (эмитит RosterMemberRemoved). SEC-5 strip.
     pub roster_remove: Option<RosterRemoveRef>,
+    /// `ONBOARD-3` join-wire: `Some(sig)` (`min:rost_join`) ⇒ отправитель
+    /// вступил по ссылке и просит владельца завести его в roster, названный
+    /// парным `channel_id`. Применяет [`crate::roster_join`]. SEC-5 strip.
+    pub roster_join_sig: Option<[u8; min_lxmf::ROSTER_JOIN_SIG_LEN]>,
     /// GROUP-FS F3/F4: `true` ⇒ peer запросил у нас KeyPackage
     /// (`min:kp_req`). node.rs резолвит через singleton-Identity в
     /// GroupRegistry → `Identity::keypackage()` → `build_kp_response`
@@ -1264,6 +1292,7 @@ impl LxmfOutcome {
                 typing: lxmf.typing,
                 roster_leave: lxmf.roster_leave,
                 roster_remove: lxmf.roster_remove,
+                roster_join_sig: lxmf.roster_join_sig,
                 kp_request: lxmf.kp_request,
                 kp_response: lxmf.kp_response,
                 mls_welcome: lxmf.mls_welcome,
@@ -1308,6 +1337,7 @@ impl LxmfOutcome {
                 typing: false,
                 roster_leave: None,
                 roster_remove: None,
+                roster_join_sig: None,
                 kp_request: false,
                 kp_response: None,
                 mls_welcome: None,

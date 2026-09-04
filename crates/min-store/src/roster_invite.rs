@@ -35,7 +35,10 @@ pub const MAX_NAME_LEN: usize = 256;
 
 const POLICY_CHANNEL: u8 = 0;
 const POLICY_GROUP: u8 = 1;
-const SIG_LEN: usize = 64;
+/// Ed25519-подпись владельца в хвосте blob'а. `pub`, потому что `ONBOARD-3`
+/// возит ровно её обратно владельцу как доказательство обладания ссылкой.
+pub const INVITE_SIG_LEN: usize = 64;
+const SIG_LEN: usize = INVITE_SIG_LEN;
 /// S8c: owner_identity = hybrid (2016B = core 64 + ML-DSA-65 pub 1952).
 const OWNER_ID_LEN: usize = 64 + min_identity::ML_DSA_65_PUB_LEN;
 /// magic+policy+ts+owner+name_len. S8c: owner вырос 64→2016 ⇒ HEADER сдвинут.
@@ -71,6 +74,11 @@ pub struct RosterInvite {
     pub name: String,
     pub policy: RosterPolicy,
     pub created_at_ms: i64,
+    /// `ONBOARD-3`: подпись владельца из хвоста blob'а. Вступивший по ссылке
+    /// возвращает её владельцу join-request'ом — обратно она невоспроизводима
+    /// без приватного ключа владельца, поэтому служит доказательством, что
+    /// ссылка у отправителя действительно есть.
+    pub invite_sig: [u8; INVITE_SIG_LEN],
 }
 
 /// Подписать и упаковать invite. Owner поставляется как `PrivateIdentity` —
@@ -91,17 +99,66 @@ pub fn sign_invite(
             got: name_bytes.len(),
         });
     }
-    let owner_id = owner.public_hybrid_bytes(); // S8c: 2016B hybrid
+    let mut buf = pack_invite_payload(
+        &owner.public_hybrid_bytes(), // S8c: 2016B hybrid
+        name_bytes,
+        policy,
+        created_at_ms,
+    );
+    let sig = owner.sign(&buf);
+    buf.extend_from_slice(&sig);
+    Ok(buf)
+}
+
+/// Подписываемая часть invite'а (header+payload, без хвостовой подписи).
+/// Вынесена, потому что у неё два потребителя: [`sign_invite`] и
+/// `ONBOARD-3`-проверка [`verify_invite_sig`], которая пересобирает то же
+/// самое из строки roster'а владельца.
+fn pack_invite_payload(
+    owner_id: &[u8],
+    name_bytes: &[u8],
+    policy: RosterPolicy,
+    created_at_ms: i64,
+) -> Vec<u8> {
     let mut buf = Vec::with_capacity(HEADER_LEN + name_bytes.len() + SIG_LEN);
     buf.extend_from_slice(INVITE_MAGIC);
     buf.push(policy_to_byte(policy));
     buf.extend_from_slice(&created_at_ms.to_be_bytes());
-    buf.extend_from_slice(&owner_id);
+    buf.extend_from_slice(owner_id);
     buf.extend_from_slice(&(name_bytes.len() as u16).to_be_bytes());
     buf.extend_from_slice(name_bytes);
-    let sig = owner.sign(&buf);
-    buf.extend_from_slice(&sig);
-    Ok(buf)
+    buf
+}
+
+/// `ONBOARD-3`: проверить подпись, вернувшуюся от вступающего, против
+/// собственной строки roster'а. Владелец выданный blob не хранит — он
+/// пересобирает подписанный payload из `(name, policy, created_at_ms)` и
+/// проверяет подпись своим публичным ключом.
+///
+/// Пересборка+`verify`, а не сравнение байт с повторной подписью:
+/// детерминированность Ed25519 — свойство реализации, и опираться на неё,
+/// когда рядом лежит честный `verify`, незачем.
+///
+/// `false` также на имени длиннее [`MAX_NAME_LEN`]: такой roster не мог быть
+/// создан через [`sign_invite`], значит и подписи под ним не существует.
+pub fn verify_invite_sig(
+    owner: &PrivateIdentity,
+    name: &str,
+    policy: RosterPolicy,
+    created_at_ms: i64,
+    sig: &[u8; INVITE_SIG_LEN],
+) -> bool {
+    let name_bytes = name.as_bytes();
+    if name_bytes.len() > MAX_NAME_LEN {
+        return false;
+    }
+    let payload = pack_invite_payload(
+        &owner.public_hybrid_bytes(),
+        name_bytes,
+        policy,
+        created_at_ms,
+    );
+    owner.public().verify(&payload, sig)
 }
 
 /// Распаковать + проверить sig. Возвращает `RosterInvite` с пересчитанным
@@ -157,6 +214,7 @@ pub fn parse_invite(bytes: &[u8]) -> Result<RosterInvite, InviteError> {
         name,
         policy,
         created_at_ms,
+        invite_sig: sig,
     })
 }
 
@@ -288,6 +346,61 @@ mod tests {
         let name = "ы".repeat(MAX_NAME_LEN); // 2B per char × MAX = 2*MAX > MAX
         let err = sign_invite(&owner, &name, RosterPolicy::Group, 1).unwrap_err();
         assert!(matches!(err, InviteError::NameTooLong { .. }));
+    }
+
+    /// `ONBOARD-3`: подпись, вырезанная из выданного blob'а, проверяется
+    /// владельцем БЕЗ самого blob'а — только по своей строке roster'а.
+    #[test]
+    fn owner_verifies_returned_sig_from_own_row() {
+        let owner = fake_priv(0xA1);
+        let blob = sign_invite(&owner, "открытый", RosterPolicy::Channel, 777).unwrap();
+        let parsed = parse_invite(&blob).unwrap();
+        assert_eq!(
+            parsed.invite_sig[..],
+            blob[blob.len() - INVITE_SIG_LEN..],
+            "invite_sig — ровно хвост blob'а",
+        );
+        assert!(verify_invite_sig(
+            &owner,
+            "открытый",
+            RosterPolicy::Channel,
+            777,
+            &parsed.invite_sig,
+        ));
+    }
+
+    /// Контроль: подпись отвергается по КАЖДОМУ из полей, которые она
+    /// связывает, и по себе самой. Без этого «проходит» ниже было бы
+    /// нечем отличить от «проверка всегда true».
+    #[test]
+    fn owner_rejects_sig_that_does_not_bind_its_row() {
+        let owner = fake_priv(0xA2);
+        let other = fake_priv(0xA3);
+        let blob = sign_invite(&owner, "открытый", RosterPolicy::Channel, 777).unwrap();
+        let good = parse_invite(&blob).unwrap().invite_sig;
+
+        let mut flipped = good;
+        flipped[0] ^= 0x01;
+        assert!(
+            !verify_invite_sig(&owner, "открытый", RosterPolicy::Channel, 777, &flipped),
+            "битая подпись",
+        );
+        assert!(
+            !verify_invite_sig(&owner, "другой", RosterPolicy::Channel, 777, &good),
+            "подпись связывает имя",
+        );
+        assert!(
+            !verify_invite_sig(&owner, "открытый", RosterPolicy::Group, 777, &good),
+            "подпись связывает policy",
+        );
+        assert!(
+            !verify_invite_sig(&owner, "открытый", RosterPolicy::Channel, 778, &good),
+            "подпись связывает created_at_ms",
+        );
+        assert!(
+            !verify_invite_sig(&other, "открытый", RosterPolicy::Channel, 777, &good),
+            "подпись связывает владельца",
+        );
     }
 
     #[test]

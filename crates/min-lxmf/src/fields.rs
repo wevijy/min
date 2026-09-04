@@ -266,6 +266,20 @@ pub(crate) fn parse_qr_invite_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(raw)
 }
 
+/// `ONBOARD-3`: bin → 64-байт подпись владельца из invite-blob. Длина ≠
+/// [`ROSTER_JOIN_SIG_LEN`] ⇒ `None` (forward-compat: parse не падает).
+/// Strict-длина здесь не украшение — короче/длиннее верификатору подать
+/// нечего, а `copy_from_slice` на несовпадающей длине паникует.
+pub(crate) fn parse_roster_join_sig_slice(bytes: &[u8]) -> Option<[u8; ROSTER_JOIN_SIG_LEN]> {
+    // DoS-cap пред-read: msgpack header + payload ≈ 2 + ROSTER_JOIN_SIG_LEN.
+    if bytes.len() > ROSTER_JOIN_SIG_LEN + 16 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
+    let sig: [u8; ROSTER_JOIN_SIG_LEN] = raw.try_into().ok()?;
+    Some(sig)
+}
+
 /// MSGR-PROFILE: `bin` микро-аватара → байты. Приёмный кап: длиннее
 /// [`MAX_AVATAR_BYTES`] не берём ВОВСЕ (аватар либо целый, либо его нет);
 /// DoS-cap стоит до чтения, как у остальных bin-полей.

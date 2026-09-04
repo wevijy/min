@@ -124,6 +124,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         typing: p.fields.typing,
         roster_leave: p.fields.roster_leave,
         roster_remove: p.fields.roster_remove,
+        roster_join_sig: p.fields.roster_join_sig,
         kp_request: p.fields.kp_request,
         kp_response: p.fields.kp_response,
         mls_welcome: p.fields.mls_welcome,

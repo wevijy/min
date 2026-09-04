@@ -641,6 +641,7 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::ScreenshotTaken { .. } => (Band::Droppable, "ScreenshotTaken"),
         NodeEvent::AvatarReceived { .. } => (Band::Droppable, "AvatarReceived"),
         NodeEvent::RosterMemberLeft { .. } => (Band::Droppable, "RosterMemberLeft"),
+        NodeEvent::RosterMemberJoined { .. } => (Band::Droppable, "RosterMemberJoined"),
         NodeEvent::RosterMemberRemoved { .. } => (Band::Droppable, "RosterMemberRemoved"),
         NodeEvent::GroupMemberInviteFailed { .. } => (Band::Droppable, "GroupMemberInviteFailed"),
         NodeEvent::GroupMessageReceived { .. } => (Band::Droppable, "GroupMessageReceived"),

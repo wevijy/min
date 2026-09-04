@@ -144,6 +144,13 @@ pub struct LxmfMessage {
     /// если member == me → удалить roster локально; иначе → удалить
     /// member из своей копии roster'а. SEC-5 strip on !verified.
     pub roster_remove: Option<RosterRemoveRef>,
+    /// `ONBOARD-3` join-wire: `Some(sig)` ⇒ отправитель просит владельца
+    /// принять его в roster, помеченный парным `channel_id`. `sig` — подпись
+    /// владельца, вырезанная из invite-blob; владелец пересобирает
+    /// подписанный payload из своей же строки roster'а и проверяет её.
+    /// Empty content/title. SEC-5 strip: unverified ⇒ `None` (чужой подписью
+    /// нельзя инициировать вступление за третье лицо).
+    pub roster_join_sig: Option<[u8; ROSTER_JOIN_SIG_LEN]>,
     /// GROUP-FS F3: `true` ⇒ это KeyPackage-request marker (owner просит
     /// у будущего члена свежий MLS KeyPackage). Empty content/title.
     /// Forward-compat: чужой клиент с `min:kp_req=str` ⇒ `false`.

@@ -127,8 +127,8 @@ fn channel_post_without_a_running_node_is_lost() {
 /// Ветка другая — один LXMF владельцу с `rel_from`, а не fan-out, — поэтому
 /// мерится отдельно. Роль проверена до отправки: с `my_role == Owner` рука
 /// ушла бы в ветку выше и мерила бы не то.
-#[test]
-fn group_member_post_without_a_running_node_is_lost() {
+#[tokio::test]
+async fn group_member_post_without_a_running_node_is_lost() {
     let (owner, dir_o) = api_with_identity("grp-owner", "bob");
     let (member, dir_m) = api_with_identity("grp-member", "alice");
 
@@ -141,6 +141,7 @@ fn group_member_post_without_a_running_node_is_lost() {
         .expect("owner заводит roster store-direct");
     let joined = member
         .roster_accept("alice".to_string(), created.invite_bytes)
+        .await
         .expect("invite принимается store-direct");
     let rid = joined.roster_id_hex.clone();
 
@@ -152,12 +153,13 @@ fn group_member_post_without_a_running_node_is_lost() {
     );
     assert_eq!(joined.policy, FfiRosterPolicy::Group);
 
-    let err = rt()
-        .block_on(member.roster_post(
+    let err = member
+        .roster_post(
             "alice".to_string(),
             rid.clone(),
             "участник пишет в офлайне".to_string(),
-        ))
+        )
+        .await
         .expect_err("узел не запущен — отправка владельцу обязана отказать");
     assert!(
         matches!(err, FfiError::NotRunning),

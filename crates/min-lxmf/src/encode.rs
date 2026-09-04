@@ -35,6 +35,10 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) typing: bool,
     pub(crate) roster_leave_hex: Option<&'a str>,
     pub(crate) roster_remove: Option<(&'a str, &'a str)>,
+    /// `ONBOARD-3`: подпись владельца из invite-blob. Едет парой с
+    /// `channel_id_hex` (roster_id) — без него приёмник не знает, о каком
+    /// roster'е просят, и поле игнорируется.
+    pub(crate) roster_join_sig: Option<&'a [u8; ROSTER_JOIN_SIG_LEN]>,
     pub(crate) kp_request: bool,
     pub(crate) kp_response: Option<&'a [u8]>,
     pub(crate) mls_welcome: Option<&'a [u8]>,
@@ -123,6 +127,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         typing,
         roster_leave_hex,
         roster_remove,
+        roster_join_sig,
         kp_request,
         kp_response,
         mls_welcome,
@@ -308,6 +313,13 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     if let Some((r, m)) = rost_remove {
         meta.push((MIN_ROST_REM_R_KEY, MetaVal::Str(r)));
         meta.push((MIN_ROST_REM_M_KEY, MetaVal::Str(m)));
+    }
+    // `ONBOARD-3`: join-request выписывается ТОЛЬКО вместе с валидной
+    // channel-меткой. Одинокая подпись адресует ноль roster'ов, а на приёме
+    // выглядела бы полем, которое «просто не сработало»; здесь она не
+    // выписывается вовсе (mirror atomic-пары rost_remove).
+    if let (Some(sig), Some(_)) = (roster_join_sig, channel) {
+        meta.push((MIN_ROST_JOIN_KEY, MetaVal::Bin(&sig[..])));
     }
     if kp_request {
         meta.push((MIN_KP_REQ_KEY, MetaVal::Bool(true)));

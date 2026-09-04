@@ -2217,6 +2217,38 @@ fn emit_lxmf_or_apply_receipt(
             apply_incoming_roster_remove(tx, store, me, lxmf.source_hash, rr);
             return;
         }
+        // `ONBOARD-3` join-wire: вступивший по ссылке просит владельца
+        // завести его членом. roster_id едет парной channel-меткой, и
+        // одинокая подпись не выписывается вовсе (`encode_payload`), поэтому
+        // без `channel_id` это чужая реализация — drop. Подделка / чужой
+        // roster / не-owner / core-only отправитель → silent drop внутри
+        // `apply_incoming_roster_join` (mirror rost_leave); SEC-5 обнулил
+        // подпись у !verified до сюда. Ветка стоит ДО channel-post: у запроса
+        // та же метка, и без неё он ушёл бы туда и молча дропнулся как
+        // «невладельческий пост».
+        if let Some(sig) = lxmf.roster_join_sig.as_ref() {
+            if let Some(roster_id_hex) = lxmf.channel_id.as_deref() {
+                if crate::roster_join::apply_incoming_roster_join(
+                    store,
+                    me,
+                    lxmf.source_hash,
+                    roster_id_hex,
+                    sig,
+                    clock.unix_ms_i64(),
+                )
+                .is_some()
+                {
+                    emit(
+                        tx,
+                        NodeEvent::RosterMemberJoined {
+                            roster_id_hex: roster_id_hex.to_string(),
+                            member_source_hash: lxmf.source_hash,
+                        },
+                    );
+                }
+            }
+            return;
+        }
     }
     // MSGR-CHANNEL C-S2: channel-post (min:channel set). Резолвим roster
     // в локальном store; sender-verification (source_hash == hash of
