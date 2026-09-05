@@ -3325,6 +3325,51 @@ fn lp_matches_pending_handshake(
     true
 }
 
+/// NODE-LOOP-IS-THE-ONLY-HUB, phase 1: mutable state that lives across every
+/// `node_loop` iteration and is threaded into the helper functions below it.
+/// Pure field-access consolidation (Stage 1) — no behavior change, no helper
+/// signature changed yet (that is Stage 2). Excludes the ~13 `tokio::time::
+/// Interval` timers and `commands` (each touched by exactly one `select!`
+/// arm, no benefit to moving them).
+struct NodeLoopState {
+    path_table: PathTable,
+    group_registry: crate::group_session::GroupRegistry,
+    store: min_store::Store,
+    link_registry: LinkRegistry,
+    ratchet_registry: RatchetRegistry,
+    resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
+    pending_delivery_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
+    pending_sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink>,
+    sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
+    pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    pq_link_state: crate::pq_link::PqLinkState,
+    pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve>,
+    pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant>,
+    relay: RelayState<TransportAddr>,
+    announce_limiter: AnnounceRateLimiter,
+    announce_per_source_rl: IncomingPerSourceLimiter,
+    path_answer_rl: IncomingPerSourceLimiter,
+    resource_budget: crate::resource_budget::GlobalRxBudget,
+    propagation_throttle: crate::propagation::PropagationThrottle,
+    nonce_tracker: crate::nonce_cache::NonceTracker,
+    tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
+    bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    bundle_served: std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], u8)>,
+    awaiting_sender_bundle: crate::held_inbound::HeldInbound,
+    held_driven_at: tokio::time::Instant,
+    blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    blocked_since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+    delivery_backlog: std::collections::HashSet<[u8; ADDRESS_LEN]>,
+    pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+    pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
+    background_delivery: bool,
+    background_resend: bool,
+    profile_status: String,
+    announce_app_data: Vec<u8>,
+    delivery_kick: bool,
+}
+
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
     let NodeContext {
         identity_name,
@@ -3367,7 +3412,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // возвращается; ephemeral on-open purge — отдельным spawn_blocking ПОСЛЕ
     // replay (порядок purge-после-replay сохранён, см. ниже).
     let me_boot = Arc::clone(&me);
-    let (store, mut path_table, nonce_load, mut group_registry, group_restore) =
+    let (store, path_table, nonce_load, group_registry, group_restore) =
         tokio::task::spawn_blocking(move || {
             let mut path_table = PathTable::new();
             warm_up_path_table(clock, &store, &mut path_table);
@@ -3381,7 +3426,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         .expect("boot bulk-SQLite spawn_blocking panicked");
     let mut store = store;
 
-    let mut link_registry = LinkRegistry::new();
+    let link_registry = LinkRegistry::new();
 
     // FT-net4 bug-2/7 (sealed inbound spool): фоновая доставка вкл./выкл.
     // ВКЛ ⇒ входящее при locked-DEK копится в sealed spool, доезжает на unlock.
@@ -3389,14 +3434,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // toggle) перехватывается в `cmd`-арме ниже и мутирует этот loop-local
     // (читается только на receive-path, line ~2224 — не тянем &mut через
     // god-сигнатуру `handle_command`).
-    let mut background_delivery = true;
+    let background_delivery = true;
 
     // MSGR-DELIVERY (SIM-FIND-8): зеркало `background_delivery` для ИСХОДЯЩИХ.
     // ВКЛ ⇒ delivery-тик досылает очередь и при свёрнутом приложении (запертом
     // DEK) — он пересылает сохранённый шифротекст, ключ ему не нужен. ВЫКЛ ⇒
     // повторы ждут возвращения в приложение. Отдельный тумблер (решение
     // 2026-07-25), дефолт ON; мутируется `NodeCommand::SetBackgroundResend`.
-    let mut background_resend = true;
+    let background_resend = true;
 
     // MSGR-PROFILE: self-профиль (display-name + status) в announce app_data.
     // `identity_name` фиксируется на старте; `profile_status` — loop-local,
@@ -3411,8 +3456,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // нам писать, — то есть тем, кто и так тянет PQ-бандл (A3b кладёт пре-ключ
     // в него). Периодически вещать его всей округе значило бы вернуть на
     // провод девять десятых веса, который слайс и убирает.
-    let mut profile_status = String::new();
-    let mut announce_app_data = crate::profile::encode(&identity_name, &profile_status, None);
+    let profile_status = String::new();
+    let announce_app_data = crate::profile::encode(&identity_name, &profile_status, None);
 
     // C-S3 SEC-8 anti-replay: in-memory NonceTracker (10k/1h) + persist
     // в `nonce_journal`. На boot восстанавливаем кэш за TTL (загружен в
@@ -3440,7 +3485,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): счётчик отказов на доказанную
     // личность. `let mut`, живёт в node_loop рядом с бюджетом; по умолчанию
     // выключен (`throttle_after_rejects = 0`).
-    let mut propagation_throttle =
+    let propagation_throttle =
         crate::propagation::PropagationThrottle::from_config(&config.propagation);
 
     let deadline =
@@ -3496,7 +3541,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         cap_percent = config.announce.rate_cap_percent,
         "ANNOUNCE-CAP-BANDWIDTH: полоса для бюджета announce'ов"
     );
-    let mut announce_limiter = AnnounceRateLimiter::new(
+    let announce_limiter = AnnounceRateLimiter::new(
         announce_capacity,
         config.announce.rate_cap_percent,
         Duration::from_secs(config.announce.window_secs),
@@ -3506,7 +3551,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // ДО Ed25519-verify в `handle_incoming_announce` и ДО relay-broadcast —
     // иначе flood амплифицируется через verify-CPU и broadcast-IO.
     // Дефолты: 10/60s per source, до 4096 tracked sources (LRU-evict).
-    let mut announce_per_source_rl = IncomingPerSourceLimiter::new();
+    let announce_per_source_rl = IncomingPerSourceLimiter::new();
     // `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET`: у ответа на `PathRequest`
     // теперь СВОЁ ведро, отдельное от бюджета собственных визиток.
     //
@@ -3534,9 +3579,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // спрашивают), поэтому и оси те же: сосед-ретранслятор не запирает
     // остальных, а суммарный темп ответов про один наш адрес ограничен
     // глобально.
-    let mut path_answer_rl = IncomingPerSourceLimiter::new();
+    let path_answer_rl = IncomingPerSourceLimiter::new();
 
-    let mut relay = RelayState::<TransportAddr>::new(our_transport_id);
+    let relay = RelayState::<TransportAddr>::new(our_transport_id);
     // SIM-FIND-13: подавление дублей relay'а LR — по хопам, как у Data и
     // announce. Прежнее окно 500 мс (SIM-FIND-4) петлю НЕ держало: копия
     // обходит меш дольше окна, и на замере `ble_sparse` r=30 394 оригинала LR
@@ -3577,14 +3622,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     }
 
     let pathfinder_cfg = config.pathfinder;
-    let mut pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve> = HashMap::new();
+    let pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve> = HashMap::new();
     // R4b-integ: исходящие Resource-Link'и в ожидании LinkProof + живые
     // per-Link Resource-контексты (initiator и responder, keyed by link_id).
-    let mut pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink> =
-        HashMap::new();
+    let pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink> = HashMap::new();
     // P2-A.2: link_id → отложенная propagation-доставка (envelope+transient_id),
     // ждём LP получателя. Отдельно от `pending_links` (delete-on-proof, не outbox).
-    let mut pending_delivery_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink> =
+    let pending_delivery_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink> =
         HashMap::new();
     // `PROP-DELIVERY-FANOUT-UNCAPPED`: адресаты, у которых потолок придержал
     // остаток очереди. Двигатель добора — `path_retry_tick`, а не следующий
@@ -3592,20 +3636,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // (`DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`), и потолок, ждущий его, из
     // лечения превращается в регресс доставки — замерено, 12 конвертов из 50
     // против 50 из 50 без потолка на одном и том же окне.
-    let mut delivery_backlog: std::collections::HashSet<[u8; ADDRESS_LEN]> =
+    let delivery_backlog: std::collections::HashSet<[u8; ADDRESS_LEN]> =
         std::collections::HashSet::new();
     // `PKT-F10d` G1: клиентское плечо синка — Link'и к propagation-ноде,
     // поднятые ради «забери мою почту». Ждут LP; после него переезжают в
     // `sync_links` (реестр незакрытого запроса на этом Link'е).
-    let mut pending_sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink> =
+    let pending_sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink> =
         HashMap::new();
-    let mut sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState> = HashMap::new();
-    let mut resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
+    let sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState> = HashMap::new();
+    let resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
         HashMap::new();
     // `LINK-BUDGET-PRODUCT`: глобальный потолок объявленных байт входящих
     // Resource'ов, поверх per-Link. `let mut`, без `Arc`/атомиков — node_loop
     // однопоточен, а обёртка спрятала бы связь, которую слайс делает видимой.
-    let mut resource_budget = crate::resource_budget::GlobalRxBudget::with_refill(
+    let resource_budget = crate::resource_budget::GlobalRxBudget::with_refill(
         config.resource.max_incoming_bytes_global,
         config.resource.max_incoming_bytes_per_sec,
     );
@@ -3623,11 +3667,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     //
     // Живёт столько же, сколько Link (чистится там же, где `resource_links`, —
     // LINKCLOSE и STALE-teardown), плюс снимается самим отказом.
-    let mut tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload> = HashMap::new();
+    let tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload> = HashMap::new();
     // ANNOUNCE-A3b: идущие подтяжки PQ-бандла, keyed by link_id. Одна карта на
     // обе фазы (ждём LP → ждём Resource): снаружи это одна операция «получить
     // PQ-ключи пира», и её исход тоже один.
-    let mut bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull> = HashMap::new();
+    let bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull> = HashMap::new();
     // ANNOUNCE-A5: расшифрованные LXMF от отправителей, чью личность ещё нечем
     // проверить, — ждут их PQ-бандлов. Границы карты (глубина, число
     // отправителей, срок годности) названы и наблюдаемы — см.
@@ -3636,7 +3680,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // `A5-OPPORTUNISTIC-HOLD-LIMITS`: когда двигатель придержанных входящих
     // проходил в последний раз. `- INTERVAL`, чтобы первый же непустой тик
     // сработал сразу, а не через паузу.
-    let mut held_driven_at = tokio::time::Instant::now() - HELD_INBOUND_DRIVE_INTERVAL;
+    let held_driven_at = tokio::time::Instant::now() - HELD_INBOUND_DRIVE_INTERVAL;
     // ANNOUNCE-A5: оппортунистические отправки, придержанные до подтяжки
     // бандла адресата (шифровать нечем — ключ конверта солится адресом).
     // Разбирается на `PqBundleBound`.
@@ -3764,7 +3808,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // запрос (тот же урок, что SIM-FIND-4 про дубли LR/BUNDLE_REQUEST).
     // Живёт ровно столько же, сколько сам Link — чистится там же, где
     // `resource_links`.
-    let mut bundle_served: std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], u8)> =
+    let bundle_served: std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], u8)> =
         std::collections::HashSet::new();
     // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
@@ -3773,13 +3817,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     ratchet_registry.set_handshake_stage_grace(std::time::Duration::from_secs(
         config.ratchet.handshake_stage_grace_secs,
     ));
-    let mut pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink> =
+    let pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink> =
         HashMap::new();
     // S6-A4c: pre-Link PQ-handshake состояние (фрагментация + DoS-guard +
     // initiated-pending). Cookie-secret = свежий 32B на жизнь loop'а (ротация
     // = A4c-followup). Транспортный PQ-Link слой ортогонален ratchet/MLS
     // (in-tunnel PQXDH цел — advisor P1-B).
-    let mut pq_link_state = {
+    let pq_link_state = {
         use rand::RngCore;
         let mut secret = [0u8; min_crypto::cookie::COOKIE_SECRET_LEN];
         rand::thread_rng().fill_bytes(&mut secret);
@@ -3787,15 +3831,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     };
     // A-S4c2-miss-resume: dest'ы с отложенным EstablishSecureSession, ждущие
     // path-resolution (MISS). Resume на AnnounceReceived; TTL-эвикт в тике.
-    let mut pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> =
-        HashMap::new();
+    let pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> = HashMap::new();
     // PQ-BODY-1 P1b: очередь 1-1 LXMF-сообщений, ждущих Established secure-MLS
     // сессии (флип дефолта: тело 1-1 = secure, fail-closed без opportunistic-
     // fallback). Ключ = dest_hash. Флашится в `secure_flush_tick` когда сессия
     // Established; establish-timeout → Failed. Каналы/группы сюда НЕ попадают
     // (перехват только при channel_id_hex==None).
-    let mut pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> =
-        HashMap::new();
+    let pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> = HashMap::new();
     // PKT-F19: сессия только что поднялась ⇒ прогнать delivery-тик, не дожидаясь
     // его периода. `pending_secure_send` — быстрый путь только для сообщений
     // МОЛОЖЕ `SECURE_SEND_ESTABLISH_TTL`; всё, что этот TTL уже выселил в
@@ -3803,7 +3845,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // `attempts` — и вовсе backoff'а до часа. Первый контакт по длинному пути
     // как раз выходит за 30 с (две последовательные подтяжки PQ-бандла), то
     // есть выселяются ВСЕ сообщения первого контакта.
-    let mut delivery_kick = false;
+    let delivery_kick = false;
     // GROUP-FS F4: MLS-группы registry создан и
     // восстановлен (sealed mls_groups → active GroupEntry) в boot-spawn_blocking
     // выше — без этой проводки группы не переживают рестарт узла. Skip-
@@ -3836,7 +3878,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                   // Гонять отдельный таймер незачем: тик `path_retry_tick` (500 мс) уже
                                   // подходящей частоты, а его несинхронность между узлами работает как
                                   // джиттер и помогает одному ответу выиграть у остальных.
-    let mut pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant> = HashMap::new();
+    let pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant> = HashMap::new();
     // PQ-BODY-1 P1b: flush-тик очереди отложенных secure 1-1 сообщений.
     let mut secure_flush_tick = tokio::time::interval(Duration::from_millis(SECURE_FLUSH_TICK_MS));
     secure_flush_tick.tick().await; // skip immediate fire
@@ -3859,12 +3901,51 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     })
     .await
     .expect("ephemeral on-open purge spawn_blocking panicked");
-    let mut store = store_back;
+    let store = store_back;
     match purge_res {
         Ok(n) if n > 0 => tracing::debug!(purged = n, "MSGR-EPHEMERAL on-open sweep"),
         Ok(_) => {}
         Err(e) => warn!(error = %e, "ephemeral on-open purge failed"),
     }
+
+    let mut state = NodeLoopState {
+        path_table,
+        group_registry,
+        store,
+        link_registry,
+        ratchet_registry,
+        resource_links,
+        pending_links,
+        pending_delivery_links,
+        pending_sync_links,
+        sync_links,
+        pending_ratchet_links,
+        pq_link_state,
+        pending_path,
+        pending_path_answers,
+        relay,
+        announce_limiter,
+        announce_per_source_rl,
+        path_answer_rl,
+        resource_budget,
+        propagation_throttle,
+        nonce_tracker,
+        tracked_uploads,
+        bundle_pulls,
+        bundle_served,
+        awaiting_sender_bundle,
+        held_driven_at,
+        blocked_sends,
+        blocked_since,
+        delivery_backlog,
+        pending_secure_establish,
+        pending_secure_send,
+        background_delivery,
+        background_resend,
+        profile_status,
+        announce_app_data,
+        delivery_kick,
+    };
 
     loop {
         let deadline_fut = async {
@@ -3891,25 +3972,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         tokio::select! {
         _ = announce_tick.tick() => {
             let raw = crate::handlers::announce_wire_observed(
-                &build_self_announce(&me, &announce_app_data, &my_lxmf_dest),
+                &build_self_announce(&me, &state.announce_app_data, &my_lxmf_dest),
                 "self-tick",
             );
             let bytes = raw.len() as u64;
             let now = clock.now();
-            if !announce_limiter.can_send(now, bytes) {
+            if !state.announce_limiter.can_send(now, bytes) {
                 // `ANNOUNCE-CAP-HIT-NOT-COUNTED`: до этого срабатывание жило
                 // только в `warn!`, то есть в метриках механизма не было.
                 if let Some(sink) = &events_tx {
                     sink.note_announce_tx_capped();
                 }
                 tracing::warn!(
-                    bytes_in_window = announce_limiter.bytes_in_window(now),
+                    bytes_in_window = state.announce_limiter.bytes_in_window(now),
                     "announce rate-cap hit, skipping self-announce"
                 );
             } else {
                 let n = transport.broadcast(raw).await;
                 if n > 0 {
-                    announce_limiter.record_sent(now, bytes);
+                    state.announce_limiter.record_sent(now, bytes);
                     tracing::debug!(receivers = n, "self-announce broadcast");
                 } else {
                     tracing::trace!("self-announce: no peers connected");
@@ -3917,7 +3998,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             }
             // 2b-3d: propagation-нода также анонсит свой `lxmf.propagation`
             // dest — иначе клиенты не узнают её destination-hash для
-            // `node_dest_hex`. Тот же rate-cap (announce_limiter общий).
+            // `node_dest_hex`. Тот же rate-cap (state.announce_limiter общий).
             // `PKT-F10d` G6: `app_data` тут — визитка УЗЛА, а не профиль
             // пользователя (цена штампа, флаг работы, имя).
             if let Some(prop_dest) = &my_propagation_dest {
@@ -3931,7 +4012,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     );
                 let pbytes = praw.len() as u64;
                 let pnow = clock.now();
-                if !announce_limiter.can_send(pnow, pbytes) {
+                if !state.announce_limiter.can_send(pnow, pbytes) {
                     if let Some(sink) = &events_tx {
                         sink.note_announce_tx_capped();
                     }
@@ -3941,7 +4022,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 } else {
                     let pn = transport.broadcast(praw).await;
                     if pn > 0 {
-                        announce_limiter.record_sent(pnow, pbytes);
+                        state.announce_limiter.record_sent(pnow, pbytes);
                         tracing::debug!(
                             receivers = pn,
                             "propagation self-announce broadcast"
@@ -3958,16 +4039,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 // перехватываем до dispatch, не протягивая &mut через
                 // god-сигнатуру handle_command.
                 if let NodeCommand::SetBackgroundDelivery { enabled } = command {
-                    background_delivery = enabled;
-                    info!(enabled, "FT-net4: background_delivery toggle применён");
+                    state.background_delivery = enabled;
+                    info!(enabled, "FT-net4: state.background_delivery toggle применён");
                     continue;
                 }
                 // MSGR-DELIVERY: тумблер досылки исходящих в фоне
                 // (mirror SetBackgroundDelivery — loop-local, читается
                 // только delivery-тиком).
                 if let NodeCommand::SetBackgroundResend { enabled } = command {
-                    background_resend = enabled;
-                    info!(enabled, "MSGR-DELIVERY: background_resend toggle применён");
+                    state.background_resend = enabled;
+                    info!(enabled, "MSGR-DELIVERY: state.background_resend toggle применён");
                     continue;
                 }
                 // `PKT-F10d` G1: «забери мою почту». Перехват здесь,
@@ -3978,11 +4059,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     begin_propagation_sync(
                         my_lxmf_dest.hash,
                         &config.propagation,
-                        &path_table,
-                        &mut store,
+                        &state.path_table,
+                        &mut state.store,
                         &transport,
                         &events_tx,
-                        &mut pending_sync_links,
+                        &mut state.pending_sync_links,
                     )
                     .await;
                     continue;
@@ -3992,7 +4073,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 // путём, что и оригинал (без понижения транспорта).
                 if let NodeCommand::ResendOutbox { send_id } = command {
                     let now_ms = clock.unix_ms_i64();
-                    match store.outbox_revive_for_resend(&send_id, now_ms) {
+                    match state.store.outbox_revive_for_resend(&send_id, now_ms) {
                         Ok(Some(id)) => {
                             info!(outbox_id = id, %send_id,
                                 "MSGR-DELIVERY: ручной повтор — строка воскрешена");
@@ -4014,18 +4095,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     continue;
                 }
                 // MSGR-PROFILE: обновить self-статус → пересобрать
-                // announce_app_data (mirror SetBackgroundDelivery: loop-local,
+                // state.announce_app_data (mirror SetBackgroundDelivery: loop-local,
                 // перехват до god-сигнатуры handle_command). Следующий
                 // announce-тик несёт новый статус.
                 if let NodeCommand::SetProfileStatus { status } = command {
-                    profile_status = status;
-                    announce_app_data = crate::profile::encode(
+                    state.profile_status = status;
+                    state.announce_app_data = crate::profile::encode(
                         &identity_name,
-                        &profile_status,
+                        &state.profile_status,
                         None,
                     );
                     info!(
-                        status_len = profile_status.len(),
+                        status_len = state.profile_status.len(),
                         "MSGR-PROFILE: self-статус обновлён"
                     );
                     continue;
@@ -4059,9 +4140,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             files,
                         },
                         &me,
-                        store,
-                        ratchet_registry,
-                        &link_registry,
+                        state.store,
+                        state.ratchet_registry,
+                        &state.link_registry,
                         &transport,
                         &events_tx,
                         // Explicit P1a-путь outbox-строки не заводит
@@ -4070,11 +4151,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         None,
                         None,
                         delivery_policy,
-                        &mut resource_links,
+                        &mut state.resource_links,
                     )
                     .await;
-                    store = st;
-                    ratchet_registry = reg;
+                    state.store = st;
+                    state.ratchet_registry = reg;
                     continue;
                 }
                 // C1: DekUnlock — drain spool'а после unlock тяжёлый
@@ -4083,7 +4164,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 // handle_command). Перехват до dispatch (mirror
                 // SendLxmfSecure), владение Store возвращается из хелпера.
                 if let NodeCommand::DekUnlock { dek } = command {
-                    store = handle_dek_unlock(dek, Arc::clone(&me), store, &events_tx).await;
+                    state.store = handle_dek_unlock(dek, Arc::clone(&me), state.store, &events_tx).await;
                     continue;
                 }
                 // PQ-BODY-1 P1b: флип дефолта — тело 1-1 (channel_id_hex==None)
@@ -4125,47 +4206,47 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             files,
                         },
                         &me,
-                        store,
-                        ratchet_registry,
-                        &link_registry,
+                        state.store,
+                        state.ratchet_registry,
+                        &state.link_registry,
                         &transport,
                         &events_tx,
-                        &mut pending_secure_send,
-                        &mut pending_ratchet_links,
-                        &mut bundle_pulls,
-                        &mut pending_secure_establish,
-                        &path_table,
+                        &mut state.pending_secure_send,
+                        &mut state.pending_ratchet_links,
+                        &mut state.bundle_pulls,
+                        &mut state.pending_secure_establish,
+                        &state.path_table,
                         delivery_policy,
-                        &mut resource_links,
+                        &mut state.resource_links,
                     )
                     .await;
-                    store = st;
-                    ratchet_registry = reg;
+                    state.store = st;
+                    state.ratchet_registry = reg;
                     continue;
                 }
                 handle_command(
                     clock,
                     command,
                     &me,
-                    &announce_app_data,
+                    &state.announce_app_data,
                     &my_lxmf_dest,
-                    &mut announce_limiter,
-                    &mut path_table,
-                    &mut store,
+                    &mut state.announce_limiter,
+                    &mut state.path_table,
+                    &mut state.store,
                     &transport,
                     &events_tx,
-                    &mut pending_path,
-                    &mut pending_links,
-                    &mut pending_ratchet_links,
-                    &mut bundle_pulls,
-                    &mut pending_secure_establish,
-                    &mut ratchet_registry,
-                    &mut group_registry,
+                    &mut state.pending_path,
+                    &mut state.pending_links,
+                    &mut state.pending_ratchet_links,
+                    &mut state.bundle_pulls,
+                    &mut state.pending_secure_establish,
+                    &mut state.ratchet_registry,
+                    &mut state.group_registry,
                     &pathfinder_cfg,
-                    &mut pq_link_state,
-                    &mut blocked_sends,
-                    &link_registry,
-                    &mut resource_links,
+                    &mut state.pq_link_state,
+                    &mut state.blocked_sends,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 ).await;
             }
         }
@@ -4178,13 +4259,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // бандл), поэтому одноразовый kp_req терял бы
             // группу молча.
             let now_ms = clock.unix_ms_i64();
-            let due = group_registry.pending_invites_due(
+            let due = state.group_registry.pending_invites_due(
                 now_ms,
                 KP_REQ_RETRY_INTERVAL.as_millis() as i64,
             );
             let now_f64 = clock.unix_secs_f64();
             for (peer_hash, group_id) in due {
-                let Some(entry) = path_table.get(&peer_hash) else {
+                let Some(entry) = state.path_table.get(&peer_hash) else {
                     continue;
                 };
                 let recipient_pub = entry.public_identity.clone();
@@ -4192,17 +4273,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 // сперва подтяжка, kp_req уйдёт следующим тиком.
                 if !recipient_pub.is_pq_bound() {
                     if let PqReadiness::NeedsBundle(core_pub) =
-                        pq_readiness(&peer_hash, &path_table, &store)
+                        pq_readiness(&peer_hash, &state.path_table, &state.store)
                     {
                         // Мы его приглашаем — значит будем ему писать.
                         let noted = note_prekey_intent(
-                            &store, peer_hash, PullIntent::ToSend,
+                            &state.store, peer_hash, PullIntent::ToSend,
                         );
                         initiate_bundle_pull(
                             peer_hash, core_pub,
                             PqBundleWant::Verify, noted,
                             &transport,
-                            &mut bundle_pulls, &events_tx,
+                            &mut state.bundle_pulls, &events_tx,
                         )
                         .await;
                     }
@@ -4211,14 +4292,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 let signed_lxmf =
                     min_lxmf::build_kp_request(&me, peer_hash, now_f64);
                 send_opportunistic(
-                    &transport, &me, peer_hash, &recipient_pub, &signed_lxmf, &mut blocked_sends,
+                    &transport, &me, peer_hash, &recipient_pub, &signed_lxmf, &mut state.blocked_sends,
                     &events_tx,
-                    &mut store,
+                    &mut state.store,
                     clock.unix_ms_i64(),
                     Some(&mut MetaResourcePush::new(
-                    &ratchet_registry,
-                    &link_registry,
-                    &mut resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
                 )
                 .await;
@@ -4240,9 +4321,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // отправка сама себя отменяла бы.
             // Список ограничен размером групп; подтяжка
             // идемпотентна по пиру.
-            for cred in group_registry.all_other_member_credentials() {
+            for cred in state.group_registry.all_other_member_credentials() {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                    path_table.destinations().find_map(|(d, entry)| {
+                    state.path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice()
                             == cred.as_slice())
                         .then(|| (*d, entry.public_identity.clone()))
@@ -4254,17 +4335,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     continue;
                 }
                 if let PqReadiness::NeedsBundle(core_pub) =
-                    pq_readiness(&dest_hash, &path_table, &store)
+                    pq_readiness(&dest_hash, &state.path_table, &state.store)
                 {
                     // Fan-out member_block — наше исходящее.
                     let noted = note_prekey_intent(
-                        &store, dest_hash, PullIntent::ToSend,
+                        &state.store, dest_hash, PullIntent::ToSend,
                     );
                     initiate_bundle_pull(
                         dest_hash, core_pub,
                         PqBundleWant::Verify, noted,
                         &transport,
-                        &mut bundle_pulls, &events_tx,
+                        &mut state.bundle_pulls, &events_tx,
                     )
                     .await;
                 }
@@ -4279,22 +4360,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         // ближайшей итерации, а не через
         // `KP_REQ_RETRY_INTERVAL`.
         _ = blocked_pull_tick.tick(),
-            if blocked_send_needs_pull(&blocked_sends, &bundle_pulls) => {
+            if blocked_send_needs_pull(&state.blocked_sends, &state.bundle_pulls) => {
             drive_blocked_sends(
-                &mut blocked_sends,
+                &mut state.blocked_sends,
                 &me,
-                &mut bundle_pulls,
-                &path_table,
-                &mut store,
+                &mut state.bundle_pulls,
+                &state.path_table,
+                &mut state.store,
                 &transport,
                 &events_tx,
                 clock.unix_ms_i64(),
-                &mut blocked_since,
+                &mut state.blocked_since,
                 tokio::time::Instant::now(),
                 Some(&mut MetaResourcePush::new(
-                    &ratchet_registry,
-                    &link_registry,
-                    &mut resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -4305,7 +4386,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // На каждый expired эмитим GroupMemberInviteFailed —
             // UI рисует «не удалось пригласить X».
             let now_ms = clock.unix_ms_i64();
-            let expired = group_registry.gc_expired_pending(now_ms);
+            let expired = state.group_registry.gc_expired_pending(now_ms);
             for (member_source_hash, group_id) in expired {
                 emit(
                     &events_tx,
@@ -4319,11 +4400,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
             // GROUP-FS F6 S3: retry outstanding fan-out'ов + expire +
             // GC буфера. Retry: для каждого outstanding с last_sent_ms
-            // ≥60s назад — lookup target_cred → path_table → fan-out
+            // ≥60s назад — lookup target_cred → state.path_table → fan-out
             // повтор (mirror F6 S2 send-path). Expire: outstanding
             // старше 1h → GroupMemberInviteFailed{reason=ack-timeout}.
             let (retries, expired_fanouts) =
-                group_registry.tick_outstanding(now_ms);
+                state.group_registry.tick_outstanding(now_ms);
             // GROUP-BURST-SORTS-RECIPIENTS, второй сайт того же класса.
             // Повтор слал новичку Welcome, а старым членам Commit: пакет на
             // адресата один, но длины разные — релей снова читал роль, только
@@ -4341,7 +4422,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     let crate::group_session::FanoutKind::Welcome(w) = &r.kind else {
                         return None;
                     };
-                    let newcomer_dest = path_table.destinations().find_map(|(d, entry)| {
+                    let newcomer_dest = state.path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice()
                             == r.target_cred.as_slice())
                         .then_some(*d)
@@ -4366,7 +4447,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 .collect();
             for retry in retries {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                    path_table.destinations().find_map(|(d, entry)| {
+                    state.path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice()
                             == retry.target_cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
@@ -4467,14 +4548,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     dest_hash,
                     &member_pub,
                     &signed_lxmf,
-                    &mut blocked_sends,
+                    &mut state.blocked_sends,
                     &events_tx,
-                    &mut store,
+                    &mut state.store,
                     clock.unix_ms_i64(),
                     Some(&mut MetaResourcePush::new(
-                        &ratchet_registry,
-                        &link_registry,
-                        &mut resource_links,
+                        &state.ratchet_registry,
+                        &state.link_registry,
+                        &mut state.resource_links,
                     )),
                 )
                 .await;
@@ -4509,10 +4590,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     continue;
                 }
                 // target_cred хранит sign_pub новых членов — для UI
-                // mapping'а на dest_hash используем path_table. Если
+                // mapping'а на dest_hash используем state.path_table. Если
                 // path пропал → шлём всё-нули dest (UI отрисует как
                 // «неизвестно», что честно: мы не знаем кого именно).
-                let member_source_hash: [u8; ADDRESS_LEN] = path_table
+                let member_source_hash: [u8; ADDRESS_LEN] = state.path_table
                     .destinations()
                     .find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice()
@@ -4529,7 +4610,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     },
                 );
             }
-            let dropped = group_registry.gc_expired_buffered(now_ms);
+            let dropped = state.group_registry.gc_expired_buffered(now_ms);
             if dropped > 0 {
                 tracing::debug!(
                     dropped,
@@ -4540,7 +4621,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // Welcome'ов существовал, но из продакшна не звался ни разу —
             // карта росла на всё время жизни процесса и целиком уезжала
             // в sealed-blob `group_prejoin` на каждом write-through.
-            let dedup_dropped = group_registry.gc_expired_welcome_dedup(now_ms);
+            let dedup_dropped = state.group_registry.gc_expired_welcome_dedup(now_ms);
             if dedup_dropped > 0 {
                 tracing::debug!(
                     dropped = dedup_dropped,
@@ -4561,9 +4642,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             }
 
             drive_pending_path(
-                &mut pending_path,
+                &mut state.pending_path,
                 &pathfinder_cfg,
-                &mut store,
+                &mut state.store,
                 &transport,
                 &events_tx,
             ).await;
@@ -4572,17 +4653,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // path-request'ы. Ответ строится ЗДЕСЬ, а не при
             // приёме запроса: за время паузы таблица могла
             // обновиться, и отдавать надо свежее, что есть.
-            // Эфир ограничен тем же `announce_limiter`, что и
+            // Эфир ограничен тем же `state.announce_limiter`, что и
             // собственные визитки: ответ — такая же визитка на
             // проводе, и отдельного бюджета у неё быть не должно.
             let now_pa = clock.now();
-            let due: Vec<[u8; ADDRESS_LEN]> = pending_path_answers
+            let due: Vec<[u8; ADDRESS_LEN]> = state.pending_path_answers
                 .iter()
                 .filter(|(_, at)| now_pa >= **at)
                 .map(|(t, _)| *t)
                 .collect();
             for target in due {
-                pending_path_answers.remove(&target);
+                state.pending_path_answers.remove(&target);
                 let answer = crate::relay::path_answer_from_table(
                     &min_packet::PathRequest {
                         target_hash: target,
@@ -4593,7 +4674,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         transport_id: None,
                         hops: 0,
                     },
-                    path_table.get(&target),
+                    state.path_table.get(&target),
                     our_transport_id,
                 );
                 let crate::relay::PathAnswer::Send(wire) = answer else {
@@ -4604,7 +4685,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     continue;
                 };
                 let bytes = wire.len() as u64;
-                if !announce_limiter.can_send(now_pa, bytes) {
+                if !state.announce_limiter.can_send(now_pa, bytes) {
                     if let Some(sink) = &events_tx {
                         sink.note_announce_tx_capped();
                     }
@@ -4615,7 +4696,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     continue;
                 }
                 let n = transport.broadcast(wire).await;
-                announce_limiter.record_sent(now_pa, bytes);
+                state.announce_limiter.record_sent(now_pa, bytes);
                 tracing::debug!(
                     target = %hex::encode(target),
                     receivers = n,
@@ -4623,12 +4704,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 );
             }
 
-            // R4b-integ: pending_links TTL — LP не пришёл за
+            // R4b-integ: state.pending_links TTL — LP не пришёл за
             // `lp_wait` → honest Failed (НЕ висим вечно;
             // урок G1/G2 live_links). PKT-F16: окно своё у
             // каждой записи, по расстоянию до адресата.
             let now = tokio::time::Instant::now();
-            let expired: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_links
+            let expired: Vec<[u8; min_packet::LINK_ID_LEN]> = state.pending_links
                 .iter()
                 .filter(|(_, pl)| {
                     now.duration_since(pl.created_at) > pl.lp_wait
@@ -4636,7 +4717,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 .map(|(k, _)| *k)
                 .collect();
             for link_id in expired {
-                if let Some(pl) = pending_links.remove(&link_id) {
+                if let Some(pl) = state.pending_links.remove(&link_id) {
                     if let Some(sink) = events_tx.as_ref() {
                         sink.note_link_proof_timeout();
                     }
@@ -4648,7 +4729,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     );
                     // PKT-F9: строку очереди этот исход НЕ хоронит.
                     fail_upload_attempt(
-                        &store,
+                        &state.store,
                         &events_tx,
                         pl.outbox_id,
                         pl.send_id,
@@ -4657,11 +4738,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     );
                 }
             }
-            // P2-A.2: pending_delivery_links TTL — получатель не
+            // P2-A.2: state.pending_delivery_links TTL — получатель не
             // прислал LP за `lp_wait` → дропаем Link. Конверт
-            // ОСТАЁТСЯ в propagation-store (ретрай на след. announce);
+            // ОСТАЁТСЯ в propagation-state.store (ретрай на след. announce);
             // нет outbox — нет Failed-эмита (мы relay, не sender).
-            let expired_dl: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_delivery_links
+            let expired_dl: Vec<[u8; min_packet::LINK_ID_LEN]> = state.pending_delivery_links
                 .iter()
                 .filter(|(_, dl)| {
                     now.duration_since(dl.created_at) > dl.lp_wait
@@ -4669,7 +4750,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 .map(|(k, _)| *k)
                 .collect();
             for link_id in expired_dl {
-                if let Some(dl) = pending_delivery_links.remove(&link_id) {
+                if let Some(dl) = state.pending_delivery_links.remove(&link_id) {
                     if let Some(sink) = events_tx.as_ref() {
                         sink.note_link_proof_timeout();
                     }
@@ -4690,20 +4771,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // announce адресата, и потолок оказался бы не лечением, а
             // регрессом (замер `prop_fanout_cap.rs`: при продовой каденции
             // announce 240 с доставка 12/50 против 50/50 без потолка).
-            if config.propagation.enabled && !delivery_backlog.is_empty() {
+            if config.propagation.enabled && !state.delivery_backlog.is_empty() {
                 let cap = config.propagation.max_concurrent_deliveries;
                 let busy = delivery_in_flight_transient_ids(
-                    &pending_delivery_links, &resource_links,
+                    &state.pending_delivery_links, &state.resource_links,
                 )
                 .len();
                 if cap == 0 || busy < cap {
                     let dests: Vec<[u8; ADDRESS_LEN]> =
-                        delivery_backlog.iter().copied().collect();
+                        state.delivery_backlog.iter().copied().collect();
                     for dest in dests {
                         // Путь к адресату мог протухнуть, пока очередь ждала:
                         // тогда конверту некуда ехать, а строка цела — вернётся
                         // на его следующем announce.
-                        let Some(recipient_pub) = path_table
+                        let Some(recipient_pub) = state.path_table
                             .get(&dest)
                             .map(|e| e.public_identity.clone())
                         else {
@@ -4712,25 +4793,25 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             // announce того же адресата вернёт её обратно;
                             // а без снятия множество росло бы на каждого, кто
                             // ушёл с непустой очередью, и не убывало никогда.
-                            delivery_backlog.remove(&dest);
+                            state.delivery_backlog.remove(&dest);
                             continue;
                         };
                         let in_flight = delivery_in_flight_transient_ids(
-                            &pending_delivery_links, &resource_links,
+                            &state.pending_delivery_links, &state.resource_links,
                         );
                         let more = deliver_propagation_queue(
                             dest,
                             &recipient_pub,
-                            &mut store,
+                            &mut state.store,
                             &transport,
-                            &mut pending_delivery_links,
+                            &mut state.pending_delivery_links,
                             in_flight,
                             &config.propagation,
                             &events_tx,
                         )
                         .await;
                         if !more {
-                            delivery_backlog.remove(&dest);
+                            state.delivery_backlog.remove(&dest);
                         }
                     }
                 }
@@ -4738,7 +4819,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // `PKT-F10d` G1: sync-Link не поднялся за `lp_wait`.
             // Хоронить нечего — почта осталась на ноде; но
             // молчать нельзя, иначе UI ждёт вечно.
-            let expired_sync: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_sync_links
+            let expired_sync: Vec<[u8; min_packet::LINK_ID_LEN]> = state.pending_sync_links
                 .iter()
                 .filter(|(_, sl)| {
                     now.duration_since(sl.created_at) > sl.lp_wait
@@ -4746,7 +4827,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 .map(|(k, _)| *k)
                 .collect();
             for link_id in expired_sync {
-                if let Some(sl) = pending_sync_links.remove(&link_id) {
+                if let Some(sl) = state.pending_sync_links.remove(&link_id) {
                     if let Some(sink) = events_tx.as_ref() {
                         sink.note_link_proof_timeout();
                     }
@@ -4771,7 +4852,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // исхода. Своё окно на фазу, потому что хоронить
             // по-прежнему нечего (почта осталась на ноде) —
             // но сказать обязаны.
-            let expired_sync_req: Vec<[u8; min_packet::LINK_ID_LEN]> = sync_links
+            let expired_sync_req: Vec<[u8; min_packet::LINK_ID_LEN]> = state.sync_links
                 .iter()
                 .filter(|(_, st)| {
                     now.duration_since(st.awaiting_since) > st.response_wait
@@ -4779,7 +4860,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 .map(|(k, _)| *k)
                 .collect();
             for link_id in expired_sync_req {
-                if let Some(st) = sync_links.remove(&link_id) {
+                if let Some(st) = state.sync_links.remove(&link_id) {
                     info!(
                         link_id = %hex::encode(link_id),
                         waited_s = st.response_wait.as_secs(),
@@ -4797,13 +4878,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // доехал). Одно окно на обе фазы: наружу это один
             // исход — ключей нет. Честный Failed, чтобы A4 мог
             // отличить «ещё нет» от «не будет».
-            let expired_bp: Vec<[u8; min_packet::LINK_ID_LEN]> = bundle_pulls
+            let expired_bp: Vec<[u8; min_packet::LINK_ID_LEN]> = state.bundle_pulls
                 .iter()
                 .filter(|(_, p)| p.expired(now))
                 .map(|(k, _)| *k)
                 .collect();
             for link_id in expired_bp {
-                if let Some(p) = bundle_pulls.remove(&link_id) {
+                if let Some(p) = state.bundle_pulls.remove(&link_id) {
                     // SIM-FIND-13-S3: чем именно кончилась
                     // смерть — Link не поднялся ЛИБО бандл не
                     // доехал, и во втором случае сколько
@@ -4812,7 +4893,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     let discarded = match p.phase {
                         BundlePullPhase::AwaitingLinkProof(_) => None,
                         BundlePullPhase::AwaitingBundle { .. } => Some(
-                            resource_links
+                            state.resource_links
                                 .get(&link_id)
                                 .map(|r| r.incoming_parts())
                                 .unwrap_or((0, 0)),
@@ -4848,22 +4929,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // покупает ничего. Срочный случай (привязка уже
             // случилась) идёт не сюда, а в арм `PqBundleBound`,
             // и он мгновенный.
-            if !awaiting_sender_bundle.is_empty()
-                && now.saturating_duration_since(held_driven_at)
+            if !state.awaiting_sender_bundle.is_empty()
+                && now.saturating_duration_since(state.held_driven_at)
                     >= HELD_INBOUND_DRIVE_INTERVAL
             {
-                held_driven_at = now;
+                state.held_driven_at = now;
                 drive_held_inbound(
                     clock,
-                    &mut awaiting_sender_bundle,
-                    &me, &path_table, &mut store, &transport,
-                    &events_tx, &mut group_registry,
-                    &mut blocked_sends, &mut bundle_pulls,
-                    background_delivery, now,
+                    &mut state.awaiting_sender_bundle,
+                    &me, &state.path_table, &mut state.store, &transport,
+                    &events_tx, &mut state.group_registry,
+                    &mut state.blocked_sends, &mut state.bundle_pulls,
+                    state.background_delivery, now,
                     Some(&mut MetaResourcePush::new(
-                        &ratchet_registry,
-                        &link_registry,
-                        &mut resource_links,
+                        &state.ratchet_registry,
+                        &state.link_registry,
+                        &mut state.resource_links,
                     )),
                 )
                 .await;
@@ -4875,11 +4956,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // цена каждого — целое окно молчания и подтяжка
             // заново. Повтор безопасен по конструкции:
             // отвечающий отдаёт бандл один раз на Link
-            // (`bundle_served`), поэтому дубль запроса — no-op
+            // (`state.bundle_served`), поэтому дубль запроса — no-op
             // (SIM-FIND-4), а не второй Resource на 6.9 КБ.
             // Повторяем ТОЛЬКО пока не пришёл ADV: как только
             // передача началась, дыры лечит ARQ Resource'а.
-            for (link_id, bp) in bundle_pulls.iter_mut() {
+            for (link_id, bp) in state.bundle_pulls.iter_mut() {
                 let BundlePullPhase::AwaitingBundle {
                     req_wire,
                     last_req_sent,
@@ -4888,7 +4969,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 else {
                     continue;
                 };
-                let adv_arrived = resource_links
+                let adv_arrived = state.resource_links
                     .get(link_id)
                     .map(|r| r.incoming_parts().1 > 0)
                     .unwrap_or(false);
@@ -4915,7 +4996,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // внутри RATCHET_LINK_TTL. Лечит дроп LR
             // напрямую и дроп LP косвенно (ре-LR с тем же
             // link_id → идемпотентный responder ре-шлёт LP).
-            for prl in pending_ratchet_links.values_mut() {
+            for prl in state.pending_ratchet_links.values_mut() {
                 if lr_retransmit_due(now, prl.last_lr_sent, prl.attempts) {
                     transport.broadcast(prl.lr_wire.clone()).await;
                     prl.attempts += 1;
@@ -4929,7 +5010,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             }
             // SIM-FIND-6: ретрансмит handshake-стадий поверх
             // живого Link'а (BUNDLE/RESPONSE/WELCOME).
-            for act in ratchet_registry.tick_retransmits(clock.now()) {
+            for act in state.ratchet_registry.tick_retransmits(clock.now()) {
                 let RatchetAction::SendOnLink {
                     link_id,
                     wrapper_flags,
@@ -4939,8 +5020,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     continue;
                 };
                 let (Some(link_key), Some(dir)) = (
-                    link_registry.derived_key(&link_id),
-                    link_registry.get(&link_id).map(|s| s.role.tx_dir()),
+                    state.link_registry.derived_key(&link_id),
+                    state.link_registry.get(&link_id).map(|s| s.role.tx_dir()),
                 ) else {
                     continue;
                 };
@@ -4956,9 +5037,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     "SIM-FIND-6: handshake-stage retransmit"
                 );
             }
-            // A-S4c2: pending_ratchet_links TTL — LP не пришёл
+            // A-S4c2: state.pending_ratchet_links TTL — LP не пришёл
             // → SecureSessionFailed.
-            let expired_rl: Vec<[u8; min_packet::LINK_ID_LEN]> = pending_ratchet_links
+            let expired_rl: Vec<[u8; min_packet::LINK_ID_LEN]> = state.pending_ratchet_links
                 .iter()
                 .filter(|(_, prl)| {
                     now.duration_since(prl.created_at) > prl.lp_wait
@@ -4966,7 +5047,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 .map(|(k, _)| *k)
                 .collect();
             for link_id in expired_rl {
-                if let Some(prl) = pending_ratchet_links.remove(&link_id) {
+                if let Some(prl) = state.pending_ratchet_links.remove(&link_id) {
                     if let Some(sink) = events_tx.as_ref() {
                         sink.note_link_proof_timeout();
                     }
@@ -4992,18 +5073,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 );
                                 let hops = crate::link_budget::hops_to(
                                     &prl.peer_dest_hash,
-                                    Some(&path_table),
-                                    Some(&store),
+                                    Some(&state.path_table),
+                                    Some(&state.store),
                                 );
                                 initiate_ratchet_link(
                                     prl.peer_dest_hash,
                                     recipient_pub,
                                     &me,
-                                    &mut ratchet_registry,
+                                    &mut state.ratchet_registry,
                                     &transport,
-                                    &mut pending_ratchet_links,
+                                    &mut state.pending_ratchet_links,
                                     &events_tx,
-                                    &mut store,
+                                    &mut state.store,
                                     false,
                                     hops,
                                 )
@@ -5029,7 +5110,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             }
             // A-S4c2-miss-resume: path не резолвился за TTL → честный Failed
             // (вместо вечного ожидания resolve, который не придёт).
-            let expired_se: Vec<[u8; ADDRESS_LEN]> = pending_secure_establish
+            let expired_se: Vec<[u8; ADDRESS_LEN]> = state.pending_secure_establish
                 .iter()
                 .filter(|(_, started)| {
                     now.duration_since(**started) > RATCHET_ESTABLISH_PATH_TTL
@@ -5037,7 +5118,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 .map(|(k, _)| *k)
                 .collect();
             for dest_hash in expired_se {
-                pending_secure_establish.remove(&dest_hash);
+                state.pending_secure_establish.remove(&dest_hash);
                 emit(&events_tx, NodeEvent::SecureSessionFailed {
                     dest_hash,
                     reason: "no path к peer (PathRequest timeout)".into(),
@@ -5047,7 +5128,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // ЛИБО исчерпавшие ретрансмиты стадии
             // (`COLD-START-STALL-UNDER-LOSS`).
             let now_std = clock.now();
-            let expired_sessions = ratchet_registry.gc_expired(now_std);
+            let expired_sessions = state.ratchet_registry.gc_expired(now_std);
             for (dest_hash, why) in expired_sessions {
                 match why {
                     crate::ratchet_session::ExpiredBy::Ttl => {
@@ -5075,13 +5156,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // не по TTL, а по исчерпанию ретрансмитов стадии.
             if let Some(sink) = events_tx.as_ref() {
                 sink.set_ratchet_hs_exhausted(
-                    ratchet_registry.hs_exhausted(),
+                    state.ratchet_registry.hs_exhausted(),
                 );
             }
         }
 
         _ = watchdog_tick.tick() => {
-            let actions = link_registry.tick(clock.now());
+            let actions = state.link_registry.tick(clock.now());
             for action in actions {
                 match action {
                     link_state::TickAction::SendKeepalive { link_id } => {
@@ -5089,12 +5170,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         // Peer-responder ответит echo 0xFE → наш
                         // last_inbound освежится; мёртвый peer промолчит
                         // → STALE → teardown. Mirror Link.py:846-851.
-                        let Some(key) = link_registry.derived_key(&link_id)
+                        let Some(key) = state.link_registry.derived_key(&link_id)
                         else { continue };
                         match link_state::build_keepalive_packet(link_id, &key) {
                             Ok(pkt) => {
                                 let _ = transport.broadcast(pkt.to_bytes()).await;
-                                link_registry.note_keepalive_sent(
+                                state.link_registry.note_keepalive_sent(
                                     &link_id, clock.now(),
                                 );
                                 tracing::debug!(
@@ -5129,17 +5210,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         // на LINKCLOSE и на вытеснении капом —
                         // ОДНОЙ функцией. Три рукописные копии и
                         // разошлись: в LINKCLOSE-копии не хватало
-                        // `resource_links`, и это была утечка,
+                        // `state.resource_links`, и это была утечка,
                         // которую уже некому подобрать.
                         forget_link_satellites(
                             &link_id,
-                            &mut resource_links,
-                            &mut resource_budget,
-                            &mut bundle_served,
-                            &mut sync_links,
-                            &mut tracked_uploads,
-                            &mut ratchet_registry,
-                            &store,
+                            &mut state.resource_links,
+                            &mut state.resource_budget,
+                            &mut state.bundle_served,
+                            &mut state.sync_links,
+                            &mut state.tracked_uploads,
+                            &mut state.ratchet_registry,
+                            &state.store,
                             &events_tx,
                             "STALE",
                         );
@@ -5166,11 +5247,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // бюджета: расхождение растит `drift`, и его ноль на замере есть
             // доказательство, что поле не соврало.
             let mut declared_all = 0usize;
-            for (link_id, rctx) in resource_links.iter_mut() {
+            for (link_id, rctx) in state.resource_links.iter_mut() {
                 // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
                 // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
                 // part-rtx-таймаут вместо консервативного ASSUMED_RTT.
-                rctx.set_rtt(link_registry.rtt(link_id));
+                rctx.set_rtt(state.link_registry.rtt(link_id));
                 // PKT-F1: политика стуков по proof'у — из конфига узла
                 // (тем же путём, что RTT: единственные две точки, где
                 // драйвер вообще говорит с Resource-сессией).
@@ -5181,7 +5262,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 let declared_before = rctx.incoming_declared_bytes();
                 let rt = rctx.tick(res_now);
                 let declared_after = rctx.incoming_declared_bytes();
-                resource_budget
+                state.resource_budget
                     .apply_delta(declared_after as i64 - declared_before as i64);
                 declared_all += declared_after;
                 // S1b: всё, что tick шлёт — timeout-повтор (re-REQ /
@@ -5208,7 +5289,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     // PKT-F9: молчание получателя = провал попытки,
                     // а не приговор строке очереди.
                     fail_upload_attempt(
-                        &store,
+                        &state.store,
                         &events_tx,
                         oid,
                         sid,
@@ -5219,16 +5300,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             }
             // Сверка «вместо надежды»: `level` бюджета против фактической
             // суммы. Расходится ⇒ `drift += 1` и коррекция к факту.
-            resource_budget.reconcile(declared_all);
+            state.resource_budget.reconcile(declared_all);
             if let Some(sink) = &events_tx {
-                sink.note_resource_budget_drift(resource_budget.drift());
+                sink.note_resource_budget_drift(state.resource_budget.drift());
             }
         }
 
         _ = path_gc_tick.tick() => {
-            let evicted = path_table.gc(clock.now(), path_ttl);
+            let evicted = state.path_table.gc(clock.now(), path_ttl);
             if evicted > 0 {
-                info!(evicted, remaining = path_table.len(),
+                info!(evicted, remaining = state.path_table.len(),
                     "path-table GC: evicted stale entries");
             }
         }
@@ -5241,23 +5322,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // failure retry, manual resurrect через UI) положит row
             // обратно в `pending` с просроченным `next_attempt_at_ms`.
             let now_ms = clock.unix_ms_i64();
-            match store.outbox_list_pending(now_ms, 64) {
+            match state.store.outbox_list_pending(now_ms, 64) {
                 Ok(entries) => {
                     for entry in entries {
-                        if pending_path.contains_key(&entry.dest_hash) {
+                        if state.pending_path.contains_key(&entry.dest_hash) {
                             // BUG-1: строка в активной path-резолюции —
                             // её жизненным циклом владеет drive_pending_path
                             // (resume на Announce / NoPath на исчерпании).
                             // Убийство empty-payload здесь = ложный
                             // Failed{lost-during-resolution}. Skip — startup
-                            // replay (pending_path пуст) не затронут.
+                            // replay (state.pending_path пуст) не затронут.
                             continue;
                         }
                         let send_id = entry.send_id.clone()
                             .unwrap_or_else(generate_replay_send_id);
                         process_outbox_row(
                             clock,
-                            entry, send_id, &mut store, &transport, &events_tx,
+                            entry, send_id, &mut state.store, &transport, &events_tx,
                         ).await;
                     }
                 }
@@ -5267,15 +5348,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // `in_flight` (её строки opportunistic-путь трогать не
             // должен) ⇒ отдельный проход по неподтверждённым.
             let (st, reg, needs_establish) = delivery_tick(
-                clock, delivery_policy, background_resend, &me,
-                store, ratchet_registry, &link_registry,
-                &transport, &events_tx, &mut resource_links,
-                &path_table, &config.propagation, &mut pending_links,
-                &tracked_uploads,
+                clock, delivery_policy, state.background_resend, &me,
+                state.store, state.ratchet_registry, &state.link_registry,
+                &transport, &events_tx, &mut state.resource_links,
+                &state.path_table, &config.propagation, &mut state.pending_links,
+                &state.tracked_uploads,
             )
             .await;
-            store = st;
-            ratchet_registry = reg;
+            state.store = st;
+            state.ratchet_registry = reg;
             // PKT-F19: строка ждёт, сессии нет — поднять её ЗДЕСЬ.
             // Раньше повторный establish запускал только входящий
             // announce адресата, и он пропадал впустую, если
@@ -5284,26 +5365,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // Условие — то же, что на announce-пути, чтобы не
             // заводить второй handshake к тому же пиру.
             for dest in needs_establish {
-                let in_flight = pending_secure_establish
+                let in_flight = state.pending_secure_establish
                     .contains_key(&dest)
-                    || pending_ratchet_links.values().any(|p| {
+                    || state.pending_ratchet_links.values().any(|p| {
                         p.peer_dest_hash == dest
                     });
                 if in_flight
-                    || ratchet_registry.is_established(&dest)
+                    || state.ratchet_registry.is_established(&dest)
                 {
                     continue;
                 }
                 begin_secure_establish(
                     dest,
                     &me,
-                    &mut ratchet_registry,
+                    &mut state.ratchet_registry,
                     &transport,
-                    &mut pending_ratchet_links,
-                    &mut bundle_pulls,
+                    &mut state.pending_ratchet_links,
+                    &mut state.bundle_pulls,
                     &events_tx,
-                    &mut store,
-                    &path_table,
+                    &mut state.store,
+                    &state.path_table,
                     true,
                 )
                 .await;
@@ -5326,14 +5407,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // покрывает и restore→vanilla fallback-ретрай (даём handshake'у
             // дозреть). PKT-F16: у дальнего пира окно LP растёт по хопам и
             // сумма перестаёт помещаться — см. док SECURE_SEND_ESTABLISH_TTL.
-            if !pending_secure_send.is_empty() {
-                let ready: Vec<[u8; ADDRESS_LEN]> = pending_secure_send
+            if !state.pending_secure_send.is_empty() {
+                let ready: Vec<[u8; ADDRESS_LEN]> = state.pending_secure_send
                     .keys()
-                    .filter(|d| ratchet_registry.is_established(d))
+                    .filter(|d| state.ratchet_registry.is_established(d))
                     .copied()
                     .collect();
                 for dest in ready {
-                    let Some(queue) = pending_secure_send.remove(&dest) else {
+                    let Some(queue) = state.pending_secure_send.remove(&dest) else {
                         continue;
                     };
                     for item in queue {
@@ -5350,26 +5431,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 files: item.files,
                             },
                             &me,
-                            store,
-                            ratchet_registry,
-                            &link_registry,
+                            state.store,
+                            state.ratchet_registry,
+                            &state.link_registry,
                             &transport,
                             &events_tx,
                             Some(item.outbox_id),
                             Some(item.wire_ts),
                             delivery_policy,
-                            &mut resource_links,
+                            &mut state.resource_links,
                         )
                         .await;
-                        store = st;
-                        ratchet_registry = reg;
+                        state.store = st;
+                        state.ratchet_registry = reg;
                     }
                 }
                 let now = tokio::time::Instant::now();
-                let expired: Vec<[u8; ADDRESS_LEN]> = pending_secure_send
+                let expired: Vec<[u8; ADDRESS_LEN]> = state.pending_secure_send
                     .iter()
                     .filter(|(d, q)| {
-                        !ratchet_registry.is_established(d)
+                        !state.ratchet_registry.is_established(d)
                             && q.iter().any(|i| {
                                 now.duration_since(i.enqueued_at)
                                     > SECURE_SEND_ESTABLISH_TTL
@@ -5378,7 +5459,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     .map(|(d, _)| *d)
                     .collect();
                 for dest in expired {
-                    let Some(queue) = pending_secure_send.remove(&dest) else {
+                    let Some(queue) = state.pending_secure_send.remove(&dest) else {
                         continue;
                     };
                     // P3-C.2: получатель офлайн (secure establish timeout).
@@ -5386,7 +5467,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     // нода? → PQ офлайн-конверт на ноду (fail-closed PQ, НЕ
                     // classic opportunistic).
                     let target =
-                        offline_target(dest, &path_table, &store, &config.propagation, &events_tx);
+                        offline_target(dest, &state.path_table, &state.store, &config.propagation, &events_tx);
                     // `BUNDLE-B-LAZY-PULL`: отказ офлайн-плеча теперь
                     // НАЗВАН. Раньше все причины схлопывались в `None`
                     // и наружу выходил один `debug!` «establish не
@@ -5410,10 +5491,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 &t.recipient_pub,
                                 &t.recipient_ek,
                                 &me,
-                                &mut store,
+                                &mut state.store,
                                 &transport,
                                 &events_tx,
-                                &mut pending_links,
+                                &mut state.pending_links,
                                 &config.propagation,
                                 t.node_stamp_cost,
                             )
@@ -5444,23 +5525,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // здесь, а не через период `outbox_tick`. Флаг, а не
             // безусловный прогон: SELECT'ы по outbox четыре раза
             // в секунду на телефоне — цена без повода.
-            if delivery_kick {
-                delivery_kick = false;
+            if state.delivery_kick {
+                state.delivery_kick = false;
                 let (st, reg, _needs) = delivery_tick(
-                    clock, delivery_policy, background_resend, &me,
-                    store, ratchet_registry, &link_registry,
-                    &transport, &events_tx, &mut resource_links,
-                    &path_table, &config.propagation,
-                    &mut pending_links, &tracked_uploads,
+                    clock, delivery_policy, state.background_resend, &me,
+                    state.store, state.ratchet_registry, &state.link_registry,
+                    &transport, &events_tx, &mut state.resource_links,
+                    &state.path_table, &config.propagation,
+                    &mut state.pending_links, &state.tracked_uploads,
                 )
                 .await;
-                store = st;
-                ratchet_registry = reg;
+                state.store = st;
+                state.ratchet_registry = reg;
             }
         }
 
         _ = ephemeral_tick.tick() => {
-            match store.purge_expired(clock.unix_ms_i64()) {
+            match state.store.purge_expired(clock.unix_ms_i64()) {
                 Ok(n) if n > 0 => {
                     tracing::debug!(purged = n, "MSGR-EPHEMERAL sweep")
                 }
@@ -5472,14 +5553,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         _ = nonce_persist_tick.tick() => {
             // C-S3c: async-batched persist + periodic gc для NonceTracker.
             let now = clock.unix_ms_i64();
-            let pending = nonce_tracker.drain_pending();
+            let pending = state.nonce_tracker.drain_pending();
             if !pending.is_empty() {
-                if let Err(e) = store.nonce_journal_append_batch(&pending) {
+                if let Err(e) = state.store.nonce_journal_append_batch(&pending) {
                     warn!(error = %e, "nonce_journal append_batch failed");
                 }
             }
-            nonce_tracker.evict_expired(now);
-            if let Err(e) = store
+            state.nonce_tracker.evict_expired(now);
+            if let Err(e) = state.store
                 .nonce_journal_purge_expired(now, crate::nonce_cache::DEFAULT_TTL_MS)
             {
                 warn!(error = %e, "nonce_journal purge_expired failed");
@@ -5488,7 +5569,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
         _ = proof_gc_tick.tick() => {
             let now = clock.unix_ms_i64();
-            match store.proof_gc(now) {
+            match state.store.proof_gc(now) {
                 Ok(n) if n > 0 => tracing::debug!(removed = n, "proof_index GC"),
                 Ok(_) => {}
                 Err(e) => warn!(error = %e, "proof_gc failed"),
@@ -5496,7 +5577,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             if config.propagation.enabled {
                 // LXMF MESSAGE_EXPIRY = 30 дней.
                 const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-                match store.propagation_gc(now, PROP_TTL_MS) {
+                match state.store.propagation_gc(now, PROP_TTL_MS) {
                     Ok(n) if n > 0 => {
                         tracing::debug!(removed = n, "propagation_queue GC")
                     }
@@ -5511,7 +5592,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 // «Кто заливает» здесь нет и не будет: см. док
                 // `min_store::propagation::PropagationStats` — колонки
                 // загружающего в очереди не существует намеренно.
-                match store.propagation_stats() {
+                match state.store.propagation_stats() {
                     Ok(st) => info!(
                         rows = st.rows,
                         bytes = st.bytes,
@@ -5533,7 +5614,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // `SIM_WALL_EPOCH_MS` отстаёт от системных часов, то есть
             // cutoff по `clock` не удалял бы НИЧЕГО, а срок годности
             // молча стал бы бесконечным — ровно та беда, что чинится).
-            match store.prekey_wanted_gc(min_store::now_ms(), PREKEY_WANTED_TTL_MS) {
+            match state.store.prekey_wanted_gc(min_store::now_ms(), PREKEY_WANTED_TTL_MS) {
                 Ok(n) if n > 0 => tracing::debug!(removed = n, "prekey_wanted GC"),
                 Ok(_) => {}
                 Err(e) => warn!(error = %e, "prekey_wanted_gc failed"),
@@ -5541,9 +5622,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // PROD-STORE-RETENTION: growth-cap на таблицы сообщений (gc-fns
             // были реализованы ранее, но не вызывались — tick-wiring).
             for (table, res) in [
-                ("inbox", store.inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
-                ("outbox", store.outbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
-                ("group_inbox", store.group_inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                ("inbox", state.store.inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                ("outbox", state.store.outbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
+                ("group_inbox", state.store.group_inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
             ] {
                 match res {
                     Ok(n) if n > 0 => {
@@ -5608,7 +5689,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         }
                         // SIM-FIND-5: гибрид per-neighbor + per-originator
                         // (destination_hash парсится pre-verify бесплатно).
-                        if !announce_per_source_rl.allow(
+                        if !state.announce_per_source_rl.allow(
                             from,
                             a.destination_hash,
                             clock.now(),
@@ -5622,12 +5703,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     }
                     if config.transport.mode != TransportMode::Off {
                         relay_packet(
-                            &mut relay,
+                            &mut state.relay,
                             &transport,
                             &events_tx,
                             from,
                             &packet,
-                            &path_table,
+                            &state.path_table,
                             clock.now(),
                         )
                         .await;
@@ -5638,7 +5719,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             tracing::debug!(?from, "announce from peer");
                             if let Some(outcome) = handle_incoming_announce(
                                 clock,
-                                &announce, &mut path_table, Some(&store),
+                                &announce, &mut state.path_table, Some(&state.store),
                             ) {
                                 // PKT-F15: визитка этого адресата уже в эфире
                                 // — ответил сосед либо объявился он сам. Наш
@@ -5654,7 +5735,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // как ответ ни один другой узел, а наш
                                 // настоящий ответ уже снят. Класс тот же, что
                                 // у `LP-FORGED-DROPS-PENDING-HANDSHAKE` ниже.
-                                pending_path_answers.remove(&outcome.destination_hash);
+                                state.pending_path_answers.remove(&outcome.destination_hash);
                                 // `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`:
                                 // визитка зачитывается автору ЗДЕСЬ, после
                                 // `verify()` внутри `handle_incoming_announce`,
@@ -5666,23 +5747,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // жертвы, и её настоящая визитка дропалась
                                 // 60 с. Эталон считает так же
                                 // (`Transport.py:1676-1679`).
-                                announce_per_source_rl
+                                state.announce_per_source_rl
                                     .charge_originator(outcome.destination_hash, clock.now());
                                 // P0: announce — единственный путь роста таблицы,
                                 // значит и единственный источник cap-вытеснений.
                                 // Синхронизируем сразу здесь (а не по gc-тику раз
                                 // в 60s), иначе короткий прогон теряет хвост.
                                 if let Some(sink) = &events_tx {
-                                    sink.note_path_evictions(path_table.evictions());
+                                    sink.note_path_evictions(state.path_table.evictions());
                                 }
-                                // Pathfinder resume: если pending_path ждёт
+                                // Pathfinder resume: если state.pending_path ждёт
                                 // этот destination — поднимаем pub_id из verify()
                                 // и отправляем отложенный LXMF.
                                 if let Some(resolve) =
-                                    pending_path.remove(&outcome.destination_hash)
+                                    state.pending_path.remove(&outcome.destination_hash)
                                 {
                                     if let Some(entry) =
-                                        path_table.get(&outcome.destination_hash)
+                                        state.path_table.get(&outcome.destination_hash)
                                     {
                                         let recipient_pub = entry.public_identity.clone();
                                         let attempt = resolve.attempt;
@@ -5694,10 +5775,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 outcome.destination_hash,
                                                 &recipient_pub,
                                                 &me,
-                                                &mut store,
+                                                &mut state.store,
                                                 &transport,
                                                 &events_tx,
-                                                &mut pending_links,
+                                                &mut state.pending_links,
                                             ).await;
                                         }
                                     }
@@ -5705,20 +5786,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // A-S4c2-miss-resume: отложенный
                                 // EstablishSecureSession ждал path к этому
                                 // dest — теперь резолвлен, поднимаем Link.
-                                if pending_secure_establish
+                                if state.pending_secure_establish
                                     .remove(&outcome.destination_hash)
                                     .is_some()
                                 {
                                     let started = begin_secure_establish(
                                         outcome.destination_hash,
                                         &me,
-                                        &mut ratchet_registry,
+                                        &mut state.ratchet_registry,
                                         &transport,
-                                        &mut pending_ratchet_links,
-                                        &mut bundle_pulls,
+                                        &mut state.pending_ratchet_links,
+                                        &mut state.bundle_pulls,
                                         &events_tx,
-                                        &mut store,
-                                        &path_table,
+                                        &mut state.store,
+                                        &state.path_table,
                                         true,
                                     )
                                     .await;
@@ -5726,7 +5807,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // `keeps_request_pending`; здесь важно, что
                                     // исход больше НЕ отбрасывается.
                                     if started.keeps_request_pending() {
-                                        pending_secure_establish.insert(
+                                        state.pending_secure_establish.insert(
                                             outcome.destination_hash,
                                             tokio::time::Instant::now(),
                                         );
@@ -5738,7 +5819,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // backoff'а (иначе сообщение лежало бы час
                                 // после его возвращения через минуту).
                                 redrive_delivery_queue(
-                                    &store,
+                                    &state.store,
                                     outcome.destination_hash,
                                     clock.unix_ms_i64(),
                                     delivery_policy,
@@ -5753,7 +5834,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // announce-волны.
                                 {
                                     let rl_now = tokio::time::Instant::now();
-                                    for prl in pending_ratchet_links.values_mut() {
+                                    for prl in state.pending_ratchet_links.values_mut() {
                                         if prl.peer_dest_hash == outcome.destination_hash
                                             && rl_now.duration_since(prl.last_lr_sent)
                                                 >= LR_ANNOUNCE_RESEND_MIN_GAP
@@ -5777,7 +5858,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // PQ_BUNDLE_PULL_TTL (30 с) молчания —
                                     // ровно тот лаг, который SIM-FIND-9 убрал
                                     // у handshake'а.
-                                    for bp in bundle_pulls.values_mut() {
+                                    for bp in state.bundle_pulls.values_mut() {
                                         if bp.peer == outcome.destination_hash
                                             && matches!(
                                                 bp.phase,
@@ -5808,34 +5889,34 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // в мёртвый Link: сессия отвалилась
                                     // вместе с уходом адресата, а поднять
                                     // её было некому.
-                                    let has_queue = pending_secure_send
+                                    let has_queue = state.pending_secure_send
                                         .get(&outcome.destination_hash)
                                         .is_some_and(|q| !q.is_empty())
-                                        || store
+                                        || state.store
                                             .outbox_has_unacked(
                                                 outcome.destination_hash,
                                             )
                                             .unwrap_or(false);
-                                    let in_flight = pending_secure_establish
+                                    let in_flight = state.pending_secure_establish
                                         .contains_key(&outcome.destination_hash)
-                                        || pending_ratchet_links.values().any(|p| {
+                                        || state.pending_ratchet_links.values().any(|p| {
                                             p.peer_dest_hash == outcome.destination_hash
                                         });
                                     if has_queue
                                         && !in_flight
-                                        && !ratchet_registry
+                                        && !state.ratchet_registry
                                             .is_established(&outcome.destination_hash)
                                     {
                                         begin_secure_establish(
                                             outcome.destination_hash,
                                             &me,
-                                            &mut ratchet_registry,
+                                            &mut state.ratchet_registry,
                                             &transport,
-                                            &mut pending_ratchet_links,
-                                            &mut bundle_pulls,
+                                            &mut state.pending_ratchet_links,
+                                            &mut state.bundle_pulls,
                                             &events_tx,
-                                            &mut store,
-                                            &path_table,
+                                            &mut state.store,
+                                            &state.path_table,
                                             true,
                                         )
                                         .await;
@@ -5847,31 +5928,31 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // delete (PROP-ACK-MVP).
                                 if config.propagation.enabled {
                                     if let Some(entry) =
-                                        path_table.get(&outcome.destination_hash)
+                                        state.path_table.get(&outcome.destination_hash)
                                     {
                                         let recipient_pub =
                                             entry.public_identity.clone();
                                         let in_flight =
                                             delivery_in_flight_transient_ids(
-                                                &pending_delivery_links,
-                                                &resource_links,
+                                                &state.pending_delivery_links,
+                                                &state.resource_links,
                                             );
                                         let more = deliver_propagation_queue(
                                             outcome.destination_hash,
                                             &recipient_pub,
-                                            &mut store,
+                                            &mut state.store,
                                             &transport,
-                                            &mut pending_delivery_links,
+                                            &mut state.pending_delivery_links,
                                             in_flight,
                                             &config.propagation,
                                             &events_tx,
                                         )
                                         .await;
                                         if more {
-                                            delivery_backlog
+                                            state.delivery_backlog
                                                 .insert(outcome.destination_hash);
                                         } else {
-                                            delivery_backlog
+                                            state.delivery_backlog
                                                 .remove(&outcome.destination_hash);
                                         }
                                     }
@@ -5890,7 +5971,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // (новый dedicated 0x10 — не пересекается).
                                 if is_ratchet_context(data.context) {
                                     if let Some(dk) =
-                                        link_registry.derived_key(&link_id)
+                                        state.link_registry.derived_key(&link_id)
                                     {
                                         // OPT-2-followup: on_link_message выполняет sync MLS
                                         // decrypt + sync rusqlite save (persist_after_op →
@@ -5899,14 +5980,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // current_thread runtime). Store/registry move-and-
                                         // return через blocking-task; await инлайн сохраняет
                                         // save-before-send порядок (A-S1-persist S3).
-                                        // peer_lookup не может ссылаться на path_table из
+                                        // peer_lookup не может ссылаться на state.path_table из
                                         // 'static-замыкания — нужен снимок.
                                         // `RATCHET-RX-SNAPSHOTS-PATH-TABLE-PRE-AUTH`:
                                         // снимок теперь ОДНОЙ записи, а не всей
                                         // таблицы, см. `ratchet_peer_pub_snapshot`.
                                         let peer_pubs = ratchet_peer_pub_snapshot(
-                                            &path_table,
-                                            ratchet_registry.dest_for_link(&link_id),
+                                            &state.path_table,
+                                            state.ratchet_registry.dest_for_link(&link_id),
                                         );
                                         // Трипвайр к посылке снимка: чужой адрес
                                         // в lookup'е означает, что посылка
@@ -5919,7 +6000,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // S4: роль Link-сессии → dir AAD
                                         // (anti-reflection). peer_dir для open
                                         // входящего, my_dir для seal ответов.
-                                        let Some(link_role) = link_registry
+                                        let Some(link_role) = state.link_registry
                                             .get(&link_id)
                                             .map(|s| s.role)
                                         else {
@@ -5933,8 +6014,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         let my_dir = link_role.tx_dir();
                                         let me_bg = Arc::clone(&me);
                                         let token = data.encrypted_token;
-                                        let mut st = store;
-                                        let mut reg = ratchet_registry;
+                                        let mut st = state.store;
+                                        let mut reg = state.ratchet_registry;
                                         let (res, st_back, reg_back) =
                                             tokio::task::spawn_blocking(move || {
                                                 // `RATCHET-RX-JOINERROR-KILLS-NODE-LOOP`:
@@ -5994,8 +6075,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             // упирается. Остаётся отмена таска,
                                             // которой у `spawn_blocking` нет.
                                             .expect("ratchet RX blocking task panicked");
-                                        store = st_back;
-                                        ratchet_registry = reg_back;
+                                        state.store = st_back;
+                                        state.ratchet_registry = reg_back;
                                         let misses =
                                             peer_pub_misses.load(Ordering::Relaxed);
                                         if misses > 0 {
@@ -6017,12 +6098,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // бандл; повтор запроса (SIM-FIND-6, ~1 с)
                                         // застанет нас готовыми.
                                         if let Some(peer) =
-                                            ratchet_registry.dest_for_link(&link_id)
+                                            state.ratchet_registry.dest_for_link(&link_id)
                                         {
                                             if let PqReadiness::NeedsBundle(core) =
-                                                pq_readiness(&peer, &path_table, &store)
+                                                pq_readiness(&peer, &state.path_table, &state.store)
                                             {
-                                                if ratchet_registry
+                                                if state.ratchet_registry
                                                     .drop_pending_responder(&peer)
                                                 {
                                                     info!(
@@ -6032,7 +6113,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // Пир жив и только что писал —
                                                     // Link не должен протухнуть из-за
                                                     // того, что мы отложили ответ.
-                                                    link_registry.note_inbound(
+                                                    state.link_registry.note_inbound(
                                                         &link_id, clock.now(),
                                                     );
                                                     // Нам ПИШУТ. Нужна только
@@ -6041,14 +6122,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // пре-ключ здесь не
                                                     // участвует.
                                                     let noted = note_prekey_intent(
-                                                        &store, peer,
+                                                        &state.store, peer,
                                                         PullIntent::ToVerify,
                                                     );
                                                     initiate_bundle_pull(
                                                         peer, core,
                                                         PqBundleWant::Verify,
                                                         noted, &transport,
-                                                        &mut bundle_pulls,
+                                                        &mut state.bundle_pulls,
                                                         &events_tx,
                                                     )
                                                     .await;
@@ -6058,14 +6139,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         }
                                         match res {
                                             Ok(actions) => {
-                                                link_registry.note_inbound(
+                                                state.link_registry.note_inbound(
                                                     &link_id, clock.now(),
                                                 );
                                                 // MSGR-DELIVERY: подтверждения,
                                                 // накопленные за разбор пачки
                                                 // (peer_dest, msg_hash). Шлём ПОСЛЕ
                                                 // цикла — encrypt_app требует
-                                                // owned store/registry, а внутри
+                                                // owned state.store/registry, а внутри
                                                 // они заняты обходом actions.
                                                 let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> = Vec::new();
                                                 for a in actions {
@@ -6100,7 +6181,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // («Wrong Epoch»). Сбрасываем,
                                                             // чтобы delivery-тик перешифровал
                                                             // из строки текущей сессией.
-                                                            if let Err(e) = store
+                                                            if let Err(e) = state.store
                                                                 .outbox_clear_retry_frames(dest_hash)
                                                             {
                                                                 warn!(error = %e,
@@ -6111,10 +6192,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // backoff и дожать ближайшим
                                                             // flush-тиком.
                                                             redrive_after_session_up(
-                                                                &store, dest_hash,
+                                                                &state.store, dest_hash,
                                                                 clock.unix_ms_i64(),
                                                             );
-                                                            delivery_kick = true;
+                                                            state.delivery_kick = true;
                                                             emit(&events_tx,
                                                                 NodeEvent::SecureSessionEstablished {
                                                                     dest_hash, role,
@@ -6141,18 +6222,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 peer_dest,
                                                                 None,
                                                                 &me,
-                                                                &path_table,
-                                                                &mut store,
+                                                                &state.path_table,
+                                                                &mut state.store,
                                                                 &transport,
                                                                 &events_tx,
-                                                                &mut group_registry,
-                                                                &mut blocked_sends,
-                                                                background_delivery,
+                                                                &mut state.group_registry,
+                                                                &mut state.blocked_sends,
+                                                                state.background_delivery,
                                                                 &mut pending_acks,
                                                                 Some(&mut MetaResourcePush::new(
-                                                                    &ratchet_registry,
-                                                                    &link_registry,
-                                                                    &mut resource_links,
+                                                                    &state.ratchet_registry,
+                                                                    &state.link_registry,
+                                                                    &mut state.resource_links,
                                                                 )),
                                                             )
                                                             .await;
@@ -6173,13 +6254,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 }
                                                 if !pending_acks.is_empty() {
                                                     let (st, reg) = send_delivery_acks(
-                                                        pending_acks, clock, &me, store,
-                                                        ratchet_registry, &link_registry,
+                                                        pending_acks, clock, &me, state.store,
+                                                        state.ratchet_registry, &state.link_registry,
                                                         &transport,
                                                     )
                                                     .await;
-                                                    store = st;
-                                                    ratchet_registry = reg;
+                                                    state.store = st;
+                                                    state.ratchet_registry = reg;
                                                 }
                                             }
                                             Err(e) => {
@@ -6195,24 +6276,24 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         );
                                     }
                                 } else if is_resource_context(data.context)
-                                    && resource_links.contains_key(&link_id)
+                                    && state.resource_links.contains_key(&link_id)
                                 {
                                     // ANNOUNCE-A5: признак снимаем ДО
                                     // разбора — завершающая часть
                                     // бандла удаляет запись
-                                    // `bundle_pulls` ниже, и проверка
+                                    // `state.bundle_pulls` ниже, и проверка
                                     // после неё выпустила бы наружу
                                     // ровно один progress = 1.0, то
                                     // есть мигающий прогресс-бар
                                     // вместо ни одного.
                                     let is_bundle_link =
-                                        bundle_pulls.contains_key(&link_id);
+                                        state.bundle_pulls.contains_key(&link_id);
                                     let rctx =
-                                        resource_links.get_mut(&link_id).unwrap();
+                                        state.resource_links.get_mut(&link_id).unwrap();
                                     // RNS-C2-S3b: освежить link-RTT до route'а —
                                     // входящий ADV создаёт receiver с адаптивным
                                     // part-rtx-таймаутом (если LRRTT уже пришёл).
-                                    rctx.set_rtt(link_registry.rtt(&link_id));
+                                    rctx.set_rtt(state.link_registry.rtt(&link_id));
                                     // PKT-F1: та же политика стуков, что в tick'е —
                                     // здесь она решает, оставлять ли TIME_WAIT-след
                                     // после сборки.
@@ -6223,7 +6304,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         data.context,
                                         &data.encrypted_token,
                                         clock.unix_secs_f64(),
-                                        &mut resource_budget,
+                                        &mut state.resource_budget,
                                     );
                                     // LINK-BUDGET-PRODUCT: пик разметки/тел
                                     // снимаем ЗДЕСЬ, за O(1) по `level`
@@ -6232,7 +6313,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // процессорный; `watchdog_tick` его делает
                                     // раз в секунду ради сверки, не чаще.
                                     if let Some(sink) = &events_tx {
-                                        let lvl = resource_budget.level();
+                                        let lvl = state.resource_budget.level();
                                         sink.note_resource_rx_footprint(
                                             crate::resource_session::markup_bytes_for(
                                                 lvl,
@@ -6275,7 +6356,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             sink.note_resource_tx_rejected();
                                         }
                                     }
-                                    link_registry.note_inbound(
+                                    state.link_registry.note_inbound(
                                         &link_id, clock.now(),
                                     );
                                     // SIM-FIND-13-S3: по этой подтяжке приехали
@@ -6285,7 +6366,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // не убивать ИДУЩУЮ передачу.
                                     if is_bundle_link {
                                         if let Some(bp) =
-                                            bundle_pulls.get_mut(&link_id)
+                                            state.bundle_pulls.get_mut(&link_id)
                                         {
                                             bp.note_progress(
                                                 tokio::time::Instant::now(),
@@ -6307,7 +6388,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // попытки, не приговор строке очереди).
                                     if let Some((sid, oid)) = r.rejected {
                                         fail_upload_attempt(
-                                            &store,
+                                            &state.store,
                                             &events_tx,
                                             oid,
                                             sid,
@@ -6336,7 +6417,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             is_pq_bundle_part_a_payload(&raw);
                                         let is_part_b =
                                             is_pq_bundle_part_b_payload(&raw);
-                                        let awaited_peer = bundle_pulls
+                                        let awaited_peer = state.bundle_pulls
                                             .get(&link_id)
                                             .map(|p| p.peer)
                                             .filter(|_| is_part_a || is_part_b);
@@ -6344,18 +6425,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             if is_part_b {
                                                 // Пре-ключ — последнее, что нам
                                                 // от пира нужно.
-                                                bundle_pulls.remove(&link_id);
+                                                state.bundle_pulls.remove(&link_id);
                                             }
                                             let bind_result = if is_part_a {
                                                 bind_verified_part_a(
                                                     &raw, peer,
-                                                    &mut path_table, &store,
+                                                    &mut state.path_table, &state.store,
                                                     clock.unix_ms_i64(),
                                                 )
                                             } else {
                                                 bind_verified_part_b(
                                                     &raw, peer,
-                                                    &path_table, &store,
+                                                    &state.path_table, &state.store,
                                                     clock.unix_ms_i64(),
                                                 )
                                             };
@@ -6384,15 +6465,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     resume_send_after_bundle(
                                                         peer,
                                                         &me,
-                                                        &mut ratchet_registry,
+                                                        &mut state.ratchet_registry,
                                                         &transport,
-                                                        &mut pending_ratchet_links,
-                                                        &mut bundle_pulls,
-                                                        &mut pending_secure_send,
-                                                        &mut pending_secure_establish,
+                                                        &mut state.pending_ratchet_links,
+                                                        &mut state.bundle_pulls,
+                                                        &mut state.pending_secure_send,
+                                                        &mut state.pending_secure_establish,
                                                         &events_tx,
-                                                        &mut store,
-                                                        &path_table,
+                                                        &mut state.store,
+                                                        &state.path_table,
                                                     )
                                                     .await;
                                                     // S4: часть Б — В ФОНЕ, ПОКА
@@ -6440,7 +6521,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // сравнение вышло бы между
                                                     // разными часами.
                                                     let prekey_wanted = is_part_a
-                                                        && store
+                                                        && state.store
                                                             .prekey_wanted_is_set(
                                                                 peer,
                                                                 min_store::now_ms(),
@@ -6464,7 +6545,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                         // ждущую отправку, а у
                                                         // проверяющей стороны её
                                                         // нет по определению.
-                                                        bundle_pulls.remove(&link_id);
+                                                        state.bundle_pulls.remove(&link_id);
                                                         debug!(
                                                             peer = %hex::encode(peer),
                                                             "BUNDLE-B-LAZY-PULL: часть Б не запрошена — писать этому пиру мы не собираемся",
@@ -6472,7 +6553,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     }
                                                     if prekey_wanted {
                                                         if let Some(dk) =
-                                                            link_registry
+                                                            state.link_registry
                                                                 .derived_key(&link_id)
                                                         {
                                                             let req = seal_split_request(
@@ -6497,7 +6578,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // живёт только в фазе `AwaitingLinkProof`, а мы уже на
                                                             // установленном Link'е.
                                                             let now_b = tokio::time::Instant::now();
-                                                            bundle_pulls.insert(
+                                                            state.bundle_pulls.insert(
                                                                 link_id,
                                                                 BundlePull {
                                                                     peer,
@@ -6525,7 +6606,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // следующей встрече,
                                                             // офлайн-путь до тех
                                                             // пор fail-closed.
-                                                            bundle_pulls.remove(&link_id);
+                                                            state.bundle_pulls.remove(&link_id);
                                                         }
                                                     }
                                                     // ANNOUNCE-A5: шифровать
@@ -6552,20 +6633,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // читался бы как «очередь не
                                                     // пережила рестарт» у
                                                     // исправного механизма.
-                                                    if blocked_sends.contains_key(&peer) {
+                                                    if state.blocked_sends.contains_key(&peer) {
                                                         // Берём проверенную
                                                         // identity ОТКУДА УГОДНО
                                                         // (RAM либо диск): у пира
                                                         // без прежней записи в
                                                         // path-table привязка
-                                                        // легла только в store, и
+                                                        // легла только в state.store, и
                                                         // чтение из RAM молча
                                                         // выбросило бы очередь.
                                                         match crate::pq_bundle_session::bound_identity(
-                                                            &peer, &path_table, Some(&store),
+                                                            &peer, &state.path_table, Some(&state.store),
                                                         ) {
                                                         Some(bp) => {
-                                                            let queued = blocked_sends
+                                                            let queued = state.blocked_sends
                                                                 .remove(&peer)
                                                                 .unwrap_or_default();
                                                             // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`:
@@ -6574,7 +6655,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // иначе рестарт
                                                             // воскресит уже
                                                             // отправленное.
-                                                            if let Err(e) = store.blocked_send_clear_peer(&peer) {
+                                                            if let Err(e) = state.store.blocked_send_clear_peer(&peer) {
                                                                 tracing::warn!(
                                                                     dest_hash = %hex::encode(peer),
                                                                     error = %e,
@@ -6586,14 +6667,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 send_opportunistic(
                                                                     &transport, &me, peer, &bp,
                                                                     &wire,
-                                                                    &mut blocked_sends,
+                                                                    &mut state.blocked_sends,
                                                                     &events_tx,
-                                                                    &mut store,
+                                                                    &mut state.store,
                                                                     clock.unix_ms_i64(),
                                                                     Some(&mut MetaResourcePush::new(
-                                                                        &ratchet_registry,
-                                                                        &link_registry,
-                                                                        &mut resource_links,
+                                                                        &state.ratchet_registry,
+                                                                        &state.link_registry,
+                                                                        &mut state.resource_links,
                                                                     )),
                                                                 )
                                                                 .await;
@@ -6626,7 +6707,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // ветка мертва, он это и
                                                             // покажет нулём, а не
                                                             // молчанием.
-                                                            let n = blocked_sends
+                                                            let n = state.blocked_sends
                                                                 .get(&peer)
                                                                 .map(Vec::len)
                                                                 .unwrap_or(0);
@@ -6658,18 +6739,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // терялось бы навсегда.
                                                     replay_held_inbound(
                                                         clock, peer,
-                                                        awaiting_sender_bundle
+                                                        state.awaiting_sender_bundle
                                                             .take(&peer),
-                                                        &me, &path_table,
-                                                        &mut store, &transport,
+                                                        &me, &state.path_table,
+                                                        &mut state.store, &transport,
                                                         &events_tx,
-                                                        &mut group_registry,
-                                                        &mut blocked_sends,
-                                                        background_delivery,
+                                                        &mut state.group_registry,
+                                                        &mut state.blocked_sends,
+                                                        state.background_delivery,
                                                         Some(&mut MetaResourcePush::new(
-                                                            &ratchet_registry,
-                                                            &link_registry,
-                                                            &mut resource_links,
+                                                            &state.ratchet_registry,
+                                                            &state.link_registry,
+                                                            &mut state.resource_links,
                                                         )),
                                                     )
                                                     .await;
@@ -6705,9 +6786,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             min_ratchet::pq_bundle::PqBundleError::AddressMismatch
                                                         )
                                                     ) {
-                                                        match store.known_dest_forget_unverified(peer) {
+                                                        match state.store.known_dest_forget_unverified(peer) {
                                                             Ok(true) => {
-                                                                path_table.remove(&peer);
+                                                                state.path_table.remove(&peer);
                                                                 warn!(
                                                                     peer = %hex::encode(peer),
                                                                     "A6: непроверенная запись опровергнута бандлом — забыта, слот открыт следующей визитке"
@@ -6732,20 +6813,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // decrypt НЕ может), не parse'я как LXMF.
                                         else if raw.first()
                                             == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
-                                            && link_registry
+                                            && state.link_registry
                                                 .get(&link_id)
                                                 .map(|s| s.target_kind)
                                                 == Some(link_state::LinkTargetKind::Propagation)
                                         {
-                                            let vi = link_registry.verified_identity(&link_id);
+                                            let vi = state.link_registry.verified_identity(&link_id);
                                             let now_s = clock.unix_secs_f64();
                                             // `PROP-NO-ADMISSION-NO-THROTTLE`:
                                             // затроттленная личность получает `0xF6`
                                             // ДО ingest'а — конверт не разбираем и не
                                             // считаем PoW, отказ дешёв.
-                                            if propagation_throttle.is_throttled(vi, now_s) {
+                                            if state.propagation_throttle.is_throttled(vi, now_s) {
                                                 send_upload_verdict(
-                                                    &link_registry, &transport, link_id,
+                                                    &state.link_registry, &transport, link_id,
                                                     crate::propagation::UploadVerdict::Rejected(
                                                         crate::propagation::UploadReject::Throttled,
                                                     ),
@@ -6754,7 +6835,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             } else {
                                             let policy = propagation_gate.for_uploader(vi);
                                             let ingest = crate::propagation::ingest_propagation_envelope(
-                                                &store, &raw, clock.unix_ms_i64(), policy,
+                                                &state.store, &raw, clock.unix_ms_i64(), policy,
                                                 &mut propagation_gate.stamp_work(),
                                             );
                                             tracing::info!(
@@ -6765,7 +6846,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             // кормит счётчик троттла (по доказанной
                                             // личности; аноним — no-op).
                                             if ingest.reject().is_some() {
-                                                propagation_throttle.record_reject(vi, now_s);
+                                                state.propagation_throttle.record_reject(vi, now_s);
                                             }
                                             // `PKT-F10b-UPLOAD-REJECT-SILENT`: живой
                                             // прод-путь заливки. Resource-proof выше
@@ -6775,7 +6856,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             // его не было вовсе.
                                             if let Some(verdict) = ingest.verdict() {
                                                 send_upload_verdict(
-                                                    &link_registry, &transport,
+                                                    &state.link_registry, &transport,
                                                     link_id, verdict,
                                                 )
                                                 .await;
@@ -6797,7 +6878,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // со случайного байта, и «сниффинг по
                                         // первому байту» уводил бы часть
                                         // сообщений не в ту ветку.
-                                        else if ratchet_registry
+                                        else if state.ratchet_registry
                                             .dest_for_link(&link_id)
                                             .is_some()
                                             && crate::ratchet_session::unwrap_secure_resource(&raw)
@@ -6807,9 +6888,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 .expect("проверено условием ветки");
                                             let rhash_hex =
                                                 r.completed_rhash_hex.clone();
-                                            let res = ratchet_registry
+                                            let res = state.ratchet_registry
                                                 .on_resource_app_message(
-                                                    link_id, ct, &mut store,
+                                                    link_id, ct, &mut state.store,
                                                 );
                                             match res {
                                                 Ok(actions) => {
@@ -6844,18 +6925,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 peer_dest,
                                                                 rhash_hex.clone(),
                                                                 &me,
-                                                                &path_table,
-                                                                &mut store,
+                                                                &state.path_table,
+                                                                &mut state.store,
                                                                 &transport,
                                                                 &events_tx,
-                                                                &mut group_registry,
-                                                                &mut blocked_sends,
-                                                                background_delivery,
+                                                                &mut state.group_registry,
+                                                                &mut state.blocked_sends,
+                                                                state.background_delivery,
                                                                 &mut pending_acks,
                                                                 Some(&mut MetaResourcePush::new(
-                                                                    &ratchet_registry,
-                                                                    &link_registry,
-                                                                    &mut resource_links,
+                                                                    &state.ratchet_registry,
+                                                                    &state.link_registry,
+                                                                    &mut state.resource_links,
                                                                 )),
                                                             )
                                                             .await;
@@ -6867,14 +6948,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 pending_acks,
                                                                 clock,
                                                                 &me,
-                                                                store,
-                                                                ratchet_registry,
-                                                                &link_registry,
+                                                                state.store,
+                                                                state.ratchet_registry,
+                                                                &state.link_registry,
                                                                 &transport,
                                                             )
                                                             .await;
-                                                        store = st;
-                                                        ratchet_registry = reg;
+                                                        state.store = st;
+                                                        state.ratchet_registry = reg;
                                                     }
                                                 }
                                                 Err(e) => {
@@ -6934,8 +7015,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         if let Some(lxmf) =
                                             crate::handlers::ingest_link_lxmf(
                                                 clock,
-                                                &lxmf_bytes, &path_table, Some(&store),
-                                                &me, background_delivery,
+                                                &lxmf_bytes, &state.path_table, Some(&state.store),
+                                                &me, state.background_delivery,
                                                 rhash_hex,
                                             )
                                         {
@@ -6959,10 +7040,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // аргумент перепутать легче,
                                                 // чем сделать запрос.
                                                 let known = sender_knowledge(
-                                                    &path_table,
+                                                    &state.path_table,
                                                     &lxmf.source_hash,
                                                 );
-                                                let held = awaiting_sender_bundle.hold(
+                                                let held = state.awaiting_sender_bundle.hold(
                                                     lxmf.source_hash,
                                                     lxmf_bytes.clone(),
                                                     tokio::time::Instant::now(),
@@ -6970,7 +7051,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 );
                                                 if held == crate::held_inbound::HoldOutcome::Held {
                                                     mirror_held_inbound(
-                                                        &store,
+                                                        &state.store,
                                                         &lxmf.source_hash,
                                                         &lxmf_bytes,
                                                         clock.unix_ms_i64(),
@@ -6989,21 +7070,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 }
                                             } else {
                                             let relay_pkts =
-                                                prepare_relay_packets(clock, &lxmf, &store, &me);
+                                                prepare_relay_packets(clock, &lxmf, &state.store, &me);
                                             let consumed = handle_incoming_group_meta_pushing(
                                                 clock,
                                                 &events_tx,
-                                                &mut store,
+                                                &mut state.store,
                                                 &me,
                                                 &transport,
-                                                &path_table,
-                                                &mut group_registry,
+                                                &state.path_table,
+                                                &mut state.group_registry,
                                                 &lxmf,
-                                                &mut blocked_sends,
+                                                &mut state.blocked_sends,
                                                 Some(&mut MetaResourcePush::new(
-                                                    &ratchet_registry,
-                                                    &link_registry,
-                                                    &mut resource_links,
+                                                    &state.ratchet_registry,
+                                                    &state.link_registry,
+                                                    &mut state.resource_links,
                                                 )),
                                             )
                                             .await;
@@ -7020,7 +7101,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 } else {
                                                     emit_lxmf_or_apply_receipt(
                                                         clock,
-                                                        &events_tx, &store, &me, lxmf,
+                                                        &events_tx, &state.store, &me, lxmf,
                                                     );
                                                 }
                                             }
@@ -7042,14 +7123,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // это propagation-нода: она приняла
                                         // транспорт, а прикладной исход скажет
                                         // вердиктом (`apply_upload_verdict`).
-                                        // Различитель — `tracked_uploads`, куда
+                                        // Различитель — `state.tracked_uploads`, куда
                                         // строка попадает ТОЛЬКО при
                                         // `pl.to_propagation_node`.
                                         // `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`:
                                         // тот же различитель отмечает, что байты
                                         // у ноды ЕСТЬ. Раньше этого вердикта
                                         // `Accepted` от неё — ложь по построению.
-                                        let is_upload_to_node = match tracked_uploads
+                                        let is_upload_to_node = match state.tracked_uploads
                                             .get_mut(&link_id)
                                         {
                                             Some(t) => {
@@ -7068,11 +7149,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // 3 старта вместо 2, 11.0 с против 2.8),
                                         // приёмную половину — её
                                         // part'ы перестают проходить гейт
-                                        // `resource_links.contains_key` — и
+                                        // `state.resource_links.contains_key` — и
                                         // занятый ею глобальный байт-бюджет.
                                         // `forget_link_satellites` сюда НЕ
                                         // годится, хотя уборку и делает: он
-                                        // сносит `tracked_uploads`, куда строкой
+                                        // сносит `state.tracked_uploads`, куда строкой
                                         // выше записан `bytes_delivered = true`
                                         // (его ждёт вердикт ноды), и эмитит
                                         // sync-`Failed` — на успешном proof'е
@@ -7080,9 +7161,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // Link'а, а вопрос «осталось ли что-
                                         // нибудь».
                                         if link_resource_context_is_idle(
-                                            &resource_links, &link_id,
+                                            &state.resource_links, &link_id,
                                         ) {
-                                            resource_links.remove(&link_id);
+                                            state.resource_links.remove(&link_id);
                                         }
                                         if is_upload_to_node {
                                             debug!(
@@ -7092,7 +7173,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 "заливка доехала до ноды транспортно; исход ждём вердиктом"
                                             );
                                         } else {
-                                            if let Err(e) = store
+                                            if let Err(e) = state.store
                                                 .outbox_mark_delivered(
                                                     oid,
                                                     min_store::outbox::ProofKind::Lxmf,
@@ -7114,7 +7195,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // хранимую запись (не раньше). Отдельный
                                     // канал от `delivered` (нет outbox-строки).
                                     if let Some(tid) = r.delivered_delivery {
-                                        match store.propagation_delete(&tid) {
+                                        match state.store.propagation_delete(&tid) {
                                             Ok(removed) => info!(
                                                 tid = %hex::encode(&tid),
                                                 removed,
@@ -7140,9 +7221,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // и тут же её ЗАБИРАЕТ, терял заливку по
                                         // первому же proof'у синка.
                                         if link_resource_context_is_idle(
-                                            &resource_links, &link_id,
+                                            &state.resource_links, &link_id,
                                         ) {
-                                            resource_links.remove(&link_id);
+                                            state.resource_links.remove(&link_id);
                                         }
                                     }
                                     // MSGR-ATTACH-progress: эмит после каждого REQ-батча.
@@ -7176,8 +7257,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 } else {
                                     let ld_outcome = handle_incoming_link_data(
                                         clock,
-                                        &data, &mut link_registry,
-                                        Some(&store), &mut nonce_tracker,
+                                        &data, &mut state.link_registry,
+                                        Some(&state.store), &mut state.nonce_tracker,
                                         clock.unix_ms_i64(),
                                         &propagation_gate,
                                     );
@@ -7202,13 +7283,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // STALE-teardown arm).
                                     //
                                     // `LINK-COUNT-UNCAPPED`: до этой
-                                    // правки арм чистил `bundle_served`,
-                                    // `sync_links` и ratchet, но НЕ
-                                    // `resource_links` — а сессию
+                                    // правки арм чистил `state.bundle_served`,
+                                    // `state.sync_links` и ratchet, но НЕ
+                                    // `state.resource_links` — а сессию
                                     // `registry.close` уже снёс. Значит
                                     // Resource-контекст оставался висеть
                                     // навсегда: watchdog ходит по
-                                    // `link_registry`, и выселенного
+                                    // `state.link_registry`, и выселенного
                                     // link_id для него не существует.
                                     // Утечка без верхней границы и без
                                     // срока — по записи на каждый
@@ -7219,13 +7300,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     {
                                         forget_link_satellites(
                                             &closed,
-                                            &mut resource_links,
-                                            &mut resource_budget,
-                                            &mut bundle_served,
-                                            &mut sync_links,
-                                            &mut tracked_uploads,
-                                            &mut ratchet_registry,
-                                            &store,
+                                            &mut state.resource_links,
+                                            &mut state.resource_budget,
+                                            &mut state.bundle_served,
+                                            &mut state.sync_links,
+                                            &mut state.tracked_uploads,
+                                            &mut state.ratchet_registry,
+                                            &state.store,
                                             &events_tx,
                                             "peer LINKCLOSE",
                                         );
@@ -7245,7 +7326,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 wanted = %hex::encode(wanted),
                                                 "A3b: запрошен бандл чужого адреса, игнор"
                                             );
-                                        } else if !bundle_served
+                                        } else if !state.bundle_served
                             .insert((link_id, want.to_wire()))
                         {
                                             tracing::debug!(
@@ -7253,7 +7334,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 "A3b: бандл на этом Link'е уже отдан, дубль игнорируем"
                                             );
                                         } else if let Some(rctx) =
-                                            resource_links.get_mut(&link_id)
+                                            state.resource_links.get_mut(&link_id)
                                         {
                                             // S4: какую часть отдать, говорит
                                             // запрос. Часть А идёт при первом
@@ -7282,7 +7363,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             // передача бандла заведена с
                                             // консервативным ASSUMED_RTT.
                                             rctx.set_rtt(
-                                                link_registry.rtt(&link_id),
+                                                state.link_registry.rtt(&link_id),
                                             );
                                             // Collision-retry ≤2 с новым
                                             // resource_random — как у остальных
@@ -7328,14 +7409,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // Отдать не смогли — снимаем
                                                     // отметку, повторный запрос
                                                     // на этом Link'е допустим.
-                                                    bundle_served.remove(&(
+                                                    state.bundle_served.remove(&(
                                                         link_id,
                                                         want.to_wire(),
                                                     ));
                                                 }
                                             }
                                         } else {
-                                            bundle_served
+                                            state.bundle_served
                                                 .remove(&(link_id, want.to_wire()));
                                             warn!(
                                                 link_id = %hex::encode(link_id),
@@ -7350,7 +7431,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     if let Some(link_id) =
                                         ld_outcome.keepalive_reply
                                     {
-                                        if let Some(key) = link_registry
+                                        if let Some(key) = state.link_registry
                                             .derived_key(&link_id)
                                         {
                                             match link_state::
@@ -7387,7 +7468,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     if let Some((link_id, request_id, req)) =
                                         ld_outcome.request.as_ref()
                                     {
-                                        let is_prop_link = link_registry
+                                        let is_prop_link = state.link_registry
                                             .get(link_id)
                                             .map(|s| s.target_kind)
                                             == Some(link_state::LinkTargetKind::Propagation);
@@ -7398,11 +7479,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         {
                                             serve_sync_request(
                                                 *link_id, *request_id, req,
-                                                &link_registry,
-                                                &mut resource_links,
-                                                &mut store, &path_table, &transport,
+                                                &state.link_registry,
+                                                &mut state.resource_links,
+                                                &mut state.store, &state.path_table, &transport,
                                                 &propagation_gate,
-                                                &mut propagation_throttle,
+                                                &mut state.propagation_throttle,
                                                 clock.unix_secs_f64(),
                                             )
                                             .await;
@@ -7420,8 +7501,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         ld_outcome.response.as_ref()
                                     {
                                         advance_sync_response(
-                                            *link_id, resp, &mut sync_links,
-                                            &link_registry, &transport,
+                                            *link_id, resp, &mut state.sync_links,
+                                            &state.link_registry, &transport,
                                             &events_tx, clock,
                                         )
                                         .await;
@@ -7433,7 +7514,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         ld_outcome.upload_verdict_out
                                     {
                                         send_upload_verdict(
-                                            &link_registry, &transport,
+                                            &state.link_registry, &transport,
                                             link_id, verdict,
                                         )
                                         .await;
@@ -7444,8 +7525,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         ld_outcome.upload_verdict_in
                                     {
                                         apply_upload_verdict(
-                                            &store, &events_tx,
-                                            &mut tracked_uploads,
+                                            &state.store, &events_tx,
+                                            &mut state.tracked_uploads,
                                             link_id, verdict,
                                         );
                                     }
@@ -7455,10 +7536,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     clock,
                                     &data, &me, &my_lxmf_dest.hash,
                                     my_propagation_dest.as_ref().map(|d| &d.hash),
-                                    &path_table, Some(&store),
-                                    background_delivery,
+                                    &state.path_table, Some(&state.store),
+                                    state.background_delivery,
                                     &propagation_gate,
-                                    &mut nonce_tracker,
+                                    &mut state.nonce_tracker,
                                 );
                                 // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`:
                                 // адресный гейт `handlers.rs` — пакет не нам.
@@ -7491,7 +7572,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // очереди ей положен один. См.
                                     // `absorb_frag_before_hold`.
                                     let to_hold =
-                                        absorb_frag_before_hold(&mut group_registry, src, wire);
+                                        absorb_frag_before_hold(&mut state.group_registry, src, wire);
                                     if let Some(wire) = to_hold {
                                     // Копия — цена того, что `hold` забирает
                                     // тело себе, а решение «легло ли» приходит
@@ -7501,15 +7582,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     let mirror = wire.clone();
                                     // `HELD-INBOUND-KEYED-ON-UNVERIFIED-
                                     // SOURCE`: см. второй сайт удержания.
-                                    let known = sender_knowledge(&path_table, &src);
-                                    let held = awaiting_sender_bundle.hold(
+                                    let known = sender_knowledge(&state.path_table, &src);
+                                    let held = state.awaiting_sender_bundle.hold(
                                         src, wire,
                                         tokio::time::Instant::now(),
                                         known,
                                     );
                                     if held == crate::held_inbound::HoldOutcome::Held {
                                         mirror_held_inbound(
-                                            &store, &src, &mirror,
+                                            &state.store, &src, &mirror,
                                             clock.unix_ms_i64(),
                                         );
                                     }
@@ -7520,7 +7601,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         warn!(
                                             source = %hex::encode(src),
                                             ?held,
-                                            senders = awaiting_sender_bundle.len(),
+                                            senders = state.awaiting_sender_bundle.len(),
                                             "A5-HOLD: входящее НЕ придержано — \
                                              сообщение ПОТЕРЯНО (повтора у этого \
                                              потока нет)"
@@ -7528,20 +7609,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     }
                                     }
                                     if let PqReadiness::NeedsBundle(core_pub) =
-                                        pq_readiness(&src, &path_table, &store)
+                                        pq_readiness(&src, &state.path_table, &state.store)
                                     {
                                         // Входящее письмо от непроверенного
                                         // отправителя: нужна его подпись, не
                                         // его пре-ключ.
                                         let noted = note_prekey_intent(
-                                            &store, src,
+                                            &state.store, src,
                                             PullIntent::ToVerify,
                                         );
                                         initiate_bundle_pull(
                                             src, core_pub,
                                             PqBundleWant::Verify, noted,
                                             &transport,
-                                            &mut bundle_pulls, &events_tx,
+                                            &mut state.bundle_pulls, &events_tx,
                                         )
                                         .await;
                                     }
@@ -7559,28 +7640,28 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 }
                                 if let Some(lxmf) = outcome.lxmf {
                                     let relay_pkts =
-                                        prepare_relay_packets(clock, &lxmf, &store, &me);
+                                        prepare_relay_packets(clock, &lxmf, &state.store, &me);
                                     let consumed = handle_incoming_group_meta_pushing(
                                         clock,
                                         &events_tx,
-                                        &mut store,
+                                        &mut state.store,
                                         &me,
                                         &transport,
-                                        &path_table,
-                                        &mut group_registry,
+                                        &state.path_table,
+                                        &mut state.group_registry,
                                         &lxmf,
-                                        &mut blocked_sends,
+                                        &mut state.blocked_sends,
                                         Some(&mut MetaResourcePush::new(
-                                            &ratchet_registry,
-                                            &link_registry,
-                                            &mut resource_links,
+                                            &state.ratchet_registry,
+                                            &state.link_registry,
+                                            &mut state.resource_links,
                                         )),
                                     )
                                     .await;
                                     if !consumed {
                                         emit_lxmf_or_apply_receipt(
                                             clock,
-                                            &events_tx, &store, &me, lxmf,
+                                            &events_tx, &state.store, &me, lxmf,
                                         );
                                     }
                                     broadcast_relay_packets(relay_pkts, &transport).await;
@@ -7629,7 +7710,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // удержание через .await сделало бы node_loop
                                 // future !Send. peer_dest = Send.
                                 let (outcome, scan_cost) =
-                                    resolve_restore_marker(&marker, &store);
+                                    resolve_restore_marker(&marker, &state.store);
                                 let resume_peer: Option<[u8; ADDRESS_LEN]> =
                                     match outcome {
                                         RestoreOutcome::Match {
@@ -7681,7 +7762,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             clock,
                                             &lr, &me, &my_lxmf_dest,
                                             my_propagation_dest.as_ref(),
-                                            &transport, from, &mut link_registry,
+                                            &transport, from, &mut state.link_registry,
                                         ).await
                                     {
                                         // `LINK-COUNT-UNCAPPED`: см.
@@ -7695,23 +7776,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             }
                                             forget_link_satellites(
                                                 &ev,
-                                                &mut resource_links,
-                                                &mut resource_budget,
-                                                &mut bundle_served,
-                                                &mut sync_links,
-                                                &mut tracked_uploads,
-                                                &mut ratchet_registry,
-                                                &store,
+                                                &mut state.resource_links,
+                                                &mut state.resource_budget,
+                                                &mut state.bundle_served,
+                                                &mut state.sync_links,
+                                                &mut state.tracked_uploads,
+                                                &mut state.ratchet_registry,
+                                                &state.store,
                                                 &events_tx,
                                                 "responder cap eviction",
                                             );
                                         }
-                                        if let Some(dk) = link_registry
+                                        if let Some(dk) = state.link_registry
                                             .derived_key(&outcome.link_id)
                                         {
                                             // R4b-integ symmetry: пир может
                                             // слать Resource поверх Link'а.
-                                            resource_links
+                                            state.resource_links
                                                 .entry(outcome.link_id)
                                                 .or_insert_with(|| {
                                                     ResourceLinkContext::new(
@@ -7723,11 +7804,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     link_id: outcome.link_id,
                                                     role: outcome.role,
                                                 });
-                                            match store
+                                            match state.store
                                                 .mls_state_load(&peer_dest)
                                             {
                                                 Ok(Some(row)) => {
-                                                    match ratchet_registry
+                                                    match state.ratchet_registry
                                                         .restore_established(
                                                             peer_dest,
                                                             &row.blob,
@@ -7741,10 +7822,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                             // PKT-F19: см. Established
                                                             // на пути инициатора.
                                                             redrive_after_session_up(
-                                                                &store, peer_dest,
+                                                                &state.store, peer_dest,
                                                                 clock.unix_ms_i64(),
                                                             );
-                                                            delivery_kick = true;
+                                                            state.delivery_kick = true;
                                                             emit(&events_tx,
                                                                 NodeEvent::
                                                                 SecureSessionEstablished {
@@ -7785,27 +7866,27 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 &lr, &me, &my_lxmf_dest,
                                 my_propagation_dest.as_ref(),
                                 &transport, from,
-                                &mut link_registry,
+                                &mut state.link_registry,
                             ).await {
                                 // `LINK-COUNT-UNCAPPED`: кап реестра
                                 // выселил чужую сессию ради этой —
                                 // снять её спутников ЗДЕСЬ. Иначе кап
-                                // не давал бы ничего: `link_registry`
+                                // не давал бы ничего: `state.link_registry`
                                 // держался бы в потолке, а
-                                // `resource_links` рос бы дальше.
+                                // `state.resource_links` рос бы дальше.
                                 if let Some(ev) = outcome.evicted_link_id {
                                     if let Some(sink) = events_tx.as_ref() {
                                         sink.note_responder_link_evicted();
                                     }
                                     forget_link_satellites(
                                         &ev,
-                                        &mut resource_links,
-                                        &mut resource_budget,
-                                        &mut bundle_served,
-                                        &mut sync_links,
-                                        &mut tracked_uploads,
-                                        &mut ratchet_registry,
-                                        &store,
+                                        &mut state.resource_links,
+                                        &mut state.resource_budget,
+                                        &mut state.bundle_served,
+                                        &mut state.sync_links,
+                                        &mut state.tracked_uploads,
+                                        &mut state.ratchet_registry,
+                                        &state.store,
                                         &events_tx,
                                         "responder cap eviction",
                                     );
@@ -7814,9 +7895,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // Resource ADV поверх этого Link (тот
                                 // же router, что у initiator'а).
                                 if let Some(dk) =
-                                    link_registry.derived_key(&outcome.link_id)
+                                    state.link_registry.derived_key(&outcome.link_id)
                                 {
-                                    resource_links
+                                    state.resource_links
                                         .entry(outcome.link_id)
                                         .or_insert_with(|| {
                                             ResourceLinkContext::new(
@@ -7840,7 +7921,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             // резолвится между периодическими announce-тиками.
                             // Reuse `build_self_announce` ⇒ байт-идентично
                             // тиковому announce (wire не меняется). Флуд-защита
-                            // = общий `announce_limiter` rate-cap (relay.tag_cache
+                            // = общий `state.announce_limiter` rate-cap (relay.tag_cache
                             // тут НЕ использовать — relay-блок выше уже мог
                             // consume'нуть тот же (target,tag) при mode≠Off).
                             let now_pr = clock.now();
@@ -7853,7 +7934,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             // подпись это самая дорогая часть ответа, и
                             // раньше её покупал любой, кто прислал пакет.
                             let answer_budget_ok = (for_delivery || for_propagation)
-                                && path_answer_rl.allow(from, pr.target_hash, now_pr);
+                                && state.path_answer_rl.allow(from, pr.target_hash, now_pr);
                             if (for_delivery || for_propagation) && !answer_budget_ok {
                                 tracing::debug!(
                                     ?from,
@@ -7868,7 +7949,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // допуск/зачёт заведено ради визиток, где
                                 // проверка существует; здесь оно оставляет
                                 // поведение этой оси ровно прежним.
-                                path_answer_rl.charge_originator(pr.target_hash, now_pr);
+                                state.path_answer_rl.charge_originator(pr.target_hash, now_pr);
                                 let dest = if for_delivery {
                                     &my_lxmf_dest
                                 } else {
@@ -7882,7 +7963,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // узла зависела бы от того, каким путём
                                 // клиент её получил.
                                 let pr_app_data = if for_delivery {
-                                    announce_app_data.clone()
+                                    state.announce_app_data.clone()
                                 } else {
                                     propagation_app_data(
                                         &config.propagation, &identity_name, clock,
@@ -7902,9 +7983,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     "path-response",
                                 );
                                 let bytes = raw.len() as u64;
-                                if announce_limiter.can_send(now_pr, bytes) {
+                                if state.announce_limiter.can_send(now_pr, bytes) {
                                     let n = transport.broadcast(raw).await;
-                                    announce_limiter.record_sent(now_pr, bytes);
+                                    state.announce_limiter.record_sent(now_pr, bytes);
                                     tracing::info!(
                                         ?from,
                                         target = %hex::encode(pr.target_hash),
@@ -7932,14 +8013,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // не отвечать всей толпой сразу.
                                 match crate::relay::path_answer_from_table(
                                     &pr,
-                                    path_table.get(&pr.target_hash),
+                                    state.path_table.get(&pr.target_hash),
                                     our_transport_id,
                                 ) {
                                     crate::relay::PathAnswer::Send(_) => {
-                                        if pending_path_answers.len()
+                                        if state.pending_path_answers.len()
                                             < PATH_ANSWER_MAX_PENDING
                                         {
-                                            pending_path_answers
+                                            state.pending_path_answers
                                                 .entry(pr.target_hash)
                                                 .or_insert(
                                                     now_pr + crate::relay::PATH_REQUEST_GRACE,
@@ -7974,11 +8055,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             // одним пакетом с мусорной подписью.
                             if !lp_matches_pending_handshake(
                                 &lp,
-                                &pending_ratchet_links,
-                                &pending_links,
-                                &pending_delivery_links,
-                                &pending_sync_links,
-                                &bundle_pulls,
+                                &state.pending_ratchet_links,
+                                &state.pending_links,
+                                &state.pending_delivery_links,
+                                &state.pending_sync_links,
+                                &state.bundle_pulls,
                             ) {
                                 if let Some(sink) = events_tx.as_ref() {
                                     sink.note_link_proof_verify_rejected();
@@ -7987,15 +8068,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     link_id = %hex::encode(lp.link_id),
                                     "LP не сошёлся с pending-записью — игнор, запись сохранена");
                             // A-S4c2: ratchet-Link LP — отдельная map от
-                            // pending_links (post-LP-action разный).
-                            } else if let Some(prl) = pending_ratchet_links.remove(&lp.link_id) {
+                            // state.pending_links (post-LP-action разный).
+                            } else if let Some(prl) = state.pending_ratchet_links.remove(&lp.link_id) {
                                 match crate::link_initiator::complete_initiated_link(
                                     &prl.pending, &lp,
                                 ) {
                                     Some(dk) => {
                                         let link_id = prl.pending.expected_link_id;
                                         let now = clock.now();
-                                        let _ = link_registry.insert(
+                                        let _ = state.link_registry.insert(
                                             link_state::LinkSession {
                                                 link_id,
                                                 derived_key: Zeroizing::new(dk),
@@ -8018,7 +8099,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // создания записи вышло бы окно
                                         // ожидания, а не RTT.
                                         note_and_send_link_rtt(
-                                            &mut link_registry,
+                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             handshake_rtt_secs(prl.last_lr_sent),
@@ -8032,8 +8113,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // длинное тело Resource'ом, а без
                                         // контекста его ADV молча падал бы:
                                         // приёмный арм требует записи в
-                                        // `resource_links`.
-                                        resource_links.entry(link_id)
+                                        // `state.resource_links`.
+                                        state.resource_links.entry(link_id)
                                             .or_insert_with(|| {
                                                 ResourceLinkContext::new(
                                                     dk, link_id,
@@ -8049,7 +8130,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             // session bound to this fresh
                                             // Link — skip BUNDLE. Обе стороны
                                             // достигают Established сразу.
-                                            match ratchet_registry
+                                            match state.ratchet_registry
                                                 .restore_established(
                                                     prl.peer_dest_hash,
                                                     &rp.blob,
@@ -8062,10 +8143,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // PKT-F19: см. Established на
                                                     // пути инициатора.
                                                     redrive_after_session_up(
-                                                        &store, prl.peer_dest_hash,
+                                                        &state.store, prl.peer_dest_hash,
                                                         clock.unix_ms_i64(),
                                                     );
-                                                    delivery_kick = true;
+                                                    state.delivery_kick = true;
                                                     emit(&events_tx,
                                                         NodeEvent::SecureSessionEstablished {
                                                             dest_hash:
@@ -8096,7 +8177,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 }
                                             }
                                         } else {
-                                        match ratchet_registry
+                                        match state.ratchet_registry
                                             .on_link_established_as_initiator(
                                                 prl.peer_dest_hash, link_id,
                                             )
@@ -8157,7 +8238,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         });
                                     }
                                 }
-                            } else if let Some(pl) = pending_links.remove(&lp.link_id) {
+                            } else if let Some(pl) = state.pending_links.remove(&lp.link_id) {
                                 match crate::link_initiator::complete_initiated_link(
                                     &pl.pending, &lp,
                                 ) {
@@ -8167,7 +8248,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // Initiator LinkSession — watchdog/
                                         // keepalive + handle_incoming_link_data
                                         // decrypt (keepalive/linkclose).
-                                        let _ = link_registry.insert(
+                                        let _ = state.link_registry.insert(
                                             link_state::LinkSession {
                                                 link_id,
                                                 // SEC-4: session key zeroize-on-drop.
@@ -8190,7 +8271,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // записи, он же момент отправки LR)
                                         // и есть начало handshake'а.
                                         note_and_send_link_rtt(
-                                            &mut link_registry,
+                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             handshake_rtt_secs(pl.created_at),
@@ -8228,7 +8309,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // сами (строкой выше); без этой строки
                                         // он дошёл бы до передачи лишь на
                                         // следующем watchdog-тике.
-                                        rctx.set_rtt(link_registry.rtt(&link_id));
+                                        rctx.set_rtt(state.link_registry.rtt(&link_id));
                                         // Collision-retry ≤2 с новым
                                         // resource_random (advisor R4a-инв.).
                                         let mut adv: Option<(u8, Vec<u8>)> = None;
@@ -8256,7 +8337,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         }
                                         match adv {
                                             Some((ctx, payload)) => {
-                                                resource_links
+                                                state.resource_links
                                                     .insert(link_id, rctx);
                                                 let pkt =
                                                     DataPacket::new_for_link(
@@ -8273,7 +8354,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // «любой пир может похоронить моё
                                                 // вложение одним пакетом».
                                                 if pl.to_propagation_node {
-                                                    tracked_uploads.insert(
+                                                    state.tracked_uploads.insert(
                                                         link_id,
                                                         TrackedUpload {
                                                             send_id: pl
@@ -8302,7 +8383,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 // PKT-F9: строка очереди
                                                 // переживает и это.
                                                 fail_upload_attempt(
-                                                    &store,
+                                                    &state.store,
                                                     &events_tx,
                                                     pl.outbox_id,
                                                     pl.send_id,
@@ -8319,7 +8400,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // PKT-F9: отвергнутый LP хоронит
                                         // попытку, но не строку очереди.
                                         fail_upload_attempt(
-                                            &store,
+                                            &state.store,
                                             &events_tx,
                                             pl.outbox_id,
                                             pl.send_id,
@@ -8329,11 +8410,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     }
                                 }
                             } else if let Some(dl) =
-                                pending_delivery_links.remove(&lp.link_id)
+                                state.pending_delivery_links.remove(&lp.link_id)
                             {
                                 // P2-A.2: LP получателя на delivery-Link →
                                 // заливаем хранимый конверт Resource'ом.
-                                // Delete-on-proof: НЕ удаляем store-запись
+                                // Delete-on-proof: НЕ удаляем state.store-запись
                                 // здесь; удалим только по Resource-proof
                                 // (`delivered_delivery`). LP-fail / start_send-
                                 // fail → конверт остаётся (ретрай на announce).
@@ -8343,7 +8424,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     Some(dk) => {
                                         let link_id = dl.pending.expected_link_id;
                                         let now = clock.now();
-                                        let _ = link_registry.insert(
+                                        let _ = state.link_registry.insert(
                                             link_state::LinkSession {
                                                 link_id,
                                                 derived_key: Zeroizing::new(dk),
@@ -8363,7 +8444,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // ретрансмита LR нет, начало
                                         // handshake'а = `created_at`.
                                         note_and_send_link_rtt(
-                                            &mut link_registry,
+                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             handshake_rtt_secs(dl.created_at),
@@ -8380,7 +8461,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // `PKT-F6b`: см. выше — RTT в передачу
                                         // должен попасть в момент её создания,
                                         // а не тиком позже.
-                                        rctx.set_rtt(link_registry.rtt(&link_id));
+                                        rctx.set_rtt(state.link_registry.rtt(&link_id));
                                         let mut adv: Option<(u8, Vec<u8>)> = None;
                                         for attempt in 0..3 {
                                             match rctx.start_send_delivery(
@@ -8405,7 +8486,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         }
                                         match adv {
                                             Some((ctx, payload)) => {
-                                                resource_links
+                                                state.resource_links
                                                     .insert(link_id, rctx);
                                                 let pkt =
                                                     DataPacket::new_for_link(
@@ -8432,7 +8513,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         "P2-A.2: delivery Link LP verify failed — envelope retained"),
                                 }
                             } else if let Some(sl) =
-                                pending_sync_links.remove(&lp.link_id)
+                                state.pending_sync_links.remove(&lp.link_id)
                             {
                                 // `PKT-F10d` G1: Link к propagation-ноде под
                                 // «забери мою почту» поднялся.
@@ -8442,7 +8523,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     Some(dk) => {
                                         let link_id = sl.pending.expected_link_id;
                                         let now = clock.now();
-                                        let _ = link_registry.insert(
+                                        let _ = state.link_registry.insert(
                                             link_state::LinkSession {
                                                 link_id,
                                                 derived_key: Zeroizing::new(dk),
@@ -8459,7 +8540,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             },
                                         );
                                         note_and_send_link_rtt(
-                                            &mut link_registry,
+                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             handshake_rtt_secs(sl.created_at),
@@ -8473,7 +8554,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // Тела приедут Resource'ом ⇒ контекст
                                         // нужен ДО запроса (тот же порядок, что
                                         // у подтяжки PQ-бандла).
-                                        resource_links.entry(link_id)
+                                        state.resource_links.entry(link_id)
                                             .or_insert_with(|| {
                                                 ResourceLinkContext::new(
                                                     dk, link_id,
@@ -8494,7 +8575,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             Err(e) => warn!(error = %e,
                                                 "PKT-F10d G1: build_identify_packet failed — нода откажет"),
                                         }
-                                        sync_links.insert(link_id, SyncLinkState {
+                                        state.sync_links.insert(link_id, SyncLinkState {
                                             my_dest: sl.my_dest,
                                             awaiting: [0u8; min_packet::request::TRUNCATED_HASH_LEN],
                                             awaiting_since: tokio::time::Instant::now(),
@@ -8505,8 +8586,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         });
                                         let req = crate::propagation_sync::SyncRequest::list(sl.my_dest);
                                         if send_sync_request(
-                                            link_id, &req, &link_registry,
-                                            &transport, clock, &mut sync_links,
+                                            link_id, &req, &state.link_registry,
+                                            &transport, clock, &mut state.sync_links,
                                         ).await {
                                             info!(
                                                 link_id = %hex::encode(link_id),
@@ -8516,7 +8597,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 status: crate::events::PropagationSyncStatus::Requested,
                                             });
                                         } else {
-                                            sync_links.remove(&link_id);
+                                            state.sync_links.remove(&link_id);
                                             emit(&events_tx, NodeEvent::PropagationSyncState {
                                                 status: crate::events::PropagationSyncStatus::Failed {
                                                     reason: "Link исчез до запроса списка".into(),
@@ -8536,7 +8617,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     }
                                 }
                             } else if let Some(pull) =
-                                bundle_pulls.remove(&lp.link_id)
+                                state.bundle_pulls.remove(&lp.link_id)
                             {
                                 // ANNOUNCE-A3b: Link под подтяжку бандла
                                 // поднялся → шлём запрос и переходим в
@@ -8561,7 +8642,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // как есть: сбросить его значило бы начать
                                 // backoff заново на каждом дубле LP.
                                 awaiting @ BundlePullPhase::AwaitingBundle { .. } => {
-                                    bundle_pulls.insert(
+                                    state.bundle_pulls.insert(
                                         lp.link_id,
                                         BundlePull {
                                             peer,
@@ -8585,7 +8666,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     Some(dk) => {
                                         let link_id = pending.expected_link_id;
                                         let now = clock.now();
-                                        let _ = link_registry.insert(
+                                        let _ = state.link_registry.insert(
                                             link_state::LinkSession {
                                                 link_id,
                                                 derived_key: Zeroizing::new(dk),
@@ -8606,7 +8687,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // поэтому от `created_at` вышло бы
                                         // время ожидания, а не RTT.
                                         note_and_send_link_rtt(
-                                            &mut link_registry,
+                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             handshake_rtt_secs(last_lr_sent),
@@ -8619,7 +8700,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             });
                                         // Ответ приедет Resource'ом ⇒ контекст
                                         // нужен ДО отправки запроса.
-                                        resource_links.entry(link_id).or_insert_with(
+                                        state.resource_links.entry(link_id).or_insert_with(
                                             || ResourceLinkContext::new(
                                                 dk, link_id,
                                                 crate::events::LinkRole::Initiator,
@@ -8642,7 +8723,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             min_packet::CONTEXT_PQ_BUNDLE_REQ,
                                         );
                                         transport.broadcast(pkt.to_bytes()).await;
-                                        bundle_pulls.insert(
+                                        state.bundle_pulls.insert(
                                             link_id,
                                             BundlePull {
                                                 peer,
@@ -8684,12 +8765,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 }
                             } else {
                                 tracing::debug!(?from,
-                                    "LP без pending_links match, игнор");
+                                    "LP без state.pending_links match, игнор");
                             }
                         }
                         IncomingPacket::Proof(proof) => {
                             if let Some(outcome) =
-                                handle_incoming_proof(&proof, &store, &path_table)
+                                handle_incoming_proof(&proof, &state.store, &state.path_table)
                             {
                                 if let Some(send_id) = outcome.send_id {
                                     emit(&events_tx, NodeEvent::SendReceipt {
@@ -8708,7 +8789,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             let my_delivery = my_lxmf_dest.hash;
                             let my_prop =
                                 my_propagation_dest.as_ref().map(|d| d.hash);
-                            let dispatch = pq_link_state.on_fragment(
+                            let dispatch = state.pq_link_state.on_fragment(
                                 &frag, from, now, &me,
                                 |lr| {
                                     lr.destination_hash == my_delivery
@@ -8729,7 +8810,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     } else {
                                         link_state::LinkTargetKind::Delivery
                                     };
-                                    let pq_evicted = link_registry.insert(
+                                    let pq_evicted = state.link_registry.insert(
                                         link_state::LinkSession {
                                         link_id,
                                         derived_key: base,
@@ -8751,7 +8832,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // сессии, и она тоже неаутентифицирована.
                                     // Пропустить уборку здесь значило бы
                                     // оставить ровно ту же утечку
-                                    // `resource_links`, что чинит слайс:
+                                    // `state.resource_links`, что чинит слайс:
                                     // реестр стоял бы в потолке, а карта
                                     // росла бы дальше.
                                     if let Some(ev) = pq_evicted {
@@ -8760,13 +8841,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         }
                                         forget_link_satellites(
                                             &ev.link_id,
-                                            &mut resource_links,
-                                            &mut resource_budget,
-                                            &mut bundle_served,
-                                            &mut sync_links,
-                                            &mut tracked_uploads,
-                                            &mut ratchet_registry,
-                                            &store,
+                                            &mut state.resource_links,
+                                            &mut state.resource_budget,
+                                            &mut state.bundle_served,
+                                            &mut state.sync_links,
+                                            &mut state.tracked_uploads,
+                                            &mut state.ratchet_registry,
+                                            &state.store,
                                             &events_tx,
                                             "responder cap eviction",
                                         );
@@ -8774,9 +8855,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // R4b-integ symmetry: пир может слать
                                     // Resource поверх этого PQ-Link'а.
                                     if let Some(dk) =
-                                        link_registry.derived_key(&link_id)
+                                        state.link_registry.derived_key(&link_id)
                                     {
-                                        resource_links
+                                        state.resource_links
                                             .entry(link_id)
                                             .or_insert_with(|| {
                                                 ResourceLinkContext::new(
@@ -8806,7 +8887,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 crate::pq_link::PqDispatch::FinishAndEstablish {
                                     link_id, dest_hash, base, rtt,
                                 } => {
-                                    let _ = link_registry.insert(link_state::LinkSession {
+                                    let _ = state.link_registry.insert(link_state::LinkSession {
                                         link_id,
                                         derived_key: base,
                                         role: link_state::LinkRole::Initiator,
@@ -8830,7 +8911,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // копией механизма на мёртвой ветке.
                                     if let Some(rtt) = rtt {
                                         note_and_send_link_rtt(
-                                            &mut link_registry,
+                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             rtt,
@@ -8838,9 +8919,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         .await;
                                     }
                                     if let Some(dk) =
-                                        link_registry.derived_key(&link_id)
+                                        state.link_registry.derived_key(&link_id)
                                     {
-                                        resource_links
+                                        state.resource_links
                                             .entry(link_id)
                                             .or_insert_with(|| {
                                                 ResourceLinkContext::new(
