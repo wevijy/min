@@ -11,36 +11,15 @@ use super::*;
 /// заводим/дополняем `PendingResolve` в `pending_path` (Phase 3d: несколько
 /// waiter'ов на один dest), ждём AnnounceReceived (resume) или исчерпание
 /// retry'ев (Failed{NoPath}).
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_command<T: Transport>(
     clock: Clock,
     cmd: NodeCommand,
     me: &PrivateIdentity,
-    announce_app_data: &[u8],
     my_lxmf_dest: &Destination,
-    announce_limiter: &mut AnnounceRateLimiter,
-    path_table: &mut PathTable,
-    store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    pending_path: &mut HashMap<[u8; ADDRESS_LEN], PendingResolve>,
-    pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
-    pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
-    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
-    pending_secure_establish: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
-    ratchet_registry: &mut RatchetRegistry,
-    group_registry: &mut crate::group_session::GroupRegistry,
     pathfinder_cfg: &PathfinderConfig,
-    pq_link_state: &mut crate::pq_link::PqLinkState,
-    // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
-    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: реестр Link'ов и
-    // Resource-передатчики. Нужны здесь потому, что негабаритная групповая
-    // мета рождается и на командном пути (Commit смены роли, снятие
-    // участника), а Resource берётся ровно там, где Link к адресату уже
-    // поднят.
-    link_registry: &LinkRegistry,
-    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    state: &mut NodeLoopState,
 ) {
     match cmd {
         NodeCommand::SendLxmf {
@@ -64,7 +43,7 @@ pub(super) async fn handle_command<T: Transport>(
             let is_channel_post = channel_id_hex.is_some() && !has_attach;
 
             // --- HIT: путь известен — отправляем сразу. ---
-            if let Some(path_entry) = path_table.get(&recipient_hash) {
+            if let Some(path_entry) = state.path_table.get(&recipient_hash) {
                 let recipient_pub = path_entry.public_identity.clone();
                 let timestamp = clock.unix_secs_f64();
 
@@ -185,8 +164,8 @@ pub(super) async fn handle_command<T: Transport>(
                         // производных (ttl/reply/ts/вложение) одним INSERT'ом
                         // вместо insert+4 сеттера (краш между = частичная строка).
                         let f0 = files.first();
-                        let outbox_id =
-                            match store.outbox_insert_full(min_store::outbox::OutboxInsertFull {
+                        let outbox_id = match state.store.outbox_insert_full(
+                            min_store::outbox::OutboxInsertFull {
                                 send_id: &send_id,
                                 dest_hash: recipient_hash,
                                 payload: &lxmf_wire,
@@ -204,23 +183,24 @@ pub(super) async fn handle_command<T: Transport>(
                                 image_type: image.as_ref().map(|(t, _)| t.as_str()),
                                 file_name: f0.map(|(n, _)| n.as_bytes()),
                                 file_bytes: f0.map(|(_, b)| b.as_slice()),
-                            }) {
-                                Ok(id) => id,
-                                Err(e) => {
-                                    warn!(error = %e, send_id = %send_id,
+                            },
+                        ) {
+                            Ok(id) => id,
+                            Err(e) => {
+                                warn!(error = %e, send_id = %send_id,
                                     "outbox_insert (resource) failed");
-                                    emit(
-                                        events_tx,
-                                        NodeEvent::SendReceipt {
-                                            send_id,
-                                            status: SendStatus::Failed {
-                                                reason: format!("store: {e}"),
-                                            },
+                                emit(
+                                    events_tx,
+                                    NodeEvent::SendReceipt {
+                                        send_id,
+                                        status: SendStatus::Failed {
+                                            reason: format!("store: {e}"),
                                         },
-                                    );
-                                    return;
-                                }
-                            };
+                                    },
+                                );
+                                return;
+                            }
+                        };
                         // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
                         emit(
                             events_tx,
@@ -229,7 +209,7 @@ pub(super) async fn handle_command<T: Transport>(
                                 ts_f64: timestamp,
                             },
                         );
-                        match store.outbox_promote_to_in_flight(outbox_id) {
+                        match state.store.outbox_promote_to_in_flight(outbox_id) {
                             Ok(_) => {}
                             Err(e) => warn!(error = %e, outbox_id,
                                 "promote_to_in_flight failed (resource)"),
@@ -240,7 +220,7 @@ pub(super) async fn handle_command<T: Transport>(
                         );
                         let expected_link_id = built_lr.pending.expected_link_id;
                         transport.broadcast(built_lr.lr.to_bytes()).await;
-                        pending_links.insert(
+                        state.pending_links.insert(
                             expected_link_id,
                             PendingResourceLink {
                                 pending: built_lr.pending,
@@ -252,8 +232,8 @@ pub(super) async fn handle_command<T: Transport>(
                                     RESOURCE_LINK_TTL_BASE,
                                     crate::link_budget::hops_to(
                                         &recipient_hash,
-                                        Some(path_table),
-                                        Some(store),
+                                        Some(&state.path_table),
+                                        Some(&state.store),
                                     ),
                                 ),
                                 // Link к самому адресату, не к ноде: отказ в
@@ -295,7 +275,7 @@ pub(super) async fn handle_command<T: Transport>(
                 // PROD-STORE-TX: атомарный insert исходящего + производных
                 // (ttl/reply/ts/вложение) одним INSERT вместо insert+4 сеттера.
                 let f0 = files.first();
-                let outbox_id = match store.outbox_insert_full(
+                let outbox_id = match state.store.outbox_insert_full(
                     min_store::outbox::OutboxInsertFull {
                         send_id: &send_id,
                         dest_hash: recipient_hash,
@@ -340,7 +320,7 @@ pub(super) async fn handle_command<T: Transport>(
                     },
                 );
 
-                match store.outbox_promote_to_in_flight(outbox_id) {
+                match state.store.outbox_promote_to_in_flight(outbox_id) {
                     Ok(true) => {}
                     Ok(false) => warn!(
                         outbox_id,
@@ -363,7 +343,7 @@ pub(super) async fn handle_command<T: Transport>(
                     recipient_hash,
                     wire,
                     packet_hash,
-                    store,
+                    &mut state.store,
                     transport,
                     events_tx,
                     now_ms,
@@ -383,41 +363,44 @@ pub(super) async fn handle_command<T: Transport>(
             // lxmf_timestamp_f64=None). Вложение персистим уже на MISS-insert
             // (sender-баббл с картинкой переживёт рестарт во время path-ожидания).
             let f0 = files.first();
-            let outbox_id = match store.outbox_insert_full(min_store::outbox::OutboxInsertFull {
-                send_id: &send_id,
-                dest_hash: recipient_hash,
-                payload: &[],
-                title: if title.is_empty() {
-                    None
-                } else {
-                    Some(&title[..])
-                },
-                content: &content,
-                now_ms,
-                expires_at_ms: ttl_deadline(now_ms, ttl_secs),
-                reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
-                lxmf_timestamp_f64: None,
-                image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
-                image_type: image.as_ref().map(|(t, _)| t.as_str()),
-                file_name: f0.map(|(n, _)| n.as_bytes()),
-                file_bytes: f0.map(|(_, b)| b.as_slice()),
-            }) {
-                Ok(id) => id,
-                Err(e) => {
-                    warn!(error = %e, send_id = %send_id,
-                        "outbox_insert_with_send_id (empty payload) failed");
-                    emit(
-                        events_tx,
-                        NodeEvent::SendReceipt {
-                            send_id,
-                            status: SendStatus::Failed {
-                                reason: format!("store: {e}"),
-                            },
+            let outbox_id =
+                match state
+                    .store
+                    .outbox_insert_full(min_store::outbox::OutboxInsertFull {
+                        send_id: &send_id,
+                        dest_hash: recipient_hash,
+                        payload: &[],
+                        title: if title.is_empty() {
+                            None
+                        } else {
+                            Some(&title[..])
                         },
-                    );
-                    return;
-                }
-            };
+                        content: &content,
+                        now_ms,
+                        expires_at_ms: ttl_deadline(now_ms, ttl_secs),
+                        reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
+                        lxmf_timestamp_f64: None,
+                        image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
+                        image_type: image.as_ref().map(|(t, _)| t.as_str()),
+                        file_name: f0.map(|(n, _)| n.as_bytes()),
+                        file_bytes: f0.map(|(_, b)| b.as_slice()),
+                    }) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        warn!(error = %e, send_id = %send_id,
+                        "outbox_insert_with_send_id (empty payload) failed");
+                        emit(
+                            events_tx,
+                            NodeEvent::SendReceipt {
+                                send_id,
+                                status: SendStatus::Failed {
+                                    reason: format!("store: {e}"),
+                                },
+                            },
+                        );
+                        return;
+                    }
+                };
             emit(
                 events_tx,
                 NodeEvent::SendReceipt {
@@ -436,7 +419,7 @@ pub(super) async fn handle_command<T: Transport>(
                 image,
                 files,
             };
-            match pending_path.entry(recipient_hash) {
+            match state.pending_path.entry(recipient_hash) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
                     // Уже есть in-flight path-резолюция на этот dest —
                     // присоединяемся waiter'ом. НЕ ре-broadcast'им PR и НЕ
@@ -475,8 +458,8 @@ pub(super) async fn handle_command<T: Transport>(
                 target_ts_f64,
                 Some(new_content),
                 me,
-                path_table,
-                store,
+                &mut state.path_table,
+                &mut state.store,
                 transport,
                 events_tx,
             )
@@ -494,8 +477,8 @@ pub(super) async fn handle_command<T: Transport>(
                 target_ts_f64,
                 None,
                 me,
-                path_table,
-                store,
+                &mut state.path_table,
+                &mut state.store,
                 transport,
                 events_tx,
             )
@@ -504,7 +487,7 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::DekLock => {
             // SEC-9: APPLOCK lock — обнулить DEK в живом Store, чтобы
             // reactive путь не писал plaintext на диск (Err(Locked) → drop).
-            store.lock();
+            state.store.lock();
             info!("SEC-9: Store locked — DEK обнулён, новые seal/open будут отклонены");
         }
         NodeCommand::DekUnlock { .. } => {
@@ -544,12 +527,12 @@ pub(super) async fn handle_command<T: Transport>(
         }
         NodeCommand::ForgetContact { peer_hash } => {
             // Contact-delete S2: атомарный hard-wipe per-peer state'а
-            // (Store + path_table + ratchet_registry). Поэтапно, не
+            // (Store + state.path_table + state.ratchet_registry). Поэтапно, не
             // транзакционно через все три (Store-tx гарантирует свою
             // атомарность; in-memory state наследует Store-итог);
             // partial failure (Locked Store) → in-memory cleanup всё
             // равно делаем, чтобы peer не «воскрес» через path-hit.
-            let store_stats = match store.forget_contact(&peer_hash) {
+            let store_stats = match state.store.forget_contact(&peer_hash) {
                 Ok(s) => Some(s),
                 Err(e) => {
                     warn!(
@@ -560,8 +543,8 @@ pub(super) async fn handle_command<T: Transport>(
                     None
                 }
             };
-            let path_removed = path_table.remove(&peer_hash);
-            let ratchet_removed = ratchet_registry.remove(&peer_hash);
+            let path_removed = state.path_table.remove(&peer_hash);
+            let ratchet_removed = state.ratchet_registry.remove(&peer_hash);
             info!(
                 peer = %hex::encode(peer_hash),
                 inbox = ?store_stats.map(|s| s.inbox_deleted),
@@ -577,7 +560,7 @@ pub(super) async fn handle_command<T: Transport>(
             // SessionDesyncDetected. Idempotent: нет строки → Ok(false), не
             // ошибка. Locked Store → silent log + drop (UI получит свежий
             // drift event при следующей попытке restore-LR).
-            match store.mls_state_delete(&peer_credential_pk) {
+            match state.store.mls_state_delete(&peer_credential_pk) {
                 Ok(true) => info!(
                     cred = %hex::encode(&peer_credential_pk),
                     "A-S1 S4a: mls_state удалён (ResetRatchet); UI должен вызвать \
@@ -596,7 +579,7 @@ pub(super) async fn handle_command<T: Transport>(
         }
         NodeCommand::EstablishSecureSession { dest_hash } => {
             // A-S4c2: idempotent если уже Established.
-            if ratchet_registry.is_established(&dest_hash) {
+            if state.ratchet_registry.is_established(&dest_hash) {
                 info!(
                     dest = %hex::encode(dest_hash),
                     "EstablishSecureSession: уже Established, идемпотентный игнор"
@@ -604,26 +587,28 @@ pub(super) async fn handle_command<T: Transport>(
                 return;
             }
             // A-S4c2-miss-resume: HIT → сразу direct-Link initiator; MISS →
-            // PathRequest + pending_secure_establish, resume на AnnounceReceived
+            // PathRequest + state.pending_secure_establish, resume на AnnounceReceived
             // (mirror LXMF pathfinder-resume вместо прежнего Failed{no path}).
             // ANNOUNCE-A4: HIT без проверенной личности → сперва PQ-бандл.
             let started = begin_secure_establish(
                 dest_hash,
                 me,
-                ratchet_registry,
+                &mut state.ratchet_registry,
                 transport,
-                pending_ratchet_links,
-                bundle_pulls,
+                &mut state.pending_ratchet_links,
+                &mut state.bundle_pulls,
                 events_tx,
-                store,
-                path_table,
+                &mut state.store,
+                &mut state.path_table,
                 true,
             )
             .await;
             match started {
                 SecureEstablishStart::Unknown => {
                     broadcast_path_request(dest_hash, transport).await;
-                    pending_secure_establish.insert(dest_hash, tokio::time::Instant::now());
+                    state
+                        .pending_secure_establish
+                        .insert(dest_hash, tokio::time::Instant::now());
                     info!(
                         dest = %hex::encode(dest_hash),
                         "A-S4c2-miss-resume: no path — PathRequest broadcast, ждём resolve"
@@ -633,7 +618,9 @@ pub(super) async fn handle_command<T: Transport>(
                 // ждут (правило и его цена — `keeps_request_pending`).
                 other => {
                     if other.keeps_request_pending() {
-                        pending_secure_establish.insert(dest_hash, tokio::time::Instant::now());
+                        state
+                            .pending_secure_establish
+                            .insert(dest_hash, tokio::time::Instant::now());
                     }
                 }
             }
@@ -646,11 +633,13 @@ pub(super) async fn handle_command<T: Transport>(
             // рестарт. Пир, о котором не известно ничего, — честный отказ, а
             // не PathRequest: подтяжка бандла нужна тому, кого мы уже видели
             // (ленивый триггер по отправке — A4).
-            let peer_pub = path_table
+            let peer_pub = state
+                .path_table
                 .get(&dest_hash)
                 .map(|e| e.public_identity.clone())
                 .or_else(|| {
-                    store
+                    state
+                        .store
                         .known_dest_get(dest_hash)
                         .ok()
                         .flatten()
@@ -662,14 +651,14 @@ pub(super) async fn handle_command<T: Transport>(
                     // действие пользователя (QR/NFC/«добавить в контакты»,
                     // `meet_over_air` в сценах). Полный комплект, включая
                     // часть Б.
-                    let noted = note_prekey_intent(store, dest_hash, PullIntent::ToSend);
+                    let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
                     initiate_bundle_pull(
                         dest_hash,
                         p,
                         PqBundleWant::Verify,
                         noted,
                         transport,
-                        bundle_pulls,
+                        &mut state.bundle_pulls,
                         events_tx,
                     )
                     .await
@@ -704,7 +693,7 @@ pub(super) async fn handle_command<T: Transport>(
                 rand::thread_rng().fill_bytes(&mut h);
                 h
             };
-            let init = pq_link_state.initiate(
+            let init = state.pq_link_state.initiate(
                 dest_hash,
                 responder_pub64,
                 responder_mldsa_pub,
@@ -727,17 +716,17 @@ pub(super) async fn handle_command<T: Transport>(
             // own-dest PathRequest-handler). HIT уже есть → PathRequest не нужен
             // (path известен), но self-announce всё равно полезен, чтобы peer
             // нас выучил, если он ещё нет. Light-weight: НЕ поднимает Link.
-            // Self-announce через общий `announce_limiter` (инвариант "rate-cap
+            // Self-announce через общий `state.announce_limiter` (инвариант "rate-cap
             // общий", node.rs тик/propagation) — не плодим uncapped announce.
             let now_rc = clock.now();
             let raw = crate::handlers::announce_wire_observed(
-                &build_self_announce(me, announce_app_data, my_lxmf_dest),
+                &build_self_announce(me, &state.announce_app_data, my_lxmf_dest),
                 "resolve-contact",
             );
             let bytes = raw.len() as u64;
-            let n_ann = if announce_limiter.can_send(now_rc, bytes) {
+            let n_ann = if state.announce_limiter.can_send(now_rc, bytes) {
                 let n = transport.broadcast(raw).await;
-                announce_limiter.record_sent(now_rc, bytes);
+                state.announce_limiter.record_sent(now_rc, bytes);
                 n
             } else {
                 if let Some(sink) = &events_tx {
@@ -746,7 +735,7 @@ pub(super) async fn handle_command<T: Transport>(
                 tracing::debug!("ResolveContact self-announce skipped (announce rate-cap)");
                 0
             };
-            let had_path = path_table.get(&dest_hash).is_some();
+            let had_path = state.path_table.get(&dest_hash).is_some();
             if !had_path {
                 broadcast_path_request(dest_hash, transport).await;
             }
@@ -756,9 +745,9 @@ pub(super) async fn handle_command<T: Transport>(
             // проверена ⇒ догон), либо прицепом к первой подтяжке бандла.
             // Кнопки «подтянуть ключ» в UI нет намеренно: смысл действия —
             // «это мой собеседник», а не «скачай 4963 байта».
-            let noted = note_prekey_intent(store, dest_hash, PullIntent::ToSend);
+            let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
             if let Some((bound_pub, noted)) =
-                plan_prekey_top_up(dest_hash, store, path_table, noted)
+                plan_prekey_top_up(dest_hash, &state.store, &state.path_table, noted)
             {
                 initiate_bundle_pull(
                     dest_hash,
@@ -766,7 +755,7 @@ pub(super) async fn handle_command<T: Transport>(
                     PqBundleWant::Prekey,
                     noted,
                     transport,
-                    bundle_pulls,
+                    &mut state.bundle_pulls,
                     events_tx,
                 )
                 .await;
@@ -794,7 +783,7 @@ pub(super) async fn handle_command<T: Transport>(
             // path ⇒ silent drop; volatile cursor устаревает быстрее
             // propagation-доставки). НЕ инсёртим в outbox (meta-сообщение,
             // statusless — UI не видит) и НЕ ждём PROOF.
-            let path_entry = match path_table.get(&peer_hash) {
+            let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
                 None => {
                     tracing::debug!(
@@ -813,14 +802,14 @@ pub(super) async fn handle_command<T: Transport>(
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
-                blocked_sends,
+                &mut state.blocked_sends,
                 events_tx,
-                store,
+                &mut state.store,
                 clock.unix_ms_i64(),
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -835,7 +824,7 @@ pub(super) async fn handle_command<T: Transport>(
             target_ts_f64,
             emoji,
         } => {
-            // MSGR-REACT: (1) local-echo — применить к нашему store ДО
+            // MSGR-REACT: (1) local-echo — применить к нашему state.store ДО
             // wire-отправки, UI обновляется мгновенно (advisor #2: REACT
             // отличается от READ-receipt'а — реактор видит свою реакцию
             // немедленно, не ждёт delivery-loop). (2) HIT-only opportunistic
@@ -847,7 +836,7 @@ pub(super) async fn handle_command<T: Transport>(
             // (self-react на собственное). Симметричен apply_incoming_reaction.
             let now = clock.unix_ms_i64();
             let mut applied = 0u64;
-            match store.inbox_set_reaction(
+            match state.store.inbox_set_reaction(
                 peer_hash,
                 target_ts_f64,
                 min_store::ReactionSide::Mine,
@@ -857,7 +846,7 @@ pub(super) async fn handle_command<T: Transport>(
                 Ok(n) if n > 0 => applied = n,
                 Ok(_) => {
                     // Fallback: self-react на свой outbox.
-                    match store.outbox_set_reaction(
+                    match state.store.outbox_set_reaction(
                         peer_hash,
                         target_ts_f64,
                         min_store::ReactionSide::Mine,
@@ -886,7 +875,7 @@ pub(super) async fn handle_command<T: Transport>(
             );
 
             // Wire-отправка (HIT-only).
-            let path_entry = match path_table.get(&peer_hash) {
+            let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
                 None => {
                     tracing::debug!(
@@ -906,14 +895,14 @@ pub(super) async fn handle_command<T: Transport>(
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
-                blocked_sends,
+                &mut state.blocked_sends,
                 events_tx,
-                store,
+                &mut state.store,
                 clock.unix_ms_i64(),
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -927,7 +916,7 @@ pub(super) async fn handle_command<T: Transport>(
             // MSGR-TYPING: meta-LXMF опт-индикатор. Send-side debounce ≥5s
             // делается на UI-стороне; здесь HIT-only opportunistic — typing
             // волатильный, в propagation не сваливаем. НЕ инсёртим в outbox.
-            let path_entry = match path_table.get(&peer_hash) {
+            let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
                 None => {
                     tracing::debug!(
@@ -946,14 +935,14 @@ pub(super) async fn handle_command<T: Transport>(
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
-                blocked_sends,
+                &mut state.blocked_sends,
                 events_tx,
-                store,
+                &mut state.store,
                 clock.unix_ms_i64(),
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -976,7 +965,7 @@ pub(super) async fn handle_command<T: Transport>(
                 );
                 return;
             }
-            let path_entry = match path_table.get(&peer_hash) {
+            let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
                 None => {
                     tracing::debug!(
@@ -995,14 +984,14 @@ pub(super) async fn handle_command<T: Transport>(
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
-                blocked_sends,
+                &mut state.blocked_sends,
                 events_tx,
-                store,
+                &mut state.store,
                 clock.unix_ms_i64(),
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -1019,7 +1008,7 @@ pub(super) async fn handle_command<T: Transport>(
         } => {
             // SCRSEC-2 A: meta-LXMF с текущей политикой A. HIT-only
             // opportunistic (volatile sync); path-miss → silent drop.
-            let path_entry = match path_table.get(&peer_hash) {
+            let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
                 None => {
                     tracing::debug!(
@@ -1039,14 +1028,14 @@ pub(super) async fn handle_command<T: Transport>(
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
-                blocked_sends,
+                &mut state.blocked_sends,
                 events_tx,
-                store,
+                &mut state.store,
                 clock.unix_ms_i64(),
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -1059,7 +1048,7 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::SendScreenshotTaken { peer_hash } => {
             // SCRSEC-2 уведомление: meta-LXMF «я сделал скриншот». HIT-only
             // opportunistic (mirror SendTyping); path-miss → silent drop.
-            let path_entry = match path_table.get(&peer_hash) {
+            let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
                 None => {
                     tracing::debug!(
@@ -1078,14 +1067,14 @@ pub(super) async fn handle_command<T: Transport>(
                 peer_hash,
                 &recipient_pub,
                 &signed_lxmf,
-                blocked_sends,
+                &mut state.blocked_sends,
                 events_tx,
-                store,
+                &mut state.store,
                 clock.unix_ms_i64(),
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -1101,7 +1090,7 @@ pub(super) async fn handle_command<T: Transport>(
             // GROUP-leave-wire S2: HIT-only opportunistic; Android уже
             // выполнил roster_delete локально, здесь только wire-нотификация
             // owner'а. Path-miss → silent drop (volatile membership-sync).
-            let Some(path_entry) = path_table.get(&owner_hash) else {
+            let Some(path_entry) = state.path_table.get(&owner_hash) else {
                 tracing::debug!(
                     owner = %hex::encode(owner_hash),
                     roster = %roster_id_hex,
@@ -1149,12 +1138,12 @@ pub(super) async fn handle_command<T: Transport>(
                 return;
             };
             // Ключ владельца берём из СВОЕЙ строки roster'а, а не из
-            // `path_table`: он приехал вместе со ссылкой. Гейт по пути отнял
+            // `state.path_table`: он приехал вместе со ссылкой. Гейт по пути отнял
             // бы единственный шанс вступить у того, кто ссылку только что
             // отсканировал, — `broadcast` внутри `send_opportunistic` пути не
             // требует, он нужен был лишь ради чужого публичного ключа (то же
             // рассуждение у fan-out'а `SendRosterRemove` ниже).
-            let owner_identity = match store.roster_get(&roster_id) {
+            let owner_identity = match state.store.roster_get(&roster_id) {
                 Ok(Some(row)) => row.owner_identity,
                 Ok(None) => {
                     warn!(roster = %roster_id_hex, "SendRosterJoin: roster не найден локально");
@@ -1193,14 +1182,14 @@ pub(super) async fn handle_command<T: Transport>(
                 owner_hash,
                 &owner_pub,
                 &signed,
-                blocked_sends,
+                &mut state.blocked_sends,
                 events_tx,
-                store,
+                &mut state.store,
                 clock.unix_ms_i64(),
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -1239,10 +1228,10 @@ pub(super) async fn handle_command<T: Transport>(
             let timestamp = clock.unix_secs_f64();
 
             // (1) Исключённого в roster'е уже нет ⇒ его публичный ключ берём
-            //     из path_table (HIT-only, как и было). Path-miss = пропуск,
+            //     из state.path_table (HIT-only, как и было). Path-miss = пропуск,
             //     а НЕ выход из обработчика: недоступность исключённого не
             //     должна лишать нотификации остальных.
-            match path_table.get(&member_hash) {
+            match state.path_table.get(&member_hash) {
                 Some(path_entry) => {
                     let recipient_pub = path_entry.public_identity.clone();
                     let signed = min_lxmf::build_roster_remove(
@@ -1258,14 +1247,14 @@ pub(super) async fn handle_command<T: Transport>(
                         member_hash,
                         &recipient_pub,
                         &signed,
-                        blocked_sends,
+                        &mut state.blocked_sends,
                         events_tx,
-                        store,
+                        &mut state.store,
                         clock.unix_ms_i64(),
                         Some(&mut MetaResourcePush::new(
-                            &*ratchet_registry,
-                            link_registry,
-                            &mut *resource_links,
+                            &state.ratchet_registry,
+                            &state.link_registry,
+                            &mut state.resource_links,
                         )),
                     )
                     .await;
@@ -1284,7 +1273,7 @@ pub(super) async fn handle_command<T: Transport>(
             }
 
             // (2) Fan-out остальным членам. Ключи берём из roster'а, а не из
-            //     path_table: адресат нам известен по членству, и гейт по
+            //     state.path_table: адресат нам известен по членству, и гейт по
             //     path'у здесь ничего не даёт — `broadcast` не требует пути,
             //     он нужен был только ради чужого публичного ключа. Зеркалит
             //     owner-relay канальных постов (`relay_channel_post`), тот
@@ -1296,7 +1285,7 @@ pub(super) async fn handle_command<T: Transport>(
                 );
                 return;
             };
-            let members = match store.roster_list_members(&roster_id) {
+            let members = match state.store.roster_list_members(&roster_id) {
                 Ok(m) => m,
                 Err(e) => {
                     warn!(
@@ -1355,14 +1344,14 @@ pub(super) async fn handle_command<T: Transport>(
                     dest.hash,
                     &member_pub,
                     &signed,
-                    blocked_sends,
+                    &mut state.blocked_sends,
                     events_tx,
-                    store,
+                    &mut state.store,
                     clock.unix_ms_i64(),
                     Some(&mut MetaResourcePush::new(
-                        &*ratchet_registry,
-                        link_registry,
-                        &mut *resource_links,
+                        &state.ratchet_registry,
+                        &state.link_registry,
+                        &mut state.resource_links,
                     )),
                 )
                 .await;
@@ -1381,11 +1370,16 @@ pub(super) async fn handle_command<T: Transport>(
             // GROUP-FS F4: создаём MLS-группу + emit GroupCreated + шлём
             // kp_req к каждому initial_member opportunistic HIT-only (mirror
             // SendTyping). Pending-invite TTL (1h) регистрируется внутри
-            // group_registry.create_group; tick-prune эмитит
+            // state.group_registry.create_group; tick-prune эмитит
             // GroupMemberInviteFailed на TTL expire.
             let _ = name; // F4-scope: name пока не персистится на wire-уровне
             let now_ms = clock.unix_ms_i64();
-            let group_id = match group_registry.create_group(me, &initial_members, store, now_ms) {
+            let group_id = match state.group_registry.create_group(
+                me,
+                &initial_members,
+                &mut state.store,
+                now_ms,
+            ) {
                 Ok(gid) => gid,
                 Err(e) => {
                     warn!(error = ?e, "CreateGroup: registry.create_group failed");
@@ -1398,7 +1392,7 @@ pub(super) async fn handle_command<T: Transport>(
             // `F4-PREJOIN`: сама группа персистится внутри, а вот
             // pending-invites на её initial_members — нет; без них рестарт до
             // прихода kp_resp'ов оставил бы группу без единого приглашённого.
-            group_registry.persist_prejoin(me, store);
+            state.group_registry.persist_prejoin(me, &mut state.store);
             emit(
                 events_tx,
                 NodeEvent::GroupCreated {
@@ -1411,7 +1405,7 @@ pub(super) async fn handle_command<T: Transport>(
             // Opportunistic kp_req к каждому initial member.
             let now_f64 = clock.unix_secs_f64();
             for peer_hash in &initial_members {
-                let Some(path_entry) = path_table.get(peer_hash) else {
+                let Some(path_entry) = state.path_table.get(peer_hash) else {
                     tracing::debug!(
                         peer = %hex::encode(peer_hash),
                         "CreateGroup kp_req: no path — silent drop (pending TTL handles retry)",
@@ -1426,14 +1420,14 @@ pub(super) async fn handle_command<T: Transport>(
                     *peer_hash,
                     &recipient_pub,
                     &signed_lxmf,
-                    blocked_sends,
+                    &mut state.blocked_sends,
                     events_tx,
-                    store,
+                    &mut state.store,
                     clock.unix_ms_i64(),
                     Some(&mut MetaResourcePush::new(
-                        &*ratchet_registry,
-                        link_registry,
-                        &mut *resource_links,
+                        &state.ratchet_registry,
+                        &state.link_registry,
+                        &mut state.resource_links,
                     )),
                 )
                 .await;
@@ -1452,7 +1446,7 @@ pub(super) async fn handle_command<T: Transport>(
             // GROUP-FS F5: MLS encrypt → fan-out HIT-only к known members.
             // Encrypt ОДИН раз (общий group key MLS); тот же ciphertext
             // едет каждому. Per-member ack (read-receipt aggregation) — F6.
-            let Some(session) = group_registry.session_mut(&group_id) else {
+            let Some(session) = state.group_registry.session_mut(&group_id) else {
                 emit(
                     events_tx,
                     NodeEvent::SendReceipt {
@@ -1527,7 +1521,7 @@ pub(super) async fn handle_command<T: Transport>(
             // Resolve member-credential (32B Ed25519 sign-pub из MLS) →
             // (lxmf_dest_hash, full_public_identity). credential НЕ
             // содержит X25519 enc-half, поэтому восстановить
-            // PublicIdentity напрямую невозможно — берём из path_table
+            // PublicIdentity напрямую невозможно — берём из state.path_table
             // entries, где полная identity сохранена с announce'а
             // (mirror F4 source_resolved паттерн node.rs:200-205).
             let mut wire_sent: usize = 0;
@@ -1541,7 +1535,7 @@ pub(super) async fn handle_command<T: Transport>(
             let mut dropped: usize = 0;
             for cred in &recipients {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                    path_table.destinations().find_map(|(d, entry)| {
+                    state.path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
                     });
@@ -1561,14 +1555,14 @@ pub(super) async fn handle_command<T: Transport>(
                     dest_hash,
                     &recipient_pub,
                     &signed_lxmf,
-                    blocked_sends,
+                    &mut state.blocked_sends,
                     events_tx,
-                    store,
+                    &mut state.store,
                     clock.unix_ms_i64(),
                     Some(&mut MetaResourcePush::new(
-                        &*ratchet_registry,
-                        link_registry,
-                        &mut *resource_links,
+                        &state.ratchet_registry,
+                        &state.link_registry,
+                        &mut state.resource_links,
                     )),
                 )
                 .await;
@@ -1638,7 +1632,7 @@ pub(super) async fn handle_command<T: Transport>(
             // Sender = my_lxmf_dest_hash(me) (наш LXMF dest для консистентности;
             // mine=true ⇒ UI рисует справа независимо от sender).
             let send_ts_ms = (now_f64 * 1000.0) as i64;
-            if let Err(e) = store.group_inbox_insert(
+            if let Err(e) = state.store.group_inbox_insert(
                 &group_id,
                 my_lxmf_dest_hash(me),
                 true,
@@ -1663,7 +1657,10 @@ pub(super) async fn handle_command<T: Transport>(
             // GROUP-FS F10 S2: admin-block reject. Если target ∈ blocked
             // в этой группе — отвергаем invite до register_pending_invite
             // + kp_req fan-out (без побочных эффектов на группу).
-            if group_registry.is_blocked(&group_id, &member_dest_hash) {
+            if state
+                .group_registry
+                .is_blocked(&group_id, &member_dest_hash)
+            {
                 tracing::info!(
                     peer = %hex::encode(member_dest_hash),
                     group = %hex::encode(&group_id),
@@ -1679,9 +1676,12 @@ pub(super) async fn handle_command<T: Transport>(
                 return;
             }
             let now_ms = clock.unix_ms_i64();
-            if let Err(e) =
-                group_registry.register_pending_invite(me, &group_id, member_dest_hash, now_ms)
-            {
+            if let Err(e) = state.group_registry.register_pending_invite(
+                me,
+                &group_id,
+                member_dest_hash,
+                now_ms,
+            ) {
                 warn!(error = ?e, "AddGroupMember: register_pending_invite failed");
                 emit(
                     events_tx,
@@ -1694,7 +1694,7 @@ pub(super) async fn handle_command<T: Transport>(
                 return;
             }
             let now_f64 = clock.unix_secs_f64();
-            let Some(path_entry) = path_table.get(&member_dest_hash) else {
+            let Some(path_entry) = state.path_table.get(&member_dest_hash) else {
                 tracing::debug!(
                     peer = %hex::encode(member_dest_hash),
                     group = %hex::encode(group_id),
@@ -1710,14 +1710,14 @@ pub(super) async fn handle_command<T: Transport>(
                 member_dest_hash,
                 &recipient_pub,
                 &signed_lxmf,
-                blocked_sends,
+                &mut state.blocked_sends,
                 events_tx,
-                store,
+                &mut state.store,
                 clock.unix_ms_i64(),
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -1736,8 +1736,12 @@ pub(super) async fn handle_command<T: Transport>(
             // self / цель — владелец) уходит наверх событием: раньше здесь был
             // только `warn!`, и админ жал «удалить», не получая ни изменения,
             // ни объяснения — отказ существовал лишь в логе устройства.
-            let outcome = match group_registry.remove_member(me, &group_id, member_dest_hash, store)
-            {
+            let outcome = match state.group_registry.remove_member(
+                me,
+                &group_id,
+                member_dest_hash,
+                &mut state.store,
+            ) {
                 Ok(o) => o,
                 Err(e) => {
                     warn!(
@@ -1765,7 +1769,7 @@ pub(super) async fn handle_command<T: Transport>(
             // silent drop (S3 retry лечит — outstanding queue ниже).
             for cred in &outcome.fanout_targets {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                    path_table.destinations().find_map(|(d, entry)| {
+                    state.path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
                     });
@@ -1785,14 +1789,14 @@ pub(super) async fn handle_command<T: Transport>(
                     dest_hash,
                     &member_pub,
                     &signed_lxmf,
-                    blocked_sends,
+                    &mut state.blocked_sends,
                     events_tx,
-                    store,
+                    &mut state.store,
                     clock.unix_ms_i64(),
                     Some(&mut MetaResourcePush::new(
-                        &*ratchet_registry,
-                        link_registry,
-                        &mut *resource_links,
+                        &state.ratchet_registry,
+                        &state.link_registry,
+                        &mut state.resource_links,
                     )),
                 )
                 .await;
@@ -1806,7 +1810,7 @@ pub(super) async fn handle_command<T: Transport>(
 
             // S3 retry queue: Commit к оставшимся, target_epoch = new_epoch.
             for cred in &outcome.fanout_targets {
-                group_registry.record_outstanding(
+                state.group_registry.record_outstanding(
                     group_id.clone(),
                     cred.clone(),
                     crate::group_session::FanoutKind::Commit(outcome.commit_bytes.clone()),
@@ -1823,7 +1827,8 @@ pub(super) async fn handle_command<T: Transport>(
             // (a) apply_commit (если он получит наш Commit — он его не
             // декриптит после remove) или (b) этот mls_kicked notif.
             let kicked_dest = outcome.removed_dest_hash;
-            let kicked_pub = path_table
+            let kicked_pub = state
+                .path_table
                 .destinations()
                 .find_map(|(d, entry)| (*d == kicked_dest).then(|| entry.public_identity.clone()));
             if let Some(target_pub) = kicked_pub {
@@ -1834,14 +1839,14 @@ pub(super) async fn handle_command<T: Transport>(
                     kicked_dest,
                     &target_pub,
                     &signed_lxmf,
-                    blocked_sends,
+                    &mut state.blocked_sends,
                     events_tx,
-                    store,
+                    &mut state.store,
                     clock.unix_ms_i64(),
                     Some(&mut MetaResourcePush::new(
-                        &*ratchet_registry,
-                        link_registry,
-                        &mut *resource_links,
+                        &state.ratchet_registry,
+                        &state.link_registry,
+                        &mut state.resource_links,
                     )),
                 )
                 .await;
@@ -1870,9 +1875,12 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::LeaveGroup { group_id } => {
             // GROUP-FS F8 S2: добровольный leave. Snapshot fanout-targets
             // ДО drop'а, broadcast min:mls_left hint, затем drop local +
-            // delete row. Failure (unknown group / store-error) — silent
+            // delete row. Failure (unknown group / state.store-error) — silent
             // log + ничего не эмит (idempotent).
-            let outcome = match group_registry.leave_group(&group_id, store) {
+            let outcome = match state
+                .group_registry
+                .leave_group(&group_id, &mut state.store)
+            {
                 Ok(o) => o,
                 Err(e) => {
                     warn!(
@@ -1886,7 +1894,7 @@ pub(super) async fn handle_command<T: Transport>(
             let now_f64 = clock.unix_secs_f64();
             for cred in &outcome.fanout_targets {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                    path_table.destinations().find_map(|(d, entry)| {
+                    state.path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
                     });
@@ -1905,14 +1913,14 @@ pub(super) async fn handle_command<T: Transport>(
                     dest_hash,
                     &member_pub,
                     &signed_lxmf,
-                    blocked_sends,
+                    &mut state.blocked_sends,
                     events_tx,
-                    store,
+                    &mut state.store,
                     clock.unix_ms_i64(),
                     Some(&mut MetaResourcePush::new(
-                        &*ratchet_registry,
-                        link_registry,
-                        &mut *resource_links,
+                        &state.ratchet_registry,
+                        &state.link_registry,
+                        &mut state.resource_links,
                     )),
                 )
                 .await;
@@ -1935,16 +1943,16 @@ pub(super) async fn handle_command<T: Transport>(
                 member_dest_hash,
                 /* blocked = */ true,
                 me,
-                group_registry,
-                path_table,
+                &mut state.group_registry,
+                &mut state.path_table,
                 transport,
-                store,
+                &mut state.store,
                 events_tx,
-                blocked_sends,
+                &mut state.blocked_sends,
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -1960,16 +1968,16 @@ pub(super) async fn handle_command<T: Transport>(
                 member_dest_hash,
                 /* blocked = */ false,
                 me,
-                group_registry,
-                path_table,
+                &mut state.group_registry,
+                &mut state.path_table,
                 transport,
-                store,
+                &mut state.store,
                 events_tx,
-                blocked_sends,
+                &mut state.blocked_sends,
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -1979,11 +1987,14 @@ pub(super) async fn handle_command<T: Transport>(
             // pending-table (TTL=1h, mirror pending_invites). Эмитим
             // InviteTokenGenerated; UI собирает min://invite URL для QR.
             let now_ms = clock.unix_ms_i64();
-            match group_registry.generate_invite_token(&group_id, now_ms) {
+            match state
+                .group_registry
+                .generate_invite_token(&group_id, now_ms)
+            {
                 Ok(token) => {
                     // `F4-PREJOIN`: токен уехал в QR, который уже показан на
                     // экране. Рестарт до скана делал бы этот QR мёртвым.
-                    group_registry.persist_prejoin(me, store);
+                    state.group_registry.persist_prejoin(me, &mut state.store);
                     emit(
                         events_tx,
                         NodeEvent::InviteTokenGenerated { group_id, token },
@@ -2007,7 +2018,7 @@ pub(super) async fn handle_command<T: Transport>(
             // triggers AddGroupMember(self). Welcome придёт обычным
             // kp_req/kp_resp/Welcome flow; UI получит GroupCreated.
             let now_f64 = clock.unix_secs_f64();
-            let Some(path_entry) = path_table.get(&inviter_dest_hash) else {
+            let Some(path_entry) = state.path_table.get(&inviter_dest_hash) else {
                 tracing::debug!(
                     inviter = %hex::encode(inviter_dest_hash),
                     "AcceptInviteByQr: no path to inviter — UI retries when announce arrives",
@@ -2022,14 +2033,14 @@ pub(super) async fn handle_command<T: Transport>(
                 inviter_dest_hash,
                 &recipient_pub,
                 &signed,
-                blocked_sends,
+                &mut state.blocked_sends,
                 events_tx,
-                store,
+                &mut state.store,
                 clock.unix_ms_i64(),
                 Some(&mut MetaResourcePush::new(
-                    &*ratchet_registry,
-                    link_registry,
-                    &mut *resource_links,
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
                 )),
             )
             .await;
@@ -2038,13 +2049,15 @@ pub(super) async fn handle_command<T: Transport>(
             // должен вывести owner_dest == этот inviter, иначе fail-closed drop
             // (член-relayer не подменит owner'а в нашей view). Сегодня
             // inviter == owner (add_member owner-only).
-            group_registry.expect_welcome_owner(inviter_dest_hash, clock.unix_ms_i64());
+            state
+                .group_registry
+                .expect_welcome_owner(inviter_dest_hash, clock.unix_ms_i64());
             // `F4-PREJOIN`: пин обязан пережить рестарт, и это не удобство, а
             // security. `is_expected_welcome_owner` пропускает всё, когда карта
             // ПУСТА (нет QR-сессии ⇒ нечего сверять), поэтому потеря карты
             // читается как «ожиданий нет» — то есть fail-OPEN: приехавший после
             // рестарта Welcome перестал бы сверяться с отсканированным inviter'ом.
-            group_registry.persist_prejoin(me, store);
+            state.group_registry.persist_prejoin(me, &mut state.store);
             tracing::debug!(
                 inviter = %hex::encode(inviter_dest_hash),
                 "GROUP-FS F10 S4: qr_invite acceptance sent (S6b owner-pin armed)",
@@ -2066,14 +2079,14 @@ pub(super) async fn handle_command<T: Transport>(
             // идентичному `(role, ts)` (LWW). Подписывается внутри
             // build_role_change как LXMF-timestamp.
             let now_f64 = clock.unix_secs_f64();
-            match group_registry.apply_role_change(
+            match state.group_registry.apply_role_change(
                 &group_id,
                 &actor_dest,
                 &actor_identity,
                 &target_dest_hash,
                 new_role,
                 now_f64,
-                store,
+                &mut state.store,
             ) {
                 Ok(Some(applied)) => {
                     // Self-view UI feedback сразу (как S3 receive-side).
@@ -2098,8 +2111,8 @@ pub(super) async fn handle_command<T: Transport>(
                     // и различить эти два исхода отправитель не может.
                     let role_byte = applied.to_u8();
                     let now_ms = clock.unix_ms_i64();
-                    for cred in group_registry.other_members_credentials(&group_id) {
-                        group_registry.record_outstanding(
+                    for cred in state.group_registry.other_members_credentials(&group_id) {
+                        state.group_registry.record_outstanding(
                             group_id.clone(),
                             cred.clone(),
                             crate::group_session::FanoutKind::RoleChange {
@@ -2111,7 +2124,7 @@ pub(super) async fn handle_command<T: Transport>(
                             now_ms,
                         );
                         let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                            path_table.destinations().find_map(|(d, entry)| {
+                            state.path_table.destinations().find_map(|(d, entry)| {
                                 (entry.public_identity.sign_pub_bytes().as_slice()
                                     == cred.as_slice())
                                 .then(|| (*d, entry.public_identity.clone()))
@@ -2139,14 +2152,14 @@ pub(super) async fn handle_command<T: Transport>(
                             dest_hash,
                             &member_pub,
                             &signed_lxmf,
-                            blocked_sends,
+                            &mut state.blocked_sends,
                             events_tx,
-                            store,
+                            &mut state.store,
                             clock.unix_ms_i64(),
                             Some(&mut MetaResourcePush::new(
-                                &*ratchet_registry,
-                                link_registry,
-                                &mut *resource_links,
+                                &state.ratchet_registry,
+                                &state.link_registry,
+                                &mut state.resource_links,
                             )),
                         )
                         .await;
@@ -2161,7 +2174,7 @@ pub(super) async fn handle_command<T: Transport>(
                     // Очередь повторов обязана пережить рестарт: «навсегда» из
                     // записи бэклога живёт ровно столько, сколько узел помнит
                     // о неразосланном (mirror add-member, node.rs).
-                    group_registry.persist_prejoin(me, store);
+                    state.group_registry.persist_prejoin(me, &mut state.store);
                 }
                 Ok(None) => {
                     tracing::debug!(
@@ -2187,7 +2200,7 @@ pub(super) async fn handle_command<T: Transport>(
             // group ⇒ role_of=None для всех ⇒ пустой `members`. `openness_of`
             // даёт invite-policy Member (Open ⇒ можно). Command→event (без
             // oneshot: NodeCommand=Clone). Live-дельты — отдельным GroupRoleChanged.
-            let (members, open) = group_roles_snapshot(group_registry, &group_id, &dests);
+            let (members, open) = group_roles_snapshot(&state.group_registry, &group_id, &dests);
             emit(
                 events_tx,
                 NodeEvent::GroupRolesSnapshot {
@@ -2203,7 +2216,7 @@ pub(super) async fn handle_command<T: Transport>(
             // заблокированного — `inserted = false`, потому что состояние
             // здесь не менялось (обработчик на стороне UI идемпотентен и
             // это поле игнорирует).
-            let events = group_blocklist_events(group_registry, &group_id);
+            let events = group_blocklist_events(&state.group_registry, &group_id);
             debug!(
                 group = %hex::encode(&group_id),
                 count = events.len(),
@@ -2623,16 +2636,69 @@ mod role_change_fanout_retry_tests {
     }
 
     /// Прогнать production-арм `ChangeGroupRole` поверх сцены.
+    ///
+    /// `handle_command` берёт `state: &mut NodeLoopState` целиком, а `Scene`
+    /// живёт по своим двум полям (`store`, `reg`) через весь тест-файл —
+    /// поэтому они на время вызова выселяются в `state` через
+    /// `mem::replace` (placeholder тут же и заменяется) и возвращаются в
+    /// `s` после `.await`. Остальные 34 поля `NodeLoopState` этому арму не
+    /// нужны — свежий, ни разу не читаемый после вызова минимум.
     async fn promote_bob_to_admin(s: &mut Scene) {
         let my_lxmf_dest =
             min_identity::Destination::single_input(&s.alice.public(), "lxmf", &["delivery"])
                 .unwrap();
-        // Пустая таблица путей = промах пути на каждом адресате.
-        let mut path_table = PathTable::new();
-        let mut limiter = AnnounceRateLimiter::new(9_600, 2.0, std::time::Duration::from_secs(60));
-        let mut ratchet_registry = RatchetRegistry::new(s.alice_dest);
-        let mut pq_link_state = crate::pq_link::PqLinkState::new([0xC0; 32]);
-        let link_registry = crate::link_state::LinkRegistry::new();
+
+        let store = std::mem::replace(
+            &mut s.store,
+            min_store::Store::open_in_memory().expect("placeholder store"),
+        );
+        let group_registry = std::mem::replace(&mut s.reg, GroupRegistry::new());
+
+        let mut state = NodeLoopState {
+            path_table: PathTable::new(),
+            group_registry,
+            store,
+            link_registry: crate::link_state::LinkRegistry::new(),
+            ratchet_registry: RatchetRegistry::new(s.alice_dest),
+            resource_links: HashMap::new(),
+            pending_links: HashMap::new(),
+            pending_delivery_links: HashMap::new(),
+            pending_sync_links: HashMap::new(),
+            sync_links: HashMap::new(),
+            pending_ratchet_links: HashMap::new(),
+            pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
+            pending_path: HashMap::new(),
+            pending_path_answers: HashMap::new(),
+            relay: RelayState::<TransportAddr>::new(s.alice_dest),
+            announce_limiter: AnnounceRateLimiter::new(
+                9_600,
+                2.0,
+                std::time::Duration::from_secs(60),
+            ),
+            announce_per_source_rl: IncomingPerSourceLimiter::new(),
+            path_answer_rl: IncomingPerSourceLimiter::new(),
+            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                usize::MAX,
+                u64::MAX,
+            ),
+            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            nonce_tracker: crate::nonce_cache::NonceTracker::new(),
+            tracked_uploads: HashMap::new(),
+            bundle_pulls: HashMap::new(),
+            bundle_served: std::collections::HashSet::new(),
+            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+            held_driven_at: tokio::time::Instant::now(),
+            blocked_sends: HashMap::new(),
+            blocked_since: HashMap::new(),
+            delivery_backlog: std::collections::HashSet::new(),
+            pending_secure_establish: HashMap::new(),
+            pending_secure_send: HashMap::new(),
+            background_delivery: false,
+            background_resend: false,
+            profile_status: String::new(),
+            announce_app_data: Vec::new(),
+            delivery_kick: false,
+        };
 
         handle_command(
             Clock::real(),
@@ -2642,27 +2708,16 @@ mod role_change_fanout_retry_tests {
                 new_role: Role::Admin.to_u8(),
             },
             &s.alice,
-            &[],
             &my_lxmf_dest,
-            &mut limiter,
-            &mut path_table,
-            &mut s.store,
             &NullTransport,
             &None,
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-            &mut ratchet_registry,
-            &mut s.reg,
             &PathfinderConfig::default(),
-            &mut pq_link_state,
-            &mut HashMap::new(),
-            &link_registry,
-            &mut HashMap::new(),
+            &mut state,
         )
         .await;
+
+        s.store = state.store;
+        s.reg = state.group_registry;
     }
 
     /// Главная рука. На дефектной редакции `outstanding_count()` = 0: смена
