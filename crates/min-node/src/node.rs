@@ -4060,11 +4060,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     begin_propagation_sync(
                         my_lxmf_dest.hash,
                         &config.propagation,
-                        &state.path_table,
-                        &mut state.store,
                         &transport,
                         &events_tx,
-                        &mut state.pending_sync_links,
+                        &mut state,
                     )
                     .await;
                     continue;
@@ -4780,12 +4778,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         let more = deliver_propagation_queue(
                             dest,
                             &recipient_pub,
-                            &mut state.store,
                             &transport,
-                            &mut state.pending_delivery_links,
                             in_flight,
                             &config.propagation,
                             &events_tx,
+                            &mut state,
                         )
                         .await;
                         if !more {
@@ -5749,10 +5746,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 outcome.destination_hash,
                                                 &recipient_pub,
                                                 &me,
-                                                &mut state.store,
                                                 &transport,
                                                 &events_tx,
-                                                &mut state.pending_links,
+                                                &mut state,
                                             ).await;
                                         }
                                     }
@@ -5914,12 +5910,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         let more = deliver_propagation_queue(
                                             outcome.destination_hash,
                                             &recipient_pub,
-                                            &mut state.store,
                                             &transport,
-                                            &mut state.pending_delivery_links,
                                             in_flight,
                                             &config.propagation,
                                             &events_tx,
+                                            &mut state,
                                         )
                                         .await;
                                         if more {
@@ -7445,12 +7440,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         {
                                             serve_sync_request(
                                                 *link_id, *request_id, req,
-                                                &state.link_registry,
-                                                &mut state.resource_links,
-                                                &mut state.store, &state.path_table, &transport,
+                                                &transport,
                                                 &propagation_gate,
-                                                &mut state.propagation_throttle,
                                                 clock.unix_secs_f64(),
+                                                &mut state,
                                             )
                                             .await;
                                         } else {
@@ -7467,9 +7460,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         ld_outcome.response.as_ref()
                                     {
                                         advance_sync_response(
-                                            *link_id, resp, &mut state.sync_links,
-                                            &state.link_registry, &transport,
-                                            &events_tx, clock,
+                                            *link_id, resp, &transport,
+                                            &events_tx, clock, &mut state,
                                         )
                                         .await;
                                     }
@@ -8552,8 +8544,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         });
                                         let req = crate::propagation_sync::SyncRequest::list(sl.my_dest);
                                         if send_sync_request(
-                                            link_id, &req, &state.link_registry,
-                                            &transport, clock, &mut state.sync_links,
+                                            link_id, &req, &transport, clock, &mut state,
                                         ).await {
                                             info!(
                                                 link_id = %hex::encode(link_id),
@@ -11779,11 +11770,12 @@ async fn resume_pending_send<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     recipient_pub: &PublicIdentity,
     me: &PrivateIdentity,
-    store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
+    state: &mut NodeLoopState,
 ) {
+    let store = &mut state.store;
+    let pending_links = &mut state.pending_links;
     let timestamp = clock.unix_secs_f64();
 
     let has_attach = waiter.image.is_some() || !waiter.files.is_empty();
@@ -12029,18 +12021,10 @@ fn delivery_in_flight_transient_ids(
 /// признаку `delivery_backlog` и добирает остаток тиком, не дожидаясь
 /// следующего announce адресата. Отсюда и второй вызывающий, кроме
 /// announce-арма.
-// Восьмой аргумент против семи разрешённых. Собирать их в структуру здесь
-// дороже, чем терпеть: три из восьми — `&mut` заимствования состояния
-// `node_loop`, и объединяющий тип пришлось бы параметризовать и транспортом,
-// и тремя временами жизни ради одного вызова с двух сайтов. Соседи по файлу
-// (`handlers.rs`, `sender.rs`) решают это тем же `allow`.
-#[allow(clippy::too_many_arguments)]
 async fn deliver_propagation_queue<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     recipient_pub: &min_identity::PublicIdentity,
-    store: &mut min_store::Store,
     transport: &T,
-    pending_delivery_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
     // Снимок обеих фаз, снятый ВЫЗЫВАЮЩИМ. Ссылку на `resource_links` сюда
     // передать нельзя: `ResourceLinkContext` не `Sync` (`Cell` внутри
     // `ProofEcho`), и удержанная через `.await` она делает весь `node_loop`
@@ -12049,7 +12033,10 @@ async fn deliver_propagation_queue<T: Transport>(
     mut in_flight: std::collections::HashSet<Vec<u8>>,
     propagation_cfg: &crate::config::PropagationConfig,
     events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
 ) -> bool {
+    let store = &mut state.store;
+    let pending_delivery_links = &mut state.pending_delivery_links;
     let cap = propagation_cfg.max_concurrent_deliveries;
     // `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: читаем не всю очередь, а
     // столько строк, сколько эта итерация вообще способна использовать:
@@ -12188,14 +12175,15 @@ fn propagation_app_data(
 async fn begin_propagation_sync<T: Transport>(
     my_dest: [u8; ADDRESS_LEN],
     propagation_cfg: &crate::config::PropagationConfig,
-    path_table: &PathTable,
-    // `&mut`, а не `&`: `Store` не `Sync`, и общая ссылка на него не `Send` —
-    // фьючер `node_loop`'а с такой ссылкой внутри не встал бы в `tokio::spawn`.
-    store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    pending_sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink>,
+    state: &mut NodeLoopState,
 ) {
+    let path_table = &state.path_table;
+    // `&mut`, а не `&`: `Store` не `Sync`, и общая ссылка на него не `Send` —
+    // фьючер `node_loop`'а с такой ссылкой внутри не встал бы в `tokio::spawn`.
+    let store = &mut state.store;
+    let pending_sync_links = &mut state.pending_sync_links;
     let no_node = |reason: &str| {
         emit(
             events_tx,
@@ -12259,14 +12247,13 @@ async fn begin_propagation_sync<T: Transport>(
 async fn send_sync_request<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     req: &crate::propagation_sync::SyncRequest,
-    link_registry: &crate::link_state::LinkRegistry,
     transport: &T,
     clock: Clock,
-    sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
+    state: &mut NodeLoopState,
 ) -> bool {
     let (Some(dk), Some(session)) = (
-        link_registry.derived_key(&link_id),
-        link_registry.get(&link_id),
+        state.link_registry.derived_key(&link_id),
+        state.link_registry.get(&link_id),
     ) else {
         return false;
     };
@@ -12279,12 +12266,12 @@ async fn send_sync_request<T: Transport>(
         Some(req.encode()),
     );
     transport.broadcast(pkt.to_bytes()).await;
-    if let Some(state) = sync_links.get_mut(&link_id) {
-        state.awaiting = request_id;
+    if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
+        sync_state.awaiting = request_id;
         // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: окно ожидания отсчитывается от ухода
         // запроса, а не от подъёма Link'а — иначе вторая фаза (тела) досталась
         // бы уже потраченным бюджетом первой.
-        state.awaiting_since = tokio::time::Instant::now();
+        sync_state.awaiting_since = tokio::time::Instant::now();
     }
     true
 }
@@ -12348,24 +12335,24 @@ fn authorize_sync_dest(
 /// хранимая запись удаляется по его proof'у — тем же delete-on-proof, что и у
 /// пуша (`P2-A.2`). Отдельной фазы `haves` (LXMF `:1450-1463`) поэтому нет:
 /// подтверждение уже есть на транспортном уровне.
-#[allow(clippy::too_many_arguments)]
 async fn serve_sync_request<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     request_id: [u8; min_packet::request::TRUNCATED_HASH_LEN],
     req: &min_packet::request::Request,
-    link_registry: &crate::link_state::LinkRegistry,
-    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
-    // `&mut` по той же причине, что у `begin_propagation_sync`: `&Store` не `Send`.
-    store: &mut min_store::Store,
-    path_table: &PathTable,
     transport: &T,
     gate: &crate::propagation::PropagationGate,
+    now: f64,
+    state: &mut NodeLoopState,
+) {
+    let link_registry = &state.link_registry;
+    let resource_links = &mut state.resource_links;
+    // `&mut` по той же причине, что у `begin_propagation_sync`: `&Store` не `Send`.
+    let store = &mut state.store;
+    let path_table = &state.path_table;
     // `SYNC-REJECTS-DO-NOT-FEED-THROTTLE`: `&mut`, потому что это плечо
     // счётчик не только читает, но и кормит — иначе единственный рычаг
     // частоты у оператора на `/get` не действует вовсе.
-    throttle: &mut crate::propagation::PropagationThrottle,
-    now: f64,
-) {
+    let throttle = &mut state.propagation_throttle;
     use crate::propagation_sync::{
         SyncEntry, SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, TRANSIENT_ID_LEN,
     };
@@ -12557,21 +12544,20 @@ async fn serve_sync_request<T: Transport>(
 async fn advance_sync_response<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     resp: &min_packet::request::Response,
-    sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
-    link_registry: &crate::link_state::LinkRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
     clock: Clock,
+    state: &mut NodeLoopState,
 ) {
     use crate::events::PropagationSyncStatus;
     use crate::propagation_sync::{
         SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, MAX_SYNC_ROUNDS,
     };
 
-    let Some(state) = sync_links.get(&link_id) else {
+    let Some(sync_state) = state.sync_links.get(&link_id) else {
         return;
     };
-    if resp.request_id != state.awaiting {
+    if resp.request_id != sync_state.awaiting {
         // Поздний ответ на прошлую фазу: без этой сверки он перезапустил бы
         // синк с начала (и так по кругу).
         tracing::debug!(
@@ -12580,7 +12566,7 @@ async fn advance_sync_response<T: Transport>(
         );
         return;
     }
-    let my_dest = state.my_dest;
+    let my_dest = sync_state.my_dest;
     let fail = |reason: String| NodeEvent::PropagationSyncState {
         status: PropagationSyncStatus::Failed { reason },
     };
@@ -12593,7 +12579,7 @@ async fn advance_sync_response<T: Transport>(
     let parsed = match decoded {
         Ok(p) => p,
         Err(reason) => {
-            sync_links.remove(&link_id);
+            state.sync_links.remove(&link_id);
             emit(events_tx, fail(reason));
             return;
         }
@@ -12607,7 +12593,7 @@ async fn advance_sync_response<T: Transport>(
             status = ?parsed.status,
             "PKT-F10d G1: нода отказала в синке"
         );
-        sync_links.remove(&link_id);
+        state.sync_links.remove(&link_id);
         emit(events_tx, fail(parsed.status.reason().to_string()));
         return;
     }
@@ -12619,7 +12605,7 @@ async fn advance_sync_response<T: Transport>(
             // поля «сколько осталось» на проводе нет (см. `MAX_SYNC_ROUNDS`).
             let page_was_full = parsed.entries.len() >= MAX_SYNC_IDS;
             let (want, is_continuation): (Vec<_>, bool) = {
-                let Some(state) = sync_links.get(&link_id) else {
+                let Some(sync_state) = state.sync_links.get(&link_id) else {
                     return;
                 };
                 (
@@ -12627,17 +12613,17 @@ async fn advance_sync_response<T: Transport>(
                         .entries
                         .iter()
                         .map(|e| e.transient_id)
-                        .filter(|tid| !state.requested.contains(tid))
+                        .filter(|tid| !sync_state.requested.contains(tid))
                         .take(MAX_SYNC_IDS)
                         .collect(),
-                    state.list_rounds > 0,
+                    sync_state.list_rounds > 0,
                 )
             };
             if want.is_empty() {
                 // Либо очередь пуста, либо нода повторила уже запрошенную
                 // страницу (старая нода не исключает летящее) — в обоих
                 // случаях просить нечего, и синк на этом закончен.
-                sync_links.remove(&link_id);
+                state.sync_links.remove(&link_id);
                 // Пустая страница-ПРОДОЛЖЕНИЕ — артефакт протокола, а не
                 // новость: она приходит ровно тогда, когда глубина очереди
                 // кратна потолку страницы, и «доступно 0» показалось бы в UI
@@ -12659,13 +12645,12 @@ async fn advance_sync_response<T: Transport>(
             }
             let wanted = want.len() as u32;
             let req = SyncRequest::want(my_dest, want);
-            if !send_sync_request(link_id, &req, link_registry, transport, clock, sync_links).await
-            {
-                sync_links.remove(&link_id);
+            if !send_sync_request(link_id, &req, transport, clock, state).await {
+                state.sync_links.remove(&link_id);
                 emit(events_tx, fail("Link исчез до запроса тел".into()));
                 return;
             }
-            if let Some(state) = sync_links.get_mut(&link_id) {
+            if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
                 // Запоминаем ровно то, что уехало на провод (`SyncRequest::want`
                 // режет по своему потолку сам), иначе клиент считал бы
                 // запрошенным то, чего не просил.
@@ -12677,8 +12662,8 @@ async fn advance_sync_response<T: Transport>(
                 // (`accepted`), без списка. Слепой сброс всей страницы против
                 // ноды, которая летящее не исключает, означал бы повторный
                 // запрос уже едущих тел. Не отданное уедет следующим синком.
-                state.requested.extend(req.want.iter().copied());
-                state.more_expected = page_was_full;
+                sync_state.requested.extend(req.want.iter().copied());
+                sync_state.more_expected = page_was_full;
             }
             info!(
                 available,
@@ -12709,12 +12694,12 @@ async fn advance_sync_response<T: Transport>(
             // что ждали LinkProof): синк скажет `Failed`, хотя уже приехавшие
             // тела останутся. Сколько именно передач может лететь
             // одновременно — ограничивает [`MAX_SYNC_ROUNDS`].
-            let (more, rounds) = match sync_links.get(&link_id) {
-                Some(state) => (state.more_expected, state.list_rounds),
+            let (more, rounds) = match state.sync_links.get(&link_id) {
+                Some(sync_state) => (sync_state.more_expected, sync_state.list_rounds),
                 None => return,
             };
             if !more {
-                sync_links.remove(&link_id);
+                state.sync_links.remove(&link_id);
                 return;
             }
             if rounds >= MAX_SYNC_ROUNDS {
@@ -12723,7 +12708,7 @@ async fn advance_sync_response<T: Transport>(
                     cap = MAX_SYNC_ROUNDS,
                     "PKT-F10d G1: потолок страниц одного синка — остаток заберёт следующий вызов"
                 );
-                sync_links.remove(&link_id);
+                state.sync_links.remove(&link_id);
                 return;
             }
             // Счёт страниц ведётся ЗДЕСЬ, где страница реально запрашивается, а
@@ -12731,13 +12716,12 @@ async fn advance_sync_response<T: Transport>(
             // по полю, которое нода заполняет сама: нода, отвечающая `op=Want`
             // и на список тоже, держала бы клиента в этом плече со счётчиком,
             // навсегда застрявшим на нуле, — и продолжение стало бы вечным.
-            if let Some(state) = sync_links.get_mut(&link_id) {
-                state.list_rounds = state.list_rounds.saturating_add(1);
+            if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
+                sync_state.list_rounds = sync_state.list_rounds.saturating_add(1);
             }
             let req = SyncRequest::list(my_dest);
-            if !send_sync_request(link_id, &req, link_registry, transport, clock, sync_links).await
-            {
-                sync_links.remove(&link_id);
+            if !send_sync_request(link_id, &req, transport, clock, state).await {
+                state.sync_links.remove(&link_id);
                 emit(
                     events_tx,
                     fail("Link исчез до запроса следующей страницы".into()),

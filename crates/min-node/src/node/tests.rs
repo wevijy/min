@@ -634,6 +634,59 @@ mod node_helper_tests {
     use crate::clock::Clock;
     use min_identity::ADDRESS_LEN;
 
+    /// `serve_sync_request`/`advance_sync_response` берут `state: &mut
+    /// NodeLoopState` целиком — минимум по образцу
+    /// `queue1_blocked_send_drops::scene_state`, поля этого модуля
+    /// параметризованы `my_dest`, остальное дефолт, каждый тест правит нужные
+    /// поля после конструирования.
+    fn sync_scene_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
+        super::NodeLoopState {
+            path_table: min_path::PathTable::new(),
+            group_registry: crate::group_session::GroupRegistry::new(),
+            store: min_store::Store::open_in_memory().unwrap(),
+            link_registry: crate::link_state::LinkRegistry::new(),
+            ratchet_registry: super::RatchetRegistry::new(my_dest),
+            resource_links: std::collections::HashMap::new(),
+            pending_links: std::collections::HashMap::new(),
+            pending_delivery_links: std::collections::HashMap::new(),
+            pending_sync_links: std::collections::HashMap::new(),
+            sync_links: std::collections::HashMap::new(),
+            pending_ratchet_links: std::collections::HashMap::new(),
+            pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
+            pending_path: std::collections::HashMap::new(),
+            pending_path_answers: std::collections::HashMap::new(),
+            relay: super::RelayState::<min_transport::TransportAddr>::new(my_dest),
+            announce_limiter: super::AnnounceRateLimiter::new(
+                9_600,
+                2.0,
+                std::time::Duration::from_secs(60),
+            ),
+            announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            path_answer_rl: super::IncomingPerSourceLimiter::new(),
+            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                usize::MAX,
+                u64::MAX,
+            ),
+            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            nonce_tracker: crate::nonce_cache::NonceTracker::new(),
+            tracked_uploads: std::collections::HashMap::new(),
+            bundle_pulls: std::collections::HashMap::new(),
+            bundle_served: std::collections::HashSet::new(),
+            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+            held_driven_at: tokio::time::Instant::now(),
+            blocked_sends: std::collections::HashMap::new(),
+            blocked_since: std::collections::HashMap::new(),
+            delivery_backlog: std::collections::HashSet::new(),
+            pending_secure_establish: std::collections::HashMap::new(),
+            pending_secure_send: std::collections::HashMap::new(),
+            background_delivery: false,
+            background_resend: false,
+            profile_status: String::new(),
+            announce_app_data: Vec::new(),
+            delivery_kick: false,
+        }
+    }
+
     #[test]
     fn ttl_deadline_none_never_expires() {
         assert_eq!(ttl_deadline(1_000, None), None);
@@ -2072,16 +2125,14 @@ mod node_helper_tests {
     /// заведённых на Link'е.
     #[tokio::test]
     async fn repeated_want_for_the_same_envelope_starts_one_transfer() {
-        use super::{serve_sync_request, ResourceLinkContext};
+        use super::serve_sync_request;
         use crate::config::PropagationConfig;
         use crate::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
         use crate::propagation::{PropagationGate, PropagationThrottle};
         use crate::propagation_sync::{SyncRequest, TRANSIENT_ID_LEN};
         use min_identity::{Destination, PrivateIdentity};
-        use min_path::PathTable;
         use min_store::known_dest::KnownDest;
         use min_transport::{Transport, TransportAddr, TransportEvent};
-        use std::collections::HashMap;
         use std::sync::{Arc, Mutex};
         use std::time::Instant;
         use zeroize::Zeroizing;
@@ -2114,7 +2165,7 @@ mod node_helper_tests {
         let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
             .unwrap()
             .hash;
-        let mut store = min_store::Store::open_in_memory().unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
         store
             .known_dest_upsert(&KnownDest {
                 dest_hash: bob_dest,
@@ -2148,11 +2199,7 @@ mod node_helper_tests {
             responder_lp_wire: None,
         });
 
-        let mut resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
-            HashMap::new();
-        let path_table = PathTable::new();
         let gate = PropagationGate::from_config(&PropagationConfig::default());
-        let mut throttle = PropagationThrottle::from_config(&PropagationConfig::default());
         let sent = Arc::new(Mutex::new(0usize));
         let transport = CaptureTransport {
             sent: Arc::clone(&sent),
@@ -2164,22 +2211,25 @@ mod node_helper_tests {
             data: Some(SyncRequest::want(bob_dest, vec![TID]).encode()),
         };
 
+        let mut state = sync_scene_state(bob_dest);
+        state.store = store;
+        state.link_registry = link_registry;
+        state.propagation_throttle =
+            PropagationThrottle::from_config(&PropagationConfig::default());
+
         for round in 1..=2 {
             serve_sync_request(
                 LINK_ID,
                 [0x02; min_packet::request::TRUNCATED_HASH_LEN],
                 &want,
-                &link_registry,
-                &mut resource_links,
-                &mut store,
-                &path_table,
                 &transport,
                 &gate,
-                &mut throttle,
                 1.0,
+                &mut state,
             )
             .await;
-            let in_flight = resource_links
+            let in_flight = state
+                .resource_links
                 .get(&LINK_ID)
                 .map(|c| c.delivery_in_flight_ids().count())
                 .unwrap_or(0);
@@ -2276,20 +2326,22 @@ mod node_helper_tests {
         );
 
         let transport = CountingTransport(std::sync::atomic::AtomicUsize::new(0));
+        let mut node_state = sync_scene_state(my_dest);
+        node_state.link_registry = link_registry;
+        node_state.sync_links = sync_links;
         let mut answers = 0usize;
-        while let Some(state) = sync_links.get(&link_id) {
+        while let Some(sync_state) = node_state.sync_links.get(&link_id) {
             let resp = min_packet::request::Response {
-                request_id: state.awaiting,
+                request_id: sync_state.awaiting,
                 response: Some(SyncResponse::accepted(0).encode()),
             };
             advance_sync_response(
                 link_id,
                 &resp,
-                &mut sync_links,
-                &link_registry,
                 &transport,
                 &None,
                 Clock::default(),
+                &mut node_state,
             )
             .await;
             answers += 1;
