@@ -465,15 +465,15 @@ fn handshake_rtt_secs(lr_sent: tokio::time::Instant) -> f64 {
 /// Responder сюда не заходит намеренно: он получает RTT из входящего LRRTT
 /// (`handlers.rs`, арм `LRRTT_CONTEXT`), измерить его сам он не может.
 async fn note_and_send_link_rtt<T: Transport>(
-    link_registry: &mut link_state::LinkRegistry,
     transport: &T,
     link_id: [u8; 16],
     rtt_secs: f64,
+    state: &mut NodeLoopState,
 ) {
-    if !link_registry.note_rtt(&link_id, rtt_secs) {
+    if !state.link_registry.note_rtt(&link_id, rtt_secs) {
         return;
     }
-    let Some(dk) = link_registry.derived_key(&link_id) else {
+    let Some(dk) = state.link_registry.derived_key(&link_id) else {
         return;
     };
     let pkt = link_state::build_lrrtt_packet(link_id, &dk, rtt_secs);
@@ -2930,14 +2930,15 @@ fn note_relay_hop_limit(events_tx: &Option<EventSink>, from: TransportAddr, kind
 }
 
 async fn relay_packet<T: Transport>(
-    relay: &mut RelayState<TransportAddr>,
     transport: &T,
     events_tx: &Option<EventSink>,
     from: TransportAddr,
     packet: &IncomingPacket,
-    path_table: &PathTable,
     now: std::time::Instant,
+    state: &mut NodeLoopState,
 ) {
+    let relay = &mut state.relay;
+    let path_table = &state.path_table;
     match packet {
         IncomingPacket::Announce(a) => {
             // ANNOUNCE-A6 (SEC-ANNOUNCE-RELAY-PREVERIFY):
@@ -4348,21 +4349,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         _ = blocked_pull_tick.tick(),
             if blocked_send_needs_pull(&state.blocked_sends, &state.bundle_pulls) => {
             drive_blocked_sends(
-                &mut state.blocked_sends,
                 &me,
-                &mut state.bundle_pulls,
-                &state.path_table,
-                &mut state.store,
                 &transport,
                 &events_tx,
                 clock.unix_ms_i64(),
-                &mut state.blocked_since,
                 tokio::time::Instant::now(),
-                Some(&mut MetaResourcePush::new(
-                    &state.ratchet_registry,
-                    &state.link_registry,
-                    &mut state.resource_links,
-                )),
+                &mut state,
             )
             .await;
         }
@@ -4920,18 +4912,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     >= HELD_INBOUND_DRIVE_INTERVAL
             {
                 state.held_driven_at = now;
+                let background_delivery = state.background_delivery;
                 drive_held_inbound(
                     clock,
-                    &mut state.awaiting_sender_bundle,
-                    &me, &state.path_table, &mut state.store, &transport,
-                    &events_tx, &mut state.group_registry,
-                    &mut state.blocked_sends, &mut state.bundle_pulls,
-                    state.background_delivery, now,
-                    Some(&mut MetaResourcePush::new(
-                        &state.ratchet_registry,
-                        &state.link_registry,
-                        &mut state.resource_links,
-                    )),
+                    &me,
+                    &transport,
+                    &events_tx,
+                    background_delivery,
+                    now,
+                    &mut state,
                 )
                 .await;
             }
@@ -5689,13 +5678,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     }
                     if config.transport.mode != TransportMode::Off {
                         relay_packet(
-                            &mut state.relay,
                             &transport,
                             &events_tx,
                             from,
                             &packet,
-                            &state.path_table,
                             clock.now(),
+                            &mut state,
                         )
                         .await;
                     }
@@ -6451,15 +6439,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     resume_send_after_bundle(
                                                         peer,
                                                         &me,
-                                                        &mut state.ratchet_registry,
                                                         &transport,
-                                                        &mut state.pending_ratchet_links,
-                                                        &mut state.bundle_pulls,
-                                                        &mut state.pending_secure_send,
-                                                        &mut state.pending_secure_establish,
                                                         &events_tx,
-                                                        &mut state.store,
-                                                        &state.path_table,
+                                                        &mut state,
                                                     )
                                                     .await;
                                                     // S4: часть Б — В ФОНЕ, ПОКА
@@ -6723,21 +6705,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // сообщение от каждого
                                                     // нового собеседника
                                                     // терялось бы навсегда.
+                                                    let wires =
+                                                        state.awaiting_sender_bundle.take(&peer);
+                                                    let background_delivery =
+                                                        state.background_delivery;
                                                     replay_held_inbound(
-                                                        clock, peer,
-                                                        state.awaiting_sender_bundle
-                                                            .take(&peer),
-                                                        &me, &state.path_table,
-                                                        &mut state.store, &transport,
+                                                        clock,
+                                                        peer,
+                                                        wires,
+                                                        &me,
+                                                        &transport,
                                                         &events_tx,
-                                                        &mut state.group_registry,
-                                                        &mut state.blocked_sends,
-                                                        state.background_delivery,
-                                                        Some(&mut MetaResourcePush::new(
-                                                            &state.ratchet_registry,
-                                                            &state.link_registry,
-                                                            &mut state.resource_links,
-                                                        )),
+                                                        background_delivery,
+                                                        &mut state,
                                                     )
                                                     .await;
                                                 }
@@ -8085,10 +8065,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // создания записи вышло бы окно
                                         // ожидания, а не RTT.
                                         note_and_send_link_rtt(
-                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             handshake_rtt_secs(prl.last_lr_sent),
+                                            &mut state,
                                         )
                                         .await;
                                         // `PKT-F12-mtu-policy`: та же
@@ -8257,10 +8237,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // записи, он же момент отправки LR)
                                         // и есть начало handshake'а.
                                         note_and_send_link_rtt(
-                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             handshake_rtt_secs(pl.created_at),
+                                            &mut state,
                                         )
                                         .await;
                                         emit(&events_tx,
@@ -8430,10 +8410,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // ретрансмита LR нет, начало
                                         // handshake'а = `created_at`.
                                         note_and_send_link_rtt(
-                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             handshake_rtt_secs(dl.created_at),
+                                            &mut state,
                                         )
                                         .await;
                                         emit(&events_tx,
@@ -8526,10 +8506,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             },
                                         );
                                         note_and_send_link_rtt(
-                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             handshake_rtt_secs(sl.created_at),
+                                            &mut state,
                                         )
                                         .await;
                                         emit(&events_tx,
@@ -8673,10 +8653,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // поэтому от `created_at` вышло бы
                                         // время ожидания, а не RTT.
                                         note_and_send_link_rtt(
-                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             handshake_rtt_secs(last_lr_sent),
+                                            &mut state,
                                         )
                                         .await;
                                         emit(&events_tx,
@@ -8897,10 +8877,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     // копией механизма на мёртвой ветке.
                                     if let Some(rtt) = rtt {
                                         note_and_send_link_rtt(
-                                            &mut state.link_registry,
                                             &transport,
                                             link_id,
                                             rtt,
+                                            &mut state,
                                         )
                                         .await;
                                     }
@@ -9497,37 +9477,33 @@ async fn begin_secure_establish<T: Transport>(
 async fn resume_send_after_bundle<T: Transport>(
     peer: [u8; ADDRESS_LEN],
     me: &PrivateIdentity,
-    ratchet_registry: &mut RatchetRegistry,
     transport: &T,
-    pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
-    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
-    pending_secure_send: &mut HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
-    pending_secure_establish: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     events_tx: &Option<EventSink>,
-    store: &mut min_store::Store,
-    path_table: &PathTable,
+    state: &mut NodeLoopState,
 ) {
     // Ждущим считается и явная команда `EstablishSecureSession` (A5): у неё
     // нет ни сообщения в RAM-очереди, ни строки в outbox'е, но сессию просили
     // поднять — и просьба переживает подтяжку бандла.
-    let explicit = pending_secure_establish.remove(&peer).is_some();
+    let explicit = state.pending_secure_establish.remove(&peer).is_some();
     let waiting = explicit
-        || pending_secure_send
+        || state
+            .pending_secure_send
             .get(&peer)
             .is_some_and(|q| !q.is_empty())
-        || store.outbox_has_unacked(peer).unwrap_or(false);
+        || state.store.outbox_has_unacked(peer).unwrap_or(false);
     if !waiting {
         return;
     }
-    if ratchet_registry.is_established(&peer)
-        || pending_ratchet_links
+    if state.ratchet_registry.is_established(&peer)
+        || state
+            .pending_ratchet_links
             .values()
             .any(|p| p.peer_dest_hash == peer)
     {
         return;
     }
     let now = tokio::time::Instant::now();
-    if let Some(queue) = pending_secure_send.get_mut(&peer) {
+    if let Some(queue) = state.pending_secure_send.get_mut(&peer) {
         for item in queue.iter_mut() {
             item.enqueued_at = now;
         }
@@ -9539,13 +9515,13 @@ async fn resume_send_after_bundle<T: Transport>(
     begin_secure_establish(
         peer,
         me,
-        ratchet_registry,
+        &mut state.ratchet_registry,
         transport,
-        pending_ratchet_links,
-        bundle_pulls,
+        &mut state.pending_ratchet_links,
+        &mut state.bundle_pulls,
         events_tx,
-        store,
-        path_table,
+        &mut state.store,
+        &state.path_table,
         true,
     )
     .await;
@@ -13425,16 +13401,25 @@ async fn replay_held_inbound<T: Transport>(
     peer: [u8; ADDRESS_LEN],
     wires: Vec<Vec<u8>>,
     me: &PrivateIdentity,
-    path_table: &PathTable,
-    store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    group_registry: &mut crate::group_session::GroupRegistry,
-    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     background_delivery: bool,
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
-    mut push: Option<&mut MetaResourcePush<'_>>,
+    state: &mut NodeLoopState,
 ) {
+    let path_table = &state.path_table;
+    let store = &mut state.store;
+    let group_registry = &mut state.group_registry;
+    let blocked_sends = &mut state.blocked_sends;
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
+    // Собран здесь, а не принят параметром: `MetaResourcePush` — чистое view
+    // без своего состояния (три `&`/`&mut` в `state`), и сборка из ТЕХ ЖЕ
+    // полей `state` конфликтует с `&mut state` на вызывающей стороне
+    // (E0502), тогда как поле-дизъюнктный реборрow внутри функции — нет.
+    let mut push = MetaResourcePush::new(
+        &state.ratchet_registry,
+        &state.link_registry,
+        &mut state.resource_links,
+    );
     // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь забрана из ОЗУ — снимаем и
     // зеркало. Здесь, а не у двух вызывающих: `take` и снятие зеркала обязаны
     // ходить парой, а сайтов `take` два.
@@ -13485,7 +13470,7 @@ async fn replay_held_inbound<T: Transport>(
             group_registry,
             &lxmf,
             blocked_sends,
-            push.as_deref_mut(),
+            Some(&mut push),
         )
         .await;
         if !consumed {
@@ -13518,27 +13503,23 @@ async fn replay_held_inbound<T: Transport>(
 #[allow(clippy::too_many_arguments)]
 async fn drive_held_inbound<T: Transport>(
     clock: Clock,
-    held: &mut crate::held_inbound::HeldInbound,
     me: &PrivateIdentity,
-    path_table: &PathTable,
-    store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    group_registry: &mut crate::group_session::GroupRegistry,
-    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
-    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     background_delivery: bool,
     now: tokio::time::Instant,
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
-    mut push: Option<&mut MetaResourcePush<'_>>,
+    state: &mut NodeLoopState,
 ) {
     // Срок годности — первым: разбирать то, что уже никого не дождётся, смысла
     // нет, а слот освободить надо.
-    for (peer, dropped) in held.expire(now, crate::held_inbound::HELD_INBOUND_TTL) {
+    for (peer, dropped) in state
+        .awaiting_sender_bundle
+        .expire(now, crate::held_inbound::HELD_INBOUND_TTL)
+    {
         if let Some(sink) = events_tx {
             sink.note_held_inbound_expired(dropped);
         }
-        if let Err(e) = store.held_inbound_clear_sender(&peer) {
+        if let Err(e) = state.store.held_inbound_clear_sender(&peer) {
             warn!(
                 source = %hex::encode(peer),
                 error = %e,
@@ -13551,36 +13532,36 @@ async fn drive_held_inbound<T: Transport>(
             "A5-HOLD: визитка отправителя так и не приехала — придержанное ПОТЕРЯНО"
         );
     }
-    for peer in held.senders() {
-        match pq_readiness(&peer, path_table, store) {
+    // `senders()`/`expire()` отдают ВЛАДЕЮЩИЙ `Vec` — заём `state` живёт только
+    // на время самого вызова, а не через весь цикл (иначе `&mut state` в теле
+    // конфликтовал бы с ним же, как у `MetaResourcePush` выше).
+    for peer in state.awaiting_sender_bundle.senders() {
+        match pq_readiness(&peer, &state.path_table, &state.store) {
             PqReadiness::Bound(_) => {
+                let wires = state.awaiting_sender_bundle.take(&peer);
                 replay_held_inbound(
                     clock,
                     peer,
-                    held.take(&peer),
+                    wires,
                     me,
-                    path_table,
-                    store,
                     transport,
                     events_tx,
-                    group_registry,
-                    blocked_sends,
                     background_delivery,
-                    push.as_deref_mut(),
+                    state,
                 )
                 .await;
             }
             PqReadiness::NeedsBundle(core_pub) => {
                 // Входящее письмо: нужна подпись отправителя, а не его пре-ключ
                 // (`BUNDLE-B-LAZY-PULL`) — намерение отмечаем как `ToVerify`.
-                let noted = note_prekey_intent(store, peer, PullIntent::ToVerify);
+                let noted = note_prekey_intent(&state.store, peer, PullIntent::ToVerify);
                 initiate_bundle_pull(
                     peer,
                     core_pub,
                     PqBundleWant::Verify,
                     noted,
                     transport,
-                    bundle_pulls,
+                    &mut state.bundle_pulls,
                     events_tx,
                 )
                 .await;
@@ -13687,33 +13668,39 @@ fn blocked_send_needs_pull(
 /// осталась прежней.
 #[allow(clippy::too_many_arguments)]
 async fn drive_blocked_sends<T: Transport>(
-    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: выпуск придержанных идёт
     // через `send_opportunistic`, а та подписывает фрагменты нарезки.
     me: &PrivateIdentity,
-    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
-    path_table: &PathTable,
-    // `&mut`, а не `&`: `Store` не `Sync` (см. `begin_propagation_sync`).
-    store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
     // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: стенные часы для зеркала. Двигатель
     // своих не имел — TTL он меряет монотонным `now: Instant`, а метку в
     // спуле надо переживать процесс, то есть она обязана быть стенной.
     now_ms: i64,
+    now: tokio::time::Instant,
+    state: &mut NodeLoopState,
+) {
+    let blocked_sends = &mut state.blocked_sends;
     // `A5-OPPORTUNISTIC-HOLD-LIMITS`: когда по каждому адресату впервые
     // придержали. Ведётся ЗДЕСЬ, потому что это единственное место, которому
     // видно всё множество ключей разом: постановка в очередь живёт в
     // `send_opportunistic`, у неё карты времён нет и протаскивать её через
     // четыре десятка вызовов не за что.
-    blocked_since: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
-    now: tokio::time::Instant,
+    let blocked_since = &mut state.blocked_since;
+    let bundle_pulls = &mut state.bundle_pulls;
+    let path_table = &state.path_table;
+    let store = &mut state.store;
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: выпуск придержанной
     // меты — тот же `send_opportunistic`, значит и Resource-путь ему доступен
-    // ровно там же. Замер живой сцены (`opportunistic_released=1`) говорит,
-    // что Welcome выпускается именно этим тиком, а не армом бандла.
-    mut push: Option<&mut MetaResourcePush<'_>>,
-) {
+    // ровно там же. Собран здесь, а не принят параметром — та же причина, что
+    // у `replay_held_inbound`: `MetaResourcePush` — чистое view без своего
+    // состояния, а сборка из полей `state` конфликтовала бы с `&mut state`
+    // на вызывающей стороне (E0502).
+    let mut push = MetaResourcePush::new(
+        &state.ratchet_registry,
+        &state.link_registry,
+        &mut state.resource_links,
+    );
     // Метки заводим до обхода, снимаем — после: ключ, ушедший из очереди на
     // этом же проходе, не должен оставить за собой вечную метку.
     for peer in blocked_sends.keys() {
@@ -13797,7 +13784,7 @@ async fn drive_blocked_sends<T: Transport>(
                             events_tx,
                             store,
                             now_ms,
-                            push.as_deref_mut(),
+                            Some(&mut push),
                         )
                         .await;
                     }

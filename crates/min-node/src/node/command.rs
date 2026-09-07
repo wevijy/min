@@ -11,6 +11,7 @@ use super::*;
 /// заводим/дополняем `PendingResolve` в `pending_path` (Phase 3d: несколько
 /// waiter'ов на один dest), ждём AnnounceReceived (resume) или исчерпание
 /// retry'ев (Failed{NoPath}).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_command<T: Transport>(
     clock: Clock,
     cmd: NodeCommand,
@@ -458,7 +459,7 @@ pub(super) async fn handle_command<T: Transport>(
                 target_ts_f64,
                 Some(new_content),
                 me,
-                &mut state.path_table,
+                &state.path_table,
                 &mut state.store,
                 transport,
                 events_tx,
@@ -477,7 +478,7 @@ pub(super) async fn handle_command<T: Transport>(
                 target_ts_f64,
                 None,
                 me,
-                &mut state.path_table,
+                &state.path_table,
                 &mut state.store,
                 transport,
                 events_tx,
@@ -599,7 +600,7 @@ pub(super) async fn handle_command<T: Transport>(
                 &mut state.bundle_pulls,
                 events_tx,
                 &mut state.store,
-                &mut state.path_table,
+                &state.path_table,
                 true,
             )
             .await;
@@ -1944,7 +1945,7 @@ pub(super) async fn handle_command<T: Transport>(
                 /* blocked = */ true,
                 me,
                 &mut state.group_registry,
-                &mut state.path_table,
+                &state.path_table,
                 transport,
                 &mut state.store,
                 events_tx,
@@ -1969,7 +1970,7 @@ pub(super) async fn handle_command<T: Transport>(
                 /* blocked = */ false,
                 me,
                 &mut state.group_registry,
-                &mut state.path_table,
+                &state.path_table,
                 transport,
                 &mut state.store,
                 events_tx,
@@ -2652,7 +2653,7 @@ mod role_change_fanout_retry_tests {
             &mut s.store,
             min_store::Store::open_in_memory().expect("placeholder store"),
         );
-        let group_registry = std::mem::replace(&mut s.reg, GroupRegistry::new());
+        let group_registry = std::mem::take(&mut s.reg);
 
         let mut state = NodeLoopState {
             path_table: PathTable::new(),

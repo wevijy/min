@@ -77,6 +77,64 @@ mod queue1_blocked_send_drops {
         )
     }
 
+    /// `drive_blocked_sends` берёт `state: &mut NodeLoopState` целиком —
+    /// свежий минимум по образцу `promote_bob_to_admin` (`command.rs`), с
+    /// пятью полями этого модуля параметризованными, остальными — дефолт.
+    fn scene_state(
+        blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+        bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], super::BundlePull>,
+        path_table: PathTable,
+        store: min_store::Store,
+        blocked_since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+    ) -> super::NodeLoopState {
+        let my_dest = test_me().public().hash();
+        super::NodeLoopState {
+            path_table,
+            group_registry: crate::group_session::GroupRegistry::new(),
+            store,
+            link_registry: crate::link_state::LinkRegistry::new(),
+            ratchet_registry: super::RatchetRegistry::new(my_dest),
+            resource_links: HashMap::new(),
+            pending_links: HashMap::new(),
+            pending_delivery_links: HashMap::new(),
+            pending_sync_links: HashMap::new(),
+            sync_links: HashMap::new(),
+            pending_ratchet_links: HashMap::new(),
+            pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
+            pending_path: HashMap::new(),
+            pending_path_answers: HashMap::new(),
+            relay: super::RelayState::<TransportAddr>::new(my_dest),
+            announce_limiter: super::AnnounceRateLimiter::new(
+                9_600,
+                2.0,
+                std::time::Duration::from_secs(60),
+            ),
+            announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            path_answer_rl: super::IncomingPerSourceLimiter::new(),
+            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                usize::MAX,
+                u64::MAX,
+            ),
+            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            nonce_tracker: crate::nonce_cache::NonceTracker::new(),
+            tracked_uploads: HashMap::new(),
+            bundle_pulls,
+            bundle_served: std::collections::HashSet::new(),
+            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+            held_driven_at: tokio::time::Instant::now(),
+            blocked_sends,
+            blocked_since,
+            delivery_backlog: std::collections::HashSet::new(),
+            pending_secure_establish: HashMap::new(),
+            pending_secure_send: HashMap::new(),
+            background_delivery: false,
+            background_resend: false,
+            profile_status: String::new(),
+            announce_app_data: Vec::new(),
+            delivery_kick: false,
+        }
+    }
+
     /// Девятая отправка исчезала неотличимо от восьмой: тот же `debug!`, тот
     /// же `held`, тот же `false`. Контрольная рука здесь обязательна — без
     /// проверки, что ВОСЬМАЯ ещё `Held`, счётчик, считающий вообще всё, был бы
@@ -260,24 +318,20 @@ mod queue1_blocked_send_drops {
         // Пустые таблица путей и store ⇒ `PqReadiness::Unknown`: о пире не
         // известно ничего, держать нечего.
         let path_table = PathTable::new();
-        let mut store = min_store::Store::open_in_memory().unwrap();
-        let mut bundle_pulls = HashMap::new();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let bundle_pulls = HashMap::new();
+        let mut state = scene_state(blocked, bundle_pulls, path_table, store, HashMap::new());
         drive_blocked_sends(
-            &mut blocked,
             test_me(),
-            &mut bundle_pulls,
-            &path_table,
-            &mut store,
             &t,
             &events_tx,
             0,
-            &mut HashMap::new(),
             tokio::time::Instant::now(),
-            None,
+            &mut state,
         )
         .await;
 
-        assert!(blocked.is_empty(), "очередь обязана быть снята");
+        assert!(state.blocked_sends.is_empty(), "очередь обязана быть снята");
         let m = metrics.snapshot();
         assert_eq!(
             m.opportunistic_dropped_no_path, 3,
@@ -374,24 +428,20 @@ mod queue1_blocked_send_drops {
         blocked.insert(dest, Vec::new());
 
         let path_table = PathTable::new();
-        let mut store = min_store::Store::open_in_memory().unwrap();
-        let mut bundle_pulls = HashMap::new();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let bundle_pulls = HashMap::new();
+        let mut state = scene_state(blocked, bundle_pulls, path_table, store, HashMap::new());
         drive_blocked_sends(
-            &mut blocked,
             test_me(),
-            &mut bundle_pulls,
-            &path_table,
-            &mut store,
             &NullTransport,
             &events_tx,
             0,
-            &mut HashMap::new(),
             tokio::time::Instant::now(),
-            None,
+            &mut state,
         )
         .await;
 
-        assert!(blocked.is_empty());
+        assert!(state.blocked_sends.is_empty());
         assert_eq!(metrics.snapshot().opportunistic_dropped_no_path, 0);
     }
 
@@ -441,9 +491,10 @@ mod queue1_blocked_send_drops {
             },
             peer.clone(),
         );
-        let mut store = min_store::Store::open_in_memory().unwrap();
-        let mut bundle_pulls = HashMap::new();
-        let mut since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> = HashMap::new();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let bundle_pulls = HashMap::new();
+        let since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> = HashMap::new();
+        let mut state = scene_state(blocked, bundle_pulls, path_table, store, since);
         let t0 = tokio::time::Instant::now();
         use super::BLOCKED_SEND_TTL;
         use std::time::Duration;
@@ -451,22 +502,9 @@ mod queue1_blocked_send_drops {
         // Первый проход датирует очередь; последний перед сроком — контрольная
         // рука, без неё «снято по сроку» неотличимо от «снято любым проходом».
         for at in [t0, t0 + BLOCKED_SEND_TTL - Duration::from_secs(1)] {
-            drive_blocked_sends(
-                &mut blocked,
-                test_me(),
-                &mut bundle_pulls,
-                &path_table,
-                &mut store,
-                &t,
-                &events_tx,
-                0,
-                &mut since,
-                at,
-                None,
-            )
-            .await;
+            drive_blocked_sends(test_me(), &t, &events_tx, 0, at, &mut state).await;
             assert_eq!(
-                blocked.get(&dest).map(Vec::len),
+                state.blocked_sends.get(&dest).map(Vec::len),
                 Some(3),
                 "до срока годности очередь обязана лежать на месте"
             );
@@ -474,20 +512,18 @@ mod queue1_blocked_send_drops {
         }
 
         drive_blocked_sends(
-            &mut blocked,
             test_me(),
-            &mut bundle_pulls,
-            &path_table,
-            &mut store,
             &t,
             &events_tx,
             0,
-            &mut since,
             t0 + BLOCKED_SEND_TTL,
-            None,
+            &mut state,
         )
         .await;
-        assert!(blocked.is_empty(), "по сроку годности очередь снята");
+        assert!(
+            state.blocked_sends.is_empty(),
+            "по сроку годности очередь снята"
+        );
         assert_eq!(
             metrics.snapshot().opportunistic_dropped_expired,
             3,
@@ -498,7 +534,10 @@ mod queue1_blocked_send_drops {
             0,
             "причина не должна утечь в счётчик потери пути: это разные болезни"
         );
-        assert!(since.is_empty(), "метка не переживает очередь");
+        assert!(
+            state.blocked_since.is_empty(),
+            "метка не переживает очередь"
+        );
     }
 
     // ---- `QUEUE-3`: потолки быстрой очереди 1-1 (единственная карта узла,
