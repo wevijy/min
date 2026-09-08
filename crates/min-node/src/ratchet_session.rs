@@ -416,7 +416,21 @@ impl RatchetRegistry {
             hs_exhausted: 0,
         }
     }
+}
 
+/// **ТОЛЬКО** placeholder для `mem::take` (`node_loop` Group A collapse,
+/// `crates/min-node/src/node.rs`) — временно вынуть `RatchetRegistry` из
+/// `NodeLoopState`-поля, отдать owned-значение в spawn_blocking и сразу
+/// положить обратно. Placeholder никогда не читается, поэтому нулевой
+/// `my_dest_hash` безвреден — `RatchetRegistry::new` не делает I/O, дёшево
+/// в отличие от `Store::default()` (там дороже — см. min-store).
+impl Default for RatchetRegistry {
+    fn default() -> Self {
+        Self::new([0u8; ADDRESS_LEN])
+    }
+}
+
+impl RatchetRegistry {
     /// SIM-1 S1b: инъекция источника времени (node_loop, после конструкции).
     pub fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;

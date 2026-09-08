@@ -688,6 +688,25 @@ impl Store {
     }
 }
 
+/// **ТОЛЬКО** placeholder для `mem::take` (`node_loop` Group A collapse,
+/// `crates/min-node/src/node.rs`): временно вынуть `Store` из
+/// `NodeLoopState`-поля, отдать owned-значение в spawn_blocking и сразу
+/// положить обратно. Значение placeholder'а никогда не читается — поэтому
+/// голое `Connection::open_in_memory()` БЕЗ `configure_in_memory`/`migrate`:
+/// прогон миграций синхронно на executor-потоке ради выброшенного значения
+/// нарушал бы правило «не блокировать асинхронный рантайм» (`open_in_memory()`
+/// как раз их прогоняет — см. выше).
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            conn: Connection::open_in_memory()
+                .expect("in-memory sqlite connection не может упасть"),
+            dek: None,
+            locked: false,
+        }
+    }
+}
+
 /// FT-net4 bug-2/7: sealed inbound spool — буфер входящих, пришедших пока DEK
 /// залочен (app в фоне). Хранит непрозрачные sealed-байты (шифрование
 /// seal-to-self на слое node, identity-pubkey) ⇒ методы НЕ трогают `seal_col`/

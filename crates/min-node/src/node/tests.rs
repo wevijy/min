@@ -3014,17 +3014,12 @@ mod node_helper_tests {
     /// `outbox_by_msg_hash` — путь входящего delivery-ACK'а.
     #[tokio::test]
     async fn queued_before_first_session_row_is_visible_to_peer_return() {
-        use super::{
-            handle_send_lxmf_secure_routed, DeliveryPolicy, PendingSecureSend, SendRequest,
-        };
+        use super::{handle_send_lxmf_secure_routed, DeliveryPolicy, SendRequest};
         use crate::clock::Clock;
-        use crate::link_state::LinkRegistry;
         use crate::ratchet_session::RatchetRegistry;
         use min_identity::{Destination, PrivateIdentity};
-        use min_path::PathTable;
         use min_store::Store;
         use min_transport::{Transport, TransportAddr, TransportEvent};
-        use std::collections::HashMap;
 
         struct SilentTransport;
         impl Transport for SilentTransport {
@@ -3053,15 +3048,10 @@ mod node_helper_tests {
 
         let store = Store::open_in_memory().unwrap();
         let registry = RatchetRegistry::new(alice_dest);
-        let link_registry = LinkRegistry::new();
-        // Пустая path-table ⇒ путь к B не известен: ветка «enqueue + PathRequest»,
-        // то есть адресата в сети не было ни разу.
-        let path_table = PathTable::new();
-        let mut pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> =
-            HashMap::new();
-        let mut pending_ratchet_links = HashMap::new();
-        let mut bundle_pulls = HashMap::new();
-        let mut pending_secure_establish = HashMap::new();
+        // `sync_scene_state`: path_table/link_registry/pending_* уже пустые
+        // по умолчанию — именно то, что этот тест строил руками (адресата в
+        // сети не было ни разу ⇒ ветка «enqueue + PathRequest»).
+        let mut state = sync_scene_state(alice_dest);
         let delivery = DeliveryPolicy::from_config(&crate::config::OutboxConfig::default());
 
         let content = b"pinned before the first session".to_vec();
@@ -3080,21 +3070,15 @@ mod node_helper_tests {
             &me,
             store,
             registry,
-            &link_registry,
             &SilentTransport,
             &None,
-            &mut pending_secure_send,
-            &mut pending_ratchet_links,
-            &mut bundle_pulls,
-            &mut pending_secure_establish,
-            &path_table,
             delivery,
-            &mut HashMap::new(),
+            &mut state,
         )
         .await;
 
         assert_eq!(
-            pending_secure_send.get(&bob_dest).map(|q| q.len()),
+            state.pending_secure_send.get(&bob_dest).map(|q| q.len()),
             Some(1),
             "сообщение встало в RAM-очередь (сессии нет)"
         );
@@ -3666,6 +3650,58 @@ mod delivery_tick_establish_tests {
             .hash
     }
 
+    /// `delivery_tick` берёт `state: &mut NodeLoopState` целиком — минимум по
+    /// образцу `node_helper_tests::sync_scene_state`: пусто везде, кроме
+    /// `ratchet_registry` (нужен `my_dest`); нужные поля правит вызывающий
+    /// после конструирования.
+    fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
+        super::NodeLoopState {
+            path_table: min_path::PathTable::new(),
+            group_registry: crate::group_session::GroupRegistry::new(),
+            store: min_store::Store::open_in_memory().unwrap(),
+            link_registry: LinkRegistry::new(),
+            ratchet_registry: RatchetRegistry::new(my_dest),
+            resource_links: std::collections::HashMap::new(),
+            pending_links: std::collections::HashMap::new(),
+            pending_delivery_links: std::collections::HashMap::new(),
+            pending_sync_links: std::collections::HashMap::new(),
+            sync_links: std::collections::HashMap::new(),
+            pending_ratchet_links: std::collections::HashMap::new(),
+            pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
+            pending_path: std::collections::HashMap::new(),
+            pending_path_answers: std::collections::HashMap::new(),
+            relay: super::RelayState::<TransportAddr>::new(my_dest),
+            announce_limiter: super::AnnounceRateLimiter::new(
+                9_600,
+                2.0,
+                std::time::Duration::from_secs(60),
+            ),
+            announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            path_answer_rl: super::IncomingPerSourceLimiter::new(),
+            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                usize::MAX,
+                u64::MAX,
+            ),
+            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            nonce_tracker: crate::nonce_cache::NonceTracker::new(),
+            tracked_uploads: std::collections::HashMap::new(),
+            bundle_pulls: std::collections::HashMap::new(),
+            bundle_served: std::collections::HashSet::new(),
+            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+            held_driven_at: tokio::time::Instant::now(),
+            blocked_sends: std::collections::HashMap::new(),
+            blocked_since: std::collections::HashMap::new(),
+            delivery_backlog: std::collections::HashSet::new(),
+            pending_secure_establish: std::collections::HashMap::new(),
+            pending_secure_send: std::collections::HashMap::new(),
+            background_delivery: false,
+            background_resend: false,
+            profile_status: String::new(),
+            announce_app_data: Vec::new(),
+            delivery_kick: false,
+        }
+    }
+
     /// `due` = дедлайн ACK'а в прошлом; `!due` = подтверждения ещё ждём.
     /// Сессии с пиром нет ни в том, ни в другом случае.
     async fn needs_establish_for(due: bool) -> Vec<[u8; ADDRESS_LEN]> {
@@ -3684,6 +3720,7 @@ mod delivery_tick_establish_tests {
             .unwrap());
 
         let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
+        let mut state = minimal_state(my_dest);
         let (_store, _registry, needs) = delivery_tick(
             clock,
             DeliveryPolicy::from_config(&crate::config::OutboxConfig::default()),
@@ -3691,14 +3728,10 @@ mod delivery_tick_establish_tests {
             &me,
             store,
             RatchetRegistry::new(my_dest),
-            &LinkRegistry::new(),
             &SilentTransport,
             &Some(EventSink::test(etx)),
-            &mut std::collections::HashMap::new(),
-            &min_path::PathTable::new(),
             &crate::config::PropagationConfig::default(),
-            &mut std::collections::HashMap::new(),
-            &std::collections::HashMap::new(),
+            &mut state,
         )
         .await;
         needs
@@ -3820,7 +3853,7 @@ mod delivery_tick_establish_tests {
             ..Default::default()
         };
 
-        let mut uploads: std::collections::HashMap<
+        let uploads: std::collections::HashMap<
             [u8; min_packet::LINK_ID_LEN],
             super::PendingResourceLink,
         > = std::collections::HashMap::new();
@@ -3844,6 +3877,10 @@ mod delivery_tick_establish_tests {
             );
         }
         let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
+        let mut state = minimal_state(my_dest);
+        state.path_table = path_table;
+        state.pending_links = uploads;
+        state.tracked_uploads = tracked;
         let (_store, _registry, _needs) = delivery_tick(
             clock,
             DeliveryPolicy::from_config(&crate::config::OutboxConfig {
@@ -3854,17 +3891,13 @@ mod delivery_tick_establish_tests {
             &me,
             store,
             RatchetRegistry::new(my_dest),
-            &LinkRegistry::new(),
             &SilentTransport,
             &Some(EventSink::test(etx)),
-            &mut std::collections::HashMap::new(),
-            &path_table,
             &propagation_cfg,
-            &mut uploads,
-            &tracked,
+            &mut state,
         )
         .await;
-        uploads.len()
+        state.pending_links.len()
     }
 
     /// `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: конверт уже уехал на ноду, и
@@ -4109,6 +4142,57 @@ mod queue_rebuild_refuses_multi_file {
         }
     }
 
+    /// `handle_send_lxmf_secure_routed` берёт `state: &mut NodeLoopState`
+    /// целиком — минимум по образцу `node_helper_tests::sync_scene_state`:
+    /// пусто везде, кроме `ratchet_registry` (нужен `my_dest`).
+    fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> NodeLoopState {
+        NodeLoopState {
+            path_table: PathTable::new(),
+            group_registry: crate::group_session::GroupRegistry::new(),
+            store: min_store::Store::open_in_memory().unwrap(),
+            link_registry: LinkRegistry::new(),
+            ratchet_registry: RatchetRegistry::new(my_dest),
+            resource_links: HashMap::new(),
+            pending_links: HashMap::new(),
+            pending_delivery_links: HashMap::new(),
+            pending_sync_links: HashMap::new(),
+            sync_links: HashMap::new(),
+            pending_ratchet_links: HashMap::new(),
+            pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
+            pending_path: HashMap::new(),
+            pending_path_answers: HashMap::new(),
+            relay: RelayState::<TransportAddr>::new(my_dest),
+            announce_limiter: AnnounceRateLimiter::new(
+                9_600,
+                2.0,
+                std::time::Duration::from_secs(60),
+            ),
+            announce_per_source_rl: IncomingPerSourceLimiter::new(),
+            path_answer_rl: IncomingPerSourceLimiter::new(),
+            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                usize::MAX,
+                u64::MAX,
+            ),
+            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            nonce_tracker: crate::nonce_cache::NonceTracker::new(),
+            tracked_uploads: HashMap::new(),
+            bundle_pulls: HashMap::new(),
+            bundle_served: std::collections::HashSet::new(),
+            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+            held_driven_at: tokio::time::Instant::now(),
+            blocked_sends: HashMap::new(),
+            blocked_since: HashMap::new(),
+            delivery_backlog: std::collections::HashSet::new(),
+            pending_secure_establish: HashMap::new(),
+            pending_secure_send: HashMap::new(),
+            background_delivery: false,
+            background_resend: false,
+            profile_status: String::new(),
+            announce_app_data: Vec::new(),
+            delivery_kick: false,
+        }
+    }
+
     /// Отправить сообщение с `files` и вернуть `(строк в outbox, последний
     /// статус отправки)`.
     async fn send_with_files(files: Vec<(String, Vec<u8>)>) -> (usize, Option<SendStatus>) {
@@ -4122,6 +4206,7 @@ mod queue_rebuild_refuses_multi_file {
             .hash;
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let store = Store::open_in_memory().unwrap();
+        let mut state = minimal_state(my_dest);
         let (store, _registry) = handle_send_lxmf_secure_routed(
             Clock::real(),
             SendRequest {
@@ -4137,16 +4222,10 @@ mod queue_rebuild_refuses_multi_file {
             &me,
             store,
             RatchetRegistry::new(my_dest),
-            &LinkRegistry::new(),
             &SilentTransport,
             &Some(EventSink::test(tx)),
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-            &PathTable::new(),
             DeliveryPolicy::from_config(&crate::config::OutboxConfig::default()),
-            &mut HashMap::new(),
+            &mut state,
         )
         .await;
         let mut last = None;

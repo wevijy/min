@@ -4127,9 +4127,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             files,
                         },
                         &me,
-                        state.store,
-                        state.ratchet_registry,
-                        &state.link_registry,
+                        std::mem::take(&mut state.store),
+                        std::mem::take(&mut state.ratchet_registry),
                         &transport,
                         &events_tx,
                         // Explicit P1a-путь outbox-строки не заводит
@@ -4138,7 +4137,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         None,
                         None,
                         delivery_policy,
-                        &mut state.resource_links,
+                        &mut state,
                     )
                     .await;
                     state.store = st;
@@ -4193,18 +4192,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             files,
                         },
                         &me,
-                        state.store,
-                        state.ratchet_registry,
-                        &state.link_registry,
+                        std::mem::take(&mut state.store),
+                        std::mem::take(&mut state.ratchet_registry),
                         &transport,
                         &events_tx,
-                        &mut state.pending_secure_send,
-                        &mut state.pending_ratchet_links,
-                        &mut state.bundle_pulls,
-                        &mut state.pending_secure_establish,
-                        &state.path_table,
                         delivery_policy,
-                        &mut state.resource_links,
+                        &mut state,
                     )
                     .await;
                     state.store = st;
@@ -5308,10 +5301,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // должен) ⇒ отдельный проход по неподтверждённым.
             let (st, reg, needs_establish) = delivery_tick(
                 clock, delivery_policy, state.background_resend, &me,
-                state.store, state.ratchet_registry, &state.link_registry,
-                &transport, &events_tx, &mut state.resource_links,
-                &state.path_table, &config.propagation, &mut state.pending_links,
-                &state.tracked_uploads,
+                std::mem::take(&mut state.store),
+                std::mem::take(&mut state.ratchet_registry),
+                &transport, &events_tx, &config.propagation, &mut state,
             )
             .await;
             state.store = st;
@@ -5390,15 +5382,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 files: item.files,
                             },
                             &me,
-                            state.store,
-                            state.ratchet_registry,
-                            &state.link_registry,
+                            std::mem::take(&mut state.store),
+                            std::mem::take(&mut state.ratchet_registry),
                             &transport,
                             &events_tx,
                             Some(item.outbox_id),
                             Some(item.wire_ts),
                             delivery_policy,
-                            &mut state.resource_links,
+                            &mut state,
                         )
                         .await;
                         state.store = st;
@@ -5488,10 +5479,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 state.delivery_kick = false;
                 let (st, reg, _needs) = delivery_tick(
                     clock, delivery_policy, state.background_resend, &me,
-                    state.store, state.ratchet_registry, &state.link_registry,
-                    &transport, &events_tx, &mut state.resource_links,
-                    &state.path_table, &config.propagation,
-                    &mut state.pending_links, &state.tracked_uploads,
+                    std::mem::take(&mut state.store),
+                    std::mem::take(&mut state.ratchet_registry),
+                    &transport, &events_tx, &config.propagation, &mut state,
                 )
                 .await;
                 state.store = st;
@@ -9658,21 +9648,25 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     clock: Clock,
     req: SendRequest,
     me: &PrivateIdentity,
+    // `store`/`registry` остаются owned-параметрами (не полем `state`):
+    // spawn_blocking внутри требует owned-значения (Store не Sync), и вызывающий
+    // всегда достаёт их через `mem::take(&mut state.X)` перед вызовом — тот же
+    // OPT-2-followup идиом, что и раньше, просто источник теперь struct-поле.
     mut store: min_store::Store,
     mut registry: RatchetRegistry,
-    link_registry: &LinkRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
-    pending_secure_send: &mut HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
-    pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
-    bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
-    pending_secure_establish: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
-    path_table: &PathTable,
     delivery: DeliveryPolicy,
-    // `PKT-F12-mtu-policy`: проброс до `handle_send_secure` — длинное тело
-    // уезжает Resource'ом, его состояние живёт в этой карте.
-    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    state: &mut NodeLoopState,
 ) -> (min_store::Store, RatchetRegistry) {
+    // `link_registry`/`resource_links` тут не читаются: единственная цепочка,
+    // которой они были нужны (`handle_send_secure`), теперь принимает `state`
+    // целиком и достаёт их сама.
+    let pending_secure_send = &mut state.pending_secure_send;
+    let pending_ratchet_links = &mut state.pending_ratchet_links;
+    let bundle_pulls = &mut state.bundle_pulls;
+    let pending_secure_establish = &mut state.pending_secure_establish;
+    let path_table = &state.path_table;
     let SendRequest {
         send_id,
         recipient_hash,
@@ -9845,13 +9839,12 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             me,
             store,
             registry,
-            link_registry,
             transport,
             events_tx,
             Some(outbox_id),
             Some(wire_ts),
             delivery,
-            resource_links,
+            state,
         )
         .await;
     }
@@ -9996,23 +9989,10 @@ async fn delivery_tick<T: Transport>(
     me: &PrivateIdentity,
     mut store: min_store::Store,
     mut registry: RatchetRegistry,
-    link_registry: &LinkRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
-    // `PKT-F12-mtu-policy`: проброс до `handle_send_secure` (длинное тело
-    // повторяется тем же Resource-путём).
-    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
-    // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: всё, что нужно офлайн-плечу.
-    // `pending_uploads` тут не только приёмник новой заливки, но и признак
-    // «заливка по этой строке уже в полёте» — отдельного флага заводить не
-    // пришлось, состояние и так живёт ровно в этой карте.
-    path_table: &PathTable,
     propagation_cfg: &crate::config::PropagationConfig,
-    pending_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
-    // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: заливки, чей транспорт уже
-    // закончился, а прикладной вердикт ноды ещё не пришёл. Третье состояние
-    // «передача идёт», и единственная карта, которая его помнит.
-    tracked_uploads: &HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
+    state: &mut NodeLoopState,
 ) -> (min_store::Store, RatchetRegistry, Vec<[u8; ADDRESS_LEN]>) {
     let mut needs_establish: Vec<[u8; ADDRESS_LEN]> = Vec::new();
     let now_ms = clock.unix_ms_i64();
@@ -10033,6 +10013,22 @@ async fn delivery_tick<T: Transport>(
         return (store, registry, needs_establish);
     }
     for row in due {
+        // Переснимаются на КАЖДОЙ итерации, а не один раз до цикла: заём,
+        // взятый до цикла и живущий дольше одной итерации, конфликтовал бы с
+        // передачей `state` целиком ниже (`reencrypt_and_send_queued`) —
+        // NLL считает такой заём живым по всему циклу через обратное ребро.
+        let link_registry = &state.link_registry;
+        let resource_links = &mut state.resource_links;
+        let path_table = &state.path_table;
+        // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: всё, что нужно офлайн-плечу.
+        // `pending_uploads` тут не только приёмник новой заливки, но и признак
+        // «заливка по этой строке уже в полёте» — отдельного флага заводить не
+        // пришлось, состояние и так живёт ровно в этой карте.
+        let pending_uploads = &mut state.pending_links;
+        // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: заливки, чей транспорт уже
+        // закончился, а прикладной вердикт ноды ещё не пришёл. Третье состояние
+        // «передача идёт», и единственная карта, которая его помнит.
+        let tracked_uploads = &state.tracked_uploads;
         if delivery.queue_expired(row.created_at_ms, now_ms) {
             if let Err(e) = store.outbox_mark_dead(row.id, DELIVERY_EXPIRED_REASON) {
                 warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: mark_dead сорвался");
@@ -10231,16 +10227,7 @@ async fn delivery_tick<T: Transport>(
             !store.is_locked() && registry.is_established(&row.dest_hash) && !resource_in_flight;
         if can_reencrypt {
             let (st, reg) = reencrypt_and_send_queued(
-                clock,
-                delivery,
-                row.id,
-                me,
-                store,
-                registry,
-                link_registry,
-                transport,
-                events_tx,
-                resource_links,
+                clock, delivery, row.id, me, store, registry, transport, events_tx, state,
             )
             .await;
             store = st;
@@ -10369,12 +10356,9 @@ async fn reencrypt_and_send_queued<T: Transport>(
     me: &PrivateIdentity,
     store: min_store::Store,
     registry: RatchetRegistry,
-    link_registry: &LinkRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
-    // `PKT-F12-mtu-policy`: повтор длинного тела уезжает тем же Resource-путём,
-    // что и первая попытка — перешифровав, а не переслав сохранённый кадр.
-    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    state: &mut NodeLoopState,
 ) -> (min_store::Store, RatchetRegistry) {
     let Some(msg) = load_queued_message(&store, outbox_id) else {
         return (store, registry);
@@ -10394,13 +10378,12 @@ async fn reencrypt_and_send_queued<T: Transport>(
         me,
         store,
         registry,
-        link_registry,
         transport,
         events_tx,
         Some(outbox_id),
         Some(msg.wire_ts),
         delivery,
-        resource_links,
+        state,
     )
     .await
 }
@@ -10890,7 +10873,6 @@ async fn handle_send_secure<T: Transport>(
     me: &PrivateIdentity,
     mut store: min_store::Store,
     mut registry: RatchetRegistry,
-    link_registry: &LinkRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
     // MSGR-DELIVERY: строка очереди, которую эта отправка обслуживает.
@@ -10901,11 +10883,10 @@ async fn handle_send_secure<T: Transport>(
     // `None` ⇒ взять текущее время (explicit-путь без очереди).
     wire_ts: Option<f64>,
     delivery: DeliveryPolicy,
-    // `PKT-F12-mtu-policy`: Resource-контексты живого node_loop'а. Нужны,
-    // когда тело не влезло в single-packet: длинное сообщение едет Resource'ом
-    // поверх того же secure-Link'а, а его состояние живёт здесь.
-    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    state: &mut NodeLoopState,
 ) -> (min_store::Store, RatchetRegistry) {
+    let link_registry = &state.link_registry;
+    let resource_links = &mut state.resource_links;
     let SendRequest {
         send_id,
         recipient_hash,
