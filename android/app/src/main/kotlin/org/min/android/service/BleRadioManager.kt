@@ -139,6 +139,29 @@ internal enum class BleWriteDisposition {
 internal fun preparedWriteDisposition(preparedWrite: Boolean): BleWriteDisposition =
     if (preparedWrite) BleWriteDisposition.REJECT_UNSUPPORTED else BleWriteDisposition.PROCESS
 
+/** `BLE-IDENTITY-CHAR-MTU`: что делать со связью после провала MTU-негоциации. */
+internal enum class MtuFailureDisposition {
+    /** `mtu` всё ещё несёт `idLen` байт в READ-ответе — продолжаем как обычно. */
+    PROCEED,
+
+    /** Identity-char гарантированно обрежется на этом MTU — доводить связь до
+     *  `discoverServices()`/`readCharacteristic()` бессмысленно, тратит два
+     *  round-trip'а на исход, который уже известен здесь. */
+    DISCONNECT,
+}
+
+/**
+ * `BLE-IDENTITY-CHAR-MTU`: исход уже известен в `onMtuChanged`, а не через
+ * два колбэка на обрезанном `onCharacteristicRead` — считаем его здесь и
+ * прямой функцией, а не только логом, чтобы поведение было проверяемо тестом.
+ */
+internal fun mtuFailureDisposition(mtu: Int, idLen: Int): MtuFailureDisposition =
+    if (BleRadioManager.maxReadPayload(mtu) < idLen) {
+        MtuFailureDisposition.DISCONNECT
+    } else {
+        MtuFailureDisposition.PROCEED
+    }
+
 /**
  * Регистрация пира в карте маршрутизации исходящего ПОСЛЕ того, как FSM
  * признала соединение `Authed`. Вынесена отдельной функцией по тому же
@@ -948,23 +971,26 @@ class BleRadioManager(
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 pendingMtu[gatt.device.address] = mtu.coerceIn(MIN_MTU, MAX_MTU)
-            } else {
-                // MTU-негоциация провалилась — работаем на дефолтном MTU,
-                // bogus-значение не кэшируем.
-                Timber.w("BLE central: MTU negotiation failed status=%d", status)
-                // BLE-IDENTITY-CHAR-MTU: на дефолтных 23 Б в READ-ответ влезает
-                // MIN_MTU-1 = 22 Б, а адрес с 2026-08 занимает 24 ⇒ Identity-char
-                // приедет обрезанным и хендшейк умрёт проверкой длины. Раньше
-                // 16 Б влезали всегда, поэтому кода на этот случай нет. Пишем
-                // предупреждение здесь: иначе на железе виден только молчаливый
-                // дисконнект, а причина — на два колбэка раньше.
-                if (maxReadPayload(MIN_MTU) < ID_LEN) {
-                    Timber.w(
-                        "BLE central: дефолтный MTU %d несёт %d Б в READ, а адрес занимает %d — " +
-                            "Identity-char обрежется, хендшейк не пройдёт",
-                        MIN_MTU, maxReadPayload(MIN_MTU), ID_LEN,
-                    )
-                }
+                gatt.discoverServices()
+                return
+            }
+            // MTU-негоциация провалилась — работаем на дефолтном MTU,
+            // bogus-значение не кэшируем.
+            Timber.w("BLE central: MTU negotiation failed status=%d", status)
+            // BLE-IDENTITY-CHAR-MTU: на дефолтных 23 Б в READ-ответ влезает
+            // MIN_MTU-1 = 22 Б, а адрес с 2026-08 занимает 24 ⇒ Identity-char
+            // приедет обрезанным и хендшейк всё равно умрёт проверкой длины —
+            // исход уже известен здесь, отключаемся сразу вместо того, чтобы
+            // тратить discoverServices()+readCharacteristic() на связь, у
+            // которой нет шанса дойти до Authed.
+            if (mtuFailureDisposition(MIN_MTU, ID_LEN) == MtuFailureDisposition.DISCONNECT) {
+                Timber.w(
+                    "BLE central: дефолтный MTU %d несёт %d Б в READ, а адрес занимает %d — " +
+                        "Identity-char обрежется, отключаемся не дожидаясь хендшейка",
+                    MIN_MTU, maxReadPayload(MIN_MTU), ID_LEN,
+                )
+                runCatching { gatt.disconnect() }
+                return
             }
             gatt.discoverServices()
         }

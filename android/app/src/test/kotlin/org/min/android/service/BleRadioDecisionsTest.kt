@@ -188,6 +188,52 @@ class BleRadioDecisionsTest {
         )
     }
 
+    // ---- BLE-IDENTITY-CHAR-MTU ----
+
+    /**
+     * Контрфакт: тело [mtuFailureDisposition] возвращало `PROCEED`
+     * безусловно (до-фиксовое поведение — `onMtuChanged` падал в
+     * `discoverServices()` независимо от исхода) — рука краснела на первом
+     * ассерте.
+     */
+    @Test
+    fun a_doomed_mtu_after_failed_negotiation_disconnects_instead_of_probing() {
+        assertEquals(
+            "22 Б в READ-ответ не несут 24-байтовый адрес — доигрывать некуда",
+            MtuFailureDisposition.DISCONNECT,
+            mtuFailureDisposition(mtu = 23, idLen = 24),
+        )
+        assertEquals(
+            "MTU с запасом — продолжаем как обычно",
+            MtuFailureDisposition.PROCEED,
+            mtuFailureDisposition(mtu = 185, idLen = 24),
+        )
+    }
+
+    /** Граница: `maxReadPayload(mtu) == idLen` — ровно влезает, ещё не DISCONNECT. */
+    @Test
+    fun mtu_failure_disposition_flips_exactly_where_the_payload_stops_fitting() {
+        assertEquals(
+            "mtu=24 -> payload=23 < idLen=24, ещё обрежется",
+            MtuFailureDisposition.DISCONNECT,
+            mtuFailureDisposition(mtu = 24, idLen = 24),
+        )
+        assertEquals(
+            "mtu=25 -> payload=24 == idLen=24, влезает впритык",
+            MtuFailureDisposition.PROCEED,
+            mtuFailureDisposition(mtu = 25, idLen = 24),
+        )
+    }
+
+    /** Сегодняшние прод-константы реально доходят до DISCONNECT, не гипотетический вход. */
+    @Test
+    fun the_shipped_default_mtu_is_doomed_for_the_shipped_address_width() {
+        assertEquals(
+            MtuFailureDisposition.DISCONNECT,
+            mtuFailureDisposition(BleRadioManager.MIN_MTU, BleRadioManager.ID_LEN),
+        )
+    }
+
     // ---- BLE-PEER-DISCONNECT-UNAUTHENTICATED / -SERVER-DEVICE-MAP-CROSS-PEER-EVICTION / -MTU-MAPS-NEVER-EVICTED ----
 
     private class ServerMaps {
