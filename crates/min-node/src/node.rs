@@ -873,6 +873,20 @@ fn accept_welcome(
     }
 }
 
+/// Узкий срез `NodeLoopState`, которого хватает [`handle_incoming_group_meta_pushing`]
+/// и [`dispatch_group_meta_fields`]. Не `NodeLoopState` целиком: их зовут ещё
+/// и 17 прямых тестовых сайтов [`handle_incoming_group_meta`] — у них нет и не
+/// может быть остальных ~30 полей `NodeLoopState` (`link_registry`,
+/// `ratchet_registry`, `resource_links`, `relay`, ...), поэтому обёртка
+/// собирает `GroupMetaCtx` из СВОИХ параметров, а `node_loop`-сайты — из
+/// `state.X` тем же полe-дизъюнктным реборrow'ом, что уже несёт `MetaResourcePush`.
+pub(crate) struct GroupMetaCtx<'a> {
+    store: &'a mut min_store::Store,
+    path_table: &'a PathTable,
+    group_registry: &'a mut crate::group_session::GroupRegistry,
+    blocked_sends: &'a mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+}
+
 /// GROUP-FS F4: dispatcher для incoming MLS-related meta-LXMF
 /// (`min:kp_req`/`min:kp_resp`/`min:mls_welcome`). Вызывается **перед**
 /// [`emit_lxmf_or_apply_receipt`]. Если хотя бы одно из трёх полей
@@ -910,19 +924,13 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
     blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
 ) -> bool {
-    handle_incoming_group_meta_pushing(
-        clock,
-        tx,
+    let mut ctx = GroupMetaCtx {
         store,
-        me,
-        transport,
         path_table,
         group_registry,
-        lxmf,
         blocked_sends,
-        None,
-    )
-    .await
+    };
+    handle_incoming_group_meta_pushing(clock, tx, me, transport, lxmf, &mut ctx, None).await
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: тот же обработчик, но с
@@ -930,22 +938,17 @@ pub async fn handle_incoming_group_meta<T: Transport>(
 /// байт-в-байт прежней намеренно: её зовут напрямую два десятка тестовых
 /// сайтов, и у них Link'ов нет по построению — там `None` не «забыли», а
 /// единственный истинный ответ.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
     clock: Clock,
     tx: &Option<EventSink>,
-    store: &mut min_store::Store,
     me: &PrivateIdentity,
     transport: &T,
-    path_table: &PathTable,
-    group_registry: &mut crate::group_session::GroupRegistry,
     lxmf: &crate::events::LxmfOutcome,
-    // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
-    blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    ctx: &mut GroupMetaCtx<'_>,
     mut push: Option<&mut MetaResourcePush<'_>>,
 ) -> bool {
     if let Some(frag) = lxmf.group_meta_frag.as_ref() {
-        let Some(reassembled) = group_registry.record_fragment(lxmf.source_hash, frag) else {
+        let Some(reassembled) = ctx.group_registry.record_fragment(lxmf.source_hash, frag) else {
             // Фрагмент учтён (либо отвергнут по DoS/рассинхрон-гейту в
             // `record_fragment`) — в обоих случаях нарезка не наш обычный
             // dispatcher, событие поглощено без побочных эффектов.
@@ -960,7 +963,8 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
             );
             return true;
         };
-        let Some(sender_pub) = path_table
+        let Some(sender_pub) = ctx
+            .path_table
             .get(&lxmf.source_hash)
             .map(|e| e.public_identity.clone())
         else {
@@ -983,50 +987,34 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
         return dispatch_group_meta_fields(
             clock,
             tx,
-            store,
             me,
             transport,
-            path_table,
-            group_registry,
             &inner,
-            blocked_sends,
+            ctx,
             push.as_deref_mut(),
         )
         .await;
     }
-    dispatch_group_meta_fields(
-        clock,
-        tx,
-        store,
-        me,
-        transport,
-        path_table,
-        group_registry,
-        lxmf,
-        blocked_sends,
-        push,
-    )
-    .await
+    dispatch_group_meta_fields(clock, tx, me, transport, lxmf, ctx, push).await
 }
 
 /// Тело прежнего `handle_incoming_group_meta` — диспетчер по уже точно
 /// НЕфрагментированному (либо только что пересобранному из фрагментов)
 /// `LxmfOutcome`. См. вызывающую тонкую обёртку выше.
-#[allow(clippy::too_many_arguments)]
 async fn dispatch_group_meta_fields<T: Transport>(
     clock: Clock,
     tx: &Option<EventSink>,
-    store: &mut min_store::Store,
     me: &PrivateIdentity,
     transport: &T,
-    path_table: &PathTable,
-    group_registry: &mut crate::group_session::GroupRegistry,
     lxmf: &crate::events::LxmfOutcome,
-    // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
-    blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    ctx: &mut GroupMetaCtx<'_>,
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
     mut push: Option<&mut MetaResourcePush<'_>>,
 ) -> bool {
+    let store = &mut *ctx.store;
+    let path_table = ctx.path_table;
+    let group_registry = &mut *ctx.group_registry;
+    let blocked_sends = &mut *ctx.blocked_sends;
     // Только meta-msg (content/title пустые) обрабатываем как group-meta.
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if !is_meta {
@@ -7016,13 +7004,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             let consumed = handle_incoming_group_meta_pushing(
                                                 clock,
                                                 &events_tx,
-                                                &mut state.store,
                                                 &me,
                                                 &transport,
-                                                &state.path_table,
-                                                &mut state.group_registry,
                                                 &lxmf,
-                                                &mut state.blocked_sends,
+                                                &mut GroupMetaCtx {
+                                                    store: &mut state.store,
+                                                    path_table: &state.path_table,
+                                                    group_registry: &mut state.group_registry,
+                                                    blocked_sends: &mut state.blocked_sends,
+                                                },
                                                 Some(&mut MetaResourcePush::new(
                                                     &state.ratchet_registry,
                                                     &state.link_registry,
@@ -7583,13 +7573,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     let consumed = handle_incoming_group_meta_pushing(
                                         clock,
                                         &events_tx,
-                                        &mut state.store,
                                         &me,
                                         &transport,
-                                        &state.path_table,
-                                        &mut state.group_registry,
                                         &lxmf,
-                                        &mut state.blocked_sends,
+                                        &mut GroupMetaCtx {
+                                            store: &mut state.store,
+                                            path_table: &state.path_table,
+                                            group_registry: &mut state.group_registry,
+                                            blocked_sends: &mut state.blocked_sends,
+                                        },
                                         Some(&mut MetaResourcePush::new(
                                             &state.ratchet_registry,
                                             &state.link_registry,
@@ -12833,13 +12825,15 @@ async fn ingest_secure_app_body<T: Transport>(
     let consumed = handle_incoming_group_meta_pushing(
         clock,
         events_tx,
-        store,
         me,
         transport,
-        path_table,
-        group_registry,
         &lxmf,
-        blocked_sends,
+        &mut GroupMetaCtx {
+            store: &mut *store,
+            path_table,
+            group_registry: &mut *group_registry,
+            blocked_sends: &mut *blocked_sends,
+        },
         Some(&mut push),
     )
     .await;
@@ -13434,13 +13428,15 @@ async fn replay_held_inbound<T: Transport>(
         let consumed = handle_incoming_group_meta_pushing(
             clock,
             events_tx,
-            store,
             me,
             transport,
-            path_table,
-            group_registry,
             &lxmf,
-            blocked_sends,
+            &mut GroupMetaCtx {
+                store: &mut *store,
+                path_table,
+                group_registry: &mut *group_registry,
+                blocked_sends: &mut *blocked_sends,
+            },
             Some(&mut push),
         )
         .await;

@@ -1942,17 +1942,9 @@ pub(super) async fn handle_command<T: Transport>(
                 member_dest_hash,
                 /* blocked = */ true,
                 me,
-                &mut state.group_registry,
-                &state.path_table,
                 transport,
-                &mut state.store,
                 events_tx,
-                &mut state.blocked_sends,
-                Some(&mut MetaResourcePush::new(
-                    &state.ratchet_registry,
-                    &state.link_registry,
-                    &mut state.resource_links,
-                )),
+                state,
             )
             .await;
         }
@@ -1967,17 +1959,9 @@ pub(super) async fn handle_command<T: Transport>(
                 member_dest_hash,
                 /* blocked = */ false,
                 me,
-                &mut state.group_registry,
-                &state.path_table,
                 transport,
-                &mut state.store,
                 events_tx,
-                &mut state.blocked_sends,
-                Some(&mut MetaResourcePush::new(
-                    &state.ratchet_registry,
-                    &state.link_registry,
-                    &mut state.resource_links,
-                )),
+                state,
             )
             .await;
         }
@@ -2250,16 +2234,19 @@ async fn dispatch_member_block<T: Transport>(
     member_dest_hash: [u8; ADDRESS_LEN],
     blocked: bool,
     me: &PrivateIdentity,
-    group_registry: &mut crate::group_session::GroupRegistry,
-    path_table: &PathTable,
     transport: &T,
-    store: &mut min_store::Store,
     events_tx: &Option<EventSink>,
-    // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
-    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
-    mut push: Option<&mut MetaResourcePush<'_>>,
+    state: &mut NodeLoopState,
 ) {
+    let group_registry = &mut state.group_registry;
+    let path_table = &state.path_table;
+    let store = &mut state.store;
+    let blocked_sends = &mut state.blocked_sends;
+    let mut push = MetaResourcePush::new(
+        &state.ratchet_registry,
+        &state.link_registry,
+        &mut state.resource_links,
+    );
     let actor_dest = lxmf_dest_hash_of(&me.public());
     let actor_identity = me.public().hash();
     // S6c: единый ts для self-apply и fan-out ⇒ узлы сходятся к идентичному
@@ -2343,7 +2330,7 @@ async fn dispatch_member_block<T: Transport>(
             events_tx,
             store,
             clock.unix_ms_i64(),
-            push.as_deref_mut(),
+            Some(&mut push),
         )
         .await;
         tracing::debug!(
