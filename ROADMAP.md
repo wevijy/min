@@ -110,14 +110,16 @@ other people. This is the milestone that gates publication.*
     not arrive, the only remedy is repeating the whole request.
   - **`PKT-F13`** — `min-channel` is byte-exact against the reference and
     wired to nothing.
-  - **`GROUP-WIRE-RESOURCE-CUT`** — group text longer than ~63 bytes leaves as
-    one oversized packet.
   - **`PROP-PEER-SYNC-ABSENT`** — propagation nodes neither peer nor sync, so
     a message uploaded to node A cannot be fetched by a recipient who talks to
     node B. Blocked on a metadata-privacy decision, not on code.
 
   `PKT-F3`, `PKT-F17` and `PKT-F1b` were listed here until 2026-08-24 and are
   closed — the adaptive-window constants came alive with `PKT-F3`.
+  `GROUP-WIRE-RESOURCE-CUT` was listed here until 2026-09-08 and is closed —
+  group text past the single-packet ceiling now leaves segmented (or, once a
+  Link is already up, over a Resource transfer), the same fix that landed for
+  oversized group metadata.
 - **AutoInterface interop** — `IFACE-AUTO-SINGLE-INTERFACE-ONLY` (only one
   interface is ever carried) and
   `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` (the gates that drop such a frame drop
