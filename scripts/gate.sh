@@ -214,7 +214,9 @@ android_gate() {
     fi
   fi
   ( cd "$TREE/android" && step "gradle assemble+test+lint" \
-      ./gradlew --quiet assembleDebug testDebugUnitTest lintDebug )
+      ./gradlew --quiet assembleDebug testDebugUnitTest lintDebug ) &&
+    step "compose register ceiling" \
+      python3 "$TREE/scripts/check-compose-registers.py"
 }
 
 case "$MODE" in
