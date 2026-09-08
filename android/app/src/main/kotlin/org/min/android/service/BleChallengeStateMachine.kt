@@ -3,6 +3,7 @@ package org.min.android.service
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import org.min.android.AddressWidth
+import uniffi.min_ffi.BleEphemeralSignature
 import uniffi.min_ffi.BleIdentityBinding
 
 /**
@@ -68,12 +69,15 @@ import uniffi.min_ffi.BleIdentityBinding
  */
 class BleChallengeStateMachine(
     /**
-     * sign callback: (nonce) → 64B sig подписью СВОЕЙ identity. Throws на
-     * FFI-ошибке. Общий для обеих ролей: central подписывает встречный nonce
-     * peripheral'а тем же способом, каким peripheral подписывает nonce
-     * central'а — сторона не влияет на то, ЧТО подписывается.
+     * `BLE-IDENTITY-CHAR-WORLD-READABLE` плечо (б): (nonce) → одноразовые
+     * (ed_pub, x25519_pub, sig) над этим nonce. Throws на FFI-ошибке. Общий
+     * для обеих ролей: central подписывает встречный nonce peripheral'а тем
+     * же способом, каким peripheral подписывает nonce central'а — сторона не
+     * влияет на то, ЧТО подписывается. Одним вызовом, а не sign+pubkeys
+     * раздельно: пара ключей рождается и умирает внутри FFI-вызова, отдельные
+     * вызовы дали бы рассинхрон (подпись одной парой, pubkeys другой).
      */
-    private val signCallback: (nonce: ByteArray) -> ByteArray,
+    private val ephemeralSign: (nonce: ByteArray) -> BleEphemeralSignature,
     /** verify callback: (peer_ed, peer_x, nonce, sig) → true/false. */
     private val verifyCallback: (
         peerEd: ByteArray,
@@ -92,8 +96,6 @@ class BleChallengeStateMachine(
         peerEd: ByteArray,
         peerX: ByteArray,
     ) -> BleIdentityBinding,
-    /** own (ed_pub, x25519_pub) — обе роли отдают их в своём proof'е. */
-    private val ownPubKeys: () -> Pair<ByteArray, ByteArray>,
     /** RNG для nonce. Тест может подменить на детерминированный. */
     private val rng: () -> ByteArray = { defaultNonce() },
 ) {
@@ -204,12 +206,11 @@ class BleChallengeStateMachine(
      * встречный nonce можно без него).
      */
     fun buildPeerProof(peerNonce: ByteArray): ByteArray {
-        val sig = signCallback(peerNonce)
-        val (edPub, xPub) = ownPubKeys()
+        val es = ephemeralSign(peerNonce)
         val proof = ByteArray(RESPONSE_LEN)
-        System.arraycopy(sig, 0, proof, 0, SIG_LEN)
-        System.arraycopy(edPub, 0, proof, SIG_LEN, PUB_LEN)
-        System.arraycopy(xPub, 0, proof, SIG_LEN + PUB_LEN, PUB_LEN)
+        System.arraycopy(es.sig, 0, proof, 0, SIG_LEN)
+        System.arraycopy(es.edPub, 0, proof, SIG_LEN, PUB_LEN)
+        System.arraycopy(es.x25519Pub, 0, proof, SIG_LEN + PUB_LEN, PUB_LEN)
         return proof
     }
 
@@ -242,17 +243,17 @@ class BleChallengeStateMachine(
             peripheralStates[deviceAddr] = PeripheralState.Failed
             return ChallengeOutcome.Reject("nonce len=${nonce.size}, expected $NONCE_LEN")
         }
-        val sig = try {
-            signCallback(nonce)
+        val es = try {
+            ephemeralSign(nonce)
         } catch (t: Throwable) {
             peripheralStates[deviceAddr] = PeripheralState.Failed
             return ChallengeOutcome.Reject("sign threw: ${t.message}")
         }
+        val (sig, edPub, xPub) = Triple(es.sig, es.edPub, es.x25519Pub)
         if (sig.size != SIG_LEN) {
             peripheralStates[deviceAddr] = PeripheralState.Failed
             return ChallengeOutcome.Reject("sig len=${sig.size}, expected $SIG_LEN")
         }
-        val (edPub, xPub) = ownPubKeys()
         if (edPub.size != PUB_LEN || xPub.size != PUB_LEN) {
             peripheralStates[deviceAddr] = PeripheralState.Failed
             return ChallengeOutcome.Reject("own pub keys bad len")

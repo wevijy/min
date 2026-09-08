@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.AddressWidth
+import uniffi.min_ffi.BleEphemeralSignature
 import uniffi.min_ffi.BleIdentityBinding
 import java.security.MessageDigest
 
@@ -108,12 +109,17 @@ class BleChallengeStateMachineTest {
         known: Map<String, FakeIdentity> = emptyMap(),
         rngOverride: () -> ByteArray = { FIXED_NONCE.copyOf() },
     ): BleChallengeStateMachine = BleChallengeStateMachine(
-        signCallback = { nonce -> fakeSign(signSecret, nonce) },
+        ephemeralSign = { nonce ->
+            BleEphemeralSignature(
+                edPub = own.edPub,
+                x25519Pub = own.xPub,
+                sig = fakeSign(signSecret, nonce),
+            )
+        },
         verifyCallback = { peerEd, peerX, nonce, sig ->
             fakeVerify(verifySecret, peerEd, peerX, nonce, sig)
         },
         bindingCallback = bindingOf(known),
-        ownPubKeys = { own.edPub to own.xPub },
         rng = rngOverride,
     )
 
@@ -217,10 +223,15 @@ class BleChallengeStateMachineTest {
         val own = fakeIdentity(0x33, 0x44)
         val secret = byteArrayOf(1, 2, 3)
         val sm = BleChallengeStateMachine(
-            signCallback = { nonce -> fakeSign(secret, nonce) },
+            ephemeralSign = { nonce ->
+                BleEphemeralSignature(
+                    edPub = own.edPub,
+                    x25519Pub = own.xPub,
+                    sig = fakeSign(secret, nonce),
+                )
+            },
             verifyCallback = { pe, px, n, s -> fakeVerify(secret, pe, px, n, s) },
             bindingCallback = { _, _, _ -> throw IllegalStateException("store locked") },
-            ownPubKeys = { own.edPub to own.xPub },
             rng = { FIXED_NONCE.copyOf() },
         )
 
@@ -456,17 +467,27 @@ class BleChallengeStateMachineTest {
 
         // central FSM: подписывает СВОИМ секретом, знает peripheral как known.
         val centralFsm = BleChallengeStateMachine(
-            signCallback = { nonce -> fakeSign(centralSecret, nonce) },
+            ephemeralSign = { nonce ->
+                BleEphemeralSignature(
+                    edPub = centralIdentity.edPub,
+                    x25519Pub = centralIdentity.xPub,
+                    sig = fakeSign(centralSecret, nonce),
+                )
+            },
             verifyCallback = { pe, px, n, s -> fakeVerify(peripheralSecret, pe, px, n, s) },
             bindingCallback = bindingOf(mapOf(peripheralIdentity.idHashHex to peripheralIdentity)),
-            ownPubKeys = { centralIdentity.edPub to centralIdentity.xPub },
         )
         // peripheral FSM: подписывает СВОИМ секретом, знает central как known.
         val peripheralFsm = BleChallengeStateMachine(
-            signCallback = { nonce -> fakeSign(peripheralSecret, nonce) },
+            ephemeralSign = { nonce ->
+                BleEphemeralSignature(
+                    edPub = peripheralIdentity.edPub,
+                    x25519Pub = peripheralIdentity.xPub,
+                    sig = fakeSign(peripheralSecret, nonce),
+                )
+            },
             verifyCallback = { pe, px, n, s -> fakeVerify(centralSecret, pe, px, n, s) },
             bindingCallback = bindingOf(mapOf(centralIdentity.idHashHex to centralIdentity)),
-            ownPubKeys = { peripheralIdentity.edPub to peripheralIdentity.xPub },
         )
 
         // central: READ Identity-char → claim.

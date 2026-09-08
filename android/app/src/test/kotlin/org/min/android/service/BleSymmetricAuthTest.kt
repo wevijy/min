@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.AddressWidth
+import uniffi.min_ffi.BleEphemeralSignature
 import uniffi.min_ffi.BleIdentityBinding
 
 /**
@@ -40,7 +41,13 @@ class BleSymmetricAuthTest {
     /** peripheral (жертва) знает настоящего пира: его (ed,x) вшиты в binding. */
     private fun victimFsm(): BleChallengeStateMachine =
         BleChallengeStateMachine(
-            signCallback = { ByteArray(BleChallengeStateMachine.SIG_LEN) { 0x22.toByte() } },
+            ephemeralSign = { _ ->
+                BleEphemeralSignature(
+                    edPub = ByteArray(32) { 0x44 },
+                    x25519Pub = ByteArray(32) { 0x55 },
+                    sig = ByteArray(BleChallengeStateMachine.SIG_LEN) { 0x22.toByte() },
+                )
+            },
             verifyCallback = { _, _, _, _ -> true }, // тест не про подпись, а про binding
             bindingCallback = { claimedHex, peerEd, peerX ->
                 when {
@@ -50,7 +57,6 @@ class BleSymmetricAuthTest {
                     else -> BleIdentityBinding.MISMATCH
                 }
             },
-            ownPubKeys = { ByteArray(32) { 0x44 } to ByteArray(32) { 0x55 } },
         )
 
     /** Гоняет оба раунда до конца, возвращает финальный [BleChallengeStateMachine.AuthResult]. */

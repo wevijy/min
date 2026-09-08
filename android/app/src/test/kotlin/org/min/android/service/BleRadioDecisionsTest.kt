@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.AddressWidth
+import uniffi.min_ffi.BleEphemeralSignature
 import uniffi.min_ffi.BleIdentityBinding
 
 /**
@@ -33,10 +34,15 @@ class BleRadioDecisionsTest {
     /** FSM с детерминированными ключами; чужие подписи считаются верными. */
     private fun fsm(): BleChallengeStateMachine =
         BleChallengeStateMachine(
-            signCallback = { ByteArray(BleChallengeStateMachine.SIG_LEN) { 0x33.toByte() } },
+            ephemeralSign = { _ ->
+                BleEphemeralSignature(
+                    edPub = ByteArray(32) { 0x44.toByte() },
+                    x25519Pub = ByteArray(32) { 0x55.toByte() },
+                    sig = ByteArray(BleChallengeStateMachine.SIG_LEN) { 0x33.toByte() },
+                )
+            },
             verifyCallback = { _, _, _, _ -> true },
             bindingCallback = { _, _, _ -> BleIdentityBinding.VERIFIED },
-            ownPubKeys = { ByteArray(32) { 0x44.toByte() } to ByteArray(32) { 0x55.toByte() } },
             rng = { ByteArray(BleChallengeStateMachine.NONCE_LEN) { 0x66.toByte() } },
         )
 

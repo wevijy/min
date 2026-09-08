@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.AddressWidth
+import uniffi.min_ffi.BleEphemeralSignature
 import uniffi.min_ffi.BleIdentityBinding
 
 /**
@@ -79,13 +80,25 @@ class BleIdentityLeakTest {
 
     private fun machine(probe: Probe): BleChallengeStateMachine =
         BleChallengeStateMachine(
-            signCallback = { nonce ->
+            // `BLE-IDENTITY-CHAR-WORLD-READABLE` seam: форма уже смёржена
+            // (ephemeralSign), но источник — ЕЩЁ долгоживущие `ownEdPub`/
+            // `ownXPub`, константные вне зависимости от nonce/соединения —
+            // ровно то же, что производство отдаёт до треатмент-коммита
+            // (`nodeApi.identityPublicKeys(identityName)`, тот же результат
+            // на каждый вызов). [ephemeralSignMintsFiftyDistinctTails] это и
+            // ловит.
+            ephemeralSign = { nonce ->
                 probe.sign++
+                probe.ownKeys++
                 // Детерминированная 64-байтовая «подпись»: содержимое роли не
                 // играет, играет длина — её единственную FSM и проверяет.
-                ByteArray(BleChallengeStateMachine.SIG_LEN) { i ->
-                    (nonce[i % nonce.size] + i).toByte()
-                }
+                BleEphemeralSignature(
+                    edPub = ownEdPub,
+                    x25519Pub = ownXPub,
+                    sig = ByteArray(BleChallengeStateMachine.SIG_LEN) { i ->
+                        (nonce[i % nonce.size] + i).toByte()
+                    },
+                )
             },
             verifyCallback = { _, _, _, _ ->
                 probe.verify++
@@ -94,10 +107,6 @@ class BleIdentityLeakTest {
             bindingCallback = { _, _, _ ->
                 probe.binding++
                 BleIdentityBinding.UNKNOWN_PEER
-            },
-            ownPubKeys = {
-                probe.ownKeys++
-                ownEdPub to ownXPub
             },
         )
 
@@ -359,6 +368,90 @@ class BleIdentityLeakTest {
         // Без встречного proof'а — дальнейшие чанки тоже drop, сколько ни присылай.
         val stillAfter = fsm.peripheralOnDataChunk(addr)
         assertTrue(stillAfter is BleChallengeStateMachine.PeripheralIngestDecision.Drop)
+    }
+
+    /**
+     * Рука A (`BLE-IDENTITY-CHAR-WORLD-READABLE`, плечо (а)/(а')): [linkLabel]
+     * держит слово только если `mint` реально чеканит РАЗНОЕ на РАЗНЫЙ
+     * `deviceAddr`. Seam: `mint` ниже мироит СЕГОДНЯШНЮЮ прод-проводку —
+     * все три сайта `BleRadioManager.kt` (Identity-char READ, RX-write на
+     * приёме, RX-write на central-плече) сегодня чеканят `{ ownId }`,
+     * константу, не зависящую от `deviceAddr`. Треатмент-коммит заменит эту
+     * тестовую замену на вызов реальной `::mintLinkLabel`.
+     */
+    @Test
+    fun linkLabelMintsFiftyDistinctLabelsNoneEqualToOwnId() {
+        val n = 50
+        val ownId = ByteArray(AddressWidth.BYTES) { 0x7A }
+        var mintCalls = 0
+        val cache = mutableMapOf<String, ByteArray>()
+        val mint = {
+            mintCalls++
+            ownId.copyOf()
+        }
+        val labels = (0 until n).map { i ->
+            linkLabel("AA:BB:CC:LABEL:00:%02x".format(i), mint, cache)
+        }
+        val distinct = labels.map { it.toHexString() }.distinct()
+        val equalToOwn = labels.count { it.contentEquals(ownId) }
+        println(
+            "[LEAK-A] deviceAddr рассмотрено=$n, различных меток=${distinct.size}, " +
+                "равных ownId=$equalToOwn, mint исполнен=$mintCalls",
+        )
+        assertEquals("mint исполнен на каждый новый deviceAddr", n, mintCalls)
+        assertEquals("N различных deviceAddr дают N различных меток", n, distinct.size)
+        assertEquals("ни одна метка не равна ownId", 0, equalToOwn)
+        assertTrue(
+            "ширина метки == AddressWidth.BYTES",
+            labels.all { it.size == AddressWidth.BYTES },
+        )
+    }
+
+    /**
+     * Рука B (`BLE-IDENTITY-CHAR-WORLD-READABLE`, плечо (б)): инверсия
+     * [strangerReachesRespondAndTakesBothOurPublicKeys] — N=50 соединений
+     * обязаны дать 50 РАЗНЫХ 64-байтовых хвостов (`ed_pub‖x25519_pub`), а не
+     * один и тот же долгоживущий. Seam: `machine(probe)` ещё отдаёт
+     * КОНСТАНТНЫЕ `ownEdPub`/`ownXPub` (та же семантика, что прод-проводка
+     * до треатмент-коммита — `nodeApi.identityPublicKeys` не меняется от
+     * вызова к вызову), поэтому рука красная и это ожидаемо.
+     */
+    @Test
+    fun ephemeralSignMintsFiftyDistinctTails() {
+        val n = 50
+        val tails = mutableListOf<ByteArray>()
+        var signCalls = 0
+        for (i in 0 until n) {
+            val probe = Probe()
+            val fsm = machine(probe)
+            val addr = "DE:AD:BE:EF:01:%02x".format(i)
+            fsm.peripheralOnIdWrite(addr, strangerClaim(0x20 + i))
+            val outcome = fsm.peripheralOnChallenge(
+                addr,
+                ByteArray(BleChallengeStateMachine.NONCE_LEN) { (i and 0xFF).toByte() },
+            )
+            check(outcome is BleChallengeStateMachine.ChallengeOutcome.Respond) {
+                "предусловие сцены: challenge принят, получено $outcome"
+            }
+            signCalls += probe.sign
+            val payload = outcome.payload
+            tails += payload.copyOfRange(
+                BleChallengeStateMachine.SIG_LEN,
+                BleChallengeStateMachine.RESPONSE_LEN,
+            )
+        }
+        val distinct = tails.map { it.toHexString() }.distinct()
+        val equalToOwnLongLived = tails.count {
+            it.copyOfRange(0, 32).contentEquals(ownEdPub) &&
+                it.copyOfRange(32, 64).contentEquals(ownXPub)
+        }
+        println(
+            "[LEAK-B] соединений=$n, различных хвостов=${distinct.size}, " +
+                "равных долгоживущим ключам=$equalToOwnLongLived, probe.sign=$signCalls",
+        )
+        assertEquals("probe.sign исполнен по разу на соединение", n, signCalls)
+        assertEquals("N=$n соединений дают N различных 64-байтовых хвостов", n, distinct.size)
+        assertEquals("ни один хвост не равен долгоживущим ключам узла", 0, equalToOwnLongLived)
     }
 
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }

@@ -26,6 +26,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentMap
@@ -51,6 +52,24 @@ internal fun attReadSlice(value: ByteArray, offset: Int): ByteArray? =
 /** identity-hash в нижнем hex. Отдельно от члена [BleRadioManager], чтобы
  *  вынесенные решения не тянули класс (а с ним BLE-стэк) в unit-тест. */
 internal fun ByteArray.bleIdHex(): String = joinToString("") { "%02x".format(it) }
+
+/**
+ * `BLE-IDENTITY-CHAR-WORLD-READABLE`: одноразовая метка GATT-соединения
+ * вместо стабильного `ownId`. Чеканится РОВНО один раз на `deviceAddr` (через
+ * [cache]) и дальше отдаётся тем же значением — иначе повторный READ
+ * Identity-char на разных offset'ах ([attReadSlice]) резал бы РАЗНЫЕ буферы, а
+ * первый write в RX и последующий чтение Identity-char того же соединения
+ * разошлись бы.
+ *
+ * Пуре-функция теста ради (тот же приём, что [attReadSlice],
+ * [registerAuthedServerPeer]): [mint] и [cache] вызывающий подставляет сам,
+ * поэтому источник случайности проверяется без BLE-стэка.
+ */
+internal fun linkLabel(
+    deviceAddr: String,
+    mint: () -> ByteArray,
+    cache: MutableMap<String, ByteArray>,
+): ByteArray = cache.getOrPut(deviceAddr, mint)
 
 /**
  * `BLE-EGRESS-NO-AUTH-GATE`, central-плечо: можно ли писать исходящий чанк в
@@ -234,16 +253,24 @@ class BleRadioManager(
 ) {
     /** SEC-BLE: FSM challenge/response (вынесен для unit-тестируемости). */
     private val auth: BleChallengeStateMachine = BleChallengeStateMachine(
-        signCallback = { nonce -> nodeApi.identitySignBleAuth(identityName, nonce) },
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE` seam: форма уже смёржена
+        // (ephemeralSign), но источник — ЕЩЁ долгоживущие ключи узла, не
+        // одноразовая пара. Флип на `uniffi.min_ffi.bleEphemeralSign` —
+        // отдельный (следующий) коммит.
+        ephemeralSign = { nonce ->
+            val sig = nodeApi.identitySignBleAuth(identityName, nonce)
+            val keys = nodeApi.identityPublicKeys(identityName)
+            uniffi.min_ffi.BleEphemeralSignature(
+                edPub = keys.ed25519Pub,
+                x25519Pub = keys.x25519Pub,
+                sig = sig,
+            )
+        },
         verifyCallback = { peerEd, peerX, nonce, sig ->
             uniffi.min_ffi.identityVerifyBleAuth(peerEd, peerX, nonce, sig)
         },
         bindingCallback = { peerIdHashHex, peerEd, peerX ->
             nodeApi.bleIdentityBinding(identityName, peerIdHashHex, peerEd, peerX)
-        },
-        ownPubKeys = {
-            val keys = nodeApi.identityPublicKeys(identityName)
-            keys.ed25519Pub to keys.x25519Pub
         },
     )
     /** Scan-режим по battery-профилю (D7-маппинг). */
@@ -281,6 +308,15 @@ class BleRadioManager(
     private val serverSubscribed = ConcurrentHashMap<String, Boolean>()
     /** SEC-BLE: подписка на AUTH_RESPONSE NOTIFY (отдельно от TX). */
     private val serverAuthRespSubscribed = ConcurrentHashMap<String, Boolean>()
+    /**
+     * `BLE-IDENTITY-CHAR-WORLD-READABLE`: одноразовая метка этого соединения
+     * (device-address, НЕ identity-hash) — см. [linkLabel]. Раздельно для
+     * peripheral- и central-роли: у одного и того же удалённого устройства
+     * это два независимых GATT-соединения (мы peripheral для его central'а и
+     * central для его peripheral'а), метка не должна совпасть.
+     */
+    private val serverLabelByAddr = ConcurrentHashMap<String, ByteArray>()
+    private val centralLabelByAddr = ConcurrentHashMap<String, ByteArray>()
     // К каким адресам мы уже инициировали connect (central). Дедуп + потолок
     // одновременных линков; арбитража по MAC здесь больше нет — см.
     // `BLE-MAC-ARBITRATION-DEAD` в `scanCallback`.
@@ -347,8 +383,10 @@ class BleRadioManager(
         centralGatts.clear()
         centralTx.clear()
         centralMtu.clear()
+        centralLabelByAddr.clear()
         runCatching { gattServer?.close() }
         gattServer = null
+        serverLabelByAddr.clear()
         serverPeerByAddr.clear()
         serverDeviceById.clear()
         serverSubscribed.clear()
@@ -563,6 +601,7 @@ class BleRadioManager(
                     serverMtu,
                     serverDeviceById,
                 )
+                serverLabelByAddr.remove(device.address)
                 if (peer != null) {
                     scope.launch {
                         runCatching { nodeApi.blePeerDisconnected(peer) }
@@ -578,8 +617,13 @@ class BleRadioManager(
             offset: Int,
             characteristic: BluetoothGattCharacteristic,
         ) {
-            // Identity-char READ → отдаём свой identity-hash.
-            val full = if (characteristic.uuid == IDENTITY_CHAR_UUID) ownId else ByteArray(0)
+            // `BLE-IDENTITY-CHAR-WORLD-READABLE`: Identity-char READ отдаёт
+            // одноразовую метку соединения, НЕ настоящий identity-hash узла.
+            val full = if (characteristic.uuid == IDENTITY_CHAR_UUID) {
+                linkLabel(device.address, { ownId }, serverLabelByAddr)
+            } else {
+                ByteArray(0)
+            }
             // `BLE-GATT-READ-IGNORES-OFFSET`: ATT-клиент дочитывает длинное
             // значение серией READ_BLOB со сдвигом. Прежний обработчик слал
             // весь буфер на любой offset ⇒ повтор первых байт вместо хвоста.
@@ -629,20 +673,25 @@ class BleRadioManager(
                 RX_CHAR_UUID -> {
                     val known = serverPeerByAddr[device.address]
                     if (known == null && value.size == ID_LEN) {
-                        // identity-handshake: первый 24B write = claimed
-                        // identity пира. SEC-BLE: НЕ вызываем
-                        // `blePeerConnected` сейчас — только после успешного
-                        // challenge/response. Иначе ядро увидит peer'а
-                        // ДО proof-of-possession.
+                        // identity-handshake: первый 24B write. Длина ещё
+                        // гейтит распознавание шага (совместимость со старой
+                        // сборкой, которая шлёт настоящий `ownId` той же
+                        // длины) — но `BLE-IDENTITY-CHAR-WORLD-READABLE`:
+                        // СОДЕРЖИМОЕ `value` больше не читаем и не храним,
+                        // заявлять нечего. Ключ — СВОЯ метка этого же
+                        // соединения (та же, что отдана READ Identity-char).
+                        //
+                        // SEC-BLE: НЕ вызываем `blePeerConnected` сейчас —
+                        // только после успешного challenge/response. Иначе
+                        // ядро увидит peer'а ДО proof-of-possession.
                         //
                         // `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION`: карта
                         // `serverDeviceById` заполняется ПОСЛЕ auth (см. ветку
                         // AUTH_PEER_RESPONSE — с `SEC-BLE-SYMMETRIC-AUTH` это
-                        // уже ВТОРОЙ раунд, не первый). Здесь она заполнялась
-                        // заявленным id, и сосед, назвавшийся чужим адресом,
-                        // вытеснял чужую запись — исходящее уезжало ему.
-                        serverPeerByAddr[device.address] = value
-                        auth.peripheralOnIdWrite(device.address, value)
+                        // уже ВТОРОЙ раунд, не первый).
+                        val label = linkLabel(device.address, { ownId }, serverLabelByAddr)
+                        serverPeerByAddr[device.address] = label
+                        auth.peripheralOnIdWrite(device.address, label)
                     } else if (known != null) {
                         // SEC-BLE gate: пока FSM не Authed — drop data.
                         when (val d = auth.peripheralOnDataChunk(device.address)) {
@@ -896,6 +945,7 @@ class BleRadioManager(
                         pendingMtu,
                         centralGatts,
                     )
+                    centralLabelByAddr.remove(gatt.device.address)
                     if (peerHex != null) {
                         centralTx.remove(peerHex)
                         centralMtu.remove(peerHex)
@@ -1224,8 +1274,10 @@ class BleRadioManager(
                 gatt.writeDescriptor(cccd)
             }
         }
-        // write own identity в RX (handshake к peripheral'у).
-        writeChar(gatt, rx, ownId)
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: write в RX (handshake к
+        // peripheral'у) несёт одноразовую метку этого соединения, не
+        // настоящий `ownId`.
+        writeChar(gatt, rx, linkLabel(gatt.device.address, { ownId }, centralLabelByAddr))
         scope.launch {
             runCatching { nodeApi.blePeerConnected(peerId, mtu.toUShort()) }
         }
