@@ -8,7 +8,6 @@ import org.junit.Ignore
 import org.junit.Test
 import org.min.android.AddressWidth
 import uniffi.min_ffi.BleEphemeralSignature
-import uniffi.min_ffi.BleIdentityBinding
 
 /**
  * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE` — **ЗАМЕР
@@ -38,20 +37,20 @@ import uniffi.min_ffi.BleIdentityBinding
  * тянет, а сегодняшний вызывающий код проверяем только чтением). Затем
  * атакующий на ДРУГОМ соединении заявляет ТОТ ЖЕ identity-hash, проходит
  * ТОТ ЖЕ challenge/response (не зная ни одного секрета настоящего пира —
- * `verifyCallback`/`bindingCallback` в тесте намеренно пропускают всех,
- * как это де-факто и делает сегодняшний одноплечий FSM), и его `put`
- * молча вытесняет запись настоящего пира.
+ * `verifyCallback` в тесте намеренно пропускает всех, как это де-факто и
+ * делает сегодняшний одноплечий FSM), и его `put` молча вытесняет запись
+ * настоящего пира.
  *
  * **Класс тот же, что у `SEC-BLE-SYMMETRIC-AUTH`** (см. докблок
  * [BleChallengeStateMachine]): у обеих записей общий корень — переход в
  * `Authed` на peripheral-плече не спрашивает о собеседнике ничего.
  *
- * Замер сделан ДО фикса `SEC-BLE-SYMMETRIC-AUTH` в этом же файле — если
- * фикс закрывает и эту запись тоже (что и обещано планом), после фикса
- * идентичная сцена для ЗНАКОМОГО пира обязана дать [BleIdentityBinding.MISMATCH]
- * вместо второй регистрации. Тест на это — в
- * `symmetricAuthClosesTheEvictionForAKnownPeer` в
- * `BleSymmetricAuthTest.kt`, добавленном тем же коммитом.
+ * Замер сделан ДО фикса `SEC-BLE-SYMMETRIC-AUTH` в этом же файле.
+ * `BLE-IDENTITY-CHAR-WORLD-READABLE` затем убрал сам binding-оракул
+ * (`bindingCallback`/`BleIdentityBinding`) — вопрос «MISMATCH вместо второй
+ * регистрации» больше не имеет смысла: пара одноразовая, сверять адрес не
+ * с чем по построению. Актуальный тест того же класса (симметрия обоих
+ * раундов) — `BleSymmetricAuthTest`.
  */
 class BleServerDeviceMapEvictionTest {
 
@@ -59,9 +58,9 @@ class BleServerDeviceMapEvictionTest {
     private val realPeerHex = realPeerId.bleIdHex()
 
     /**
-     * FSM, воспроизводящая СЕГОДНЯШНЕЕ (до-фиксовое) поведение: verify и
-     * binding пропускают любого — ровно то, что измерил `BleIdentityLeakTest`
-     * для одного заявленного id; здесь используется дважды на двух связях.
+     * FSM, воспроизводящая СЕГОДНЯШНЕЕ (до-фиксовое) поведение: verify
+     * пропускает любого — ровно то, что измерил `BleIdentityLeakTest` для
+     * одного заявленного id; здесь используется дважды на двух связях.
      */
     private fun permissiveFsm(): BleChallengeStateMachine =
         BleChallengeStateMachine(
@@ -73,7 +72,6 @@ class BleServerDeviceMapEvictionTest {
                 )
             },
             verifyCallback = { _, _, _, _ -> true },
-            bindingCallback = { _, _, _ -> BleIdentityBinding.UNKNOWN_PEER },
         )
 
     private fun reachPeripheralAuthed(

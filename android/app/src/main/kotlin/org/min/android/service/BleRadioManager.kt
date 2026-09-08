@@ -72,6 +72,14 @@ internal fun linkLabel(
 ): ByteArray = cache.getOrPut(deviceAddr, mint)
 
 /**
+ * Реальный источник [linkLabel]'а: `SecureRandom`, ширина —
+ * [AddressWidth.BYTES] (та же, что была у `ownId`, чтобы `attReadSlice`/
+ * `warnIdentityLength`/`BLE-IDENTITY-CHAR-MTU` не задело).
+ */
+internal fun mintLinkLabel(): ByteArray =
+    ByteArray(AddressWidth.BYTES).also { SecureRandom().nextBytes(it) }
+
+/**
  * `BLE-EGRESS-NO-AUTH-GATE`, central-плечо: можно ли писать исходящий чанк в
  * RX пира, к которому подключились мы.
  *
@@ -243,34 +251,18 @@ class BleRadioManager(
     private val context: Context,
     private val nodeApi: NodeApi,
     private val scope: CoroutineScope,
-    /** Имя identity. Нужен FFI `identitySignBleAuth(name, nonce)` обеим
-     *  ролям (SEC-BLE): peripheral подписывает central'ов nonce, central —
-     *  встречный nonce peripheral'а (`SEC-BLE-SYMMETRIC-AUTH`). */
-    private val identityName: String,
     /** S5/D7 battery-профиль: "aggressive"|"balanced"|"saver"
      *  (из Rust `[ble] power_mode` через `nodeApi.blePowerMode()`). */
     private val powerMode: String = "balanced",
 ) {
     /** SEC-BLE: FSM challenge/response (вынесен для unit-тестируемости). */
     private val auth: BleChallengeStateMachine = BleChallengeStateMachine(
-        // `BLE-IDENTITY-CHAR-WORLD-READABLE` seam: форма уже смёржена
-        // (ephemeralSign), но источник — ЕЩЁ долгоживущие ключи узла, не
-        // одноразовая пара. Флип на `uniffi.min_ffi.bleEphemeralSign` —
-        // отдельный (следующий) коммит.
-        ephemeralSign = { nonce ->
-            val sig = nodeApi.identitySignBleAuth(identityName, nonce)
-            val keys = nodeApi.identityPublicKeys(identityName)
-            uniffi.min_ffi.BleEphemeralSignature(
-                edPub = keys.ed25519Pub,
-                x25519Pub = keys.x25519Pub,
-                sig = sig,
-            )
-        },
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE` плечо (б): одноразовая пара на
+        // соединение, генерируется и подписывает внутри ОДНОГО FFI-вызова —
+        // приватный ключ наружу не выходит и не переживает вызов.
+        ephemeralSign = { nonce -> uniffi.min_ffi.bleEphemeralSign(nonce) },
         verifyCallback = { peerEd, peerX, nonce, sig ->
             uniffi.min_ffi.identityVerifyBleAuth(peerEd, peerX, nonce, sig)
-        },
-        bindingCallback = { peerIdHashHex, peerEd, peerX ->
-            nodeApi.bleIdentityBinding(identityName, peerIdHashHex, peerEd, peerX)
         },
     )
     /** Scan-режим по battery-профилю (D7-маппинг). */
@@ -286,9 +278,6 @@ class BleRadioManager(
         "saver" -> AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
         else -> AdvertiseSettings.ADVERTISE_MODE_BALANCED
     }
-    /** Собственный identity-hash (из `startBle` → `ble://<hex>`). */
-    private lateinit var ownId: ByteArray
-
     private val btManager: BluetoothManager? =
         context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val adapter: BluetoothAdapter? = btManager?.adapter
@@ -345,12 +334,14 @@ class BleRadioManager(
     }
 
     /**
-     * Поднять радио. `ownIdentity` — [ID_LEN] байт из `startBle`. Идемпотентно.
+     * Поднять радио. Идемпотентно. `BLE-IDENTITY-CHAR-WORLD-READABLE`: радио
+     * больше не принимает и не хранит настоящий identity-hash узла — по
+     * GATT ходят только одноразовые метки соединения ([linkLabel]).
      * При отсутствии адаптера/прав/BT-выкл — лог + no-op (не крэш):
      * UI-слой отвечает за запрос прав/включение BT.
      */
     @SuppressLint("MissingPermission") // hasBlePerms() гейтит каждый путь.
-    fun start(ownIdentity: ByteArray) {
+    fun start() {
         if (started) return
         val ad = adapter
         if (ad == null || !ad.isEnabled) {
@@ -361,13 +352,12 @@ class BleRadioManager(
             Timber.w("BLE: нет рантайм-прав (SCAN/ADVERTISE/CONNECT) — радио не поднято")
             return
         }
-        ownId = ownIdentity
         started = true
 
         startGattServerAndAdvertise(ad)
         startScan(ad)
         startOutboundPump()
-        Timber.i("BLE radio started (id=%s)", ownId.toHex())
+        Timber.i("BLE radio started")
     }
 
     /** Полный teardown. Идемпотентно. */
@@ -620,7 +610,7 @@ class BleRadioManager(
             // `BLE-IDENTITY-CHAR-WORLD-READABLE`: Identity-char READ отдаёт
             // одноразовую метку соединения, НЕ настоящий identity-hash узла.
             val full = if (characteristic.uuid == IDENTITY_CHAR_UUID) {
-                linkLabel(device.address, { ownId }, serverLabelByAddr)
+                linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)
             } else {
                 ByteArray(0)
             }
@@ -689,7 +679,7 @@ class BleRadioManager(
                         // `serverDeviceById` заполняется ПОСЛЕ auth (см. ветку
                         // AUTH_PEER_RESPONSE — с `SEC-BLE-SYMMETRIC-AUTH` это
                         // уже ВТОРОЙ раунд, не первый).
-                        val label = linkLabel(device.address, { ownId }, serverLabelByAddr)
+                        val label = linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)
                         serverPeerByAddr[device.address] = label
                         auth.peripheralOnIdWrite(device.address, label)
                     } else if (known != null) {
@@ -746,23 +736,17 @@ class BleRadioManager(
                 }
                 AUTH_PEER_RESPONSE_CHAR_UUID -> {
                     // `SEC-BLE-SYMMETRIC-AUTH`: central доказывает владение
-                    // claimed id встречным подписанным nonce. Только на
+                    // ОДНОРАЗОВОЙ парой встречным подписанным nonce. Только на
                     // успех — `Authed` и место в карте маршрутизации
                     // исходящего (закрывает
                     // `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE`
-                    // для ЗНАКОМЫХ пиров — `bindingCallback` вернёт
-                    // `MISMATCH` на чужие ключи под их id).
+                    // требованием второго раунда до регистрации — но не
+                    // привязкой к заявленному id: `BLE-IDENTITY-CHAR-WORLD-READABLE`
+                    // убрал саму привязку, `addressVerified` теперь всегда `false`).
                     when (val outcome = auth.peripheralOnPeerProof(device.address, value)) {
                         is BleChallengeStateMachine.AuthResult.Ok -> {
                             val peer = serverPeerByAddr[device.address]
                             if (peer != null) {
-                                if (!outcome.addressVerified) {
-                                    Timber.i(
-                                        "BLE peripheral: peer=%s принят БЕЗ сверки адреса " +
-                                            "(PQ-ключ неизвестен)",
-                                        peer.bleIdHex(),
-                                    )
-                                }
                                 registerAuthedServerPeer(peer.toHex(), device, serverDeviceById)
                                 scope.launch {
                                     runCatching {
@@ -1174,16 +1158,9 @@ class BleRadioManager(
         val peerHex = peerId.toHex()
         when (val r = auth.centralOnResponse(gatt.device.address, payload)) {
             is BleChallengeStateMachine.AuthResult.Ok -> {
-                if (!r.addressVerified) {
-                    // Не отказ: ML-DSA-ключа пира у нас ещё нет, сверять адрес
-                    // нечем. Права те же, что у незнакомой визитки — личность
-                    // дозакроет PQ-бандл. Логируем, чтобы «непроверенный» не
-                    // выглядел в разборе полётов так же, как «проверенный».
-                    Timber.i(
-                        "BLE central: peer=%s принят БЕЗ сверки адреса (PQ-ключ неизвестен)",
-                        peerHex,
-                    )
-                }
+                // `BLE-IDENTITY-CHAR-WORLD-READABLE`: пара одноразовая,
+                // `r.addressVerified` всегда `false` — узнавание постоянного
+                // собеседника решает слой выше (визитка/бандл), не BLE.
                 pendingChallengeNonce.remove(gatt.device.address)
 
                 // `SEC-BLE-SYMMETRIC-AUTH`: peripheral вложил встречный nonce
@@ -1277,7 +1254,7 @@ class BleRadioManager(
         // `BLE-IDENTITY-CHAR-WORLD-READABLE`: write в RX (handshake к
         // peripheral'у) несёт одноразовую метку этого соединения, не
         // настоящий `ownId`.
-        writeChar(gatt, rx, linkLabel(gatt.device.address, { ownId }, centralLabelByAddr))
+        writeChar(gatt, rx, linkLabel(gatt.device.address, ::mintLinkLabel, centralLabelByAddr))
         scope.launch {
             runCatching { nodeApi.blePeerConnected(peerId, mtu.toUShort()) }
         }

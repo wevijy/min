@@ -7,7 +7,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.AddressWidth
 import uniffi.min_ffi.BleEphemeralSignature
-import uniffi.min_ffi.BleIdentityBinding
 
 /**
  * `BLE-IDENTITY-CHAR-WORLD-READABLE` — **ЗАМЕР УТЕЧКИ, НЕ ОДОБРЕНИЕ.**
@@ -53,6 +52,23 @@ import uniffi.min_ffi.BleIdentityBinding
  * (`BLE-AUTH-HASH-PQ-MISMATCH`: вторая копия уравнения на Kotlin-стороне уже
  * была и была неверной). Вред тут другой и он от вывода адреса не зависит:
  * 64 байта сами по себе — стабильный идентификатор, переживающий ротацию RPA.
+ *
+ * **`BLE-IDENTITY-CHAR-WORLD-READABLE` закрыт этим же коммитом** — в проде.
+ * Оба плеча (READ Identity-char/RX-write под (а), `ed_pub`/`x25519_pub` в
+ * AUTH_RESPONSE/AUTH_PEER_RESPONSE под (б)) теперь чеканят/подписывают
+ * одноразовым значением на КАЖДОЕ соединение — [linkLabel]/`mintLinkLabel`
+ * и `uniffi.min_ffi.bleEphemeralSign` соответственно.
+ * [linkLabelMintsFiftyDistinctLabelsNoneEqualToOwnId] меряет это ПРЯМО (зовёт
+ * реальный `mintLinkLabel` — чистый Kotlin, без FFI). [ephemeralSignMintsFiftyDistinctTails]
+ * меряет только СЕАМ: `testDebugUnitTest` — голый JVM, реальную нативную FFI
+ * (`.so` — android-таргет) сюда позвать нельзя, поэтому рука проверяет, что
+ * FSM честно проводит на wire РАЗНОЕ, если ей на каждый вызов подсовывать
+ * разное — то, что настоящий `ble_ephemeral_sign` и делает на своей стороне
+ * границы (там же и его собственный тест —
+ * `min-ffi/tests/sign_verify_roundtrip.rs`). Остальные руки этого файла
+ * ([strangerReachesRespondAndTakesBothOurPublicKeys] и другие) специально
+ * держат `machine()`'s `ephemeralSign` константным — они проверяют СВОЙСТВО
+ * FSM (дословно проводит, что дали), не конкретное прод-значение.
  */
 class BleIdentityLeakTest {
 
@@ -69,27 +85,30 @@ class BleIdentityLeakTest {
     /**
      * Счётчики вызовов — справка об ИСПОЛНЕНИИ, а не об отсутствии исключения.
      * `sign` > 0 значит, что переход реально прошёл (мы подписали чужой nonce);
-     * `verify`/`binding` == 0 значит, что о собеседнике не спрошено ничего.
+     * `verify` == 0 значит, что о собеседнике не спрошено ничего.
      */
     private class Probe {
         var sign = 0
         var verify = 0
-        var binding = 0
-        var ownKeys = 0
     }
 
+    /**
+     * Общая FSM-заглушка: `ephemeralSign` отдаёт КОНСТАНТНУЮ пару
+     * (`ownEdPub`/`ownXPub`) на любой вызов — чистая проверка того, что FSM
+     * дословно проводит на wire то, что ей подсунули, безотносительно того,
+     * откуда это взято. `uniffi.min_ffi.bleEphemeralSign` — настоящую FFI —
+     * сюда звать нельзя: `testDebugUnitTest` — голый JVM без Robolectric,
+     * нативная `.so` (android-таргет, arm64-v8a/x86_64) для него не грузится
+     * ни при одном вызове в этом файле, и такого прецедента нет ни в одном
+     * соседнем тесте (все они то же самое подделывают — `fakeSign`/
+     * `fakeVerify` рядом). Про-варьирующий пер-соединение сценарий —
+     * [ephemeralSignMintsFiftyDistinctTails], у него СВОЯ, отдельная от
+     * `machine()` заглушка.
+     */
     private fun machine(probe: Probe): BleChallengeStateMachine =
         BleChallengeStateMachine(
-            // `BLE-IDENTITY-CHAR-WORLD-READABLE` seam: форма уже смёржена
-            // (ephemeralSign), но источник — ЕЩЁ долгоживущие `ownEdPub`/
-            // `ownXPub`, константные вне зависимости от nonce/соединения —
-            // ровно то же, что производство отдаёт до треатмент-коммита
-            // (`nodeApi.identityPublicKeys(identityName)`, тот же результат
-            // на каждый вызов). [ephemeralSignMintsFiftyDistinctTails] это и
-            // ловит.
             ephemeralSign = { nonce ->
                 probe.sign++
-                probe.ownKeys++
                 // Детерминированная 64-байтовая «подпись»: содержимое роли не
                 // играет, играет длина — её единственную FSM и проверяет.
                 BleEphemeralSignature(
@@ -103,10 +122,6 @@ class BleIdentityLeakTest {
             verifyCallback = { _, _, _, _ ->
                 probe.verify++
                 true
-            },
-            bindingCallback = { _, _, _ ->
-                probe.binding++
-                BleIdentityBinding.UNKNOWN_PEER
             },
         )
 
@@ -160,13 +175,10 @@ class BleIdentityLeakTest {
         assertArrayEquals("наш X25519 pub ушёл дословно", ownXPub, keyTail.copyOfRange(32, 64))
 
         println(
-            "[LEAK] справка об исполнении: sign=${probe.sign} ownKeys=${probe.ownKeys} " +
-                "verify=${probe.verify} binding=${probe.binding}",
+            "[LEAK] справка об исполнении: sign=${probe.sign} verify=${probe.verify}",
         )
-        assertEquals("мы ИСПОЛНИЛИ подпись чужого nonce", 1, probe.sign)
-        assertEquals("мы ИСПОЛНИЛИ выдачу своих ключей", 1, probe.ownKeys)
+        assertEquals("мы ИСПОЛНИЛИ подпись чужого nonce (и выдачу ключей — один вызов)", 1, probe.sign)
         assertEquals("о собеседнике не спрошено ничего (verify)", 0, probe.verify)
-        assertEquals("о собеседнике не спрошено ничего (binding)", 0, probe.binding)
 
         // Адрес в ответе не едет — его отдаёт другая характеристика.
         assertFalse(
@@ -235,7 +247,7 @@ class BleIdentityLeakTest {
 
     /**
      * Содержимое заявленного адреса не рассматривается вовсе: пять несвязанных
-     * значений нужной ширины, все пять проходят, `binding` ни разу не спрошен.
+     * значений нужной ширины, все пять проходят.
      */
     @Test
     fun claimedIdentityContentIsNeverExamined() {
@@ -248,7 +260,6 @@ class BleIdentityLeakTest {
         )
         var examined = 0
         var responded = 0
-        var bindingAsked = 0
         for ((i, claim) in claims.withIndex()) {
             examined++
             val probe = Probe()
@@ -260,15 +271,12 @@ class BleIdentityLeakTest {
                 ByteArray(BleChallengeStateMachine.NONCE_LEN) { 0x01 },
             )
             if (outcome is BleChallengeStateMachine.ChallengeOutcome.Respond) responded++
-            bindingAsked += probe.binding
         }
         println(
-            "[LEAK] заявленных адресов рассмотрено=$examined, прошло=$responded, " +
-                "спрошено о них=$bindingAsked",
+            "[LEAK] заявленных адресов рассмотрено=$examined, прошло=$responded",
         )
         assertEquals("рассмотрены все", 5, examined)
         assertEquals("прошли все — содержимое не проверяется", 5, responded)
-        assertEquals("ни об одном не спрошено", 0, bindingAsked)
     }
 
     /**
@@ -373,11 +381,13 @@ class BleIdentityLeakTest {
     /**
      * Рука A (`BLE-IDENTITY-CHAR-WORLD-READABLE`, плечо (а)/(а')): [linkLabel]
      * держит слово только если `mint` реально чеканит РАЗНОЕ на РАЗНЫЙ
-     * `deviceAddr`. Seam: `mint` ниже мироит СЕГОДНЯШНЮЮ прод-проводку —
-     * все три сайта `BleRadioManager.kt` (Identity-char READ, RX-write на
-     * приёме, RX-write на central-плече) сегодня чеканят `{ ownId }`,
-     * константу, не зависящую от `deviceAddr`. Треатмент-коммит заменит эту
-     * тестовую замену на вызов реальной `::mintLinkLabel`.
+     * `deviceAddr`. `mint` здесь — САМА `::mintLinkLabel` (реальная прод-функция
+     * `BleRadioManager.kt`, чистый Kotlin — `SecureRandom`, без FFI, поэтому
+     * прямой вызов из JVM-теста безопасен), обёрнутая только счётчиком
+     * вызовов. `ownId` ниже — не прод-значение (поле `BleRadioManager.ownId`
+     * убрано вместе с фиксом), а СЕНТИНЕЛ старого до-фиксового поведения
+     * (`{ ownId }`, константа): ассерт «ни одна метка не равна ownId» остаётся
+     * содержательным именно как страж от регрессии к константе.
      */
     @Test
     fun linkLabelMintsFiftyDistinctLabelsNoneEqualToOwnId() {
@@ -387,7 +397,7 @@ class BleIdentityLeakTest {
         val cache = mutableMapOf<String, ByteArray>()
         val mint = {
             mintCalls++
-            ownId.copyOf()
+            mintLinkLabel()
         }
         val labels = (0 until n).map { i ->
             linkLabel("AA:BB:CC:LABEL:00:%02x".format(i), mint, cache)
@@ -411,10 +421,17 @@ class BleIdentityLeakTest {
      * Рука B (`BLE-IDENTITY-CHAR-WORLD-READABLE`, плечо (б)): инверсия
      * [strangerReachesRespondAndTakesBothOurPublicKeys] — N=50 соединений
      * обязаны дать 50 РАЗНЫХ 64-байтовых хвостов (`ed_pub‖x25519_pub`), а не
-     * один и тот же долгоживущий. Seam: `machine(probe)` ещё отдаёт
-     * КОНСТАНТНЫЕ `ownEdPub`/`ownXPub` (та же семантика, что прод-проводка
-     * до треатмент-коммита — `nodeApi.identityPublicKeys` не меняется от
-     * вызова к вызову), поэтому рука красная и это ожидаемо.
+     * один и тот же долгоживущий.
+     *
+     * Не через общий `machine()` — та нарочно держит `ephemeralSign`
+     * константным для остальных рук этого файла (см. её докблок). Здесь —
+     * СВОЯ FSM с `ephemeralSign`, чеканящим РАЗНОЕ на каждый вызов
+     * (`SecureRandom`, по одному экземпляру на вызов — реальная `ble_ephemeral_sign`
+     * в проде делает то же самое своей стороной границы; звать саму FFI
+     * отсюда нельзя — голый JVM-тест без нативной `.so`, см. докблок класса).
+     * Тест проверяет СВОЙСТВО FSM (проводит на wire ровно то, что подсунуто,
+     * без кеширования между вызовами), не рандомность самого Rust-генератора
+     * — та проверена в `min-ffi/tests/sign_verify_roundtrip.rs`.
      */
     @Test
     fun ephemeralSignMintsFiftyDistinctTails() {
@@ -423,7 +440,26 @@ class BleIdentityLeakTest {
         var signCalls = 0
         for (i in 0 until n) {
             val probe = Probe()
-            val fsm = machine(probe)
+            val fsm = BleChallengeStateMachine(
+                ephemeralSign = { nonce ->
+                    probe.sign++
+                    val ed = ByteArray(32)
+                    val x = ByteArray(32)
+                    java.security.SecureRandom().nextBytes(ed)
+                    java.security.SecureRandom().nextBytes(x)
+                    BleEphemeralSignature(
+                        edPub = ed,
+                        x25519Pub = x,
+                        sig = ByteArray(BleChallengeStateMachine.SIG_LEN) { j ->
+                            (nonce[j % nonce.size] + j).toByte()
+                        },
+                    )
+                },
+                verifyCallback = { _, _, _, _ ->
+                    probe.verify++
+                    true
+                },
+            )
             val addr = "DE:AD:BE:EF:01:%02x".format(i)
             fsm.peripheralOnIdWrite(addr, strangerClaim(0x20 + i))
             val outcome = fsm.peripheralOnChallenge(

@@ -195,17 +195,18 @@ class MinService : Service() {
      * [applyTransport]) — общий хвост двух живых путей (DRY).
      * Радио живёт в Service (FGS) — переживает бэкграунд.
      */
-    private fun spawnBleRadio(url: String, identityName: String) {
-        val ownId = parseBleUrlId(url)
-        if (ownId == null) {
+    private fun spawnBleRadio(url: String) {
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: `ble://<hex>` только валидируется
+        // (диагностика неожиданного `start_ble*`), сам адрес больше некуда
+        // передавать — радио его не принимает и по GATT не гоняет.
+        if (parseBleUrlId(url) == null) {
             Timber.w("start_ble* вернул неожиданный url: %s", url)
             return
         }
         val pm = runCatching { nodeApi.blePowerMode() }.getOrDefault("balanced")
-        // SEC-BLE: identityName нужен FFI sign'у challenge/response handshake'а.
-        val radio = BleRadioManager(this, nodeApi, scope, identityName, pm)
+        val radio = BleRadioManager(this, nodeApi, scope, pm)
         bleRadio = radio
-        radio.start(ownId)
+        radio.start()
     }
 
     /**
@@ -253,7 +254,7 @@ class MinService : Service() {
         if (tcpPeer != null || effectiveWifi || ble) {
             val result = nodeApi.startCombined(identity, tcpPeer, effectiveWifi, ble, device, ASPECT)
             // Возврат "ble://<hex>" нужен только BLE-стороне (advertise).
-            if (ble) spawnBleRadio(result, identity)
+            if (ble) spawnBleRadio(result)
             if (effectiveWifi) acquireMulticast()
         }
         // else off: остаёмся остановленными
@@ -430,7 +431,7 @@ class MinService : Service() {
                 // Шаг 6 S4: BLE-only режим. startBle → "ble://<hex>".
                 if (identity != null) {
                     scope.launchFfi("startBle") {
-                        spawnBleRadio(nodeApi.startBle(identity, ASPECT), identity)
+                        spawnBleRadio(nodeApi.startBle(identity, ASPECT))
                     }
                 }
             }

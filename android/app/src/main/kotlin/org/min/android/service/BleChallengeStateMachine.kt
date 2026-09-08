@@ -4,7 +4,6 @@ import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import org.min.android.AddressWidth
 import uniffi.min_ffi.BleEphemeralSignature
-import uniffi.min_ffi.BleIdentityBinding
 
 /**
  * SEC-BLE: pure-Kotlin state machine для Ed25519 challenge/response
@@ -25,13 +24,14 @@ import uniffi.min_ffi.BleIdentityBinding
  * Контракт ролей:
  *
  * Central (init pair via scan→connect→READ Identity-char):
- *   1) READ Identity-char → [ID_LEN]B `peerIdHash` (claimed)
+ *   1) READ Identity-char → [ID_LEN]B метка соединения (одноразовая, не
+ *      identity — `BLE-IDENTITY-CHAR-WORLD-READABLE`), FSM её не разбирает
  *   2) [centralOnIdentityClaimed] → 32B nonce, нужно WRITE в AUTH_CHALLENGE
  *   3) Subscribe AUTH_RESPONSE NOTIFY (ДО WRITE — иначе race)
  *   4) NOTIFY response, [COMBINED_RESPONSE_LEN]B = `sig||ed_pub||x25519_pub||peer_nonce`
- *      → [centralOnResponse] проверяет ДВА независимых вопроса о peripheral'е,
- *      оба считает Rust: «владеет ли он этой парой ключей» (Ed25519 verify) и
- *      «принадлежит ли пара объявленному адресу» ([bindingCallback]) → `Ok`/`Reject`.
+ *      → [centralOnResponse] проверяет ровно один вопрос о peripheral'е:
+ *      владеет ли он парой ключей, лежащей в этом же ответе (Ed25519 verify
+ *      над bound payload) → `Ok`/`Reject`.
  *   5) На `Ok` — [buildPeerProof] над хвостовым `peer_nonce` (последние
  *      [NONCE_LEN] байт payload'а), WRITE [RESPONSE_LEN]B в AUTH_PEER_RESPONSE:
  *      наш черёд доказать peripheral'у то же самое о себе.
@@ -39,28 +39,30 @@ import uniffi.min_ffi.BleIdentityBinding
  * Peripheral (accept connect via GATT-server):
  *   1) Первый [ID_LEN]B WRITE в RX char (legacy handshake) → [peripheralOnIdWrite]
  *   2) WRITE в AUTH_CHALLENGE char (32B nonce) → [peripheralOnChallenge]
- *      → внутри: FFI sign(nonce) + own (ed_pub, x25519_pub) + свежий встречный
- *      nonce → NOTIFY response = sig||ed||x25519||peer_nonce ([COMBINED_RESPONSE_LEN]B)
+ *      → внутри: [ephemeralSign] (одноразовая пара + подпись одним FFI-вызовом)
+ *      + свежий встречный nonce → NOTIFY response =
+ *      sig||ed||x25519||peer_nonce ([COMBINED_RESPONSE_LEN]B)
  *      → state = `AwaitingPeerProof` (**не** `Authed` — central пока ничего
  *      не доказал; наш ответ доказывает лишь НАШУ личность, и это легитимно
  *      для кого угодно — тот же довод, что у READ Identity-char).
  *   3) WRITE в AUTH_PEER_RESPONSE char ([RESPONSE_LEN]B = `sig||ed||x25519`)
- *      → [peripheralOnPeerProof] проверяет ТЕ ЖЕ два вопроса о central'е
- *      (verify встречной подписи + [bindingCallback] заявленного на шаге 1
- *      `peerId`) → на успех state = `Authed`; до этого ВСЁ от peer'а
- *      дроп'ается, и вызывающему нельзя регистрировать пира в карте
+ *      → [peripheralOnPeerProof] проверяет ТОТ ЖЕ вопрос о central'е (verify
+ *      встречной подписи) → на успех state = `Authed`; до этого ВСЁ от
+ *      peer'а дроп'ается, и вызывающему нельзя регистрировать пира в карте
  *      маршрутизации.
  *
  * Любое чанк-data до `Authed` — drop (state-machine gate); вызывающему
  * НЕЛЬЗЯ толкать в `nodeApi.ingestBleChunk` пока [centralIsAuthed]/
  * [peripheralIsAuthed] == false.
  *
- * **Остаётся принятым допущением, не новой дырой:** как и на central-плече,
- * [bindingCallback] для НЕЗНАКОМОГО пира отвечает `UNKNOWN_PEER`, и это
- * пропускает — сверять адрес не с чем, а держать BLE строже визиток
- * бессмысленно (то же рассуждение, что у [centralOnResponse]). Симметрия
- * закрывает вытеснение ЗНАКОМОГО пира (`bindingCallback` вернёт `MISMATCH`
- * на чужие ключи под его id), а не приём охоты за незнакомым.
+ * **`BLE-IDENTITY-CHAR-WORLD-READABLE`: привязки заявленного адреса к
+ * ключам здесь больше нет.** Обе роли подписывают ОДНОРАЗОВОЙ парой
+ * ([ephemeralSign]), которой в store'е по построению нет и быть не может —
+ * прежний `bindingCallback` («принадлежит ли пара объявленному адресу»)
+ * отвечал бы `UNKNOWN_PEER` на КАЖДОМ соединении, то есть проверял бы одно и
+ * то же бесполезное «нет». `AuthResult.Ok.addressVerified` теперь всегда
+ * `false` — доказана только временная пара, не узнаваемость постоянного
+ * собеседника; узнавание — задача слоя выше (визитка/бандл), не BLE-транспорта.
  *
  * **Ключ обеих карт состояния — транспортный адрес соединения.** Заявленный
  * identity-hash ключом быть не может: его называет собеседник
@@ -85,17 +87,6 @@ class BleChallengeStateMachine(
         nonce: ByteArray,
         sig: ByteArray,
     ) -> Boolean,
-    /**
-     * binding callback: (claimed_id_hash_hex, peer_ed, peer_x) → привязка пары
-     * ключей к объявленному адресу. Считает **Rust**
-     * (`NodeApi.bleIdentityBinding`) — у него единственная копия уравнения
-     * адреса и доступ к ML-DSA-ключу пира из store'а. Throws на FFI-ошибке.
-     */
-    private val bindingCallback: (
-        peerIdHashHex: String,
-        peerEd: ByteArray,
-        peerX: ByteArray,
-    ) -> BleIdentityBinding,
     /** RNG для nonce. Тест может подменить на детерминированный. */
     private val rng: () -> ByteArray = { defaultNonce() },
 ) {
@@ -133,9 +124,9 @@ class BleChallengeStateMachine(
      * обязан после `Ok` подписать через [buildPeerProof] и WRITE'ить в
      * AUTH_PEER_RESPONSE (`SEC-BLE-SYMMETRIC-AUTH`, встречное плечо).
      * Возвращает [AuthResult]:
-     * - [AuthResult.Ok] — подпись валидна; `addressVerified` говорит, удалось ли
-     *   ещё и сверить адрес → можно subscribe TX + write own_id в RX.
-     * - [AuthResult.Reject] — bad length / verify fail / подмена адреса → drop peer.
+     * - [AuthResult.Ok] — подпись одноразовой пары валидна (`addressVerified`
+     *   всегда `false`, см. [BleChallengeStateMachine] — сверять адрес не с чем).
+     * - [AuthResult.Reject] — bad length / verify fail → drop peer.
      */
     fun centralOnResponse(deviceAddr: String, response: ByteArray): AuthResult {
         val state = centralStates[deviceAddr]
@@ -164,36 +155,12 @@ class BleChallengeStateMachine(
             centralStates[deviceAddr] = CentralState.Failed
             return AuthResult.Reject("Ed25519 verify failed")
         }
-        // 2) Привязка пары ключей к объявленному адресу. Считает Rust: адрес =
-        //    SHA-256(x‖ed‖ML-DSA)[:ADDRESS_LEN], а ML-DSA-ключ пира лежит в
-        //    store'е и по GATT не ездит (1952 Б не влезут, и сборка фрагментов
-        //    ДО аутентификации была бы хуже, чем отсутствие сверки).
-        val binding = try {
-            bindingCallback(peerIdHashHex, edPub, xPub)
-        } catch (t: Throwable) {
-            centralStates[deviceAddr] = CentralState.Failed
-            return AuthResult.Reject("binding threw: ${t.message}")
-        }
-        return when (binding) {
-            BleIdentityBinding.MISMATCH -> {
-                centralStates[deviceAddr] = CentralState.Failed
-                AuthResult.Reject("identity binding mismatch for claimed=$peerIdHashHex")
-            }
-            // Знакомый пир доказал владение адресом.
-            BleIdentityBinding.VERIFIED -> {
-                centralStates[deviceAddr] = CentralState.Authed(peerIdHashHex)
-                AuthResult.Ok(addressVerified = true)
-            }
-            // PQ-ключа пира у нас нет ⇒ сверять адрес НЕ с чем. Пропускаем с
-            // теми же правами, что у незнакомой визитки (`handle_incoming_announce`):
-            // линк есть, путь пишется, личность закроет бандл. Делать BLE строже
-            // визиток бессмысленно — для той же записи в path-table атакующему
-            // достаточно прислать визитку.
-            BleIdentityBinding.UNKNOWN_PEER -> {
-                centralStates[deviceAddr] = CentralState.Authed(peerIdHashHex)
-                AuthResult.Ok(addressVerified = false)
-            }
-        }
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: пара — одноразовая, привязки к
+        // объявленному адресу больше нет и быть не может (сверять не с чем
+        // по построению). `addressVerified = false` всегда — узнавание
+        // постоянного собеседника решает слой выше, не BLE-транспорт.
+        centralStates[deviceAddr] = CentralState.Authed(peerIdHashHex)
+        return AuthResult.Ok(addressVerified = false)
     }
 
     /**
@@ -279,8 +246,7 @@ class BleChallengeStateMachine(
      * 5 из 5). Только теперь можно ставить `Authed`, и только теперь
      * вызывающему можно регистрировать пира в карте маршрутизации.
      * Возвращает [AuthResult] — та же семантика, что у [centralOnResponse]:
-     * [AuthResult.Ok.addressVerified] `false` значит «ML-DSA-ключа пира нет,
-     * сверять нечем» (права незнакомой визитки), а не «сверка провалилась».
+     * [AuthResult.Ok.addressVerified] всегда `false`, сверять адрес не с чем.
      */
     fun peripheralOnPeerProof(deviceAddr: String, proof: ByteArray): AuthResult {
         val state = peripheralStates[deviceAddr]
@@ -305,27 +271,10 @@ class BleChallengeStateMachine(
             peripheralStates[deviceAddr] = PeripheralState.Failed
             return AuthResult.Reject("Ed25519 verify failed")
         }
-        val claimedIdHex = state.peerId.bleIdHex()
-        val binding = try {
-            bindingCallback(claimedIdHex, edPub, xPub)
-        } catch (t: Throwable) {
-            peripheralStates[deviceAddr] = PeripheralState.Failed
-            return AuthResult.Reject("binding threw: ${t.message}")
-        }
-        return when (binding) {
-            BleIdentityBinding.MISMATCH -> {
-                peripheralStates[deviceAddr] = PeripheralState.Failed
-                AuthResult.Reject("identity binding mismatch for claimed=$claimedIdHex")
-            }
-            BleIdentityBinding.VERIFIED -> {
-                peripheralStates[deviceAddr] = PeripheralState.Authed(state.peerId)
-                AuthResult.Ok(addressVerified = true)
-            }
-            BleIdentityBinding.UNKNOWN_PEER -> {
-                peripheralStates[deviceAddr] = PeripheralState.Authed(state.peerId)
-                AuthResult.Ok(addressVerified = false)
-            }
-        }
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: см. centralOnResponse — пара
+        // одноразовая, привязки к заявленному id больше нет.
+        peripheralStates[deviceAddr] = PeripheralState.Authed(state.peerId)
+        return AuthResult.Ok(addressVerified = false)
     }
 
     /**
@@ -393,13 +342,10 @@ class BleChallengeStateMachine(
 
     sealed interface AuthResult {
         /**
-         * Пир прошёл. [addressVerified] — сошёлся ли объявленный адрес с его
-         * ключами: `false` означает «его ML-DSA-ключа у нас пока нет, сверять
-         * было не с чем», а НЕ «сверка провалилась» (это [Reject]).
-         *
-         * Флаг живёт в `Ok`, а не схлопнут в него, намеренно: двузначный ответ
-         * позволил бы вызывающему прочитать «не с чем сверить» как «проверено»
-         * — ровно та ошибка, из-за которой `BLE-AUTH-HASH-PQ-MISMATCH` и возник.
+         * Пир прошёл (подпись одноразовой пары верна). [addressVerified] теперь
+         * всегда `false` — `BLE-IDENTITY-CHAR-WORLD-READABLE` убрал привязку
+         * пары к заявленному адресу (сверять не с чем по построению); узнавание
+         * постоянного собеседника решает слой выше, не BLE-транспорт.
          */
         data class Ok(val addressVerified: Boolean) : AuthResult
         data class Reject(val reason: String) : AuthResult
@@ -448,7 +394,8 @@ class BleChallengeStateMachine(
         // причём неверная: после S8c в адрес входит ещё и ML-DSA-ключ, которого
         // в AUTH_RESPONSE нет. Копия не отставала от оригинала — она никогда с
         // ним и не совпадала, поэтому central отвергал каждого пира.
-        // Считать адрес на Kotlin-стороне больше нечем и не нужно: единственный
-        // источник — `NodeApi.bleIdentityBinding` (см. [bindingCallback]).
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: считать адрес на Kotlin-стороне
+        // больше нечем и не нужно вовсе — `bindingCallback`/`NodeApi.bleIdentityBinding`
+        // ушли вместе с постоянной парой; сверять теперь не с чем по построению.
     }
 }

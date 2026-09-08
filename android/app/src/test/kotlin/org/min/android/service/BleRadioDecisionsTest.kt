@@ -9,7 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.AddressWidth
 import uniffi.min_ffi.BleEphemeralSignature
-import uniffi.min_ffi.BleIdentityBinding
 
 /**
  * Красно-зелёные руки на решения BLE-радио, вынесенные из
@@ -42,7 +41,6 @@ class BleRadioDecisionsTest {
                 )
             },
             verifyCallback = { _, _, _, _ -> true },
-            bindingCallback = { _, _, _ -> BleIdentityBinding.VERIFIED },
             rng = { ByteArray(BleChallengeStateMachine.NONCE_LEN) { 0x66.toByte() } },
         )
 
