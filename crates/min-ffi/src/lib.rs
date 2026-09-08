@@ -857,6 +857,60 @@ pub fn identity_verify_ble_auth(
     Ok(public.verify(&payload, &sig))
 }
 
+/// `BLE-IDENTITY-CHAR-WORLD-READABLE` плечо (б): pub-часть эфемерной пары +
+/// подпись, возвращены атомарно одним вызовом [`ble_ephemeral_sign`].
+///
+/// Атомарность — не стиль: раздельные вызовы (сгенерировать пару отдельно от
+/// подписи) дали бы РАЗНУЮ пару на каждый вызов под тем же nonce, и sig
+/// перестал бы соответствовать ed_pub/x25519_pub в одном сообщении.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct BleEphemeralSignature {
+    /// 32 байта raw Ed25519 verifying-key одноразовой пары.
+    pub ed_pub: Vec<u8>,
+    /// 32 байта raw X25519 public-key одноразовой пары.
+    pub x25519_pub: Vec<u8>,
+    /// 64-байтовая подпись над `ble_auth_sig_payload(ed_pub, x25519_pub, nonce)`.
+    pub sig: Vec<u8>,
+}
+
+/// `BLE-IDENTITY-CHAR-WORLD-READABLE` плечо (б): подписать BLE-auth
+/// challenge/peer-nonce ОДНОРАЗОВОЙ, эфемерной на это рукопожатие парой
+/// ключей — вместо долгоживущей identity ([`NodeApi::identity_sign_ble_auth`]).
+///
+/// Stateless: генерирует свежую Ed25519+X25519 пару, подписывает тот же
+/// bound payload, что и долгоживущая identity
+/// (`BLE_AUTH_SIG_DOMAIN || ed_pub || x25519_pub || nonce`, см.
+/// [`ble_auth_sig_payload`]), возвращает pub-часть и подпись — приватный
+/// ключ нигде не сохраняется и выбрасывается вместе с возвратом из функции.
+///
+/// Годится stateless-форма ровно потому, что каждая сторона подписывает
+/// РОВНО один раз за GATT-соединение (peripheral — отвечая на
+/// `AUTH_CHALLENGE`, central — отвечая на встречный `peer_nonce`): хранить
+/// пару между вызовами незачем, а связывать её со старым долгоживущим
+/// identity-hash больше не для чего — привязка к объявленному адресу
+/// ([`NodeApi::ble_identity_binding`]) на эфемерных ключах тождественно
+/// `UnknownPeer` и на Kotlin-стороне не зовётся вовсе.
+#[uniffi::export]
+pub fn ble_ephemeral_sign(nonce: Vec<u8>) -> Result<BleEphemeralSignature, FfiError> {
+    if nonce.len() != 32 {
+        return Err(FfiError::InvalidArgument(format!(
+            "nonce must be 32 bytes (got {})",
+            nonce.len()
+        )));
+    }
+    let id = PrivateIdentity::generate();
+    let pub_id = id.public();
+    let ed_pub = pub_id.sign_pub_bytes();
+    let x25519_pub = pub_id.encryption_pub_bytes();
+    let payload = ble_auth_sig_payload(&ed_pub, &x25519_pub, &nonce);
+    let sig = id.sign(&payload);
+    Ok(BleEphemeralSignature {
+        ed_pub: ed_pub.to_vec(),
+        x25519_pub: x25519_pub.to_vec(),
+        sig: sig.to_vec(),
+    })
+}
+
 /// Итог сверки объявленного по BLE адреса с парой ключей из `AUTH_RESPONSE`
 /// ([`NodeApi::ble_identity_binding`]).
 ///

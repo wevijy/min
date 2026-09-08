@@ -15,7 +15,9 @@
 //! Без BLE/Android-зависимостей — pure Rust, чтобы workspace-gate ловил
 //! регрессии до Android-сборки.
 
-use min_ffi::{identity_verify_ble_auth, BleIdentityBinding, FfiError, NodeApi};
+use min_ffi::{
+    ble_ephemeral_sign, identity_verify_ble_auth, BleIdentityBinding, FfiError, NodeApi,
+};
 use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -315,4 +317,57 @@ fn old_kotlin_formula_can_never_match_an_address() {
         "SHA256(x‖ed) выглядит адресом, но им не является (класс A1)"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `BLE-IDENTITY-CHAR-WORLD-READABLE` плечо (б): `ble_ephemeral_sign`
+/// возвращает подпись, верифицируемую тем же stateless-verifier'ом, что и
+/// долгоживущий путь — bound payload не меняется, меняется только чья пара.
+#[test]
+fn ble_ephemeral_sign_produces_a_signature_that_verifies() {
+    let nonce = vec![0x7au8; 32];
+    let signed = ble_ephemeral_sign(nonce.clone()).expect("ephemeral sign");
+    assert_eq!(signed.ed_pub.len(), 32);
+    assert_eq!(signed.x25519_pub.len(), 32);
+    assert_eq!(signed.sig.len(), 64);
+
+    let ok = identity_verify_ble_auth(signed.ed_pub, signed.x25519_pub, nonce, signed.sig)
+        .expect("verify");
+    assert!(ok, "ephemeral sig must verify against its own pub keys");
+}
+
+/// Ключевое свойство одноразовости: N независимых вызовов дают N различных
+/// пар — иначе это была бы долгоживущая identity под другим именем.
+/// Справка об исполнении: `distinct` считается против `N`, не «не упало».
+#[test]
+fn ble_ephemeral_sign_mints_a_distinct_keypair_per_call() {
+    const N: usize = 20;
+    let nonce = vec![0x11u8; 32];
+    let mut ed_pubs = std::collections::HashSet::new();
+    let mut sigs = std::collections::HashSet::new();
+    let mut calls = 0;
+    for _ in 0..N {
+        calls += 1;
+        let signed = ble_ephemeral_sign(nonce.clone()).expect("ephemeral sign");
+        ed_pubs.insert(signed.ed_pub);
+        sigs.insert(signed.sig);
+    }
+    assert_eq!(calls, N, "справка об исполнении: вызовов ровно N");
+    assert_eq!(
+        ed_pubs.len(),
+        N,
+        "N вызовов дают N различных эфемерных ed_pub"
+    );
+    assert_eq!(
+        sigs.len(),
+        N,
+        "разные пары дают разные подписи над тем же nonce"
+    );
+}
+
+/// Длина nonce всё ещё проверяется — тот же контракт, что у долгоживущего
+/// `identity_sign_ble_auth` и у `identity_verify_ble_auth`.
+#[test]
+fn ble_ephemeral_sign_rejects_bad_nonce_length() {
+    let err = ble_ephemeral_sign(vec![0u8; 31]).unwrap_err();
+    assert!(matches!(err, FfiError::InvalidArgument(_)));
 }
