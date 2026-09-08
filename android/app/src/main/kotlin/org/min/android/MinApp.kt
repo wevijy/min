@@ -118,8 +118,17 @@ class MinApp : Application() {
 
     val nodeApi: NodeApi
         get() = _nodeApi ?: synchronized(nodeApiLock) {
-            _nodeApi ?: NodeApi(filesDir.absolutePath, IdentityDek.getOrCreate(this))
-                .also { _nodeApi = it }
+            _nodeApi ?: run {
+                // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: конструктор NodeApi —
+                // синхронный FFI-вызов (не suspend), Rust получает свою копию
+                // байт до возврата ⇒ безопасно занулить сразу после.
+                val dek = IdentityDek.getOrCreate(this)
+                try {
+                    NodeApi(filesDir.absolutePath, dek).also { _nodeApi = it }
+                } finally {
+                    dek.fill(0)
+                }
+            }
         }
 
     /** Сбросить holder (logout). Следующий доступ создаст свежий NodeApi. */
@@ -153,9 +162,25 @@ class MinApp : Application() {
      * Caller (UI) передаёт DEK байтами (из [IdentityDek.load]).
      */
     fun unlockNodeDekAsync(dek: ByteArray) {
-        val api = _nodeApi ?: return
+        val api = _nodeApi
+        if (api == null) {
+            // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: не потребили — не
+            // оставлять в куче до GC.
+            dek.fill(0)
+            return
+        }
         sec9Scope.launch {
-            runCatching { api.unlockDek(dek) }.onFailure { Timber.w(it, "unlockDek failed") }
+            // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: единая точка зануления
+            // для ВСЕХ вызывающих (MainActivity ×2, RecoveryGateScreen) — сам
+            // вызов не suspend (только launch), поэтому зануление на
+            // call-site гонялось бы с этой корутиной; unlockDek — suspend fun
+            // (генерируемый UniFFI-биндинг), и корутина ждёт её реального
+            // завершения перед finally.
+            try {
+                runCatching { api.unlockDek(dek) }.onFailure { Timber.w(it, "unlockDek failed") }
+            } finally {
+                dek.fill(0)
+            }
         }
     }
 

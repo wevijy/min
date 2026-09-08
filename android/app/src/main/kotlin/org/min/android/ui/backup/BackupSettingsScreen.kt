@@ -165,12 +165,18 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 runCatching {
                     val dek = IdentityDek.load(ctx)
                         ?: error("no device DEK")
-                    backupExport(
-                        app.filesDir.absolutePath,
-                        app.activeIdentity ?: error("no active identity"),
-                        dek,
-                        passphrase,
-                    )
+                    // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: backupExport —
+                    // синхронный FFI-вызов, безопасно занулить сразу после.
+                    try {
+                        backupExport(
+                            app.filesDir.absolutePath,
+                            app.activeIdentity ?: error("no active identity"),
+                            dek,
+                            passphrase,
+                        )
+                    } finally {
+                        dek.fill(0)
+                    }
                 }
             }
             busy = false
@@ -225,20 +231,32 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 // расшифровать (SEC-1). `clearForRestore` ключи DEK не
                 // трогает, поэтому читается он здесь, уже после staging.
                 val previousDek = runCatching { IdentityDek.load(ctx) }.getOrNull()
-                runCatching {
-                    // C: backup-DEK под живой Keystore-мастер (handoff).
-                    IdentityDek.store(ctx, content.dek)
-                    // D: записать identity (db→seed→identity-ПОСЛЕДНИМ).
-                    backupImportApply(app.filesDir.absolutePath, content, true)
-                    // E: указать восстановленный аккаунт (atomic).
-                    BackupRestore.finalizeRestore(store, content.name)
-                }.onSuccess {
-                    BackupRestore.discardRestorePoint(point)
-                }.onFailure {
-                    // C или D упали ⇒ нового аккаунта нет. Вернуть прежний.
-                    previousDek?.let { dek -> runCatching { IdentityDek.store(ctx, dek) } }
-                    BackupRestore.rollbackRestore(app.filesDir, store, point)
-                }.isSuccess
+                // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: previousDek и
+                // content.{dek,entropy,db} используются только внутри этого
+                // блока (последний читатель — rollback в onFailure) — занулить
+                // все четыре сразу после, а не полагаться на `parsed = null`
+                // (та лишь роняет ссылку на content, байты GC не трогает).
+                try {
+                    runCatching {
+                        // C: backup-DEK под живой Keystore-мастер (handoff).
+                        IdentityDek.store(ctx, content.dek)
+                        // D: записать identity (db→seed→identity-ПОСЛЕДНИМ).
+                        backupImportApply(app.filesDir.absolutePath, content, true)
+                        // E: указать восстановленный аккаунт (atomic).
+                        BackupRestore.finalizeRestore(store, content.name)
+                    }.onSuccess {
+                        BackupRestore.discardRestorePoint(point)
+                    }.onFailure {
+                        // C или D упали ⇒ нового аккаунта нет. Вернуть прежний.
+                        previousDek?.let { dek -> runCatching { IdentityDek.store(ctx, dek) } }
+                        BackupRestore.rollbackRestore(app.filesDir, store, point)
+                    }.isSuccess
+                } finally {
+                    previousDek?.fill(0)
+                    content.dek.fill(0)
+                    content.entropy.fill(0)
+                    content.db.fill(0)
+                }
             }
             busy = false
             parsed = null

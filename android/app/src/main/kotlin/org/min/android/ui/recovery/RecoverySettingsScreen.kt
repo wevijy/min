@@ -71,7 +71,13 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
             val blob = withContext(Dispatchers.IO) {
                 // Узел запущен (мы в Settings, requires=false) ⇒ DEK доступен.
                 val dek = IdentityDek.load(ctx) ?: return@withContext null
-                recoveryWrapDek(dek, password)
+                // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: recoveryWrapDek —
+                // синхронный FFI-вызов, безопасно занулить сразу после.
+                try {
+                    recoveryWrapDek(dek, password)
+                } finally {
+                    dek.fill(0)
+                }
             }
             busy = false
             if (blob == null) return@launch
