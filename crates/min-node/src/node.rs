@@ -7295,10 +7295,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 match rctx.start_send_untracked(
                                                     &wire, &random4(), &random4(),
                                                 ) {
-                                                    Ok(a) => {
+                                                    Ok(Some(a)) => {
                                                         adv = Some(a);
                                                         break;
                                                     }
+                                                    // RES-OUTGOING-NOT-SERIALIZED
+                                                    // измерение: под
+                                                    // serialize_outgoing —
+                                                    // поставлено в очередь на
+                                                    // этом Link'е, не ошибка.
+                                                    Ok(None) => break,
                                                     Err(e) if attempt < 2 => warn!(
                                                         error = %e, attempt,
                                                         "A3b: bundle start_send collision, retry"
@@ -8242,10 +8248,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 pl.send_id.clone(),
                                                 pl.outbox_id,
                                             ) {
-                                                Ok(a) => {
+                                                Ok(Some(a)) => {
                                                     adv = Some(a);
                                                     break;
                                                 }
+                                                // Свежий rctx: `outgoing`
+                                                // пуст, гейт serialize_outgoing
+                                                // сюда не проваливается — ветка
+                                                // для exhaustiveness.
+                                                Ok(None) => break,
                                                 Err(e) if attempt < 2 => warn!(
                                                     error = %e, attempt,
                                                     "resource start_send collision, retry"
@@ -8391,10 +8402,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 &random4(),
                                                 dl.transient_id.clone(),
                                             ) {
-                                                Ok(a) => {
+                                                Ok(Some(a)) => {
                                                     adv = Some(a);
                                                     break;
                                                 }
+                                                // Свежий rctx: `outgoing`
+                                                // пуст, гейт serialize_outgoing
+                                                // сюда не проваливается — ветка
+                                                // для exhaustiveness.
+                                                Ok(None) => break,
                                                 Err(e) if attempt < 2 => warn!(
                                                     error = %e, attempt,
                                                     "P2-A.2: delivery start_send collision, retry"
@@ -11102,6 +11118,12 @@ async fn handle_send_secure<T: Transport>(
         // Collision-retry ≤2 с новым `resource_random` — тот же инвариант, что
         // на opportunistic Resource-пути (advisor R4a).
         let mut adv: Option<(u8, Vec<u8>)> = None;
+        // RES-OUTGOING-NOT-SERIALIZED измерение: под serialize_outgoing
+        // `start_send_*` может вернуть `Ok(None)` — Link занят другой
+        // исходящей передачей, эта встала в очередь у `rctx` и стартует
+        // сама следующим тиком. Это не провал и не коллизия: строку
+        // очереди/receipt нельзя отправлять в fail_upload_attempt.
+        let mut queued = false;
         for attempt in 0..3 {
             // Строка очереди есть ⇒ tracked: её судьбу решают proof и таймаут.
             // Explicit-путь (`SendLxmfSecure` без очереди) — untracked: там
@@ -11115,7 +11137,7 @@ async fn handle_send_secure<T: Transport>(
                 None => rctx.start_send_untracked(&payload, &random4(), &random4()),
             };
             match started {
-                Ok(a) => {
+                Ok(Some(a)) => {
                     // PKT-F20: считаем только успешный старт — тогда
                     // `resource_adv` на проводе раскладывается без остатка на
                     // «начали передачу» + «повторили объявление». Неудачные
@@ -11128,11 +11150,25 @@ async fn handle_send_secure<T: Transport>(
                     adv = Some(a);
                     break;
                 }
+                Ok(None) => {
+                    queued = true;
+                    break;
+                }
                 Err(e) if attempt < 2 => {
                     warn!(error = %e, attempt, "PKT-F12-mtu-policy: start_send collision, retry")
                 }
                 Err(e) => warn!(error = %e, "PKT-F12-mtu-policy: start_send failed"),
             }
+        }
+        if queued {
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Sending,
+                },
+            );
+            return (store, registry);
         }
         let Some((ctx, adv_payload)) = adv else {
             // `PKT-F9`: провал попытки — не приговор строке очереди.
@@ -12478,7 +12514,7 @@ async fn serve_sync_request<T: Transport>(
             rctx.set_rtt(link_registry.rtt(&link_id));
             for (tid, envelope) in to_send {
                 match rctx.start_send_delivery(&envelope, &random4(), &random4(), tid.clone()) {
-                    Ok((ctx, adv)) => {
+                    Ok(Some((ctx, adv))) => {
                         let pkt = DataPacket::new_for_link(link_id, adv, ctx);
                         transport.broadcast(pkt.to_bytes()).await;
                         info!(
@@ -12487,6 +12523,13 @@ async fn serve_sync_request<T: Transport>(
                             "PKT-F10d G1: конверт отдан по клиентскому запросу (Resource, delete-on-proof)"
                         );
                     }
+                    // RES-OUTGOING-NOT-SERIALIZED измерение: Link занят,
+                    // конверт встал в очередь у rctx — стартует сам
+                    // следующим тиком, не провал.
+                    Ok(None) => tracing::debug!(
+                        tid = %hex::encode(&tid),
+                        "PKT-F10d G1: start_send_delivery отложен (serialize_outgoing, Link занят)"
+                    ),
                     Err(e) => warn!(error = %e, tid = %hex::encode(&tid),
                         "PKT-F10d G1: start_send_delivery на sync-Link'е не собрался"),
                 }
@@ -14004,10 +14047,16 @@ async fn push_group_meta_via_resource<T: Transport>(
     let mut adv: Option<(u8, Vec<u8>)> = None;
     for attempt in 0..3 {
         match rctx.start_send_untracked(signed_lxmf, &random4(), &random4()) {
-            Ok(a) => {
+            Ok(Some(a)) => {
                 adv = Some(a);
                 break;
             }
+            // RES-OUTGOING-NOT-SERIALIZED измерение: Link занят, мета
+            // встала в очередь у rctx — стартует сама следующим тиком.
+            // Возврат `false` здесь запустил бы ЕЩЁ и сегментированную
+            // отправку той же меты (дубль) — считаем Resource-путь
+            // состоявшимся.
+            Ok(None) => return true,
             Err(e) if attempt < 2 => warn!(
                 error = %e, attempt,
                 "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: meta start_send collision, retry"

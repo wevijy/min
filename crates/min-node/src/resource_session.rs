@@ -26,6 +26,7 @@ use min_resource::consts::{MAX_PROOF_KNOCKS, SDU};
 use min_resource::receiver::{AssembleOutcome, PartOutcome, ProofEcho, ResourceReceiver, RxTick};
 use min_resource::sender::{ResourceSender, SenderError, TxTick};
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use zeroize::Zeroizing;
 
 /// Пакет к отправке: `(context_byte, plaintext_payload)`. Caller
@@ -762,6 +763,65 @@ pub struct ResourceLinkContext {
     link_id: [u8; 16],
     /// S4: наша роль в Link — `tx_dir`/`rx_dir` AAD (anti-reflection).
     role: crate::events::LinkRole,
+    /// Отложенные старты под [`serialize_outgoing_measurement`] — ждут,
+    /// пока `state.outgoing` опустеет. Дренаж — в [`Self::tick`].
+    outgoing_pending: VecDeque<PendingOutgoing>,
+}
+
+/// `RES-OUTGOING-NOT-SERIALIZED` измерение (temporary, process-wide
+/// рычаг, НЕ постоянный API — снять вместе с закрытием бэклог-строки).
+///
+/// Global (`AtomicBool`), а не поле `ResourceLinkContext`: контекст
+/// создаётся в 12 местах `node.rs`, протаскивать флаг через каждый
+/// конструктор избыточно для временного измерительного рычага одного
+/// прогона симулятора — вызывающая сторона (min-sim сценарий/тест)
+/// зовёт [`set_serialize_outgoing_measurement`] один раз до старта
+/// node_loop, а не на каждый Link.
+///
+/// `false` (по умолчанию) — сегодняшнее поведение: несколько исходящих
+/// Resource на одном Link параллельно, без изменений.
+///
+/// `true` — строгая сериализация N=1: пока `state.outgoing` не пуст,
+/// следующий `start_send_tracked`/`start_send_delivery`/
+/// `start_send_untracked` не стартует сразу, а встаёт в
+/// `outgoing_pending` и возвращает `Ok(None)`; [`ResourceLinkContext::tick`]
+/// стартует следующий отложенный, когда `outgoing` освобождается (proof/
+/// ICL/timeout) — с задержкой до одного периода тика, дренаж только там.
+static SERIALIZE_OUTGOING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// См. [`SERIALIZE_OUTGOING`].
+pub fn set_serialize_outgoing_measurement(on: bool) {
+    SERIALIZE_OUTGOING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn serialize_outgoing_measurement() -> bool {
+    SERIALIZE_OUTGOING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Один отложенный `start_send_*` под `serialize_outgoing`
+/// (`RES-OUTGOING-NOT-SERIALIZED`, измерение). Хранит ровно те аргументы,
+/// которых не хватает [`ResourceLinkState::start_send`], чтобы потом
+/// восстановить привязку (`outgoing_ids`/`outgoing_delivery`/ничего).
+enum PendingOutgoing {
+    Tracked {
+        data: Vec<u8>,
+        prefix_random: Vec<u8>,
+        resource_random: Vec<u8>,
+        send_id: String,
+        outbox_id: i64,
+    },
+    Delivery {
+        data: Vec<u8>,
+        prefix_random: Vec<u8>,
+        resource_random: Vec<u8>,
+        transient_id: Vec<u8>,
+    },
+    Untracked {
+        data: Vec<u8>,
+        prefix_random: Vec<u8>,
+        resource_random: Vec<u8>,
+    },
 }
 
 impl ResourceLinkContext {
@@ -774,6 +834,7 @@ impl ResourceLinkContext {
             outgoing_delivery: HashMap::new(),
             link_id,
             role,
+            outgoing_pending: VecDeque::new(),
         }
     }
 
@@ -829,12 +890,27 @@ impl ResourceLinkContext {
         resource_random: &[u8],
         send_id: String,
         outbox_id: i64,
-    ) -> Result<OutPacket, String> {
+    ) -> Result<Option<OutPacket>, String> {
+        if serialize_outgoing_measurement() && !self.state.outgoing.is_empty() {
+            tracing::info!(
+                bytes = data.len(),
+                kind = "tracked",
+                "RES-SERIALIZE: outgoing deferred (link busy)"
+            );
+            self.outgoing_pending.push_back(PendingOutgoing::Tracked {
+                data: data.to_vec(),
+                prefix_random: prefix_random.to_vec(),
+                resource_random: resource_random.to_vec(),
+                send_id,
+                outbox_id,
+            });
+            return Ok(None);
+        }
         let (rhash, (ctx, adv_plain)) =
             self.state
                 .start_send(data, prefix_random, resource_random)?;
         self.outgoing_ids.insert(rhash, (send_id, outbox_id));
-        Ok((ctx, self.outer_seal(&adv_plain)))
+        Ok(Some((ctx, self.outer_seal(&adv_plain))))
     }
 
     /// P2-A.2: начать отправку офлайн-конверта как **delivery** Resource
@@ -850,12 +926,26 @@ impl ResourceLinkContext {
         prefix_random: &[u8],
         resource_random: &[u8],
         transient_id: Vec<u8>,
-    ) -> Result<OutPacket, String> {
+    ) -> Result<Option<OutPacket>, String> {
+        if serialize_outgoing_measurement() && !self.state.outgoing.is_empty() {
+            tracing::info!(
+                bytes = envelope.len(),
+                kind = "delivery",
+                "RES-SERIALIZE: outgoing deferred (link busy)"
+            );
+            self.outgoing_pending.push_back(PendingOutgoing::Delivery {
+                data: envelope.to_vec(),
+                prefix_random: prefix_random.to_vec(),
+                resource_random: resource_random.to_vec(),
+                transient_id,
+            });
+            return Ok(None);
+        }
         let (rhash, (ctx, adv_plain)) =
             self.state
                 .start_send(envelope, prefix_random, resource_random)?;
         self.outgoing_delivery.insert(rhash, transient_id);
-        Ok((ctx, self.outer_seal(&adv_plain)))
+        Ok(Some((ctx, self.outer_seal(&adv_plain))))
     }
 
     /// `PKT-F10d` G1: остались ли на этом Link'е незавершённые исходящие
@@ -906,11 +996,24 @@ impl ResourceLinkContext {
         data: &[u8],
         prefix_random: &[u8],
         resource_random: &[u8],
-    ) -> Result<OutPacket, String> {
+    ) -> Result<Option<OutPacket>, String> {
+        if serialize_outgoing_measurement() && !self.state.outgoing.is_empty() {
+            tracing::info!(
+                bytes = data.len(),
+                kind = "untracked",
+                "RES-SERIALIZE: outgoing deferred (link busy)"
+            );
+            self.outgoing_pending.push_back(PendingOutgoing::Untracked {
+                data: data.to_vec(),
+                prefix_random: prefix_random.to_vec(),
+                resource_random: resource_random.to_vec(),
+            });
+            return Ok(None);
+        }
         let (_rhash, (ctx, adv_plain)) =
             self.state
                 .start_send(data, prefix_random, resource_random)?;
-        Ok((ctx, self.outer_seal(&adv_plain)))
+        Ok(Some((ctx, self.outer_seal(&adv_plain))))
     }
 
     /// Маршрутизация входящего RESOURCE DataPacket-over-Link. Link-
@@ -1103,6 +1206,60 @@ impl ResourceLinkContext {
         out.timeout_requests = r.timeout_requests;
         out.gave_up = r.gave_up;
         out.readvertised = r.readvertised;
+
+        // `RES-OUTGOING-NOT-SERIALIZED` измерение: под serialize_outgoing
+        // следующий отложенный старт возможен только когда `outgoing`
+        // опустел ЗДЕСЬ — proof/ICL/timeout между тиками этот дренаж не
+        // будят, задержка до одного периода тика заложена сознательно
+        // (см. doc `SERIALIZE_OUTGOING`).
+        if serialize_outgoing_measurement() && self.state.outgoing.is_empty() {
+            if let Some(pending) = self.outgoing_pending.pop_front() {
+                let kind = match &pending {
+                    PendingOutgoing::Tracked { .. } => "tracked",
+                    PendingOutgoing::Delivery { .. } => "delivery",
+                    PendingOutgoing::Untracked { .. } => "untracked",
+                };
+                let started = match pending {
+                    PendingOutgoing::Tracked {
+                        data,
+                        prefix_random,
+                        resource_random,
+                        send_id,
+                        outbox_id,
+                    } => self
+                        .state
+                        .start_send(&data, &prefix_random, &resource_random)
+                        .map(|(rhash, adv)| {
+                            self.outgoing_ids.insert(rhash, (send_id, outbox_id));
+                            adv
+                        }),
+                    PendingOutgoing::Delivery {
+                        data,
+                        prefix_random,
+                        resource_random,
+                        transient_id,
+                    } => self
+                        .state
+                        .start_send(&data, &prefix_random, &resource_random)
+                        .map(|(rhash, adv)| {
+                            self.outgoing_delivery.insert(rhash, transient_id);
+                            adv
+                        }),
+                    PendingOutgoing::Untracked {
+                        data,
+                        prefix_random,
+                        resource_random,
+                    } => self
+                        .state
+                        .start_send(&data, &prefix_random, &resource_random)
+                        .map(|(_rhash, adv)| adv),
+                };
+                if let Ok((ctx, adv_plain)) = started {
+                    tracing::info!(kind, now, "RES-SERIALIZE: outgoing dequeued (link freed)");
+                    out.sends.push((ctx, self.outer_seal(&adv_plain)));
+                }
+            }
+        }
         out
     }
 }
@@ -1452,7 +1609,8 @@ mod tests {
 
         let adv = a
             .start_send_tracked(&raw_lxmf, &[1, 2, 3, 4], &[9, 8, 7, 6], "snd-x".into(), 77)
-            .expect("start_send_tracked");
+            .expect("start_send_tracked")
+            .expect("not queued (serialize_outgoing off)");
 
         // pump поверх on_link_packet (Link-encrypted boundary, FIFO =
         // in-order TCP, как другие тесты).
@@ -1825,7 +1983,8 @@ mod tests {
         let payload: Vec<u8> = (0..4000u32).map(|x| (x % 251) as u8).collect();
         let first = a
             .start_send_tracked(&payload, &[1, 2, 3, 4], &[9, 8, 7, 6], "snd-f1".into(), 11)
-            .expect("start_send_tracked");
+            .expect("start_send_tracked")
+            .expect("not queued (serialize_outgoing off)");
 
         use std::collections::VecDeque;
         let mut to_b: VecDeque<OutPacket> = VecDeque::from([first]);
@@ -1891,7 +2050,8 @@ mod tests {
                 "snd-r".into(),
                 42,
             )
-            .expect("start_send_tracked");
+            .expect("start_send_tracked")
+            .expect("not queued (serialize_outgoing off)");
         // ADV доехал — B завёл приёмник и попросил первое окно.
         let _ = b.on_link_packet(ctx, &adv, 0.0);
 
@@ -2019,7 +2179,8 @@ mod tests {
         let payload: Vec<u8> = (0..4000u32).map(|x| (x % 251) as u8).collect();
         let adv = a
             .start_send_tracked(&payload, &[3, 1, 4, 1], &[5, 9, 2, 6], "snd-g1".into(), 77)
-            .expect("start_send_tracked");
+            .expect("start_send_tracked")
+            .expect("not queued (serialize_outgoing off)");
 
         assert!(
             a.has_outgoing_for_outbox(77),

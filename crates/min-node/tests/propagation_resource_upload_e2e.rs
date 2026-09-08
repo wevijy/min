@@ -143,7 +143,8 @@ async fn propagation_upload_resource_multipart_opaque() {
             "upload".to_string(),
             1,
         )
-        .expect("start_send envelope");
+        .expect("start_send envelope")
+        .expect("not queued (serialize_outgoing off)");
     client
         .send_data(&DataPacket::new_for_link(lid, adv0, ctx0))
         .await

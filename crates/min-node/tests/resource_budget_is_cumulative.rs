@@ -68,7 +68,8 @@ fn pump_one(
             format!("snd-{nonce}"),
             nonce as i64,
         )
-        .expect("start_send_tracked");
+        .expect("start_send_tracked")
+        .expect("not queued (serialize_outgoing off)");
 
     let mut to_b: VecDeque<OutPacket> = VecDeque::from([adv]);
     let mut to_a: VecDeque<OutPacket> = VecDeque::new();
