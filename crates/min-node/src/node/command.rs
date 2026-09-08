@@ -459,10 +459,9 @@ pub(super) async fn handle_command<T: Transport>(
                 target_ts_f64,
                 Some(new_content),
                 me,
-                &state.path_table,
-                &mut state.store,
                 transport,
                 events_tx,
+                state,
             )
             .await;
         }
@@ -478,10 +477,9 @@ pub(super) async fn handle_command<T: Transport>(
                 target_ts_f64,
                 None,
                 me,
-                &state.path_table,
-                &mut state.store,
                 transport,
                 events_tx,
+                state,
             )
             .await;
         }

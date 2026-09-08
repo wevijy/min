@@ -4618,11 +4618,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             }
 
             drive_pending_path(
-                &mut state.pending_path,
                 &pathfinder_cfg,
-                &mut state.store,
                 &transport,
                 &events_tx,
+                &mut state,
             ).await;
 
             // PKT-F15: подошедшие по grace ответы на чужие
@@ -6191,19 +6190,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 peer_dest,
                                                                 None,
                                                                 &me,
-                                                                &state.path_table,
-                                                                &mut state.store,
                                                                 &transport,
                                                                 &events_tx,
-                                                                &mut state.group_registry,
-                                                                &mut state.blocked_sends,
-                                                                state.background_delivery,
                                                                 &mut pending_acks,
-                                                                Some(&mut MetaResourcePush::new(
-                                                                    &state.ratchet_registry,
-                                                                    &state.link_registry,
-                                                                    &mut state.resource_links,
-                                                                )),
+                                                                &mut state,
                                                             )
                                                             .await;
                                                         }
@@ -6886,19 +6876,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                                 peer_dest,
                                                                 rhash_hex.clone(),
                                                                 &me,
-                                                                &state.path_table,
-                                                                &mut state.store,
                                                                 &transport,
                                                                 &events_tx,
-                                                                &mut state.group_registry,
-                                                                &mut state.blocked_sends,
-                                                                state.background_delivery,
                                                                 &mut pending_acks,
-                                                                Some(&mut MetaResourcePush::new(
-                                                                    &state.ratchet_registry,
-                                                                    &state.link_registry,
-                                                                    &mut state.resource_links,
-                                                                )),
+                                                                &mut state,
                                                             )
                                                             .await;
                                                         }
@@ -11284,12 +11265,13 @@ async fn broadcast_path_request<T: Transport>(dest_hash: [u8; ADDRESS_LEN], tran
 /// AwaitingResponse истёк → Grace (если remained retries) или удаление с Failed.
 /// Grace истёк → следующая попытка PR, AwaitingResponse.
 async fn drive_pending_path<T: Transport>(
-    pending_path: &mut HashMap<[u8; ADDRESS_LEN], PendingResolve>,
     pathfinder_cfg: &PathfinderConfig,
-    store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
 ) {
+    let pending_path = &mut state.pending_path;
+    let store = &mut state.store;
     if pending_path.is_empty() {
         return;
     }
@@ -12797,17 +12779,16 @@ async fn ingest_secure_app_body<T: Transport>(
     peer_dest: [u8; ADDRESS_LEN],
     rhash_hex: Option<String>,
     me: &PrivateIdentity,
-    path_table: &PathTable,
-    store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    group_registry: &mut crate::group_session::GroupRegistry,
-    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
-    background_delivery: bool,
     pending_acks: &mut Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
-    push: Option<&mut MetaResourcePush<'_>>,
+    state: &mut NodeLoopState,
 ) {
+    let path_table = &state.path_table;
+    let store = &mut state.store;
+    let group_registry = &mut state.group_registry;
+    let blocked_sends = &mut state.blocked_sends;
+    let background_delivery = state.background_delivery;
     // MSGR-DELIVERY: хэш ровно того подписанного wire'а, который хэшировал
     // отправитель.
     let msg_hash = min_identity::truncated_hash(plaintext);
@@ -12844,6 +12825,11 @@ async fn ingest_secure_app_body<T: Transport>(
         pending_acks.push((peer_dest, msg_hash));
     }
     let relay_pkts = prepare_relay_packets(clock, &lxmf, store, me);
+    let mut push = MetaResourcePush::new(
+        &state.ratchet_registry,
+        &state.link_registry,
+        &mut state.resource_links,
+    );
     let consumed = handle_incoming_group_meta_pushing(
         clock,
         events_tx,
@@ -12854,7 +12840,7 @@ async fn ingest_secure_app_body<T: Transport>(
         group_registry,
         &lxmf,
         blocked_sends,
-        push,
+        Some(&mut push),
     )
     .await;
     if !consumed {
@@ -13069,11 +13055,12 @@ async fn handle_send_edit_or_delete<T: Transport>(
     target_ts_f64: f64,
     new_content: Option<String>,
     me: &PrivateIdentity,
-    path_table: &PathTable,
-    store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
 ) {
+    let path_table = &state.path_table;
+    let store = &mut state.store;
     let now_ms = clock.unix_ms_i64();
     // Self-apply к нашему outbox первым (UX: пользователь видит «(ред.)»
     // мгновенно, даже если path-miss — это его собственное намерение).
