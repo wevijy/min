@@ -59,6 +59,17 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   envelope, not from the Link layer. Tracked as `PKT-F4`.
 - **Metadata at rest is plaintext** in parts of the local database; this is an
   accepted trade-off recorded in the threat model.
+- **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
+  zeroed.** Several FFI entry points take or return sensitive material as
+  `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and
+  import passphrases. `java.lang.String` is immutable and owned by the garbage
+  collector: nothing on the Kotlin side can actively wipe it, unlike
+  `ByteArray`, which every Kotlin call site now zeroes right after the FFI call
+  returns. Rust's own half of this boundary already wraps the equivalent
+  material in `Zeroizing`. This is a JVM platform property, not an
+  implementation gap — closing it would mean rewriting these FFI signatures to
+  carry `ByteArray` end to end, a protocol-level change, not a Kotlin-side fix.
+  Tracked as `KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE`.
 
 The current list is tracked as GitHub issues, once this repository is
 published.
