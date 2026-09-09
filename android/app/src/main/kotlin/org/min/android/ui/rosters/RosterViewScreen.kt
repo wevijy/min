@@ -44,9 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.ChannelPost
@@ -91,9 +89,7 @@ fun RosterViewScreen(
     LaunchedEffect(rosterIdHex, activeIdentity, state.rostersChangedTick) {
         if (activeIdentity.isEmpty()) return@LaunchedEffect
         try {
-            val list = withContext(Dispatchers.IO) {
-                app.nodeApi.rosterList(activeIdentity)
-            }
+            val list = nodeVm.rosterList(activeIdentity)
             val row = list.firstOrNull { it.rosterIdHex == rosterIdHex }
             myRole = row?.myRole
             ownerDestHashHex = row?.let { ownerWireTarget(it) }
@@ -202,11 +198,7 @@ fun RosterViewScreen(
     if (showMembers) {
         MembersDialog(
             rosterIdHex = rosterIdHex,
-            membersProvider = {
-                withContext(Dispatchers.IO) {
-                    app.nodeApi.rosterMembers(activeIdentity, rosterIdHex)
-                }
-            },
+            membersProvider = { nodeVm.rosterMembers(activeIdentity, rosterIdHex) },
             // `ROSTER-REMOVE-UI-COMMENT-STALE`: прежняя редакция говорила
             // «Rust не enforce'ит, нужен wire-сигнал removed-peer'у — carry».
             // Оба утверждения устарели. Wire-сигнал есть
@@ -223,31 +215,19 @@ fun RosterViewScreen(
             // и админу, а здесь исключать может только OWNER, — то есть админ
             // видит запрет в интерфейсе, хотя его remove чужой узел бы принял.
             canRemove = (myRole == FfiRosterRole.OWNER),
-            blockedProvider = {
-                withContext(Dispatchers.IO) {
-                    app.nodeApi.rosterBlockedAuthors(activeIdentity, rosterIdHex)
-                }
-            },
+            blockedProvider = { nodeVm.rosterBlockedAuthors(activeIdentity, rosterIdHex) },
             onBlock = { edHex ->
-                withContext(Dispatchers.IO) {
-                    app.nodeApi.rosterBlockAuthor(activeIdentity, rosterIdHex, edHex)
-                }
+                nodeVm.rosterBlockAuthor(activeIdentity, rosterIdHex, edHex)
             },
             onUnblock = { edHex ->
-                withContext(Dispatchers.IO) {
-                    app.nodeApi.rosterUnblockAuthor(activeIdentity, rosterIdHex, edHex)
-                }
+                nodeVm.rosterUnblockAuthor(activeIdentity, rosterIdHex, edHex)
             },
             onRemove = { member ->
                 val memberHex = member.memberIdentityHex
                 val memberDest = memberWireTarget(member)
                 scope.launch {
                     try {
-                        withContext(Dispatchers.IO) {
-                            app.nodeApi.rosterRemoveMember(
-                                activeIdentity, rosterIdHex, memberHex,
-                            )
-                        }
+                        nodeVm.rosterRemoveMember(activeIdentity, rosterIdHex, memberHex)
                         // GROUP-remove-wire S3: уведомить removed-member'а
                         // wire-сигналом (он pop'ит свой RosterViewScreen).
                         // HIT-only — если path неизвестен, peer пропустит,
@@ -266,9 +246,7 @@ fun RosterViewScreen(
         InviteDialog(
             rosterName = rosterName,
             inviteProvider = {
-                val bytes = withContext(Dispatchers.IO) {
-                    app.nodeApi.rosterShare(activeIdentity, rosterIdHex)
-                }
+                val bytes = nodeVm.rosterShare(activeIdentity, rosterIdHex)
                 bytes.joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xFF) }
             },
             onDismiss = { showInvite = false },
@@ -293,9 +271,7 @@ fun RosterViewScreen(
                                     nodeVm.sendRosterLeave(ownerDest, rosterIdHex)
                                 }
                             }
-                            withContext(Dispatchers.IO) {
-                                app.nodeApi.rosterDelete(activeIdentity, rosterIdHex)
-                            }
+                            nodeVm.rosterDelete(activeIdentity, rosterIdHex)
                             showDeleteConfirm = false
                             onBack()
                         } catch (t: Throwable) {
