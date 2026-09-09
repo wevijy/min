@@ -18,16 +18,16 @@ use rand::{Rng, RngCore};
 use tracing::{info, warn};
 
 /// Reference: `RNS/Transport.py: PATHFINDER_R = 1` (числу retries; всего попыток = R+1).
-pub const PATHFINDER_R: u32 = 1;
+pub(crate) const PATHFINDER_R: u32 = 1;
 /// `PATHFINDER_G = 5` сек — grace между попытками.
-pub const PATHFINDER_G: Duration = Duration::from_secs(5);
+pub(crate) const PATHFINDER_G: Duration = Duration::from_secs(5);
 /// `PATHFINDER_RW = 0.5` сек — random jitter, чтобы избежать sync flood'а.
-pub const PATHFINDER_RW_MS: u64 = 500;
+pub(crate) const PATHFINDER_RW_MS: u64 = 500;
 
 /// Случайный tag для path-request ([`TAG_LEN`] байт). Не адрес и не хеш —
 /// nonce, поэтому при расширении адреса остаётся 16-байтовым
 /// (`Identity.get_random_hash()`).
-pub fn random_tag() -> [u8; TAG_LEN] {
+pub(crate) fn random_tag() -> [u8; TAG_LEN] {
     let mut out = [0u8; TAG_LEN];
     rand::thread_rng().fill_bytes(&mut out);
     out
@@ -78,7 +78,7 @@ pub async fn resolve_via_path_request_with_retries(
 /// с матчем `destination_hash == target_hash`. Принимает оба context'а
 /// (NONE / PATH_RESPONSE) и оба header (HEADER_1 / HEADER_2) — `verify()` + dest-match
 /// является основным gate'ом.
-pub async fn resolve_via_path_request(
+pub(crate) async fn resolve_via_path_request(
     client: &mut TcpAnnounceClient,
     target_hash: [u8; ADDRESS_LEN],
     timeout: Duration,
