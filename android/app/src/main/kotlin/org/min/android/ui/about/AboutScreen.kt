@@ -49,7 +49,7 @@ fun AboutScreen(onBack: () -> Unit) {
     // дешёвое (атомики, без I/O); `remember` — снимок на момент открытия экрана.
     val metrics = remember {
         runCatching {
-            (ctx.applicationContext as org.min.android.MinApp).nodeApi.metrics()
+            (ctx.applicationContext as org.min.android.MinApp).nodeRepository.metrics()
         }.getOrNull()
     }
 
