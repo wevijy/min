@@ -1,0 +1,396 @@
+//! `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`: клиент подтягивает свою почту с
+//! propagation-ноды САМ, без единой явной команды `SyncPropagation`.
+//!
+//! До этой правки `sync_propagation`/`NodeCommand::SyncPropagation` был живым,
+//! но НЕМЫМ механизмом: его не звал ни Kotlin (0 хитов), ни таймер — почта,
+//! осевшая на ноде, была недостижима, пока пользователь не нажмёт кнопку,
+//! которой в UI и не было. Триггер решено сделать событийным —
+//! `NodeEvent::AnnounceReceived` от СВОЕЙ сконфигурированной propagation-ноды
+//! (`config.propagation.node_dest()`), а не `LinkEstablished`: последний сам
+//! умеет только то, что и подняло бы синк (`begin_propagation_sync` сам
+//! инициирует Link, гейтясь на `path_table`, которую заполняет именно
+//! Announce) — ждать `LinkEstablished` для вызова функции, которая сама его
+//! поднимает, было бы циклично. Разбор цикличности и решение — 2026-09-08.
+//!
+//! Сцена и харнес — зеркало `propagation_pull_e2e.rs` (тот же приём
+//! «контрфакт встроен в сцену»): B **никогда не анонсится**
+//! (`announce.rate_cap_percent = 0`), поэтому пуш (`deliver_propagation_queue`
+//! на `AnnounceReceived` получателя на стороне C) структурно неисполним — что
+//! доехало, доехало клиентским синком и ничем иным. Разница с тем файлом ровно
+//! одна: там синк поднимает явная `cmd_tx.send(NodeCommand::SyncPropagation)`,
+//! здесь такой команды нет вовсе — B даже не заводит канал команд
+//! (`commands: None`), а синк обязан подняться сам на первом же `AnnounceReceived`
+//! визитки C.
+//!
+//! Второй тест — контрфакт напрямую по механизму, который здесь и правится:
+//! та же сцена, но `propagation.node_dest_hex` у B не задан. B точно так же
+//! слышит визитку C (визитка не зависит от конфига получателя), но матч
+//! `config.propagation.node_dest() == Some(destination_hash)` не проходит ⇒
+//! синк не должен подняться НИКОГДА, несмотря на то что триггерующее событие
+//! произошло. Различитель — не «B не увидел визитку C» (это была бы другая,
+//! неинтересная находка), а «увидел и не среагировал».
+
+use std::time::Duration;
+
+use min_identity::{Destination, PrivateIdentity};
+use min_node::config::Config;
+use min_node::events::{LinkRole, PropagationSyncStatus};
+use min_node::{node_loop, NodeContext, NodeEvent};
+use min_store::known_dest::KnownDest;
+use min_store::Store;
+use min_transport::{connect_persistent, serve};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+mod common;
+use common::tmp_db;
+
+/// `transient_id` живого ingest'а — см. `propagation_pull_e2e.rs::envelope_tid`.
+fn envelope_tid(envelope: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(envelope)[..16].to_vec()
+}
+
+/// Общая сцена: node-C (propagation-нода, store пред-засеян ДВУМЯ конвертами
+/// для B + визиткой B), node-B (получатель, announce'ы выключены). Возвращает
+/// оба event-приёмника и джойны задач — сборка/разборка идентична обеим
+/// веткам, различается только `node_dest_hex` у B и присутствие явной команды.
+struct Scene {
+    evc_rx: mpsc::Receiver<NodeEvent>,
+    evb_rx: mpsc::Receiver<NodeEvent>,
+    cancel_c: CancellationToken,
+    cancel_b: CancellationToken,
+    jc: tokio::task::JoinHandle<anyhow::Result<()>>,
+    jb: tokio::task::JoinHandle<anyhow::Result<()>>,
+    c_db: std::path::PathBuf,
+    b_db: std::path::PathBuf,
+    bob_dest: [u8; min_identity::ADDRESS_LEN],
+    contents: Vec<Vec<u8>>,
+}
+
+async fn spawn_scene(tag: &str, b_configures_node_dest: bool) -> Scene {
+    let bob = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+    let bob_dest = bob_lxmf.hash;
+    let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+
+    let (_bob_dk, bob_mlkem_ek) =
+        min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+    let seal = |body: &[u8]| {
+        min_ratchet::offline_envelope::seal_offline_envelope(
+            &bob_dest,
+            &bob.public().encryption_pub_bytes(),
+            &bob_mlkem_ek,
+            body,
+        )
+        .expect("seal ver=3 envelope")
+    };
+    let contents: Vec<Vec<u8>> = vec![
+        b"autotrigger-first".to_vec(),
+        b"autotrigger-second".to_vec(),
+    ];
+    let envelopes: Vec<Vec<u8>> = contents
+        .iter()
+        .enumerate()
+        .map(|(i, c)| seal(&min_lxmf::build(&alice, bob_dest, 1_700.0 + i as f64, c)))
+        .collect();
+
+    let node = PrivateIdentity::generate();
+    let c_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let c_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
+    let c_db = tmp_db(&format!("{tag}-c"));
+    {
+        let s = Store::open(&c_db, None).unwrap();
+        for (i, envelope) in envelopes.iter().enumerate() {
+            assert!(s
+                .propagation_store(
+                    &envelope_tid(envelope),
+                    &bob_dest,
+                    envelope,
+                    1000 + i as i64,
+                    None
+                )
+                .unwrap());
+        }
+        s.known_dest_upsert(&KnownDest {
+            dest_hash: bob_dest,
+            identity_pub: bob.public().hybrid_bytes().expect("hybrid pub"),
+            next_hop: None,
+            hops: 0,
+            last_seen_ms: min_store::now_ms(),
+            mlkem_prekey: None,
+        })
+        .unwrap();
+    }
+    let mut c_config = Config::default();
+    c_config.announce.self_interval_secs = 1;
+    c_config.propagation.enabled = true;
+
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let c_addr = server.local_addr.to_string();
+    let cancel_c = CancellationToken::new();
+    let (evc_tx, evc_rx) = mpsc::channel::<NodeEvent>(256);
+    let ctx_c = NodeContext {
+        clock: Default::default(),
+        identity_name: "node-c".to_string(),
+        me: node,
+        my_lxmf_dest: c_lxmf,
+        my_propagation_dest: Some(c_prop.clone()),
+        store: Store::open(&c_db, None).unwrap(),
+        seconds: 0,
+        config: c_config,
+        events_tx: Some(min_node::EventSink::test(evc_tx)),
+        shutdown: Some(cancel_c.clone()),
+        commands: None,
+    };
+    let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
+
+    let b_db = tmp_db(&format!("{tag}-b"));
+    {
+        let s = Store::open(&b_db, None).unwrap();
+        s.known_dest_upsert(&KnownDest {
+            dest_hash: alice_lxmf.hash,
+            identity_pub: alice.public().hybrid_bytes().expect("hybrid pub"),
+            next_hop: None,
+            hops: 0,
+            last_seen_ms: min_store::now_ms(),
+            mlkem_prekey: None,
+        })
+        .unwrap();
+    }
+    let mut b_config = Config::default();
+    // Контрфакт встроен в сцену (как в propagation_pull_e2e.rs): B молчит в
+    // эфир ⇒ пуш (deliver_propagation_queue на announce получателя) на
+    // стороне C структурно неисполним. Что доехало — доехало синком.
+    b_config.announce.rate_cap_percent = 0.0;
+    if b_configures_node_dest {
+        b_config.propagation.node_dest_hex = Some(hex::encode(c_prop.hash));
+    }
+    // b_configures_node_dest = false: node_dest_hex остаётся None
+    // (Config::default()) — это и есть контрфакт этого файла.
+
+    let cancel_b = CancellationToken::new();
+    let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let ctx_b = NodeContext {
+        clock: Default::default(),
+        identity_name: "bob".to_string(),
+        me: bob,
+        my_lxmf_dest: bob_lxmf,
+        my_propagation_dest: None,
+        store: Store::open(&b_db, None).unwrap(),
+        seconds: 0,
+        config: b_config,
+        events_tx: Some(min_node::EventSink::test(evb_tx)),
+        shutdown: Some(cancel_b.clone()),
+        // Ключевая разница с propagation_pull_e2e.rs: НЕТ канала команд.
+        // Синк, если он вообще случится, обязан подняться без единого
+        // NodeCommand — иначе это не автотриггер, а тот же ручной путь.
+        commands: None,
+    };
+    let b_client = connect_persistent(&c_addr, None)
+        .await
+        .expect("bob connect to C");
+    let jb = tokio::spawn(async move { node_loop(b_client, ctx_b).await });
+
+    Scene {
+        evc_rx,
+        evb_rx,
+        cancel_c,
+        cancel_b,
+        jc,
+        jb,
+        c_db,
+        b_db,
+        bob_dest,
+        contents,
+    }
+}
+
+/// Основная рука: B ни разу не зовёт `SyncPropagation` — синк обязан
+/// подняться сам, немедленно после того, как B впервые услышал визитку C.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
+    let mut scene = spawn_scene("auto", true).await;
+
+    let wait_announce = async {
+        loop {
+            match scene.evb_rx.recv().await {
+                Some(NodeEvent::AnnounceReceived { .. }) => break,
+                Some(_) => continue,
+                None => panic!("B events закрыты до визитки C"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait_announce)
+        .await
+        .expect("B услышал визитку C");
+
+    // Никакой NodeCommand не отправляется. Ждём тело — по пути собираем фазы
+    // синка, как в propagation_pull_e2e.rs.
+    let mut offered: Option<(u32, u32)> = None;
+    let mut received: Vec<Vec<u8>> = Vec::new();
+    let wait_recv = async {
+        loop {
+            match scene.evb_rx.recv().await {
+                Some(NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::Offered { available, wanted },
+                }) => offered = Some((available, wanted)),
+                Some(NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::Failed { reason },
+                }) => panic!("синк провалился: {reason}"),
+                Some(NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::NoNode { reason },
+                }) => panic!("синку некуда идти: {reason}"),
+                Some(NodeEvent::LxmfReceived {
+                    content: got,
+                    verified,
+                    ..
+                }) => {
+                    assert!(verified, "подпись A проверена");
+                    received.push(got);
+                    if received.len() == scene.contents.len() {
+                        break;
+                    }
+                }
+                Some(_) => continue,
+                None => panic!("B events закрыты до LxmfReceived"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), wait_recv)
+        .await
+        .expect("B забрал ОБА конверта автотриггером, без единой явной команды");
+
+    received.sort();
+    let mut expected = scene.contents.clone();
+    expected.sort();
+    assert_eq!(received, expected, "оба тела A→B доехали байт-в-байт");
+    assert_eq!(
+        offered,
+        Some((2, 2)),
+        "нода предложила оба конверта и оба же отдала — фазы offer/want отработали"
+    );
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    scene.cancel_c.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), scene.jc).await;
+    scene.cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), scene.jb).await;
+
+    // Контрфакт по событиям C (как в propagation_pull_e2e.rs): единственный
+    // initiator-Link чистой propagation-ноды — это пуш. B никогда не
+    // анонсился ⇒ пуш структурно неисполним, и здесь это проверяется
+    // напрямую, а не только выводится из сцены. Всё, что доехало, доехало
+    // клиентским синком (моим новым автотриггером), и ничем иным.
+    let mut c_initiator_links = 0usize;
+    while let Ok(ev) = scene.evc_rx.try_recv() {
+        if let NodeEvent::LinkEstablished {
+            role: LinkRole::Initiator,
+            ..
+        } = ev
+        {
+            c_initiator_links += 1;
+        }
+    }
+    assert_eq!(
+        c_initiator_links, 0,
+        "нода не должна была поднимать Link как Initiator — доставка не пушем"
+    );
+
+    let store_c = Store::open(&scene.c_db, None).unwrap();
+    let q = store_c
+        .propagation_list_for_dest(&scene.bob_dest)
+        .expect("propagation_list_for_dest");
+    assert!(
+        q.is_empty(),
+        "delete-on-proof на автотриггер-плече: осталось {} записей",
+        q.len()
+    );
+
+    std::fs::remove_dir_all(scene.c_db.parent().unwrap()).ok();
+    std::fs::remove_dir_all(scene.b_db.parent().unwrap()).ok();
+}
+
+/// Контрфакт по механизму: та же сцена, но у B не задан
+/// `propagation.node_dest_hex`. B слышит ТУ ЖЕ визитку C (проверено явно —
+/// иначе контрфакт был бы про недостижимость, а не про непроверенный конфиг),
+/// но матч в новом коде не проходит ⇒ синк не должен подняться никогда.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_without_matching_node_dest_never_auto_pulls() {
+    let mut scene = spawn_scene("neg", false).await;
+
+    // Подтверждаем, что B ДЕЙСТВИТЕЛЬНО слышит визитку C — иначе «не
+    // сработало» ничего не доказывает (могло не сработать по другой причине).
+    let heard_announce = async {
+        loop {
+            match scene.evb_rx.recv().await {
+                Some(NodeEvent::AnnounceReceived { .. }) => break,
+                Some(_) => continue,
+                None => panic!("B events закрыты до визитки C"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), heard_announce)
+        .await
+        .expect("B услышал визитку C — контрфакт не про недостижимость");
+
+    // Settle-окно: реального сигнала «синк не начнётся никогда» не
+    // существует (отрицательный факт), поэтому смотрим несколько
+    // announce-интервалов C (self_interval_secs=1) и убеждаемся, что среди
+    // событий B нет ни PropagationSyncState (любого варианта), ни
+    // LxmfReceived.
+    let observe = async {
+        loop {
+            match scene.evb_rx.recv().await {
+                Some(NodeEvent::PropagationSyncState { status }) => {
+                    panic!("автотриггер сработал БЕЗ настроенного node_dest_hex: {status:?}");
+                }
+                Some(NodeEvent::LxmfReceived { .. }) => {
+                    panic!("почта доехала без настроенного node_dest_hex — пуш не должен был мочь");
+                }
+                Some(_) => continue,
+                None => break,
+            }
+        }
+    };
+    // Таймаут здесь — ожидаемый исход (нет события, которое ждать), а не
+    // сбой инструмента: 6 секунд = 6 announce-тиков C, достаточно, чтобы
+    // ошибочный матч успел выстрелить хотя бы раз, если бы он был.
+    let _ = tokio::time::timeout(Duration::from_secs(6), observe).await;
+
+    scene.cancel_c.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), scene.jc).await;
+    scene.cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), scene.jb).await;
+
+    // C тоже не должна была ничего инициировать (нечего пушить — B молчит, и
+    // забирать было некому). Держит evc_rx использованным той же проверкой,
+    // что и в основной руке.
+    let mut c_initiator_links = 0usize;
+    while let Ok(ev) = scene.evc_rx.try_recv() {
+        if let NodeEvent::LinkEstablished {
+            role: LinkRole::Initiator,
+            ..
+        } = ev
+        {
+            c_initiator_links += 1;
+        }
+    }
+    assert_eq!(c_initiator_links, 0, "нода не поднимала Link ни разу");
+
+    // Структурная проверка того же факта: очередь C НЕ тронута.
+    let store_c = Store::open(&scene.c_db, None).unwrap();
+    let q = store_c
+        .propagation_list_for_dest(&scene.bob_dest)
+        .expect("propagation_list_for_dest");
+    assert_eq!(
+        q.len(),
+        2,
+        "без node_dest_hex почта обязана остаться на ноде нетронутой, а забрано {}",
+        2 - q.len()
+    );
+
+    std::fs::remove_dir_all(scene.c_db.parent().unwrap()).ok();
+    std::fs::remove_dir_all(scene.b_db.parent().unwrap()).ok();
+}

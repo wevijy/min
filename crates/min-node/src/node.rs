@@ -5903,6 +5903,37 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         }
                                     }
                                 }
+                                // `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`:
+                                // клиент при Announce СВОЕЙ сконфигурированной
+                                // propagation-ноды сам подтягивает отложенную
+                                // почту — раньше `sync_propagation` не звал
+                                // никто (FFI-путь мёртв, из Kotlin не вызван,
+                                // таймера нет). Триггер = AnnounceReceived, не
+                                // LinkEstablished из записи 2026-09-04:
+                                // `begin_propagation_sync` сам поднимает Link
+                                // и гейтится на `state.path_table`, которую
+                                // заполняет именно Announce — ждать
+                                // LinkEstablished для звонка функции, которая
+                                // САМА его поднимает, было бы циклично
+                                // (решение автора 2026-09-08, подтверждено
+                                // после разбора цикличности).
+                                // Анти-дубль-гейт (не второй Link, пока один
+                                // уже в процессе) живёт ВНУТРИ
+                                // `begin_propagation_sync` — единый для этого
+                                // и для ручного `NodeCommand::SyncPropagation`
+                                // вызова, а не продублирован здесь.
+                                if config.propagation.node_dest()
+                                    == Some(outcome.destination_hash)
+                                {
+                                    begin_propagation_sync(
+                                        my_lxmf_dest.hash,
+                                        &config.propagation,
+                                        &transport,
+                                        &events_tx,
+                                        &mut state,
+                                    )
+                                    .await;
+                                }
                                 emit(&events_tx, NodeEvent::AnnounceReceived {
                                     destination_hash: outcome.destination_hash,
                                     identity_hash: outcome.identity_hash,
@@ -12170,6 +12201,22 @@ async fn begin_propagation_sync<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`: гейт живёт ЗДЕСЬ, а не только
+    // у вызывающего — теперь у функции два вызывающих (ручная
+    // `NodeCommand::SyncPropagation` и авто-триггер на `AnnounceReceived`), и
+    // сама функция гейта не имела: `pending_sync_links.insert` безусловен.
+    // Regression, пойманный прогоном `propagation_pull_e2e.rs` при переносе
+    // гейта только на новый call-site: авто-триггер поднимал первый Link по
+    // Announce, а следом ручная команда того же теста поднимала ВТОРОЙ — тест
+    // `a_queue_deeper_than_one_response_is_drained_by_a_single_sync` увидел
+    // `[(16,16),(16,16),(2,2),(2,2)]` вместо `[(16,16),(2,2)]` (два
+    // независимых sync-раунда вместо одного). Единственный настроенный
+    // `node_dest()` на конфиг ⇒ непустая любая из карт уже значит «синк в
+    // процессе», доп. матч по dest_hash не нужен.
+    if !state.pending_sync_links.is_empty() || !state.sync_links.is_empty() {
+        debug!("PKT-F10d G1: sync к propagation-ноде уже идёт, второй не поднимаем");
+        return;
+    }
     let path_table = &state.path_table;
     // `&mut`, а не `&`: `Store` не `Sync`, и общая ссылка на него не `Send` —
     // фьючер `node_loop`'а с такой ссылкой внутри не встал бы в `tokio::spawn`.
