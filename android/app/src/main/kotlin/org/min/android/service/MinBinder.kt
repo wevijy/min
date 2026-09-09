@@ -16,4 +16,8 @@ class MinBinder(
     private val service: MinService,
 ) : Binder() {
     fun service(): MinService = service
+
+    /** `FFI-CALLS-SCATTERED-INTO-UI`: UI-side facade — see `MinApp.nodeRepository`. */
+    val nodeRepository: NodeRepository
+        get() = NodeRepository(nodeApi)
 }
