@@ -135,7 +135,7 @@ private fun IdentityBody(
     // процессом, и после перезапуска фото молча становилось инициалом.
     var avatarPhoto by remember(name) { mutableStateOf(profileStore.avatarPhoto(name)) }
     var avatarTooBig by remember(name) { mutableStateOf(false) }
-    val avatarCap = remember { MinApp.from(appContext).nodeApi.avatarMaxBytes().toInt() }
+    val avatarCap = remember { MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt() }
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->

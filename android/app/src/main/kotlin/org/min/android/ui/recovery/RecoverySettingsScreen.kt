@@ -36,7 +36,6 @@ import org.min.android.RecoveryPasswordPolicy
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
-import uniffi.min_ffi.recoveryWrapDek
 
 /**
  * IDEXPORT #1 — настройки recovery-пароля. Set/Change = wrap текущего
@@ -74,7 +73,7 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
                 // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: recoveryWrapDek —
                 // синхронный FFI-вызов, безопасно занулить сразу после.
                 try {
-                    recoveryWrapDek(dek, password)
+                    app.nodeRepository.recoveryWrapDek(dek, password)
                 } finally {
                     dek.fill(0)
                 }

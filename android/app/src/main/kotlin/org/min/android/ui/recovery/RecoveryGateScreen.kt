@@ -43,7 +43,6 @@ import org.min.android.RecoverySession
 import org.min.android.di.AppContainer
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors
-import uniffi.min_ffi.recoveryUnwrapDek
 
 /**
  * IDEXPORT #1 — экран re-auth (B2). Перекрывает ВЕСЬ UI пока
@@ -92,7 +91,7 @@ fun RecoveryGateScreen(
             val dek = try {
                 withContext(Dispatchers.IO) {
                     val blob = Base64.decode(blobB64, Base64.NO_WRAP)
-                    recoveryUnwrapDek(blob, pw)
+                    MinApp.from(ctx).nodeRepository.recoveryUnwrapDek(blob, pw)
                 }
             } catch (_: Exception) {
                 // Любая ошибка FFI = «неверный пароль» (S2 From-маппинг).

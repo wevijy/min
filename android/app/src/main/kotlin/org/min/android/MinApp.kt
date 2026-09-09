@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import org.min.android.di.AppContainer
 import org.min.android.nfc.MinCardHolder
 import org.min.android.service.MinService
+import org.min.android.service.NodeRepository
 import timber.log.Timber
 import uniffi.min_ffi.NodeApi
 
@@ -130,6 +131,17 @@ class MinApp : Application() {
                 }
             }
         }
+
+    /**
+     * `FFI-CALLS-SCATTERED-INTO-UI`: фасад для UI-слоя (ViewModel'и, Compose-
+     * экраны) — они держат ссылку на это, не на [nodeApi] напрямую. Сервисный
+     * слой (`BleRadioManager`, `MinService`, `BleChallengeStateMachine`)
+     * остаётся на [nodeApi] — это другой архитектурный шов, находка его не
+     * касалась. Стейтлес-обёртка вокруг живого [nodeApi] — respect'ит
+     * [resetNode] без отдельного инвалидатора.
+     */
+    val nodeRepository: NodeRepository
+        get() = NodeRepository(nodeApi)
 
     /** Сбросить holder (logout). Следующий доступ создаст свежий NodeApi. */
     fun resetNode() {

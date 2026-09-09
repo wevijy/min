@@ -42,8 +42,8 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
                 // SEC-17 UI: highSecurity=true → 256-бит entropy (24 слова BIP39).
                 // Если identity с этим name уже существует — fallback на load
                 // (повторный вход в онбординг), флаг игнорируется.
-                runCatching { app.nodeApi.identityCreate(name, false, highSecurity) }
-                    .recoverCatching { app.nodeApi.identityLoad(name) }
+                runCatching { app.nodeRepository.identityCreate(name, false, highSecurity) }
+                    .recoverCatching { app.nodeRepository.identityLoad(name) }
             }
             result.fold(
                 onSuccess = { info ->

@@ -63,7 +63,7 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<MinApp>()
         viewModelScope.launch {
             val r = withContext(Dispatchers.IO) {
-                runCatching { app.nodeApi.identityMnemonic(name) }
+                runCatching { app.nodeRepository.identityMnemonic(name) }
             }
             _mnemonic.value = r.fold(
                 onSuccess = { MnemonicUi.Shown(it) },
@@ -104,7 +104,7 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
                 Intent(app, MinService::class.java).setAction(MinService.ACTION_STOP),
             )
             val r = withContext(Dispatchers.IO) {
-                runCatching { app.nodeApi.identityRename(old, trimmed) }
+                runCatching { app.nodeRepository.identityRename(old, trimmed) }
             }
             r.fold(
                 onSuccess = { info ->
@@ -137,7 +137,7 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             viewModelScope.launch {
                 val info = withContext(Dispatchers.IO) {
-                    runCatching { app.nodeApi.identityLoad(name) }
+                    runCatching { app.nodeRepository.identityLoad(name) }
                 }
                 info.fold(
                     onSuccess = {

@@ -40,9 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.PortraitCaptureActivity
 import org.min.android.R
@@ -84,9 +82,7 @@ fun RostersScreen(
         if (activeIdentity.isEmpty()) return
         scope.launch {
             try {
-                val list = withContext(Dispatchers.IO) {
-                    app.nodeApi.rosterList(activeIdentity)
-                }
+                val list = nodeVm.rosterList(activeIdentity)
                 rosters = list
                 loadError = null
                 // UX-unified: держим NodeUiState.rosters в синке после
@@ -112,9 +108,7 @@ fun RostersScreen(
         }
         scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    app.nodeApi.rosterAccept(activeIdentity, bytes)
-                }
+                nodeVm.rosterAccept(activeIdentity, bytes)
                 reload()
             } catch (t: Throwable) {
                 loadError = t.message ?: "accept failed"
@@ -193,17 +187,15 @@ fun RostersScreen(
             onCreate = { name ->
                 scope.launch {
                     try {
-                        val created = withContext(Dispatchers.IO) {
-                            // FT-11: channel-creation entry — always CHANNEL.
-                            // GROUP-policy rosters still render/accept via QR
-                            // (rosterAccept carries policy); creating a "group"
-                            // is the MLS GroupsScreen flow, not here.
-                            app.nodeApi.rosterCreate(
-                                activeIdentity,
-                                name,
-                                FfiRosterPolicy.CHANNEL,
-                            )
-                        }
+                        // FT-11: channel-creation entry — always CHANNEL.
+                        // GROUP-policy rosters still render/accept via QR
+                        // (rosterAccept carries policy); creating a "group"
+                        // is the MLS GroupsScreen flow, not here.
+                        val created = nodeVm.rosterCreate(
+                            activeIdentity,
+                            name,
+                            FfiRosterPolicy.CHANNEL,
+                        )
                         showCreate = false
                         reload()
                         // Сразу открыть view — owner может через menu → Show

@@ -35,7 +35,7 @@ class VerifyViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             viewModelScope.launch {
                 val info = withContext(Dispatchers.IO) {
-                    runCatching { a.nodeApi.identityLoad(name) }
+                    runCatching { a.nodeRepository.identityLoad(name) }
                 }
                 info.fold(
                     onSuccess = { _state.value = VerifyUi.Ready(it.name, it.destinationHashHex) },
