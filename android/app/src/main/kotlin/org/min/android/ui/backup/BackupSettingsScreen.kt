@@ -47,10 +47,6 @@ import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.BackupContent
-import uniffi.min_ffi.backupExport
-import uniffi.min_ffi.backupImportApply
-import uniffi.min_ffi.backupImportParse
-import uniffi.min_ffi.recoveryUnwrapDek
 import java.io.File
 
 /**
@@ -165,7 +161,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 runCatching {
                     val dek = IdentityDek.load(ctx)
                         ?: error("no device DEK")
-                    backupExport(
+                    app.nodeRepository.backupExport(
                         app.filesDir.absolutePath,
                         app.activeIdentity ?: error("no active identity"),
                         dek,
@@ -229,7 +225,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     // C: backup-DEK под живой Keystore-мастер (handoff).
                     IdentityDek.store(ctx, content.dek)
                     // D: записать identity (db→seed→identity-ПОСЛЕДНИМ).
-                    backupImportApply(app.filesDir.absolutePath, content, true)
+                    app.nodeRepository.backupImportApply(app.filesDir.absolutePath, content, true)
                     // E: указать восстановленный аккаунт (atomic).
                     BackupRestore.finalizeRestore(store, content.name)
                 }.onSuccess {
@@ -330,7 +326,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 val blobB64 = session.recoveryBlob() ?: return@RecoveryVerifyDialog false
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        recoveryUnwrapDek(
+                        app.nodeRepository.recoveryUnwrapDek(
                             android.util.Base64.decode(blobB64, android.util.Base64.NO_WRAP),
                             pw,
                         )
@@ -357,7 +353,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 busy = true
                 scope.launch {
                     val res = withContext(Dispatchers.IO) {
-                        runCatching { backupImportParse(blob, pass, words) }
+                        runCatching { app.nodeRepository.backupImportParse(blob, pass, words) }
                     }
                     busy = false
                     res.onSuccess { parsed = it }

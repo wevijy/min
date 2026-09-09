@@ -36,7 +36,6 @@ import org.min.android.RecoveryPasswordPolicy
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
-import uniffi.min_ffi.recoveryWrapDek
 
 /**
  * IDEXPORT #1 — настройки recovery-пароля. Set/Change = wrap текущего
@@ -71,7 +70,7 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
             val blob = withContext(Dispatchers.IO) {
                 // Узел запущен (мы в Settings, requires=false) ⇒ DEK доступен.
                 val dek = IdentityDek.load(ctx) ?: return@withContext null
-                recoveryWrapDek(dek, password)
+                app.nodeRepository.recoveryWrapDek(dek, password)
             }
             busy = false
             if (blob == null) return@launch
