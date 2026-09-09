@@ -161,7 +161,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             return null
         }
         val card = withContext(Dispatchers.IO) {
-            runCatching { app.nodeApi.introCardExport(identity, identity) }
+            runCatching { app.nodeRepository.introCardExport(identity, identity) }
         }
         return card.getOrElse { e ->
             Timber.w(e, "визитка не собралась")
@@ -268,7 +268,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val peer = withContext(Dispatchers.IO) {
-            runCatching { app.nodeApi.introCardImport(identity, card) }
+            runCatching { app.nodeRepository.introCardImport(identity, card) }
         }
         peer.fold(
             onSuccess = { p ->
