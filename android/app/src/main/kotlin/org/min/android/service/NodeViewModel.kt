@@ -43,8 +43,11 @@ import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.AttachmentBlob
 import uniffi.min_ffi.ConfigFallback
 import uniffi.min_ffi.FfiException
+import uniffi.min_ffi.FfiRosterPolicy
 import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.RosterCreatedInfo
 import uniffi.min_ffi.RosterInfo
+import uniffi.min_ffi.RosterMemberInfo
 import uniffi.min_ffi.SendStatus
 
 @Immutable
@@ -591,7 +594,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshRosters() {
         val identity = getApplication<MinApp>().activeIdentity
         if (identity.isNullOrBlank()) return
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 nodeApi.rosterList(identity)
@@ -601,10 +604,66 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * `FFI-CALLS-SCATTERED-INTO-UI`: ростерные экраны (`RostersScreen`,
+     * `RosterViewScreen`) не имели ViewModel'и вовсе и звали `app.nodeRepository`
+     * напрямую из composable-тела (11 из 19 composable-встроенных FFI-сайтов,
+     * находка 4). Эти suspend-обёртки — единственная точка, через которую
+     * ростерные экраны теперь достают ядро; каждая сама уходит на
+     * `Dispatchers.IO`, где исходный call-site уже это делал.
+     */
+    suspend fun rosterList(identity: String): List<RosterInfo> =
+        withContext(Dispatchers.IO) { getApplication<MinApp>().nodeRepository.rosterList(identity) }
+
+    suspend fun rosterAccept(identity: String, inviteBytes: ByteArray): RosterInfo =
+        withContext(Dispatchers.IO) {
+            getApplication<MinApp>().nodeRepository.rosterAccept(identity, inviteBytes)
+        }
+
+    suspend fun rosterCreate(identity: String, name: String, policy: FfiRosterPolicy): RosterCreatedInfo =
+        withContext(Dispatchers.IO) {
+            getApplication<MinApp>().nodeRepository.rosterCreate(identity, name, policy)
+        }
+
+    suspend fun rosterMembers(identity: String, rosterIdHex: String): List<RosterMemberInfo> =
+        withContext(Dispatchers.IO) {
+            getApplication<MinApp>().nodeRepository.rosterMembers(identity, rosterIdHex)
+        }
+
+    suspend fun rosterBlockedAuthors(identity: String, rosterIdHex: String): List<String> =
+        withContext(Dispatchers.IO) {
+            getApplication<MinApp>().nodeRepository.rosterBlockedAuthors(identity, rosterIdHex)
+        }
+
+    suspend fun rosterBlockAuthor(identity: String, rosterIdHex: String, authorEd25519Hex: String) =
+        withContext(Dispatchers.IO) {
+            getApplication<MinApp>().nodeRepository.rosterBlockAuthor(identity, rosterIdHex, authorEd25519Hex)
+        }
+
+    suspend fun rosterUnblockAuthor(identity: String, rosterIdHex: String, authorEd25519Hex: String) =
+        withContext(Dispatchers.IO) {
+            getApplication<MinApp>().nodeRepository.rosterUnblockAuthor(identity, rosterIdHex, authorEd25519Hex)
+        }
+
+    suspend fun rosterRemoveMember(identity: String, rosterIdHex: String, memberIdentityHex: String) =
+        withContext(Dispatchers.IO) {
+            getApplication<MinApp>().nodeRepository.rosterRemoveMember(identity, rosterIdHex, memberIdentityHex)
+        }
+
+    suspend fun rosterShare(identity: String, rosterIdHex: String): ByteArray =
+        withContext(Dispatchers.IO) {
+            getApplication<MinApp>().nodeRepository.rosterShare(identity, rosterIdHex)
+        }
+
+    suspend fun rosterDelete(identity: String, rosterIdHex: String) =
+        withContext(Dispatchers.IO) {
+            getApplication<MinApp>().nodeRepository.rosterDelete(identity, rosterIdHex)
+        }
+
     private fun loadMyDestHash() {
         val identity = getApplication<MinApp>().activeIdentity ?: return
         viewModelScope.launchFfi("loadMyDestHash") {
-            val hex = getApplication<MinApp>().nodeApi
+            val hex = getApplication<MinApp>().nodeRepository
                 .identityLoad(identity).destinationHashHex
             myDestHashHex = hex
             // Единица 12: тот же адрес — ключ чата «Избранное».
@@ -626,7 +685,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun refreshConfigFallback() {
         val fallback = runCatching {
-            getApplication<MinApp>().nodeApi.configFallback()
+            getApplication<MinApp>().nodeRepository.configFallback()
         }.onFailure { Timber.w(it, "configFallback failed") }.getOrNull()
         _state.update { it.copy(configFallback = fallback) }
     }
@@ -682,7 +741,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // UX-bug-2: shadow into sealed prefs so the name survives a process
         // death between this call and the async `GroupCreated` event.
         groupStore.addPendingCreateName(trimmed, System.currentTimeMillis())
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         // C8: launch на Main, в IO уводим ТОЛЬКО FFI-вызов. onFailure-откат
         // мутирует pendingCreateNames (ArrayDeque, не thread-safe), который
         // так же мутируется из reduce(GroupCreated) на Main — прежний
@@ -733,7 +792,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** F11-S4: добавить участника в существующую группу (admin/owner action). */
     fun addGroupMember(groupIdHex: String, memberDestHashHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("addGroupMember") {
             nodeApi.addGroupMember(groupIdHex, memberDestHashHex)
         }
@@ -741,7 +800,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** F8 S4: удалить участника из группы (owner-only действие). */
     fun removeGroupMember(groupIdHex: String, memberDestHashHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("removeGroupMember") {
             nodeApi.removeGroupMember(groupIdHex, memberDestHashHex)
         }
@@ -758,7 +817,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val me = myDestHashHex?.lowercase()
         val dests = (groupStore.knownMembers(gid) + listOfNotNull(me)).distinct()
         if (dests.isEmpty()) return
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("loadGroupRoles") {
             nodeApi.requestGroupRoles(gid, dests)
         }
@@ -770,7 +829,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * self-view придёт обратно `GroupRoleChanged`. Reject — silent (no event).
      */
     fun changeGroupRole(groupIdHex: String, targetDestHashHex: String, newRole: GroupRole) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("changeGroupRole") {
             nodeApi.changeGroupRole(groupIdHex, targetDestHashHex, newRole.toU8())
         }
@@ -782,7 +841,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * после GroupLeft event'а.
      */
     fun leaveGroup(groupIdHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("leaveGroup") {
             nodeApi.leaveGroup(groupIdHex)
         }
@@ -796,7 +855,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * `min:member_block`'ом и сводит копии per-target LWW-регистром.
      */
     fun blockGroupMember(groupIdHex: String, memberDestHashHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("blockGroupMember") {
             nodeApi.blockGroupMember(groupIdHex, memberDestHashHex)
         }
@@ -804,7 +863,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** F10 S2: снять блокировку с `member_dest_hash`; AddGroupMember снова разрешён. */
     fun unblockGroupMember(groupIdHex: String, memberDestHashHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("unblockGroupMember") {
             nodeApi.unblockGroupMember(groupIdHex, memberDestHashHex)
         }
@@ -816,7 +875,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * хендлер сохраняет URL в [NodeUiState.groupInviteUrls] для UI-рендера.
      */
     fun generateInviteToken(groupIdHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("generateInviteToken") {
             nodeApi.generateInviteToken(groupIdHex)
         }
@@ -829,7 +888,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * already-used). MVP без negative-feedback события (carry).
      */
     fun acceptInviteByQr(inviterDestHashHex: String, tokenHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("acceptInviteByQr") {
             nodeApi.acceptInviteByQr(inviterDestHashHex, tokenHex)
         }
@@ -860,7 +919,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             updated[gid] = current + msg
             st.copy(groupMessages = updated)
         }
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("sendGroupMessage") {
             nodeApi.sendGroupMessage(null, gid, text)
         }
@@ -880,7 +939,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val gids = groupStore.allGroupIds()
         if (gids.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val nodeApi = getApplication<MinApp>().nodeApi
+            val nodeApi = getApplication<MinApp>().nodeRepository
             val per: MutableMap<String, List<GroupMsg>> = mutableMapOf()
             for (gid in gids) {
                 val items = runCatching {
@@ -929,7 +988,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val identity = getApplication<MinApp>().activeIdentity ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val items = runCatching {
-                getApplication<MinApp>().nodeApi.history(identity, HISTORY_LIMIT)
+                getApplication<MinApp>().nodeRepository.history(identity, HISTORY_LIMIT)
             }.onFailure { Timber.w(it, "history load failed") }
                 .getOrNull() ?: return@launch
             // MSGR-BLOCK: hydrate state.blocked из персистентного pref +
@@ -1047,7 +1106,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val identity = getApplication<MinApp>().activeIdentity ?: return null
         return withContext(Dispatchers.IO) {
             runCatching {
-                getApplication<MinApp>().nodeApi.attachmentFor(identity, peerHashHex, mine, lxmfTs)
+                getApplication<MinApp>().nodeRepository.attachmentFor(identity, peerHashHex, mine, lxmfTs)
             }.onFailure { Timber.w(it, "attachment load failed") }.getOrNull()
         }
     }
@@ -1064,7 +1123,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val identity = getApplication<MinApp>().activeIdentity ?: return emptyList()
         val hits = withContext(Dispatchers.IO) {
             runCatching {
-                getApplication<MinApp>().nodeApi.searchMessages(identity, query, SEARCH_LIMIT)
+                getApplication<MinApp>().nodeRepository.searchMessages(identity, query, SEARCH_LIMIT)
             }.onFailure { Timber.w(it, "search failed") }.getOrNull()
         } ?: return emptyList()
         return hits.map {
@@ -1091,7 +1150,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val identity = getApplication<MinApp>().activeIdentity ?: return emptyList()
         val hits = withContext(Dispatchers.IO) {
             runCatching {
-                getApplication<MinApp>().nodeApi
+                getApplication<MinApp>().nodeRepository
                     .searchMessagesInChat(identity, peerHashHex, query, SEARCH_LIMIT)
             }.onFailure { Timber.w(it, "in-chat search failed") }.getOrNull()
         } ?: return emptyList()
@@ -1158,7 +1217,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun pqBinding(hash: String): uniffi.min_ffi.PqBinding? {
         val identity = getApplication<MinApp>().activeIdentity ?: return null
         return runCatching {
-            getApplication<MinApp>().nodeApi.pqBinding(identity, hash)
+            getApplication<MinApp>().nodeRepository.pqBinding(identity, hash)
         }.getOrNull()
     }
 
@@ -1256,7 +1315,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun forgetContact(hash: String) {
         viewModelScope.launchFfi("forgetContact") {
-            getApplication<MinApp>().nodeApi.forgetContact(hash)
+            getApplication<MinApp>().nodeRepository.forgetContact(hash)
         }
         contactStore.forget(hash)
         // Единица 11: закрепление живёт в своём хранилище (ключ ленты, а не
@@ -1279,7 +1338,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun resetRatchet(peerCredentialPkHex: String) {
         viewModelScope.launchFfi("resetRatchet") {
-            getApplication<MinApp>().nodeApi.resetRatchet(peerCredentialPkHex)
+            getApplication<MinApp>().nodeRepository.resetRatchet(peerCredentialPkHex)
         }
         dismissDesync()
     }
@@ -1855,7 +1914,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun sendEdit(peerHashHex: String, lxmfTimestampF64: Double?, newContent: String) {
         if (lxmfTimestampF64 == null || newContent.isBlank()) return
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         val list = msgMap[peerHashHex] ?: return
         val now = System.currentTimeMillis()
         val i = list.indexOfFirst { m ->
@@ -1894,7 +1953,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         lastTypingSentMs[peerHashHex] = now
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("sendTyping") { nodeApi.sendTyping(peerHashHex) }
     }
 
@@ -1940,7 +1999,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // чата одна, а два пакета на каждое открытие чата стоили бы вдвое
         // дороже ни за что.
         val askNoFwd = app.askNoForward
-        val nodeApi = app.nodeApi
+        val nodeApi = app.nodeRepository
         viewModelScope.launchFfi("sendScreenPolicy") {
             nodeApi.sendScreenPolicy(peerHashHex, ask, askNoFwd)
         }
@@ -1955,7 +2014,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun sendMyAvatarTo(peerHashHex: String) {
         val bytes = getApplication<MinApp>().myAvatarBytes() ?: return
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("sendAvatar") { nodeApi.sendAvatar(peerHashHex, bytes) }
     }
 
@@ -1965,7 +2024,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * HIT-only opportunistic; failure silently dropped.
      */
     fun sendScreenshotTaken(peerHashHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("sendScreenshotTaken") {
             nodeApi.sendScreenshotTaken(peerHashHex)
         }
@@ -1978,7 +2037,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * volatile membership-sync, не critical-path).
      */
     fun sendRosterLeave(ownerHashHex: String, rosterIdHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("sendRosterLeave") {
             nodeApi.sendRosterLeave(ownerHashHex, rosterIdHex)
         }
@@ -1995,7 +2054,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         rosterIdHex: String,
         memberIdentityHex: String,
     ) {
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("sendRosterRemove") {
             nodeApi.sendRosterRemove(memberHashHex, rosterIdHex, memberIdentityHex)
         }
@@ -2004,7 +2063,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     /** MSGR-EDITDEL B5: запросить delete нашего исходящего сообщения. */
     fun sendDeleteMessage(peerHashHex: String, lxmfTimestampF64: Double?) {
         if (lxmfTimestampF64 == null) return
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         val list = msgMap[peerHashHex] ?: return
         val now = System.currentTimeMillis()
         val i = list.indexOfFirst { m ->
@@ -2028,7 +2087,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun loadRosterPosts(rosterIdHex: String) {
         val identity = getApplication<MinApp>().activeIdentity ?: return
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launch(Dispatchers.IO) {
             val items = runCatching {
                 nodeApi.rosterPosts(identity, rosterIdHex, ROSTER_POSTS_LIMIT.toUInt())
@@ -2062,7 +2121,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun postChannel(rosterIdHex: String, content: String) {
         if (content.isBlank()) return
         val identity = getApplication<MinApp>().activeIdentity ?: return
-        val nodeApi = getApplication<MinApp>().nodeApi
+        val nodeApi = getApplication<MinApp>().nodeRepository
         val now = System.currentTimeMillis()
         // Local-echo: используем плейсхолдер для sourceHash до получения
         // реального события (которое НЕ пройдёт fan-out себе — owner НЕ
@@ -2191,7 +2250,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             // (markFailed мутирует msgMap) остаётся на Main (launch без диспетчера).
             runCatching {
                 withContext(Dispatchers.IO) {
-                    binder.nodeApi.sendLxmf(
+                    binder.nodeRepository.sendLxmf(
                         sendId, peerHashHex, "", content, ttlSecs, quote, img, fls,
                     )
                 }
@@ -2238,7 +2297,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
         runCatching {
             withContext(Dispatchers.IO) {
-                getApplication<MinApp>().nodeApi.queueLxmfOffline(
+                getApplication<MinApp>().nodeRepository.queueLxmfOffline(
                     identity, sendId, peerHashHex, "", content, ttlSecs, quote, image, files,
                 )
             }
@@ -2267,7 +2326,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val api = getApplication<MinApp>().nodeApi
+                    val api = getApplication<MinApp>().nodeRepository
                     // Адрес берём у Rust'а, а не из [myDestHashHex]: он
                     // приезжает асинхронно и на первой заметке может быть
                     // пуст, а промахнуться адресом = увести заметку в чат,
@@ -2312,7 +2371,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    getApplication<MinApp>().nodeApi.savedDelete(identity, sendId)
+                    getApplication<MinApp>().nodeRepository.savedDelete(identity, sendId)
                 }
             }
                 .onSuccess { removed ->
@@ -2358,7 +2417,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (!getApplication<MinApp>().sendReadReceipts) return
         // PROD-ANDROID-CONC: метаданный fire-and-forget UniFFI-вызов → IO.
         viewModelScope.launchFfi("markChatRead") {
-            binder.nodeApi.markChatRead(identity, peerHashHex)
+            binder.nodeRepository.markChatRead(identity, peerHashHex)
         }
     }
 
@@ -2374,7 +2433,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val binder = AppContainer.binder.value ?: return
         // PROD-ANDROID-CONC: fire-and-forget UniFFI-вызов → IO.
         viewModelScope.launchFfi("react") {
-            binder.nodeApi.sendReaction(peerHashHex, targetTs, emoji)
+            binder.nodeRepository.sendReaction(peerHashHex, targetTs, emoji)
         }
     }
 
@@ -2395,7 +2454,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(securePending = it.securePending + peerHashHex) }
         // PROD-ANDROID-CONC: UniFFI на IO; onFailure трогает только _state (атомарно).
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { binder.nodeApi.establishSecureSession(peerHashHex) }
+            runCatching { binder.nodeRepository.establishSecureSession(peerHashHex) }
                 .onFailure { e ->
                     _state.update {
                         it.copy(
@@ -2421,7 +2480,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val binder = AppContainer.binder.value ?: return
         // PROD-ANDROID-CONC: fire-and-forget UniFFI-вызов → IO.
         viewModelScope.launchFfi("resolveContact") {
-            binder.nodeApi.resolveContact(peerHashHex)
+            binder.nodeRepository.resolveContact(peerHashHex)
         }
     }
 
@@ -2470,7 +2529,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             // мутирует msgMap) остаётся на Main (launch без диспетчера).
             runCatching {
                 withContext(Dispatchers.IO) {
-                    binder.nodeApi.sendLxmfSecure(
+                    binder.nodeRepository.sendLxmfSecure(
                         sendId, peerHashHex, "", content, ttlSecs, quote, null, emptyList(),
                     )
                 }
@@ -2520,7 +2579,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { binder.nodeApi.outboxResend(sendId) }
+                withContext(Dispatchers.IO) { binder.nodeRepository.outboxResend(sendId) }
             }
                 .onFailure { e ->
                     markFailed(peerHashHex, sendId)
