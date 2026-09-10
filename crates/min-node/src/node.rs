@@ -3945,6 +3945,18 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         delivery_kick,
     };
 
+    drain_awaiting_transport_at_startup(
+        clock,
+        &me,
+        &my_lxmf_dest,
+        &transport,
+        &events_tx,
+        &pathfinder_cfg,
+        delivery_policy,
+        &mut state,
+    )
+    .await;
+
     loop {
         let deadline_fut = async {
             match deadline {
@@ -13482,6 +13494,167 @@ async fn replay_outbox_at_startup<T: Transport>(
             },
         );
         process_outbox_row(clock, entry, send_id, store, transport, events_tx).await;
+    }
+}
+
+/// `AWAITING-TRANSPORT-DRAIN-CAP-64`: разобрать очередь `SEND-WITHOUT-
+/// TRANSPORT-NOT-PERSISTED` (написано при выключенных транспортах) ВНУТРИ
+/// `node_loop`, а не проталкивая её в канал команд (`COMMANDS_BUFFER` = 64).
+/// До этой правки разбор шёл в `min-ffi::finalize_start` ДО спавна
+/// `node_loop`, канал был не читан никем, и `try_send` отбрасывал всё после
+/// 64-й строки — молча до следующего рестарта. Здесь потребитель (диспетчер)
+/// уже есть, и предел исчезает: батчами, пока `outbox_list_awaiting_transport`
+/// не вернёт пусто. Порядок вызова — сразу после конструирования `state`, до
+/// главного `select!`, тем же местом, что и `replay_outbox_at_startup` выше.
+///
+/// **Диспетч — НЕ голый [`handle_command`].** Строки этой очереди — всегда
+/// 1-1 (`channel_id_hex: None`), а P1b (см. [`handle_send_lxmf_secure_routed`])
+/// перехватывает именно такие `SendLxmf` ДО `handle_command`, в `select!`-арме
+/// команд, и роутит их через secure-MLS вместо opportunistic-пути. Голый
+/// `handle_command` этот перехват не знает — первая версия этой функции звала
+/// его напрямую, и тело 1-1 уходило неверным (opportunistic) путём: сцена
+/// собиралась, `Queued`/`Sending` эмитились, а получатель `LxmfReceived` не
+/// видел вовсе (замер: `offline_queue::queued_message_is_delivered_after_
+/// the_transport_comes_back`, красный без этой ветки, зелёный с ней).
+/// Копия решения «`channel_id_hex==None` ⇒ secure» здесь неизбежна (P1b
+/// живёт в другом месте — inline в `select!`), но повторяет ЕГО условие
+/// буквально: расхождение с `select!`-веткой ищи по этому же условию там.
+#[allow(clippy::too_many_arguments)]
+async fn drain_awaiting_transport_at_startup<T: Transport>(
+    clock: Clock,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    pathfinder_cfg: &PathfinderConfig,
+    delivery_policy: DeliveryPolicy,
+    state: &mut NodeLoopState,
+) {
+    const BATCH: usize = 256;
+    let mut total = 0usize;
+    loop {
+        let entries = match state.store.outbox_list_awaiting_transport(BATCH) {
+            Ok(e) if !e.is_empty() => e,
+            Ok(_) => break,
+            Err(e) => {
+                tracing::warn!(error = %e, "не удалось прочитать очередь ожидания транспорта");
+                break;
+            }
+        };
+        let batch_len = entries.len();
+        for entry in entries {
+            let Some(send_id) = entry.send_id.clone() else {
+                // Через публичный API такой строки не завести (`send_id`
+                // обязателен на вставке), а снять её нечем — гейт DELETE'а
+                // идёт по `send_id`. Жалуемся громко.
+                tracing::warn!(
+                    outbox_id = entry.id,
+                    "строка ожидания без send_id — пропуск"
+                );
+                continue;
+            };
+            match state.store.outbox_drop_awaiting_transport(&send_id) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    tracing::warn!(error = %e, %send_id, "снять строку с ожидания не удалось");
+                    continue;
+                }
+            }
+            // TTL пользователь задавал относительным, а в БД он лежит
+            // абсолютным дедлайном от момента НАПИСАНИЯ. Send-путь посчитает
+            // дедлайн заново от «сейчас», поэтому вычитаем время, проведённое
+            // в ожидании: иначе пролежавшее неделю сообщение получило бы у
+            // адресата свежий срок.
+            let now_ms = clock.unix_ms_i64();
+            let ttl_secs = entry
+                .expires_at_ms
+                .and_then(|deadline| u32::try_from((deadline - now_ms).max(0) / 1000).ok());
+            let cmd = NodeCommand::SendLxmf {
+                send_id,
+                recipient_hash: entry.dest_hash,
+                title: entry.title.unwrap_or_default(),
+                content: entry.content.unwrap_or_default(),
+                ttl_secs,
+                reply_quote: entry
+                    .reply_quote
+                    .map(|q| String::from_utf8_lossy(&q).into_owned()),
+                image: match (entry.image_type, entry.image_bytes) {
+                    (Some(t), Some(b)) => Some((t, b)),
+                    _ => None,
+                },
+                files: match (entry.file_name, entry.file_bytes) {
+                    (Some(n), Some(b)) => vec![(String::from_utf8_lossy(&n).into_owned(), b)],
+                    _ => Vec::new(),
+                },
+                channel_id_hex: None,
+                rel_from_hex: None,
+            };
+            // P1b mirror (см. докстринг выше) — то же условие, что и
+            // `select!`-арм команд, буквально.
+            if let NodeCommand::SendLxmf {
+                channel_id_hex: None,
+                ..
+            } = &cmd
+            {
+                let NodeCommand::SendLxmf {
+                    send_id,
+                    recipient_hash,
+                    title,
+                    content,
+                    ttl_secs,
+                    reply_quote,
+                    image,
+                    files,
+                    ..
+                } = cmd
+                else {
+                    unreachable!("подтверждено паттерном выше")
+                };
+                let (st, reg) = handle_send_lxmf_secure_routed(
+                    clock,
+                    SendRequest {
+                        send_id,
+                        recipient_hash,
+                        title,
+                        content,
+                        ttl_secs,
+                        reply_quote,
+                        image,
+                        files,
+                    },
+                    me,
+                    std::mem::take(&mut state.store),
+                    std::mem::take(&mut state.ratchet_registry),
+                    transport,
+                    events_tx,
+                    delivery_policy,
+                    state,
+                )
+                .await;
+                state.store = st;
+                state.ratchet_registry = reg;
+            } else {
+                handle_command(
+                    clock,
+                    cmd,
+                    me,
+                    my_lxmf_dest,
+                    transport,
+                    events_tx,
+                    pathfinder_cfg,
+                    state,
+                )
+                .await;
+            }
+            total += 1;
+        }
+        if batch_len < BATCH {
+            break;
+        }
+    }
+    if total > 0 {
+        tracing::info!(total, "разобрана очередь ожидания транспорта (без предела)");
     }
 }
 

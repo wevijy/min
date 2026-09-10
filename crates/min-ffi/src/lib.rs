@@ -1140,82 +1140,13 @@ fn map_status(s: min_store::outbox::Status, waiting_peer_since_ms: Option<i64>) 
 /// упёрлась бы в constraint — сообщение молча не сохранилось бы. Обратный
 /// порядок стоил бы дубля в ленте у каждого сообщения.
 ///
-/// Канал в этот момент пуст и других отправителей у него нет (`commands_tx`
-/// ещё не опубликован в `RunState`), поэтому `try_send` не может вернуть
-/// `Full`, пока мы не превысили его ёмкость — на ней и стоит предел разбора.
-/// Остаток не теряется: он лежит в БД и уйдёт следующим стартом узла.
-fn drain_awaiting_transport(store: &min_store::Store, commands_tx: &mpsc::Sender<CoreCommand>) {
-    let entries = match store.outbox_list_awaiting_transport(COMMANDS_BUFFER) {
-        Ok(e) if !e.is_empty() => e,
-        Ok(_) => return,
-        Err(e) => {
-            tracing::warn!(error = %e, "не удалось прочитать очередь ожидания транспорта");
-            return;
-        }
-    };
-    let total = entries.len();
-    let mut sent = 0usize;
-    for entry in entries {
-        let Some(send_id) = entry.send_id.clone() else {
-            // Через публичный API такой строки не завести (`send_id`
-            // обязателен на вставке), а снять её нечем — гейт DELETE'а идёт
-            // по `send_id`. Жалуемся громко.
-            tracing::warn!(
-                outbox_id = entry.id,
-                "строка ожидания без send_id — пропуск"
-            );
-            continue;
-        };
-        match store.outbox_drop_awaiting_transport(&send_id) {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(e) => {
-                tracing::warn!(error = %e, %send_id, "снять строку с ожидания не удалось");
-                continue;
-            }
-        }
-        // TTL пользователь задавал относительным, а в БД он лежит абсолютным
-        // дедлайном от момента НАПИСАНИЯ. Send-путь посчитает дедлайн заново
-        // от «сейчас», поэтому вычитаем время, проведённое в ожидании: иначе
-        // пролежавшее неделю сообщение получило бы у адресата свежий срок.
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        let ttl_secs = entry
-            .expires_at_ms
-            .and_then(|deadline| u32::try_from((deadline - now_ms).max(0) / 1000).ok());
-        let cmd = CoreCommand::SendLxmf {
-            send_id,
-            recipient_hash: entry.dest_hash,
-            title: entry.title.unwrap_or_default(),
-            content: entry.content.unwrap_or_default(),
-            ttl_secs,
-            reply_quote: entry
-                .reply_quote
-                .map(|q| String::from_utf8_lossy(&q).into_owned()),
-            image: match (entry.image_type, entry.image_bytes) {
-                (Some(t), Some(b)) => Some((t, b)),
-                _ => None,
-            },
-            files: match (entry.file_name, entry.file_bytes) {
-                (Some(n), Some(b)) => vec![(String::from_utf8_lossy(&n).into_owned(), b)],
-                _ => Vec::new(),
-            },
-            channel_id_hex: None,
-            rel_from_hex: None,
-        };
-        if commands_tx.try_send(cmd).is_err() {
-            // Недостижимо при `COMMANDS_BUFFER`-пределе выше; если стало
-            // достижимо — молчать нельзя, строка уже снята с ожидания.
-            tracing::error!("очередь команд отвергла отложенное сообщение");
-            break;
-        }
-        sent += 1;
-    }
-    tracing::info!(sent, total, "разобрана очередь ожидания транспорта");
-}
-
+/// `AWAITING-TRANSPORT-DRAIN-CAP-64`: перенесено в `min_node::node_loop`
+/// (`min-node/src/node.rs::drain_awaiting_transport_at_startup`) — узел сам
+/// владеет `store` и диспетчером, разбор идёт напрямую через `handle_command`
+/// внутри `min-node`, минуя канал команд, и предела `COMMANDS_BUFFER`
+/// (64 строки) больше нет. Строка держится для `git log --grep` по имени
+/// функции.
+///
 /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: отдать узлу сообщения
 /// MLS-групп, написанные при выключенных транспортах.
 ///
@@ -5137,23 +5068,22 @@ impl NodeApi {
             commands: Some(commands_rx),
         };
 
-        // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: разобрать написанное, пока не
-        // было включено ни одного транспорта. Единственная точка, через
-        // которую проходят все шесть `start_*`, и единственный момент, когда
-        // store ещё здесь, а `node_loop` уже вот-вот получит команды.
+        // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: разбор написанного, пока не
+        // было включено ни одного транспорта, теперь делает сам `node_loop`
+        // (`AWAITING-TRANSPORT-DRAIN-CAP-64` — см. `drain_awaiting_transport_at_startup`
+        // в `min-node`), сразу после конструирования `NodeLoopState`, до
+        // главного `select!`. Здесь эта строка больше не нужна: `node_loop`
+        // диспетчирует напрямую, минуя канал команд и его предел.
         //
-        // Строки уходят обычными командами `SendLxmf`, а не отправляются
-        // отсюда: решение «1-1 идёт secure-MLS, channel-пост — прежним
-        // путём» живёт в диспетчере `node_loop`, и вторая копия этого решения
-        // разошлась бы с первой молча — ровно так первая версия этой правки и
-        // увела 1-1 в opportunistic-путь, который PQ-BODY-1 закрыл.
-        drain_awaiting_transport(&ctx.store, &commands_tx);
-        // `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: то же самое для трёх
+        // `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: то же самое для двух
         // оставшихся отправителей — `send_group_message` и обеих веток
         // `roster_post`. Ждущие строки живут в чатах (`group_inbox` /
         // `roster_posts`), а не в `outbox`, поэтому и разбираются отдельно.
-        // Порядок после 1-1: личная переписка вперёд групповой рассылки, если
-        // ёмкости канала команд хватит не на всё.
+        // ⚠️ Эти два по-прежнему идут через канал команд и делят его
+        // `COMMANDS_BUFFER` (64) — 1-1 больше не отъедает часть бюджета
+        // (см. выше), но сам предел для группы/roster остаётся: у него
+        // тот же класс проблемы, что чинил `AWAITING-TRANSPORT-DRAIN-CAP-64`,
+        // просто не тот же экземпляр. Не расширено этой правкой — см. ledger.
         drain_pending_group_messages(&ctx.store, &commands_tx);
         drain_pending_roster_posts(&ctx.store, &ctx.me, &commands_tx);
 
