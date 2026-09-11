@@ -6618,3 +6618,119 @@ mod event_channel_closed_tests {
         });
     }
 }
+
+/// `FFI-OPENS-STORE-BEHIND-NODE`: сторож числа прямых открытий `min_store::Store`
+/// в этом файле, минуя `node_loop`/`NodeLoopState`.
+///
+/// Аудит 2026-09-10 разобрал каждый такой сайт по факту (не по признаку «это
+/// write»): пересекается ли он хоть с одним полем `NodeLoopState`, читаемым
+/// или записываемым КОНКРЕТНЫМ обработчиком `node.rs` на входящем wire-событии.
+/// Пять сайтов (`saved_add`, `saved_delete`, `queue_lxmf_offline`,
+/// `queue_group_message_offline`, `queue_roster_post_offline`) исключены
+/// безусловно — это уже принятые решения `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
+/// / `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: узла может не быть вовсе, и
+/// командный путь тогда отказывает ДО записи в БД. Восемь оставшихся write-сайтов
+/// (`intro_card_import`, `roster_create`, `roster_accept`, `roster_add_member`,
+/// `roster_remove_member`, `roster_delete`, `roster_block_author`,
+/// `roster_unblock_author`) проверены по отдельности:
+/// - `intro_card_import` пишет `known_destinations` — читают его
+///   `offline_target_inner`/`authorize_sync_dest` (`node.rs`), обе берут
+///   `store: &min_store::Store` НАПРЯМУЮ, не через `NodeLoopState`.
+/// - Все `roster_*`-сайты пишут таблицы `rosters`/`roster_members`/
+///   `roster_blocked_authors` — читают их `apply_incoming_roster_leave`,
+///   `apply_incoming_roster_remove`, `apply_incoming_roster_join`
+///   (`roster_join.rs`) и `prepare_relay_packets` (`node.rs`), и ВСЕ четыре
+///   тоже берут `store: &min_store::Store` напрямую в сигнатуре — ни одна не
+///   видит `NodeLoopState` вовсе, значит пересекаться с его полем не может по
+///   построению.
+///
+/// Итог: маршрутизация через `NodeCommand` сегодня не нужна НИ ОДНОМУ прямому
+/// открытию. Этот тест не переоткрывает тот вывод — он ловит **будущий** сайт,
+/// добавленный молча: число ниже меняется ⇒ тест красный ⇒ новый сайт обязан
+/// пройти тот же вопрос (пересекается ли он с полем `NodeLoopState`), а не
+/// проскочить мимо решения.
+#[cfg(test)]
+mod store_open_boundary_tests {
+    const LIB_RS: &str = include_str!("lib.rs");
+
+    /// Имя этого модуля, буквально — граница, по которой отрезается ЕГО
+    /// СОБСТВЕННЫЙ текст перед счётом. Без среза счёт включал бы сам себя:
+    /// проза выше и тестовые литералы `the_parser_itself_finds_…` неизбежно
+    /// называют искомые подстроки, чтобы описать и проверить разбор.
+    const SELF_MARKER: &str = "mod store_open_boundary_tests";
+
+    /// Известное число прямых открытий на 2026-09-10 (`self.open_store(` +
+    /// `min_store::Store::open(`, вне комментариев, вне этого модуля) —
+    /// включает саму реализацию `open_store` (один `min_store::Store::open(`
+    /// в её теле). Снято прибором (`direct_store_open_site_count_is_pinned`
+    /// сам и есть прибор) — 31 из устной прикидки не сошлось с ним же с
+    /// первого раза (спутаны два разных grep-паттерна), поправлено по замеру.
+    const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 30;
+
+    /// Продакшен-текст файла БЕЗ этого модуля — см. `SELF_MARKER`.
+    fn production_source() -> &'static str {
+        match LIB_RS.find(SELF_MARKER) {
+            Some(idx) => &LIB_RS[..idx],
+            None => LIB_RS,
+        }
+    }
+
+    /// Считает вхождения вне строк-комментариев (`//...`/`///...`). Не снимает
+    /// комментарий, следующий ПОСЛЕ кода на той же строке, — в продакшен-части
+    /// файла такого вхождения нет ни у одного сайта (иначе счёт разошёлся бы с
+    /// пином и тест ниже это поймал бы).
+    fn count_direct_open_calls(src: &str) -> usize {
+        src.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .map(|line| {
+                line.matches("self.open_store(").count()
+                    + line.matches("min_store::Store::open(").count()
+            })
+            .sum()
+    }
+
+    /// Сначала прибор, потом замер: разборщик, который не находит НИЧЕГО (или
+    /// считает комментарии), сделал бы пин ниже вечно-зелёным вне зависимости
+    /// от реального числа сайтов.
+    #[test]
+    fn the_parser_itself_finds_what_is_there_and_nothing_where_there_is_none() {
+        let call_a = ["self.open_store", "(&id)?;"].concat();
+        let call_b = ["min_store::Store::open", "(&p, dek)?;"].concat();
+        assert_eq!(count_direct_open_calls(&format!("let s = {call_a}")), 1);
+        assert_eq!(count_direct_open_calls(&format!("let s = {call_b}")), 1);
+        assert_eq!(
+            count_direct_open_calls(&format!(
+                "        let s = {call_a} // two calls\n        let t = {call_b}"
+            )),
+            2
+        );
+        assert_eq!(
+            count_direct_open_calls(&format!("/// mentions {call_a} in a doc comment")),
+            0
+        );
+        assert_eq!(count_direct_open_calls(&format!("    // {call_b}")), 0);
+        assert_eq!(count_direct_open_calls("let x = 1;"), 0);
+    }
+
+    #[test]
+    fn self_marker_is_present_verbatim() {
+        assert!(
+            LIB_RS.contains(SELF_MARKER),
+            "SELF_MARKER не найден в файле — модуль переименован, срез \
+             production_source() больше не исключает себя из счёта"
+        );
+    }
+
+    #[test]
+    fn direct_store_open_site_count_is_pinned() {
+        let found = count_direct_open_calls(production_source());
+        assert_eq!(
+            found, KNOWN_DIRECT_STORE_OPEN_SITES,
+            "число прямых открытий Store в min-ffi/src/lib.rs изменилось (сейчас {found}, \
+             было {KNOWN_DIRECT_STORE_OPEN_SITES}) — новый или удалённый сайт: пройди тот \
+             же вопрос, каким закрыт FFI-OPENS-STORE-BEHIND-NODE (пересекается ли он с \
+             полем NodeLoopState в обработчике node.rs, а не по признаку «это write»), \
+             и обнови эту константу обоснованно, не молча"
+        );
+    }
+}
