@@ -55,6 +55,24 @@ class BlockingKdfPolicyTest {
 
     private data class Site(val where: String, val call: String, val offMain: Boolean)
 
+    /**
+     * Совпадение — это `fun name(`, объявление, а не вызов: непосредственно
+     * перед именем (через пробелы/переносы) стоит ключевое слово `fun`.
+     * Различитель нужен, потому что facade-обёртки (`NodeRepository`) названы
+     * так же, как оборачиваемый FFI-вызов — без него собственное объявление
+     * обёртки неотличимо текстом от вызова и остаётся вне любого
+     * `withContext`-блока по построению, даже когда тело обёртки его честно
+     * содержит.
+     */
+    private fun isDeclaration(mask: String, matchStart: Int): Boolean {
+        var i = matchStart - 1
+        while (i >= 0 && mask[i].isWhitespace()) i--
+        val wordEnd = i + 1
+        while (i >= 0 && (mask[i].isLetterOrDigit() || mask[i] == '_')) i--
+        val wordStart = i + 1
+        return wordStart < wordEnd && mask.substring(wordStart, wordEnd) == "fun"
+    }
+
     private fun sites(): List<Site> {
         val found = mutableListOf<Site>()
         for (file in MainSourceTree.files()) {
@@ -65,6 +83,7 @@ class BlockingKdfPolicyTest {
                 // `\(` отсекает строки импорта: там имя стоит без скобки.
                 for (m in Regex("""\b$call\s*\(""").findAll(mask)) {
                     val at = m.range.first
+                    if (isDeclaration(mask, at)) continue
                     found += Site(
                         where = "${MainSourceTree.relative(file)}:${MainSourceTree.lineAt(text, at)}",
                         call = call,
