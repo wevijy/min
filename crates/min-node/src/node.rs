@@ -261,6 +261,15 @@ struct SyncLinkState {
     /// продолжение, и после тел стоит спросить ещё раз. Неполная страница —
     /// «очередь кончилась», и лишний round-trip не нужен.
     more_expected: bool,
+    /// `SYNC-IDENTIFY-RETRY`: последний ушедший в эфир `SyncRequest` — нужен,
+    /// чтобы при `SyncStatus::NoIdentity` повторить РОВНО ТОТ ЖЕ запрос, а не
+    /// переиграть синк с начала. `None` до первого [`send_sync_request`].
+    last_request: Option<crate::propagation_sync::SyncRequest>,
+    /// `SYNC-IDENTIFY-RETRY`: LINKIDENTIFY уже переотправлялся один раз на
+    /// этом Link'е. Бьёт по потере САМОГО identify-пакета (нода ничего не
+    /// узнала), а не по повторному отказу уже узнавшей ноды — второй
+    /// `NoIdentity` после retry завершает синк `Failed`, как раньше.
+    identify_retried: bool,
 }
 
 /// R4b-integ: **пол** окна ожидания `LinkProof` для инициированного Resource-
@@ -7459,7 +7468,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                     {
                                         advance_sync_response(
                                             *link_id, resp, &transport,
-                                            &events_tx, clock, &mut state,
+                                            &events_tx, clock, &me, &mut state,
                                         )
                                         .await;
                                     }
@@ -8551,6 +8560,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                             requested: HashSet::new(),
                                             list_rounds: 0,
                                             more_expected: false,
+                                            last_request: None,
+                                            identify_retried: false,
                                         });
                                         let req = crate::propagation_sync::SyncRequest::list(sl.my_dest);
                                         if send_sync_request(
@@ -12310,6 +12321,9 @@ async fn send_sync_request<T: Transport>(
         // запроса, а не от подъёма Link'а — иначе вторая фаза (тела) досталась
         // бы уже потраченным бюджетом первой.
         sync_state.awaiting_since = tokio::time::Instant::now();
+        // `SYNC-IDENTIFY-RETRY`: запоминаем ушедший запрос — если ответом
+        // будет `NoIdentity`, повторить нужно ЕГО, а не список/тела заново.
+        sync_state.last_request = Some(req.clone());
     }
     true
 }
@@ -12592,6 +12606,7 @@ async fn advance_sync_response<T: Transport>(
     transport: &T,
     events_tx: &Option<EventSink>,
     clock: Clock,
+    me: &PrivateIdentity,
     state: &mut NodeLoopState,
 ) {
     use crate::events::PropagationSyncStatus;
@@ -12612,6 +12627,10 @@ async fn advance_sync_response<T: Transport>(
         return;
     }
     let my_dest = sync_state.my_dest;
+    // `SYNC-IDENTIFY-RETRY`: снимаем ДО любых `&mut state` ниже — тот же
+    // идиом, что и у `my_dest` выше.
+    let identify_retried = sync_state.identify_retried;
+    let last_request = sync_state.last_request.clone();
     let fail = |reason: String| NodeEvent::PropagationSyncState {
         status: PropagationSyncStatus::Failed { reason },
     };
@@ -12630,6 +12649,38 @@ async fn advance_sync_response<T: Transport>(
         }
     };
     if parsed.status != SyncStatus::Ok {
+        // `SYNC-IDENTIFY-RETRY`: `NoIdentity` — не отказ ноды, а потеря
+        // НАШЕГО ЖЕ LINKIDENTIFY на проводе (нода не может проверить владение
+        // адресом, потому что ничего о нас не узнала). Узкое лечение —
+        // идемпотентная переотправка: identify по тому же Link'у + повтор
+        // ТОГО ЖЕ `SyncRequest`, а не переигровка синка с начала. Ровно один
+        // раз: второй `NoIdentity` подряд — уже не потеря пакета (identify
+        // ушёл, нода честно не признала), и там остаётся обычный `Failed`.
+        if parsed.status == SyncStatus::NoIdentity && !identify_retried {
+            if let (Some(dk), Some(req)) = (state.link_registry.derived_key(&link_id), last_request)
+            {
+                match crate::link_state::build_identify_packet(link_id, &dk, me) {
+                    Ok(pkt) => {
+                        transport.broadcast(pkt.to_bytes()).await;
+                        if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
+                            sync_state.identify_retried = true;
+                        }
+                        if send_sync_request(link_id, &req, transport, clock, state).await {
+                            info!(
+                                link_id = %hex::encode(link_id),
+                                "SYNC-IDENTIFY-RETRY: LINKIDENTIFY потерян, переотправлен, синк повторён"
+                            );
+                            return;
+                        }
+                        state.sync_links.remove(&link_id);
+                        emit(events_tx, fail("Link исчез до повторного запроса".into()));
+                        return;
+                    }
+                    Err(e) => warn!(error = %e,
+                        "SYNC-IDENTIFY-RETRY: build_identify_packet failed — честный Failed"),
+                }
+            }
+        }
         // `PKT-F10d-G1-NOTFOUND`: наружу уходит ДЕЙСТВИЕ, а не имя варианта.
         // `NotFound` в UI читался как «отказ без причины», хотя причина
         // известна точно и лечится анонсом. Машинное имя остаётся в логе.

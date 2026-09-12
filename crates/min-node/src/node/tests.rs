@@ -2322,6 +2322,8 @@ mod node_helper_tests {
                 // места клиент и начинает просить продолжение.
                 list_rounds: 0,
                 more_expected: true,
+                last_request: None,
+                identify_retried: false,
             },
         );
 
@@ -2341,6 +2343,7 @@ mod node_helper_tests {
                 &transport,
                 &None,
                 Clock::default(),
+                &me,
                 &mut node_state,
             )
             .await;
