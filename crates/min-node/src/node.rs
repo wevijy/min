@@ -8057,6 +8057,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 verified_identity: None,
                                                 rtt: None,
                                                 responder_lp_wire: None,
+                                                source: None,
                                             },
                                         );
                                         // `PKT-F6b`: RTT меряем от ПОСЛЕДНЕГО
@@ -8230,6 +8231,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 verified_identity: None,
                                                 rtt: None,
                                                 responder_lp_wire: None,
+                                                source: None,
                                             },
                                         );
                                         // `PKT-F6b`: у Resource-Link'а
@@ -8410,6 +8412,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 verified_identity: None,
                                                 rtt: None,
                                                 responder_lp_wire: None,
+                                                source: None,
                                             },
                                         );
                                         // `PKT-F6b`: delivery-Link ноды —
@@ -8514,6 +8517,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 verified_identity: None,
                                                 rtt: None,
                                                 responder_lp_wire: None,
+                                                source: None,
                                             },
                                         );
                                         note_and_send_link_rtt(
@@ -8658,6 +8662,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                 verified_identity: None,
                                                 rtt: None,
                                                 responder_lp_wire: None,
+                                                source: None,
                                             },
                                         );
                                         // `PKT-F6b`: у подтяжки бандла LR
@@ -8804,6 +8809,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         // preauth_guard (Replayed), LP-wire
                                         // не храним.
                                         responder_lp_wire: None,
+                                        // `LINK-CAP-PER-SOURCE`: единственная
+                                        // responder-конструкция в node.rs —
+                                        // отсюда и берётся `source`, который
+                                        // потребляет `responder_victim`.
+                                        source: Some(from),
                                     });
                                     // `LINK-COUNT-UNCAPPED`: PQ-preauth —
                                     // ВТОРАЯ дверь к непрошеной responder-
@@ -8878,6 +8888,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         verified_identity: None,
                                         rtt,
                                         responder_lp_wire: None,
+                                        source: None,
                                     });
                                     // RNS-C2-S3b (LRRTT, Link.py:440): initiator
                                     // знает handshake-RTT ⇒ шлёт его responder'у

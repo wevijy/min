@@ -1682,6 +1682,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
         verified_identity: None,
         rtt: None,
         responder_lp_wire: Some(lp_wire.clone()),
+        source: Some(from),
     });
 
     // `LINK-COUNT-UNCAPPED`: срабатывание капа — это ОДНА строка на КАЖДЫЙ
@@ -2976,6 +2977,7 @@ mod link_context_tests {
             verified_identity: None,
             rtt: None,
             responder_lp_wire: None,
+            source: None,
         }
     }
 

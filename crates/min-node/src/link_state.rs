@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use min_packet::identify::{IdentifyProof, LINKIDENTIFY_CONTEXT, LINK_ID_LEN};
 use min_packet::{encode_rtt, DataPacket, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, LRRTT_CONTEXT};
+use min_transport::TransportAddr;
 use zeroize::Zeroizing;
 
 /// Default keepalive interval. Reference: `Link.py::KEEPALIVE_MAX = 360`.
@@ -162,6 +163,14 @@ pub struct LinkSession {
     /// заодно лечит потерянный LP). `None` у initiator-сессий. LP = публичные
     /// wire-данные, zeroize не требуется.
     pub responder_lp_wire: Option<Vec<u8>>,
+    /// `LINK-CAP-PER-SOURCE`: транспортный адрес, с которого пришёл LR,
+    /// породивший эту responder-сессию. `None` у initiator-сессий (Link
+    /// подняли мы сами — вытеснять её чужой волей `responder_victim` и так
+    /// не станет, `role` фильтрует раньше) и там, где источник не важен.
+    /// Единственный потребитель — [`LinkRegistry::responder_victim`]: не
+    /// даёт одному источнику вытеснять ЧУЖИЕ сессии, пока у него самого
+    /// есть что вытеснить в том же ярусе (Unproven/Proven).
+    pub source: Option<TransportAddr>,
 }
 
 /// Действия, которые должен выполнить caller после `tick`.
@@ -314,18 +323,30 @@ impl LinkRegistry {
     /// Ничья разводится по `link_id`, а НЕ порядком обхода `HashMap`: обход
     /// недетерминирован (`SIM-FIND-2` — OsRng узла меняет его между прогонами),
     /// и вытеснение по нему было бы невоспроизводимо.
+    /// `LINK-CAP-PER-SOURCE`: внутри яруса (Unproven/Proven — какой из них
+    /// вытесняется, решает всё то же правило, что и раньше), жертва
+    /// предпочтительно берётся из ТОГО ЖЕ источника, что и `incoming`, а не
+    /// глобально худшая по ярусу. Источник узнаёт про самого себя первым:
+    /// под флудом с одного адреса атакующий вытесняет СВОИ ЖЕ более старые
+    /// сессии, а чужой (легитимный, другого адреса) источник этот ярус не
+    /// трогает, пока у атакующего есть что вытеснить в нём самому. Ровно тот
+    /// же принцип, каким второй ярус уже защищён от «атакующий вытесняет
+    /// легитимного» — здесь он применён по источнику, а не только по рангу.
+    /// Глобальное правило — fallback ровно для первой сессии нового
+    /// источника, когда вытеснять у него самого ещё нечего.
     fn responder_victim(&self, incoming: &LinkSession) -> Option<[u8; LINK_ID_LEN]> {
         // Ре-вставка уже известного link_id (идемпотентный дубль LR) число
         // сессий не растит — вытеснять не за что.
         if incoming.role != LinkRole::Responder || self.sessions.contains_key(&incoming.link_id) {
             return None;
         }
-        // Один проход: и счёт непрошеных, и поиск жертвы. Отдельный
-        // кэшированный счётчик пришлось бы синхронизировать ещё в `tick` и
-        // `close` — лишний источник рассинхрона, а `n` здесь ограничен самим
-        // капом.
+        // Один проход: и счёт непрошеных, и поиск жертвы (глобальной И
+        // «свой источник»). Отдельный кэшированный счётчик пришлось бы
+        // синхронизировать ещё в `tick` и `close` — лишний источник
+        // рассинхрона, а `n` здесь ограничен самим капом.
         let mut live = 0usize;
         let mut victim: Option<([u8; LINK_ID_LEN], VictimRank)> = None;
+        let mut own_source_victim: Option<([u8; LINK_ID_LEN], VictimRank)> = None;
         for (link_id, s) in self.sessions.iter() {
             if s.role != LinkRole::Responder {
                 continue;
@@ -336,11 +357,28 @@ impl LinkRegistry {
             if better {
                 victim = Some((*link_id, rank));
             }
+            if s.source == incoming.source {
+                let own_better =
+                    own_source_victim.is_none_or(|(vid, vrank)| (rank, *link_id) < (vrank, vid));
+                if own_better {
+                    own_source_victim = Some((*link_id, rank));
+                }
+            }
         }
         if live < MAX_RESPONDER_LINKS {
             return None;
         }
-        victim.map(|(link_id, _)| link_id)
+        // «Свой источник» бьёт глобальную жертву, только если он нашёлся в
+        // ТОМ ЖЕ ярусе — иначе пришлось бы вытеснять Proven ради Unproven-
+        // флуда (или наоборот), что развязывает уже принятый порядок ярусов.
+        match (victim, own_source_victim) {
+            (Some((_, vrank)), Some((oid, orank)))
+                if std::mem::discriminant(&orank) == std::mem::discriminant(&vrank) =>
+            {
+                Some(oid)
+            }
+            _ => victim.map(|(link_id, _)| link_id),
+        }
     }
 
     /// `LINK-COUNT-UNCAPPED`: сколько сейчас непрошеных (responder) сессий.
@@ -677,6 +715,17 @@ mod tests {
     }
 
     fn session_of(n: u16, role: LinkRole, last_inbound: Instant) -> LinkSession {
+        session_of_source(n, role, last_inbound, None)
+    }
+
+    /// `LINK-CAP-PER-SOURCE`: то же самое, но с явным источником — только
+    /// он и отличает флуд-сессии одного источника от другого в тестах.
+    fn session_of_source(
+        n: u16,
+        role: LinkRole,
+        last_inbound: Instant,
+        source: Option<TransportAddr>,
+    ) -> LinkSession {
         LinkSession {
             link_id: link_id_of(n),
             derived_key: Zeroizing::new([0xCD; 64]),
@@ -689,6 +738,7 @@ mod tests {
             verified_identity: None,
             rtt: None,
             responder_lp_wire: None,
+            source,
         }
     }
 
@@ -719,6 +769,7 @@ mod tests {
             verified_identity: None,
             rtt: None,
             responder_lp_wire: None,
+            source: None,
         }
     }
 
@@ -1093,6 +1144,57 @@ mod tests {
         assert!(
             reg.get(&link_id_of(1)).is_some(),
             "легитимную сессию нельзя вытеснить лишним пакетом атакующего"
+        );
+    }
+
+    #[test]
+    fn a_flood_from_one_source_evicts_its_own_sessions_not_a_quiet_stranger() {
+        // `LINK-CAP-PER-SOURCE`: контрфакт на «резерв слотов». Без source-aware
+        // предпочтения глобальная жертва в Unproven-ярусе — самая старая
+        // неподтверждённая сессия ВООБЩЕ, и легитимный молчащий пир (B),
+        // установившийся раньше флуда, вылетал бы первым, хотя ничего не
+        // натворил. С предпочтением источник A вытесняет СВОИ ЖЕ более старые
+        // неподтверждённые сессии, пока они у него есть.
+        let addr_a = TransportAddr::Tcp("10.0.0.1:4242".parse().unwrap());
+        let addr_b = TransportAddr::Tcp("10.0.0.2:4242".parse().unwrap());
+        let t0 = Instant::now();
+        let mut reg = LinkRegistry::new();
+
+        // B: единственная сессия легитимного, другого источника — самая
+        // старая неподтверждённая в таблице (last_inbound == activated_at).
+        let _ = reg.insert(session_of_source(1, LinkRole::Responder, t0, Some(addr_b)));
+
+        // Флуд с A: все Unproven, все моложе B, добираем до потолка минус 1.
+        let flood_base = t0 + Duration::from_secs(3600);
+        for n in 2..=MAX_RESPONDER_LINKS as u16 {
+            let activated = flood_base + Duration::from_secs(n as u64);
+            let _ = reg.insert(session_of_source(
+                n,
+                LinkRole::Responder,
+                activated,
+                Some(addr_a),
+            ));
+        }
+        assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
+
+        // Реестр полон ⇒ ещё одна сессия того же A вытесняет.
+        let evicted = reg
+            .insert(session_of_source(
+                9999,
+                LinkRole::Responder,
+                flood_base + Duration::from_secs(99_999),
+                Some(addr_a),
+            ))
+            .expect("кап сработал");
+
+        assert_eq!(
+            evicted.source,
+            Some(addr_a),
+            "жертва обязана быть из ТОГО ЖЕ источника, что и флуд, а не B"
+        );
+        assert!(
+            reg.get(&link_id_of(1)).is_some(),
+            "молчащий пир другого источника не должен пострадать от чужого флуда"
         );
     }
 

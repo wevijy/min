@@ -43,6 +43,7 @@ fn session(verified_identity: Option<[u8; 64]>) -> LinkSession {
         verified_identity,
         rtt: None,
         responder_lp_wire: None,
+        source: None,
     }
 }
 

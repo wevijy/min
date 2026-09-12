@@ -962,6 +962,7 @@ mod node_helper_tests {
             role_change: None,
             member_block: None,
             group_meta_frag: None,
+            roster_invite_blob: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1228,6 +1229,7 @@ mod node_helper_tests {
             role_change: None,
             member_block: None,
             group_meta_frag: None,
+            roster_invite_blob: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1283,6 +1285,7 @@ mod node_helper_tests {
             role_change: None,
             member_block: None,
             group_meta_frag: None,
+            roster_invite_blob: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -2197,6 +2200,7 @@ mod node_helper_tests {
             verified_identity: Some(bob.public_bytes()),
             rtt: None,
             responder_lp_wire: None,
+            source: None,
         });
 
         let gate = PropagationGate::from_config(&PropagationConfig::default());
@@ -2303,6 +2307,7 @@ mod node_helper_tests {
             verified_identity: None,
             rtt: None,
             responder_lp_wire: None,
+            source: None,
         });
         assert!(
             evicted.is_none(),
@@ -4528,6 +4533,7 @@ mod group_meta_resource_push {
             verified_identity: None,
             rtt: Some(0.05),
             responder_lp_wire: None,
+            source: None,
         });
         assert!(evicted.is_none(), "первая сессия никого не вытесняет");
         reg

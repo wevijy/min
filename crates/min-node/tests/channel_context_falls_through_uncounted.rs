@@ -55,6 +55,7 @@ fn session() -> LinkSession {
         verified_identity: None,
         rtt: None,
         responder_lp_wire: None,
+        source: None,
     }
 }
 
