@@ -243,3 +243,76 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
 }
+
+// PROD-ANDROID-FGS #3 (решение автора 2026-09-10, AskUserQuestion): вторая
+// половина design-tradeoff'а из network_security_config. Приложение разрешает
+// cleartext на произвольные node-IP — это НЕ уязвимость (весь трафик Min
+// шифрован своим слоем независимо от TLS), а страховка от того, что ОС
+// оборвёт стороннюю библиотеку, если та однажды пошлёт что-то открытым
+// текстом. Эта задача — страховка на СБОРКЕ: падает, если в classpath попала
+// HTTP-клиентская (а не HTTPS-only) сторонняя библиотека, то есть если само
+// разрешение cleartext стало бы дырой, а не только подстраховкой.
+//
+// Список не претендует на исчерпывающий реестр всех HTTP-библиотек мира —
+// покрывает реально существующие популярные (OkHttp, Retrofit, Volley, Apache
+// HttpClient и его Android-форк, Ktor client).
+val forbiddenHttpClientLibraries = listOf(
+    "com.squareup.okhttp3" to null, // OkHttp 3/4/5
+    "com.squareup.okhttp" to null, // OkHttp 2.x — другой groupId
+    "com.squareup.retrofit2" to null, // Retrofit — типично поверх OkHttp
+    "com.android.volley" to "volley",
+    "org.apache.httpcomponents" to null, // Apache HttpClient/HttpCore 4.x
+    "org.apache.httpcomponents.client5" to null, // Apache HttpClient 5.x
+    "cz.msebera.android" to "httpclient", // Android-форк HttpClient (после удаления из API23 SDK)
+    "io.ktor" to null, // ktor-client-* / ktor-http-*
+)
+
+val checkNoHttpClientLibraries by tasks.registering {
+    group = "verification"
+    description = "PROD-ANDROID-FGS #3: падает, если в debugRuntimeClasspath " +
+        "влинкована HTTP-клиентская (не HTTPS-only) сторонняя библиотека."
+    // Гейт безопасности, не оптимизация сборки — UP-TO-DATE не должен молчать
+    // про новый classpath (см. общий барьер про зелёное на прежнем кэше).
+    outputs.upToDateWhen { false }
+
+    doLast {
+        // configurations.getByName — намеренно внутри doLast (execution time):
+        // на configuration time variant-специфичные конфигурации AGP ("debug…")
+        // ещё не гарантированно зарегистрированы под своим именем.
+        //
+        // Проверяем debugRuntimeClasspath, не release: releaseRuntimeClasspath /
+        // releaseAnnotationProcessorClasspath на этом дереве вообще не
+        // резолвятся — `dependencyLocking { lockAllConfigurations() }`
+        // (`../build.gradle.kts`) требует lock-state, которого для
+        // release-конфигураций ещё нет (`./gradlew :app:assembleRelease` падает
+        // тем же способом уже сейчас, независимо от этой задачи —
+        // пред-существующий пробел, не в скоупе PROD-ANDROID-FGS). В
+        // dependencies{} нет ни одного debugImplementation/releaseImplementation
+        // — только implementation, поэтому debugRuntimeClasspath видит тот же
+        // набор сторонних библиотек, что видел бы release.
+        val runtimeClasspath = configurations.getByName("debugRuntimeClasspath")
+        val hits = runtimeClasspath.incoming.resolutionResult.allComponents
+            .mapNotNull { it.moduleVersion }
+            .filter { module ->
+                forbiddenHttpClientLibraries.any { (group, artifact) ->
+                    module.group == group && (artifact == null || module.name == artifact)
+                }
+            }
+        if (hits.isNotEmpty()) {
+            throw GradleException(
+                "PROD-ANDROID-FGS #3: в debugRuntimeClasspath обнаружена HTTP-клиентская " +
+                    "библиотека: ${hits.joinToString { "${it.group}:${it.name}:${it.version}" }}. " +
+                    "network_security_config разрешает cleartext на произвольные node-IP как " +
+                    "страховку от ОШИБКИ НАШЕГО кода (трафик Min шифрован своим слоем независимо " +
+                    "от TLS) — а не как приглашение стороннему коду ходить по HTTP. Убери эту " +
+                    "зависимость либо замени HTTPS-only аналогом; если библиотека действительно " +
+                    "нужна и гарантированно не ходит по HTTP, занеси её в исключение здесь с " +
+                    "комментарием почему.",
+            )
+        }
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(checkNoHttpClientLibraries)
+}
