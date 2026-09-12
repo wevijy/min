@@ -409,6 +409,13 @@ pub const DEFAULT_RATCHET_HANDSHAKE_FAIL_FAST: bool = true;
 /// физически не успевает в окно стадии.
 pub const DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS: u64 = 0;
 
+/// `SIM-AB-SPLIT-NO-CONFIG-LEVER`: тянуть часть Б PQ-бандла сразу вместе с
+/// частью А, а не только по `prekey_wanted_is_set` (реальному намерению
+/// писать этому пиру). Дефолт — `false` (ленивая подтяжка, `BUNDLE-B-LAZY-PULL`
+/// остаётся поведением по умолчанию); `true` — рука A/B-замера, платящая
+/// частью Б за каждого пира, включая тех, кому писать не собираются.
+pub const DEFAULT_PQ_BUNDLE_EAGER_PREKEY: bool = false;
+
 /// Настройки 1-1 secure-сессии (MLS-handshake).
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
@@ -427,6 +434,8 @@ pub struct RatchetConfig {
     /// `COLD-START-STALL-UNDER-LOSS`: отсрочка сноса после исчерпания стадии.
     /// См. [`DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS`].
     pub handshake_stage_grace_secs: u64,
+    /// `SIM-AB-SPLIT-NO-CONFIG-LEVER`: см. [`DEFAULT_PQ_BUNDLE_EAGER_PREKEY`].
+    pub pq_bundle_eager_prekey: bool,
 }
 
 impl Default for RatchetConfig {
@@ -434,6 +443,7 @@ impl Default for RatchetConfig {
         Self {
             handshake_fail_fast: DEFAULT_RATCHET_HANDSHAKE_FAIL_FAST,
             handshake_stage_grace_secs: DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS,
+            pq_bundle_eager_prekey: DEFAULT_PQ_BUNDLE_EAGER_PREKEY,
         }
     }
 }

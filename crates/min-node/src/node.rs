@@ -6503,14 +6503,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                                     // `clock` идёт по своей шкале, и
                                                     // сравнение вышло бы между
                                                     // разными часами.
+                                                    // `SIM-AB-SPLIT-NO-CONFIG-LEVER`:
+                                                    // `pq_bundle_eager_prekey`
+                                                    // — рука A/B-замера,
+                                                    // тянущая часть Б сразу,
+                                                    // минуя
+                                                    // `prekey_wanted_is_set`.
+                                                    // Дефолт `false` не меняет
+                                                    // поведение выше.
                                                     let prekey_wanted = is_part_a
-                                                        && state.store
-                                                            .prekey_wanted_is_set(
-                                                                peer,
-                                                                min_store::now_ms(),
-                                                                PREKEY_WANTED_TTL_MS,
-                                                            )
-                                                            .unwrap_or(false);
+                                                        && (config.ratchet.pq_bundle_eager_prekey
+                                                            || state.store
+                                                                .prekey_wanted_is_set(
+                                                                    peer,
+                                                                    min_store::now_ms(),
+                                                                    PREKEY_WANTED_TTL_MS,
+                                                                )
+                                                                .unwrap_or(false));
                                                     if is_part_a && !prekey_wanted {
                                                         // Подтяжка КОНЧЕНА: часть А
                                                         // — всё, что нам было

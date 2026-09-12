@@ -17,11 +17,13 @@
 //! core-only её пересчитать нельзя. Без подтяжки у Боба сообщение приходило бы
 //! неподтверждённым, и SEC-5 срезал бы тело — пустой пузырь вместо письма.
 //!
-//! Сцена одна ([`run_lazy_pull_scene`]), рук три — они различаются ТОЛЬКО
-//! состоянием отметки намерения у Боба, то есть у отвечающей стороны:
+//! Сцена одна ([`run_lazy_pull_scene`]), рук четыре — первые три различаются
+//! ТОЛЬКО состоянием отметки намерения у Боба, то есть у отвечающей стороны:
 //! отметки нет / она свежая / она старше `PREKEY_WANTED_TTL_MS`. Средняя рука
 //! контрольная: без неё «протухшая отметка не тянет часть Б» неотличимо от
-//! «гейт не пропускает вообще ничего».
+//! «гейт не пропускает вообще ничего». Четвёртая (`SIM-AB-SPLIT-NO-CONFIG-LEVER`)
+//! держит ту же «отметки нет» руку, но с `pq_bundle_eager_prekey = true` — рычаг
+//! для A/B-замера, обходящий гейт целиком, а не сдвигающий его срок годности.
 //!
 //! Honest-boundary: «провод» = mock-BLE пара (mpsc + фрагментация), радио — 2
 //! физических устройства. Крипто, кодеки и вся проводка узла настоящие.
@@ -45,6 +47,14 @@ use common::{tmp_db, E2E_STAGE_TIMEOUT};
 fn silent_config() -> Config {
     let mut c = Config::default();
     c.announce.rate_cap_percent = 0.0;
+    c
+}
+
+/// То же, но с `SIM-AB-SPLIT-NO-CONFIG-LEVER`: часть Б тянется независимо от
+/// `prekey_wanted_is_set` — рука A/B-замера, а не продакшн-дефолт.
+fn silent_config_eager_prekey() -> Config {
+    let mut c = silent_config();
+    c.ratchet.pq_bundle_eager_prekey = true;
     c
 }
 
@@ -101,7 +111,15 @@ struct SceneOutcome {
 /// `bob_intent_age_ms`:
 /// - `None` — отметки нет вовсе: Боб Алисе никогда не писал;
 /// - `Some(age)` — Боб когда-то ей писал, и с тех пор прошло `age`.
-async fn run_lazy_pull_scene(tag: &str, bob_intent_age_ms: Option<i64>) -> SceneOutcome {
+///
+/// `bob_eager` — `SIM-AB-SPLIT-NO-CONFIG-LEVER`: Боб запущен с
+/// `pq_bundle_eager_prekey = true`, то есть обязан тянуть часть Б независимо
+/// от `bob_intent_age_ms`.
+async fn run_lazy_pull_scene(
+    tag: &str,
+    bob_intent_age_ms: Option<i64>,
+    bob_eager: bool,
+) -> SceneOutcome {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_pub = alice.public();
@@ -150,7 +168,11 @@ async fn run_lazy_pull_scene(tag: &str, bob_intent_age_ms: Option<i64>) -> Scene
         my_propagation_dest: None,
         store: store_b,
         seconds: 0,
-        config: silent_config(),
+        config: if bob_eager {
+            silent_config_eager_prekey()
+        } else {
+            silent_config()
+        },
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
@@ -344,7 +366,7 @@ async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
     // До слайса Боб платил за часть Б 4963 Б на каждое такое знакомство. Здесь
     // это ноль, и ноль — наблюдаемый: `is_pq_bound()` внутри сцены остаётся
     // true, то есть часть А доехала, а не «подтяжка вообще не сработала».
-    let out = run_lazy_pull_scene("no-intent", None).await;
+    let out = run_lazy_pull_scene("no-intent", None, false).await;
     assert!(
         !out.bob_stored_alice_prekey,
         "отвечающий подтянул офлайн пре-ключ отправителя — 4963 Б за байты, \
@@ -362,7 +384,7 @@ async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
 /// «гейт сломан целиком» — ровно так однажды и обнулился «безопасный» фолбэк.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn responder_with_a_fresh_intent_pulls_part_b() {
-    let out = run_lazy_pull_scene("fresh-intent", Some(0)).await;
+    let out = run_lazy_pull_scene("fresh-intent", Some(0), false).await;
     assert!(
         out.bob_prekey_bound_event,
         "свежее намерение обязано пропустить часть Б — иначе меряется не срок \
@@ -380,7 +402,7 @@ async fn responder_with_a_fresh_intent_pulls_part_b() {
 /// бандла — а привязка повторяется на каждой смене/пере-проверке личности.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn responder_intent_older_than_the_ttl_no_longer_pulls_part_b() {
-    let out = run_lazy_pull_scene("stale-intent", Some(PREKEY_WANTED_TTL_MS + 1)).await;
+    let out = run_lazy_pull_scene("stale-intent", Some(PREKEY_WANTED_TTL_MS + 1), false).await;
     assert!(
         !out.bob_prekey_bound_event,
         "протухшее намерение всё ещё тянет часть Б — срок годности не применён"
@@ -389,5 +411,25 @@ async fn responder_intent_older_than_the_ttl_no_longer_pulls_part_b() {
     assert!(
         !out.bob_intent_alive,
         "отметка старше TTL обязана перестать считаться намерением"
+    );
+}
+
+/// `SIM-AB-SPLIT-NO-CONFIG-LEVER`: та же «no-intent»-рука (Боб Алисе никогда
+/// не писал), но Боб запущен с `pq_bundle_eager_prekey = true` — рычаг обязан
+/// перекрыть `prekey_wanted_is_set` целиком, а не только сдвинуть срок
+/// годности. Без рычага эта рука совпадала бы с
+/// `secure_send_to_core_only_peer_pulls_bundle_then_delivers` (часть Б НЕ
+/// тянется); различие между двумя прогонами и есть замер лычага.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn responder_with_eager_prekey_config_pulls_part_b_without_any_intent() {
+    let out = run_lazy_pull_scene("eager-no-intent", None, true).await;
+    assert!(
+        out.bob_prekey_bound_event,
+        "pq_bundle_eager_prekey обязан тянуть часть Б даже без отметки намерения"
+    );
+    assert!(out.bob_stored_alice_prekey, "часть Б доехала и сохранена");
+    assert!(
+        !out.bob_intent_alive,
+        "рычаг не должен сам заводить отметку намерения — он обходит гейт, не подделывает его"
     );
 }
