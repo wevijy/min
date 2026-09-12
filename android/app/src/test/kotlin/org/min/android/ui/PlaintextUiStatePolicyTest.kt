@@ -46,6 +46,9 @@ class PlaintextUiStatePolicyTest {
         "ui/verify/VerifyScreen.kt::verified" to "флаг результата сверки",
         "ui/backup/BackupPhraseCard.kt::showGate" to "флаг диалога",
         "ui/backup/BackupPhraseCard.kt::showDenied" to "флаг диалога",
+        "ui/nfc/NfcExchangeScreen.kt::introLinkHandled" to
+            "флаг «visitka из min://intro уже импортирована», ONBOARD-1 — " +
+                "переживает recreate/rotation, иначе deep-link импортировал бы визитку повторно",
         "navigation/MinNavGraph.kt::tab" to "имя выбранной вкладки",
     )
 

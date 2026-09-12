@@ -99,10 +99,30 @@ class MainActivity : FragmentActivity() {
         pendingChat.value = hash to name
     }
 
+    // ONBOARD-1: deep-link `min://intro?c=...` (визитка-ссылка) → экран
+    // обмена. Зеркалит MSGR-NOTIFY N2 выше: snapshot-state + срез из intent
+    // СРАЗУ, а не только "чей это intent" — иначе Activity-recreate
+    // (ротация, lock/unlock) повторно навигировал бы в экран визитки.
+    // Полную проверку (формат `c=`, магия, подписи) этот класс не делает —
+    // её единственный владелец IntroUri.parse → intro_card_import (Rust);
+    // здесь только "какая это из четырёх схем", то же решение, что в
+    // manifest data-фильтре.
+    private val pendingIntroLink = mutableStateOf<String?>(null)
+
+    /** Считать и СРЕЗАТЬ intro-ссылку из intent.data. Идемпотентно, как выше. */
+    private fun consumeIntroLink() {
+        val i = intent ?: return
+        val uri = i.data ?: return
+        if (uri.scheme != "min" || uri.host != "intro") return
+        i.data = null
+        pendingIntroLink.value = uri.toString()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeChatExtra()
+        consumeIntroLink()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -122,6 +142,7 @@ class MainActivity : FragmentActivity() {
         maybeRequestBlePermissions()
         lockEnabled.value = appLockVault.isEnabled()
         consumeChatExtra()
+        consumeIntroLink()
         setContent {
             // IFACE-BACKING: тема/акцент/размер текста из InterfaceStore
             // (snapshot-state) → весь UI перекомпозируется при смене настройки.
@@ -206,6 +227,8 @@ class MainActivity : FragmentActivity() {
                             onOnboarded = ::onOnboardingComplete,
                             deepLinkChat = pendingChat.value,
                             onDeepLinkConsumed = { pendingChat.value = null },
+                            deepLinkIntro = pendingIntroLink.value,
+                            onDeepLinkIntroConsumed = { pendingIntroLink.value = null },
                         )
                     }
                     }

@@ -68,6 +68,18 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- ONBOARD-1: тап по визитке-ссылке открывает приложение и ведёт
+                 в экран обмена. Решение автора 2026-09-10: политика «ссылка =
+                 право написать» не одноразовая — ссылку можно увидеть где
+                 угодно, не только в момент выдачи. Только `min://intro`:
+                 остальные три схемы (`contact`/`invite`/`node`) вне скоупа. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="min" android:host="intro" />
+            </intent-filter>
         </activity>
 
         <!-- FT-2: портретный QR-scanner. Без явной записи zxing-embedded

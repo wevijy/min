@@ -12,9 +12,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
@@ -72,6 +74,8 @@ fun MinNavGraph(
     onOnboarded: () -> Unit = {},
     deepLinkChat: Pair<String, String>? = null,
     onDeepLinkConsumed: () -> Unit = {},
+    deepLinkIntro: String? = null,
+    onDeepLinkIntroConsumed: () -> Unit = {},
     navController: NavHostController = rememberNavController(),
 ) {
     // MSGR-NOTIFY N2: deep-link из single-sender нотифа → прямо в чат.
@@ -86,6 +90,20 @@ fun MinNavGraph(
             }
         }
         onDeepLinkConsumed()
+    }
+    // ONBOARD-1: deep-link из `min://intro` → экран обмена, тот же путь,
+    // что у паста ссылки (`IntroLinkSection`). Ссылка едет как query-arg
+    // route'а — `NfcExchangeScreen` сам защищает её от повторного импорта
+    // на recreate (`rememberSaveable`-флаг), consume здесь — только против
+    // повторной НАВИГАЦИИ, зеркалит deepLinkChat выше.
+    LaunchedEffect(deepLinkIntro) {
+        val raw = deepLinkIntro ?: return@LaunchedEffect
+        if (isOnboarded) {
+            navController.navigate("${Routes.NFC}?link=${Uri.encode(raw)}") {
+                launchSingleTop = true
+            }
+        }
+        onDeepLinkIntroConsumed()
     }
     // A-S1-S4b: activity-scoped VM на уровне графа — нужен для глобального
     // desync-prompt'а поверх любого экрана (NavHost ниже его хостит).
@@ -155,12 +173,22 @@ fun MinNavGraph(
                 onOpenNfc = { navController.navigate(Routes.NFC) },
             )
         }
-        composable(Routes.NFC) {
+        composable(
+            "${Routes.NFC}?link={link}",
+            arguments = listOf(
+                navArgument("link") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+            ),
+        ) { entry ->
             NfcExchangeScreen(
                 onBack = { navController.popBackStack() },
                 onOpenChat = { hash, name ->
                     navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}")
                 },
+                introLink = entry.arguments?.getString("link"),
             )
         }
         composable(Routes.APPLOCK) {

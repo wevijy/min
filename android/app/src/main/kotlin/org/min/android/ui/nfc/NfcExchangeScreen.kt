@@ -21,10 +21,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -55,6 +57,7 @@ import org.min.android.ui.theme.minColors
 fun NfcExchangeScreen(
     onBack: () -> Unit,
     onOpenChat: (hash: String, name: String) -> Unit,
+    introLink: String? = null,
     vm: NfcExchangeViewModel = viewModel(),
 ) {
     val ui by vm.state.collectAsState()
@@ -66,6 +69,20 @@ fun NfcExchangeScreen(
     DisposableEffect(Unit) {
         vm.refreshAvailability()
         onDispose { vm.releaseAll(activity) }
+    }
+
+    // ONBOARD-1: сюда же ведёт `min://intro` deep-link (MinNavGraph). Тот же
+    // `vm.importLink`, что и у ручного паста ниже — второй проверки формата
+    // здесь не заводим. `rememberSaveable`-флаг переживает Activity-recreate
+    // (ротация, lock/unlock): route-аргумент `introLink` восстановится из
+    // backstack и без флага импорт повторился бы на каждом recreate.
+    var introLinkHandled by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(introLink) {
+        if (introLink != null && !introLinkHandled) {
+            introLinkHandled = true
+            vm.dismissNotice()
+            vm.importLink(introLink)
+        }
     }
 
     Column(
