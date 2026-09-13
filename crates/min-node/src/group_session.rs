@@ -33,6 +33,7 @@ use min_identity::ADDRESS_LEN;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use min_identity::PrivateIdentity;
+use min_ratchet::role_cert::{CertRole, RoleCert, ROLE_CERT_LEN};
 use min_ratchet::{Identity, RatchetError, Session, WelcomeArtifacts};
 
 use crate::roles::{can, Action, GroupCtx, GroupKind, Openness, Role};
@@ -545,6 +546,22 @@ struct GroupEntry {
     /// `Closed` (текущее поведение invite owner-driven). Флип open↔closed —
     /// будущий слайс (open question §8 дизайн-дока). Persisted в blob V4.
     openness: Openness,
+    /// M2: role certificates this node holds for the group. Persisted in
+    /// blob V7.
+    certs: CertState,
+}
+
+/// M2: the certificate state of one group on one node.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct CertState {
+    /// Our own certificate, accepted from the owner
+    /// ([`GroupRegistry::accept_role_cert`]); placed in our leaf when we
+    /// add a member.
+    own: Option<RoleCert>,
+    /// Owner's node only (decision U2): admins appointed by an admin.
+    /// Their certificate is issued only when the owner confirms
+    /// ([`GroupRegistry::confirm_admin_cert`]).
+    pending_admin: BTreeSet<[u8; ADDRESS_LEN]>,
 }
 
 impl GroupEntry {
@@ -579,14 +596,144 @@ impl GroupEntry {
             kind: GroupKind::Group,
         }
     }
+
+    /// We hold the key the owner binding names.
+    fn is_binding_owner(&self) -> bool {
+        self.session
+            .owner_binding()
+            .is_some_and(|binding| binding.sign_pub.as_slice() == self.credential_pk.as_slice())
+    }
+
+    /// M2: the role our own Add is authorized with by members and the
+    /// newcomer: `Owner` for the binding's key, the certified role for our
+    /// certificate, `Member` otherwise.
+    fn own_invite_role(&self) -> Role {
+        if self.is_binding_owner() {
+            return Role::Owner;
+        }
+        match &self.certs.own {
+            Some(cert) => certified_role(
+                cert_record(cert),
+                self.role_table.get(&cert.subject_dest).copied(),
+            ),
+            None => Role::Member,
+        }
+    }
+
+    /// M2: signs an Admin certificate for `subject_dest` from its current
+    /// role record. The subject must be an admin by that record, and its
+    /// leaf key must be known.
+    fn sign_admin_cert(
+        &self,
+        group_id: &[u8],
+        subject_dest: [u8; ADDRESS_LEN],
+    ) -> Result<Vec<u8>, GroupRegistryError> {
+        let role_ts = match self.role_table.get(&subject_dest) {
+            Some((Role::Admin, ts)) if self.owner_dest_hash != Some(subject_dest) => *ts,
+            other => {
+                return Err(GroupRegistryError::Registry(format!(
+                    "{} is not an admin of group {} (record {other:?})",
+                    hex::encode(subject_dest),
+                    hex::encode(group_id),
+                )));
+            }
+        };
+        let key = self.dest_hash_map.get(&subject_dest).ok_or_else(|| {
+            GroupRegistryError::MemberCredentialUnknown {
+                group_id: hex::encode(group_id),
+                member_dest_hash: hex::encode(subject_dest),
+            }
+        })?;
+        let cert = self
+            .session
+            .sign_role_cert(key, subject_dest, CertRole::Admin, role_ts)?;
+        Ok(cert.encode().to_vec())
+    }
 }
 
-/// HUNT-C2: may an actor holding `actor_role` land this commit? Pure over
-/// the commit summary, so the rule is testable without an MLS scene.
-/// `target_role` names the role of a removed member by its credential.
+/// Saves `entry` at its current epoch with the CAS version it holds.
+fn persist_entry(
+    entry: &mut GroupEntry,
+    group_id: &[u8],
+    store: &mut min_store::Store,
+) -> Result<(), GroupRegistryError> {
+    let session_blob = entry.session.snapshot()?;
+    let blob = encode_entry_blob(
+        &session_blob,
+        &entry.dest_hash_map,
+        &entry.blocked,
+        entry.owner_dest_hash,
+        &entry.role_table,
+        entry.openness,
+        &entry.certs,
+    );
+    entry.persisted_version = store
+        .mls_group_save_cas(
+            group_id,
+            &entry.credential_pk,
+            &blob,
+            entry.session.current_epoch(),
+            entry.previous_membership,
+            entry.persisted_version,
+        )
+        .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
+    Ok(())
+}
+
+/// LWW order of role records: `new` replaces `stored` when it is strictly
+/// newer, or equally new and less privileged.
+fn lww_dominates(new: (Role, f64), stored: (Role, f64)) -> bool {
+    new.1 > stored.1 || (new.1 == stored.1 && new.0.rank() < stored.0.rank())
+}
+
+/// The node role a certificate grants.
+fn cert_role(role: CertRole) -> Role {
+    match role {
+        CertRole::Owner => Role::Owner,
+        CertRole::Admin => Role::Admin,
+    }
+}
+
+/// A certificate as a role record.
+fn cert_record(cert: &RoleCert) -> (Role, f64) {
+    (cert_role(cert.role), cert.role_ts)
+}
+
+/// M2: merges a verified certificate into a role table as one more signed
+/// LWW record. The owner pin is never touched.
+fn merge_cert_record(
+    table: &mut StoredRoleTable,
+    owner_pin: Option<[u8; ADDRESS_LEN]>,
+    cert: &RoleCert,
+) {
+    let subject = cert.subject_dest;
+    if owner_pin == Some(subject) {
+        return;
+    }
+    let record = cert_record(cert);
+    let stored = table.get(&subject).copied();
+    if !lww_dominates(record, stored.unwrap_or((Role::Member, 0.0))) {
+        return;
+    }
+    if stored.is_none() {
+        evict_lww_over_cap(table, owner_pin);
+    }
+    table.insert(subject, record);
+}
+
+/// HUNT-C2: may the committer land this commit? Pure over the commit
+/// summary, so the rule is testable without an MLS scene. `target_role`
+/// names the role of a removed member by its credential.
+///
+/// M2: the two actions read different roles. An Add is checked against
+/// `invite_role`, which comes from the owner binding or the committer's
+/// certificate, because the newcomer can read nothing else and must reach
+/// the same verdict (`INVITE-AUTHORITY-ONE-PREDICATE`). A Remove is checked
+/// against `kick_role`, the local role record.
 fn authorize_commit(
     info: &min_ratchet::CommitAuthInfo,
-    actor_role: Role,
+    invite_role: Role,
+    kick_role: Role,
     ctx: GroupCtx,
     target_role: impl Fn(&[u8]) -> Role,
 ) -> bool {
@@ -598,13 +745,13 @@ fn authorize_commit(
         return false;
     }
     // Add ⇒ актору нужен Invite (учитывает Openness через ctx).
-    if info.has_add() && !can(actor_role, Action::Invite, None, ctx) {
+    if info.has_add() && !can(invite_role, Action::Invite, None, ctx) {
         return false;
     }
     // Remove чужого ⇒ Kick с иерархией против роли цели.
     info.removed_others().all(|removed_cred| {
         can(
-            actor_role,
+            kick_role,
             Action::Kick,
             Some(target_role(removed_cred)),
             ctx,
@@ -612,11 +759,24 @@ fn authorize_commit(
     })
 }
 
-/// M2 stub.
-#[allow(dead_code)]
+/// M2: the role a certificate `cert` confers against the local record of
+/// its subject, `None` for a node that has none (the newcomer).
+///
+/// The certificate is one LWW record: a newer local record (a demotion the
+/// node has seen) wins over it. Whatever wins, the result never exceeds the
+/// certificate's own role — an authority read from a certificate is bounded
+/// by what the owner signed, so a node knowing a higher local role and a
+/// newcomer knowing none reach the same verdict on the same leaf.
 fn certified_role(cert: (Role, f64), local: Option<(Role, f64)>) -> Role {
-    let _ = (cert, local);
-    Role::Member
+    let merged = match local {
+        Some(local) if lww_dominates(local, cert) => local.0,
+        _ => cert.0,
+    };
+    if merged.rank() < cert.0.rank() {
+        merged
+    } else {
+        cert.0
+    }
 }
 
 /// Локальный актор — это всегда `me`, и оба его ключа выводятся здесь, а не
@@ -768,6 +928,19 @@ const ENTRY_BLOB_MAGIC_V5: &[u8] = b"min-ge-v5\0";
 /// (`b""`) валиден во всех версиях.
 const ENTRY_BLOB_MAGIC_V6: &[u8] = b"min-ge-v6\0";
 
+/// M2: V7 appends the certificate state ([`CertState`]) after the role
+/// table.
+///
+/// V7 layout: the V6 layout up to the role entries, then `own_present(u8) |
+/// [own certificate (ROLE_CERT_LEN) if own_present==1] | n_pending(u32) |
+/// pending_entries([u8; ADDRESS_LEN])* | session_len(u32) | session_blob`.
+/// V6 blobs decode with an empty certificate state.
+const ENTRY_BLOB_MAGIC_V7: &[u8] = b"min-ge-v7\0";
+
+// The V6 and V7 layouts share one decoder branch that skips the magic by
+// the V6 length.
+const _: () = assert!(ENTRY_BLOB_MAGIC_V6.len() == ENTRY_BLOB_MAGIC_V7.len());
+
 /// GROUP-ROLES S1 (S6a: +ts): миграция V1-V4 → V5 role_table. Существующий
 /// owner → `Owner`; прочие известные dest_hash (ключи `dest_hash_map`) →
 /// `Member`. Owner вставляется последним ⇒ перекрывает Member, если owner
@@ -794,9 +967,10 @@ fn encode_entry_blob(
     owner_dest_hash: Option<[u8; ADDRESS_LEN]>,
     role_table: &StoredRoleTable,
     openness: Openness,
+    certs: &CertState,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(
-        ENTRY_BLOB_MAGIC_V6.len()
+        ENTRY_BLOB_MAGIC_V7.len()
             + 4
             + map.len() * 64
             + 4
@@ -806,10 +980,14 @@ fn encode_entry_blob(
             + 1
             + 4
             + role_table.len() * ENTRY_TABLE_REC_LEN
+            + 1
+            + ROLE_CERT_LEN
+            + 4
+            + certs.pending_admin.len() * ADDRESS_LEN
             + 4
             + session_blob.len(),
     );
-    out.extend_from_slice(ENTRY_BLOB_MAGIC_V6);
+    out.extend_from_slice(ENTRY_BLOB_MAGIC_V7);
     let n = u32::try_from(map.len()).expect("map.len fits u32 (group bounded)");
     out.extend_from_slice(&n.to_be_bytes());
     // Детерминированный порядок (test-stability + reproducible blob): sort
@@ -853,6 +1031,19 @@ fn encode_entry_blob(
         // LWW-токен: f64 bits LE (детерминированно, сравнение как f64 при decode).
         out.extend_from_slice(&ts.to_bits().to_le_bytes());
     }
+    // M2 (V7): own certificate, then pending confirmations.
+    match &certs.own {
+        Some(cert) => {
+            out.push(1u8);
+            out.extend_from_slice(&cert.encode());
+        }
+        None => out.push(0u8),
+    }
+    let np = u32::try_from(certs.pending_admin.len()).expect("pending_admin.len fits u32");
+    out.extend_from_slice(&np.to_be_bytes());
+    for dh in &certs.pending_admin {
+        out.extend_from_slice(dh.as_slice());
+    }
     let sl = u32::try_from(session_blob.len()).expect("session blob fits u32");
     out.extend_from_slice(&sl.to_be_bytes());
     out.extend_from_slice(session_blob);
@@ -869,7 +1060,44 @@ type DecodedEntryBlob = (
     Option<[u8; ADDRESS_LEN]>,
     StoredRoleTable,
     Openness,
+    CertState,
 );
+
+/// M2: the certificate section of blob V7, read from `*p` on.
+fn decode_cert_state(blob: &[u8], p: &mut usize) -> Result<CertState, GroupRegistryError> {
+    let truncated = |what: &str| {
+        GroupRegistryError::Registry(format!("decode_entry_blob v7: truncated {what}"))
+    };
+    let own_present = *blob.get(*p).ok_or_else(|| truncated("own_present"))?;
+    *p += 1;
+    let own = match own_present {
+        0 => None,
+        1 => {
+            let bytes = blob
+                .get(*p..*p + ROLE_CERT_LEN)
+                .ok_or_else(|| truncated("own certificate"))?;
+            *p += ROLE_CERT_LEN;
+            Some(RoleCert::decode(bytes)?)
+        }
+        other => {
+            return Err(GroupRegistryError::Registry(format!(
+                "decode_entry_blob v7: bad own_present flag {other}"
+            )));
+        }
+    };
+    let count_bytes = blob.get(*p..*p + 4).ok_or_else(|| truncated("n_pending"))?;
+    let count = u32::from_be_bytes(count_bytes.try_into().expect("four bytes")) as usize;
+    *p += 4;
+    let mut pending_admin = BTreeSet::new();
+    for _ in 0..count {
+        let dest = blob
+            .get(*p..*p + ADDRESS_LEN)
+            .ok_or_else(|| truncated("pending entry"))?;
+        *p += ADDRESS_LEN;
+        pending_admin.insert(dest.try_into().expect("address length"));
+    }
+    Ok(CertState { own, pending_admin })
+}
 
 /// Зеркало [`encode_entry_blob`]. Используется production restart-restore
 /// (см. [`GroupRegistry::restore_from_store`]) — на startup'е читаем sealed
@@ -893,7 +1121,9 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
 
     // V6 (current, GROUP-ROLES S6c): V5 + blocked LWW-регистр (25-байт запись:
     // dest_hash + blocked(u8 0/1) + ts_bits(u64 LE)).
-    if blob.starts_with(ENTRY_BLOB_MAGIC_V6) {
+    // M2: V7 is V6 plus the certificate state before the session blob.
+    let v7 = blob.starts_with(ENTRY_BLOB_MAGIC_V7);
+    if v7 || blob.starts_with(ENTRY_BLOB_MAGIC_V6) {
         let mut p = ENTRY_BLOB_MAGIC_V6.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
@@ -901,7 +1131,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         for _ in 0..n {
             if blob.len() < p + ADDRESS_LEN {
                 return Err(GroupRegistryError::Registry(
-                    "decode_entry_blob v6: truncated dest_hash".into(),
+                    "decode_entry_blob v6/v7: truncated dest_hash".into(),
                 ));
             }
             let mut dh = [0u8; ADDRESS_LEN];
@@ -911,7 +1141,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             p += 4;
             if blob.len() < p + cl {
                 return Err(GroupRegistryError::Registry(
-                    "decode_entry_blob v6: truncated credential".into(),
+                    "decode_entry_blob v6/v7: truncated credential".into(),
                 ));
             }
             let cred = blob[p..p + cl].to_vec();
@@ -924,7 +1154,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         for _ in 0..nb {
             if blob.len() < p + ADDRESS_LEN + 1 + 8 {
                 return Err(GroupRegistryError::Registry(
-                    "decode_entry_blob v6: truncated blocked entry".into(),
+                    "decode_entry_blob v6/v7: truncated blocked entry".into(),
                 ));
             }
             let mut dh = [0u8; ADDRESS_LEN];
@@ -942,7 +1172,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         }
         if blob.len() < p + 1 {
             return Err(GroupRegistryError::Registry(
-                "decode_entry_blob v6: truncated owner_present".into(),
+                "decode_entry_blob v6/v7: truncated owner_present".into(),
             ));
         }
         let owner_present = blob[p];
@@ -952,7 +1182,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             1 => {
                 if blob.len() < p + ADDRESS_LEN {
                     return Err(GroupRegistryError::Registry(
-                        "decode_entry_blob v6: truncated owner_dest_hash".into(),
+                        "decode_entry_blob v6/v7: truncated owner_dest_hash".into(),
                     ));
                 }
                 let mut o = [0u8; ADDRESS_LEN];
@@ -962,18 +1192,18 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             }
             other => {
                 return Err(GroupRegistryError::Registry(format!(
-                    "decode_entry_blob v6: bad owner_present flag {other}"
+                    "decode_entry_blob v6/v7: bad owner_present flag {other}"
                 )));
             }
         };
         if blob.len() < p + 1 {
             return Err(GroupRegistryError::Registry(
-                "decode_entry_blob v6: truncated openness".into(),
+                "decode_entry_blob v6/v7: truncated openness".into(),
             ));
         }
         let openness = Openness::from_u8(blob[p]).ok_or_else(|| {
             GroupRegistryError::Registry(format!(
-                "decode_entry_blob v6: bad openness flag {}",
+                "decode_entry_blob v6/v7: bad openness flag {}",
                 blob[p]
             ))
         })?;
@@ -984,7 +1214,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         for _ in 0..nr {
             if blob.len() < p + ADDRESS_LEN + 1 + 8 {
                 return Err(GroupRegistryError::Registry(
-                    "decode_entry_blob v6: truncated role entry".into(),
+                    "decode_entry_blob v6/v7: truncated role entry".into(),
                 ));
             }
             let mut dh = [0u8; ADDRESS_LEN];
@@ -1001,15 +1231,28 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
                 role_table.insert(dh, (role, ts));
             }
         }
+        let certs = if v7 {
+            decode_cert_state(blob, &mut p)?
+        } else {
+            CertState::default()
+        };
         let sl = read_u32(blob, p)? as usize;
         p += 4;
         if blob.len() < p + sl {
             return Err(GroupRegistryError::Registry(
-                "decode_entry_blob v6: truncated session blob".into(),
+                "decode_entry_blob v6/v7: truncated session blob".into(),
             ));
         }
         let session_blob = blob[p..p + sl].to_vec();
-        return Ok((session_blob, map, blocked, owner, role_table, openness));
+        return Ok((
+            session_blob,
+            map,
+            blocked,
+            owner,
+            role_table,
+            openness,
+            certs,
+        ));
     }
 
     // V5 (legacy, GROUP-ROLES S6a; S6c: blocked мигрируем (true, 0.0)): V4 +
@@ -1136,6 +1379,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             owner,
             role_table,
             openness,
+            CertState::default(),
         ));
     }
 
@@ -1256,6 +1500,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             owner,
             role_table,
             openness,
+            CertState::default(),
         ));
     }
 
@@ -1346,6 +1591,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             owner,
             role_table,
             Openness::Closed,
+            CertState::default(),
         ));
     }
 
@@ -1407,6 +1653,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             None,
             role_table,
             Openness::Closed,
+            CertState::default(),
         ));
     }
 
@@ -1453,6 +1700,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             None,
             role_table,
             Openness::Closed,
+            CertState::default(),
         ));
     }
 
@@ -1464,6 +1712,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         None,
         StoredRoleTable::new(),
         Openness::Closed,
+        CertState::default(),
     ))
 }
 
@@ -2204,15 +2453,22 @@ impl GroupRegistry {
             if row.blob.is_empty() {
                 continue;
             }
-            let (session_blob, dest_hash_map, blocked, owner_dest_hash, role_table, openness) =
-                match decode_entry_blob(&row.blob) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        tracing::warn!(group_id = %hex::encode(&gid), error = %e,
-                            "GROUP restore: decode_entry_blob failed, skipping");
-                        continue;
-                    }
-                };
+            let (
+                session_blob,
+                dest_hash_map,
+                blocked,
+                owner_dest_hash,
+                role_table,
+                openness,
+                certs,
+            ) = match decode_entry_blob(&row.blob) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::warn!(group_id = %hex::encode(&gid), error = %e,
+                        "GROUP restore: decode_entry_blob failed, skipping");
+                    continue;
+                }
+            };
             // Tombstone-v2 (decoder valid но session_blob пустой) — тоже skip.
             if session_blob.is_empty() {
                 continue;
@@ -2237,6 +2493,7 @@ impl GroupRegistry {
                     owner_dest_hash,
                     role_table,
                     openness,
+                    certs,
                 },
             );
             restored += 1;
@@ -2457,6 +2714,7 @@ impl GroupRegistry {
             Some(owner_dest_hash),
             &role_table,
             openness,
+            &CertState::default(),
         );
         let new_version = store
             .mls_group_save_cas(
@@ -2481,6 +2739,7 @@ impl GroupRegistry {
                 owner_dest_hash: Some(owner_dest_hash),
                 role_table,
                 openness,
+                certs: CertState::default(),
             },
         );
 
@@ -2627,6 +2886,20 @@ impl GroupRegistry {
             ))
         })?;
 
+        // M2: the right to invite is checked again when the Add is built.
+        // The pending invite was registered earlier, and a demotion may have
+        // arrived since; an Add that members and the newcomer refuse would
+        // move our epoch alone.
+        let invite_role = entry.own_invite_role();
+        if !can(invite_role, Action::Invite, None, entry.ctx()) {
+            return Err(GroupRegistryError::NotAuthorized {
+                group_id: hex::encode(&pending.group_id),
+                action: Action::Invite,
+                actor_role: invite_role,
+                target_role: None,
+            });
+        }
+
         // F6 S2: snapshot existing-членов ДО add_member (исключает self
         // и ещё-не-добавленного нового — это и есть аудитория Commit
         // fan-out'а). Для F4 (initial add) список пустой.
@@ -2635,7 +2908,14 @@ impl GroupRegistry {
         // add_member сам merge'ит pending commit (min_ratchet:412-414) ⇒
         // epoch инкрементируется (F4 initial → 1; F6 S2 add-to-existing
         // → N+1 от текущей epoch'и).
-        let WelcomeArtifacts { welcome, commit } = entry.session.add_member(kp_bytes)?;
+        // M2: a certified admin's Add carries his certificate in his leaf;
+        // the owner's needs none, the binding names her key.
+        let WelcomeArtifacts { welcome, commit } = match &entry.certs.own {
+            Some(cert) if !entry.is_binding_owner() => {
+                entry.session.add_member_with_role_cert(kp_bytes, cert)?
+            }
+            _ => entry.session.add_member(kp_bytes)?,
+        };
         let new_epoch = entry.session.current_epoch();
 
         // F6 S3: cred нового члена = set-diff (after_add \ before_add).
@@ -2673,6 +2953,7 @@ impl GroupRegistry {
             entry.owner_dest_hash,
             &entry.role_table,
             entry.openness,
+            &entry.certs,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -2703,9 +2984,11 @@ impl GroupRegistry {
     /// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the group owner is read from the
     /// owner binding (`0xFF4D`) in the verified GroupContext and nowhere else.
     /// The join is refused when the Welcome has no binding, when its signer is
-    /// not the owner the binding names (F1a), or when a QR pin names another
-    /// inviter (TOFU). `_inviter_dest_hash` is ignored: a carrier cannot name
-    /// the owner, and the argument stays only for the existing test call sites.
+    /// neither the owner the binding names nor a leaf with an owner-signed
+    /// certificate that grants inviting (F1a, M2), or when a QR pin names
+    /// another inviter (TOFU). `_inviter_dest_hash` is ignored: a carrier
+    /// cannot name the owner, and the argument stays only for the existing
+    /// test call sites.
     pub fn handle_welcome(
         &mut self,
         me: &PrivateIdentity,
@@ -2765,36 +3048,72 @@ impl GroupRegistry {
         // every copy of these bytes — the owner's burst, a relay forward, a
         // member's bare copy — yields the same owner.
         let binding = provenance.binding;
-        // F1a (M1, owner-only): the Welcome must be signed by the owner the
-        // binding names. A member holding a newcomer's KeyPackage can add him
-        // in his own session, and the GroupContext he inherits still names the
-        // real owner; only the signer tells the two apart. The leaf-0 check
-        // this replaces also trusted whoever sat in leaf 0 after the creator
-        // was removed (`owner_pin_does_not_drift_after_creator_removal`).
-        if provenance.signer_signature_key.as_slice() != binding.sign_pub.as_slice() {
-            return Err(GroupRegistryError::Registry(
-                "welcome signer is not the owner named by the owner binding".into(),
-            ));
-        }
-        // GROUP-ROLES S6b, moved here from `accept_welcome`: a newcomer who
-        // scanned an inviter's QR accepts only a group whose binding names
-        // that inviter. Without an active pin any owner is accepted (residual
-        // R5: a KeyPackage holder can still invite into a group of his own).
         let owner_dest = binding.owner_dest;
-        if !self.welcome_owner_allowed(&owner_dest) {
+        // F1a (M1) widened by M2: the Welcome must be signed by the owner the
+        // binding names, or by a leaf whose owner-signed certificate grants
+        // the right to invite. A member holding a newcomer's KeyPackage can
+        // add him in his own session, and the GroupContext he inherits still
+        // names the real owner; only the signer and its certificate tell the
+        // two apart. Members applying the same Add read the same certificate
+        // (`INVITE-AUTHORITY-ONE-PREDICATE`); the newcomer has no local role
+        // records, and a closed group is the strictest reading of openness.
+        // The leaf-0 check M1 replaced also trusted whoever sat in leaf 0
+        // after the creator was removed
+        // (`owner_pin_does_not_drift_after_creator_removal`).
+        let signer = provenance.signer_signature_key.as_slice();
+        let newcomer_ctx = GroupCtx {
+            openness: Openness::Closed,
+            kind: GroupKind::Group,
+        };
+        let inviter = if signer == binding.sign_pub.as_slice() {
+            owner_dest
+        } else {
+            provenance
+                .leaf_certs
+                .iter()
+                .find(|leaf| {
+                    leaf.signature_key.as_slice() == signer
+                        && can(
+                            certified_role(cert_record(&leaf.cert), None),
+                            Action::Invite,
+                            None,
+                            newcomer_ctx,
+                        )
+                })
+                .map(|leaf| leaf.cert.subject_dest)
+                .ok_or_else(|| {
+                    GroupRegistryError::Registry(
+                        "welcome signer is neither the owner named by the owner binding \
+                         nor a certified inviter"
+                            .into(),
+                    )
+                })?
+        };
+        // GROUP-ROLES S6b, moved here from `accept_welcome`: a newcomer who
+        // scanned an inviter's QR accepts only a Welcome from that inviter —
+        // the owner, or since M2 the admin whose certificate signed it. Without
+        // an active pin any inviter is accepted (residual R5: a KeyPackage
+        // holder can still invite into a group of his own).
+        if !self.welcome_owner_allowed(&inviter) {
             return Err(GroupRegistryError::Registry(format!(
-                "welcome owner {} is not the TOFU-pinned inviter",
-                hex::encode(owner_dest)
+                "welcome inviter {} is not the TOFU-pinned inviter",
+                hex::encode(inviter)
             )));
         }
-        // `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: the one `(dest_hash → credential)`
-        // pair a joiner learns first-hand. Both halves come from the verified
-        // binding, and the credential equals the signature key in an owned
-        // group (R6, enforced by `join_owned_group`). Ordinary members are
-        // resolved later through the announce-verified `path_table`
+        // `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: the `(dest_hash → credential)`
+        // pairs a joiner learns first-hand. The owner's halves come from the
+        // verified binding, a certified admin's from his verified certificate,
+        // and the credential equals the signature key in an owned group (R6,
+        // enforced by `join_owned_group`). Ordinary members are resolved later
+        // through the announce-verified `path_table`
         // (`learn_member_credentials`).
         let mut dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
         dest_hash_map.insert(owner_dest, binding.sign_pub.to_vec());
+        for leaf in &provenance.leaf_certs {
+            if leaf.cert.subject_dest != owner_dest {
+                dest_hash_map.insert(leaf.cert.subject_dest, leaf.signature_key.clone());
+            }
+        }
         let group_id = session.group_id_bytes();
 
         // Welcome в группу, в которой мы уже состоим, отвергаем.
@@ -2829,8 +3148,12 @@ impl GroupRegistry {
         // GROUP-ROLES S1: welcomed-member знает только owner ⇒
         // role_table = {owner → Owner}. Остальные роли
         // приедут signed `min:role_change` (S3). openness=Closed дефолт.
+        // M2: plus every certificate in the tree, each an owner-signed record.
         let mut role_table = StoredRoleTable::new();
         role_table.insert(owner_dest, (Role::Owner, 0.0));
+        for leaf in &provenance.leaf_certs {
+            merge_cert_record(&mut role_table, Some(owner_dest), &leaf.cert);
+        }
         let openness = Openness::Closed;
         let blob = encode_entry_blob(
             &session_blob,
@@ -2839,6 +3162,7 @@ impl GroupRegistry {
             Some(owner_dest),
             &role_table,
             openness,
+            &CertState::default(),
         );
 
         // F9: rejoin-aware save. Если row уже есть (мы ранее покидали группу
@@ -2877,11 +3201,12 @@ impl GroupRegistry {
                 owner_dest_hash: Some(owner_dest),
                 role_table,
                 openness,
+                certs: CertState::default(),
             },
         );
         // GROUP-ROLES S6b: the join consumed the QR pin (one-shot, mirror of
         // pending_invites). No-op for a join without a pin.
-        self.consume_expected_welcome_owner(&owner_dest);
+        self.consume_expected_welcome_owner(&inviter);
 
         // `KP-REQ-NO-RATE-LIMIT`: вступление ПОТРЕБИЛО один из выданных нами
         // KeyPackage'ей — openmls удаляет его приватную часть. Отдать после
@@ -2979,9 +3304,18 @@ impl GroupRegistry {
                 hex::encode(group_id)
             )));
         };
-        let (my_dest, my_identity) = my_role_keys(me);
-        let actor_role = entry.effective_role(&my_dest, &my_identity);
-        if !can(actor_role, Action::Invite, None, entry.ctx()) {
+        // M2: members and the newcomer authorize our Add by the owner binding
+        // or by our certificate, so that is the role checked here. The local
+        // role only names the refusal: an admin by record without a
+        // certificate is told what is missing.
+        if !can(entry.own_invite_role(), Action::Invite, None, entry.ctx()) {
+            let (my_dest, my_identity) = my_role_keys(me);
+            let actor_role = entry.effective_role(&my_dest, &my_identity);
+            if can(actor_role, Action::Invite, None, entry.ctx()) {
+                return Err(GroupRegistryError::InviteCertMissing {
+                    group_id: hex::encode(group_id),
+                });
+            }
             return Err(GroupRegistryError::NotAuthorized {
                 group_id: hex::encode(group_id),
                 action: Action::Invite,
@@ -3021,6 +3355,13 @@ impl GroupRegistry {
     /// Add-/Remove-действие проверяется `can`-матрицей ДО merge. Self-действия
     /// (rotate own key = update-only; self-leave = removed == committer)
     /// проходят всегда.
+    ///
+    /// M2: an Add no longer reads the local role. It is authorized by the
+    /// owner binding's key or by the owner-signed certificate in the
+    /// committer's leaf, weighed against our record of the certificate's
+    /// subject, because the newcomer can read nothing else and must reach the
+    /// same verdict. A carried certificate is merged into `role_table` once
+    /// the commit lands. Remove keeps the local role.
     ///
     /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: отказ гейта — **не** silent drop.
     /// Commit, не легший по восстановимой причине (роль актора до нас ещё не
@@ -3137,8 +3478,29 @@ impl GroupRegistry {
                 None => Role::Member,
             }
         };
+        // M2: an Add is authorized by the owner binding or the committer's
+        // certificate, read against our record of its subject, never by the
+        // local role alone — the newcomer reads the same leaf with no records
+        // and must agree (`INVITE-AUTHORITY-ONE-PREDICATE`). Remove keeps the
+        // local role.
+        let owner_sign_pub = entry.session.owner_binding().map(|b| b.sign_pub);
+        let mut committer_cert: Option<RoleCert> = None;
         let gate = |info: &min_ratchet::CommitAuthInfo| {
-            authorize_commit(info, actor_role, ctx, target_role)
+            committer_cert = info.committer_cert;
+            let invite_role = if owner_sign_pub
+                .is_some_and(|key| key.as_slice() == info.committer_signature_key.as_slice())
+            {
+                Role::Owner
+            } else {
+                match &info.committer_cert {
+                    Some(cert) => certified_role(
+                        cert_record(cert),
+                        role_table.get(&cert.subject_dest).copied(),
+                    ),
+                    None => Role::Member,
+                }
+            };
+            authorize_commit(info, invite_role, actor_role, ctx, target_role)
         };
 
         // `ROLE-CHANGE-FANOUT-NO-RESYNC`: снимок ДО обработки. Докблок
@@ -3185,6 +3547,11 @@ impl GroupRegistry {
             Err(e) => return Err(GroupRegistryError::Ratchet(e)),
         }
         let new_epoch = entry.session.current_epoch();
+        // M2: a certificate the commit carried is an owner-signed role record;
+        // keep it, so later commits of its subject read the same role here.
+        if let Some(cert) = &committer_cert {
+            merge_cert_record(&mut entry.role_table, entry.owner_dest_hash, cert);
+        }
 
         let session_blob = entry.session.snapshot()?;
         let blob = encode_entry_blob(
@@ -3194,6 +3561,7 @@ impl GroupRegistry {
             entry.owner_dest_hash,
             &entry.role_table,
             entry.openness,
+            &entry.certs,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -3389,6 +3757,8 @@ impl GroupRegistry {
         entry.dest_hash_map.remove(&member_dest_hash);
         // GROUP-ROLES S1: снять роль удалённого члена (consistency).
         entry.role_table.remove(&member_dest_hash);
+        // M2 (U2): nothing is left to confirm for a removed member.
+        entry.certs.pending_admin.remove(&member_dest_hash);
 
         let session_blob = entry.session.snapshot()?;
         let blob = encode_entry_blob(
@@ -3398,6 +3768,7 @@ impl GroupRegistry {
             entry.owner_dest_hash,
             &entry.role_table,
             entry.openness,
+            &entry.certs,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -3510,8 +3881,7 @@ impl GroupRegistry {
         // дубликат) ⇒ Ok(None) без мутации. Доминирующий-же-роль-новее-ts
         // персистится (ts-bump, без event) — иначе порядок прихода расходил бы
         // финальное состояние между узлами (см. S6a-тесты конвергенции).
-        let dominates = ts > stored_ts || (ts == stored_ts && new_role.rank() < target_role.rank());
-        if !dominates {
+        if !lww_dominates((new_role, ts), (target_role, stored_ts)) {
             return Ok(None);
         }
         let role_changed = new_role != target_role;
@@ -3521,6 +3891,20 @@ impl GroupRegistry {
             evict_lww_over_cap(&mut entry.role_table, entry.owner_dest_hash);
         }
         entry.role_table.insert(*target_dest, (new_role, ts));
+        // M2, decision U2: on the owner's node, an admin appointed by an
+        // admin waits for the owner's explicit confirmation before a
+        // certificate is issued. The owner's own appointment and any other
+        // role withdraw the wait.
+        if entry.is_binding_owner() {
+            let pending = &mut entry.certs.pending_admin;
+            if new_role != Role::Admin || actor_role == Role::Owner {
+                pending.remove(target_dest);
+            } else if role_changed {
+                pending.insert(*target_dest);
+            }
+            let role_table = &entry.role_table;
+            pending.retain(|dest| role_table.contains_key(dest));
+        }
         // Session не менялся — re-snapshot даёт те же байты; CAS перезаписывает
         // entry blob V5 с обновлённой role_table на той же epoch.
         let session_blob = entry
@@ -3534,6 +3918,7 @@ impl GroupRegistry {
             entry.owner_dest_hash,
             &entry.role_table,
             entry.openness,
+            &entry.certs,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -3567,39 +3952,119 @@ impl GroupRegistry {
         self.groups.get(group_id).map(|e| e.openness)
     }
 
-    /// M2 stub.
+    /// M2: the owner's node signs an Admin certificate for `subject_dest`,
+    /// a current admin by its role record. The caller delivers the bytes to
+    /// the subject, who stores them with [`Self::accept_role_cert`].
+    ///
+    /// Refused for an unknown group, on any node but the owner's
+    /// (`NotGroupOwner`), for anyone who is not an admin by record (the
+    /// owner included), for an admin whose leaf key is unknown, and for an
+    /// admin appointed by an admin who still waits for the owner's
+    /// confirmation (decision U2, [`Self::confirm_admin_cert`]).
     pub fn issue_role_cert(
         &self,
-        _group_id: &[u8],
-        _subject_dest: [u8; ADDRESS_LEN],
+        group_id: &[u8],
+        subject_dest: [u8; ADDRESS_LEN],
     ) -> Result<Vec<u8>, GroupRegistryError> {
-        Err(GroupRegistryError::Registry("not implemented".into()))
+        let entry = self.known_group(group_id)?;
+        if !entry.is_binding_owner() {
+            return Err(RatchetError::NotGroupOwner.into());
+        }
+        if entry.certs.pending_admin.contains(&subject_dest) {
+            return Err(GroupRegistryError::Registry(format!(
+                "admin {} of group {} awaits the owner's confirmation",
+                hex::encode(subject_dest),
+                hex::encode(group_id),
+            )));
+        }
+        entry.sign_admin_cert(group_id, subject_dest)
     }
 
-    /// M2 stub.
+    /// M2, decision U2: the owner confirms an admin appointed by an
+    /// admin. Signs the certificate, withdraws the wait and persists; the
+    /// caller delivers the bytes as for [`Self::issue_role_cert`]. Refused
+    /// when `subject_dest` is not waiting.
     pub fn confirm_admin_cert(
         &mut self,
-        _group_id: &[u8],
-        _subject_dest: [u8; ADDRESS_LEN],
-        _store: &mut min_store::Store,
+        group_id: &[u8],
+        subject_dest: [u8; ADDRESS_LEN],
+        store: &mut min_store::Store,
     ) -> Result<Vec<u8>, GroupRegistryError> {
-        Err(GroupRegistryError::Registry("not implemented".into()))
+        let entry = self.known_group_mut(group_id)?;
+        if !entry.certs.pending_admin.contains(&subject_dest) {
+            return Err(GroupRegistryError::Registry(format!(
+                "{} is not waiting for confirmation in group {}",
+                hex::encode(subject_dest),
+                hex::encode(group_id),
+            )));
+        }
+        let cert = entry.sign_admin_cert(group_id, subject_dest)?;
+        entry.certs.pending_admin.remove(&subject_dest);
+        persist_entry(entry, group_id, store)?;
+        Ok(cert)
     }
 
-    /// M2 stub.
-    pub fn pending_admin_certs(&self, _group_id: &[u8]) -> Vec<[u8; ADDRESS_LEN]> {
-        Vec::new()
+    /// M2, decision U2: admins appointed by an admin who wait for the
+    /// owner's confirmation. Empty on every node but the owner's and for an
+    /// unknown group.
+    pub fn pending_admin_certs(&self, group_id: &[u8]) -> Vec<[u8; ADDRESS_LEN]> {
+        self.groups
+            .get(group_id)
+            .map(|entry| entry.certs.pending_admin.iter().copied().collect())
+            .unwrap_or_default()
     }
 
-    /// M2 stub.
+    /// M2: stores a certificate the owner issued for us, the one our Adds
+    /// will carry. `Ok(true)` when it was stored, `Ok(false)` when the stored
+    /// certificate is the same or newer by LWW order.
+    ///
+    /// The certificate must decode, verify under the group's owner binding
+    /// for our own leaf key, and name one of our addresses.
     pub fn accept_role_cert(
         &mut self,
-        _me: &PrivateIdentity,
-        _group_id: &[u8],
-        _cert_bytes: &[u8],
-        _store: &mut min_store::Store,
+        me: &PrivateIdentity,
+        group_id: &[u8],
+        cert_bytes: &[u8],
+        store: &mut min_store::Store,
     ) -> Result<bool, GroupRegistryError> {
-        Err(GroupRegistryError::Registry("not implemented".into()))
+        let (my_dest, my_identity) = my_role_keys(me);
+        let entry = self.known_group_mut(group_id)?;
+        let binding = entry
+            .session
+            .owner_binding()
+            .ok_or(RatchetError::MissingOwnerBinding)?;
+        let cert = RoleCert::decode(cert_bytes)?;
+        cert.verify(group_id, &entry.credential_pk, &binding)?;
+        if cert.subject_dest != my_dest && cert.subject_dest != my_identity {
+            return Err(GroupRegistryError::Registry(format!(
+                "role certificate names {}, not us",
+                hex::encode(cert.subject_dest)
+            )));
+        }
+        let newer = entry
+            .certs
+            .own
+            .as_ref()
+            .is_none_or(|stored| lww_dominates(cert_record(&cert), cert_record(stored)));
+        if !newer {
+            return Ok(false);
+        }
+        entry.certs.own = Some(cert);
+        merge_cert_record(&mut entry.role_table, entry.owner_dest_hash, &cert);
+        persist_entry(entry, group_id, store)?;
+        Ok(true)
+    }
+
+    fn known_group(&self, group_id: &[u8]) -> Result<&GroupEntry, GroupRegistryError> {
+        self.groups.get(group_id).ok_or_else(|| {
+            GroupRegistryError::Registry(format!("unknown group_id={}", hex::encode(group_id)))
+        })
+    }
+
+    fn known_group_mut(&mut self, group_id: &[u8]) -> Result<&mut GroupEntry, GroupRegistryError> {
+        self.groups.get_mut(group_id).ok_or_else(|| {
+            GroupRegistryError::Registry(format!("unknown group_id={}", hex::encode(group_id)))
+        })
     }
 
     /// GROUP-ROLES S4: credentials (Ed25519 sign-pubkey) всех членов группы
@@ -3700,6 +4165,7 @@ impl GroupRegistry {
             entry.owner_dest_hash,
             &entry.role_table,
             entry.openness,
+            &entry.certs,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -3892,6 +4358,7 @@ impl GroupRegistry {
             entry.owner_dest_hash,
             &entry.role_table,
             entry.openness,
+            &entry.certs,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -5143,8 +5610,9 @@ mod tests {
             None,
             &StoredRoleTable::new(),
             Openness::Closed,
+            &CertState::default(),
         );
-        let (sb, m, b, o, _r, _op) = decode_entry_blob(&blob).expect("decode");
+        let (sb, m, b, o, _r, _op, _) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 2);
         assert_eq!(m.get(&[1u8; ADDRESS_LEN]), Some(&vec![0xAA; 32]));
@@ -5163,8 +5631,9 @@ mod tests {
             None,
             &StoredRoleTable::new(),
             Openness::Closed,
+            &CertState::default(),
         );
-        let (sb, m, b, o, _r, _op) = decode_entry_blob(&blob).expect("decode");
+        let (sb, m, b, o, _r, _op, _) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert!(m.is_empty());
         assert!(b.is_empty());
@@ -5177,7 +5646,7 @@ mod tests {
         // вернуть raw как session_blob, map=empty (carry-friendly без
         // forced миграции дев-state'ов).
         let legacy = b"legacy-raw-session-without-magic";
-        let (sb, m, b, o, _r, _op) = decode_entry_blob(legacy).expect("legacy fallback");
+        let (sb, m, b, o, _r, _op, _) = decode_entry_blob(legacy).expect("legacy fallback");
         assert_eq!(sb, legacy);
         assert!(m.is_empty());
         assert!(b.is_empty());
@@ -5211,12 +5680,13 @@ mod tests {
             None,
             &StoredRoleTable::new(),
             Openness::Closed,
+            &CertState::default(),
         );
         assert!(
-            blob.starts_with(ENTRY_BLOB_MAGIC_V6),
-            "новый encode пишет V6 magic (GROUP-ROLES S6c)"
+            blob.starts_with(ENTRY_BLOB_MAGIC_V7),
+            "encode writes the V7 magic (M2)"
         );
-        let (sb, m, b, _o, _r, _op) = decode_entry_blob(&blob).expect("decode");
+        let (sb, m, b, _o, _r, _op, _) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 1);
         assert_eq!(b.len(), 2);
@@ -5242,7 +5712,7 @@ mod tests {
         let session_stub = b"v1-snapshot-bytes";
         v1.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v1.extend_from_slice(session_stub);
-        let (sb, m, b, o, _r, _op) = decode_entry_blob(&v1).expect("decode v1");
+        let (sb, m, b, o, _r, _op, _) = decode_entry_blob(&v1).expect("decode v1");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 1);
         assert!(b.is_empty(), "v1 blocked = empty by definition");
@@ -5263,9 +5733,10 @@ mod tests {
             owner,
             &StoredRoleTable::new(),
             Openness::Closed,
+            &CertState::default(),
         );
-        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V6));
-        let (sb, _m, _b, o, _r, _op) = decode_entry_blob(&blob).expect("decode v6");
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V7));
+        let (sb, _m, _b, o, _r, _op, _) = decode_entry_blob(&blob).expect("decode v7");
         assert_eq!(sb, session_stub);
         assert_eq!(o, owner, "owner_dest_hash round-trip");
     }
@@ -5279,7 +5750,7 @@ mod tests {
         let session_stub = b"v2-snapshot";
         v2.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v2.extend_from_slice(session_stub);
-        let (sb, _m, _b, o, _r, _op) = decode_entry_blob(&v2).expect("decode v2");
+        let (sb, _m, _b, o, _r, _op, _) = decode_entry_blob(&v2).expect("decode v2");
         assert_eq!(sb, session_stub);
         assert!(o.is_none(), "V2 ⇒ owner=None (legacy fail-closed)");
     }
@@ -5305,13 +5776,69 @@ mod tests {
             Some([0x10; ADDRESS_LEN]),
             &role_table,
             Openness::Open,
+            &CertState::default(),
         );
-        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V6));
-        let (sb, _m, _b, o, rt, op) = decode_entry_blob(&blob).expect("decode v6");
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V7));
+        let (sb, _m, _b, o, rt, op, _) = decode_entry_blob(&blob).expect("decode v7");
         assert_eq!(sb, session_stub);
         assert_eq!(o, Some([0x10; ADDRESS_LEN]));
         assert_eq!(op, Openness::Open, "openness round-trip");
         assert_eq!(rt, role_table, "role_table+ts round-trip exact");
+    }
+
+    /// M2: blob V7 carries our own certificate and the owner's pending
+    /// confirmations; a V6 blob reads as an empty certificate state.
+    #[test]
+    fn entry_blob_v7_round_trips_the_certificate_state() {
+        let mut certs = CertState {
+            own: Some(RoleCert {
+                subject_dest: [0x21; ADDRESS_LEN],
+                role: CertRole::Admin,
+                role_ts: 1_700_000_000.5,
+                not_after: min_ratchet::role_cert::ROLE_CERT_NO_EXPIRY,
+                signature: [0x5A; min_identity::ED25519_SIG_LEN],
+            }),
+            pending_admin: BTreeSet::new(),
+        };
+        certs.pending_admin.insert([0x31; ADDRESS_LEN]);
+        certs.pending_admin.insert([0x32; ADDRESS_LEN]);
+        let session_stub = b"v7-certs-snapshot";
+        let encode = |certs: &CertState| {
+            encode_entry_blob(
+                session_stub,
+                &HashMap::new(),
+                &BlockTable::new(),
+                Some([0x10; ADDRESS_LEN]),
+                &StoredRoleTable::new(),
+                Openness::Closed,
+                certs,
+            )
+        };
+
+        let blob = encode(&certs);
+        let (sb, _m, _b, _o, _rt, _op, decoded) = decode_entry_blob(&blob).expect("decode v7");
+        assert_eq!(sb, session_stub);
+        assert_eq!(decoded, certs, "certificate state round-trip");
+
+        // The same blob without its certificate section, under the V6 magic.
+        let empty = encode(&CertState::default());
+        let tail = 4 + session_stub.len();
+        let section = 1 + 4;
+        let mut v6 = ENTRY_BLOB_MAGIC_V6.to_vec();
+        v6.extend_from_slice(&empty[ENTRY_BLOB_MAGIC_V7.len()..empty.len() - tail - section]);
+        v6.extend_from_slice(&empty[empty.len() - tail..]);
+        let (sb, _m, _b, o, _rt, _op, decoded) = decode_entry_blob(&v6).expect("decode v6");
+        assert_eq!(sb, session_stub);
+        assert_eq!(o, Some([0x10; ADDRESS_LEN]));
+        assert_eq!(decoded, CertState::default());
+
+        let decoded_truncations: Vec<usize> = (ENTRY_BLOB_MAGIC_V7.len()..blob.len())
+            .filter(|len| decode_entry_blob(&blob[..*len]).is_ok())
+            .collect();
+        assert!(
+            decoded_truncations.is_empty(),
+            "v7 blob prefixes of these lengths decoded: {decoded_truncations:?}",
+        );
     }
 
     #[test]
@@ -5335,7 +5862,7 @@ mod tests {
         v3.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v3.extend_from_slice(session_stub);
 
-        let (sb, _m, _b, o, rt, op) = decode_entry_blob(&v3).expect("decode v3");
+        let (sb, _m, _b, o, rt, op, _) = decode_entry_blob(&v3).expect("decode v3");
         assert_eq!(sb, session_stub);
         assert_eq!(o, Some(owner));
         assert_eq!(op, Openness::Closed, "миграция ⇒ Closed по умолчанию");
@@ -5364,7 +5891,7 @@ mod tests {
         v4.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v4.extend_from_slice(session_stub);
 
-        let (sb, _m, _b, _o, rt, _op) = decode_entry_blob(&v4).expect("decode v4 fwd");
+        let (sb, _m, _b, _o, rt, _op, _) = decode_entry_blob(&v4).expect("decode v4 fwd");
         assert_eq!(sb, session_stub);
         assert_eq!(rt.len(), 1, "неизвестный role-байт пропущен");
         // S6a: V4-blob (legacy, role-запись без ts) декодится с ts=0.0.
@@ -5439,7 +5966,7 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        let (_, _, blocked, _, _, _) = decode_entry_blob(&row.blob).expect("decode row");
+        let (_, _, blocked, _, _, _, _) = decode_entry_blob(&row.blob).expect("decode row");
         assert_eq!(
             blocked.get(&target).map(|(b, _)| *b),
             Some(true),
@@ -5462,7 +5989,7 @@ mod tests {
         assert!(!reg.is_blocked(&gid, &target));
 
         let row2 = store.mls_group_load(&gid).unwrap().unwrap();
-        let (_, _, blocked2, _, _, _) = decode_entry_blob(&row2.blob).expect("decode row2");
+        let (_, _, blocked2, _, _, _, _) = decode_entry_blob(&row2.blob).expect("decode row2");
         assert_eq!(
             blocked2.get(&target).map(|(b, _)| *b),
             Some(false),
@@ -5906,12 +6433,12 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        // GROUP-ROLES S6c: новый encode пишет V6 magic (blocked LWW + role_table + ts).
+        // M2: encode writes the V7 magic (V6 plus the certificate state).
         assert!(
-            row.blob.starts_with(ENTRY_BLOB_MAGIC_V6),
-            "blob префиксован ENTRY_MAGIC_V6 (GROUP-ROLES S6c формат)"
+            row.blob.starts_with(ENTRY_BLOB_MAGIC_V7),
+            "the blob starts with ENTRY_BLOB_MAGIC_V7"
         );
-        let (_, map, _, _, role_table, _) = decode_entry_blob(&row.blob).expect("decode");
+        let (_, map, _, _, role_table, _, _) = decode_entry_blob(&row.blob).expect("decode");
         assert_eq!(map.len(), 1, "alice persist'нула ровно 1 entry (bob)");
         assert!(map.contains_key(&bob_dest), "bob_dest → credential");
         // bob добавлен как Member (ts=0.0 baseline); alice (owner) — Owner.
@@ -6178,7 +6705,7 @@ mod tests {
 
         let refused_plain: Vec<Role> = roles
             .into_iter()
-            .filter(|role| !authorize_commit(&commit(false), *role, ctx, any_target))
+            .filter(|role| !authorize_commit(&commit(false), *role, *role, ctx, any_target))
             .collect();
         assert!(
             refused_plain.is_empty(),
@@ -6186,7 +6713,7 @@ mod tests {
         );
         let allowed_gce: Vec<Role> = roles
             .into_iter()
-            .filter(|role| authorize_commit(&commit(true), *role, ctx, any_target))
+            .filter(|role| authorize_commit(&commit(true), *role, *role, ctx, any_target))
             .collect();
         assert!(
             allowed_gce.is_empty(),

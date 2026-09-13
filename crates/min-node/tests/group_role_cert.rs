@@ -365,17 +365,16 @@ fn a_certificate_serves_only_its_subject_and_only_the_owner_issues_one() {
         "a refused placement moves no epoch"
     );
 
-    assert_eq!(
+    assert!(
         bob.reg
             .accept_role_cert(&bob.id, &gid, &bob_cert, &mut bob.store)
             .expect("control: Bob accepts his own certificate"),
-        true,
+        "control: a first certificate is stored",
     );
-    assert_eq!(
-        bob.reg
+    assert!(
+        !bob.reg
             .accept_role_cert(&bob.id, &gid, &bob_cert, &mut bob.store)
             .expect("a repeat is not an error"),
-        false,
         "a repeat of the stored certificate stores nothing",
     );
 }
