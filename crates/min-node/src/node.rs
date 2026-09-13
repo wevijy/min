@@ -52,12 +52,16 @@ use min_ratchet::pq_bundle::PqBundleWant;
 mod command;
 mod event_sink;
 mod metrics;
+mod recv;
+mod recv_link;
 mod ticks;
 
 use command::handle_command;
 use event_sink::emit;
 pub use event_sink::EventSink;
 pub use metrics::{Metrics, MetricsSnapshot};
+use recv::{on_path_request, on_proof};
+use recv_link::on_preauth_fragment;
 use ticks::{
     on_announce_tick, on_ephemeral, on_kp_req_retry, on_nonce_persist, on_outbox_tick, on_path_gc,
     on_path_retry, on_proof_gc, on_resource_watchdog, on_secure_flush, on_watchdog,
@@ -6877,140 +6881,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             }
                         }
                         IncomingPacket::PathRequest(pr) => {
-                            // FT-1: PathRequest на НАШ destination → отвечаем
-                            // self-announce'ом. RNS-семантика: запросивший
-                            // (напр. отправитель QR-инициированного контакта,
-                            // у которого нет нашего pub-identity) так узнаёт
-                            // наш ключ → может зашифровать/верифицировать.
-                            // Без этого ответа MISS-парк отправителя не
-                            // резолвится между периодическими announce-тиками.
-                            // Reuse `build_self_announce` ⇒ байт-идентично
-                            // тиковому announce (wire не меняется). Флуд-защита
-                            // = общий `state.announce_limiter` rate-cap (relay.tag_cache
-                            // тут НЕ использовать — relay-блок выше уже мог
-                            // consume'нуть тот же (target,tag) при mode≠Off).
-                            let now_pr = clock.now();
-                            let for_delivery = pr.target_hash == my_lxmf_dest.hash;
-                            let for_propagation = my_propagation_dest
-                                .as_ref()
-                                .is_some_and(|d| pr.target_hash == d.hash);
-                            // `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET`:
-                            // ведро ответов спрашиваем ДО сборки визитки —
-                            // подпись это самая дорогая часть ответа, и
-                            // раньше её покупал любой, кто прислал пакет.
-                            let answer_budget_ok = (for_delivery || for_propagation)
-                                && state.path_answer_rl.allow(from, pr.target_hash, now_pr);
-                            if (for_delivery || for_propagation) && !answer_budget_ok {
-                                tracing::debug!(
-                                    ?from,
-                                    target = %hex::encode(pr.target_hash),
-                                    "PathRequest answer skipped (per-source answer cap)",
-                                );
-                            }
-                            if answer_budget_ok {
-                                // У path-request'а подписи нет вовсе, значит
-                                // ждать нечего: допуск и ЕСТЬ событие, и автор
-                                // зачитывается сразу. Расщепление
-                                // допуск/зачёт заведено ради визиток, где
-                                // проверка существует; здесь оно оставляет
-                                // поведение этой оси ровно прежним.
-                                state.path_answer_rl.charge_originator(pr.target_hash, now_pr);
-                                let dest = if for_delivery {
-                                    &my_lxmf_dest
-                                } else {
-                                    my_propagation_dest
-                                        .as_ref()
-                                        .expect("for_propagation ⇒ Some")
-                                };
-                                // `PKT-F10d` G6: ответ на path-request
-                                // обязан нести ТЕ ЖЕ поля, что тиковый
-                                // announce того же адреса, — иначе визитка
-                                // узла зависела бы от того, каким путём
-                                // клиент её получил.
-                                let pr_app_data = if for_delivery {
-                                    state.announce_app_data.clone()
-                                } else {
-                                    propagation_app_data(
-                                        &config.propagation, &identity_name, clock,
-                                    )
-                                };
-                                // `PATH-RESPONSE-CONTEXT`: ответ помечается
-                                // контекстом `0x0B` (RNS
-                                // `announce(path_response=True)`,
-                                // `Transport.py:2930`). До этого ответ был
-                                // байт-идентичен тиковой визитке, и на
-                                // трассе «ответ на запрос пути» был
-                                // неотличим от периодического announce.
-                                let raw = crate::handlers::announce_wire_observed(
-                                    &build_path_response_announce(
-                                        &me, &pr_app_data, dest,
-                                    ),
-                                    "path-response",
-                                );
-                                let bytes = raw.len() as u64;
-                                if state.announce_limiter.can_send(now_pr, bytes) {
-                                    let n = transport.broadcast(raw).await;
-                                    state.announce_limiter.record_sent(now_pr, bytes);
-                                    tracing::info!(
-                                        ?from,
-                                        target = %hex::encode(pr.target_hash),
-                                        receivers = n,
-                                        "PathRequest for own dest → self-announce reply",
-                                    );
-                                } else {
-                                    if let Some(sink) = &events_tx {
-                                        sink.note_announce_tx_capped();
-                                    }
-                                    tracing::debug!(
-                                        target = %hex::encode(pr.target_hash),
-                                        "PathRequest answer skipped (announce rate-cap)",
-                                    );
-                                }
-            } else if !for_delivery && !for_propagation {
-                                // PKT-F15: чужой адрес — но путь к нему
-                                // можем знать мы. До этого ветка была
-                                // «not own — relay-only», и резолюция
-                                // работала только пока адресат сам в
-                                // эфире; соседи вокруг держали и путь, и
-                                // его identity, и не имели способа это
-                                // сообщить. Отвечаем не сразу: ставим в
-                                // очередь на `PATH_REQUEST_GRACE`, чтобы
-                                // не отвечать всей толпой сразу.
-                                match crate::relay::path_answer_from_table(
-                                    &pr,
-                                    state.path_table.get(&pr.target_hash),
-                                    our_transport_id,
-                                ) {
-                                    crate::relay::PathAnswer::Send(_) => {
-                                        if state.pending_path_answers.len()
-                                            < PATH_ANSWER_MAX_PENDING
-                                        {
-                                            state.pending_path_answers
-                                                .entry(pr.target_hash)
-                                                .or_insert(
-                                                    now_pr + crate::relay::PATH_REQUEST_GRACE,
-                                                );
-                                            tracing::debug!(
-                                                ?from,
-                                                target = %hex::encode(pr.target_hash),
-                                                "F15: путь знаем — ответим после grace",
-                                            );
-                                        } else {
-                                            tracing::debug!(
-                                                target = %hex::encode(pr.target_hash),
-                                                "F15: очередь ответов заполнена, пропускаем",
-                                            );
-                                        }
-                                    }
-                                    other => tracing::debug!(
-                                        ?from,
-                                        target = %hex::encode(pr.target_hash),
-                                        tag = %hex::encode(pr.tag),
-                                        reason = ?other,
-                                        "PathRequest received (not own, ответить нечем)",
-                                    ),
-                                }
-                            }
+                            on_path_request(
+                                pr,
+                                from,
+                                clock,
+                                &config,
+                                &identity_name,
+                                our_transport_id,
+                                &me,
+                                &my_lxmf_dest,
+                                &my_propagation_dest,
+                                &transport,
+                                &events_tx,
+                                &mut state,
+                            )
+                            .await;
                         }
                         IncomingPacket::LinkProof(lp) => {
                             // `LP-FORGED-DROPS-PENDING-HANDSHAKE`: verify ДО
@@ -7750,202 +7635,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             }
                         }
                         IncomingPacket::Proof(proof) => {
-                            if let Some(outcome) =
-                                handle_incoming_proof(&proof, &state.store, &state.path_table)
-                            {
-                                if let Some(send_id) = outcome.send_id {
-                                    emit(&events_tx, NodeEvent::SendReceipt {
-                                        send_id,
-                                        status: SendStatus::Delivered { kind: outcome.kind },
-                                    });
-                                }
-                            }
+                            on_proof(proof, &events_tx, &mut state);
                         }
                         IncomingPacket::PreauthFragment(frag) => {
-                            // S6-A4c: pre-Link PQ-handshake. Реассемблим
-                            // через guard (DoS-cap+TTL); на Complete →
-                            // respond (responder) / finish (initiator) →
-                            // регистрируем 64B hybrid-base как Link-сессию.
-                            let now = clock.now();
-                            let my_delivery = my_lxmf_dest.hash;
-                            let my_prop =
-                                my_propagation_dest.as_ref().map(|d| d.hash);
-                            let dispatch = state.pq_link_state.on_fragment(
-                                &frag, from, now, &me,
-                                |lr| {
-                                    lr.destination_hash == my_delivery
-                                        || my_prop == Some(lr.destination_hash)
-                                },
-                            );
-                            match dispatch {
-                                crate::pq_link::PqDispatch::RespondAndEstablish {
-                                    link_id, base, framed_lp_fragments, matched_dest,
-                                } => {
-                                    // A4c-followup: тег сессии по тому, какой
-                                    // наш destination matched в LR. Propagation-
-                                    // Link демуксится иначе (handlers.rs:835 —
-                                    // 0xC0-batch ingest vs delivery-decrypt),
-                                    // потому хардкод Delivery ронял бы prop-трафик.
-                                    let target_kind = if my_prop == Some(matched_dest) {
-                                        link_state::LinkTargetKind::Propagation
-                                    } else {
-                                        link_state::LinkTargetKind::Delivery
-                                    };
-                                    let pq_evicted = state.link_registry.insert(
-                                        link_state::LinkSession {
-                                        link_id,
-                                        derived_key: base,
-                                        role: link_state::LinkRole::Responder,
-                                        target_kind,
-                                        state: link_state::LinkState::Active,
-                                        activated_at: now,
-                                        last_inbound: now,
-                                        last_keepalive_sent: None,
-                                        verified_identity: None,
-                                        rtt: None,
-                                        // PQ-Link: dup-защита LR живёт в
-                                        // preauth_guard (Replayed), LP-wire
-                                        // не храним.
-                                        responder_lp_wire: None,
-                                        // `LINK-CAP-PER-SOURCE`: единственная
-                                        // responder-конструкция в node.rs —
-                                        // отсюда и берётся `source`, который
-                                        // потребляет `responder_victim`.
-                                        source: Some(from),
-                                    });
-                                    // `LINK-COUNT-UNCAPPED`: PQ-preauth —
-                                    // ВТОРАЯ дверь к непрошеной responder-
-                                    // сессии, и она тоже неаутентифицирована.
-                                    // Пропустить уборку здесь значило бы
-                                    // оставить ровно ту же утечку
-                                    // `state.resource_links`, что чинит слайс:
-                                    // реестр стоял бы в потолке, а карта
-                                    // росла бы дальше.
-                                    if let Some(ev) = pq_evicted {
-                                        if let Some(sink) = events_tx.as_ref() {
-                                            sink.note_responder_link_evicted();
-                                        }
-                                        forget_link_satellites(
-                                            &ev.link_id,
-                                            &mut state.resource_links,
-                                            &mut state.resource_budget,
-                                            &mut state.bundle_served,
-                                            &mut state.sync_links,
-                                            &mut state.tracked_uploads,
-                                            &mut state.ratchet_registry,
-                                            &state.store,
-                                            &events_tx,
-                                            "responder cap eviction",
-                                        );
-                                    }
-                                    // R4b-integ symmetry: пир может слать
-                                    // Resource поверх этого PQ-Link'а.
-                                    if let Some(dk) =
-                                        state.link_registry.derived_key(&link_id)
-                                    {
-                                        state.resource_links
-                                            .entry(link_id)
-                                            .or_insert_with(|| {
-                                                ResourceLinkContext::new(
-                                                    dk, link_id,
-                                                    crate::events::LinkRole::Responder,
-                                                )
-                                            });
-                                    }
-                                    for f in framed_lp_fragments {
-                                        if let Err(e) =
-                                            transport.send_to(from, f).await
-                                        {
-                                            tracing::debug!(error = %e, ?from,
-                                                "PQ-LP fragment send_to failed");
-                                        }
-                                    }
-                                    info!(
-                                        link_id = %hex::encode(link_id),
-                                        peer = ?from,
-                                        "S6-A4c: PQ-Link established (responder)"
-                                    );
-                                    emit(&events_tx, NodeEvent::LinkEstablished {
-                                        link_id,
-                                        role: crate::events::LinkRole::Responder,
-                                    });
-                                }
-                                crate::pq_link::PqDispatch::FinishAndEstablish {
-                                    link_id, dest_hash, base, rtt,
-                                } => {
-                                    let _ = state.link_registry.insert(link_state::LinkSession {
-                                        link_id,
-                                        derived_key: base,
-                                        role: link_state::LinkRole::Initiator,
-                                        target_kind:
-                                            link_state::LinkTargetKind::Delivery,
-                                        state: link_state::LinkState::Active,
-                                        activated_at: now,
-                                        last_inbound: now,
-                                        last_keepalive_sent: None,
-                                        verified_identity: None,
-                                        rtt,
-                                        responder_lp_wire: None,
-                                        source: None,
-                                    });
-                                    // RNS-C2-S3b (LRRTT, Link.py:440): initiator
-                                    // знает handshake-RTT ⇒ шлёт его responder'у
-                                    // (питает его Resource-ретрансмиссию). rtt
-                                    // уже в нашей сессии (поле выше).
-                                    // `PKT-F6b`: тот же хелпер, что у четырёх
-                                    // классических сайтов — здесь он был
-                                    // инлайном и оставался единственной живой
-                                    // копией механизма на мёртвой ветке.
-                                    if let Some(rtt) = rtt {
-                                        note_and_send_link_rtt(
-                                            &transport,
-                                            link_id,
-                                            rtt,
-                                            &mut state,
-                                        )
-                                        .await;
-                                    }
-                                    if let Some(dk) =
-                                        state.link_registry.derived_key(&link_id)
-                                    {
-                                        state.resource_links
-                                            .entry(link_id)
-                                            .or_insert_with(|| {
-                                                ResourceLinkContext::new(
-                                                    dk, link_id,
-                                                    crate::events::LinkRole::Initiator,
-                                                )
-                                            });
-                                    }
-                                    info!(
-                                        link_id = %hex::encode(link_id),
-                                        dest = %hex::encode(dest_hash),
-                                        "S6-A4c: PQ-Link established (initiator)"
-                                    );
-                                    emit(&events_tx, NodeEvent::LinkEstablished {
-                                        link_id,
-                                        role: crate::events::LinkRole::Initiator,
-                                    });
-                                }
-                                crate::pq_link::PqDispatch::Pending => {}
-                                crate::pq_link::PqDispatch::RespondBudgetExhausted => {
-                                    // `PQLINK-RESPOND-AMPLIFIES-TO-
-                                    // UNAUTHENTICATED-SOURCE`: LR к нашему
-                                    // destination'у собран, но PQ-ответ за
-                                    // него в этом окне уже не платим.
-                                    if let Some(sink) = &events_tx {
-                                        sink.note_pq_respond_budget_exhausted();
-                                    }
-                                }
-                                crate::pq_link::PqDispatch::GuardRejected => {
-                                    // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`:
-                                    // поведение то же, что у `Pending`
-                                    // (no-op), считается только факт отказа.
-                                    if let Some(sink) = &events_tx {
-                                        sink.note_preauth_fragment_dropped_guard();
-                                    }
-                                }
-                            }
+                            on_preauth_fragment(
+                                frag,
+                                from,
+                                clock,
+                                &me,
+                                &my_lxmf_dest,
+                                &my_propagation_dest,
+                                &transport,
+                                &events_tx,
+                                &mut state,
+                            )
+                            .await;
                         }
                     }
                 }
