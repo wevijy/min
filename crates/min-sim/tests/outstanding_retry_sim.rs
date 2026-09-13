@@ -336,7 +336,7 @@ fn assert_recovered_by_retry(
 }
 
 /// Welcome consumer, plain-Welcome branch: a group with no existing members,
-/// so the retry has no Commit to pair with and goes out as `build_mls_welcome_anchored`.
+/// so the retry has no Commit to pair with and goes out as `build_mls_welcome`.
 #[test]
 fn lost_welcome_is_delivered_by_the_retry() {
     block_on_paused(async {

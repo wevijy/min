@@ -9,13 +9,13 @@
 //! отправителя пакета. `group_id` едет открытым текстом в каждом relay-кадре,
 //! поэтому он известен всякому, кто такой кадр видел. Следствие: посторонний
 //! (не член группы) отправляет члену `min:mls_welcome_relay` с произвольными
-//! `welcome_bytes` и самодельным anchor'ом — и член форвардит их указанной
-//! жертве.
+//! `welcome_bytes` — и член форвардит их указанной жертве.
 //!
-//! Что при этом НЕ ломается: получатель отвергнет такой Welcome четырьмя
-//! гейтами (`accept_welcome`: наличие anchor'а, валидность подписи, TOFU-пин,
-//! и дальше leaf-0 creator внутри MLS-состояния). То есть цена дефекта —
-//! использование честных узлов как пересылочного плеча, а не взлом группы.
+//! Что при этом НЕ ломается: получатель отвергнет такой Welcome при join'е
+//! (`join_welcome`: owner binding в GroupContext обязателен, подписант обязан
+//! быть владельцем, которого binding называет, плюс TOFU-пин). То есть цена
+//! дефекта — использование честных узлов как пересылочного плеча, а не взлом
+//! группы.
 //!
 //! Тест помечен `#[ignore]`, потому что он утверждает **дефектное** поведение:
 //! оставить его активным значило бы закрасить дефект зелёным. Когда дизайн
@@ -26,7 +26,7 @@
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
-use min_node::{handle_incoming_group_meta, welcome_owner_anchor_msg};
+use min_node::handle_incoming_group_meta;
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};
@@ -104,19 +104,15 @@ async fn a_stranger_can_drive_a_members_relay() {
     seed_path(&mut bob_path, &mallory.public(), lxmf_dest(&mallory));
 
     // Мэллори не состоит в группе и не имеет к ней отношения; `group_id` она
-    // знает потому, что он едет открытым текстом. Welcome — произвольные
-    // байты, anchor — её собственный, подписанный её же ключом.
+    // знает потому, что он едет открытым текстом. Welcome — произвольные байты.
     let welcome_bytes = b"not a welcome at all".to_vec();
-    let anchor_sig = mallory.sign(&welcome_owner_anchor_msg(&welcome_bytes));
-    let wire = min_lxmf::build_mls_welcome_relay_anchored(
+    let wire = min_lxmf::build_mls_welcome_relay(
         &mallory,
         lxmf_dest(&bob),
         2.0,
         &carol_dest,
         &welcome_bytes,
         &gid,
-        &mallory.public_hybrid_bytes(),
-        &anchor_sig,
     );
     let parsed = min_lxmf::parse(&wire).expect("parse relay");
     min_lxmf::verify(&parsed, &mallory.public(), &wire).expect("verify relay");

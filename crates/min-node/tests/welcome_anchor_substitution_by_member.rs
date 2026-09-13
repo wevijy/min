@@ -1,41 +1,32 @@
-//! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 3 — **проверка посылки**,
-//! а не лечение.
+//! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 3 and
+//! `MLS-WELCOME-RELAY-UNVERIFIED`: can an ordinary member who carries a
+//! newcomer's Welcome make himself the group owner?
 //!
-//! Эта же рука отвечает на `MLS-WELCOME-RELAY-UNVERIFIED` (P1, была помечена
-//! «нужен дизайн»): релей действительно не может сверить содержимое Welcome'а
-//! — `group_info` зашифрован, и это структурно. Но сверять его релею и НЕ
-//! НАДО, и вот замер: подмену ловит получатель по leaf 0. Дизайн-вопрос снят
-//! замером, а не дизайном. Не покрыто здесь одно — **повтор валидного старого
-//! Welcome'а** после истечения дедуп-окна (`WELCOME_DEDUP_TTL_MS` = 5 мин);
-//! это отдельная рука, и она не написана.
+//! A relay cannot check the content of a Welcome (`group_info` is encrypted),
+//! and it does not need to: the newcomer checks at join. Part 3 assumed that
+//! only the owner and admins should forward `min:mls_welcome_relay`, or else
+//! authorisation would diverge from transport. The arms below measure that
+//! premise; it does not hold.
 //!
-//! Посылка части 3 звучала так: форвардить `min:mls_welcome_relay` должны
-//! только владелец и админы, иначе «авторизация расходится с транспортом».
-//! Но owner-anchor подписывает `DOMAIN ‖ sha256(welcome_bytes)`, а сами
-//! `welcome_bytes` лежат у ЛЮБОГО relayer'а в открытом виде — значит подписать
-//! их своим ключом может кто угодно, и подпись будет валидна (об этом прямо
-//! сказано в комментарии `node.rs` над проверкой anchor'а). Закрывать подмену
-//! должна сверка pubkey'я из anchor'а с создателем группы (**leaf 0**) внутри
-//! MLS-состояния — `join_welcome` / `handle_welcome_from_creator`.
+//! Since `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` nothing a carrier puts on the
+//! wire names the owner. The owner binding (`0xFF4D`) in the Welcome's
+//! GroupContext does, and `handle_welcome` refuses a Welcome whose signer is
+//! not the owner the binding names (F1a). A member has two moves:
+//! * carry the owner's bytes under his own LXMF signature — Carol joins and
+//!   records Alice, because the carrier is not read;
+//! * add Carol in his own session (he holds her KeyPackage) and send that
+//!   Welcome — its GroupContext still names Alice, its signer is Bob, and
+//!   Carol refuses it.
 //!
-//! Красная рука: рядовой участник Bob подменяет anchor своим ключом и шлёт
-//! Welcome новичку Carol. Вопрос ровно один — **ловится подмена содержимым
-//! или нет**. Оба исхода читаются заранее:
-//! * поймано ⇒ переносчик не покупает авторизации, посылка части 3 мертва
-//!   (сужение релеев покупает только меньше метаданных);
-//! * не поймано ⇒ дыра, и она важнее самой части 3.
+//! The scene is deliberately non-QR: `expected_welcome_owner_count() == 0`,
+//! so the TOFU pin allows any owner and the whole weight is on the binding
+//! and the signer check. The positive control
+//! (`the_owners_welcome_on_the_same_scene_joins`) tells "refused" apart from
+//! "the scene never gets there". The replay of a valid old Welcome after the
+//! dedup window is a separate arm (`welcome_relay_replay_after_dedup_window.rs`).
 //!
-//! Сцена намеренно **не-QR**: `expected_welcome_owner_count() == 0`, то есть
-//! `welcome_owner_allowed` возвращает allow (TOFU не работает) и вся тяжесть
-//! ложится на leaf 0. Это и был названный узкий путь.
-//!
-//! Положительный контроль (`owner_anchor_on_the_same_scene_joins`) обязателен:
-//! без него «Carol не вступила» неотличимо от «сцена вообще не доезжает».
-//!
-//! Рука НЕ зависит от ролевого гейта части 3 (он в дереве, но не закоммичен):
-//! Bob здесь ничего не форвардит через хендлер — он строит собственный
-//! `min:mls_welcome` из байтов, которые у relayer'а есть по построению
-//! (их пересылку демонстрирует `group_member_relay_owner_proxy.rs`).
+//! `welcome_owner_binding.rs::a_member_cannot_issue_a_welcome_in_his_own_name`
+//! drives the same own-session attack through a two-node scene.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
@@ -88,6 +79,9 @@ struct Scene {
     carol: PrivateIdentity,
     gid: Vec<u8>,
     welcome_for_carol: Vec<u8>,
+    /// Bob's own registry: he holds a session of the group and can add Carol
+    /// in it once he has her KeyPackage.
+    bob_reg: GroupRegistry,
     carol_store: min_store::Store,
     carol_reg: GroupRegistry,
     carol_dest: [u8; ADDRESS_LEN],
@@ -156,12 +150,12 @@ fn build_scene() -> Scene {
         .unwrap()
         .unwrap();
 
-    // Названный узкий путь: не-QR join ⇒ активных ожиданий ноль ⇒
-    // `welcome_owner_allowed` отвечает allow, TOFU не участвует.
+    // The named narrow path: a non-QR join has no active pin, so
+    // `welcome_owner_allowed` allows any owner and TOFU takes no part.
     assert_eq!(
         carol_reg.expected_welcome_owner_count(),
         0,
-        "сцена не-QR: TOFU-ожиданий нет, держит только leaf 0",
+        "сцена не-QR: TOFU-ожиданий нет, держат только binding и подписант",
     );
 
     Scene {
@@ -170,6 +164,7 @@ fn build_scene() -> Scene {
         carol,
         gid,
         welcome_for_carol: out_c.welcome_bytes,
+        bob_reg,
         carol_store,
         carol_reg,
         carol_dest,
@@ -199,74 +194,62 @@ async fn feed_carol(scene: &mut Scene, wire: &[u8], signer: &min_identity::Publi
     .await
 }
 
+/// Bob adds Carol in his own session of the group, with a KeyPackage Carol
+/// issued to him. The Welcome's GroupContext names Alice; its signer is Bob.
+fn welcome_from_bobs_own_session(scene: &mut Scene) -> Vec<u8> {
+    let carol_kp_for_bob = scene
+        .carol_reg
+        .handle_kp_request(&scene.carol, scene.bob_dest, 1_000)
+        .unwrap();
+    scene
+        .bob_reg
+        .session_mut(&scene.gid)
+        .expect("Bob holds a session of the group")
+        .add_member(&carol_kp_for_bob)
+        .expect("scene: Bob adds Carol in his own session")
+        .welcome
+}
+
 #[tokio::test]
-async fn member_resigned_anchor_is_rejected_by_leaf0() {
+async fn a_member_carrying_the_owners_welcome_does_not_become_owner() {
     let mut scene = build_scene();
 
-    // Подмена: Bob подписывает ТОТ ЖЕ welcome СВОИМ ключом и выдаёт себя
-    // за владельца. Подпись математически валидна — anchor от неё не спасает.
-    let bob_sig = scene.bob.sign(&min_node::welcome_owner_anchor_msg(
-        &scene.welcome_for_carol,
-    ));
-    let bob_pubkey = scene.bob.public_hybrid_bytes();
-    assert!(
-        min_identity::PublicIdentity::from_hybrid_bytes(&bob_pubkey)
-            .unwrap()
-            .verify(
-                &min_node::welcome_owner_anchor_msg(&scene.welcome_for_carol),
-                &bob_sig
-            ),
-        "подделанный anchor КРИПТОГРАФИЧЕСКИ валиден — значит его \
-         одного недостаточно, и вопрос именно к leaf 0",
-    );
-    let wire = min_lxmf::build_mls_welcome_anchored(
-        &scene.bob,
-        scene.carol_dest,
-        5.0,
-        &scene.welcome_for_carol,
-        &bob_pubkey,
-        &bob_sig,
-    );
+    // Bob sends Alice's Welcome bytes under his own LXMF signature, as a
+    // relaying member does. The carrier is the only thing that changed.
+    let wire =
+        min_lxmf::build_mls_welcome(&scene.bob, scene.carol_dest, 5.0, &scene.welcome_for_carol);
 
     let bob_pub = scene.bob.public();
     let handled = feed_carol(&mut scene, &wire, &bob_pub).await;
     assert!(handled, "welcome arm сработал (сообщение потреблено)");
-
-    // ГЛАВНЫЙ ЗАМЕР. Оба исхода читаются одинаково; здесь фиксируется факт.
     assert!(
-        !scene.carol_reg.am_member_of(&scene.gid),
-        "Carol НЕ вступила: pubkey из подменённого anchor'а не совпал с \
-         создателем группы (leaf 0)",
+        scene.carol_reg.am_member_of(&scene.gid),
+        "Carol вступает по байтам владельца, кто бы их ни нёс",
     );
     assert_eq!(
         scene.carol_reg.group_owner_dest_hash(&scene.gid),
-        None,
-        "Carol не записала Bob владельцем — группы у неё нет вовсе",
+        Some(scene.alice_dest),
+        "владелец взят из owner binding = Alice, а не из переносчика",
     );
     assert_ne!(
         scene.carol_reg.group_owner_dest_hash(&scene.gid),
         Some(scene.bob_dest),
-        "Bob не стал владельцем группы через подмену anchor'а",
+        "Bob не стал владельцем, донеся чужой Welcome",
     );
 }
 
 #[tokio::test]
-async fn owner_anchor_on_the_same_scene_joins() {
-    // Положительный контроль: та же сцена, тот же путь, единственная разница —
-    // anchor подписан НАСТОЯЩИМ владельцем. Без этой руки отрицательный
-    // результат выше неотличим от «сцена не доезжает по другой причине».
+async fn the_owners_welcome_on_the_same_scene_joins() {
+    // Positive control: the same scene and path, sent by the real owner.
+    // Without it the refusals below cannot be told apart from a scene that
+    // does not get through for some other reason.
     let mut scene = build_scene();
 
-    let alice_sig = scene.alice.sign(&min_node::welcome_owner_anchor_msg(
-        &scene.welcome_for_carol,
-    ));
-    let wire = min_lxmf::build_mls_welcome_anchored(
+    let wire = min_lxmf::build_mls_welcome(
         &scene.alice,
         scene.carol_dest,
         5.0,
         &scene.welcome_for_carol,
-        &scene.alice.public_hybrid_bytes(),
-        &alice_sig,
     );
 
     let alice_pub = scene.alice.public();
@@ -274,62 +257,56 @@ async fn owner_anchor_on_the_same_scene_joins() {
     assert!(handled, "welcome arm сработал");
     assert!(
         scene.carol_reg.am_member_of(&scene.gid),
-        "контроль: с настоящим anchor'ом Carol вступает",
+        "контроль: Welcome владельца принимается",
     );
     assert_eq!(
         scene.carol_reg.group_owner_dest_hash(&scene.gid),
         Some(scene.alice_dest),
-        "контроль: владелец выведен из anchor-pubkey = Alice",
+        "контроль: владелец из owner binding = Alice",
     );
 }
 
 #[tokio::test]
-async fn the_check_that_fires_is_named_leaf0() {
-    // Справка об исполнении: две руки выше показывают ЧТО произошло
-    // («не вступила» / «вступила»), но не ЧЕМ поймано. Здесь тот же вход
-    // подаётся на слой ниже — `handle_welcome_from_creator`, который и несёт
-    // сверку с leaf 0, — и читается текст отказа. Без этого «не вступила»
-    // неотличимо от отказа по любой другой причине (дедуп, парсинг, TTL).
+async fn the_check_that_fires_is_named_owner_binding() {
+    // Proof of execution: the arms show WHAT happened, not WHICH check
+    // refused. Here Bob's own-session Welcome goes one layer down, straight
+    // into `handle_welcome`, and the refusal text is read. Without it "not
+    // joined" cannot be told apart from a refusal for another reason
+    // (dedup, parsing, a missing KeyPackage).
     let mut scene = build_scene();
-    let bob_dest = scene.bob_dest;
+    let welcome = welcome_from_bobs_own_session(&mut scene);
     let err = scene
         .carol_reg
-        .handle_welcome(
-            &scene.carol,
-            &scene.welcome_for_carol,
-            Some(bob_dest),
-            &mut scene.carol_store,
-        )
-        .expect_err("подменённый создатель обязан быть отвергнут");
+        .handle_welcome(&scene.carol, &welcome, None, &mut scene.carol_store)
+        .expect_err("Welcome, подписанный не владельцем, обязан быть отвергнут");
     let text = err.to_string();
     assert!(
-        text.contains("leaf 0"),
-        "отказ пришёл ИМЕННО от сверки с создателем группы, а не откуда-то \
-         ещё; фактический текст: {text}",
+        text.contains("owner binding"),
+        "отказ пришёл ИМЕННО от сверки подписанта с owner binding, а не \
+         откуда-то ещё; фактический текст: {text}",
+    );
+    assert!(
+        !scene.carol_reg.am_member_of(&scene.gid),
+        "после отказа Carol в группе не состоит",
     );
 }
 
 #[tokio::test]
 async fn relay_form_addressed_to_us_is_closed_by_the_same_check() {
-    // Производственных входов в `accept_welcome` два, а не один: обычный
-    // `min:mls_welcome` (арм 3) и залповая форма `min:mls_welcome_relay`
-    // с `target_dest_hash` = мы (арм 4b). Рука выше прогнала первый; здесь
-    // второй, тем же подменённым якорем. Утверждение «на ВСЕХ путях» иначе
-    // держалось бы на чтении кода, а не на приборе.
+    // `accept_welcome` has two production entries: a plain `min:mls_welcome`
+    // (arm 3) and the burst form `min:mls_welcome_relay` with
+    // `target_dest_hash` = us (arm 4b). The arm above covered the first
+    // layer; this one feeds Bob's own-session Welcome through the second.
     let mut scene = build_scene();
+    let welcome = welcome_from_bobs_own_session(&mut scene);
 
-    let bob_sig = scene.bob.sign(&min_node::welcome_owner_anchor_msg(
-        &scene.welcome_for_carol,
-    ));
-    let wire = min_lxmf::build_mls_welcome_relay_anchored(
+    let wire = min_lxmf::build_mls_welcome_relay(
         &scene.bob,
         scene.carol_dest,
         5.0,
         &scene.carol_dest,
-        &scene.welcome_for_carol,
+        &welcome,
         &scene.gid,
-        &scene.bob.public_hybrid_bytes(),
-        &bob_sig,
     );
 
     let bob_pub = scene.bob.public();
@@ -337,6 +314,24 @@ async fn relay_form_addressed_to_us_is_closed_by_the_same_check() {
     assert!(handled, "relay arm сработал");
     assert!(
         !scene.carol_reg.am_member_of(&scene.gid),
-        "залповая форма закрыта тем же leaf 0, а не отдельной проверкой",
+        "залповая форма закрыта той же сверкой подписанта, а не отдельной проверкой",
+    );
+
+    // In-arm control: the same relay form carrying the owner's bytes joins,
+    // so the refusal above is about the signer and not about the form.
+    let owners = min_lxmf::build_mls_welcome_relay(
+        &scene.bob,
+        scene.carol_dest,
+        6.0,
+        &scene.carol_dest,
+        &scene.welcome_for_carol,
+        &scene.gid,
+    );
+    let handled = feed_carol(&mut scene, &owners, &bob_pub).await;
+    assert!(handled, "relay arm сработал (контроль)");
+    assert_eq!(
+        scene.carol_reg.group_owner_dest_hash(&scene.gid),
+        Some(scene.alice_dest),
+        "контроль: та же форма с байтами владельца вступает, владелец Alice",
     );
 }

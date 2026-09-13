@@ -128,8 +128,6 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         kp_request: p.fields.kp_request,
         kp_response: p.fields.kp_response,
         mls_welcome: p.fields.mls_welcome,
-        mls_welcome_owner_override: p.fields.mls_welcome_owner_override,
-        welcome_owner_sig: p.fields.welcome_owner_sig,
         mls_commit: p.fields.mls_commit,
         group_msg: p.fields.group_msg,
         welcome_relay: p.fields.welcome_relay,

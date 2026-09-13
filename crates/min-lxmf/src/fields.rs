@@ -109,7 +109,6 @@ pub(crate) fn parse_kp_response_slice(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// MSGR-DELIVERY: msgpack-bin слайс → хэш подтверждаемого сообщения.
 /// Длина ровно [`DELIVERY_ACK_LEN`]; иное ⇒ `None` (forward-compat/fuzz).
-/// Зеркало [`parse_welcome_owner_slice`].
 pub(crate) fn parse_delivery_ack_slice(bytes: &[u8]) -> Option<[u8; DELIVERY_ACK_LEN]> {
     parse_fixed_bin::<DELIVERY_ACK_LEN>(bytes)
 }
@@ -126,13 +125,6 @@ pub(crate) fn parse_welcome_slice(bytes: &[u8]) -> Option<Vec<u8>> {
 /// min-store).
 pub(crate) fn parse_roster_invite_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     parse_capped_bin(bytes, MAX_ROSTER_INVITE_BYTES, true)
-}
-
-/// SEC-1 P1: msgpack-bin слайс → owner_dest_hash для override'а в
-/// `handle_welcome`. Длина ровно [`DESTINATION_LEN`]; иное ⇒ `None`
-/// (forward-compat — старые узлы / fuzz).
-pub(crate) fn parse_welcome_owner_slice(bytes: &[u8]) -> Option<[u8; DESTINATION_LEN]> {
-    parse_fixed_bin::<DESTINATION_LEN>(bytes)
 }
 
 /// GROUP-FS F6: msgpack-bin слайс → MLS Commit bytes. Cap [`MAX_COMMIT_BYTES`].
@@ -225,37 +217,6 @@ pub(crate) fn parse_member_block_slice(bytes: &[u8]) -> Option<MemberBlockRef> {
         group_id,
         target_dest_hash,
         blocked,
-    })
-}
-
-/// GROUP-ROLES S5 / S8c: msgpack-array[bin owner_pubkey(2016), bin
-/// owner_sig(64)] → [`WelcomeOwnerAnchor`]. `owner_pubkey` ровно
-/// [`HYBRID_IDENTITY_LEN`] (core 64 + ML-DSA-65 pub 1952), подпись ровно 64;
-/// любое отклонение (не array / неверная длина / переразмер) ⇒ `None`
-/// (forward-compat). Семантику подписи (verify под pubkey) проверяет min-node.
-pub(crate) fn parse_welcome_owner_sig_slice(bytes: &[u8]) -> Option<WelcomeOwnerAnchor> {
-    // S8c declared-span gate: HYBRID pubkey + 64 sig + msgpack headers (array
-    // + bin16 + bin8). owner_pubkey теперь 2016B.
-    if bytes.len() > HYBRID_IDENTITY_LEN + 64 + 16 {
-        return None;
-    }
-    let mut c = Cursor::new(bytes);
-    if rmp::decode::read_array_len(&mut c).ok()? != 2 {
-        return None;
-    }
-    let pubkey_raw = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if pubkey_raw.len() != HYBRID_IDENTITY_LEN {
-        return None;
-    }
-    let sig_raw = read_bin_or_str(&mut c, MAX_BIN_OR_STR_BYTES).ok()?;
-    if sig_raw.len() != 64 {
-        return None;
-    }
-    let mut owner_sig = [0u8; 64];
-    owner_sig.copy_from_slice(&sig_raw);
-    Some(WelcomeOwnerAnchor {
-        owner_pubkey: pubkey_raw,
-        owner_sig,
     })
 }
 

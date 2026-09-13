@@ -173,22 +173,14 @@ impl Node {
 }
 
 /// The strongest claim a sender can put on the wire about who owns the group.
-/// On base that is an owner anchor signed by the sender himself; once the
-/// anchor is gone from the wire it is the bare Welcome.
+/// On base `894ec737` that was an owner anchor signed by the sender himself;
+/// with the anchor gone from the wire it is the bare Welcome he signs.
 fn self_asserted_welcome(
     sender: &PrivateIdentity,
     dest: [u8; ADDRESS_LEN],
     welcome: &[u8],
 ) -> Vec<u8> {
-    let sig = sender.sign(&min_node::welcome_owner_anchor_msg(welcome));
-    min_lxmf::build_mls_welcome_anchored(
-        sender,
-        dest,
-        5.0,
-        welcome,
-        &sender.public_hybrid_bytes(),
-        &sig,
-    )
+    min_lxmf::build_mls_welcome(sender, dest, 5.0, welcome)
 }
 
 /// Owner identity found in the payload of a signed LXMF. The header is left

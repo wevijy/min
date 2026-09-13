@@ -504,114 +504,20 @@ pub fn build_kp_request(
 /// [`MAX_WELCOME_BYTES`]: больший Welcome тут не выписывается — но молчания
 /// уже нет, caller в min-node сверяет длину до отправки и отчитывается
 /// `GroupMemberInviteFailed` (`09bd54b`).
+///
+/// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the Welcome names its owner inside
+/// its own GroupContext (owner binding `0xFF4D`), so this plain form is what
+/// every carrier sends — the owner, a relaying member, a retry. Nothing on
+/// the wire around the Welcome says who owns the group.
 pub fn build_mls_welcome(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
     timestamp: f64,
     welcome_bytes: &[u8],
 ) -> Vec<u8> {
-    build_mls_welcome_inner(
-        source,
-        destination_hash,
-        timestamp,
-        welcome_bytes,
-        None,
-        None,
-    )
-}
-
-/// `SEC-1-P1b`: прямой Welcome от owner'а к новичку **с owner-anchor**
-/// (`min:welcome_owner_sig` = owner-pubkey + подпись над
-/// `DOMAIN ‖ sha256(welcome_bytes)`).
-///
-/// Отличается от [`build_mls_welcome_owner_proxy_anchored`] отсутствием
-/// unsigned `mls_welcome_owner_override`: его пишет relayer как подсказку, а
-/// owner'у подсказывать нечего — pubkey в anchor'е и есть ответ. Нужен
-/// потому, что получатель теперь fail-closed отбрасывает Welcome без anchor'а
-/// (иначе член группы снимал бы anchor и записывался владельцем), а прямой
-/// путь owner→новичок до этого шёл голым [`build_mls_welcome`].
-pub fn build_mls_welcome_anchored(
-    source: &PrivateIdentity,
-    destination_hash: [u8; DESTINATION_LEN],
-    timestamp: f64,
-    welcome_bytes: &[u8],
-    owner_pubkey: &[u8],
-    owner_sig: &[u8; 64],
-) -> Vec<u8> {
-    build_mls_welcome_inner(
-        source,
-        destination_hash,
-        timestamp,
-        welcome_bytes,
-        None,
-        Some((owner_pubkey, owner_sig)),
-    )
-}
-
-/// SEC-1 P1 (welcome-relay owner-proxy v1): как [`build_mls_welcome`], но
-/// с явным `owner_dest_hash_override` — это owner-хеш группы, известный
-/// relayer'у локально (через `group_owner_dest_hash`).
-///
-/// **Продакшн этот путь не использует** (SEC-1-P1b): receiver дропает
-/// Welcome без owner-anchor'а, поэтому релей строится
-/// [`build_mls_welcome_owner_proxy_anchored`], а override едет лишь
-/// unsigned-подсказкой. Функция оставлена для wire-тестов «anchor снят».
-pub fn build_mls_welcome_with_owner_override(
-    source: &PrivateIdentity,
-    destination_hash: [u8; DESTINATION_LEN],
-    timestamp: f64,
-    welcome_bytes: &[u8],
-    owner_dest_hash_override: &[u8; DESTINATION_LEN],
-) -> Vec<u8> {
-    build_mls_welcome_inner(
-        source,
-        destination_hash,
-        timestamp,
-        welcome_bytes,
-        Some(owner_dest_hash_override),
-        None,
-    )
-}
-
-/// GROUP-ROLES S5: как [`build_mls_welcome_with_owner_override`], но с
-/// **self-certifying owner-anchor** (`min:welcome_owner_sig` = owner-pubkey +
-/// подпись над `DOMAIN ‖ sha256(welcome_bytes)`). Relayer форвардит anchor,
-/// полученный от owner'а, НЕИЗМЕННЫМ — подделать не может (нет owner-ключа).
-/// Receiver (`handle_welcome`-arm) верифицирует подпись и деривит ДОВЕРЕННЫЙ
-/// owner_dest из pubkey ⇒ закрывает `owner-sig-welcome-relay`. `owner_override`
-/// остаётся unsigned-hint (back-compat для legacy-receiver'ов).
-pub fn build_mls_welcome_owner_proxy_anchored(
-    source: &PrivateIdentity,
-    destination_hash: [u8; DESTINATION_LEN],
-    timestamp: f64,
-    welcome_bytes: &[u8],
-    owner_dest_hash_override: &[u8; DESTINATION_LEN],
-    owner_pubkey: &[u8],
-    owner_sig: &[u8; 64],
-) -> Vec<u8> {
-    build_mls_welcome_inner(
-        source,
-        destination_hash,
-        timestamp,
-        welcome_bytes,
-        Some(owner_dest_hash_override),
-        Some((owner_pubkey, owner_sig)),
-    )
-}
-
-pub(crate) fn build_mls_welcome_inner(
-    source: &PrivateIdentity,
-    destination_hash: [u8; DESTINATION_LEN],
-    timestamp: f64,
-    welcome_bytes: &[u8],
-    owner_dest_hash_override: Option<&[u8; DESTINATION_LEN]>,
-    owner_anchor: Option<(&[u8], &[u8; 64])>,
-) -> Vec<u8> {
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         mls_welcome: Some(welcome_bytes),
-        mls_welcome_owner_override: owner_dest_hash_override,
-        welcome_owner_sig: owner_anchor,
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)
@@ -641,38 +547,9 @@ pub fn build_mls_welcome_relay(
         welcome_bytes,
         group_id,
         None,
-        None,
     )
 }
 
-/// GROUP-ROLES S5: как [`build_mls_welcome_relay`], но несёт **owner-anchor**
-/// (`min:welcome_owner_sig`), который relayer перешлёт новичку неизменным.
-/// Owner подписывает `DOMAIN ‖ sha256(welcome_bytes)` (min-node
-/// `welcome_owner_anchor_msg`) ⇒ relayer не может подменить owner'а.
-#[allow(clippy::too_many_arguments)]
-pub fn build_mls_welcome_relay_anchored(
-    source: &PrivateIdentity,
-    destination_hash: [u8; DESTINATION_LEN],
-    timestamp: f64,
-    target_dest_hash: &[u8; DESTINATION_LEN],
-    welcome_bytes: &[u8],
-    group_id: &[u8],
-    owner_pubkey: &[u8],
-    owner_sig: &[u8; 64],
-) -> Vec<u8> {
-    build_mls_welcome_relay_inner(
-        source,
-        destination_hash,
-        timestamp,
-        target_dest_hash,
-        welcome_bytes,
-        group_id,
-        None,
-        Some((owner_pubkey, owner_sig)),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_mls_welcome_relay_inner(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
@@ -681,20 +558,18 @@ pub(crate) fn build_mls_welcome_relay_inner(
     welcome_bytes: &[u8],
     group_id: &[u8],
     commit_bytes: Option<&[u8]>,
-    owner_anchor: Option<(&[u8], &[u8; 64])>,
 ) -> Vec<u8> {
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         mls_commit: commit_bytes,
         welcome_relay: Some((target_dest_hash, welcome_bytes, group_id)),
-        welcome_owner_sig: owner_anchor,
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
 /// `GROUP-BURST-SORTS-RECIPIENTS`: единый пакет залпа add-member. Тот же
-/// `min:mls_welcome_relay`, что и у [`build_mls_welcome_relay_anchored`], но
+/// `min:mls_welcome_relay`, что и у [`build_mls_welcome_relay`], но
 /// в одном LXMF с `min:mls_commit` — и адресуется он **всем** получателям
 /// залпа, включая самого новичка (`target_dest_hash` = его адрес).
 ///
@@ -706,8 +581,10 @@ pub(crate) fn build_mls_welcome_relay_inner(
 /// Получатель различает свою роль по `target_dest_hash`: он мой ⇒ Welcome
 /// адресован мне (join, commit игнорируется — он уже учтён в welcome'е);
 /// чужой ⇒ я старый член (apply commit + форвард welcome'а к target'у).
-#[allow(clippy::too_many_arguments)]
-pub fn build_mls_add_burst_anchored(
+///
+/// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the burst carries no owner field; the
+/// newcomer reads the owner from the binding inside the Welcome.
+pub fn build_mls_add_burst(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
     timestamp: f64,
@@ -715,8 +592,6 @@ pub fn build_mls_add_burst_anchored(
     welcome_bytes: &[u8],
     group_id: &[u8],
     commit_bytes: &[u8],
-    owner_pubkey: &[u8],
-    owner_sig: &[u8; 64],
 ) -> Vec<u8> {
     build_mls_welcome_relay_inner(
         source,
@@ -726,7 +601,6 @@ pub fn build_mls_add_burst_anchored(
         welcome_bytes,
         group_id,
         Some(commit_bytes),
-        Some((owner_pubkey, owner_sig)),
     )
 }
 

@@ -1,27 +1,26 @@
-//! `SEC-1-P1b-WELCOME-ANCHOR-STRIP`: член группы выдаёт себя за owner'а.
+//! `SEC-1-P1b-WELCOME-ANCHOR-STRIP`: a group member passes himself off as the
+//! owner.
 //!
-//! `owner_dest_hash`, записанный при join'е, — это пин авторизации
-//! (`apply_commit_for_group`): commit'ы от owner'а проходят, чужие нет. Кто
-//! попал в этот пин, тот и распоряжается составом группы. Welcome, который
-//! его задаёт, приходит от произвольного члена — и до правки у получателя не
-//! было НИ ОДНОГО способа проверить, кто автор группы:
+//! The `owner_dest_hash` recorded at join is the authorisation pin
+//! (`apply_commit_for_group`): commits from the owner land, others do not.
+//! Whoever gets into that pin controls the membership. The Welcome that sets
+//! it can arrive from any member, because every member receives the same
+//! add-member burst and holds the Welcome bytes verbatim.
 //!
-//! - **strip** — член шлёт новичку обычный `min:mls_welcome` от себя, без
-//!   `min:welcome_owner_sig`; ветка `None ⇒ lxmf.source_hash` пишет его;
-//! - **re-anchor** — член подписывает те же `welcome_bytes` СВОИМ ключом и
-//!   кладёт свой pubkey в anchor. Подпись валидна (anchor самосертифицирован
-//!   относительно welcome'а, а не относительно группы), owner_dest выводится
-//!   из ключа атакующего.
-//!
-//! Вторая половина показывает, почему «требовать anchor» само по себе ничего
-//! не закрывает: welcome_bytes у relayer'а на руках, переподписать их может
-//! кто угодно. Различить автора можно только по самой MLS-группе — creator
-//! сидит на leaf 0, и после join'а он первый в `other_members_credentials()`.
+//! Before `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` the owner was read from the
+//! carrier: a `min:welcome_owner_sig` anchor checked against leaf 0, and a
+//! member could strip the anchor, re-sign it, or race the owner with a bare
+//! copy. Now the owner comes from the owner binding inside the Welcome bytes,
+//! so every copy of those bytes names the same owner whoever carries it. The
+//! re-signing move has nothing left to re-sign; its successor — a Welcome from
+//! the member's own session — is refused by the signer check
+//! (`welcome_owner_binding.rs::a_member_cannot_issue_a_welcome_in_his_own_name`,
+//! `welcome_anchor_substitution_by_member.rs`).
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
-use min_node::{handle_incoming_group_meta, welcome_owner_anchor_msg};
+use min_node::handle_incoming_group_meta;
 use min_path::PathTable;
 use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};
@@ -160,10 +159,10 @@ async fn carol_owner_after(
     s.carol_reg.group_owner_dest_hash(&s.gid)
 }
 
-/// Вариант 1 — снятый якорь: Bob шлёт Welcome от себя без
-/// `min:welcome_owner_sig`.
+/// Bob sends Carol the owner's Welcome bytes from himself, as a bare
+/// `min:mls_welcome`. Carol records Alice: the carrier is not read.
 #[tokio::test]
-async fn member_stripping_the_anchor_cannot_become_owner() {
+async fn a_member_resending_the_owners_welcome_cannot_become_owner() {
     let mut s = scene();
     let wire = min_lxmf::build_mls_welcome(&s.bob, lxmf_dest(&s.carol), 5.0, &s.welcome_for_carol);
     let bob_pub = s.bob.public();
@@ -172,123 +171,71 @@ async fn member_stripping_the_anchor_cannot_become_owner() {
     assert_ne!(
         owner,
         Some(lxmf_dest(&s.bob)),
-        "член группы снял якорь и стал owner'ом в пине авторизации Carol'ы"
+        "член группы переслал Welcome от себя и стал owner'ом в пине авторизации Carol'ы"
     );
-    assert!(
-        owner.is_none(),
-        "Welcome без якоря обязан быть отброшен целиком, а не принят с чужим \
-         owner'ом: получили {owner:?}"
-    );
-}
-
-/// Вариант 2 — переподписанный якорь: Bob подписывает те же `welcome_bytes`
-/// своим ключом. Подпись валидна, поэтому «требовать якорь» этот вход не
-/// закрывает — закрывает только сверка с creator'ом группы.
-#[tokio::test]
-async fn member_re_anchoring_with_own_key_cannot_become_owner() {
-    let mut s = scene();
-    let bob_dest = lxmf_dest(&s.bob);
-    let bob_sig = s.bob.sign(&welcome_owner_anchor_msg(&s.welcome_for_carol));
-    let wire = min_lxmf::build_mls_welcome_owner_proxy_anchored(
-        &s.bob,
-        lxmf_dest(&s.carol),
-        5.0,
-        &s.welcome_for_carol,
-        &bob_dest,
-        &s.bob.public_hybrid_bytes(),
-        &bob_sig,
-    );
-    let bob_pub = s.bob.public();
-    let owner = carol_owner_after(&mut s, wire, &bob_pub).await;
-
-    assert_ne!(
+    assert_eq!(
         owner,
-        Some(bob_dest),
-        "член группы переподписал якорь своим ключом и стал owner'ом"
-    );
-    assert!(
-        owner.is_none(),
-        "якорь не от creator'а группы обязан быть отброшен: получили {owner:?}"
+        Some(lxmf_dest(&s.alice)),
+        "владелец обязан быть взят из owner binding = Alice: получили {owner:?}"
     );
 }
 
-/// `WELCOME-DEDUP-MARKS-BEFORE-ANCHOR-CHECK`: член группы не может отменить
-/// вступление новичка, опередив владельца копией без якоря.
+/// `WELCOME-DEDUP-MARKS-BEFORE-ANCHOR-CHECK`, successor: a member cannot
+/// cancel a newcomer's join by getting a copy of the Welcome in ahead of the
+/// owner.
 ///
-/// Отметка «эти байты уже видели» стояла ПЕРЕД тремя гейтами подлинности,
-/// поэтому Bob'у хватало прислать Carol те же `welcome_bytes` обычным
-/// `min:mls_welcome` от себя: его копию отбрасывал гейт «нет якоря», но байты
-/// уже были помечены на `WELCOME_DEDUP_TTL_MS` = 5 минут, и подлинная копия
-/// Alice, приехавшая следом, гасла молча.
+/// The dedup mark is still set before the join, but every copy of the same
+/// bytes now yields the same verdict, so the member's copy that arrives first
+/// joins Carol under Alice, and the owner's copy that follows changes nothing.
 ///
-/// Достижимость — не гипотеза: владелец рассылает один и тот же залп и
-/// новичку, и каждому члену, поэтому `welcome_bytes` лежат у Bob'а дословно —
-/// в этом весь смысл member-relay. Сцена [`scene`] это и строит.
-///
-/// Рука утверждает, что **исполнила оба перехода**: первый Welcome обязан
-/// быть отброшен (иначе она не дошла до дедупа), второй — принят.
+/// The arm asserts that it executed both transitions: the first copy joins,
+/// the second leaves exactly one group.
 #[tokio::test]
-async fn member_racing_with_an_unanchored_copy_cannot_cancel_the_join() {
+async fn a_members_copy_arriving_first_cannot_cancel_the_join() {
     let mut s = scene();
 
-    // 1. Bob опережает владельца: те же байты, но без якоря.
-    let forged =
+    // 1. Bob gets in ahead of the owner with the same bytes.
+    let members_copy =
         min_lxmf::build_mls_welcome(&s.bob, lxmf_dest(&s.carol), 5.0, &s.welcome_for_carol);
     let bob_pub = s.bob.public();
-    let after_forged = carol_owner_after(&mut s, forged, &bob_pub).await;
-    assert!(
-        after_forged.is_none(),
-        "справка об исполнении: копия без якоря обязана быть отброшена, \
-         иначе рука не дошла до дедупа; получили {after_forged:?}"
+    let after_members_copy = carol_owner_after(&mut s, members_copy, &bob_pub).await;
+    assert_eq!(
+        after_members_copy,
+        Some(lxmf_dest(&s.alice)),
+        "справка об исполнении: копия участника вступает под владельцем Alice"
     );
 
-    // 2. Подлинный якорь владельца приезжает следом — теми же байтами.
-    let alice_sig = s
-        .alice
-        .sign(&welcome_owner_anchor_msg(&s.welcome_for_carol));
-    let genuine = min_lxmf::build_mls_welcome_owner_proxy_anchored(
-        &s.bob,
-        lxmf_dest(&s.carol),
-        5.0,
-        &s.welcome_for_carol,
-        &lxmf_dest(&s.alice),
-        &s.alice.public_hybrid_bytes(),
-        &alice_sig,
-    );
-    let bob_pub = s.bob.public();
-    let owner = carol_owner_after(&mut s, genuine, &bob_pub).await;
+    // 2. The owner's own copy follows with the same bytes.
+    let owners_copy =
+        min_lxmf::build_mls_welcome(&s.alice, lxmf_dest(&s.carol), 6.0, &s.welcome_for_carol);
+    let alice_pub = s.alice.public();
+    let owner = carol_owner_after(&mut s, owners_copy, &alice_pub).await;
 
     assert_eq!(
         owner,
         Some(lxmf_dest(&s.alice)),
-        "подлинный Welcome владельца обязан пройти после отброшенной копии; \
-         его отсутствие = член группы отменил вступление одним пакетом"
+        "вторая копия не меняет владельца"
+    );
+    assert_eq!(
+        s.carol_reg.group_count(),
+        1,
+        "вторая копия не создаёт второй записи группы"
     );
 }
 
-/// Контроль: подлинный якорь owner'а проходит и пишет ИМЕННО Alice.
-/// Без него первые два теста прошли бы и на «дропаем всё подряд».
+/// Control: the owner's own Welcome is accepted and records exactly Alice.
+/// Without it the arms above would also pass on "Carol records whoever".
 #[tokio::test]
-async fn owner_anchor_from_the_creator_is_accepted() {
+async fn the_owners_own_welcome_is_accepted() {
     let mut s = scene();
-    let alice_sig = s
-        .alice
-        .sign(&welcome_owner_anchor_msg(&s.welcome_for_carol));
-    let wire = min_lxmf::build_mls_welcome_owner_proxy_anchored(
-        &s.bob,
-        lxmf_dest(&s.carol),
-        5.0,
-        &s.welcome_for_carol,
-        &lxmf_dest(&s.alice),
-        &s.alice.public_hybrid_bytes(),
-        &alice_sig,
-    );
-    let bob_pub = s.bob.public();
-    let owner = carol_owner_after(&mut s, wire, &bob_pub).await;
+    let wire =
+        min_lxmf::build_mls_welcome(&s.alice, lxmf_dest(&s.carol), 5.0, &s.welcome_for_carol);
+    let alice_pub = s.alice.public();
+    let owner = carol_owner_after(&mut s, wire, &alice_pub).await;
 
     assert_eq!(
         owner,
         Some(lxmf_dest(&s.alice)),
-        "перешедший через Bob'а якорь Alice обязан дать Alice в owner-пине"
+        "Welcome владельца обязан дать Alice в owner-пине"
     );
 }

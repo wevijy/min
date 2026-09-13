@@ -1168,21 +1168,6 @@ pub struct LxmfOutcome {
     /// (`min:mls_welcome`). node.rs `Session::join_from_welcome` →
     /// `mls_group_save` → `NodeEvent::GroupCreated`. SEC-5 strip.
     pub mls_welcome: Option<Vec<u8>>,
-    /// SEC-1 P1 (welcome-relay owner-proxy v1): `Some([u8;16])` ⇒ override
-    /// для owner_dest_hash группы, записываемого `handle_welcome`'ом.
-    /// Заполняется relayer'ом при rewrap'е welcome'а (см. `mls_welcome_relay`
-    /// arm в node.rs). Receiver предпочитает override перед `source_hash`
-    /// (relayer'ом) — welcomed-member записывает РЕАЛЬНОГО owner'а группы.
-    /// `None` ⇒ direct-welcome от owner'а (legacy path) ⇒ fallback на
-    /// `source_hash`. SEC-5 strip: unverified ⇒ `None` (атакер не может
-    /// форс'ить нас записать любой dest_hash как owner'а).
-    pub mls_welcome_owner_override: Option<[u8; ADDRESS_LEN]>,
-    /// GROUP-ROLES S5: self-certifying owner-anchor для welcome-relay
-    /// (`min:welcome_owner_sig` = owner-pubkey(64) + owner-подпись над
-    /// `DOMAIN ‖ sha256(welcome_bytes)`). node.rs верифицирует и при успехе
-    /// деривит ДОВЕРЕННЫЙ owner_dest из pubkey (закрывает forgery в
-    /// `owner-sig-welcome-relay`). SEC-5 strip: unverified ⇒ `None`.
-    pub welcome_owner_sig: Option<min_lxmf::WelcomeOwnerAnchor>,
     /// GROUP-FS F6: `Some(commit_bytes)` ⇒ owner/admin шлёт нам MLS Commit
     /// (`min:mls_commit`). node.rs `Session::apply_commit` → продвинуть
     /// epoch локальной группы. SEC-5 strip: unverified ⇒ `None` (атакер
@@ -1342,8 +1327,6 @@ impl LxmfOutcome {
                 kp_request: lxmf.kp_request,
                 kp_response: lxmf.kp_response,
                 mls_welcome: lxmf.mls_welcome,
-                mls_welcome_owner_override: lxmf.mls_welcome_owner_override,
-                welcome_owner_sig: lxmf.welcome_owner_sig,
                 mls_commit: lxmf.mls_commit,
                 group_msg: lxmf.group_msg,
                 welcome_relay: lxmf.welcome_relay,
@@ -1388,8 +1371,6 @@ impl LxmfOutcome {
                 kp_request: false,
                 kp_response: None,
                 mls_welcome: None,
-                mls_welcome_owner_override: None,
-                welcome_owner_sig: None,
                 mls_commit: None,
                 group_msg: None,
                 welcome_relay: None,

@@ -30,8 +30,6 @@ pub(crate) struct MinFields {
     pub(crate) kp_request: bool,
     pub(crate) kp_response: Option<Vec<u8>>,
     pub(crate) mls_welcome: Option<Vec<u8>>,
-    pub(crate) mls_welcome_owner_override: Option<[u8; DESTINATION_LEN]>,
-    pub(crate) welcome_owner_sig: Option<WelcomeOwnerAnchor>,
     pub(crate) mls_commit: Option<Vec<u8>>,
     pub(crate) group_msg: Option<GroupMessageRef>,
     pub(crate) welcome_relay: Option<WelcomeRelayRef>,
@@ -290,10 +288,6 @@ pub(crate) fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.kp_response = parse_kp_response_slice(val);
         } else if key == MIN_MLS_WELCOME_KEY.as_bytes() {
             out.mls_welcome = parse_welcome_slice(val);
-        } else if key == MIN_MLS_WELCOME_OWNER_KEY.as_bytes() {
-            out.mls_welcome_owner_override = parse_welcome_owner_slice(val);
-        } else if key == MIN_WELCOME_OWNER_SIG_KEY.as_bytes() {
-            out.welcome_owner_sig = parse_welcome_owner_sig_slice(val);
         } else if key == MIN_MLS_COMMIT_KEY.as_bytes() {
             out.mls_commit = parse_commit_slice(val);
         } else if key == MIN_MLS_APP_MSG_KEY.as_bytes() {

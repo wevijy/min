@@ -32,19 +32,6 @@ pub struct ReactionRef {
     pub emoji: String,
 }
 
-/// GROUP-ROLES S5: self-certifying owner-anchor для welcome-relay.
-/// S8c: `owner_pubkey` = hybrid (2016B = 64B core || 1952B ML-DSA pub =
-/// `PublicIdentity::hybrid_bytes()`) ⇒ получатель деривует BINDING owner-dest.
-/// `owner_sig` = Ed25519-подпись над `DOMAIN ‖ sha256(welcome_bytes)` (НЕ
-/// покрывает owner_pubkey ⇒ ширина pubkey не влияет на подпись). min-lxmf
-/// хранит байты непрозрачно; verify + derive owner_dest — в min-node.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WelcomeOwnerAnchor {
-    /// 2016B hybrid (`HYBRID_IDENTITY_LEN`).
-    pub owner_pubkey: Vec<u8>,
-    pub owner_sig: [u8; 64],
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct LxmfMessage {
     pub destination_hash: [u8; DESTINATION_LEN],
@@ -165,23 +152,6 @@ pub struct LxmfMessage {
     /// от `MlsMessageOut` после `Session::add_member`. Cap
     /// [`MAX_WELCOME_BYTES`]; превышение ⇒ `None` (forward-compat).
     pub mls_welcome: Option<Vec<u8>>,
-    /// SEC-1 P1: `Some([u8; DESTINATION_LEN])` ⇒ unsigned-hint об
-    /// `owner_dest_hash` группы. Заполняется relayer'ом (см.
-    /// `mls_welcome_relay` handler в node.rs) — это owner-хеш, известный
-    /// relayer'у локально. `None` для direct-welcome'а от owner'а. Wire-cap:
-    /// ровно [`DESTINATION_LEN`] байт; иная длина ⇒ `None` (forward-compat).
-    ///
-    /// **Receive-путь его не читает** (SEC-1-P1b): owner берётся из
-    /// проверенного `welcome_owner_sig`. Подменяемо relayer'ом ⇒ доверять
-    /// нельзя.
-    pub mls_welcome_owner_override: Option<[u8; DESTINATION_LEN]>,
-    /// GROUP-ROLES S5 / S8c: self-certifying owner-anchor
-    /// (`min:welcome_owner_sig`). `Some(WelcomeOwnerAnchor)` ⇒ welcome несёт
-    /// owner-pubkey (hybrid [`HYBRID_IDENTITY_LEN`]) + owner-подпись над
-    /// `DOMAIN ‖ sha256(welcome_bytes)`. min-node верифицирует подпись, сверяет
-    /// pubkey с создателем группы (leaf 0) и деривит из него `owner_dest`.
-    /// `None` ⇒ min-node дропает Welcome fail-closed.
-    pub welcome_owner_sig: Option<WelcomeOwnerAnchor>,
     /// GROUP-FS F6: `Some(commit_bytes)` ⇒ MLS Commit для existing-
     /// members (fan-out от owner/admin). Empty content/title.
     /// `commit_bytes` = `tls_serialize_detached` от `MlsMessageOut`

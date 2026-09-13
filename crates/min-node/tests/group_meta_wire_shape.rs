@@ -14,7 +14,7 @@
 //! |---|---|---|
 //! | видно ли СОДЕРЖИМОЕ (кто кого зовёт, состав) | поиск известных байт в проводе | **нет**, всё запечатано AEAD'ом |
 //! | видно ли, что это НЕ переписка | `destination_type` в байте `[0]` | **да**, SINGLE против LINK — без единого замера длины |
-//! | видно ли, что это групповая мета среди прочей opportunistic-меты | длина против полосы SINGLE-класса | **да**, 4407 Б против 227..=475 |
+//! | видно ли, что это групповая мета среди прочей opportunistic-меты | длина против полосы SINGLE-класса | **да**, 2379 Б против 227..=475 |
 //! | видно ли, КЕМ адресат приходится группе | длина и ЧИСЛО пакетов на адресата | **уже нет** (замеры 3-4) |
 //!
 //! То есть вывод записи держится, а названная в ней причина — нет, и дважды.
@@ -123,9 +123,9 @@ fn real_invite() -> Invite {
     }
 }
 
-/// Пакеты ЗАЛПА add-member — тем же builder'ом и с тем же anchor'ом, что и
-/// арм `kp_resp` в `node_loop` (`owner_pubkey` берётся `public_hybrid_bytes`,
-/// 2016 Б; на 64-байтном ключе замер вышел бы втрое меньше настоящего).
+/// Пакеты ЗАЛПА add-member — тем же builder'ом, что и арм `kp_resp` в
+/// `node_loop`. Since `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` the burst carries
+/// no owner anchor: the owner binding rides inside the Welcome bytes.
 ///
 /// `GROUP-BURST-SORTS-RECIPIENTS`: payload ОДИН на всех получателей, включая
 /// новичка — Welcome, Commit и relay-target одним полем-тройкой. Длина от
@@ -137,10 +137,6 @@ fn real_invite() -> Invite {
 fn burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> {
     let bob_dest = lxmf_dest(&inv.bob);
     let bob_pub = inv.bob.public();
-    let owner_pubkey = inv.alice.public_hybrid_bytes();
-    let owner_sig = inv
-        .alice
-        .sign(&min_node::node::welcome_owner_anchor_msg(&inv.welcome));
 
     [("залп→новичок", inv.carol_dest), ("залп→старый", bob_dest)]
         .into_iter()
@@ -148,7 +144,7 @@ fn burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> 
             let wire = on_the_wire(
                 &bob_pub,
                 dest,
-                &min_lxmf::build_mls_add_burst_anchored(
+                &min_lxmf::build_mls_add_burst(
                     &inv.alice,
                     dest,
                     1.0,
@@ -156,8 +152,6 @@ fn burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> 
                     &inv.welcome,
                     &inv.group_id,
                     &inv.commit,
-                    &owner_pubkey,
-                    &owner_sig,
                 ),
             );
             (class, dest, wire)
@@ -174,10 +168,6 @@ fn burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> 
 fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> {
     let bob_dest = lxmf_dest(&inv.bob);
     let bob_pub = inv.bob.public();
-    let owner_pubkey = inv.alice.public_hybrid_bytes();
-    let owner_sig = inv
-        .alice
-        .sign(&min_node::node::welcome_owner_anchor_msg(&inv.welcome));
 
     vec![
         (
@@ -186,14 +176,7 @@ fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec
             on_the_wire(
                 &bob_pub,
                 inv.carol_dest,
-                &min_lxmf::build_mls_welcome_anchored(
-                    &inv.alice,
-                    inv.carol_dest,
-                    1.0,
-                    &inv.welcome,
-                    &owner_pubkey,
-                    &owner_sig,
-                ),
+                &min_lxmf::build_mls_welcome(&inv.alice, inv.carol_dest, 1.0, &inv.welcome),
             ),
         ),
         (
@@ -211,15 +194,13 @@ fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec
             on_the_wire(
                 &bob_pub,
                 bob_dest,
-                &min_lxmf::build_mls_welcome_relay_anchored(
+                &min_lxmf::build_mls_welcome_relay(
                     &inv.alice,
                     bob_dest,
                     1.0,
                     &inv.carol_dest,
                     &inv.welcome,
                     &inv.group_id,
-                    &owner_pubkey,
-                    &owner_sig,
                 ),
             ),
         ),
@@ -342,16 +323,13 @@ fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
     // Контроль различителя: искать умеем. Тот же поиск по НЕзашифрованному
     // LXMF находит всё — значит пустые списки выше означают «запечатано», а
     // не «искали не тем поиском».
-    let plain = min_lxmf::build_mls_welcome_relay_anchored(
+    let plain = min_lxmf::build_mls_welcome_relay(
         &inv.alice,
         bob_dest,
         1.0,
         &inv.carol_dest,
         &inv.welcome,
         &inv.group_id,
-        &inv.alice.public_hybrid_bytes(),
-        &inv.alice
-            .sign(&min_node::node::welcome_owner_anchor_msg(&inv.welcome)),
     );
     for (what, needle) in [
         ("group_id", inv.group_id.clone()),
@@ -527,9 +505,6 @@ fn the_burst_no_longer_sorts_its_recipients() {
 /// `743`/`1143` Б Commit на 2 и 6 членов). Вопрос здесь арифметика залпа, а
 /// не MLS, поэтому `GroupRegistry` не трогается: так число не зависит от
 /// версии openmls.
-///
-/// Anchor берётся hybrid'ный (2016 Б), как в проде: на 32-байтном ключе цена
-/// вышла бы заниженной втрое.
 #[test]
 fn the_price_of_equalising_the_burst_is_measured() {
     let alice = PrivateIdentity::generate();
@@ -538,21 +513,12 @@ fn the_price_of_equalising_the_burst_is_measured() {
     let bob_pub = bob.public();
     let carol_dest = bob_dest; // адресат на длину не влияет
     let gid = vec![0x5au8; 16];
-    let owner_pubkey = alice.public_hybrid_bytes();
-    let owner_sig = [0x77u8; 64];
 
     let legacy_air = |w: &[u8], c: &[u8], existing: usize| -> (usize, usize) {
         let welcome = on_the_wire(
             &bob_pub,
             bob_dest,
-            &min_lxmf::build_mls_welcome_anchored(
-                &alice,
-                bob_dest,
-                1.0,
-                w,
-                &owner_pubkey,
-                &owner_sig,
-            ),
+            &min_lxmf::build_mls_welcome(&alice, bob_dest, 1.0, w),
         )
         .len();
         let commit = on_the_wire(
@@ -564,16 +530,7 @@ fn the_price_of_equalising_the_burst_is_measured() {
         let relay = on_the_wire(
             &bob_pub,
             bob_dest,
-            &min_lxmf::build_mls_welcome_relay_anchored(
-                &alice,
-                bob_dest,
-                1.0,
-                &carol_dest,
-                w,
-                &gid,
-                &owner_pubkey,
-                &owner_sig,
-            ),
+            &min_lxmf::build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol_dest, w, &gid),
         )
         .len();
         (welcome + existing * (commit + relay), 1 + 2 * existing)
@@ -582,17 +539,7 @@ fn the_price_of_equalising_the_burst_is_measured() {
         let one = on_the_wire(
             &bob_pub,
             bob_dest,
-            &min_lxmf::build_mls_add_burst_anchored(
-                &alice,
-                bob_dest,
-                1.0,
-                &carol_dest,
-                w,
-                &gid,
-                c,
-                &owner_pubkey,
-                &owner_sig,
-            ),
+            &min_lxmf::build_mls_add_burst(&alice, bob_dest, 1.0, &carol_dest, w, &gid, c),
         )
         .len();
         ((existing + 1) * one, existing + 1)

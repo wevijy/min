@@ -330,7 +330,7 @@ pub enum FanoutKind {
 }
 
 impl FanoutKind {
-    /// Едет ли повтор единым add-пакетом (`build_mls_add_burst_anchored`).
+    /// Едет ли повтор единым add-пакетом (`build_mls_add_burst`).
     ///
     /// Burst собирает Welcome+Commit ОДНОГО приглашения и берётся в
     /// `node_loop` по `(group_id, target_epoch)`. Смену роли этот ключ

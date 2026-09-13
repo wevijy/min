@@ -4,8 +4,8 @@
 //! Соседний замер (`wire_group_meta_budget`) пинит одиночные Welcome и Commit.
 //! Он не меряет то, чем групповая мета уходит на самом деле с
 //! `GROUP-BURST-SORTS-RECIPIENTS`: **залп** — один пакет, несущий Welcome И
-//! Commit сразу (`build_mls_add_burst_anchored`, сайты `node.rs:4094`
-//! и `node.rs:1379`). Именно он дал `len=4040 max=499` в логе ночной сессии,
+//! Commit сразу (`build_mls_add_burst`: арм `kp_resp` и повтор в
+//! `group_pending`). Именно он дал `len=4040 max=499` в логе ночной сессии,
 //! и до этого файла ни один тест его размер не снимал.
 //!
 //! Рука отвечает на один вопрос числом: **влезает ли мета в один кадр.**
@@ -47,7 +47,7 @@ fn burst_wire_len(welcome_len: usize, commit_len: usize) -> usize {
     let welcome = vec![0x11u8; welcome_len];
     let commit = vec![0x33u8; commit_len];
 
-    let lxmf = min_lxmf::build_mls_add_burst_anchored(
+    let lxmf = min_lxmf::build_mls_add_burst(
         &owner,
         dest,
         1_700_000_000.0,
@@ -55,8 +55,6 @@ fn burst_wire_len(welcome_len: usize, commit_len: usize) -> usize {
         &welcome,
         &[0x55u8; 16],
         &commit,
-        &owner.public().sign_pub_bytes(),
-        &[0x22u8; 64],
     );
     let envelope = identity_encrypt(&recipient.public(), &lxmf);
     DataPacket::new(dest, envelope, CONTEXT_NONE)
@@ -81,7 +79,9 @@ fn add_burst_never_fits_one_packet() {
         "контрольная рука: пустой залп {empty} Б обязан влезать в {budget} — \
          иначе замер мерит накладные пути, а не размер меты",
     );
-    assert_eq!((b2, b6), (2031, 3387), "залп на проводе: 2 / 6 членов");
+    // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: 123 B less than with the owner
+    // anchor this measurement used to carry (2031 / 3387).
+    assert_eq!((b2, b6), (1908, 3264), "залп на проводе: 2 / 6 членов");
     assert!(
         b2 > budget * 4,
         "минимальный залп {b2} Б обязан быть кратно за бюджетом {budget}",
@@ -97,7 +97,7 @@ fn add_burst_takes_a_handful_of_resource_parts() {
     let b6 = burst_wire_len(WELCOME_ARTIFACT_6, COMMIT_ARTIFACT_6);
     assert_eq!(
         (b2.div_ceil(sdu), b6.div_ceil(sdu)),
-        (5, 9),
+        (5, 8),
         "частей Resource'а на залп: 2 / 6 членов при SDU {sdu}",
     );
 }

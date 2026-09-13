@@ -1,18 +1,16 @@
-//! GROUP-ROLES S5 closure: welcome-relay owner-anchor (закрывает
-//! `owner-sig-welcome-relay`; супершид unsigned proxy-v1).
+//! Welcome relay through an ordinary member: the newcomer records the real
+//! owner, not the relayer (`owner-sig-welcome-relay`).
 //!
-//! Сценарий: Alice (owner) добавляет Bob (member). Затем Alice добавляет
-//! Carol → welcome_for_carol + commit_for_bob. Bob применяет commit (теперь
-//! current member). Alice шлёт `min:mls_welcome_relay` **с self-certifying
-//! anchor** (owner-pubkey + подпись над `DOMAIN ‖ sha256(welcome)`).
-//! Bob форвардит welcome к Carol, перенося anchor НЕИЗМЕННЫМ. Carol
-//! верифицирует подпись и деривит owner = delivery-dest Alice из pubkey
-//! (НЕ Bob).
+//! Scene: Alice (owner) adds Bob (member), then adds Carol, producing
+//! welcome_for_carol and commit_for_bob. Bob applies the commit and becomes a
+//! current member. Alice sends `min:mls_welcome_relay`; Bob forwards the
+//! Welcome to Carol.
 //!
-//! Forgery закрыта криптографически: relayer без owner-ключа anchor не
-//! подделает, а unsigned `mls_welcome_owner_override` больше НЕ является
-//! источником доверия (receiver его игнорирует для anchor-пути). Без этого
-//! compromised-relayer мог бы подменить owner'а → fake-kicks F9 mls_kicked.
+//! Since `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` (D4a) the forward is a plain
+//! `min:mls_welcome` carrying the owner's Welcome bytes unchanged: no owner
+//! anchor, no unsigned owner hint. Carol reads the owner from the owner
+//! binding (`0xFF4D`) inside those bytes, which openmls verifies, so a
+//! relayer cannot substitute the owner and fake F9 `mls_kicked` kicks.
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
@@ -80,20 +78,13 @@ fn make_welcome_relay_outcome(
     welcome_bytes: &[u8],
     group_id: &[u8],
 ) -> LxmfOutcome {
-    // GROUP-ROLES S5: owner (= sender) подписывает self-certifying anchor над
-    // welcome'ом; relayer форвардит его неизменным. S8c: anchor owner_pubkey =
-    // 2016B hybrid (parser требует HYBRID_IDENTITY_LEN, иначе drop).
-    let owner_pubkey = sender.public_hybrid_bytes();
-    let owner_sig = sender.sign(&min_node::welcome_owner_anchor_msg(welcome_bytes));
-    let wire = min_lxmf::build_mls_welcome_relay_anchored(
+    let wire = min_lxmf::build_mls_welcome_relay(
         sender,
         recipient,
         5.0,
         &target_dest,
         welcome_bytes,
         group_id,
-        &owner_pubkey,
-        &owner_sig,
     );
     let parsed = min_lxmf::parse(&wire).expect("parse relay");
     min_lxmf::verify(&parsed, &sender.public(), &wire).expect("verify relay");
@@ -103,16 +94,11 @@ fn make_welcome_relay_outcome(
 #[tokio::test]
 async fn carol_records_alice_as_owner_after_bob_relay() {
     // --- Identities + dest_hashes ---
-    // ВАЖНО: handle_welcome receiver-side записывает owner_dest_hash =
-    // source_hash отправителя welcome'а (= identity_hash, НЕ LXMF
-    // destination_hash). Это существующая конвенция handle_welcome'а в
-    // node.rs (см. (3) arm) — она же используется F9 mls_kicked'ом для
-    // sender-equals-owner-check. Здесь мы лишь следим что receiver
-    // выбирает override.unwrap_or(source_hash) корректно.
+    // The owner is recorded as the LXMF delivery dest named by the owner
+    // binding, the same value F9 `mls_kicked` compares the sender against.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
-    let alice_id: [u8; ADDRESS_LEN] = alice.public().hash();
     let bob_id: [u8; ADDRESS_LEN] = bob.public().hash();
     let carol_id: [u8; ADDRESS_LEN] = carol.public().hash();
     let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
@@ -125,7 +111,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         .unwrap()
         .hash;
 
-    // --- Alice creates group(Bob); Bob handle_welcome → owner=alice_id. ---
+    // --- Alice creates group(Bob); Bob handle_welcome → owner=alice_dest. ---
     let mut alice_store = min_store::Store::open_in_memory().unwrap();
     let mut alice_reg = GroupRegistry::new();
     let gid = alice_reg
@@ -141,15 +127,14 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         .handle_kp_response(bob_id, &bob_kp, &mut alice_store)
         .unwrap()
         .unwrap();
-    // Bob эмулирует receiver-side handle_welcome flow: owner = identity_hash
-    // Alice (= sender source_hash в реальном handler'е).
+    // The owner comes from the binding; the carrier hint is not an input.
     bob_reg
-        .handle_welcome(&bob, &out_b.welcome_bytes, Some(alice_id), &mut bob_store)
+        .handle_welcome(&bob, &out_b.welcome_bytes, None, &mut bob_store)
         .unwrap();
     assert_eq!(
         bob_reg.group_owner_dest_hash(&gid),
-        Some(alice_id),
-        "Bob записал Alice (identity_hash) как owner после direct-welcome"
+        Some(alice_dest),
+        "Bob записал Alice (delivery-dest из owner binding) как owner"
     );
 
     // --- Alice добавляет Carol → welcome_for_carol + commit_for_bob. ---
@@ -169,13 +154,13 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         .unwrap()
         .unwrap();
     // Bob применяет commit → теперь current member на новой epoch'е.
-    // HUNT-C2: actor = owner (alice_id) ⇒ owner-pin авторизует Add.
+    // HUNT-C2: actor = owner (alice_dest) ⇒ owner-pin авторизует Add.
     bob_reg
         .apply_commit_for_group(
             &bob,
             &out_c.commit_bytes,
-            &alice_id,
-            &alice_id,
+            &alice_dest,
+            &alice_dest,
             &mut bob_store,
         )
         .unwrap()
@@ -226,36 +211,20 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     min_lxmf::verify(&lxmf, &bob.public(), &lxmf_wire)
         .expect("verify forwarded LXMF (signed by Bob = relayer)");
 
-    // wire-уровень: source == Bob (relayer, delivery-dest), но owner-override
-    // == Alice (opaque-токен, как Bob записал в свой GroupEntry на L139).
+    // Wire level: source == Bob (the relayer, delivery dest); the payload is
+    // the owner's Welcome unchanged and nothing else (D4a).
     assert_eq!(
         lxmf.source_hash, bob_dest,
         "wire-source = relayer Bob (delivery-dest)"
     );
     assert_eq!(
-        lxmf.mls_welcome_owner_override,
-        Some(alice_id),
-        "owner-override (unsigned hint) указывает на Alice как Bob записал её"
-    );
-    // GROUP-ROLES S5: forward несёт self-certifying anchor (Bob переслал его
-    // от Alice неизменным — Bob его НЕ подписывал и подделать не мог).
-    let anchor = lxmf
-        .welcome_owner_sig
-        .as_ref()
-        .expect("forward несёт owner-anchor");
-    assert_eq!(
-        anchor.owner_pubkey,
-        alice.public_hybrid_bytes(),
-        "anchor pubkey = Alice (реальный owner, 2016B hybrid), не Bob",
+        lxmf.mls_welcome.as_deref(),
+        Some(out_c.welcome_bytes.as_slice()),
+        "forward несёт байты Welcome'а владельца без изменений"
     );
     assert!(
-        PublicIdentity::from_hybrid_bytes(&anchor.owner_pubkey)
-            .unwrap()
-            .verify(
-                &min_node::welcome_owner_anchor_msg(&out_c.welcome_bytes),
-                &anchor.owner_sig
-            ),
-        "anchor-подпись Alice валидна над welcome'ом",
+        lxmf.welcome_relay.is_none() && lxmf.mls_commit.is_none(),
+        "forward — простой `min:mls_welcome`, без relay-обёртки и Commit'а"
     );
 
     // --- Carol обрабатывает welcome через тот же handler-семейство. ---
@@ -278,31 +247,26 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     .await;
     assert!(handled, "Carol mls_welcome arm matched");
 
-    // --- Главный assert GROUP-ROLES S5: Carol записала Alice как owner,
-    // деривя его из ВЕРИФИЦИРОВАННОГО anchor-pubkey ⇒ owner = delivery-dest
-    // Alice (alice_dest), НЕ identity_hash и НЕ relayer Bob. Это и есть
-    // закрытие `owner-sig-welcome-relay`: relayer без owner-ключа не подделает
-    // anchor, а unsigned override больше не является источником доверия. ---
+    // --- Main assert: Carol records Alice, read from the owner binding in
+    // the verified Welcome, not the relayer Bob. This is the closure of
+    // `owner-sig-welcome-relay`: the relayer carries bytes he cannot change. ---
     assert_eq!(
         carol_reg.group_owner_dest_hash(&gid),
         Some(alice_dest),
-        "Carol записала РЕАЛЬНОГО owner'а Alice (delivery-dest из anchor-pubkey)",
+        "Carol записала РЕАЛЬНОГО owner'а Alice (delivery-dest из owner binding)",
     );
     assert_ne!(
         carol_reg.group_owner_dest_hash(&gid),
-        Some(bob_id),
+        Some(bob_dest),
         "Carol НЕ записала Bob (relayer) как owner",
     );
-    let _ = (alice_id, bob_dest); // silence unused — пригодились для read'абельности teста
 }
 
 #[tokio::test]
-async fn carol_records_alice_from_anchored_direct_welcome() {
-    // SEC-1-P1b: прежний фолбэк «нет якоря ⇒ owner = source_hash» снят —
-    // именно он позволял члену группы прислать Welcome от себя и стать
-    // владельцем (drop-ветка проверяется в `welcome_owner_anchor_strip.rs`).
-    // Прямой путь owner→новичок теперь несёт anchor, и здесь проверяется
-    // он: Carol выводит Alice из pubkey в anchor'е, а не из отправителя.
+async fn carol_records_alice_from_the_owners_direct_welcome() {
+    // The direct path owner → newcomer: a plain `min:mls_welcome`. Carol
+    // takes Alice from the owner binding, not from the sender (a member
+    // resending the same bytes is covered in `welcome_owner_anchor_strip.rs`).
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
@@ -342,22 +306,9 @@ async fn carol_records_alice_from_anchored_direct_welcome() {
         .unwrap()
         .unwrap();
 
-    // Direct-welcome от Alice к Carol: с anchor'ом, без unsigned override
-    // (owner'у подсказывать нечего — pubkey в anchor'е и есть ответ).
-    let alice_sig = alice.sign(&min_node::welcome_owner_anchor_msg(&out_c.welcome_bytes));
-    let wire = min_lxmf::build_mls_welcome_anchored(
-        &alice,
-        carol_dest,
-        5.0,
-        &out_c.welcome_bytes,
-        &alice.public_hybrid_bytes(),
-        &alice_sig,
-    );
+    // Direct Welcome from Alice to Carol: no owner field of any kind.
+    let wire = min_lxmf::build_mls_welcome(&alice, carol_dest, 5.0, &out_c.welcome_bytes);
     let parsed = min_lxmf::parse(&wire).unwrap();
-    assert!(
-        parsed.mls_welcome_owner_override.is_none(),
-        "anchored direct welcome НЕ выписывает unsigned override"
-    );
     min_lxmf::verify(&parsed, &alice.public(), &wire).unwrap();
     let outcome = LxmfOutcome::from_parsed(parsed, true);
 
@@ -381,22 +332,20 @@ async fn carol_records_alice_from_anchored_direct_welcome() {
     assert_eq!(
         carol_reg.group_owner_dest_hash(&gid),
         Some(alice_dest),
-        "owner выведен из anchor-pubkey = delivery-dest Alice (direct path)",
+        "owner взят из owner binding = delivery-dest Alice (direct path)",
     );
 }
 
 #[tokio::test]
-async fn carol_drops_welcome_with_tampered_owner_anchor() {
-    // GROUP-ROLES S5 fail-closed: welcome несёт owner-anchor, но подпись
-    // ПОВРЕЖДЕНА (имитация tampering/corruption relayer'ом). Carol ОБЯЗАНА
-    // отвергнуть welcome целиком — НЕ откатываться на relayer/override
-    // (это был бы тот самый forgery-вектор).
+async fn carol_drops_welcome_with_a_flipped_byte() {
+    // Fail-closed: the Welcome bytes are damaged (a relayer tampering or
+    // corruption). Carol must refuse the Welcome whole and must not fall back
+    // to the carrier for the owner — that would be the forgery vector.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
     let bob_id: [u8; ADDRESS_LEN] = bob.public().hash();
     let carol_id: [u8; ADDRESS_LEN] = carol.public().hash();
-    let alice_id: [u8; ADDRESS_LEN] = alice.public().hash();
     let carol_dest = Destination::single_input(&carol.public(), "lxmf", &["delivery"])
         .unwrap()
         .hash;
@@ -427,21 +376,12 @@ async fn carol_drops_welcome_with_tampered_owner_anchor() {
         .unwrap()
         .unwrap();
 
-    // Anchored welcome к Carol, но с ПОВРЕЖДЁННОЙ подписью (флипнут байт).
-    // S8c: pubkey валиден (2016B hybrid) ⇒ anchor переживает parse; fail-closed
-    // даёт именно проверка подписи, а не drop по длине pubkey.
-    let owner_pubkey = alice.public_hybrid_bytes();
-    let mut owner_sig = alice.sign(&min_node::welcome_owner_anchor_msg(&out_c.welcome_bytes));
-    owner_sig[0] ^= 0x01; // tampering
-    let wire = min_lxmf::build_mls_welcome_owner_proxy_anchored(
-        &alice,
-        carol_dest,
-        5.0,
-        &out_c.welcome_bytes,
-        &alice_id,
-        &owner_pubkey,
-        &owner_sig,
-    );
+    // Welcome to Carol from Alice herself, with the last byte flipped: the
+    // sender is the real owner, so only the content check can refuse it.
+    let mut tampered = out_c.welcome_bytes.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0x01;
+    let wire = min_lxmf::build_mls_welcome(&alice, carol_dest, 5.0, &tampered);
     let parsed = min_lxmf::parse(&wire).unwrap();
     min_lxmf::verify(&parsed, &alice.public(), &wire).unwrap();
     let outcome = LxmfOutcome::from_parsed(parsed, true);
@@ -466,7 +406,7 @@ async fn carol_drops_welcome_with_tampered_owner_anchor() {
     // Fail-closed: Carol НЕ вступила в группу (подпись не прошла).
     assert!(
         !carol_reg.am_member_of(&gid),
-        "Carol отвергла welcome с битым owner-anchor (fail-closed, не joined)",
+        "Carol отвергла повреждённый Welcome (fail-closed, не joined)",
     );
     assert_eq!(
         carol_reg.group_owner_dest_hash(&gid),

@@ -181,10 +181,9 @@ fn make_fixture_inner(bob_applies_commit: bool) -> Fixture {
     }
 }
 
-/// SEC-1-P1b: relay без owner-anchor'а больше не форвардится (см.
-/// `unanchored_relay_is_not_forwarded`), поэтому все сцены, которые проверяют
-/// ДРУГИЕ причины дропа, обязаны нести валидный anchor — иначе они проходили
-/// бы «за чужой счёт». `sender` здесь = owner группы, он же его и подписывает.
+/// Welcome-relay from `sender` (the owner in every scene here). Since
+/// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE the relay carries no owner field: the
+/// Welcome bytes name their owner themselves, so the carrier adds nothing.
 fn make_lxmf_outcome_with_relay(
     sender: &PrivateIdentity,
     recipient: [u8; ADDRESS_LEN],
@@ -193,16 +192,13 @@ fn make_lxmf_outcome_with_relay(
     group_id: &[u8],
     verified: bool,
 ) -> LxmfOutcome {
-    let owner_sig = sender.sign(&min_node::welcome_owner_anchor_msg(welcome_bytes));
-    let wire = min_lxmf::build_mls_welcome_relay_anchored(
+    let wire = min_lxmf::build_mls_welcome_relay(
         sender,
         recipient,
         5.0,
         &target_dest,
         welcome_bytes,
         group_id,
-        &sender.public_hybrid_bytes(),
-        &owner_sig,
     );
     let parsed = min_lxmf::parse(&wire).expect("parse relay");
     if verified {
@@ -263,11 +259,12 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
     let _ = fx.gid;
 }
 
+/// D4a: the relayer forwards the owner's Welcome bytes unchanged as a plain
+/// `min:mls_welcome`, with no owner field, no relay envelope and no Commit.
+/// The newcomer reads the owner from the binding inside those bytes, so the
+/// forward must not re-wrap or trim them.
 #[tokio::test]
-async fn unanchored_relay_is_not_forwarded() {
-    // SEC-1-P1b: relay без `min:welcome_owner_sig` форвардить нечем. Собрать
-    // anchor самим = подписать своим ключом = стать «owner'ом» у новичка,
-    // ровно та подмена, от которой anchor и защищает.
+async fn forwarded_welcome_is_the_owners_bytes_unchanged() {
     let mut fx = make_fixture();
     let mut bob_path = PathTable::new();
     seed_path(&mut bob_path, &fx.carol.public(), fx.carol_dest);
@@ -275,17 +272,14 @@ async fn unanchored_relay_is_not_forwarded() {
     let (transport, broadcasts) = MockTransport::new();
     let (events_tx, _events_rx) = mpsc::channel(16);
 
-    let wire = min_lxmf::build_mls_welcome_relay(
+    let outcome = make_lxmf_outcome_with_relay(
         &fx.alice,
         fx.bob_dest,
-        5.0,
-        &fx.carol_dest,
+        fx.carol_dest,
         &fx.welcome_bytes_for_carol,
         &fx.gid,
+        true,
     );
-    let parsed = min_lxmf::parse(&wire).expect("parse relay");
-    min_lxmf::verify(&parsed, &fx.alice.public(), &wire).expect("verify");
-    let outcome = LxmfOutcome::from_parsed(parsed, true);
 
     let handled = handle_incoming_group_meta(
         min_node::Clock::real(),
@@ -299,10 +293,24 @@ async fn unanchored_relay_is_not_forwarded() {
         &mut Default::default(),
     )
     .await;
-    assert!(handled, "relay arm matched (но дропнут)");
+    assert!(handled, "relay arm matched");
+
+    let pkts = broadcasts.lock().unwrap();
+    let messages = common::group_meta_messages(&pkts, &fx.carol);
+    assert_eq!(messages.len(), 1, "ровно один forward к Carol");
+    let forward = min_lxmf::parse(&messages[0]).expect("parse forward");
+    assert_eq!(
+        forward.source_hash, fx.bob_dest,
+        "форвард подписан переносчиком (Bob), а не выдаёт себя за Alice"
+    );
+    assert_eq!(
+        forward.mls_welcome.as_deref(),
+        Some(fx.welcome_bytes_for_carol.as_slice()),
+        "форвард несёт байты Welcome'а владельца без изменений"
+    );
     assert!(
-        broadcasts.lock().unwrap().is_empty(),
-        "relay без owner-anchor не форвардится",
+        forward.welcome_relay.is_none() && forward.mls_commit.is_none(),
+        "форвард — простой `min:mls_welcome`, без relay-обёртки и Commit'а"
     );
 }
 
@@ -431,7 +439,7 @@ async fn unknown_group_id_in_wire_silently_dropped() {
 }
 
 /// Пакет ЗАЛПА add-member: тот же `min:mls_welcome_relay`, но в одном LXMF с
-/// `min:mls_commit`. Owner подписывает anchor, как и на relay-пути.
+/// `min:mls_commit`. No owner field rides along (owner binding).
 fn make_add_burst_outcome(
     owner: &PrivateIdentity,
     recipient: [u8; ADDRESS_LEN],
@@ -440,8 +448,7 @@ fn make_add_burst_outcome(
     group_id: &[u8],
     commit_bytes: &[u8],
 ) -> LxmfOutcome {
-    let owner_sig = owner.sign(&min_node::welcome_owner_anchor_msg(welcome_bytes));
-    let wire = min_lxmf::build_mls_add_burst_anchored(
+    let wire = min_lxmf::build_mls_add_burst(
         owner,
         recipient,
         5.0,
@@ -449,8 +456,6 @@ fn make_add_burst_outcome(
         welcome_bytes,
         group_id,
         commit_bytes,
-        &owner.public_hybrid_bytes(),
-        &owner_sig,
     );
     let parsed = min_lxmf::parse(&wire).expect("parse add-burst");
     min_lxmf::verify(&parsed, &owner.public(), &wire).expect("verify");

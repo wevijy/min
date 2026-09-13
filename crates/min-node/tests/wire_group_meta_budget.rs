@@ -31,24 +31,16 @@ fn lxmf_dest(identity: &PublicIdentity) -> [u8; ADDRESS_LEN] {
 }
 
 /// Полный wire для Welcome с артефактом длиной `artifact_len`.
-/// Anchor (`owner_pubkey` + `owner_sig`) едет в том же LXMF, поэтому входит
-/// в накладные — без него замер соврал бы в меньшую сторону.
+/// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: no owner anchor rides the LXMF any
+/// more (the owner is bound inside the Welcome), so the Welcome is wrapped
+/// exactly as production sends it.
 fn welcome_wire_len(artifact_len: usize) -> usize {
     let sender = PrivateIdentity::generate();
     let recipient = PrivateIdentity::generate();
     let dest = lxmf_dest(&recipient.public());
     let artifact = vec![0x11u8; artifact_len];
-    let owner_pubkey = sender.public().sign_pub_bytes();
-    let owner_sig = [0x22u8; 64];
 
-    let lxmf = min_lxmf::build_mls_welcome_anchored(
-        &sender,
-        dest,
-        1_700_000_000.0,
-        &artifact,
-        &owner_pubkey,
-        &owner_sig,
-    );
+    let lxmf = min_lxmf::build_mls_welcome(&sender, dest, 1_700_000_000.0, &artifact);
     let envelope = identity_encrypt(&recipient.public(), &lxmf);
     DataPacket::new(dest, envelope, CONTEXT_NONE)
         .to_bytes()
@@ -90,14 +82,20 @@ fn group_meta_wire_overhead_is_measured() {
     );
     assert_eq!(c_lo, c_hi, "накладные Commit не зависят от длины артефакта");
 
-    // Welcome дороже Commit ровно на anchor (pubkey 32 + подпись 64 +
-    // msgpack-обвязка обоих полей) — разница названа, а не «примерно».
+    // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE removed the owner anchor from the
+    // Welcome LXMF (it cost 124 B here: pubkey 32 + signature 64 + msgpack
+    // framing). Both are now wrapped the same way; the one byte left is the
+    // key name, `min:mls_welcome` against `min:mls_commit`.
     assert_eq!(
         (c_lo, w_lo),
-        (248, 372),
+        (248, 249),
         "накладные над артефактом: Commit / Welcome",
     );
-    assert_eq!(w_lo - c_lo, 124, "цена anchor'а в Welcome");
+    assert_eq!(
+        w_lo - c_lo,
+        "min:mls_welcome".len() - "min:mls_commit".len(),
+        "Welcome дороже Commit только на длину имени ключа"
+    );
 }
 
 /// Приговор: оба класса за бюджетом ВСЕГДА, начиная с 2-членной группы.
@@ -112,7 +110,7 @@ fn welcome_and_commit_never_fit_one_packet() {
     let c2 = commit_wire_len(COMMIT_ARTIFACT_2_MEMBERS);
     let c6 = commit_wire_len(COMMIT_ARTIFACT_6_MEMBERS);
 
-    assert_eq!((w2, w6), (1219, 2175), "Welcome на проводе: 2 / 6 членов");
+    assert_eq!((w2, w6), (1096, 2052), "Welcome на проводе: 2 / 6 членов");
     assert_eq!((c2, c6), (991, 1391), "Commit на проводе: 2 / 6 членов");
 
     for (label, len) in [
@@ -155,7 +153,7 @@ fn resource_parts_per_class_are_measured() {
             parts_needed(w6, sdu),
             parts_needed(c6, sdu),
         ),
-        (4, 6, 4),
+        (4, 5, 4),
         "частей Resource'а: app-msg 1 КБ / Welcome@6 / Commit@6",
     );
 

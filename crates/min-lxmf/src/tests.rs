@@ -1424,98 +1424,90 @@ fn build_mls_welcome_relay_roundtrip_and_signed() {
     verify(&m, &alice.public(), &w).expect("verify signature");
 }
 
+/// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner anchor left the wire in a
+/// hard cutover, and nothing reads its key any more. A peer still sending it
+/// must not break the message it rides on: the key is skipped like any other
+/// unknown `min:` key, and the Welcome next to it still parses.
 #[test]
-fn welcome_owner_anchor_roundtrip_and_regression() {
-    // GROUP-ROLES S5: anchored relay несёт min:welcome_owner_sig; plain
-    // relay — нет (regression byte-safe: ключ отсутствует).
-    let alice = PrivateIdentity::generate();
-    let bob_dest = [4u8; DESTINATION_LEN];
-    let carol = [9u8; DESTINATION_LEN];
+fn legacy_welcome_owner_sig_key_is_ignored_on_decode() {
     let welcome: Vec<u8> = (0..300u32).map(|i| i as u8).collect();
-    let gid = b"gid-roles-s5".to_vec();
-    // S8c: owner_pubkey = 2016B hybrid.
-    let pubkey = vec![0xABu8; HYBRID_IDENTITY_LEN];
-    let sig = [0xCDu8; 64];
+    let mut f = Vec::new();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+    rmp::encode::write_map_len(&mut f, 2).unwrap();
+    rmp::encode::write_str(&mut f, "min:mls_welcome").unwrap();
+    rmp::encode::write_bin(&mut f, &welcome).unwrap();
+    rmp::encode::write_str(&mut f, "min:welcome_owner_sig").unwrap();
+    rmp::encode::write_array_len(&mut f, 2).unwrap();
+    rmp::encode::write_bin(&mut f, &[0xABu8; min_identity::HYBRID_PUBLIC_LEN]).unwrap();
+    rmp::encode::write_bin(&mut f, &[0xCDu8; 64]).unwrap();
+    let wire = wire_with_fields(b"", &f);
 
-    let plain = build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &welcome, &gid);
-    let mp = parse(&plain).expect("parse plain");
-    assert!(mp.welcome_owner_sig.is_none(), "plain relay без anchor");
-    assert!(!plain.windows(21).any(|s| s == b"min:welcome_owner_sig"));
-
-    let anchored = build_mls_welcome_relay_anchored(
-        &alice, bob_dest, 1.0, &carol, &welcome, &gid, &pubkey, &sig,
+    let m = parse(&wire).expect("a legacy anchor key does not break parsing");
+    assert_eq!(
+        m.mls_welcome.as_deref(),
+        Some(welcome.as_slice()),
+        "the Welcome beside the legacy key still arrives"
     );
-    let ma = parse(&anchored).expect("parse anchored");
-    let a = ma.welcome_owner_sig.clone().expect("anchor parsed");
-    assert_eq!(a.owner_pubkey, pubkey);
-    assert_eq!(a.owner_sig, sig);
-    // welcome_relay сосуществует с anchor.
-    assert!(ma.welcome_relay.is_some());
-    verify(&ma, &alice.public(), &anchored).expect("verify");
+    assert!(m.welcome_relay.is_none() && m.mls_commit.is_none());
 }
 
-/// `SEC-1-P1b`: прямой anchored Welcome (owner → новичок).
+/// Прямой Welcome (owner → новичок) — GROUP-BURST-ANCHOR-FROM-RATCHET-TREE:
+/// the same plain form every carrier sends, with no owner field.
 ///
 /// Byte-golden, а не только round-trip: сцена детерминирована целиком
-/// (`from_seeds` + фиксированные welcome/подпись + Ed25519 детерминистичен
-/// по RFC 8032), поэтому пинится SHA-256 всего wire'а. Любая правка
-/// порядка ключей, кодирования timestamp'а или состава meta-map ломает
-/// пин здесь, а не у получателя.
+/// (`from_seeds` + фиксированный welcome + Ed25519 детерминистичен по
+/// RFC 8032), поэтому пинится SHA-256 всего wire'а. Любая правка порядка
+/// ключей, кодирования timestamp'а или состава meta-map ломает пин здесь, а
+/// не у получателя.
 #[test]
-fn build_mls_welcome_anchored_golden_bytes() {
+fn build_mls_welcome_golden_bytes() {
     use sha2::{Digest, Sha256};
 
     let owner = || min_identity::PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
     let welcome: Vec<u8> = (0..300u32).map(|i| (i ^ 0x5A) as u8).collect();
-    let owner_pubkey = owner().public_hybrid_bytes();
-    let owner_sig = owner().sign(b"golden-anchor-msg");
 
-    let wire = build_mls_welcome_anchored(
-        &owner(),
-        [0x11u8; DESTINATION_LEN],
-        42.0,
-        &welcome,
-        &owner_pubkey,
-        &owner_sig,
-    );
+    let wire = build_mls_welcome(&owner(), [0x11u8; DESTINATION_LEN], 42.0, &welcome);
 
-    // Замер 2026-08-06; SHA-256 wire'а — целочисленными литералами.
-    const GOLDEN_WIRE_LEN: usize = 2557;
+    // Замер 2026-09-13; SHA-256 wire'а — целочисленными литералами.
+    const GOLDEN_WIRE_LEN: usize = 449;
     const GOLDEN_WIRE_SHA256: [u8; 32] = [
-        0x5E, 0xC8, 0xC5, 0x0D, 0x41, 0x69, 0xB3, 0xEC, 0x3C, 0x19, 0xBD, 0x6C, 0x03, 0x00, 0x60,
-        0x1E, 0x2F, 0x76, 0xD9, 0xF1, 0x12, 0xE4, 0xA2, 0x18, 0x05, 0x8C, 0x47, 0x48, 0x56, 0xF4,
-        0x13, 0xD4,
+        0x62, 0x3A, 0x1A, 0xDC, 0xC9, 0xCB, 0x32, 0x1C, 0x4D, 0x12, 0x71, 0x3F, 0xA0, 0xFB, 0x59,
+        0x59, 0x52, 0x31, 0x5D, 0x4F, 0x20, 0x4C, 0xED, 0x3B, 0x2F, 0x6B, 0x3E, 0x0D, 0xC5, 0x0B,
+        0x87, 0xE7,
     ];
     assert_eq!(wire.len(), GOLDEN_WIRE_LEN, "длина wire'а сменилась");
     assert_eq!(
         Sha256::digest(&wire).as_slice(),
         &GOLDEN_WIRE_SHA256[..],
-        "байты anchored-welcome'а сменились — это wire-формат, пересчитай пин глазами"
+        "байты welcome'а сменились — это wire-формат, пересчитай пин глазами"
     );
 
-    // Что именно запинено: welcome + anchor, БЕЗ unsigned override.
-    let m = parse(&wire).expect("parse anchored welcome");
+    // Что именно запинено: один welcome и ничего больше.
+    let m = parse(&wire).expect("parse welcome");
     assert_eq!(m.mls_welcome.as_deref(), Some(welcome.as_slice()));
-    let anchor = m.welcome_owner_sig.clone().expect("anchor present");
-    assert_eq!(anchor.owner_pubkey, owner_pubkey);
-    assert_eq!(anchor.owner_sig, owner_sig);
-    assert!(
-        m.mls_welcome_owner_override.is_none(),
-        "owner'у unsigned-подсказка не нужна — pubkey в anchor'е и есть ответ"
-    );
-    assert!(m.welcome_relay.is_none() && m.title.is_empty() && m.content.is_empty());
+    assert!(m.welcome_relay.is_none() && m.mls_commit.is_none());
+    assert!(m.title.is_empty() && m.content.is_empty());
+    for legacy_key in [&b"min:welcome_owner_sig"[..], &b"min:mls_welcome_owner"[..]] {
+        assert!(
+            !wire.windows(legacy_key.len()).any(|w| w == legacy_key),
+            "owner field {} is back on the wire",
+            String::from_utf8_lossy(legacy_key)
+        );
+    }
     verify(&m, &owner().public(), &wire).expect("verify");
 }
 
 /// `GROUP-BURST-SORTS-RECIPIENTS`: единый пакет залпа add-member.
 ///
-/// Новых ключей на проводе он не заводит — новая здесь КОМБИНАЦИЯ трёх
-/// уже существующих (`min:mls_commit`, `min:mls_welcome_relay`,
-/// `min:welcome_owner_sig`) в одном сообщении. Комбинация — тоже
-/// wire-формат: порядок ключей в meta-map фиксирован порядком записи, и
-/// перестановка сломает byte-exact у получателя. Поэтому пин байтовый.
+/// Новых ключей на проводе он не заводит — новая здесь КОМБИНАЦИЯ двух
+/// уже существующих (`min:mls_commit`, `min:mls_welcome_relay`) в одном
+/// сообщении; owner-anchor с него снят (GROUP-BURST-ANCHOR-FROM-RATCHET-TREE).
+/// Комбинация — тоже wire-формат: порядок ключей в meta-map фиксирован
+/// порядком записи, и перестановка сломает byte-exact у получателя. Поэтому
+/// пин байтовый.
 #[test]
-fn build_mls_add_burst_anchored_golden_bytes() {
+fn build_mls_add_burst_golden_bytes() {
     use sha2::{Digest, Sha256};
 
     let owner = || min_identity::PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
@@ -1523,10 +1515,8 @@ fn build_mls_add_burst_anchored_golden_bytes() {
     let commit: Vec<u8> = (0..200u32).map(|i| (i ^ 0x3C) as u8).collect();
     let group_id: Vec<u8> = (0..16u8).collect();
     let target = [0x2Au8; DESTINATION_LEN];
-    let owner_pubkey = owner().public_hybrid_bytes();
-    let owner_sig = owner().sign(b"golden-anchor-msg");
 
-    let wire = build_mls_add_burst_anchored(
+    let wire = build_mls_add_burst(
         &owner(),
         [0x11u8; DESTINATION_LEN],
         42.0,
@@ -1534,16 +1524,14 @@ fn build_mls_add_burst_anchored_golden_bytes() {
         &welcome,
         &group_id,
         &commit,
-        &owner_pubkey,
-        &owner_sig,
     );
 
-    // Замер 2026-08-20; SHA-256 wire'а — целочисленными литералами.
-    const GOLDEN_WIRE_LEN: usize = 2825;
+    // Замер 2026-09-13; SHA-256 wire'а — целочисленными литералами.
+    const GOLDEN_WIRE_LEN: usize = 717;
     const GOLDEN_WIRE_SHA256: [u8; 32] = [
-        0x72, 0x1B, 0x58, 0x74, 0x10, 0x04, 0xA2, 0x16, 0x07, 0x89, 0xA0, 0x65, 0x62, 0x46, 0x84,
-        0xE7, 0x63, 0x09, 0x01, 0x10, 0x37, 0x39, 0x6D, 0x3B, 0xAE, 0xE5, 0x71, 0xF9, 0x4C, 0xC2,
-        0xB7, 0x49,
+        0xA0, 0x54, 0xEF, 0xFD, 0xB5, 0xAE, 0x60, 0xAA, 0xA1, 0xBD, 0x0D, 0x26, 0x88, 0xA9, 0xD3,
+        0xFC, 0xDB, 0x14, 0xA4, 0xF2, 0xAF, 0x7B, 0x01, 0x96, 0xB5, 0x48, 0x1E, 0x6C, 0xB8, 0x49,
+        0xC8, 0xF8,
     ];
     assert_eq!(wire.len(), GOLDEN_WIRE_LEN, "длина wire'а сменилась");
     assert_eq!(
@@ -1552,26 +1540,22 @@ fn build_mls_add_burst_anchored_golden_bytes() {
         "байты пакета залпа сменились — это wire-формат, пересчитай пин глазами"
     );
 
-    // Что именно запинено: три поля в одном сообщении и ничего больше.
+    // Что именно запинено: два поля в одном сообщении и ничего больше.
     let m = parse(&wire).expect("parse add-burst");
     assert_eq!(m.mls_commit.as_deref(), Some(commit.as_slice()));
     let relay = m.welcome_relay.clone().expect("relay present");
     assert_eq!(relay.target_dest_hash, target);
     assert_eq!(relay.welcome_bytes, welcome);
     assert_eq!(relay.group_id, group_id);
-    let anchor = m.welcome_owner_sig.clone().expect("anchor present");
-    assert_eq!(anchor.owner_pubkey, owner_pubkey);
-    assert_eq!(anchor.owner_sig, owner_sig);
     assert!(
         m.mls_welcome.is_none(),
         "Welcome едет ВНУТРИ relay-тройки — второй копии на проводе быть не должно"
     );
-    assert!(m.mls_welcome_owner_override.is_none());
     assert!(m.title.is_empty() && m.content.is_empty());
     verify(&m, &owner().public(), &wire).expect("verify");
 
-    // Порядок ключей в meta-map — red-line: commit, затем relay, затем
-    // anchor. Проверяется позициями на проводе, а не глазами по коду.
+    // Порядок ключей в meta-map — red-line: commit, затем relay.
+    // Проверяется позициями на проводе, а не глазами по коду.
     let pos = |k: &str| {
         wire.windows(k.len())
             .position(|w| w == k.as_bytes())
@@ -1580,10 +1564,6 @@ fn build_mls_add_burst_anchored_golden_bytes() {
     assert!(
         pos(MIN_MLS_COMMIT_KEY) < pos(MIN_MLS_WELCOME_RELAY_KEY),
         "min:mls_commit обязан идти перед min:mls_welcome_relay"
-    );
-    assert!(
-        pos(MIN_MLS_WELCOME_RELAY_KEY) < pos(MIN_WELCOME_OWNER_SIG_KEY),
-        "min:mls_welcome_relay обязан идти перед min:welcome_owner_sig"
     );
 }
 
@@ -1720,7 +1700,7 @@ impl<'a> RawMsgpack<'a> {
 }
 
 /// `GROUP-BURST-SORTS-RECIPIENTS`: форма кадра залпа, прочитанная **не нашим**
-/// парсером. Дополняет `build_mls_add_burst_anchored_golden_bytes`: тот пинит
+/// парсером. Дополняет `build_mls_add_burst_golden_bytes`: тот пинит
 /// байты, этот — что байты означают именно то, что мы думаем.
 #[test]
 fn add_burst_wire_shape_read_independently() {
@@ -1729,10 +1709,8 @@ fn add_burst_wire_shape_read_independently() {
     let commit: Vec<u8> = (0..200u32).map(|i| (i ^ 0x3C) as u8).collect();
     let group_id: Vec<u8> = (0..16u8).collect();
     let target = [0x2Au8; DESTINATION_LEN];
-    let owner_pubkey = owner().public_hybrid_bytes();
-    let owner_sig = owner().sign(b"golden-anchor-msg");
 
-    let wire = build_mls_add_burst_anchored(
+    let wire = build_mls_add_burst(
         &owner(),
         [0x11u8; DESTINATION_LEN],
         42.0,
@@ -1740,8 +1718,6 @@ fn add_burst_wire_shape_read_independently() {
         &welcome,
         &group_id,
         &commit,
-        &owner_pubkey,
-        &owner_sig,
     );
 
     // Шапка — фиксированной длины: dest ‖ src ‖ signature. Дальше payload.
@@ -1763,9 +1739,9 @@ fn add_burst_wire_shape_read_independently() {
     assert_eq!(r.map_len(), 1, "у залпа нет ни вложений, ни картинки");
     assert_eq!(r.uint(), 0xFD, "field-id пользовательской меты");
 
-    // Три ключа и их порядок — тот же red-line, что пинится байтами выше,
+    // Два ключа и их порядок — тот же red-line, что пинится байтами выше,
     // но прочитанный из структуры, а не поиском подстроки по проводу.
-    assert_eq!(r.map_len(), 3, "ровно три поля и ничего больше");
+    assert_eq!(r.map_len(), 2, "ровно два поля и ничего больше");
 
     assert_eq!(r.str(), MIN_MLS_COMMIT_KEY);
     assert_eq!(r.bin(), commit.as_slice(), "commit едет одним bin");
@@ -1775,11 +1751,6 @@ fn add_burst_wire_shape_read_independently() {
     assert_eq!(r.bin(), &target[..]);
     assert_eq!(r.bin(), welcome.as_slice());
     assert_eq!(r.bin(), group_id.as_slice());
-
-    assert_eq!(r.str(), MIN_WELCOME_OWNER_SIG_KEY);
-    assert_eq!(r.array_len(), 2, "якорь: pubkey и подпись");
-    assert_eq!(r.bin(), owner_pubkey.as_slice());
-    assert_eq!(r.bin(), &owner_sig[..]);
 
     assert_eq!(
         r.i,
@@ -1832,24 +1803,6 @@ fn delivery_ack_wrong_length_ignored() {
         parse_delivery_ack_slice(&ok),
         Some([0xEEu8; DELIVERY_ACK_LEN])
     );
-}
-
-#[test]
-fn welcome_owner_anchor_malformed_dropped() {
-    // Битая длина любой половины ⇒ welcome_owner_sig=None (forward-compat).
-    // Прямой вызов parse_welcome_owner_sig_slice на разных малформах.
-    assert!(parse_welcome_owner_sig_slice(&[0x01, 0x02, 0x03]).is_none());
-    // Array из 1 элемента (не 2) ⇒ None.
-    let mut buf = Vec::new();
-    rmp::encode::write_array_len(&mut buf, 1).unwrap();
-    rmp::encode::write_bin(&mut buf, &[0u8; 64]).unwrap();
-    assert!(parse_welcome_owner_sig_slice(&buf).is_none());
-    // Array[2] но pubkey 32 байта (не 64) ⇒ None.
-    let mut buf2 = Vec::new();
-    rmp::encode::write_array_len(&mut buf2, 2).unwrap();
-    rmp::encode::write_bin(&mut buf2, &[0u8; 32]).unwrap();
-    rmp::encode::write_bin(&mut buf2, &[0u8; 64]).unwrap();
-    assert!(parse_welcome_owner_sig_slice(&buf2).is_none());
 }
 
 #[test]

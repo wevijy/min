@@ -1,64 +1,53 @@
-//! R1: hybrid half-swap in the Welcome owner-anchor.
+//! R1: hybrid half-swap of the owner identity carried next to a relayed
+//! Welcome.
 //!
-//! The anchor (`min:welcome_owner_sig`) carries `owner_pubkey`, the 2016-byte
-//! hybrid public identity `X25519[0..32] ‖ Ed25519[32..64] ‖ ML-DSA-65[64..]`,
-//! and `owner_sig`, an Ed25519 signature over `DOMAIN ‖ sha256(welcome)`
-//! (`welcome_owner_anchor_msg`). The signature does not cover `owner_pubkey`,
-//! `PublicIdentity::verify` checks the Ed25519 half only, and the leaf-0 check
-//! in `join_welcome` compares the Ed25519 credential only. The owner pin,
-//! however, is `lxmf_dest_hash_of(owner_pub)`, which hashes all three halves.
+//! Before `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` the relay forward carried the
+//! `min:welcome_owner_sig` anchor: Alice's 2016-byte hybrid public identity
+//! `X25519[0..32] ‖ Ed25519[32..64] ‖ ML-DSA-65[64..]` and an Ed25519 signature
+//! that did not cover it. The owner pin hashed all three halves while the
+//! checks looked at the Ed25519 half only, so a relayer could swap the other
+//! two halves and keep the signature valid. On base this arm was green: the
+//! leaf-0 comparison of the derived owner held.
 //!
-//! Attack: Bob, an ordinary member relaying Alice's Welcome to newcomer Carol,
-//! swaps the X25519 and ML-DSA halves for a stranger's and keeps Alice's
-//! Ed25519 half and Alice's signature.
-//!
-//! Readings registered before the first run:
-//! * RED: after the tampered copy Carol records an owner other than
-//!   dest(Alice), and/or later defers Alice's Add commit as unauthorized.
-//!   R1 confirmed.
-//! * GREEN: Carol drops the tampered copy (the captured log names the check)
-//!   and the genuine copy then joins with owner dest(Alice), or the tampered
-//!   copy already records dest(Alice). R1 refuted.
+//! After M1 the question changes shape: the forward carries no owner identity
+//! at all, so there are no halves to swap, and Carol takes the owner from the
+//! owner binding inside the Welcome. The arms measure exactly that:
+//! * the real relay forward, captured on Bob's transport, contains none of
+//!   Alice's halves, her hybrid identity, her LXMF dest or her identity hash,
+//!   and Carol joins it with owner dest(Alice) and applies Alice's Add commit;
+//! * a forward rebuilt by Bob from the captured Welcome (what a relayer
+//!   running modified code sends) binds Alice the same way;
+//! * a flipped byte in the Welcome is refused at join, and the captured log
+//!   shows the join refusal, so the instrument sees a rejection when one
+//!   happens.
 //!
 //! Injection path. Bob's relay is driven for real: Alice's add-member burst
 //! goes through Bob's `handle_incoming_group_meta` (arm 4 applies the commit,
 //! arm 4b forwards), and the encrypted forward is captured on Bob's transport
-//! and decrypted as Carol. A relayer running modified code re-signs the
-//! forwarded LXMF with his own key anyway, so the tampered copy is rebuilt from
-//! the captured forward's fields with the builder arm 4b uses
-//! (`build_mls_welcome_owner_proxy_anchored`); only the anchor pubkey changes.
-//! The positive control goes through the very same rebuild, and the
-//! counterfactual control shows the same instrument does see a rejection.
+//! and decrypted as Carol.
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, CORE_PUBLIC_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
+use min_node::handle_incoming_group_meta;
 use min_node::roles::Role;
-use min_node::{handle_incoming_group_meta, welcome_owner_anchor_msg};
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
 use std::io;
-use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 mod common;
 
-/// X25519 half of the hybrid public identity.
-const X25519_HALF: Range<usize> = 0..32;
-/// Ed25519 half: the only one the anchor signature and leaf 0 look at.
-const ED25519_HALF: Range<usize> = 32..CORE_PUBLIC_LEN;
-/// ML-DSA-65 half, from the end of the core keys to the end of the identity.
-const MLDSA_HALF_START: usize = CORE_PUBLIC_LEN;
+/// Signed LXMF: destination, source, signature, then the msgpack payload.
+const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 
-/// Log line of the anchor signature gate in `accept_welcome`.
-const SIG_GATE_REJECT: &str = "GROUP-ROLES S5: welcome owner-anchor подпись невалидна";
+/// Log line of a refused join in `accept_welcome`.
+const JOIN_REJECT: &str = "handle_welcome failed";
 
 /// Substrings that mark the welcome/commit decisions worth quoting in a report.
 const DECISION_MARKERS: &[&str] = &[
-    "GROUP-ROLES S5",
     "GROUP-ROLES S6b",
-    "SEC-1-P1b",
     "Welcome dedup",
     "handle_welcome failed",
     "joined group via Welcome",
@@ -210,8 +199,7 @@ async fn build_scene() -> Scene {
         .create_group(&alice, &[bob_id], &mut alice_store, 1_000)
         .unwrap();
 
-    // Bob joins through the anchored path, so his owner pin is dest(Alice),
-    // exactly what `accept_welcome` records.
+    // Bob joins; his owner pin is dest(Alice), taken from the owner binding.
     let mut bob_store = min_store::Store::open_in_memory().unwrap();
     let mut bob_reg = GroupRegistry::new();
     let bob_kp = bob_reg
@@ -245,13 +233,12 @@ async fn build_scene() -> Scene {
     assert_eq!(
         carol_reg.expected_welcome_owner_count(),
         0,
-        "scene: non-QR join, no TOFU pin; leaf 0 is the only binding check",
+        "scene: non-QR join, no TOFU pin; the owner binding is the only owner source",
     );
 
     // Alice's add-member burst reaches Bob: arm 4 applies the commit, arm 4b
-    // forwards the Welcome to Carol with the anchor as received.
-    let alice_sig = alice.sign(&welcome_owner_anchor_msg(&out_c.welcome_bytes));
-    let burst = min_lxmf::build_mls_add_burst_anchored(
+    // forwards the Welcome to Carol.
+    let burst = min_lxmf::build_mls_add_burst(
         &alice,
         bob_dest,
         5.0,
@@ -259,8 +246,6 @@ async fn build_scene() -> Scene {
         &out_c.welcome_bytes,
         &gid,
         &out_c.commit_bytes,
-        &alice.public_hybrid_bytes(),
-        &alice_sig,
     );
     let parsed = min_lxmf::parse(&burst).expect("parse burst");
     min_lxmf::verify(&parsed, &alice.public(), &burst).expect("verify burst");
@@ -312,15 +297,6 @@ async fn build_scene() -> Scene {
     }
 }
 
-/// Anchor pubkey and signature as the real relay forwarded them.
-fn forwarded_anchor(s: &Scene) -> (Vec<u8>, [u8; 64]) {
-    let fwd = min_lxmf::parse(&s.forwarded_wire).expect("parse forward");
-    let anchor = fwd
-        .welcome_owner_sig
-        .expect("the real forward carries the owner-anchor");
-    (anchor.owner_pubkey, anchor.owner_sig)
-}
-
 fn forwarded_welcome(s: &Scene) -> Vec<u8> {
     min_lxmf::parse(&s.forwarded_wire)
         .expect("parse forward")
@@ -328,23 +304,33 @@ fn forwarded_welcome(s: &Scene) -> Vec<u8> {
         .expect("the real forward carries the Welcome")
 }
 
-/// Bob's forward with the anchor pubkey replaced and re-signed by Bob: what a
-/// relayer running modified code puts on the wire. Same builder as arm 4b.
-fn rebuilt_forward(s: &Scene, owner_pubkey: &[u8]) -> Vec<u8> {
-    let fwd = min_lxmf::parse(&s.forwarded_wire).expect("parse forward");
-    let owner_hint = fwd
-        .mls_welcome_owner_override
-        .expect("Bob knows the owner, so arm 4b took the owner-proxy branch");
-    let (_, owner_sig) = forwarded_anchor(s);
-    min_lxmf::build_mls_welcome_owner_proxy_anchored(
-        &s.bob,
-        lxmf_dest(&s.carol.public()),
-        5.0,
-        &forwarded_welcome(s),
-        &owner_hint,
-        owner_pubkey,
-        &owner_sig,
-    )
+/// A forward rebuilt and signed by Bob from `welcome`, with the builder arm
+/// 4b uses: what a relayer running modified code puts on the wire.
+fn rebuilt_forward(s: &Scene, welcome: &[u8]) -> Vec<u8> {
+    min_lxmf::build_mls_welcome(&s.bob, lxmf_dest(&s.carol.public()), 5.0, welcome)
+}
+
+/// Every piece of `owner`'s identity found in the payload of a signed LXMF.
+fn owner_identity_in_payload(wire: &[u8], owner: &PublicIdentity) -> Vec<&'static str> {
+    let payload = &wire[LXMF_HEADER_LEN..];
+    let hybrid = owner.hybrid_bytes().expect("owner identity is PQ-bound");
+    let needles: [(&'static str, Vec<u8>); 6] = [
+        ("hybrid public identity", hybrid.clone()),
+        ("X25519 half", owner.encryption_pub_bytes().to_vec()),
+        ("Ed25519 half", owner.sign_pub_bytes().to_vec()),
+        ("ML-DSA-65 half", hybrid[CORE_PUBLIC_LEN..].to_vec()),
+        ("LXMF delivery dest", lxmf_dest(owner).to_vec()),
+        ("identity hash", owner.hash().to_vec()),
+    ];
+    needles
+        .into_iter()
+        .filter(|(_, needle)| {
+            payload
+                .windows(needle.len())
+                .any(|w| w == needle.as_slice())
+        })
+        .map(|(what, _)| what)
+        .collect()
 }
 
 /// Feed one signed LXMF into Carol's group-meta handler.
@@ -435,87 +421,50 @@ async fn deliver_alice_commit(s: &mut Scene, logs: &LogLines) -> CommitAtCarol {
     }
 }
 
-/// The R1 arm: tampered copy, then the genuine copy, then Alice's Add commit.
-/// Every observation is collected before the first assert so that a red run
-/// reports the whole chain, not only its first broken link.
+/// The R1 arm after M1: the real forward has no owner halves to swap, and the
+/// owner binding gives Carol Alice. Every observation is collected before the
+/// first assert so that a red run reports the whole chain.
 #[tokio::test]
-async fn welcome_anchor_hybrid_half_swap_cannot_misbind_owner() {
+async fn the_forward_carries_no_owner_halves_to_swap_and_the_binding_names_alice() {
     let (logs, _guard) = capture_logs();
     let mut s = build_scene().await;
     let alice_dest = lxmf_dest(&s.alice.public());
-    let (genuine_pubkey, owner_sig) = forwarded_anchor(&s);
-    assert_eq!(
-        genuine_pubkey,
-        s.alice.public_hybrid_bytes(),
-        "scene: the real relay carried Alice's anchor unchanged",
-    );
 
-    // Swap X25519 and ML-DSA halves for a stranger's; keep Alice's Ed25519
-    // half and Alice's signature.
-    let stranger = PrivateIdentity::generate().public_hybrid_bytes();
-    let mut swapped = genuine_pubkey.clone();
-    swapped[X25519_HALF].copy_from_slice(&stranger[X25519_HALF]);
-    swapped[MLDSA_HALF_START..].copy_from_slice(&stranger[MLDSA_HALF_START..]);
-    assert_eq!(
-        swapped[ED25519_HALF], genuine_pubkey[ED25519_HALF],
-        "premise: Ed25519 half untouched",
-    );
-    let swapped_pub = PublicIdentity::from_hybrid_bytes(&swapped).expect("swapped anchor parses");
-    assert!(
-        swapped_pub.verify(
-            &welcome_owner_anchor_msg(&forwarded_welcome(&s)),
-            &owner_sig
-        ),
-        "premise: Alice's anchor signature still verifies under the swapped pubkey",
-    );
-    let misbound_dest = lxmf_dest(&swapped_pub);
-    assert_ne!(
-        misbound_dest, alice_dest,
-        "premise: the swapped halves change the derived owner dest",
-    );
+    // 1. What a relayer could tamper with: Alice's identity in the forward.
+    let alice_pub = s.alice.public();
+    let found = owner_identity_in_payload(&s.forwarded_wire, &alice_pub);
 
-    // 1. Tampered copy from Bob.
-    let tampered = rebuilt_forward(&s, &swapped);
+    // 2. The untouched output of the real relay.
+    let genuine = s.forwarded_wire.clone();
     let bob_pub = s.bob.public();
     let mark = logs.mark();
-    deliver_to_carol(&mut s, &tampered, &bob_pub).await;
-    let owner_after_tampered = s.carol_reg.group_owner_dest_hash(&s.gid);
-    let log_tampered = logs.decisions_since(mark);
-
-    // 2. Genuine copy: the untouched output of the real relay.
-    let genuine = s.forwarded_wire.clone();
-    let mark = logs.mark();
     deliver_to_carol(&mut s, &genuine, &bob_pub).await;
-    let owner_after_genuine = s.carol_reg.group_owner_dest_hash(&s.gid);
-    let log_genuine = logs.decisions_since(mark);
+    let owner_after_forward = s.carol_reg.group_owner_dest_hash(&s.gid);
+    let log_forward = logs.decisions_since(mark);
 
     // 3. The real owner's Add commit.
     let commit = deliver_alice_commit(&mut s, &logs).await;
 
     let report = format!(
         "\n  alice_dest          = {}\
-         \n  misbound_dest       = {}\
-         \n  owner after tampered copy = {:?}\
-         \n  log (tampered copy) = {:#?}\
-         \n  owner after genuine copy  = {:?}\
-         \n  log (genuine copy)  = {:#?}\
+         \n  owner identity in the forward = {:?}\
+         \n  owner after the forward = {:?}\
+         \n  log (forward)       = {:#?}\
          \n  Alice's Add commit at Carol = {:#?}",
         hex::encode(alice_dest),
-        hex::encode(misbound_dest),
-        owner_after_tampered.map(hex::encode),
-        log_tampered,
-        owner_after_genuine.map(hex::encode),
-        log_genuine,
+        found,
+        owner_after_forward.map(hex::encode),
+        log_forward,
         commit,
     );
     assert!(
-        owner_after_tampered.is_none() || owner_after_tampered == Some(alice_dest),
-        "R1: the half-swapped anchor bound Carol's owner pin to a dest that is not Alice's{report}",
+        found.is_empty(),
+        "R1: the relay forward still carries the owner's identity to swap{report}",
     );
     assert_eq!(
-        owner_after_genuine,
+        owner_after_forward,
         Some(alice_dest),
-        "R1: after the genuine copy Carol's owner pin is still not Alice{report}",
+        "R1: after the forward Carol's owner pin is not Alice{report}",
     );
     assert!(
         commit.applied(),
@@ -523,24 +472,23 @@ async fn welcome_anchor_hybrid_half_swap_cannot_misbind_owner() {
     );
 }
 
-/// Positive control: the untouched anchor through the same rebuild and the
-/// same injection binds Alice, and Alice's commit is applied. Without it a red
-/// arm above could be an artefact of the rebuild.
+/// Positive control: Bob rebuilds the forward from the captured Welcome under
+/// his own signature; the binding still gives Alice and Alice's commit is
+/// applied. Without it the arm above could hold only for the relay's own bytes.
 #[tokio::test]
-async fn untouched_anchor_through_the_same_rebuild_binds_alice() {
+async fn a_rebuilt_forward_from_the_captured_welcome_binds_alice() {
     let (logs, _guard) = capture_logs();
     let mut s = build_scene().await;
     let alice_dest = lxmf_dest(&s.alice.public());
-    let (genuine_pubkey, _) = forwarded_anchor(&s);
 
-    let wire = rebuilt_forward(&s, &genuine_pubkey);
+    let wire = rebuilt_forward(&s, &forwarded_welcome(&s));
     let bob_pub = s.bob.public();
     let mark = logs.mark();
     deliver_to_carol(&mut s, &wire, &bob_pub).await;
     assert_eq!(
         s.carol_reg.group_owner_dest_hash(&s.gid),
         Some(alice_dest),
-        "control: untouched anchor must bind Alice; log: {:#?}",
+        "control: the rebuilt forward must bind Alice; log: {:#?}",
         logs.decisions_since(mark),
     );
 
@@ -551,28 +499,29 @@ async fn untouched_anchor_through_the_same_rebuild_binds_alice() {
     );
 }
 
-/// Counterfactual control: a flipped byte in the Ed25519 half is rejected by
-/// the anchor signature gate, and the captured log shows that gate firing.
-/// Proves the instrument sees a rejection when one happens.
+/// Counterfactual control: a flipped byte in the Welcome is refused at join,
+/// and the captured log shows the refusal. Proves the instrument sees a
+/// rejection when one happens.
 #[tokio::test]
-async fn ed25519_half_flip_is_rejected_by_the_anchor_signature_gate() {
+async fn a_flipped_byte_in_the_welcome_is_rejected_by_the_join() {
     let (logs, _guard) = capture_logs();
     let mut s = build_scene().await;
-    let (mut flipped, _) = forwarded_anchor(&s);
-    flipped[ED25519_HALF.start] ^= 0x01;
+    let mut welcome = forwarded_welcome(&s);
+    let last = welcome.len() - 1;
+    welcome[last] ^= 0x01;
 
-    let wire = rebuilt_forward(&s, &flipped);
+    let wire = rebuilt_forward(&s, &welcome);
     let bob_pub = s.bob.public();
     let mark = logs.mark();
     deliver_to_carol(&mut s, &wire, &bob_pub).await;
     assert!(
         !s.carol_reg.am_member_of(&s.gid),
-        "counterfactual: Ed25519-half tampering must not join; log: {:#?}",
+        "counterfactual: a tampered Welcome must not join; log: {:#?}",
         logs.decisions_since(mark),
     );
     assert!(
-        logs.contains_since(mark, SIG_GATE_REJECT),
-        "counterfactual: the rejection must come from the anchor signature gate; log: {:#?}",
+        logs.contains_since(mark, JOIN_REJECT),
+        "counterfactual: the rejection must come from the join; log: {:#?}",
         logs.decisions_since(mark),
     );
 }

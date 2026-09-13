@@ -247,45 +247,6 @@ pub(crate) const MIN_MLS_WELCOME_KEY: &str = "min:mls_welcome";
 /// Нарезка крупных Welcome — carry `GROUP-WIRE-RESOURCE-CUT`.
 pub const MAX_WELCOME_BYTES: u64 = 8192;
 
-/// SEC-1 P1 (welcome-relay owner-proxy): опциональный override для
-/// `owner_dest_hash` при handle_welcome'е на receiver-стороне. Заполняется
-/// relayer'ом (member той же группы) при rewrap'е welcome'а в
-/// `mls_welcome_relay` handler'е — содержит реальный `owner_dest_hash`
-/// группы, известный relayer'у из его GroupEntry. Wire bin, ровно
-/// `DESTINATION_LEN` байт; любая другая длина ⇒ `None` (forward-compat).
-///
-/// **Receive-путь это поле НЕ читает** (SEC-1-P1b): `owner_dest` деривится
-/// из pubkey проверенного `min:welcome_owner_sig`, а Welcome без anchor'а
-/// дропается целиком. Поле остаётся unsigned-подсказкой и мёртвым
-/// wire-байтом на пути доверия — подменяемо любым relayer'ом, поэтому
-/// доверять ему нельзя; парсится ради forward-compat.
-///
-/// Подпись owner'а, которой здесь не хватало, СДЕЛАНА в
-/// [`MIN_WELCOME_OWNER_SIG_KEY`]: `DOMAIN ‖ sha256(welcome_bytes)` без
-/// `group_id` — тот зашифрован внутри Welcome и получателю до decrypt'а
-/// недоступен, а привязка к хешу конкретного Welcome и так исключает
-/// cross-group replay (обоснование — min-node `welcome_owner_anchor_msg`).
-pub(crate) const MIN_MLS_WELCOME_OWNER_KEY: &str = "min:mls_welcome_owner";
-
-/// GROUP-ROLES S5 (welcome-owner anchor): self-certifying owner-stamp для
-/// relay-пути. `fields[0xFD]["min:welcome_owner_sig"]` = msgpack
-/// `array[bin owner_pubkey(2016), bin owner_sig(64)]`. Owner подписывает
-/// `DOMAIN ‖ sha256(welcome_bytes)` (см. min-node `welcome_owner_anchor_msg`)
-/// при построении welcome-relay; подпись+pubkey едут через relayer'а
-/// НЕИЗМЕННЫМИ. Receiver: `verify(sig)` под embedded pubkey → деривит
-/// owner_dest = `lxmf_dest_hash_of(pubkey)`.
-///
-/// **Подписи самой по себе НЕ достаточно** (`f6a5e2a`): `welcome_bytes` лежат
-/// у relayer'а в открытую, поэтому он подписывает их СВОИМ ключом и кладёт
-/// свой pubkey — подпись валидна, owner_dest выводится из ключа атакующего.
-/// Поэтому min-node дополнительно сверяет embedded pubkey с СОЗДАТЕЛЕМ группы
-/// из MLS-состояния (leaf 0), а Welcome без anchor'а дропает fail-closed.
-///
-/// `owner_pubkey` ровно [`HYBRID_IDENTITY_LEN`], подпись ровно 64; иначе ⇒
-/// `None` (forward-compat). min-lxmf несёт байты непрозрачно (семантику
-/// проверяет min-node — mirror `role_change` `new_role` сырым u8).
-pub(crate) const MIN_WELCOME_OWNER_SIG_KEY: &str = "min:welcome_owner_sig";
-
 /// GROUP-FS F6: MLS Commit — `bin` сериализованного `MlsMessageOut`
 /// (`Session::add_member().commit` / `Session::remove_member_by_identity().commit`
 /// → `tls_serialize_detached`). Размер сравним с Welcome для small groups
@@ -462,9 +423,6 @@ pub const MAX_CONTENT_BYTES: u32 = 262_144;
 /// DoS-резист cap для числа элементов одного Array16/32 или Map16/32
 /// в `skip_value` (плоская итерация; depth-guard не закрывает flat loop).
 pub(crate) const MAX_SKIP_ELEMENTS: u64 = 65_536;
-
-/// S8c: длина hybrid-identity (core 64 + ML-DSA-65 pub 1952) = 2016B.
-pub const HYBRID_IDENTITY_LEN: usize = 64 + min_identity::ML_DSA_65_PUB_LEN;
 
 /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: meta key of an invite blob a roster
 /// owner pushes straight to a known contact instead of a QR code or share

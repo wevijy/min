@@ -2,17 +2,18 @@
 //!
 //! `welcome_anchor_substitution_by_member.rs` закрыл дизайн-вопрос замером:
 //! релей не может (и не должен) сверять содержимое Welcome'а, подмену ловит
-//! получатель по leaf 0. Непокрытым там осталось ровно одно и названо прямо
-//! в его шапке: **повтор ВАЛИДНОГО старого Welcome'а релеем после истечения
-//! дедуп-окна** (`WELCOME_DEDUP_TTL_MS` = 5 мин, `group_session.rs:213`).
-//! Внутри окна повтор дропается (`welcome_dedup_bounded.rs`) — за окном было
+//! получатель при join'е (сейчас — по owner binding). Непокрытым там
+//! осталось ровно одно и названо прямо в его шапке: **повтор ВАЛИДНОГО
+//! старого Welcome'а релеем после истечения дедуп-окна**
+//! (`WELCOME_DEDUP_TTL_MS` = 5 мин, `group_session.rs:213`). Внутри окна
+//! повтор дропается (`welcome_dedup_bounded.rs`) — за окном было
 //! `UNCONFIRMED`, потому что зависело от того, потреблён ли KeyPackage
 //! новичка, а этого никто не мерил.
 //!
 //! Сцена — тот же харнесс (owner Alice / рядовой участник-релей Bob /
-//! новичок Carol), что и в анализе подмены anchor'а, но здесь anchor
-//! ПОДЛИННЫЙ (подписан настоящим владельцем Alice, а не подделан Bob'ом):
-//! это не атака, а штатный повтор релеем.
+//! новичок Carol), что и в анализе подмены владельца, но здесь Welcome
+//! ПОДЛИННЫЙ (выпущен настоящим владельцем Alice): это не атака, а штатный
+//! повтор релеем.
 //!
 //! Оба исхода читались заранее (см. `MLS-WELCOME-RELAY-UNVERIFIED`):
 //! * Carol вступает второй раз ⇒ находка (реальный баг повторного join'а);
@@ -81,7 +82,6 @@ impl Transport for MockTransport {
 /// Копия сцены из `welcome_anchor_substitution_by_member.rs` (интеграционные
 /// тесты — отдельные бинари, общий код между ними — только `common/mod.rs`).
 struct Scene {
-    alice: PrivateIdentity,
     bob: PrivateIdentity,
     carol: PrivateIdentity,
     gid: Vec<u8>,
@@ -150,11 +150,10 @@ fn build_scene() -> Scene {
     assert_eq!(
         carol_reg.expected_welcome_owner_count(),
         0,
-        "сцена не-QR: TOFU-ожиданий нет, держит только leaf 0 / KeyPackage",
+        "сцена не-QR: TOFU-ожиданий нет, держит только owner binding / KeyPackage",
     );
 
     Scene {
-        alice,
         bob,
         carol,
         gid,
@@ -201,24 +200,17 @@ async fn feed_carol(
 async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() {
     let mut scene = build_scene();
 
-    // ПОДЛИННЫЙ anchor — Alice, реальный владелец, ничего не подделано.
-    let alice_sig = scene.alice.sign(&min_node::welcome_owner_anchor_msg(
-        &scene.welcome_for_carol,
-    ));
-    let alice_pubkey_hybrid = scene.alice.public_hybrid_bytes();
-
     // Залповая релейная форма (`min:mls_welcome_relay`), тем же путём, что
     // и штатный форвардинг member'ом-релеем: Bob подписывает LXMF-конверт
-    // (он — фактический отправитель байтов), anchor внутри — от Alice.
-    let wire = min_lxmf::build_mls_welcome_relay_anchored(
+    // (он — фактический отправитель байтов), Welcome внутри — от Alice, и
+    // владельца называет owner binding в нём, а не поле конверта.
+    let wire = min_lxmf::build_mls_welcome_relay(
         &scene.bob,
         scene.carol_dest,
         5.0,
         &scene.carol_dest,
         &scene.welcome_for_carol,
         &scene.gid,
-        &alice_pubkey_hybrid,
-        &alice_sig,
     );
     let bob_pub = scene.bob.public();
 
@@ -234,7 +226,7 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
     assert_eq!(
         scene.carol_reg.group_owner_dest_hash(&scene.gid),
         Some(scene.alice_dest),
-        "первая доставка: владелец выведен из anchor-pubkey = Alice",
+        "первая доставка: владелец взят из owner binding = Alice",
     );
 
     // Продвигаем виртуальные часы ЗА дедуп-окно: `TTL + 1` — та самая
@@ -267,9 +259,9 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
     // Справка об исполнении: ЧЕМ именно отказал повторный join, а не только
     // факт «не вступила». `handle_incoming_group_meta` глотает ошибку в
     // `warn!` (node.rs), поэтому текст читаем тем же приёмом, что и
-    // `the_check_that_fires_is_named_leaf0` — тем же входом на слой ниже,
-    // напрямую через `handle_welcome_from_creator` (дедупа там нет, он
-    // только в node.rs, поэтому вызов воспроизводит и без адванса часов).
+    // `the_check_that_fires_is_named_owner_binding` — тем же входом на слой
+    // ниже, напрямую через `handle_welcome` (дедупа там нет, он только в
+    // node.rs, поэтому вызов воспроизводит и без адванса часов).
     let err = scene
         .carol_reg
         .handle_welcome(

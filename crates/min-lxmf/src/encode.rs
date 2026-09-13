@@ -48,7 +48,6 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) mls_left: Option<&'a [u8]>,
     pub(crate) mls_kicked: Option<&'a [u8]>,
     pub(crate) qr_invite_token: Option<&'a [u8]>,
-    pub(crate) mls_welcome_owner_override: Option<&'a [u8; DESTINATION_LEN]>,
     pub(crate) noss: Option<bool>,
     /// FWD-POLICY: второй флаг того же policy-сообщения (см. `MIN_NOFWD_KEY`).
     pub(crate) nofwd: Option<bool>,
@@ -62,9 +61,6 @@ pub(crate) struct EncodePayloadArgs<'a> {
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: `(blob_id, index, total,
     /// chunk)` — один фрагмент нарезки.
     pub(crate) group_meta_frag: Option<(&'a [u8; GROUP_META_FRAG_ID_LEN], u8, u8, &'a [u8])>,
-    /// GROUP-ROLES S5 / S8c: welcome-owner anchor `(owner_pubkey 2016B hybrid,
-    /// owner_sig 64)`. Выписывается только вместе с welcome ИЛИ welcome_relay.
-    pub(crate) welcome_owner_sig: Option<(&'a [u8], &'a [u8; 64])>,
     /// `META-PADDING-POLICY`: сколько байт набивки положить в
     /// [`MIN_PAD_KEY`]. `0` ⇒ ключа нет вовсе, байты payload'а
     /// байт-идентичны прежним (все golden'ы держатся на этом).
@@ -79,8 +75,8 @@ pub(crate) struct EncodePayloadArgs<'a> {
 /// Значение мета-ключа `fields[0xFD]` в стадированном виде.
 ///
 /// Инвентарь форм снят с прежней секции записи и покрывает её без остатка:
-/// скаляры плюс четыре массивных ключа (`mls_app_msg`, `welcome_owner_sig` —
-/// пары; `mls_welcome_relay`, `role_change`, `member_block` — тройки).
+/// скаляры плюс четыре массивных ключа (`mls_app_msg` — пара;
+/// `mls_welcome_relay`, `role_change`, `member_block` — тройки).
 pub(crate) enum MetaVal<'a> {
     Uint(u64),
     F64(f64),
@@ -140,14 +136,12 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         mls_left,
         mls_kicked,
         qr_invite_token,
-        mls_welcome_owner_override,
         noss,
         nofwd,
         avatar,
         ss_taken,
         role_change,
         member_block,
-        welcome_owner_sig,
         delivery_ack,
         group_meta_frag,
         roster_invite_blob,
@@ -208,10 +202,6 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     let kp_resp: Option<&[u8]> = kp_response.filter(|b| (b.len() as u64) <= MAX_KP_RESP_BYTES);
     // GROUP-FS F4: mls_welcome — cap при encode'е (mirror cap при decode'е).
     let welcome: Option<&[u8]> = mls_welcome.filter(|b| (b.len() as u64) <= MAX_WELCOME_BYTES);
-    // SEC-1 P1: owner-override выписывается ТОЛЬКО вместе с welcome (без
-    // welcome поле бессмысленно — handle_welcome'а не будет). Это сохраняет
-    // byte-exact backward-compat для всех путей без welcome'а.
-    let welcome_owner: Option<&[u8; DESTINATION_LEN]> = welcome.and(mls_welcome_owner_override);
     // GROUP-FS F6: mls_commit — cap при encode'е (mirror cap при decode'е).
     let commit: Option<&[u8]> = mls_commit.filter(|b| (b.len() as u64) <= MAX_COMMIT_BYTES);
     // GROUP-FS F5: group_msg — обе половины пары валидируются атомарно
@@ -255,14 +245,9 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // непустой ≤ MAX_GROUP_ID_BYTES; target гарантирован типом; blocked — bool).
     let mb_chg: Option<(&[u8], &[u8; DESTINATION_LEN], bool)> =
         member_block.filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
-    // GROUP-ROLES S5: owner-anchor выписывается ТОЛЬКО когда есть welcome или
-    // welcome_relay для заякоривания (без них поле бессмысленно). Длины
-    // гарантированы типом ([u8;64]). В конце meta-map ⇒ regression-safe.
     // MSGR-PROFILE: единственное из мета-полей, чей предикат был написан
     // дважды — в счётчике и в блоке записи. Свёрнут в локаль, как остальные 28.
     let av: Option<&[u8]> = avatar.filter(|a| a.len() <= MAX_AVATAR_BYTES);
-    let owner_anchor: Option<(&[u8], &[u8; 64])> =
-        welcome_owner_sig.filter(|_| welcome.is_some() || relay.is_some());
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: cap чанка при encode'е
     // (mirror cap при decode'е) + структурная валидность (index<total,
     // total>=1, чанк непустой) — mirror decode-side гейта.
@@ -362,9 +347,6 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     if let Some(t) = qr_tok {
         meta.push((MIN_QR_INVITE_KEY, MetaVal::Bin(t)));
     }
-    if let Some(o) = welcome_owner {
-        meta.push((MIN_MLS_WELCOME_OWNER_KEY, MetaVal::Bin(o)));
-    }
     if let Some(b) = noss {
         meta.push((MIN_NOSS_KEY, MetaVal::Bool(b)));
     }
@@ -389,12 +371,6 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
                 MetaVal::Bin(target),
                 MetaVal::Bool(blocked),
             ]),
-        ));
-    }
-    if let Some((pubkey, sig)) = owner_anchor {
-        meta.push((
-            MIN_WELCOME_OWNER_SIG_KEY,
-            MetaVal::Arr(vec![MetaVal::Bin(pubkey), MetaVal::Bin(sig)]),
         ));
     }
     if let Some(h) = delivery_ack {

@@ -107,17 +107,8 @@ fn group_welcome_leaves_no_row_in_direct_inbox() {
     let recipient = PrivateIdentity::generate();
     let dest = lxmf_dest(&recipient.public());
     let welcome = vec![0x11u8; 800];
-    let owner_pubkey = sender.public().sign_pub_bytes();
-    let owner_sig = [0x22u8; 64];
 
-    let signed = min_lxmf::build_mls_welcome_anchored(
-        &sender,
-        dest,
-        1_700_000_000.0,
-        &welcome,
-        &owner_pubkey,
-        &owner_sig,
-    );
+    let signed = min_lxmf::build_mls_welcome(&sender, dest, 1_700_000_000.0, &welcome);
     assert_eq!(
         inbox_rows_after_ingest(&sender, &signed),
         0,
