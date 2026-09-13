@@ -1,7 +1,7 @@
 //! Contact-delete S1-Store: атомарный hard-wipe всех per-peer-1:1
 //! записей по `peer_hash` (`ADDRESS_LEN` = 24B dest_hash).
 //!
-//! Scope (design-locked 2026-05-28, см. memory `project_min_overview`):
+//! Scope (design-locked 2026-05-28):
 //! - `inbox` rows WHERE from_hash = peer_hash (входящие)
 //! - `outbox` rows WHERE dest_hash = peer_hash (исходящие)
 //! - `proof_index` rows автоматически каскадно через FK ON DELETE CASCADE

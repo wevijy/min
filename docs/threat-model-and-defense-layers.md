@@ -333,7 +333,7 @@ Reticulum взят как протокол (Public Domain) и реализова
 | **4. Featureset prohibitions** | первый коммит | 0 (документация) | **готово** |
 | **1. IFAC по умолчанию** | до публикации | часы (конфиг) | opt-in на интерфейс, не умолчание (`InterfaceConfig::ifac_enabled`) |
 | **2. Transport off по умолчанию** | сделано | часы (конфиг) + UI | `TransportMode::Off` помечен `#[default]` |
-| **3. Opt-in mainline bridge** | →v0.3 | дни (UI + конфиг) | в §Open backlog |
+| **3. Opt-in mainline bridge** | →v0.3 | дни (UI + конфиг) | запланировано |
 | **7. Code independence** | — | 0 (стек изначально свой) | **готово** |
 
 **Никакой защитный слой не требует ломать архитектуру.** Все они либо документация, либо штатные фичи Reticulum, либо UX-решения.

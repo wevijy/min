@@ -785,7 +785,7 @@ pub fn ingest_propagation_envelope(
         }
         // Спрашиваем хранилище, а не считаем по возвращённому числу: удалить
         // могли и чужие строки, и нашу, и обе сразу — различить это по счётчику
-        // нельзя (`feedback_split_the_counter_before_reading_code`).
+        // нельзя.
         match store.propagation_contains(&tid) {
             Ok(true) => {}
             Ok(false) => {

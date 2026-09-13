@@ -4,8 +4,8 @@
 //! механизм масштабируется на N=5 — F4 create + F6 sequential Add
 //! (Bob→Carol→Dave→Eve) + F5 app-msg fan-out (one sender → 4 readers).
 //! **НЕ доказывает:** mesh routing reliability (использует hub-relay),
-//! concurrent-invite reconciliation (out of scope, см. memory
-//! `project_group_fs_decisions`).
+//! concurrent-invite reconciliation (out of scope: Add/Remove выпускают owner
+//! и admin'ы без полного слияния конкурентных MLS-коммитов).
 //!
 //! Топология (mirror F6 S2 3-node, расширение по N):
 //!   Bob   = TCP-server, `mode=On` (relay-hub)

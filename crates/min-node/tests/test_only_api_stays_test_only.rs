@@ -143,8 +143,7 @@ fn test_only_api_has_no_production_call_sites() {
 /// Контрольная рука: гейт обязан уметь ЛОВИТЬ, а не только зеленеть.
 ///
 /// Без неё «нарушений нет» неотличимо от «сканер ничего не ищет» — ровно тот
-/// класс, из-за которого урок `feedback_no_instrument_reads_as_coverage` и
-/// записан.
+/// класс, в котором ноль без контрольной руки читается как покрытие.
 #[test]
 fn the_gate_actually_detects_a_call_site() {
     let sample = "fn caller() {\n    let _ = build_mls_welcome(&me, dest, 1.0, &w);\n}\n\

@@ -1,7 +1,7 @@
 //! `BleTransportHandle` — channel-driven `Transport` для BLE (Шаг 6 S2).
 //!
 //! BLE-радио живёт на Kotlin-стороне (S3 FFI / `MockBleTransport`) —
-//! Rust сокеты не открывает (arch-final.md:54). Handle питается
+//! Rust сокеты не открывает. Handle питается
 //! каналами: радио → [`BleInbound`] (peer connect/disc, raw GATT-чанк);
 //! `send` → [`BleOutbound`] (чанк на пира) → радио драйнит.
 //!

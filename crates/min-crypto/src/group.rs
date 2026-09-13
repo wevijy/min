@@ -4,7 +4,7 @@
 //! **XChaCha20-Poly1305 AEAD** ([`crate::aead`]) ключом, выведенным HKDF из 64B
 //! PSK. Hard cutover с прежнего `Token(psk)` (AES-256-CBC+HMAC, byte-exact
 //! python-rns GROUP) — крипто-стойкость > RNS-совместимость
-//! (`project_wire_crypto2_direction`). Random-192-бит nonce безопасен под
+//! (размен сознательный: сеть пока мала). Random-192-бит nonce безопасен под
 //! переиспользуемым PSK при МНОГИХ независимых отправителях (коллизия ~2^96,
 //! без координации) — это и есть мотив XChaCha для GROUP. AAD биндит
 //! `suite_tag‖group_dest_hash‖nonce`: anti-downgrade + анти-cross-channel
@@ -62,7 +62,7 @@ impl core::fmt::Debug for GroupSecret {
 }
 
 /// Доменный сепаратор подписи автора канала. Байт-строка (`&[u8]`, без
-/// whitespace) — memory `feedback_byte_constants_not_string_literals`:
+/// whitespace: хвостовой пробел строкового литерала искажался при записи) —
 /// сепаратор НЕ обычная `&str`, и проверяется non-circular в тестах.
 const CHANNEL_AUTHOR_SIG_DOMAIN: &[u8] = b"min:chan:authsig:v1";
 
@@ -265,8 +265,7 @@ pub fn open_group_message(
 mod domain_tests {
     use super::{CHANNEL_AUTHOR_SIG_DOMAIN, GROUP_MSG_SIG_DOMAIN};
 
-    /// Non-circular: точные байты сепараторов (memory
-    /// `feedback_byte_constants_not_string_literals` — ловит
+    /// Non-circular: точные байты сепараторов (ловит
     /// whitespace/NUL-искажение Write-инструментом). Плюс инвариант:
     /// каналный и групповой домены РАЗЛИЧНЫ (доменная изоляция).
     #[test]

@@ -427,7 +427,7 @@ mod tests {
     ///
     /// Контрольная рука — `strong_count` ДО дропа. Без неё «клонов не
     /// осталось» зеленело бы и на задачах, которые не запускались вовсе:
-    /// нулевая живость неотличима от погашенной, ср. `feedback_no_instrument`.
+    /// нулевая живость неотличима от погашенной.
     #[tokio::test]
     async fn dropping_the_handle_stops_every_background_task() {
         let alive = Arc::new(());

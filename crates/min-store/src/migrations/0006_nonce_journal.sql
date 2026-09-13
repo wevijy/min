@@ -2,7 +2,7 @@
 --
 -- Хранит «увиденные» 32-байт HMAC-tag'и Token-пакетов (см. C-S3a `nonce_cache`),
 -- чтобы после рестарта восстановить кэш и не пропустить captured-replay в
--- окне TTL (по дефолту 1 час; см. design-doc §C C3).
+-- окне TTL (по дефолту 1 час, `nonce_cache::DEFAULT_TTL_MS`).
 --
 -- Запись — async-batched fsync (C-S3c, ~500ms батч), на boot —
 -- `load_recent(now - ttl)` populate'ит in-memory кэш.

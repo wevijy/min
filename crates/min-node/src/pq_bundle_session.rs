@@ -104,7 +104,7 @@ pub const PQ_BUNDLE_PULL_HARD_TTL: Duration = Duration::from_secs(120);
 /// знакомство.
 ///
 /// Аргумент обязателен у [`crate::node`]-вызовов намеренно: пусть новый сайт
-/// подтяжки перечисляет компилятор, а не ревьюер (`feedback_audit_by_class_not_by_site`).
+/// подтяжки перечисляет компилятор, а не ревьюер.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PullIntent {
     /// Мы собираемся ЭТОМУ пиру писать: отправка, приглашение в группу,

@@ -13,9 +13,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
-/// Дефолтная ёмкость in-memory кэша (см. design-doc §C C3).
+/// Дефолтная ёмкость in-memory кэша (решение SEC-8: LRU на 10k записей).
 pub const DEFAULT_CAPACITY: usize = 10_000;
-/// Дефолтный TTL — 1 час (см. design-doc §C C3).
+/// Дефолтный TTL — 1 час (решение SEC-8: окно, которое журнал поднимает на boot).
 pub const DEFAULT_TTL_MS: i64 = 60 * 60 * 1_000;
 
 /// In-memory LRU-кэш увиденных nonce'ов.

@@ -259,7 +259,7 @@ internal fun <G : Any> centralDisconnectCleanup(
  * одновременно; при `!isMultipleAdvertisementSupported()` —
  * central-only fallback (D3).
  *
- * Несущий шов (D1, arch-final.md:54): Rust владеет фрагментацией.
+ * Несущий шов (D1): Rust владеет фрагментацией.
  * Kotlin = «тупое радио»: сырые GATT-чанки → [NodeApi.ingestBleChunk];
  * исходящие тянет long-poll'ом [NodeApi.recvBleOutbound] и пишет по
  * GATT. Пир ключуется **identity-hash** шириной `AddressWidth.BYTES`
@@ -1010,7 +1010,7 @@ class BleRadioManager(
                 return
             }
             // Android-central: явный read Identity-char (BlueZ-implicit
-            // аналога нет — design-doc §10 slice-флаг).
+            // аналога нет — без него identity peripheral'а при connect неизвестна).
             gatt.readCharacteristic(idCh)
         }
 
@@ -1339,7 +1339,8 @@ class BleRadioManager(
     companion object {
         // GATT-константы — сверены non-circular с исходником
         // `torlando-tech/ble-reticulum` `BLEInterface.py`/`BLEGATTServer.py`
-        // (memory `project_ble_reference_license`; doc был прав vs config).
+        // (MIT, порт констант разрешён; service-UUID в протокол-доке и в
+        // `config_example.toml` расходились — права оказалась дока).
         val SERVICE_UUID: UUID =
             UUID.fromString("37145b00-442d-4a94-917f-8f42c5da28e3")
         val RX_CHAR_UUID: UUID =

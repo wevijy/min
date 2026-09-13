@@ -9326,8 +9326,7 @@ async fn initiate_ratchet_link<T: Transport>(
 /// `BUNDLE-B-LAZY-PULL`: доказательство, что намерение по этому пиру уже
 /// записано в Store. Сконструировать его умеет только [`note_prekey_intent`],
 /// поэтому новый сайт подтяжки физически не может «забыть» ответить на вопрос
-/// «а зачем мы тянем» — тип не даст скомпилироваться
-/// (`feedback_audit_by_class_not_by_site`).
+/// «а зачем мы тянем» — тип не даст скомпилироваться.
 #[derive(Debug, Clone, Copy)]
 struct IntentNoted(PullIntent);
 
@@ -11467,7 +11466,7 @@ fn lxmf_dest_hash_of(pub_id: &min_identity::PublicIdentity) -> [u8; ADDRESS_LEN]
 /// внутри welcome'а и недоступен receiver'у до decrypt'а) достаточна: welcome
 /// уникально определяет группу, а подпись доказывает «этот owner авторил
 /// именно этот welcome». Domain-байты ASCII-литералом (без trailing-whitespace
-/// — `feedback_byte_constants_not_string_literals`).
+/// — хвостовой пробел строкового литерала искажался при записи).
 pub fn welcome_owner_anchor_msg(welcome_bytes: &[u8]) -> Vec<u8> {
     const DOMAIN: &[u8] = b"min-welcome-owner-anchor-v1";
     let mut msg = Vec::with_capacity(DOMAIN.len() + 32);
@@ -11608,8 +11607,7 @@ struct OfflineTarget {
 /// причины. Разложение понадобилось потому, что ленивая подтяжка части Б
 /// добавила НОВУЮ причину ([`Self::NoPrekey`]), и её нельзя путать с
 /// «нода не настроена»: первая — осознанная цена слайса, вторая — конфиг.
-/// Нерасщеплённый счётчик не отвечает ни на один из двух вопросов
-/// (`feedback_split_the_counter_before_reading_code`).
+/// Нерасщеплённый счётчик не отвечает ни на один из двух вопросов.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OfflineDecline {
     /// Propagation-нода не настроена либо совпала с адресатом.

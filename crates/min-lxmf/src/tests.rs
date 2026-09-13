@@ -2096,8 +2096,8 @@ fn build_role_change_roundtrip_and_signed() {
 fn role_change_golden_bytes() {
     // Golden: байт-точная форма meta-фрагмента role_change. Пинит
     // fixstr-ключ, array(3), bin8-framing и — главное — new_role как
-    // positive-fixint (0x02 Member), НЕ строку (`feedback_byte_constants_
-    // not_string_literals`). Ожидаемые байты выписаны независимо (литерал),
+    // positive-fixint (0x02 Member), НЕ строку. Ожидаемые байты выписаны
+    // независимо (литерал),
     // не через encode_payload ⇒ non-circular.
     let alice = PrivateIdentity::generate();
     let dest = [5u8; DESTINATION_LEN];

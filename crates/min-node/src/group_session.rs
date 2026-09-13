@@ -24,7 +24,7 @@
 //! Send-path для kp_req/kp_resp/welcome = **clear LXMF (signed only, без
 //! PQXDH-обёртки)** — весь групповой meta идёт `send_opportunistic`.
 //! PQXDH-protected Welcome поверх Link-tunnel по-прежнему НЕ сделан: предмет
-//! живой, но собственной строки в §Open backlog у него нет.
+//! живой, но отдельной задачей не заведён.
 //!
 //! Commit fan-out существующим членам — НЕ F4 (в 2-node first-invite
 //! «существующих» нет). Это F6 (multi-recipient distribution).
@@ -3666,13 +3666,13 @@ impl GroupRegistry {
     /// **Honest-boundary**: нативного SelfRemove мы не шлём. Блокер НЕ в
     /// openmls (`leave_group` и `leave_group_via_self_remove` там публичны с
     /// 0.8.1) — в `min-ratchet` нет обработки Proposal'ов вообще, см.
-    /// `GROUP-SELF-REMOVE-NO-PROPOSAL` в §Open backlog. Поэтому здесь
+    /// задачу `GROUP-SELF-REMOVE-NO-PROPOSAL`. Поэтому здесь
     /// local-drop + best-effort UI hint. MLS-epoch остальных НЕ продвигается
     /// до явного `RemoveGroupMember` от owner'а — оставшиеся продолжают
     /// шифровать к нашему leaf'у, наша stale-копия session'а будет видеть их
     /// сообщения, forward secrecy не обеспечена. **UI об этом молчит**
     /// (`group_leave_body` обещает только удаление локальных сообщений) —
-    /// `F8-leave-warn-ui` в §Open backlog.
+    /// задача `F8-leave-warn-ui`.
     ///
     /// Возвращает `fanout_targets` = credentials оставшихся (excluding
     /// self) на момент leave. Затем сохраняет tombstone-row

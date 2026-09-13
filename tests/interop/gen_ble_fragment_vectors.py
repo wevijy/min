@@ -2,8 +2,7 @@
 """BLE-фрагментация golden-vector generator — ground-truth из исходника
 `torlando-tech/ble-reticulum` (MIT), Шаг 6 S1.
 
-Дисциплина non-circular (memory `feedback_byte_constants_not_string_
-literals`, урок SEC-2 «self-consistent ≠ verified»): алгоритм
+Дисциплина non-circular (урок SEC-2 «self-consistent ≠ verified»): алгоритм
 ТРАНСКРИБИРОВАН байт-в-байт из РЕАЛЬНОГО исходника (тот же
 документированный паттерн, что `gen_channel_vectors.py:6` — «framing
 транскрибирован байт-в-байт из реального источника»), верифицирован 4×

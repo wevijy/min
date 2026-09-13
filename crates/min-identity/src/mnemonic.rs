@@ -1,5 +1,5 @@
 //! BIP39 мнемоника ↔ entropy и детерминированная деривация identity-
-//! seed'ов (модель A, см. `project_idexport_recovery_scope`).
+//! seed'ов (модель A: identity выводится из seed, а не генерируется случайно).
 //!
 //! Identity больше не чисто случайна — она выводится из entropy,
 //! кодируемой словами BIP39 (English wordlist + checksum, spec-совместимо

@@ -680,7 +680,7 @@ BLE-фрагмента вместо 39, доля announce в эфире 26% → 
   + 5 тестов (§3.2).
 - ~~`PKT-F6b-lrrtt-on-dead-path`~~ **ЗАКРЫТ 2026-08-02** (§3.3); польза — ноль
   внутри разброса, цена — доли процента эфира, оба замерены.
-- ~~`PKT-F6c-arq-aggressiveness-unmeasured`~~ — **строки в §Open backlog нет
+- ~~`PKT-F6c-arq-aggressiveness-unmeasured`~~ — **среди открытых задач строки нет
   (сверено 2026-08-23)**: политика теперь действует — `part_rtx_timeout` стал
   полем и переживает retry-путь (`receiver.rs:783,794,803`, сторож
   `measured_rtt_survives_the_retry_path`). Не измеренной осталась не политика,

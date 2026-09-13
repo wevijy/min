@@ -8,8 +8,7 @@
 //! у перегруженного TCP и у перегруженного BLE разное.
 //!
 //! Дропы при этом были настоящие и уходили в `trace!`, то есть не видны даже
-//! под `RUST_LOG=debug`. Ноль без различителя читается как «потерь не было» —
-//! `feedback_no_instrument_reads_as_coverage`.
+//! под `RUST_LOG=debug`. Ноль без различителя читается как «потерь не было».
 
 use min_identity::ADDRESS_LEN;
 use min_transport::ble::transport_handle::BLE_OUTBOUND_QUEUE_DEPTH;

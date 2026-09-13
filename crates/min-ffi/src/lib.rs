@@ -3834,7 +3834,7 @@ impl NodeApi {
     }
 
     /// Шаг 6 S3: запустить узел поверх BLE-транспорта. BLE-радио живёт
-    /// на Kotlin-стороне (arch-final.md:54) — Rust сокеты не открывает.
+    /// на Kotlin-стороне — Rust сокеты не открывает.
     /// Транспорт = [`start_ble_transport`].
     ///
     /// Kotlin после `start_ble`: advertise свой identity (возврат
@@ -5036,7 +5036,7 @@ impl NodeApi {
     /// Kotlin: BLE-пир подключён, GATT-MTU согласован. `peer_id` —
     /// ровно [`ADDRESS_LEN`] байт identity-hash (D2; Kotlin читает
     /// Identity-char или
-    /// принимает 16B первым пакетом — см. design-doc §3).
+    /// принимает 16B первым пакетом — так устроен connect-flow `ble-reticulum`).
     pub async fn ble_peer_connected(&self, peer_id: Vec<u8>, mtu: u16) -> Result<(), FfiError> {
         let peer = ble_peer_id(&peer_id)?;
         let mtu = ble_mtu(mtu)?;

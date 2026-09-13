@@ -119,7 +119,7 @@ pub const MAX_HELD_UNKNOWN_BYTES: usize = MAX_HELD_BYTES / 4 * 3;
 ///
 /// Отдельный тип, а не `bool`: у вызывающего рядом стоят другие булевы флаги
 /// («придержать», «проверен»), и перепутанный аргумент компилятор не поймал
-/// бы (`feedback_guardrail_watches_wrong_pair` — страж, привязанный не к той
+/// бы (страж, привязанный не к той
 /// половине).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SenderKnowledge {

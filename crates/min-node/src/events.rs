@@ -62,7 +62,7 @@ pub enum NodeEvent {
         /// UI рисует «↔↔» иконку на bubble (Bubble.viaRelay), показывая
         /// что сообщение не direct. Источник = `DataPacket.hops` на
         /// receive-side (opportunistic path). Resource-over-Link сейчас
-        /// всегда `false` — `UX-D-3-resource-via-relay` в §Open backlog
+        /// всегда `false` — задача `UX-D-3-resource-via-relay`
         /// (требует plumb'инга hops через 4 слоя resource-completion).
         via_relay: bool,
     },
@@ -432,7 +432,7 @@ pub enum NodeEvent {
     /// UI добавляет dest_hash в local blocklist. Наполняется он ТОЛЬКО
     /// инкрементально из этого потока: снимка наружу нет, поэтому после
     /// рестарта приложения список пуст, а Rust продолжает блокировать —
-    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI` в §Open backlog.
+    /// дефект `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`.
     /// `inserted=false` ⇒ idempotent (был уже blocked); UI ignores.
     GroupMemberBlocked {
         group_id: Vec<u8>,
@@ -914,7 +914,7 @@ pub enum NodeCommand {
     /// `NodeEvent::GroupLeft{group_id}`.
     ///
     /// Honest-boundary: нативного MLS SelfRemove мы не шлём —
-    /// `GROUP-SELF-REMOVE-NO-PROPOSAL` в §Open backlog (блокер НЕ в openmls:
+    /// задача `GROUP-SELF-REMOVE-NO-PROPOSAL` (блокер НЕ в openmls:
     /// `leave_group`/`leave_group_via_self_remove` там публичны, а в
     /// `min-ratchet` нет обработки Proposal'ов вообще). Fan-out = UI
     /// hint, не wire-Commit. Оставшиеся видят leave через UI hint, но
@@ -1287,7 +1287,7 @@ pub struct LxmfOutcome {
     /// UX-D-3: пакет шёл через ретрансляторы (`DataPacket.hops > 0`). UI
     /// рисует «↔↔» иконку на bubble. Source — receive-side opportunistic
     /// path; Resource-over-Link сейчас всегда `false`
-    /// (`UX-D-3-resource-via-relay` в §Open backlog).
+    /// (задача `UX-D-3-resource-via-relay`).
     pub via_relay: bool,
     /// FT-net4 bug-2/7 (Resource-over-Link follow-up): входящий signed-LXMF,
     /// собранный по Resource-over-Link (`ingest_link_lxmf`), ушёл в sealed

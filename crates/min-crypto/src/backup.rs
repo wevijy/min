@@ -9,7 +9,7 @@
 //! обмена ключами здесь нет, ML-KEM дал бы ноль дельты = PQ-театр по
 //! red-line проекта. Шифр везде — проверенный [`crate::at_rest`]-Token
 //! (AES-256-CBC + HMAC-SHA256, encrypt-then-MAC): DRY, без нового
-//! AEAD/PQ-крейта (red-line `feedback_crypto_aes256_pq` цел —
+//! AEAD/PQ-крейта (набор крипто-примитивов не расширен —
 //! Argon2id/HKDF выводят ТОЛЬКО key-encryption-key).
 //!
 //! Конструкция KEM-DEM: случайный 32-байтовый **CEK** запечатывает
