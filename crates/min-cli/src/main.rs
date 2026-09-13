@@ -120,14 +120,14 @@ enum Command {
         /// Поднять TCP-сервер и слушать входящих peer'ов. Mutually exclusive c `--server`/`--auto`.
         #[arg(long, conflicts_with_all = ["server", "auto"])]
         listen: Option<String>,
-        /// Запустить AutoInterface (multicast peer discovery). Интерфейс
-        /// подбирается автоматически; `--device` — если надо задать вручную.
+        /// Запустить AutoInterface (multicast peer discovery). Every suitable
+        /// interface is adopted; `--device` pins a single one.
         /// Mutually exclusive c `--server` и `--listen`.
         #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen"])]
         auto: bool,
         /// Имя сетевого интерфейса для AutoInterface (например, `wlan0`).
-        /// `IFACE-AUTO-LIMITS` п.2: не обязателен — без него интерфейс
-        /// выбирается сам (`iface::select_auto_interface`).
+        /// `IFACE-AUTO-LIMITS` п.2: optional — without it every suitable
+        /// interface is adopted (`iface::select_all_auto_interfaces`).
         #[arg(long)]
         device: Option<String>,
         /// Aspect destination для LXMF (по умолчанию "delivery", совместимо с Sideband/Columba).

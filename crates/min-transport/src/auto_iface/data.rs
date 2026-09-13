@@ -245,14 +245,16 @@ pub(crate) fn source_verdict(
 /// Self-echo на data port'у возможен если кто-то по ошибке шлёт нам наш же адрес
 /// (например, в multi-instance dev workflow). Фильтруем явно. Адрес читаем из
 /// `watch` (`IFACE-AUTO-LIMITS` п.3) — с замороженным при старте значением
-/// после смены адреса фильтр перестал бы срабатывать.
+/// после смены адреса фильтр перестал бы срабатывать. `own_addrs` — one per
+/// adopted interface (`IFACE-AUTO-SINGLE-INTERFACE-ONLY`): the socket is
+/// shared, and any of our addresses is ours.
 ///
 /// `ifac` (`IFACE-AUTO-LIMITS` п.1): `None` — байты как есть, wire-поведение
 /// не меняется; `Some` — кадр без валидного токена сегмента отбрасывается
 /// молча, как в reference (`Transport.py:1390-1420`).
 pub(crate) async fn recv_loop(
     sock: Arc<UdpSocket>,
-    own_addr: watch::Receiver<Ipv6Addr>,
+    own_addrs: Vec<watch::Receiver<Ipv6Addr>>,
     live_peers: super::LivePeers,
     ifac: Option<IfacContext>,
     tx: mpsc::Sender<(Ipv6Addr, u32, IncomingPacket)>,
@@ -277,7 +279,7 @@ pub(crate) async fn recv_loop(
         // и кладём в tuple — потребитель не делает второй .await на live_peers
         // lookup, recv() становится genuinely cancel-safe.
         let scope_id = src_v6.scope_id();
-        if sender == *own_addr.borrow() {
+        if own_addrs.iter().any(|own| *own.borrow() == sender) {
             trace!("data: self-echo dropped");
             continue;
         }
@@ -500,7 +502,7 @@ mod tests {
         let (packets_tx, mut packets_rx) = mpsc::channel(4);
         let task = tokio::spawn(recv_loop(
             listener,
-            addr_rx,
+            vec![addr_rx],
             peers,
             rx_ifac,
             packets_tx,
@@ -997,7 +999,7 @@ mod tests {
         let drops = Arc::new(DataDropCounts::default());
         let task = tokio::spawn(recv_loop(
             listener,
-            addr_rx,
+            vec![addr_rx],
             loopback_peers(),
             rx_ifac,
             packets_tx,

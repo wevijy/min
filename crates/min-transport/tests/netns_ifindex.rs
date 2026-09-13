@@ -195,7 +195,7 @@ fn the_scene_hears_its_own_multicast_before_anything_is_broken() {
         let cfg = scene_config(ifindex);
         let group = cfg.mcast_addr;
         let label = std::sync::Arc::new(InterfaceLabel::probe(IFNAME));
-        let mut discovery = start_discovery(cfg, label).expect("discovery стартует");
+        let mut discovery = start_discovery(vec![cfg], label).expect("discovery starts");
 
         let heard = wait_for_self_echo(&mut discovery.events, Duration::from_secs(5)).await;
         assert!(
@@ -235,7 +235,7 @@ fn a_new_ifindex_puts_the_node_back_on_the_group() {
         let cfg = scene_config(first_index);
         let group = cfg.mcast_addr;
         let label = std::sync::Arc::new(InterfaceLabel::probe(IFNAME));
-        let mut discovery = start_discovery(cfg, label).expect("discovery стартует");
+        let mut discovery = start_discovery(vec![cfg], label).expect("discovery starts");
 
         // Положительный контроль — та же обязанность, что и в первой сцене.
         assert!(

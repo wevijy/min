@@ -1,11 +1,21 @@
 //! Discovery socket: IPv6 multicast peer detection через peering hash.
 //!
-//! Multicast-сокет делает и send (announce наш peering_hash на multicast group каждые
-//! ANNOUNCE_INTERVAL), и recv (валидация incoming hash'ей от пиров на том же mcast group).
-//! Рядом с ним — unicast-сокет на `discovery_port + 1`, единственная задача
-//! которого принимать реверс-анонсы (`IFACE-AUTO-REVERSE-PORT`). Валидация у
-//! обоих одна и та же ([`recv_loop`]) — ровно как в эталоне, где оба сокета
-//! кормят один `discovery_handler` (`AutoInterface.py:300-305`).
+//! `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: every adopted interface is served at
+//! once, and the sockets are split by direction, not by interface:
+//! - ONE multicast receive socket on `[::]:discovery_port`, joined to the group
+//!   once per adopted ifindex ([`build_socket`]);
+//! - ONE unicast socket on `discovery_port + 1` for reverse announces
+//!   (`IFACE-AUTO-REVERSE-PORT`, [`build_unicast_socket`]);
+//! - one send-only announce socket PER interface, each with its own
+//!   `IPV6_MULTICAST_IF` ([`build_announce_socket`]).
+//!
+//! Why not a full socket set per interface: the receive sockets bind a fixed
+//! port with `SO_REUSEPORT`, and for unicast the kernel hands each datagram to
+//! ONE socket of the group by a sticky 4-tuple hash — a peer on NIC A would
+//! land for good in NIC B's receive loop and be dropped by its scope check
+//! (measured in `tests/netns_two_ifaces.rs`). Both receive sockets share one
+//! validation ([`recv_loop`]), as in the reference, where both sockets feed one
+//! `discovery_handler` (`AutoInterface.py:300-305`).
 //!
 //! Reference: `RNS/Interfaces/AutoInterface.py:peer_announce` + `discovery_handler`.
 //!
@@ -38,7 +48,7 @@ use super::iface::{spawn_address_refresh, InterfaceLabel};
 /// `own_link_local` — наш собственный `fe80::*` на этом интерфейсе (используем чтобы
 ///   отфильтровать self-echo и чтобы НЕ слать announce на свой же hash). С
 ///   закрытием `IFACE-AUTO-LIMITS` п.3 это только СТАРТОВОЕ значение: дальше
-///   адрес переспрашивается по `ifname` и раздаётся через `DiscoveryHandle::own_addr`.
+///   адрес переспрашивается по `ifname` и раздаётся через `DiscoveryHandle::own`.
 /// `announce_interval` — период multicast-анонса. До п.3 поле было мёртвым:
 ///   `announce_loop` брал `group::ANNOUNCE_INTERVAL` напрямую, игнорируя конфиг.
 #[derive(Clone, Debug)]
@@ -76,50 +86,50 @@ pub enum DiscoveryEvent {
     SelfEcho { at: Instant },
 }
 
-/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: наш собственный (адрес, ifindex) на
-/// КАЖДОМ принятом интерфейсе. Общему реверс-приёму ([`shared_reverse_recv_loop`])
-/// нужно множество — self-echo и scope-фильтр раньше сверялись с одним
-/// значением, потому что интерфейс был один.
-pub type OwnIdentities = Vec<(Ipv6Addr, u32)>;
+/// Our own live address and ifindex on ONE adopted interface —
+/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
+///
+/// Both halves can change under us (`IFACE-AUTO-LIMITS` п.3,
+/// `IFACE-AUTO-CARRY-2b`), so they travel as `watch` receivers, not values.
+/// The shared receive loops and the supervisor read the whole set: which
+/// interface a datagram came in on, and which of our addresses a reverse
+/// announce must carry, are both questions about the set now.
+#[derive(Clone)]
+pub struct OwnInterface {
+    pub addr: watch::Receiver<Ipv6Addr>,
+    pub ifindex: watch::Receiver<u32>,
+}
+
+impl OwnInterface {
+    /// Current `(address, ifindex)`. Both `watch` guards are released before
+    /// returning, so the value is safe to hold across `.await`.
+    pub(super) fn current(&self) -> (Ipv6Addr, u32) {
+        (*self.addr.borrow(), *self.ifindex.borrow())
+    }
+}
 
 /// Handle вокруг запущенного discovery: rx-канал событий + join-handles на background задачи.
 /// `sock` экспонирован чтобы supervisor мог слать unicast реверс-announce'ы через тот же сокет.
 pub struct DiscoveryHandle {
     pub events: mpsc::Receiver<DiscoveryEvent>,
+    /// The shared multicast receive socket (one for all adopted interfaces).
     pub sock: Arc<UdpSocket>,
-    /// `IFACE-AUTO-LIMITS` п.3: наш link-local, который МОЖЕТ смениться под
-    /// нами. Клонируется в data-плечо (фильтр self-echo) — оно должно судить
-    /// о «своём» по тому же адресу, что и анонс.
-    pub own_addr: watch::Receiver<Ipv6Addr>,
-    /// `IFACE-AUTO-CARRY-2b`: ОДНА задача вместо прежних двух. Она владеет
-    /// парой циклов multicast-плеча и пересобирает их при смене `ifindex`;
-    /// гашение её гасит и их (`McastLeg::drop`).
-    pub mcast_leg_task: JoinHandle<()>,
-    pub address_task: JoinHandle<()>,
+    /// One entry per adopted interface, in the order of the configs given to
+    /// [`start`]. The data plane clones the addresses for its self-echo filter:
+    /// it must judge "ours" by the same addresses the announces carry.
+    pub own: Vec<OwnInterface>,
+    /// Receive loop of the shared multicast socket.
+    pub mcast_recv_task: JoinHandle<()>,
+    /// One per adopted interface. Each owns that interface's announce loop and
+    /// rebuilds it on an ifindex change (`IFACE-AUTO-CARRY-2b`); aborting it
+    /// aborts the loop too (`McastLeg::drop`).
+    pub announce_tasks: Vec<JoinHandle<()>>,
+    /// One per adopted interface (`IFACE-AUTO-LIMITS` п.3).
+    pub address_tasks: Vec<JoinHandle<()>>,
     /// `IFACE-AUTO-REVERSE-PORT`: recv-цикл unicast-сокета на
     /// `discovery_port + 1`. Без него реверсы эталона не слышны: он шлёт их
     /// только туда (`AutoInterface.py:482`).
     pub unicast_recv_task: JoinHandle<()>,
-}
-
-/// Handle на ОДНО multicast-плечо discovery — `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
-///
-/// Как [`DiscoveryHandle`], но без unicast-реверса: у N принятых интерфейсов
-/// он один общий, и живёт отдельно (см. [`start_shared_reverse`]) — доказано
-/// безопасным по-другому: multicast SO_REUSEPORT доставляет КАЖДОМУ члену
-/// группы (netns-сцена `two_discovery_legs_hold_group_membership_on_both_ifindexes`),
-/// а unicast SO_REUSEPORT хэширует на ОДНОГО (`DATA-TEST-UDP-SEGMENT-FLAKE-CAUSE-UNKNOWN`)
-/// — поэтому mcast-плечи остаются N независимыми, а реверс-приём нет.
-pub struct McastLegHandle {
-    pub sock: Arc<UdpSocket>,
-    pub own_addr: watch::Receiver<Ipv6Addr>,
-    /// В отличие от [`DiscoveryHandle`] экспонирован явно: агрегатору в
-    /// `mod.rs` он нужен, чтобы собрать [`OwnIdentities`] для общего
-    /// реверс-приёма — там `own_ifindex` не внутренняя деталь одного плеча, а
-    /// вход в состояние, разделяемое между N плечами.
-    pub own_ifindex: watch::Receiver<u32>,
-    pub mcast_leg_task: JoinHandle<()>,
-    pub address_task: JoinHandle<()>,
 }
 
 /// `libc::if_nametoindex(3)` wrapper. Нужен потому что IPv6 multicast join работает
@@ -141,18 +151,25 @@ pub fn if_nametoindex(name: &str) -> io::Result<u32> {
     }
 }
 
-/// Построить и сконфигурировать multicast UDP-сокет.
+/// Build the shared multicast RECEIVE socket for every adopted interface.
 ///
-/// Pipeline (зеркало `AutoInterface.__init__`):
+/// Pipeline (зеркало `AutoInterface.__init__`, minus the send half):
 /// 1. IPv6 UDP, IPV6_V6ONLY=1.
 /// 2. SO_REUSEADDR + SO_REUSEPORT — обязательно для двух Min на одной машине.
-/// 3. IPV6_MULTICAST_IF = ifindex — outbound multicast уйдёт через указанный интерфейс.
-/// 4. IPV6_MULTICAST_LOOP=1 — оставляем echo включённым, фильтруем self по адресу в recv_loop.
-///    (Это позволяет двум Min-процессам на одной машине видеть друг друга.)
-/// 5. IPV6_JOIN_GROUP(mcast_addr, ifindex).
-/// 6. bind to `[::]:port` — слушаем любые входящие на этом порту; multicast filter
+/// 3. IPV6_JOIN_GROUP(mcast_addr, ifindex) — once PER adopted ifindex, on this
+///    one socket (`IFACE-AUTO-SINGLE-INTERFACE-ONLY`). The kernel keeps a
+///    membership per (group, ifindex) pair, and delivery reports the arrival
+///    interface in `sin6_scope_id`, so one socket tells the interfaces apart.
+/// 4. bind to `[::]:port` — слушаем любые входящие на этом порту; multicast filter
 ///    обеспечивает IGMP membership.
-pub fn build_socket(cfg: &DiscoveryConfig) -> io::Result<UdpSocket> {
+///
+/// Sending lives in [`build_announce_socket`]: `IPV6_MULTICAST_IF` is one per
+/// socket, and N interfaces need N of them.
+pub fn build_socket(
+    mcast_addr: Ipv6Addr,
+    discovery_port: u16,
+    ifindexes: &[u32],
+) -> io::Result<UdpSocket> {
     let sock = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
 
     sock.set_only_v6(true)?;
@@ -161,15 +178,44 @@ pub fn build_socket(cfg: &DiscoveryConfig) -> io::Result<UdpSocket> {
     sock.set_reuse_port(true)?;
     sock.set_nonblocking(true)?;
 
-    sock.set_multicast_if_v6(cfg.ifindex)?;
-    sock.set_multicast_loop_v6(true)?;
+    for &ifindex in ifindexes {
+        sock.join_multicast_v6(&mcast_addr, ifindex)?;
+    }
 
-    sock.join_multicast_v6(&cfg.mcast_addr, cfg.ifindex)?;
-
-    let bind_addr = SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, cfg.discovery_port, 0, 0);
+    let bind_addr = SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, discovery_port, 0, 0);
     sock.bind(&bind_addr.into())?;
 
     // socket2::Socket → std::net::UdpSocket → tokio::net::UdpSocket.
+    let std_sock: std::net::UdpSocket = sock.into();
+    UdpSocket::from_std(std_sock)
+}
+
+/// Build the send-only multicast socket of ONE interface.
+///
+/// - IPV6_MULTICAST_IF = ifindex. Measured in `tests/netns_two_ifaces.rs` by
+///   mutation: the announce destination also carries `sin6_scope_id` =
+///   ifindex ([`multicast_dest`]), and the kernel routes by that first and
+///   falls back to this option only for scope 0. Either alone puts each
+///   announce on its own interface; only removing both fails the scene. The
+///   option is per socket, hence one socket per interface.
+/// - IPV6_MULTICAST_LOOP=1 — the echo stays on: it comes back to the shared
+///   receive socket with this interface's scope, and the carrier detector
+///   (`IFACE-AUTO-LIMITS` п.4) lives on it.
+/// - bound to `[::]:0` WITHOUT reuse options: the socket only sends, nobody
+///   addresses it, and an ephemeral port with `SO_REUSEPORT` is exactly the
+///   accidental sharing measured in `DATA-TEST-UDP-SEGMENT-FLAKE-CAUSE-UNKNOWN`.
+///   Nothing reads the source port: the reference sends its announces from a
+///   fresh unbound socket too (`AutoInterface.py:peer_announce`).
+pub fn build_announce_socket(ifindex: u32) -> io::Result<UdpSocket> {
+    let sock = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    sock.set_only_v6(true)?;
+    sock.set_nonblocking(true)?;
+    sock.set_multicast_if_v6(ifindex)?;
+    sock.set_multicast_loop_v6(true)?;
+
+    let bind_addr = SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 0, 0, 0);
+    sock.bind(&bind_addr.into())?;
+
     let std_sock: std::net::UdpSocket = sock.into();
     UdpSocket::from_std(std_sock)
 }
@@ -256,12 +302,73 @@ async fn announce_loop(
     }
 }
 
+/// Where a received datagram stands relative to our adopted interfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    /// Not a neighbour on any adopted interface — dropped before anything else.
+    Foreign,
+    /// Our own multicast, looped back on the interface it was sent from.
+    SelfEcho,
+    /// Our own address, but arriving on ANOTHER adopted interface: two of our
+    /// interfaces share one L2 segment (Wi-Fi and Ethernet on the same LAN).
+    /// Neither an echo (the carrier detector must not eat it) nor a peer (we
+    /// would peer with ourselves). The reference never makes a peer of its own
+    /// address either (`AutoInterface.py:514`).
+    OwnAddressElsewhere,
+    /// A neighbour on one of our segments; the peering hash decides the rest.
+    Neighbour,
+}
+
+/// Classify a datagram by its source against every adopted interface.
+///
+/// `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`: сокет слушает `[::]` (причина — в
+/// `build_unicast_socket`: наш link-local меняется под нами, и сокет,
+/// прибитый к адресу, оглох бы молча), поэтому граница сегмента живёт ЗДЕСЬ.
+/// Эталон получает её от bind'а (`AutoInterface.py:292-296`, `:268-269`), мы —
+/// от источника. `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: the socket is shared by
+/// all adopted interfaces, so the boundary is "one of ours", never "any".
+///
+/// Self-echo is judged per interface: our address counts as an echo only when
+/// it arrived on the interface that owns it. «Эхо» с чужого интерфейса — это не
+/// наше эхо, а чужая датаграмма с нашим адресом источника, и кормить ею
+/// детектор несущей нельзя. Сверяемся с ТЕКУЩИМ адресом (п.3): со старым
+/// собственное эхо перестало бы опознаваться, и детектор несущей (п.4) доложил
+/// бы `Lost` там, где сменился всего лишь адрес.
+fn classify_arrival(
+    sender: Ipv6Addr,
+    scope_id: u32,
+    own: impl IntoIterator<Item = (Ipv6Addr, u32)>,
+) -> Arrival {
+    if !is_link_neighbour_source(sender) {
+        return Arrival::Foreign;
+    }
+    let mut on_our_segment = false;
+    let mut own_address = false;
+    for (own_addr, own_ifindex) in own {
+        let arrived_here = scope_matches_interface(sender, scope_id, own_ifindex);
+        if sender == own_addr {
+            if arrived_here {
+                return Arrival::SelfEcho;
+            }
+            own_address = true;
+        }
+        on_our_segment |= arrived_here;
+    }
+    match (on_our_segment, own_address) {
+        (true, true) => Arrival::OwnAddressElsewhere,
+        (true, false) => Arrival::Neighbour,
+        (false, _) => Arrival::Foreign,
+    }
+}
+
 /// Loop: принимаем UDP datagram'ы, валидируем `recv_hash == peering_hash(group_id, sender_addr)`.
+///
+/// `own` — every adopted interface ([`classify_arrival`]); one loop serves
+/// them all, because the socket under it does.
 async fn recv_loop(
     sock: Arc<UdpSocket>,
     group_id: Vec<u8>,
-    own_link_local: watch::Receiver<Ipv6Addr>,
-    own_ifindex: watch::Receiver<u32>,
+    own: Vec<OwnInterface>,
     tx: mpsc::Sender<DiscoveryEvent>,
 ) {
     let mut buf = [0u8; 128];
@@ -280,36 +387,36 @@ async fn recv_loop(
 
         let sender_addr = *src_v6.ip();
 
-        // `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`: сокет слушает `[::]` (причина
-        // — в `build_unicast_socket`: наш link-local меняется под нами, и
-        // сокет, прибитый к адресу, оглох бы молча), поэтому граница сегмента
-        // живёт ЗДЕСЬ. Эталон получает её от bind'а
-        // (`AutoInterface.py:292-296`, `:268-269`), мы — от источника.
-        //
-        // Гейт стоит ПЕРЕД self-echo намеренно: «эхо» с чужого интерфейса —
-        // это не наше эхо, а чужая датаграмма с нашим адресом источника, и
-        // кормить ею детектор несущей нельзя.
-        if !is_link_neighbour_source(sender_addr)
-            || !scope_matches_interface(sender_addr, src_v6.scope_id(), *own_ifindex.borrow())
-        {
-            trace!(
-                %sender_addr,
-                scope_id = src_v6.scope_id(),
-                own_ifindex = *own_ifindex.borrow(),
-                "drop: источник не сосед по нашему L2"
-            );
-            continue;
-        }
-
-        // Self-echo: ядро отдаёт нам обратно наш же multicast, потому что
-        // IPV6_MULTICAST_LOOP=1. Сверяемся с ТЕКУЩИМ адресом (п.3): со старым
-        // собственное эхо перестало бы опознаваться, и детектор несущей (п.4)
-        // доложил бы `Lost` там, где сменился всего лишь адрес.
-        if sender_addr == *own_link_local.borrow() {
-            let _ = tx
-                .send(DiscoveryEvent::SelfEcho { at: Instant::now() })
-                .await;
-            continue;
+        match classify_arrival(
+            sender_addr,
+            src_v6.scope_id(),
+            own.iter().map(OwnInterface::current),
+        ) {
+            Arrival::Foreign => {
+                trace!(
+                    %sender_addr,
+                    scope_id = src_v6.scope_id(),
+                    "drop: source is a neighbour on none of our links"
+                );
+                continue;
+            }
+            Arrival::OwnAddressElsewhere => {
+                trace!(
+                    %sender_addr,
+                    scope_id = src_v6.scope_id(),
+                    "drop: our own address arriving on another of our interfaces"
+                );
+                continue;
+            }
+            // Self-echo: ядро отдаёт нам обратно наш же multicast, потому что
+            // IPV6_MULTICAST_LOOP=1.
+            Arrival::SelfEcho => {
+                let _ = tx
+                    .send(DiscoveryEvent::SelfEcho { at: Instant::now() })
+                    .await;
+                continue;
+            }
+            Arrival::Neighbour => {}
         }
 
         if n != PEERING_HASH_LEN {
@@ -338,68 +445,56 @@ async fn recv_loop(
     }
 }
 
-/// Оба цикла multicast-плеча, живущие и гаснущие ОДНОЙ вещью.
+/// The announce loop of one interface, living and dying as ONE thing.
 ///
-/// `IFACE-AUTO-CARRY-2b`. Пересборка сокета обязана погасить ровно те задачи,
-/// что держат старый, и ни одной чужой. Держать их россыпью `JoinHandle`'ов
-/// значит однажды забыть одну: аборт задачи-владельца детей НЕ убивает —
-/// дропнутый `JoinHandle` отцепляет, а не отменяет (`IFACE-AUTO-CARRY-FOUR`
-/// п.3, тот же урок). Здесь владение явное, а `Drop` — страж на языке, а не
-/// на внимательности.
+/// `IFACE-AUTO-CARRY-2b`. Пересборка сокета обязана погасить ровно ту задачу,
+/// что держит старый, и ни одной чужой. Аборт задачи-владельца детей НЕ
+/// убивает — дропнутый `JoinHandle` отцепляет, а не отменяет
+/// (`IFACE-AUTO-CARRY-FOUR` п.3, тот же урок). Здесь владение явное, а `Drop`
+/// — страж на языке, а не на внимательности.
 struct McastLeg {
     announce: JoinHandle<()>,
-    recv: JoinHandle<()>,
 }
 
 impl Drop for McastLeg {
     fn drop(&mut self) {
         self.announce.abort();
-        self.recv.abort();
     }
 }
 
-/// Поднять оба цикла поверх готового сокета.
+/// Start the announce loop over a ready send-only socket.
 fn spawn_mcast_leg(
     sock: Arc<UdpSocket>,
     cfg: &DiscoveryConfig,
     own_addr: watch::Receiver<Ipv6Addr>,
-    own_ifindex: watch::Receiver<u32>,
-    tx: mpsc::Sender<DiscoveryEvent>,
 ) -> McastLeg {
     let announce = tokio::spawn(announce_loop(
-        Arc::clone(&sock),
+        sock,
         multicast_dest(cfg),
         cfg.group_id.clone(),
-        own_addr.clone(),
+        own_addr,
         cfg.announce_interval,
     ));
-    let recv = tokio::spawn(recv_loop(
-        sock,
-        cfg.group_id.clone(),
-        own_addr,
-        own_ifindex,
-        tx,
-    ));
-    McastLeg { announce, recv }
+    McastLeg { announce }
 }
 
-/// `IFACE-AUTO-CARRY-2b`: пересобрать multicast-плечо, когда интерфейс сменил
-/// ifindex.
+/// `IFACE-AUTO-CARRY-2b`: move one interface to its new ifindex.
 ///
 /// Что при этом ломается — замерено в netns, а не выведено: членство в группе
 /// уходит вместе с устройством (`/proc/net/igmp6` пуст), а отправка на
-/// устаревший индекс отдаёт `ENETUNREACH`. Лечится только новым сокетом:
-/// `IPV6_MULTICAST_IF` и `IPV6_JOIN_GROUP` берут индекс при создании, менять
-/// их у живущего сокета нечем.
-///
-/// Порядок «сначала построить, потом гасить» держится на `SO_REUSEADDR` +
-/// `SO_REUSEPORT` в [`build_socket`]: порт занимать некому, конфликта нет.
-/// Обратный порядок оставил бы узел совсем без плеча, если сборка не удалась.
+/// устаревший индекс отдаёт `ENETUNREACH`. Both halves are repaired here:
+/// - hearing: the SHARED receive socket joins the group on the new index and
+///   leaves the old one. The old device is gone, but the socket still holds
+///   its membership record, which costs socket option memory; leaving frees it.
+///   The other interfaces' memberships on the same socket are not touched.
+/// - speaking: a new send-only socket, because `IPV6_MULTICAST_IF` is taken at
+///   build time. Порядок «сначала построить, потом гасить»: обратный оставил
+///   бы интерфейс совсем без анонса, если сборка не удалась.
 async fn rebuild_mcast_leg_on_ifindex_change(
     mut cfg: DiscoveryConfig,
     mut ifindex_rx: watch::Receiver<u32>,
     own_addr: watch::Receiver<Ipv6Addr>,
-    tx: mpsc::Sender<DiscoveryEvent>,
+    recv_sock: Arc<UdpSocket>,
     mut leg: McastLeg,
 ) {
     while ifindex_rx.changed().await.is_ok() {
@@ -407,8 +502,23 @@ async fn rebuild_mcast_leg_on_ifindex_change(
         // Ноль сюда не доезжает: его отвергает `ifindex_change`, и там же
         // стоит рука. Второй страж здесь был бы недостижим — а недостижимый
         // страж не сторожит ничего, зато читается как защита.
-        cfg.ifindex = new_index;
-        match build_socket(&cfg) {
+        let old_index = std::mem::replace(&mut cfg.ifindex, new_index);
+
+        let membership = socket2::SockRef::from(&*recv_sock);
+        if let Err(e) = membership.join_multicast_v6(&cfg.mcast_addr, new_index) {
+            warn!(
+                error = ?e,
+                ifname = %cfg.ifname,
+                ifindex = new_index,
+                "auto_iface: joining the group on the new ifindex failed; this \
+                 interface stays deaf until the next change"
+            );
+        }
+        if let Err(e) = membership.leave_multicast_v6(&cfg.mcast_addr, old_index) {
+            debug!(error = ?e, ifindex = old_index, "auto_iface: old membership not left");
+        }
+
+        match build_announce_socket(new_index) {
             Ok(sock) => {
                 // Гашение старого плеча — отдельным `drop`, а не побочным
                 // эффектом присваивания: порядок «новое поднято, потом старое
@@ -416,254 +526,139 @@ async fn rebuild_mcast_leg_on_ifindex_change(
                 // немоты, и он обязан быть виден.
                 let previous = std::mem::replace(
                     &mut leg,
-                    spawn_mcast_leg(
-                        Arc::new(sock),
-                        &cfg,
-                        own_addr.clone(),
-                        ifindex_rx.clone(),
-                        tx.clone(),
-                    ),
+                    spawn_mcast_leg(Arc::new(sock), &cfg, own_addr.clone()),
                 );
                 drop(previous);
                 info!(
+                    ifname = %cfg.ifname,
                     ifindex = new_index,
                     "auto_iface: multicast-плечо пересобрано на новом ifindex"
                 );
             }
             Err(e) => warn!(
                 error = ?e,
+                ifname = %cfg.ifname,
                 ifindex = new_index,
                 "auto_iface: пересобрать multicast-сокет не удалось; плечо осталось на \
-                 старом индексе и останется глухим до следующей смены"
+                 старом индексе и останется немым до следующей смены"
             ),
         }
     }
 }
 
-/// Запустить discovery: построить socket, рассчитать свой peering_hash, заспаунить
-/// announce_loop + recv_loop.
-pub fn start(cfg: DiscoveryConfig, label: Arc<InterfaceLabel>) -> io::Result<DiscoveryHandle> {
-    let sock = Arc::new(build_socket(&cfg)?);
-    let unicast_sock = Arc::new(build_unicast_socket(cfg.discovery_port)?);
-    info!(
-        ifname = %cfg.ifname,
-        ifindex = cfg.ifindex,
-        mcast = %cfg.mcast_addr,
-        port = cfg.discovery_port,
-        unicast_port = unicast_sock.local_addr().map(|a| a.port()).unwrap_or(0),
-        own_addr = %cfg.own_link_local,
-        "discovery started"
+/// Start discovery on every adopted interface at once —
+/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
+///
+/// `cfgs` — one per adopted interface. The receive sockets are shared, so
+/// the group, the multicast address and the port must be the same in all of
+/// them; an empty or disagreeing list is refused, not silently narrowed.
+///
+/// `label` names the whole set (`chosen` — the adopted names, `others` —
+/// suitable interfaces left out); each interface's address phrases get its
+/// own name with the same `others`.
+///
+/// All sockets are built before any task is spawned: a failure leaves nothing
+/// running behind the returned error.
+pub fn start(
+    cfgs: Vec<DiscoveryConfig>,
+    label: Arc<InterfaceLabel>,
+) -> io::Result<DiscoveryHandle> {
+    let Some(first) = cfgs.first() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "discovery: empty interface list, nothing to listen on",
+        ));
+    };
+    let (group_id, mcast_addr, discovery_port) = (
+        first.group_id.clone(),
+        first.mcast_addr,
+        first.discovery_port,
     );
+    if cfgs.iter().any(|c| {
+        c.group_id != group_id || c.mcast_addr != mcast_addr || c.discovery_port != discovery_port
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "discovery: interfaces with a different group or port cannot share one receive socket",
+        ));
+    }
+
+    let ifindexes: Vec<u32> = cfgs.iter().map(|c| c.ifindex).collect();
+    let sock = Arc::new(build_socket(mcast_addr, discovery_port, &ifindexes)?);
+    let unicast_sock = Arc::new(build_unicast_socket(discovery_port)?);
+    let announce_socks = ifindexes
+        .iter()
+        .map(|&ifindex| build_announce_socket(ifindex))
+        .collect::<io::Result<Vec<_>>>()?;
 
     let (tx, rx) = mpsc::channel(64);
+    let mut own = Vec::with_capacity(cfgs.len());
+    let mut announce_tasks = Vec::with_capacity(cfgs.len());
+    let mut address_tasks = Vec::with_capacity(cfgs.len());
 
-    // `IFACE-AUTO-LIMITS` п.3: адрес перестаёт быть константой запуска.
-    let (own_addr, own_ifindex, address_task) = spawn_address_refresh(
-        cfg.ifname.clone(),
-        cfg.own_link_local,
-        cfg.ifindex,
-        PEER_JOB_INTERVAL,
-        label,
+    for (cfg, announce_sock) in cfgs.into_iter().zip(announce_socks) {
+        info!(
+            ifname = %cfg.ifname,
+            ifindex = cfg.ifindex,
+            mcast = %cfg.mcast_addr,
+            port = cfg.discovery_port,
+            own_addr = %cfg.own_link_local,
+            "discovery started on interface"
+        );
+        let iface_label = Arc::new(InterfaceLabel {
+            chosen: cfg.ifname.clone(),
+            others: label.others.clone(),
+        });
+        // `IFACE-AUTO-LIMITS` п.3: адрес перестаёт быть константой запуска.
+        let (own_addr, own_ifindex, address_task) = spawn_address_refresh(
+            cfg.ifname.clone(),
+            cfg.own_link_local,
+            cfg.ifindex,
+            PEER_JOB_INTERVAL,
+            iface_label,
+        );
+        let leg = spawn_mcast_leg(Arc::new(announce_sock), &cfg, own_addr.clone());
+        announce_tasks.push(tokio::spawn(rebuild_mcast_leg_on_ifindex_change(
+            cfg,
+            own_ifindex.clone(),
+            own_addr.clone(),
+            Arc::clone(&sock),
+            leg,
+        )));
+        own.push(OwnInterface {
+            addr: own_addr,
+            ifindex: own_ifindex,
+        });
+        address_tasks.push(address_task);
+    }
+
+    info!(
+        unicast_port = unicast_sock.local_addr().map(|a| a.port()).unwrap_or(0),
+        interfaces = own.len(),
+        "discovery receive sockets bound"
     );
 
-    let leg = spawn_mcast_leg(
+    let mcast_recv_task = tokio::spawn(recv_loop(
         Arc::clone(&sock),
-        &cfg,
-        own_addr.clone(),
-        own_ifindex.clone(),
+        group_id.clone(),
+        own.clone(),
         tx.clone(),
-    );
-    let mcast_leg_task = tokio::spawn(rebuild_mcast_leg_on_ifindex_change(
-        cfg.clone(),
-        own_ifindex.clone(),
-        own_addr.clone(),
-        tx.clone(),
-        leg,
     ));
     // Второе приёмное плечо: тот же `recv_loop`, тот же канал событий, другой
     // сокет. Эталон делает ровно это (`discovery_handler(unicast_socket, ...,
     // announce=False)`), и по той же причине: валидация у реверса и у анонса
     // одна, различается только порт, на который они приходят.
-    let unicast_recv_task = {
-        let group_id = cfg.group_id.clone();
-        let own = own_addr.clone();
-        tokio::spawn(recv_loop(unicast_sock, group_id, own, own_ifindex, tx))
-    };
+    let unicast_recv_task = tokio::spawn(recv_loop(unicast_sock, group_id, own.clone(), tx));
 
     Ok(DiscoveryHandle {
         events: rx,
         sock,
-        own_addr,
-        mcast_leg_task,
-        address_task,
+        own,
+        mcast_recv_task,
+        announce_tasks,
+        address_tasks,
         unicast_recv_task,
     })
-}
-
-/// Запустить ОДНО multicast-плечо discovery — `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
-///
-/// mcast-часть [`start`], вынесенная для случая N принятых интерфейсов: без
-/// unicast-сокета реверса (тот один общий на все плечи, см.
-/// [`start_shared_reverse`]) и без собственного канала событий — `tx` даёт
-/// вызывающий, и это КАНАЛ, ОБЩИЙ на все N плеч (мод. `mod.rs` заводит один
-/// `mpsc::channel`, клонирует `Sender` на каждое плечо). Так каждое плечо
-/// шлёт события напрямую в общую точку, и отдельный слой
-/// задач-пересыльщиков не нужен вовсе.
-///
-/// [`start`] этот код не переиспользует и не трогает: его тело уже проверено
-/// сценами `netns_two_ifaces.rs` и
-/// `start_listens_for_reverse_announces_on_the_unicast_port` — параметризовать
-/// его под общий/раздельный реверс значило бы рисковать уже проверенным
-/// путём ради кода, которым в проде теперь никто не пользуется (единственный
-/// вызывающий — этот файл, тесты `start` по-прежнему нужны как sanity-сцена
-/// на одном интерфейсе).
-pub fn start_mcast_leg(
-    cfg: DiscoveryConfig,
-    label: Arc<InterfaceLabel>,
-    tx: mpsc::Sender<DiscoveryEvent>,
-) -> io::Result<McastLegHandle> {
-    let sock = Arc::new(build_socket(&cfg)?);
-    info!(
-        ifname = %cfg.ifname,
-        ifindex = cfg.ifindex,
-        mcast = %cfg.mcast_addr,
-        own_addr = %cfg.own_link_local,
-        "discovery mcast leg started"
-    );
-
-    let (own_addr, own_ifindex, address_task) = spawn_address_refresh(
-        cfg.ifname.clone(),
-        cfg.own_link_local,
-        cfg.ifindex,
-        PEER_JOB_INTERVAL,
-        label,
-    );
-
-    let leg = spawn_mcast_leg(
-        Arc::clone(&sock),
-        &cfg,
-        own_addr.clone(),
-        own_ifindex.clone(),
-        tx.clone(),
-    );
-    let mcast_leg_task = tokio::spawn(rebuild_mcast_leg_on_ifindex_change(
-        cfg.clone(),
-        own_ifindex.clone(),
-        own_addr.clone(),
-        tx,
-        leg,
-    ));
-
-    Ok(McastLegHandle {
-        sock,
-        own_addr,
-        own_ifindex,
-        mcast_leg_task,
-        address_task,
-    })
-}
-
-/// Как [`recv_loop`], но приёмное плечо ОБЩЕЕ на N интерфейсов —
-/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
-///
-/// Разница ровно в одном: self-echo и scope-фильтр сверяются с МНОЖЕСТВОМ
-/// `(адрес, ifindex)` — по паре на каждый принятый интерфейс, — а не с одним
-/// значением. Group-hash-валидация и разбор пакета не меняются: они уже были
-/// свойством отправителя, а не получателя, и множество получателя на них не
-/// влияет.
-///
-/// Не переиспользует [`recv_loop`] (тело продублировано) — по той же причине,
-/// что и [`start_mcast_leg`]: `recv_loop` уже покрыт тестами на одном
-/// значении, параметризовать его под множество — риск для уже проверенного
-/// одноинтерфейсного пути ради кода, специфичного для N-интерфейсного.
-pub(super) async fn shared_reverse_recv_loop(
-    sock: Arc<UdpSocket>,
-    group_id: Vec<u8>,
-    own_identities: watch::Receiver<OwnIdentities>,
-    tx: mpsc::Sender<DiscoveryEvent>,
-) {
-    let mut buf = [0u8; 128];
-    loop {
-        let (n, src) = match sock.recv_from(&mut buf).await {
-            Ok(x) => x,
-            Err(e) => {
-                warn!(error=?e, "shared reverse recv failed");
-                continue;
-            }
-        };
-
-        let SocketAddr::V6(src_v6) = src else {
-            continue; // не v6 — игнорим
-        };
-
-        let sender_addr = *src_v6.ip();
-        let scope_id = src_v6.scope_id();
-        // Клонируем ЗНАЧЕНИЕ и сразу отпускаем `Ref` — тем же приёмом, что
-        // `announce_loop` берёт `*own_addr.borrow()` до await: держать guard
-        // watch-канала через `.await` ниже нельзя.
-        let identities = own_identities.borrow().clone();
-
-        if !is_link_neighbour_source(sender_addr)
-            || !identities
-                .iter()
-                .any(|(_, ifindex)| scope_matches_interface(sender_addr, scope_id, *ifindex))
-        {
-            trace!(
-                %sender_addr,
-                scope_id,
-                "drop: источник не сосед ни по одному из наших интерфейсов"
-            );
-            continue;
-        }
-
-        if identities.iter().any(|(addr, _)| *addr == sender_addr) {
-            let _ = tx
-                .send(DiscoveryEvent::SelfEcho { at: Instant::now() })
-                .await;
-            continue;
-        }
-
-        if n != PEERING_HASH_LEN {
-            trace!(received = n, expected = PEERING_HASH_LEN, %sender_addr, "drop: wrong size");
-            continue;
-        }
-
-        let addr_str = descope_link_local(&sender_addr.to_string());
-        let expected = peering_hash(&group_id, &addr_str);
-        if buf[..PEERING_HASH_LEN] != expected[..] {
-            trace!(%sender_addr, "drop: peering hash mismatch");
-            continue;
-        }
-
-        debug!(%sender_addr, scope_id, "shared reverse: peer alive");
-        let _ = tx
-            .send(DiscoveryEvent::PeerAlive {
-                addr: sender_addr,
-                scope_id,
-                at: Instant::now(),
-            })
-            .await;
-    }
-}
-
-/// Поднять общий unicast-сокет реверс-анонсов и приём на нём —
-/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`. Один экземпляр на ВСЕ принятые
-/// интерфейсы; `sock` возвращается отдельно, потому что supervisor'у он нужен
-/// и для отправки реверсов (та же схема, что [`DiscoveryHandle::sock`]).
-pub fn start_shared_reverse(
-    discovery_port: u16,
-    group_id: Vec<u8>,
-    own_identities: watch::Receiver<OwnIdentities>,
-    tx: mpsc::Sender<DiscoveryEvent>,
-) -> io::Result<(Arc<UdpSocket>, JoinHandle<()>)> {
-    let sock = Arc::new(build_unicast_socket(discovery_port)?);
-    let recv_task = tokio::spawn(shared_reverse_recv_loop(
-        Arc::clone(&sock),
-        group_id,
-        own_identities,
-        tx,
-    ));
-    Ok((sock, recv_task))
 }
 
 #[cfg(test)]
@@ -827,7 +822,7 @@ mod tests {
             discovery_port: base,
             announce_interval: Duration::from_secs(3600),
         };
-        let mut handle = match start(cfg, Arc::new(InterfaceLabel::probe("lo"))) {
+        let mut handle = match start(vec![cfg], Arc::new(InterfaceLabel::probe("lo"))) {
             Ok(h) => h,
             Err(e) => panic!("discovery не поднялся на lo: {e}"),
         };
@@ -864,9 +859,11 @@ mod tests {
             "получили {event:?}"
         );
 
-        handle.mcast_leg_task.abort();
+        handle.mcast_recv_task.abort();
         handle.unicast_recv_task.abort();
-        handle.address_task.abort();
+        for task in handle.announce_tasks.iter().chain(&handle.address_tasks) {
+            task.abort();
+        }
     }
 
     /// Что именно приёмник требует от токена — на настоящем UDP.
@@ -886,7 +883,11 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         let group_id = super::super::group::DEFAULT_GROUP_ID.to_vec();
         let (_index_tx, index_rx) = watch::channel(0u32);
-        let task = tokio::spawn(recv_loop(listener, group_id, addr_rx, index_rx, tx));
+        let own = vec![OwnInterface {
+            addr: addr_rx,
+            ifindex: index_rx,
+        }];
+        let task = tokio::spawn(recv_loop(listener, group_id, own, tx));
 
         // Токен нашего собственного адреса — то, что шлёт и анонс, и реверс.
         let loopback: Ipv6Addr = "::1".parse().unwrap();
@@ -918,80 +919,121 @@ mod tests {
         task.abort();
     }
 
-    /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: то же, что и
-    /// [`a_peering_token_is_accepted_only_when_it_names_its_own_sender`], но
-    /// для ОБЩЕГО приёма — валидация hash'а от `OwnIdentities` не зависит, и
-    /// это обязано остаться так при множестве из нескольких записей, а не
-    /// только при одной.
-    #[tokio::test]
-    async fn shared_reverse_accepts_a_token_that_names_its_own_sender() {
-        let listener = Arc::new(UdpSocket::bind("[::1]:0").await.expect("bind listener"));
-        let port = listener.local_addr().unwrap().port();
-        let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
-        let dest = format!("[::1]:{port}");
-
-        // Множество из ДВУХ записей — ни одна не совпадает с loopback-адресом
-        // по значению, но и не обязана: `scope_matches_interface` пропускает
-        // не-link-local источник независимо от ifindex (см. `group.rs`), а
-        // self-echo здесь не при чём — сверяем hash, а не адрес.
-        let identities: OwnIdentities = vec![
-            ("fe80::dead".parse().unwrap(), 7),
-            ("fe80::beef".parse().unwrap(), 9),
-        ];
-        let (_id_tx, id_rx) = watch::channel(identities);
-        let (tx, mut rx) = mpsc::channel(4);
-        let group_id = super::super::group::DEFAULT_GROUP_ID.to_vec();
-        let task = tokio::spawn(shared_reverse_recv_loop(listener, group_id, id_rx, tx));
-
-        let loopback: Ipv6Addr = "::1".parse().unwrap();
-        let mine = own_announce_token(super::super::group::DEFAULT_GROUP_ID, loopback);
-        sender.send_to(&mine, &dest).await.expect("send own token");
-        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await
-            .expect("токен собственного адреса обязан приниматься")
-            .expect("канал жив");
-        assert!(
-            matches!(event, DiscoveryEvent::PeerAlive { addr, .. } if addr == loopback),
-            "получили {event:?}"
-        );
-
-        let theirs = own_announce_token(
-            super::super::group::DEFAULT_GROUP_ID,
-            "fe80::2".parse().unwrap(),
-        );
-        sender
-            .send_to(&theirs, &dest)
-            .await
-            .expect("send peer token");
-        let outcome = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await;
-        assert!(
-            outcome.is_err(),
-            "токен адреса получателя обязан отбрасываться, получили {outcome:?}"
-        );
-        task.abort();
+    fn own_set(entries: &[(&str, u32)]) -> Vec<(Ipv6Addr, u32)> {
+        entries
+            .iter()
+            .map(|(addr, ifindex)| (addr.parse().unwrap(), *ifindex))
+            .collect()
     }
 
-    /// Self-echo на ОБЩЕМ приёме срабатывает по МНОЖЕСТВУ адресов — не
-    /// только по единственному, как у [`recv_loop`]. Без этого второе плечо
-    /// слышало бы своё собственное эхо как чужого пира.
+    /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: one receive socket serves every
+    /// adopted interface, so a link-local neighbour is ours when it arrived on
+    /// ANY of them — and still not ours when it arrived on none. The second
+    /// half is the old single-interface guarantee; without it the shared
+    /// socket would take in docker bridges and tunnels.
+    #[test]
+    fn a_neighbour_is_accepted_on_any_adopted_interface_and_on_no_other() {
+        let own = own_set(&[("fe80::a", 7), ("fe80::b", 9)]);
+        let peer: Ipv6Addr = "fe80::2".parse().unwrap();
+
+        assert_eq!(classify_arrival(peer, 7, own.clone()), Arrival::Neighbour);
+        assert_eq!(
+            classify_arrival(peer, 9, own.clone()),
+            Arrival::Neighbour,
+            "the second adopted interface is as much ours as the first"
+        );
+        assert_eq!(
+            classify_arrival(peer, 8, own.clone()),
+            Arrival::Foreign,
+            "a scope that is none of ours is a foreign segment"
+        );
+        assert_eq!(
+            classify_arrival("2001:db8::2".parse().unwrap(), 7, own),
+            Arrival::Foreign,
+            "a routable source is never a link neighbour"
+        );
+    }
+
+    /// Self-echo is per interface. Our address on its own interface is an
+    /// echo; the SAME address on another adopted interface (two NICs on one
+    /// LAN) is neither an echo nor a neighbour — as an echo it would keep a
+    /// dead interface's carrier alive, as a neighbour it would peer us with
+    /// ourselves.
+    #[test]
+    fn our_address_is_an_echo_only_on_the_interface_that_owns_it() {
+        let own = own_set(&[("fe80::a", 7), ("fe80::b", 9)]);
+
+        assert_eq!(
+            classify_arrival("fe80::a".parse().unwrap(), 7, own.clone()),
+            Arrival::SelfEcho
+        );
+        assert_eq!(
+            classify_arrival("fe80::b".parse().unwrap(), 9, own.clone()),
+            Arrival::SelfEcho,
+            "the echo of the second interface is recognised too"
+        );
+        assert_eq!(
+            classify_arrival("fe80::a".parse().unwrap(), 9, own.clone()),
+            Arrival::OwnAddressElsewhere
+        );
+        assert_eq!(
+            classify_arrival("fe80::a".parse().unwrap(), 8, own),
+            Arrival::Foreign,
+            "our address from a segment that is none of ours stays foreign"
+        );
+    }
+
+    /// Control arm: with ONE adopted interface the classification is exactly
+    /// the pre-multi gate — scope first, then our address.
+    #[test]
+    fn a_single_interface_keeps_the_old_gate() {
+        let own = own_set(&[("fe80::a", 7)]);
+        assert_eq!(
+            classify_arrival("fe80::a".parse().unwrap(), 7, own.clone()),
+            Arrival::SelfEcho
+        );
+        assert_eq!(
+            classify_arrival("fe80::2".parse().unwrap(), 7, own.clone()),
+            Arrival::Neighbour
+        );
+        assert_eq!(
+            classify_arrival("fe80::2".parse().unwrap(), 9, own.clone()),
+            Arrival::Foreign
+        );
+        assert_eq!(
+            classify_arrival("::1".parse().unwrap(), 0, own),
+            Arrival::Neighbour,
+            "loopback has no scope to check (two Min on one host)"
+        );
+    }
+
+    /// The loop really consults the whole set: a self-echo from the SECOND
+    /// entry is heard as `SelfEcho` over real UDP. Loopback stands in for a
+    /// link-local source, which a loopback bench cannot produce.
     #[tokio::test]
-    async fn shared_reverse_recognizes_self_echo_from_any_identity_in_the_set() {
+    async fn the_receive_loop_recognizes_self_echo_from_any_adopted_interface() {
         let listener = Arc::new(UdpSocket::bind("[::1]:0").await.expect("bind listener"));
         let port = listener.local_addr().unwrap().port();
         let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
         let dest = format!("[::1]:{port}");
 
-        // Loopback дважды: под разными именами он один и тот же адрес, но
-        // множество из двух записей проверяет, что поиск не тормозит на
-        // первом элементе, вернувшем `false`.
-        let identities: OwnIdentities = vec![
-            ("fe80::dead".parse().unwrap(), 7),
-            ("::1".parse().unwrap(), 0),
+        let (_a_tx, a_rx) = watch::channel("fe80::dead".parse::<Ipv6Addr>().unwrap());
+        let (_a_idx_tx, a_idx_rx) = watch::channel(7u32);
+        let (_b_tx, b_rx) = watch::channel(Ipv6Addr::LOCALHOST);
+        let (_b_idx_tx, b_idx_rx) = watch::channel(0u32);
+        let own = vec![
+            OwnInterface {
+                addr: a_rx,
+                ifindex: a_idx_rx,
+            },
+            OwnInterface {
+                addr: b_rx,
+                ifindex: b_idx_rx,
+            },
         ];
-        let (_id_tx, id_rx) = watch::channel(identities);
         let (tx, mut rx) = mpsc::channel(4);
         let group_id = super::super::group::DEFAULT_GROUP_ID.to_vec();
-        let task = tokio::spawn(shared_reverse_recv_loop(listener, group_id, id_rx, tx));
+        let task = tokio::spawn(recv_loop(listener, group_id, own, tx));
 
         // Длина не важна: self-echo проверяется раньше проверки размера.
         sender
