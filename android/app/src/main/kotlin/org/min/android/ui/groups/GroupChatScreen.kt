@@ -136,7 +136,14 @@ fun GroupChatScreen(
             title = groupName,
             onBack = onBack,
             right = {
-                IconButton(onClick = { menuOpen = true }) {
+                IconButton(
+                    onClick = {
+                        // `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: the blocklist is
+                        // empty after a restart; ask the node before it is read.
+                        nodeVm.loadGroupBlocklist(gid)
+                        menuOpen = true
+                    },
+                ) {
                     Icon(
                         Icons.Default.MoreVert,
                         contentDescription = stringResource(R.string.group_chat_menu),
@@ -178,9 +185,8 @@ fun GroupChatScreen(
                                 showBlockMember = true
                             },
                         )
-                        // Unblock пункт показываем только если кого-то блокировали
-                        // в этой сессии (groupBlocked[gid] непуст). Иначе скрываем —
-                        // пустой UI-list скучный.
+                        // Unblock is shown only when someone is blocked
+                        // (groupBlocked[gid] non-empty, hydrated on menu open).
                         if (!state.groupBlocked[gid].isNullOrEmpty()) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.group_chat_unblock_member)) },

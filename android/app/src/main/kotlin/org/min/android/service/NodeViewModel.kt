@@ -288,7 +288,8 @@ data class NodeUiState(
      * hex). Накапливается incrementально из `GroupMemberBlocked`/`Unblocked`
      * событий. UI окрашивает заблокированных в RemoveMember/AddMember-диалогах
      * и показывает chip-toast «X — заблокирован» при `BlockedReject`.
-     * Live-only; на старте процесса пустой (per-node-local F10 carry).
+     * Empty at process start; [NodeViewModel.loadGroupBlocklist] hydrates it
+     * from the node (`GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`).
      */
     val groupBlocked: Map<String, Set<String>> = emptyMap(),
     /**
@@ -882,6 +883,21 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("leaveGroup") {
             nodeApi.leaveGroup(groupIdHex)
+        }
+    }
+
+    /**
+     * `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: hydrate `state.groupBlocked[gid]` from
+     * the node, which keeps blocking across a restart while this map starts
+     * empty. The answer is one `GroupMemberBlocked(inserted = false)` per member
+     * blocked now, on the same ordered band as the live acks, so an unblock of
+     * a later command arrives after it and wins in [NodeStateReducer]. Called
+     * when the group menu opens: every reader of the map sits behind it.
+     */
+    fun loadGroupBlocklist(groupIdHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeRepository
+        viewModelScope.launchFfi("loadGroupBlocklist") {
+            nodeApi.requestGroupBlocklist(groupIdHex.lowercase())
         }
     }
 
@@ -1861,8 +1877,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             }
             is NodeEvent.GroupMemberBlocked -> {
                 // F10 S2: incremental update — add to blocked-set. Idempotent
-                // (Set semantics); Rust эмит `inserted=false` если уже был, мы
-                // в любом случае oversize-safe.
+                // (Set semantics). `inserted=false` is a repeat or a
+                // `loadGroupBlocklist` hydration: it is added all the same.
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
             is NodeEvent.GroupMemberUnblocked -> {

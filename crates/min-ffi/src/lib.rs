@@ -1950,7 +1950,9 @@ pub enum NodeEvent {
     },
     /// GROUP-FS F10 S1: ack после `block_group_member`. UI добавляет
     /// `member_dest_hash_hex` в локальный blocklist (incremental cache).
-    /// `inserted=false` ⇒ idempotent (был уже blocked); UI ignores.
+    /// `inserted=false` ⇒ state did not change here: an idempotent repeat or a
+    /// [`NodeApi::request_group_blocklist`] hydration. The UI adds the member
+    /// either way (Set semantics); ignoring it would lose the hydration.
     GroupMemberBlocked {
         group_id_hex: String,
         member_dest_hash_hex: String,
@@ -4723,6 +4725,22 @@ impl NodeApi {
             dests.push(parse_dest_hash(h)?);
         }
         self.dispatch_command(CoreCommand::RequestGroupRoles { group_id, dests })
+            .await
+    }
+
+    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: ask the node for the members blocked
+    /// in a group right now, to hydrate the UI blocklist after a restart.
+    ///
+    /// Fire-and-forget: the answer is one [`NodeEvent::GroupMemberBlocked`]
+    /// with `inserted = false` per blocked member, on the same reliable band as
+    /// the live acks. The node emits it in command order, so a
+    /// `GroupMemberUnblocked` of a later command always arrives after the
+    /// snapshot and wins in a Set-reducer. Unknown group ⇒ no events. See
+    /// `NodeCommand::RequestGroupBlocklist`.
+    pub async fn request_group_blocklist(&self, group_id_hex: String) -> Result<(), FfiError> {
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
+        self.dispatch_command(CoreCommand::RequestGroupBlocklist { group_id })
             .await
     }
 

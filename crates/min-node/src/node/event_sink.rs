@@ -610,9 +610,10 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::GroupKicked { .. } => (Band::Reliable, "GroupKicked"),
         NodeEvent::GroupMemberBlockedReject { .. } => (Band::Reliable, "GroupMemberBlockedReject"),
         // Reliable — дельта меняет ЗЕРКАЛО состава группы у потребителя,
-        // а переспросить состав ему негде: снимка наружу нет ни у состава
-        // (`refreshGroups` перечитывает локальный store, не узел), ни у
-        // blocklist'а (`GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`, `events.rs:406`).
+        // а переспросить состав ему негде: снимка наружу нет у состава
+        // (`refreshGroups` перечитывает локальный store, не узел). Снимок
+        // blocklist'а есть (`RequestGroupBlocklist`), но он только добавляет:
+        // пропущенное `GroupMemberUnblocked` им не исправить.
         // Поимённый перечень и его проверка — `every_group_mirror_delta_is_reliable`.
         NodeEvent::GroupCreated { .. } => (Band::Reliable, "GroupCreated"),
         NodeEvent::GroupMemberAdded { .. } => (Band::Reliable, "GroupMemberAdded"),
@@ -860,8 +861,9 @@ mod tests {
     /// существует вовсе. У roster'ов он есть (`min-ffi/src/lib.rs:2782`
     /// `roster_members`), поэтому `RosterMemberLeft`/`RosterMemberRemoved`
     /// сюда НЕ входят: они лишь тик «перечитай», а авторитет за
-    /// перечитыванием. Про blocklist то же сказано в `events.rs:406-411`
-    /// (`GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`). `GroupMemberLeft` и
+    /// перечитыванием. У blocklist'а снимок есть, но он только добавляет, и
+    /// пропущенное снятие блокировки не исправляет — причина рядом с полосой
+    /// в `event_band`. `GroupMemberLeft` и
     /// `GroupCommitApplied` тоже не входят — на стороне потребителя они
     /// только строчка в лог (`NodeViewModel.kt:1671`, `:1611`), зеркала не
     /// трогают.

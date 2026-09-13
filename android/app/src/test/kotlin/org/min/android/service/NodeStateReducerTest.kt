@@ -104,6 +104,40 @@ class NodeStateReducerTest {
         assertNull(unblocked.groupBlocked[GID])
     }
 
+    /**
+     * `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: after a restart the map is empty and
+     * `loadGroupBlocklist` answers with `inserted = false` events. The reducer
+     * must add them: the old FFI doc said "UI ignores" `inserted = false`, and a
+     * reducer following it would leave the "Unblock" item hidden for good.
+     */
+    @Test
+    fun blocklist_hydration_fills_the_empty_map_after_a_restart() {
+        val hydrated = NodeStateReducer.reduce(
+            NodeUiState(),
+            NodeEvent.GroupMemberBlocked(GID, MEMBER, false),
+            NOW,
+        )
+        assertEquals(setOf(MEMBER), hydrated.groupBlocked[GID])
+    }
+
+    /**
+     * The node emits the snapshot in command order, so a later unblock arrives
+     * after it. Replayed in that order the unblock wins, and a hydration of a
+     * member already blocked in this session does not duplicate or drop it.
+     */
+    @Test
+    fun a_later_unblock_wins_over_the_blocklist_hydration() {
+        val other = "0badf00d"
+        val events = listOf(
+            NodeEvent.GroupMemberBlocked(GID, other, true),
+            NodeEvent.GroupMemberBlocked(GID, MEMBER, false),
+            NodeEvent.GroupMemberBlocked(GID, other, false),
+            NodeEvent.GroupMemberUnblocked(GID, MEMBER, true),
+        )
+        val end = events.fold(NodeUiState()) { st, ev -> NodeStateReducer.reduce(st, ev, NOW) }
+        assertEquals(setOf(other), end.groupBlocked[GID])
+    }
+
     @Test
     fun unhandled_event_returns_state_unchanged() {
         val start = NodeUiState(peers = setOf(PEER))

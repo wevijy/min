@@ -429,11 +429,12 @@ pub enum NodeEvent {
         open: bool,
     },
     /// GROUP-FS F10 S1: ack-эмит после успешного `BlockGroupMember`.
-    /// UI добавляет dest_hash в local blocklist. Наполняется он ТОЛЬКО
-    /// инкрементально из этого потока: снимка наружу нет, поэтому после
-    /// рестарта приложения список пуст, а Rust продолжает блокировать —
-    /// дефект `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`.
-    /// `inserted=false` ⇒ idempotent (был уже blocked); UI ignores.
+    /// UI добавляет dest_hash в local blocklist. После рестарта приложения
+    /// список пуст; гидрирует его [`NodeCommand::RequestGroupBlocklist`]
+    /// (FFI `request_group_blocklist`, `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`),
+    /// отвечая этим же событием.
+    /// `inserted=false` ⇒ состояние здесь не менялось: idempotent-повтор или
+    /// гидрация. UI добавляет адрес в обоих случаях (Set-семантика).
     GroupMemberBlocked {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
