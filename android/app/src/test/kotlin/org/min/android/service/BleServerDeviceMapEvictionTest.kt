@@ -13,8 +13,8 @@ import uniffi.min_ffi.BleEphemeralSignature
  * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE` — **ЗАМЕР
  * `UNCONFIRMED`-половины, НЕ одобрение.**
  *
- * ⚠️ Замер ниже сделан ДО фикса `SEC-BLE-SYMMETRIC-AUTH` (числа — в
- * `hand-l-ble-auth.md` §Шаг 1, рамка HEAD `099252a`, неизменны). Сам файл
+ * ⚠️ Замер ниже сделан ДО фикса `SEC-BLE-SYMMETRIC-AUTH` (5 из 5 линков
+ * атакующего вытесняли запись настоящего пира, рамка HEAD `099252a`). Сам файл
  * зовёт ЖИВОЙ `BleChallengeStateMachine` через `peripheralOnChallenge`, а
  * не замороженную копию, поэтому первый тест ниже проверяет ОДИН раунд —
  * контракт, который фикс этого же коммита упразднил (регистрация теперь
@@ -103,7 +103,7 @@ class BleServerDeviceMapEvictionTest {
     @Ignore(
         "До-фиксовый сценарий: peripheralOnChallenge больше не ведёт к " +
             "Authed за один раунд (SEC-BLE-SYMMETRIC-AUTH). Числа этого " +
-            "замера — в hand-l-ble-auth.md §Шаг 1. После-фиксовая версия " +
+            "замера: вытеснение на 5 из 5 линков атакующего. После-фиксовая версия " +
             "той же сцены — BleSymmetricAuthTest.symmetricAuthClosesTheEvictionForAKnownPeer.",
     )
     @Test

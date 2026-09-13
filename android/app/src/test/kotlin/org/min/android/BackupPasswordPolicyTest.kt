@@ -47,7 +47,7 @@ class BackupPasswordPolicyTest {
 
     /**
      * `BACKUP-PASS-NO-DICTIONARY-CHECK` — посылка строки закреплена замером, а
-     * её ИМЕННОЙ пример из леджера опровергнут.
+     * её ИМЕННОЙ пример из строки бэклога опровергнут.
      *
      * Отсутствие словарной проверки подтверждается положительно: словарное
      * слово с суффиксом длиной ≥12 проходит. А вот «Пароль123!», которым
@@ -63,7 +63,7 @@ class BackupPasswordPolicyTest {
      */
     @Test
     fun there_is_no_dictionary_check() {
-        assertEquals("замер длины примера из леджера", 10, "Пароль123!".length)
+        assertEquals("замер длины примера из бэклога", 10, "Пароль123!".length)
         assertFalse(
             "«Пароль123!» отвергается ДЛИНОЙ (10 < ${BackupPasswordPolicy.MIN_LEN}), не словарём",
             BackupPasswordPolicy.isValid("Пароль123!"),
