@@ -152,6 +152,13 @@ struct SimNetInner {
     /// P1: состояние радио каждого узла (очередь, занятость, приёмы).
     /// Пусто, пока среда выключена.
     radios: HashMap<NodeId, RadioState>,
+    /// `SYNC-IDENTIFY-RETRY`: тестовый хук — дропнуть РОВНО ОДИН, первый по
+    /// счёту, пакет с этим `ctx`; после срабатывания сбрасывается в `None`.
+    /// Нужен, чтобы контрфактом смоделировать точечную потерю LINKIDENTIFY
+    /// без общей потери канала (`Scenario`/`LinkModel.loss` бьёт по всем
+    /// пакетам сразу и не даёт различить «потеряли identify» от «потеряли
+    /// что угодно»). `None` — хук выключен, обычный прогон.
+    drop_first_ctx: Option<PktCtx>,
 }
 
 impl SimNetInner {
@@ -196,8 +203,19 @@ impl SimNet {
                 trace: None,
                 medium: None,
                 radios: HashMap::new(),
+                drop_first_ctx: None,
             })),
         }
+    }
+
+    /// `SYNC-IDENTIFY-RETRY` тестовый хук: дропнуть первый попавшийся пакет с
+    /// заданным `ctx`, остальные (включая последующие с тем же `ctx`)
+    /// пропустить как обычно. Однократный — второй вызов взводит хук заново.
+    pub fn drop_first_pkt_with_ctx(&self, ctx: PktCtx) {
+        self.inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .drop_first_ctx = Some(ctx);
     }
 
     /// `ANNOUNCE-CAP-BANDWIDTH`: самая УЗКАЯ полоса среди рёбер узла, бит/с.
@@ -730,6 +748,12 @@ impl SimNet {
             drop_with(inner, PktOutcome::MtuDrop);
             return;
         }
+        // `SYNC-IDENTIFY-RETRY`: точечный дроп, не завязанный на `LinkModel.loss`.
+        if meta.ctx.is_some() && inner.drop_first_ctx == meta.ctx {
+            inner.drop_first_ctx = None;
+            drop_with(inner, PktOutcome::Loss);
+            return;
+        }
         let loss_p = link.loss.packet_loss_p(len);
         if inner.rng.gen_bool(loss_p.clamp(0.0, 1.0)) {
             drop_with(inner, PktOutcome::Loss);
@@ -828,8 +852,13 @@ impl SimNet {
                 });
                 return;
             }
+            // `SYNC-IDENTIFY-RETRY`: точечный дроп, не завязанный на `LinkModel.loss`.
+            let injected_drop = meta.ctx.is_some() && inner.drop_first_ctx == meta.ctx;
+            if injected_drop {
+                inner.drop_first_ctx = None;
+            }
             let loss_p = link.loss.packet_loss_p(bytes.len());
-            let drop_pkt = inner.rng.gen_bool(loss_p.clamp(0.0, 1.0));
+            let drop_pkt = injected_drop || inner.rng.gen_bool(loss_p.clamp(0.0, 1.0));
             if drop_pkt {
                 inner.report.lost += 1;
                 inner.emit_trace(TraceEvent::Pkt {
