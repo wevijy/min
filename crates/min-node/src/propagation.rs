@@ -824,8 +824,8 @@ pub fn ingest_propagation_envelope(
 /// оставлена как единственный consumer byte-exact порта `crate::stamp`
 /// (cross-tested против golden из настоящего python-LXMF) — удалять её
 /// вместе с этим покрытием не за что, но **строить на ней планы нельзя**:
-/// посылка `plans/meta-spam-defense-design.md` §M1 («главный готовый рычаг»)
-/// именно поэтому ложна (`PKT-F10`).
+/// the anti-spam premise that broadcast stamp-PoW can reuse this function
+/// («главный готовый рычаг») is false for exactly that reason (`PKT-F10`).
 pub fn ingest_propagation_batch(
     store: &Store,
     messages: &[Vec<u8>],

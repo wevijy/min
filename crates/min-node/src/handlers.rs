@@ -421,7 +421,7 @@ fn spool_row_allowance(record_bytes: usize) -> i64 {
 /// opportunistic direct-LXMF (`handle_incoming_data`, inline image/files) И
 /// Resource-over-Link крупных вложений (`ingest_link_lxmf` — follow-up закрыт,
 /// `me`/toggle протянуты в сигнатуру). `SpoolRecord` v2 несёт вложение ⇒ drain
-/// восстановит. См. `plans/sealed-inbound-spool.md`.
+/// восстановит. См. `crate::spool` (module doc).
 fn spool_locked_inbound(
     store: &min_store::Store,
     insert_err: &min_store::StoreError,

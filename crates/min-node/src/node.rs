@@ -572,8 +572,8 @@ const SECURE_FLUSH_TICK_MS: u64 = 250;
 /// разброса (`ble_sparse` r=30 доставка 0.080 → 0.090 при перекрывающихся
 /// диапазонах; в 1-1 сцене двинулся только худший seed, p50 15 с → 1.8 с), а
 /// цена — plaintext-тела в НЕограниченной RAM-карте вдвое дольше. Настоящее
-/// лечение лежит в размере бандла (решение 5, `plans/announce-redesign.md` §10),
-/// а не в этом пороге.
+/// лечение лежит в размере бандла (bundle split into verify/prekey parts,
+/// `SIM-FIND-13-S4`), а не в этом пороге.
 const SECURE_SEND_ESTABLISH_TTL: Duration = Duration::from_secs(30);
 
 /// `PKT-F12-mtu-policy`: единственная формулировка отказа «тело не влезет и в
@@ -3498,8 +3498,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // (0.3% → 0.6%). На churn-сценах при том же интервале p95 сдвинулся с 89 с
     // до 85 с (churn_cold) и не сдвинулся вовсе на churn_direct/ring5:
     // возвращение пира чинит durable-очередь MSGR-DELIVERY, а не визитка.
-    // Подробности и цена ошибки в методике — `plans/announce-redesign.md`
-    // «Итог A6».
     let mut announce_tick = tokio::time::interval(self_announce_interval);
 
     let mut watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
@@ -9278,8 +9276,8 @@ async fn initiate_ratchet_link<T: Transport>(
 /// отправка Resource'а, а запрос и ожидание ответа.
 ///
 /// Классический Link здесь достаточен и курицы-с-яйцом не создаёт: он держится
-/// на X25519+Ed25519, ML-DSA на этом пути не нужен (`plans/announce-redesign.md`
-/// §6.3). Именно поэтому бандл можно тянуть у пира, о котором известны ТОЛЬКО
+/// на X25519+Ed25519, ML-DSA на этом пути не нужен.
+/// Именно поэтому бандл можно тянуть у пира, о котором известны ТОЛЬКО
 /// core-ключи.
 /// `BUNDLE-B-LAZY-PULL`: доказательство, что намерение по этому пиру уже
 /// записано в Store. Сконструировать его умеет только [`note_prekey_intent`],
@@ -9441,7 +9439,7 @@ impl SecureEstablishStart {
 /// Ed25519, а identity-binding handshake'а сверяется именно с ним
 /// (`ratchet_session::check_identity_binding`) — то есть без этого гейта первый
 /// контакт уводился бы к самозванцу. Ровно та дыра, через которую взломали
-/// Bridgefy (`plans/announce-redesign.md` §5); закрывает её подтяжка бандла,
+/// Bridgefy; закрывает её подтяжка бандла,
 /// поэтому она здесь не оптимизация, а предусловие.
 ///
 /// Решение принимается по АДРЕСУ (`pq_readiness`), а не по переданной

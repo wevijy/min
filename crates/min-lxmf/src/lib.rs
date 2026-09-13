@@ -20,8 +20,8 @@
 //! отрезается — см. [`signed_payload`] (PKT-F11).
 //!
 //! Ширина `destination_hash`/`source_hash` у Min — [`DESTINATION_LEN`] (24),
-//! а не 16 как в RNS/LXMF (осознанное расхождение, `plans/announce-redesign.md`
-//! §4/§9). Байтовая семантика payload'а от этого не зависит и сверяется с
+//! а не 16 как в RNS/LXMF (осознанное расхождение, see `min_identity::ADDRESS_LEN`).
+//! Байтовая семантика payload'а от этого не зависит и сверяется с
 //! реальным python-LXMF (`tests/interop/lxmf_message_stamp_vectors.json`).
 
 use min_identity::ADDRESS_LEN;

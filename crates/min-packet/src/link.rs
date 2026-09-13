@@ -1,6 +1,6 @@
 //! Link layer packets: `LINK_REQUEST` (initiator → responder) и `LINK_PROOF` /
 //! `LRPROOF` (responder → initiator). Подробный wire-format и crypto-derivation
-//! — см. `plans/step-3.md` (раздел 3b).
+//! — см. `docs/rns-diff/link.md`.
 //!
 //! Reference: `python-rns/RNS/Link.py` (читается как описание формата).
 

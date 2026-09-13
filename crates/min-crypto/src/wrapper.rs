@@ -1,6 +1,6 @@
 //! C-S1a (wire-revision): external wrapper для Token (anti-downgrade, future-proof).
 //!
-//! Wire-layout (см. `plans/long-investment-design.md` §C C2, decision
+//! Wire-layout (decision
 //! 2026-05-24 «лучше для безопасности и функционала, не учитывая время»):
 //!
 //! ```text
@@ -36,9 +36,8 @@ pub const WRAPPER_VERSION_V1: u8 = 0x01;
 
 /// Битовые маски `flags`-байта. Резерв на будущие опции.
 pub mod flags {
-    /// Зарезервировано для B-S3: identity-stamp в body wrapper'а (см.
-    /// `plans/long-investment-design.md` §B B Q5 — упаковка stamp на wire
-    /// делегирована external-wrapper-flag после C1 clean-break).
+    /// Зарезервировано для B-S3: identity-stamp в body wrapper'а (упаковка
+    /// stamp на wire делегирована external-wrapper-flag после C1 clean-break).
     pub const F_HAS_IDENTITY_STAMP: u8 = 0b0000_0001;
     /// A-S1 (RATCHET-1): полезная нагрузка — сериализованный MLS
     /// `PrivateMessage` (см. `min-ratchet`). Outer Token шифрует на link-key,

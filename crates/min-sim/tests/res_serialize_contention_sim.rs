@@ -190,7 +190,7 @@ fn dump_full_causal_order_diagnostic() {
 /// идентичной сцене. Ожидаемый (и найденный) результат — числа НЕ
 /// расходятся: см. doc файла, почему это правильный отрицательный результат,
 /// а не сломанный рычаг. Вердикт «какой режим лучше» здесь не выносится —
-/// решение за пользователем (`CONTINUITY.md`, `RES-OUTGOING-NOT-SERIALIZED`).
+/// решение за пользователем (`RES-OUTGOING-NOT-SERIALIZED`).
 #[test]
 fn measure_serialize_outgoing_head_of_line_cost() {
     let parallel = run_mode(false);

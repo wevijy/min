@@ -6,7 +6,7 @@
 //! **публичным** ключом собственной identity (`identity_crypto::encrypt` —
 //! seal-to-self, секрета для записи не нужно) и кладём raw-байты в
 //! `Store::spool_append`. На foreground (DEK есть) `drain` расшифровывает
-//! приватным ключом и переносит в inbox. См. `plans/sealed-inbound-spool.md`.
+//! приватным ключом и переносит в inbox.
 //!
 //! Формат (versioned, length-prefixed; локальный, НЕ wire ⇒ без golden-cross):
 //! ```text

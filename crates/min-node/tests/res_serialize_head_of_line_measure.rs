@@ -176,7 +176,7 @@ fn run(serialize: bool) -> Outcome {
 /// `RES-OUTGOING-NOT-SERIALIZED` измерение само: цена head-of-line
 /// blocking для маленькой передачи, вставшей в очередь позади большой на
 /// ОДНОМ Link'е. Вердикт не выносится — числа для решения пользователя
-/// (`CONTINUITY.md`, `RES-OUTGOING-NOT-SERIALIZED`).
+/// (`RES-OUTGOING-NOT-SERIALIZED`).
 #[test]
 fn measure_small_send_queued_behind_large_send() {
     let parallel = run(false);

@@ -1,8 +1,7 @@
 //! `PREKEY-ROTATION` S1: собственный офлайн-ключевой материал перестаёт
 //! выводиться из identity-seed'а.
 //!
-//! Разбор и решения — `plans/prekey-rotation.md`. Оттуда, дословно, рамка,
-//! которой этот модуль обязан соответствовать:
+//! Design decisions (decided 2026-08-06) this module must conform to:
 //!
 //! 1. **`T = 7 дней`, grace `G = 14 дней`** ([`PREKEY_ROTATION_PERIOD_SECS`],
 //!    [`PREKEY_GRACE_SECS`]).
@@ -46,7 +45,7 @@
 //! Ключ, выведенный из identity-seed'а, остаётся **открывающим** и перестаёт
 //! быть **объявляемым**. Он ничего не стоит (выводится, а не хранится), и его
 //! сохранение делает переход бесплатным для почты, уже лежащей на ноде. Тот же
-//! паттерн, что «AES-128 — decrypt-only fallback» в `AGENTS.md`.
+//! паттерн, что «AES-128 — decrypt-only fallback» в `min_crypto::token`.
 //!
 //! ## Sans-io
 //!

@@ -1,5 +1,5 @@
-//! GROUP-ROLES S1 — ролевая модель прав группы/канала (Path 2 дизайн,
-//! `plans/group-roles-permissions.md`).
+//! GROUP-ROLES S1 — ролевая модель прав группы/канала (Path 2: roles travel
+//! as signed admin meta-LXMF, not as an MLS extension, so no epoch churn).
 //!
 //! Чистая политика авторизации: [`Role`], [`Action`], [`can`]. Носитель ролей —
 //! per-group [`RoleTable`] в group-entry blob V4 (codec в `group_session.rs`);

@@ -17,7 +17,6 @@
 --
 -- `previous_membership` — 0=fresh-join (никогда не был в группе),
 -- 1=ушёл/исключили (нужна rejoin-метка в UI при следующем Welcome).
--- См. plans/group-fs-mls.md §UX.
 CREATE TABLE IF NOT EXISTS mls_groups (
     group_id            BLOB    PRIMARY KEY,
     credential_pk       BLOB    NOT NULL,

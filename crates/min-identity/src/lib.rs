@@ -46,7 +46,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 ///
 /// **Не путать с [`TRUNCATED_HASH_LEN`]**: та обозначает RNS
 /// `Identity.truncated_hash` и остаётся 16-байтовой.
-/// Проект: `plans/announce-redesign.md`, §4 и §9 (A1).
+/// Slice `ANNOUNCE-A1`.
 pub const ADDRESS_LEN: usize = 24;
 
 /// Длина RNS `Identity.truncated_hash` — 16 байт (128 бит).

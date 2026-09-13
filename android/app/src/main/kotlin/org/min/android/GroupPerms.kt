@@ -1,8 +1,8 @@
 package org.min.android
 
 /**
- * GROUP-ROLES S7: чистая UI-сторона матрицы прав (`plans/group-roles-permissions.md`
- * §3). Решает ТОЛЬКО какие affordances показать — авторитетная проверка
+ * GROUP-ROLES S7: чистая UI-сторона матрицы прав.
+ * Решает ТОЛЬКО какие affordances показать — авторитетная проверка
  * остаётся в Rust `roles::can` + `apply_role_change` (fail-closed). Поэтому
  * лёгкая over-permissiveness здесь безопасна: запрещённое действие Rust
  * молча отклонит (no event), UI просто не должен предлагать заведомо

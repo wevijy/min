@@ -36,7 +36,7 @@
 # которая идёт: TTL считается от последнего пришедшего байта, а не от начала.
 # Причины прежних 4 попыток: запрос бандла (26 Б) и advertisement Resource'а
 # были одноразовыми, а стена TTL 30 с рубила живую передачу на ~34%
-# собранности. Разбор — plans/announce-redesign.md §«SIM-FIND-13 S3».
+# собранности (`SIM-FIND-13-S3`).
 # Sweep: --set link.p_frag=0.005…0.05 --set link.frag_payload=180
 #        (frag_payload ОБЯЗАТЕЛЕН вместе с p_frag) × --set seed=9,10,11.
 schema_version = 1

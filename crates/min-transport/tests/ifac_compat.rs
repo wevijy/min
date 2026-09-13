@@ -7,7 +7,7 @@
 //! **C-S4 (2026-05-24, design-doc §CC-1): legacy-regression.** Тесты
 //! сохраняются как доказательство, что байт-точная RNS-совместимость когда-то
 //! была реализована корректно. Новый код Min'а НЕ держим byte-exact против
-//! python-rns: clean break зафиксирован в `plans/long-investment-design.md`
+//! python-rns: clean break is recorded as decision
 //! CC-1; будущая bridge к чужим mesh-протоколам решается отдельно.
 
 use min_identity::PrivateIdentity;

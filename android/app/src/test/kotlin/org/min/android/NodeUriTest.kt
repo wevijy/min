@@ -6,8 +6,8 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * NET-RENDEZVOUS: парсер ссылки на узел `min://node?…` по
- * `plans/net-rendezvous.md` §3.8. Чистая логика — plain JVM, без Android.
+ * NET-RENDEZVOUS: парсер ссылки на узел `min://node?…` ([NodeUri]).
+ * Чистая логика — plain JVM, без Android.
  *
  * Главное, что здесь проверяется и чего НЕТ у соседних двух парсеров:
  * **дубль любого ключа отвергает ссылку целиком** (§3.8.4 п.2). Без этого

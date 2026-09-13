@@ -810,8 +810,7 @@ impl PropagationConfig {
 
 /// Per-interface настройки. Сейчас только зарезервированное `mode = "full"`.
 /// Полный `MODE_*` (Access Point / Roaming / Boundary / Gateway / Point-to-Point)
-/// отложен до Шага 6 — см. memory `project_mode_star_deferred.md` и
-/// `plans/reticulum-gap-analysis.md` §6.4.
+/// отложен до Шага 6 — see `docs/rns-diff/transport-routing.md` (`MODE_*`, G10).
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceConfig {

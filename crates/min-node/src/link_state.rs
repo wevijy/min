@@ -530,7 +530,7 @@ impl LinkRegistry {
 /// SEC-11: type-enforced 256 — Link session key всегда 64 байта (X25519+HKDF).
 /// C-S1b (provisional, scope=2 non-Resource Link-data): payload обёрнут
 /// `WireToken::wrap` (external wrapper, anti-downgrade, см.
-/// `plans/long-investment-design.md` §C C2).
+/// `min_crypto::wrapper`).
 /// `Result` сохранён сурджично для совместимости call-сайтов; ветка `Err`
 /// недостижима по конструкции `&[u8; 64]`.
 pub fn build_keepalive_packet(

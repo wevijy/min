@@ -147,7 +147,6 @@ pub(crate) const MIN_AVATAR_KEY: &str = "min:avatar";
 /// single-конвертом, `LINK_MDU` под Link'ом), а не круглые числа и не
 /// фрагмент BLE — величина фрагмента в момент набивки не известна в
 /// принципе (набивка end-to-end, фрагментация по-хоповая).
-/// Разбор — `plans/media-and-compression.md` §2.3.
 ///
 /// Ключ существующий `fields[0xFD]`, а не новый конверт: `decode_min_fields`
 /// пропускает незнакомые ключи по байтовому span'у, поэтому сборка без
@@ -318,7 +317,7 @@ pub(crate) const MIN_MLS_LEFT_KEY: &str = "min:mls_left";
 pub(crate) const MIN_MLS_KICKED_KEY: &str = "min:mls_kicked";
 
 /// GROUP-ROLES S2 (Min-extension): signed admin-действие смены роли участника.
-/// Носитель Path 2 (`plans/group-roles-permissions.md` §4-5). Форма —
+/// Носитель Path 2 (signed meta-LXMF, not an MLS commit). Форма —
 /// msgpack `array[bin group_id, bin target_dest_hash(24), uint new_role]`
 /// (зеркало `min:mls_welcome_relay` array-pair). `new_role` едет СЫРЫМ
 /// `u8` (wire-байт `Role::to_u8`: Owner=0/Admin=1/Member=2); этот слой не

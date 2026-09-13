@@ -3681,7 +3681,7 @@ impl GroupRegistry {
     /// **F9 tombstone-семантика**: row сохраняется (НЕ удаляется), чтобы
     /// при повторном Welcome для того же `group_id` (rejoin) UI мог
     /// различить «вы снова в группе X» vs «вы вступили в новую группу X»
-    /// (см. `mls_groups.previous_membership` doc + plans/group-fs-mls.md F9).
+    /// (см. `mls_groups.previous_membership` doc).
     /// Blob zerorized'ится (`&[]`) — старый MLS-snapshot после leave
     /// бесполезен для дальнейших операций, а forward-secrecy для leaver'а
     /// не страдает (оставшиеся продвинут epoch без него).

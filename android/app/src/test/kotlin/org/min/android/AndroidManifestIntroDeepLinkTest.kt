@@ -8,7 +8,7 @@ import org.junit.Test
 /**
  * ONBOARD-1: `min://intro` — единственная из четырёх схем (`contact`/`intro`/
  * `invite`/`node`), у которой в манифесте теперь есть `<data>`. Решение
- * автора 2026-09-10 (ledger `CONTINUITY.md` §Open backlog, `ONBOARD-1`):
+ * автора 2026-09-10 (`ONBOARD-1`):
  * тап по визитке-ссылке должен открывать приложение — до этого все четыре
  * схемы были paste-only.
  *

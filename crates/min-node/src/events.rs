@@ -611,7 +611,7 @@ pub enum NodeCommand {
     /// только при locked-DEK (фон), к этому моменту Android уже передал
     /// значение. Перехватывается в `node_loop` (мутирует loop-local
     /// `background_delivery`), НЕ в `handle_command`. См.
-    /// `plans/sealed-inbound-spool.md` (M3).
+    /// `crate::spool` (module doc).
     SetBackgroundDelivery { enabled: bool },
     /// MSGR-DELIVERY (SIM-FIND-8): зеркало [`Self::SetBackgroundDelivery`] для
     /// ИСХОДЯЩИХ. `true` ⇒ delivery-тик досылает очередь и при свёрнутом

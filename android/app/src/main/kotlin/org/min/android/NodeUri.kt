@@ -4,8 +4,7 @@ import java.net.URI
 import java.net.URLDecoder
 
 /**
- * NET-RENDEZVOUS: парсер ссылки на узел, утверждённой в
- * `plans/net-rendezvous.md` §3.8.
+ * NET-RENDEZVOUS: парсер ссылки на узел (approved format):
  *
  *     min://node?h=<host>&p=<port>&w=<профиль>&k=<pin-hex64>&s=<sni>&id=<hex>&n=<метка>
  *

@@ -3,12 +3,8 @@
 //!
 //! Слайсы: **S1 `fragment`** (codec, byte-exact golden) → S2
 //! `BleTransportHandle`+`Iface::Ble`+`MockBleTransport` → S3 FFI-шов.
-//! Лиценз-граница / GATT-константы → memory `project_ble_reference_license`,
-//! `docs/archive/ble-transport-design.md`. Документ **в архиве**: он design-record
-//! реализованного Шага 6, а не текущая архитектура, и живой статус (в том числе
-//! открытая дыра аутентификации) ведётся во внутреннем трекере задач. Прежняя
-//! редакция звала тот же файл путём без `archive/`; такого пути в дереве нет
-//! с переезда в архив — проверяется `ls` по обоим вариантам.
+//! License boundary: the AGPL-3.0 `torlando-tech/columba` is read for ideas
+//! only, never ported. GATT UUIDs live on the Android side (`BleRadioManager.kt`).
 
 pub mod fragment;
 /// `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: мок-пара — тест-инструмент, а не часть

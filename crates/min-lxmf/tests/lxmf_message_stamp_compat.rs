@@ -12,7 +12,7 @@
 //! payload'а (`payload[4]`, `LXMF/LXMessage.py:743-753`).
 //!
 //! Ширина адресов у Min — 24 байта против 16 у LXMF (осознанное расхождение,
-//! `plans/announce-redesign.md` §4), поэтому golden-wire целиком нашему
+//! see `min_identity::ADDRESS_LEN`), поэтому golden-wire целиком нашему
 //! `parse` не скормить. Сверяется то, что от ширины адреса НЕ зависит:
 //! байтовая семантика payload'а. Порядок narrow→wide:
 //!   1. `signed_payload` на РЕАЛЬНОМ LXMF-payload'е == `msgpack.packb(p[:4])`;

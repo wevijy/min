@@ -1,7 +1,7 @@
 //! `PREKEY-ROTATION` S1: приёмка ротации офлайн-пре-ключей.
 //!
-//! Критерий взят из `plans/prekey-rotation.md` §0 — того раздела, который
-//! **переопределяет** §5 S6. Прежний критерий («рука `without_meeting_over_air`
+//! The criterion follows the 2026-08-06 decisions listed in the module doc of
+//! `min_ratchet::prekey_rotation`. Прежний критерий («рука `without_meeting_over_air`
 //! 0.000 → 1.000») относился к варианту «отдавать SPK ноде», отменённому
 //! решением 3, и гейтом быть не может. Действующий критерий мерит ровно то,
 //! что делается:

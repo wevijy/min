@@ -1,6 +1,6 @@
 //! NonceCache — in-memory защита от replay-атак на decrypt-путь.
 //!
-//! Реализует C-S3 из `plans/long-investment-design.md` (SEC-8). Ключ — 32-байт
+//! Реализует C-S3 (SEC-8). Ключ — 32-байт
 //! HMAC-tag inner Token'а (последние 32B `iv ‖ ct ‖ hmac`): уникален per
 //! `(key, plaintext, iv)`, повторение байтов означает captured-replay.
 //!
