@@ -30,6 +30,7 @@ pub mod owner_binding;
 pub mod pq_bundle;
 pub mod pqxdh;
 pub mod prekey_rotation;
+pub mod role_cert;
 
 mod state;
 
@@ -138,6 +139,21 @@ pub enum RatchetError {
     /// bytes, so such a leaf would read as whoever's key it claims.
     #[error("leaf credential is not its signature key")]
     CredentialNotSignatureKey,
+    /// A role certificate payload is not a v1 certificate of the exact
+    /// length, or carries a role or timestamp a certificate cannot hold.
+    #[error("malformed role certificate: {0}")]
+    MalformedRoleCert(&'static str),
+    /// A role certificate is not signed by the owner binding's key for this
+    /// group and this leaf key.
+    #[error("role certificate does not verify")]
+    InvalidRoleCert,
+    /// Only the owner the binding names signs role certificates.
+    #[error("not the owner named by the owner binding")]
+    NotGroupOwner,
+    /// Design R7b: a leaf of an owned group carries an extension other than
+    /// a role certificate.
+    #[error("leaf carries a forbidden extension type {0:#06x}")]
+    ForbiddenLeafExtension(u16),
 }
 
 /// HUNT-C2: сводка того, ЧТО входящий commit сделает с составом группы, для

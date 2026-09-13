@@ -1,0 +1,346 @@
+//! `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` (M2): owner-signed role
+//! certificates carried in a member's own MLS leaf.
+//!
+//! A newcomer has to check an admin's right to invite while knowing nothing
+//! about the group's roles. The owner signs a certificate that names the
+//! admin's signature key and LXMF dest; the admin places it in a LeafNode
+//! extension of his own leaf with the commit that adds a member. Members
+//! applying that commit and the newcomer reading the Welcome's tree then
+//! check the same bytes.
+//!
+//! Wire form of the extension payload:
+//! `version (1) ‖ subject LXMF dest (24) ‖ role (1) ‖ role_ts f64 BE (8) ‖
+//! not_after u64 BE (8) ‖ Ed25519 signature (64)`.
+//!
+//! Signed message: `label ‖ u32 BE len(group_id) ‖ group_id ‖ subject
+//! signature key (32) ‖ subject dest (24) ‖ role (1) ‖ role_ts (8) ‖
+//! not_after (8)`. The group id and the subject key are signed but not
+//! carried, so a certificate copied into another leaf or another group no
+//! longer verifies.
+
+use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN, ED25519_SIG_LEN};
+use openmls_rust_crypto::OpenMlsRustCrypto;
+use openmls_traits::crypto::OpenMlsCrypto;
+use openmls_traits::types::SignatureScheme;
+use openmls_traits::OpenMlsProvider;
+
+use crate::owner_binding::OwnerBinding;
+use crate::{lib_err, RatchetError};
+
+/// The only certificate version this build reads or writes.
+pub const ROLE_CERT_VERSION: u8 = 1;
+
+/// Exact payload length of an encoded [`RoleCert`].
+pub const ROLE_CERT_LEN: usize = SIGNED_FIELDS_LEN + ED25519_SIG_LEN;
+
+/// `version ‖ subject_dest ‖ role ‖ role_ts ‖ not_after`.
+const SIGNED_FIELDS_LEN: usize = 1 + ADDRESS_LEN + 1 + 8 + 8;
+
+/// `not_after` of a certificate that never expires.
+///
+/// Certificates are issued without expiry today; revocation is a Kick. The
+/// field stays on the wire with this value so that a finite lifetime needs
+/// no format cutover. Verification does not read it.
+pub const ROLE_CERT_NO_EXPIRY: u64 = u64::MAX;
+
+/// Domain label of the signed message.
+const ROLE_CERT_SIGNATURE_LABEL: &[u8] = b"min-group-role-cert-v1";
+
+/// The role a certificate grants. Byte values match the node's role byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertRole {
+    /// Co-owner. Carried by the format, not issued today.
+    Owner,
+    /// Admin.
+    Admin,
+}
+
+impl CertRole {
+    /// Wire byte.
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Owner => 0,
+            Self::Admin => 1,
+        }
+    }
+
+    /// Role for a wire byte; `None` for any role a certificate cannot grant.
+    pub const fn from_u8(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Owner),
+            1 => Some(Self::Admin),
+            _ => None,
+        }
+    }
+}
+
+/// An owner-signed statement that `subject_dest` holds `role` since
+/// `role_ts`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoleCert {
+    /// LXMF dest of the subject, the key the node's role table uses.
+    pub subject_dest: [u8; ADDRESS_LEN],
+    /// Granted role.
+    pub role: CertRole,
+    /// Timestamp of the role-table record the certificate reflects.
+    pub role_ts: f64,
+    /// Expiry; [`ROLE_CERT_NO_EXPIRY`] for every certificate issued today.
+    pub not_after: u64,
+    /// Ed25519 signature of the owner binding's key over
+    /// [`RoleCert::signed_message`].
+    pub signature: [u8; ED25519_SIG_LEN],
+}
+
+impl RoleCert {
+    /// Encodes the certificate as the extension payload.
+    pub fn encode(&self) -> [u8; ROLE_CERT_LEN] {
+        let mut out = [0u8; ROLE_CERT_LEN];
+        out[..SIGNED_FIELDS_LEN].copy_from_slice(&self.signed_fields());
+        out[SIGNED_FIELDS_LEN..].copy_from_slice(&self.signature);
+        out
+    }
+
+    /// Decodes an extension payload. Rejects any length other than
+    /// [`ROLE_CERT_LEN`], any version other than [`ROLE_CERT_VERSION`], a
+    /// role byte a certificate cannot carry and a non-finite `role_ts`.
+    pub fn decode(bytes: &[u8]) -> Result<Self, RatchetError> {
+        let bytes: &[u8; ROLE_CERT_LEN] = bytes
+            .try_into()
+            .map_err(|_| RatchetError::MalformedRoleCert("length"))?;
+        let (version, rest) = bytes.split_at(1);
+        if version[0] != ROLE_CERT_VERSION {
+            return Err(RatchetError::MalformedRoleCert("version"));
+        }
+        let (subject_dest, rest) = rest.split_at(ADDRESS_LEN);
+        let (role, rest) = rest.split_at(1);
+        let (role_ts, rest) = rest.split_at(8);
+        let (not_after, signature) = rest.split_at(8);
+        let role = CertRole::from_u8(role[0]).ok_or(RatchetError::MalformedRoleCert("role"))?;
+        let role_ts = f64::from_be_bytes(role_ts.try_into().map_err(lib_err)?);
+        if !role_ts.is_finite() {
+            return Err(RatchetError::MalformedRoleCert("role_ts"));
+        }
+        Ok(Self {
+            subject_dest: subject_dest.try_into().map_err(lib_err)?,
+            role,
+            role_ts,
+            not_after: u64::from_be_bytes(not_after.try_into().map_err(lib_err)?),
+            signature: signature.try_into().map_err(lib_err)?,
+        })
+    }
+
+    /// The bytes the owner signs for this certificate in `group_id` about
+    /// the leaf whose signature key is `subject_signature_key`.
+    pub fn signed_message(&self, group_id: &[u8], subject_signature_key: &[u8]) -> Vec<u8> {
+        let fields = self.signed_fields();
+        let group_id_len = u32::try_from(group_id.len()).unwrap_or(u32::MAX);
+        let mut message = Vec::with_capacity(
+            ROLE_CERT_SIGNATURE_LABEL.len()
+                + 4
+                + group_id.len()
+                + subject_signature_key.len()
+                + fields.len()
+                - 1,
+        );
+        message.extend_from_slice(ROLE_CERT_SIGNATURE_LABEL);
+        message.extend_from_slice(&group_id_len.to_be_bytes());
+        message.extend_from_slice(group_id);
+        message.extend_from_slice(subject_signature_key);
+        // The version byte is implied by the label.
+        message.extend_from_slice(&fields[1..]);
+        message
+    }
+
+    /// Checks the signature of the binding's owner key over this certificate
+    /// for `group_id` and the leaf key `subject_signature_key`.
+    pub fn verify(
+        &self,
+        group_id: &[u8],
+        subject_signature_key: &[u8],
+        binding: &OwnerBinding,
+    ) -> Result<(), RatchetError> {
+        if subject_signature_key.len() != ED25519_PUB_LEN {
+            return Err(RatchetError::InvalidRoleCert);
+        }
+        OpenMlsRustCrypto::default()
+            .crypto()
+            .verify_signature(
+                SignatureScheme::ED25519,
+                &self.signed_message(group_id, subject_signature_key),
+                &binding.sign_pub,
+                &self.signature,
+            )
+            .map_err(|_| RatchetError::InvalidRoleCert)
+    }
+
+    /// Everything but the signature, in wire order.
+    fn signed_fields(&self) -> [u8; SIGNED_FIELDS_LEN] {
+        let mut out = [0u8; SIGNED_FIELDS_LEN];
+        out[0] = ROLE_CERT_VERSION;
+        let (dest, rest) = out[1..].split_at_mut(ADDRESS_LEN);
+        dest.copy_from_slice(&self.subject_dest);
+        let (role, rest) = rest.split_at_mut(1);
+        role[0] = self.role.to_u8();
+        let (role_ts, not_after) = rest.split_at_mut(8);
+        role_ts.copy_from_slice(&self.role_ts.to_be_bytes());
+        not_after.copy_from_slice(&self.not_after.to_be_bytes());
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use min_identity::PrivateIdentity;
+
+    const GROUP_ID: &[u8] = b"group-a";
+    const SUBJECT_DEST: [u8; ADDRESS_LEN] = [0xB0; ADDRESS_LEN];
+
+    struct Scene {
+        owner: PrivateIdentity,
+        binding: OwnerBinding,
+        subject_key: Vec<u8>,
+    }
+
+    fn scene() -> Scene {
+        let owner = PrivateIdentity::generate();
+        let binding = OwnerBinding {
+            sign_pub: owner.public().sign_pub_bytes(),
+            owner_dest: [0xA0; ADDRESS_LEN],
+        };
+        let subject_key = PrivateIdentity::generate()
+            .public()
+            .sign_pub_bytes()
+            .to_vec();
+        Scene {
+            owner,
+            binding,
+            subject_key,
+        }
+    }
+
+    fn signed_by(signer: &PrivateIdentity, group_id: &[u8], subject_key: &[u8]) -> RoleCert {
+        let mut cert = RoleCert {
+            subject_dest: SUBJECT_DEST,
+            role: CertRole::Admin,
+            role_ts: 1_700_000_000.25,
+            not_after: ROLE_CERT_NO_EXPIRY,
+            signature: [0u8; ED25519_SIG_LEN],
+        };
+        cert.signature = signer.sign(&cert.signed_message(group_id, subject_key));
+        cert
+    }
+
+    #[test]
+    fn a_certificate_round_trips_through_its_wire_form() {
+        let s = scene();
+        for role in [CertRole::Admin, CertRole::Owner] {
+            let mut cert = signed_by(&s.owner, GROUP_ID, &s.subject_key);
+            cert.role = role;
+            let bytes = cert.encode();
+            assert_eq!(bytes.len(), ROLE_CERT_LEN);
+            assert_eq!(bytes[0], ROLE_CERT_VERSION);
+            assert_eq!(RoleCert::decode(&bytes).expect("decodes"), cert);
+        }
+    }
+
+    #[test]
+    fn no_expiry_is_written_explicitly() {
+        let s = scene();
+        let bytes = signed_by(&s.owner, GROUP_ID, &s.subject_key).encode();
+        let not_after = &bytes[1 + ADDRESS_LEN + 1 + 8..1 + ADDRESS_LEN + 1 + 8 + 8];
+        assert_eq!(not_after, u64::MAX.to_be_bytes());
+    }
+
+    #[test]
+    fn malformed_payloads_are_rejected_by_reason() {
+        let s = scene();
+        let good = signed_by(&s.owner, GROUP_ID, &s.subject_key).encode();
+        let reason = |bytes: &[u8]| match RoleCert::decode(bytes) {
+            Err(RatchetError::MalformedRoleCert(reason)) => reason,
+            other => panic!("expected MalformedRoleCert, got {other:?}"),
+        };
+
+        assert_eq!(reason(&good[..ROLE_CERT_LEN - 1]), "length");
+        let mut longer = good.to_vec();
+        longer.push(0);
+        assert_eq!(reason(&longer), "length");
+
+        let mut version = good;
+        version[0] = ROLE_CERT_VERSION + 1;
+        assert_eq!(reason(&version), "version");
+
+        let mut member = good;
+        member[1 + ADDRESS_LEN] = 2;
+        assert_eq!(reason(&member), "role");
+
+        let mut nan = good;
+        nan[1 + ADDRESS_LEN + 1..1 + ADDRESS_LEN + 1 + 8]
+            .copy_from_slice(&f64::NAN.to_bits().to_be_bytes());
+        assert_eq!(reason(&nan), "role_ts");
+    }
+
+    #[test]
+    fn the_owner_signature_verifies_for_its_group_and_leaf_key() {
+        let s = scene();
+        signed_by(&s.owner, GROUP_ID, &s.subject_key)
+            .verify(GROUP_ID, &s.subject_key, &s.binding)
+            .expect("control: the owner's certificate verifies");
+    }
+
+    #[test]
+    fn a_certificate_does_not_verify_outside_what_it_was_signed_for() {
+        let s = scene();
+        let cert = signed_by(&s.owner, GROUP_ID, &s.subject_key);
+        let other_key = PrivateIdentity::generate()
+            .public()
+            .sign_pub_bytes()
+            .to_vec();
+        let rejected =
+            |result: Result<(), RatchetError>| matches!(result, Err(RatchetError::InvalidRoleCert));
+
+        assert!(
+            rejected(cert.verify(b"group-b", &s.subject_key, &s.binding)),
+            "another group"
+        );
+        assert!(
+            rejected(cert.verify(GROUP_ID, &other_key, &s.binding)),
+            "another leaf key"
+        );
+        assert!(
+            rejected(cert.verify(GROUP_ID, &s.subject_key[..31], &s.binding)),
+            "a truncated leaf key"
+        );
+
+        let self_signed = signed_by(&PrivateIdentity::generate(), GROUP_ID, &s.subject_key);
+        assert!(
+            rejected(self_signed.verify(GROUP_ID, &s.subject_key, &s.binding)),
+            "a key other than the binding's"
+        );
+
+        let mut promoted = cert;
+        promoted.role = CertRole::Owner;
+        assert!(
+            rejected(promoted.verify(GROUP_ID, &s.subject_key, &s.binding)),
+            "an edited role"
+        );
+        let mut redirected = cert;
+        redirected.subject_dest = [0xC0; ADDRESS_LEN];
+        assert!(
+            rejected(redirected.verify(GROUP_ID, &s.subject_key, &s.binding)),
+            "an edited subject dest"
+        );
+        let mut backdated = cert;
+        backdated.role_ts += 1.0;
+        assert!(
+            rejected(backdated.verify(GROUP_ID, &s.subject_key, &s.binding)),
+            "an edited role_ts"
+        );
+        let mut expiring = cert;
+        expiring.not_after = 1;
+        assert!(
+            rejected(expiring.verify(GROUP_ID, &s.subject_key, &s.binding)),
+            "an edited not_after"
+        );
+    }
+}
