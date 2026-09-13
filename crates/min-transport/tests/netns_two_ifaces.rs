@@ -26,6 +26,14 @@
 //! 4. [`per_interface_receive_sockets_on_a_reuseport_port_lose_unicast_stickily`]
 //!    — counterfactual for the socket shape: per-interface receive sockets on
 //!    one `SO_REUSEPORT` port, built by the production builders.
+//! 5. [`on_a_shared_segment_a_dead_interface_hands_the_peer_to_the_live_one`]
+//!    — `IFACE-AUTO-MULTI-REMAINDER` (1). Both node interfaces sit on ONE
+//!    segment (a bridge in the peer's namespace), and the interface the peer
+//!    was first heard on goes down. Within `PEERING_TIMEOUT` plus two job
+//!    ticks: no `Disconnected`, no frame through the live interface, the peer
+//!    hears nothing ⇒ the peer is kept alive through a dead interface (the
+//!    defect). `Disconnected`, then `Connected` with the live scope, frames
+//!    both ways ⇒ the peer moved to the interface that still hears it.
 //!
 //! A missing instrument FAILS here instead of skipping, for the reason given in
 //! `netns_ifindex.rs`: a silent `return` reads as coverage that is not there.
@@ -39,19 +47,25 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use min_identity::ADDRESS_LEN;
+use min_packet::DataPacket;
 use min_transport::auto_iface::discovery::{build_socket, build_unicast_socket};
 use min_transport::auto_iface::iface::InterfaceLabel;
 use min_transport::auto_iface::{
     compute_multicast_group, descope_link_local, if_nametoindex, peering_hash,
     start_auto_interface, start_discovery, unicast_discovery_port, DiscoveryConfig, DiscoveryEvent,
-    MulticastAddressType, MulticastScope, PeerEvent, DEFAULT_GROUP_ID, PEERING_HASH_LEN,
+    MulticastAddressType, MulticastScope, PeerEvent, DEFAULT_DATA_PORT, DEFAULT_GROUP_ID,
+    PEERING_HASH_LEN, PEERING_TIMEOUT, PEER_JOB_INTERVAL,
 };
+use min_transport::tcp_client::IncomingPacket;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
+use tracing::field::{Field, Visit};
+use tracing::{span, Event, Metadata, Subscriber};
 
 /// Set in the node process, inside the node's namespace.
 const CHILD_ENV: &str = "MIN_NETNS_TWO_CHILD";
@@ -70,6 +84,10 @@ const VETHS: [(&str, &str, &str, &str); 2] = [
     ("hA", "02:00:00:00:00:a1", "pA", "02:00:00:00:00:b1"),
     ("hB", "02:00:00:00:00:a2", "pB", "02:00:00:00:00:b2"),
 ];
+
+/// Scene 5: the bridge in the peer's namespace joining `pA` and `pB` into ONE
+/// segment. The peer's single address lives on it.
+const BRIDGE: (&str, &str) = ("br0", "02:00:00:00:00:c1");
 
 const DISCOVERY_PORT: u16 = 29720;
 const ANNOUNCE_INTERVAL: Duration = Duration::from_millis(200);
@@ -210,6 +228,63 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("runtime")
 }
 
+/// A data frame the node's parser accepts, tagged in its destination and
+/// token bytes so that an arm can tell its own frames from any other.
+fn data_frame(tag: u8) -> Vec<u8> {
+    DataPacket::new([tag; ADDRESS_LEN], vec![tag; 64], 0).to_bytes()
+}
+
+/// Every event the node process logs, as `LEVEL field=value ...`.
+///
+/// A scene whose reading includes "and it was said out loud" needs the log as
+/// an instrument; `tracing-subscriber` is not a dependency, and `Subscriber`
+/// lives in `tracing` itself (same instrument as `min-ffi/tests/log_privacy.rs`).
+static LOGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Capture;
+
+struct FieldSink<'a>(&'a mut String);
+
+impl Visit for FieldSink<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!(" {}={value:?}", field.name()));
+    }
+}
+
+impl Subscriber for Capture {
+    fn enabled(&self, _meta: &Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _attrs: &span::Attributes<'_>) -> span::Id {
+        span::Id::from_u64(1)
+    }
+    fn record(&self, _id: &span::Id, _values: &span::Record<'_>) {}
+    fn record_follows_from(&self, _id: &span::Id, _follows: &span::Id) {}
+    fn event(&self, event: &Event<'_>) {
+        let mut line = event.metadata().level().to_string();
+        event.record(&mut FieldSink(&mut line));
+        LOGS.lock().unwrap().push(line);
+    }
+    fn enter(&self, _id: &span::Id) {}
+    fn exit(&self, _id: &span::Id) {}
+}
+
+/// Install [`Capture`] for the node process. Each scene runs alone in its own
+/// process (`scene` re-executes one test with `--exact`), so one global
+/// subscriber per process is exactly one per scene.
+fn capture_logs() {
+    tracing::subscriber::set_global_default(Capture).expect("one subscriber per scene process");
+}
+
+/// Captured `WARN` lines from index `from` on that contain `needle`.
+fn warnings_since(from: usize, needle: &str) -> Vec<String> {
+    LOGS.lock().unwrap()[from..]
+        .iter()
+        .filter(|line| line.starts_with("WARN") && line.contains(needle))
+        .cloned()
+        .collect()
+}
+
 // ------------------------------------------------------------ the peer side
 
 /// The peer process: a deliberately independent implementation of the wire
@@ -224,6 +299,13 @@ fn runtime() -> tokio::runtime::Runtime {
 /// - `FLOWS <port> <flows> <per_flow>` → unicast bursts from `pA` to the node's
 ///   `hA` address, one source port per flow; prints `FLOWS_SENT`;
 /// - `MCAST <port> <count>` → multicast from `pA`; prints `MCAST_SENT`;
+/// - `BRIDGE` (instead of `LINKS`) → joins `pA`/`pB` into one bridge, brings
+///   everything up, waits for DAD on the bridge and makes it the peer's ONLY
+///   interface; prints `PEER_ADDRS <bridge>`;
+/// - `LISTEN_DATA` → listens on the data port, prints every distinct
+///   `HEARD_DATA <src> <tag>`;
+/// - `DATA <tag> <count> <addr>...` → `count` data frames tagged `tag` to each
+///   node address through the peer's first interface; prints `DATA_SENT`;
 /// - stdin EOF → exit.
 fn run_peer() {
     runtime().block_on(peer_main());
@@ -259,6 +341,66 @@ async fn peer_main() {
                     own.push((name.to_string(), idx, addr));
                 }
                 println!("PEER_ADDRS {} {}", own[0].2, own[1].2);
+            }
+            ["BRIDGE"] => {
+                let (bridge, mac) = BRIDGE;
+                // Snooping off: the bridge floods the group to both ports as a
+                // plain segment would, instead of learning ports from MLD
+                // reports that nothing in the scene queries.
+                ip(&[
+                    "link",
+                    "add",
+                    bridge,
+                    "address",
+                    mac,
+                    "type",
+                    "bridge",
+                    "mcast_snooping",
+                    "0",
+                ]);
+                for name in names {
+                    ip(&["link", "set", name, "master", bridge]);
+                    ip(&["link", "set", name, "up"]);
+                }
+                ip(&["link", "set", bridge, "up"]);
+                let addr = wait_settled_link_local(bridge).await;
+                let idx = if_nametoindex(bridge).expect("bridge ifindex");
+                own = vec![(bridge.to_string(), idx, addr)];
+                println!("PEER_ADDRS {addr}");
+            }
+            ["LISTEN_DATA"] => {
+                let sock = peer_listen_socket(DEFAULT_DATA_PORT, &[]);
+                tokio::spawn(async move {
+                    let mut reported = HashSet::new();
+                    let mut buf = [0u8; 2048];
+                    loop {
+                        let (n, src) = sock.recv_from(&mut buf).await.expect("peer data recv");
+                        let SocketAddr::V6(src) = src else { continue };
+                        let Ok(frame) = DataPacket::from_bytes(&buf[..n]) else {
+                            continue;
+                        };
+                        let tag = frame.encrypted_token.first().copied().unwrap_or(0);
+                        let line = format!("HEARD_DATA {} {tag}", src.ip());
+                        if reported.insert(line.clone()) {
+                            println!("{line}");
+                        }
+                    }
+                });
+            }
+            ["DATA", tag, count, addrs @ ..] => {
+                let (_, idx, _) = own[0];
+                let frame = data_frame(tag.parse().unwrap());
+                let sock = UdpSocket::bind("[::]:0").await.expect("data socket");
+                for _ in 0..count.parse::<usize>().unwrap() {
+                    for addr in addrs {
+                        let dest =
+                            SocketAddrV6::new(addr.parse().unwrap(), DEFAULT_DATA_PORT, 0, idx);
+                        // A send refused by the peer's own stack is a scene
+                        // fact, not a peer crash: the node side reads delivery.
+                        let _ = sock.send_to(&frame, dest).await;
+                    }
+                }
+                println!("DATA_SENT");
             }
             ["ANNOUNCE"] => peer_announce_and_listen(&own),
             ["FLOWS", port, flows, per_flow] => {
@@ -471,6 +613,16 @@ struct Wire {
 /// Start the peer, wire both veth pairs into its namespace and wait for DAD
 /// on all four ends.
 async fn wire_scene(test_name: &str) -> (Peer, [Wire; 2]) {
+    wire_with(test_name, "LINKS").await
+}
+
+/// Scene 5's wiring: the same two veth pairs, but the peer bridges its ends
+/// into ONE segment with ONE address. Both wires report that address.
+async fn wire_bridge_scene(test_name: &str) -> (Peer, [Wire; 2]) {
+    wire_with(test_name, "BRIDGE").await
+}
+
+async fn wire_with(test_name: &str, links_command: &str) -> (Peer, [Wire; 2]) {
     let mut peer = Peer::spawn(test_name);
     peer.expect("PEER_READY", Duration::from_secs(10)).await;
 
@@ -482,13 +634,16 @@ async fn wire_scene(test_name: &str) -> (Peer, [Wire; 2]) {
         ]);
         ip(&["link", "set", node_if, "up"]);
     }
-    peer.send("LINKS");
+    peer.send(links_command);
     let line = peer.expect("PEER_ADDRS", Duration::from_secs(15)).await;
-    let peer_addrs: Vec<Ipv6Addr> = line
+    let mut peer_addrs: Vec<Ipv6Addr> = line
         .split_whitespace()
         .skip(1)
         .map(|a| a.parse().expect("peer address"))
         .collect();
+    if peer_addrs.len() == 1 {
+        peer_addrs.push(peer_addrs[0]);
+    }
 
     let mut wires = Vec::new();
     for (i, &(node_if, _, peer_if, _)) in VETHS.iter().enumerate() {
@@ -507,10 +662,15 @@ async fn wire_scene(test_name: &str) -> (Peer, [Wire; 2]) {
         });
     }
     let wires: [Wire; 2] = wires.try_into().ok().expect("two wires");
-    // Proof of execution: two distinct devices with distinct addresses on
-    // both ends — otherwise "a peer on each" would be about one thing twice.
+    // Proof of execution: two distinct devices on the node's end — otherwise
+    // "a peer on each" would be about one thing twice. On the peer's end the
+    // addresses are distinct for two segments and one for the bridge.
     assert_ne!(wires[0].node_index, wires[1].node_index);
-    assert_ne!(wires[0].peer_addr, wires[1].peer_addr);
+    assert_eq!(
+        wires[0].peer_addr == wires[1].peer_addr,
+        links_command == "BRIDGE",
+        "the peer's addresses do not match the wiring {links_command}"
+    );
     (peer, wires)
 }
 
@@ -796,6 +956,206 @@ fn per_interface_receive_sockets_on_a_reuseport_port_lose_unicast_stickily() {
                 (got_a.len(), got_b.len()),
                 (MCAST_COUNT, MCAST_COUNT),
                 "multicast on the shared port did not reach every socket"
+            );
+        });
+    });
+}
+
+/// The first `Connected` of `addr` within `within`, as its scope.
+async fn next_connected(
+    events: &mut mpsc::Receiver<PeerEvent>,
+    addr: Ipv6Addr,
+    within: Duration,
+) -> Option<u32> {
+    let deadline = tokio::time::Instant::now() + within;
+    while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events.recv()).await {
+        if let PeerEvent::Connected(state) = event {
+            if state.addr == addr {
+                return Some(state.scope_id);
+            }
+        }
+    }
+    None
+}
+
+/// Scopes of every data frame tagged `tag` from `from` within `within`.
+async fn data_scopes_within(
+    incoming: &mut mpsc::Receiver<(Ipv6Addr, u32, IncomingPacket)>,
+    from: Ipv6Addr,
+    tag: u8,
+    within: Duration,
+) -> Vec<u32> {
+    let deadline = tokio::time::Instant::now() + within;
+    let mut scopes = Vec::new();
+    while let Ok(Some((sender, scope, packet))) =
+        tokio::time::timeout_at(deadline, incoming.recv()).await
+    {
+        if let IncomingPacket::Data(frame) = packet {
+            if sender == from && frame.encrypted_token.first() == Some(&tag) {
+                scopes.push(scope);
+            }
+        }
+    }
+    scopes
+}
+
+/// Scene 5, `IFACE-AUTO-MULTI-REMAINDER` (1). Two node interfaces on ONE
+/// segment, and the interface the peer was first heard on goes down.
+///
+/// Which interface hears the peer first is a race, so the scene reads it from
+/// the `Connected` scope and takes THAT one down. Before the failure, a
+/// frame each way through it is the positive control. After it, for
+/// `PEERING_TIMEOUT` plus two job ticks, every second: the peer sends a frame
+/// to our address on the live interface, and the node sends one to the peer
+/// on the scope it currently knows. Both readings are printed before any
+/// assertion (`SHARED_L2 ...`), the defect's as much as the cure's.
+#[test]
+fn on_a_shared_segment_a_dead_interface_hands_the_peer_to_the_live_one() {
+    const NAME: &str = "on_a_shared_segment_a_dead_interface_hands_the_peer_to_the_live_one";
+    const TAG_IN_BEFORE: u8 = 0x11;
+    const TAG_OUT_BEFORE: u8 = 0x12;
+    const TAG_IN_AFTER: u8 = 0x21;
+    const TAG_OUT_AFTER: u8 = 0x22;
+    scene(NAME, || {
+        capture_logs();
+        runtime().block_on(async move {
+            let (mut peer, wires) = wire_bridge_scene(NAME).await;
+            let peer_addr = wires[0].peer_addr;
+            let cfgs = wires
+                .iter()
+                .map(|w| scene_config(w.node_if, w.node_index, w.node_addr))
+                .collect();
+            let mut node = start_auto_interface(cfgs, None).expect("AutoInterface starts");
+            peer.send("LISTEN_DATA");
+            peer.send("ANNOUNCE");
+
+            let first = next_connected(&mut node.peer_events, peer_addr, Duration::from_secs(3))
+                .await
+                .expect("INSTRUMENT BROKEN: the peer on the shared segment is not found");
+            let (dead, live) = match wires.iter().position(|w| w.node_index == first) {
+                Some(0) => (&wires[0], &wires[1]),
+                Some(_) => (&wires[1], &wires[0]),
+                None => panic!("the peer came with scope {first}, which is none of ours"),
+            };
+
+            // Positive control: both directions work through `dead` first.
+            peer.send(&format!("DATA {TAG_IN_BEFORE} 3 {}", dead.node_addr));
+            let before = data_scopes_within(
+                &mut node.incoming,
+                peer_addr,
+                TAG_IN_BEFORE,
+                Duration::from_secs(2),
+            )
+            .await;
+            assert!(
+                before.contains(&dead.node_index),
+                "INSTRUMENT BROKEN: no frame from the peer through {} before the failure: {before:?}",
+                dead.node_if
+            );
+            node.send_to_peer(peer_addr, dead.node_index, &data_frame(TAG_OUT_BEFORE))
+                .await
+                .expect("INSTRUMENT BROKEN: the node cannot send before the failure");
+            peer.expect(
+                &format!("HEARD_DATA {} {TAG_OUT_BEFORE}", dead.node_addr),
+                Duration::from_secs(2),
+            )
+            .await;
+
+            let logs_from = LOGS.lock().unwrap().len();
+            ip(&["link", "set", dead.node_if, "down"]);
+            let down_at = tokio::time::Instant::now();
+            let window = PEERING_TIMEOUT + PEER_JOB_INTERVAL * 2 + Duration::from_secs(2);
+
+            let mut known_scope = Some(dead.node_index);
+            let mut disconnected_after = None;
+            let mut reconnected = None;
+            let mut delivered_live = 0usize;
+            let (mut sends_ok, mut sends_err) = (0usize, 0usize);
+            let mut every_second = tokio::time::interval(Duration::from_secs(1));
+            let frame_out = data_frame(TAG_OUT_AFTER);
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(down_at + window) => break,
+                    event = node.peer_events.recv() => match event {
+                        Some(PeerEvent::Disconnected(addr)) if addr == peer_addr => {
+                            disconnected_after.get_or_insert(down_at.elapsed());
+                            known_scope = None;
+                        }
+                        Some(PeerEvent::Connected(state)) if state.addr == peer_addr => {
+                            reconnected.get_or_insert((down_at.elapsed(), state.scope_id));
+                            known_scope = Some(state.scope_id);
+                        }
+                        Some(_) => {}
+                        None => panic!("the node's peer events closed"),
+                    },
+                    packet = node.incoming.recv() => {
+                        if let Some((sender, scope, IncomingPacket::Data(frame))) = packet {
+                            if sender == peer_addr
+                                && scope == live.node_index
+                                && frame.encrypted_token.first() == Some(&TAG_IN_AFTER)
+                            {
+                                delivered_live += 1;
+                            }
+                        }
+                    }
+                    _ = every_second.tick() => {
+                        peer.send(&format!("DATA {TAG_IN_AFTER} 1 {}", live.node_addr));
+                        if let Some(scope) = known_scope {
+                            match node.send_to_peer(peer_addr, scope, &frame_out).await {
+                                Ok(()) => sends_ok += 1,
+                                Err(_) => sends_err += 1,
+                            }
+                        }
+                    }
+                }
+            }
+
+            let heard = peer.heard_within(Duration::from_secs(1)).await;
+            let heard_out = |from: Ipv6Addr| heard.contains(&format!("HEARD_DATA {from} {TAG_OUT_AFTER}"));
+            let carrier_lost = warnings_since(logs_from, "потеряна").len();
+            let announce_failed = warnings_since(logs_from, "discovery announce send failed").len();
+            println!(
+                "SHARED_L2 dead={} live={} window={window:?} disconnected_after={disconnected_after:?} \
+                 reconnected={reconnected:?} delivered_live={delivered_live} sends_ok={sends_ok} \
+                 sends_err={sends_err} peer_heard_from_live={} peer_heard_from_dead={} \
+                 carrier_lost_warnings={carrier_lost} announce_send_failed_warnings={announce_failed}",
+                dead.node_if,
+                live.node_if,
+                heard_out(live.node_addr),
+                heard_out(dead.node_addr),
+            );
+
+            let gone = disconnected_after.unwrap_or_else(|| {
+                panic!(
+                    "the peer stayed connected {window:?} after {} went down: kept alive \
+                     through a dead interface",
+                    dead.node_if
+                )
+            });
+            // The entry's last refresh precedes the failure by up to one peer
+            // announce (every 200 ms), so the expiry can land just under
+            // `PEERING_TIMEOUT` after it — measured once at 21.997 s, other runs
+            // at 25.99 s, by the phase of the job tick. A removal well before
+            // that floor was not the timeout.
+            let expiry_floor = PEERING_TIMEOUT - Duration::from_secs(1);
+            assert!(
+                gone > expiry_floor,
+                "disconnected after {gone:?}, before the peering timeout: something else removed it"
+            );
+            assert_eq!(
+                reconnected.map(|(_, scope)| scope),
+                Some(live.node_index),
+                "the peer must come back on the live interface"
+            );
+            assert!(
+                delivered_live > 0,
+                "no frame from the peer through {} after the move",
+                live.node_if
+            );
+            assert!(
+                heard_out(live.node_addr),
+                "the peer heard nothing from our address on {}: {heard:?}",
+                live.node_if
             );
         });
     });

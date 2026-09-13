@@ -185,10 +185,23 @@ impl PeerTable {
             return None;
         };
         match self.peers.get_mut(&addr) {
-            Some(state) => {
+            Some(state) if state.scope_id == scope_id => {
                 state.last_heard = at;
                 None
             }
+            // `IFACE-AUTO-MULTI-REMAINDER` (1): the same address on ANOTHER of
+            // our interfaces (two NICs on one segment) is no evidence that the
+            // entry's interface still reaches the peer. Refreshing on it kept
+            // a peer alive through a dead interface for good: sends went to
+            // the dead scope and the data gate dropped the live one (measured:
+            // 0 of 33 frames through either way in 32 s, no `Disconnected`,
+            // `tests/netns_two_ifaces.rs` scene 5). Now the entry expires on
+            // its own schedule (26 s in that scene) and the next announce
+            // re-finds the peer where it is heard. The reference
+            // refreshes by address alone (`AutoInterface.py:586-590`) and
+            // keeps sending through the first interface (`:641`) — the same
+            // dead end on its send side.
+            Some(_) => None,
             None => {
                 // `AUTOIFACE-PEER-TABLE-UNCAPPED`. Отказ, а не вытеснение:
                 // вытеснение по `last_heard` атакующий выигрывает всегда —
@@ -345,6 +358,50 @@ mod tests {
         let event = table.apply_event(alive("fe80::1", 2, now));
         assert!(matches!(event, Some(PeerEvent::Connected(_))));
         assert_eq!(table.len(), 1);
+    }
+
+    /// `IFACE-AUTO-MULTI-REMAINDER` (1): an entry lives by its OWN interface.
+    /// The same address heard on another of our interfaces (two NICs on one
+    /// segment) says nothing about whether the entry's interface still
+    /// reaches the peer, so it must not keep the entry alive — or a dead
+    /// interface holds the peer forever (`tests/netns_two_ifaces.rs`, scene 5).
+    ///
+    /// Control arm on the same timeline: the entry's own interface does keep
+    /// it, so "expired" below is about the scope, not about the timeout.
+    #[test]
+    fn only_the_entrys_own_interface_keeps_it_alive() {
+        let timeout = super::super::group::PEERING_TIMEOUT;
+        let start = Instant::now();
+        let later = start + timeout / 2;
+        let past_timeout = start + timeout + Duration::from_secs(1);
+
+        let mut elsewhere = PeerTable::with_default_timings();
+        elsewhere.apply_event(alive("fe80::1", 2, start));
+        assert!(
+            elsewhere.apply_event(alive("fe80::1", 3, later)).is_none(),
+            "the address on another interface is not a new peer while the entry lives"
+        );
+        let outcome = elsewhere.tick(past_timeout);
+        assert_eq!(
+            outcome.disconnected,
+            vec!["fe80::1".parse::<Ipv6Addr>().unwrap()],
+            "heard only on interface 3, the entry of interface 2 expires"
+        );
+        match elsewhere.apply_event(alive("fe80::1", 3, past_timeout)) {
+            Some(PeerEvent::Connected(state)) => assert_eq!(
+                state.scope_id, 3,
+                "after expiry the peer is found again on the interface that hears it"
+            ),
+            other => panic!("expected Connected on scope 3, got {other:?}"),
+        }
+
+        let mut own = PeerTable::with_default_timings();
+        own.apply_event(alive("fe80::1", 2, start));
+        own.apply_event(alive("fe80::1", 2, later));
+        assert!(
+            own.tick(past_timeout).disconnected.is_empty(),
+            "control: refreshed on its own interface, the entry is alive"
+        );
     }
 
     /// `AUTOIFACE-PEER-TABLE-UNCAPPED`: сколько источников бы ни называл
