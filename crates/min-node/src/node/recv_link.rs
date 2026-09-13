@@ -187,3 +187,254 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
         }
     }
 }
+
+/// `IncomingPacket::LinkRequest`: the restore-LR fast path and the responder side of Link
+/// establishment for our destinations.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn on_link_request<T: Transport>(
+    lr: min_packet::LinkRequest,
+    from: TransportAddr,
+    clock: Clock,
+    me: &Arc<PrivateIdentity>,
+    my_lxmf_dest: &Destination,
+    my_propagation_dest: &Option<Destination>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    info!(?from,
+                                link_id = %hex::encode(min_packet::compute_link_id(&lr)),
+                                has_restore_marker = lr.restore_marker.is_some(),
+                                "LR received");
+    // A-S1 S3b: pre-dispatch для restore-LR. Match-
+    // fast-path (resume без BUNDLE) = carry [A-S1-
+    // resume-fast-path]; нет match'а — silent-drop.
+    // Vanilla LR (marker=None) → существующий flow.
+    //
+    // A-S1-RESTORE-SCAN-PREAUTH: адресат проверяется
+    // ЗДЕСЬ, до lookup'а. Раньше первой же работой на
+    // неаутентифицированном LR был перебор mls_state, а
+    // «этот LR вообще не к нам» выяснялось лишь внутри
+    // handle_incoming_link_request — то есть после. Всё
+    // это тело исполняется синхронно в арме `select!`:
+    // пока оно считает, узел не обслуживает ничего.
+    let addressed_to_us = lr.destination_hash == my_lxmf_dest.hash
+        || my_propagation_dest
+            .as_ref()
+            .is_some_and(|d| d.hash == lr.destination_hash);
+    if !addressed_to_us {
+        tracing::debug!(?from,
+                                    target_hash = %hex::encode(
+                                        lr.destination_hash),
+                                    "LR не к нашему destination — drop до \
+                                     любого lookup'а");
+        return;
+    }
+    if let Some(marker) = lr.restore_marker {
+        use crate::link_restore::{resolve_restore_marker, RestoreOutcome};
+        // Свести decision к Send-значению ДО любого
+        // await: RestoreOutcome::Match держит
+        // Box<Session> (min_ratchet::Session !Send) —
+        // удержание через .await сделало бы node_loop
+        // future !Send. peer_dest = Send.
+        let (outcome, scan_cost) = resolve_restore_marker(&marker, &state.store);
+        let resume_peer: Option<[u8; ADDRESS_LEN]> = match outcome {
+            RestoreOutcome::Match {
+                peer_credential_pk, ..
+            } => {
+                if peer_credential_pk.len() == ADDRESS_LEN {
+                    let mut peer_dest = [0u8; ADDRESS_LEN];
+                    peer_dest.copy_from_slice(&peer_credential_pk);
+                    Some(peer_dest)
+                } else {
+                    tracing::debug!(
+                        ?from,
+                        "restore-LR match non-16B key \
+                                                     — drop"
+                    );
+                    None
+                }
+            }
+            RestoreOutcome::NoMatch => {
+                // Никакого UI-события: маркер не
+                // аутентифицирован, а совпадение
+                // одного epoch'а раньше называло
+                // произвольного пира и толкало
+                // автора к ResetRatchet поверх
+                // исправной сессии (см. модульную
+                // документацию link_restore).
+                tracing::debug!(
+                    ?from,
+                    "restore-LR no-match — silent drop \
+                                                 (initiator falls back to vanilla)"
+                );
+                None
+            }
+        };
+        tracing::trace!(
+            rows_examined = scan_cost.rows_examined,
+            blobs_unsealed = scan_cost.blobs_unsealed,
+            sessions_decoded = scan_cost.sessions_decoded,
+            "restore-LR lookup cost"
+        );
+        // RestoreOutcome (Box<Session>) уже dropped —
+        // теперь безопасно await'ить.
+        if let Some(peer_dest) = resume_peer {
+            // A-S1 S3c: full resume. Reuse vanilla
+            // responder-крипто (LP build+send+register),
+            // затем resume session bound к Link'у — без
+            // BUNDLE.
+            if let Some(outcome) = handle_incoming_link_request(
+                clock,
+                &lr,
+                me,
+                my_lxmf_dest,
+                my_propagation_dest.as_ref(),
+                transport,
+                from,
+                &mut state.link_registry,
+            )
+            .await
+            {
+                // `LINK-COUNT-UNCAPPED`: см.
+                // vanilla-арм ниже — restore-LR
+                // поднимает такую же непрошеную
+                // сессию и так же может выселить
+                // чужую.
+                if let Some(ev) = outcome.evicted_link_id {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_responder_link_evicted();
+                    }
+                    forget_link_satellites(
+                        &ev,
+                        &mut state.resource_links,
+                        &mut state.resource_budget,
+                        &mut state.bundle_served,
+                        &mut state.sync_links,
+                        &mut state.tracked_uploads,
+                        &mut state.ratchet_registry,
+                        &state.store,
+                        events_tx,
+                        "responder cap eviction",
+                    );
+                }
+                if let Some(dk) = state.link_registry.derived_key(&outcome.link_id) {
+                    // R4b-integ symmetry: пир может
+                    // слать Resource поверх Link'а.
+                    state
+                        .resource_links
+                        .entry(outcome.link_id)
+                        .or_insert_with(|| {
+                            ResourceLinkContext::new(dk, outcome.link_id, outcome.role)
+                        });
+                    emit(
+                        events_tx,
+                        NodeEvent::LinkEstablished {
+                            link_id: outcome.link_id,
+                            role: outcome.role,
+                        },
+                    );
+                    match state.store.mls_state_load(&peer_dest) {
+                        Ok(Some(row)) => {
+                            match state.ratchet_registry.restore_established(
+                                peer_dest,
+                                &row.blob,
+                                outcome.link_id,
+                                crate::events::LinkRole::Responder,
+                                row.version,
+                            ) {
+                                Ok(()) => {
+                                    // PKT-F19: см. Established
+                                    // на пути инициатора.
+                                    redrive_after_session_up(
+                                        &state.store,
+                                        peer_dest,
+                                        clock.unix_ms_i64(),
+                                    );
+                                    state.delivery_kick = true;
+                                    emit(
+                                        events_tx,
+                                        NodeEvent::SecureSessionEstablished {
+                                            dest_hash: peer_dest,
+                                            role: crate::events::LinkRole::Responder,
+                                        },
+                                    );
+                                    info!(
+                                        peer = %hex::encode(
+                                            peer_dest),
+                                        link_id = %hex::encode(
+                                            outcome.link_id),
+                                        "A-S1 S3c: restore-LR \
+                                         match → resumed \
+                                         (responder, no BUNDLE)"
+                                    );
+                                }
+                                Err(e) => warn!(error = %e,
+                                                            "restore_established \
+                                                             (responder) failed"),
+                            }
+                        }
+                        _ => warn!(
+                            peer = %hex::encode(peer_dest),
+                            "restore-LR matched but mls_state \
+                             row vanished — drop"
+                        ),
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if let Some(outcome) = handle_incoming_link_request(
+        clock,
+        &lr,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest.as_ref(),
+        transport,
+        from,
+        &mut state.link_registry,
+    )
+    .await
+    {
+        // `LINK-COUNT-UNCAPPED`: кап реестра
+        // выселил чужую сессию ради этой —
+        // снять её спутников ЗДЕСЬ. Иначе кап
+        // не давал бы ничего: `state.link_registry`
+        // держался бы в потолке, а
+        // `state.resource_links` рос бы дальше.
+        if let Some(ev) = outcome.evicted_link_id {
+            if let Some(sink) = events_tx.as_ref() {
+                sink.note_responder_link_evicted();
+            }
+            forget_link_satellites(
+                &ev,
+                &mut state.resource_links,
+                &mut state.resource_budget,
+                &mut state.bundle_served,
+                &mut state.sync_links,
+                &mut state.tracked_uploads,
+                &mut state.ratchet_registry,
+                &state.store,
+                events_tx,
+                "responder cap eviction",
+            );
+        }
+        // R4b-integ: responder готов принять
+        // Resource ADV поверх этого Link (тот
+        // же router, что у initiator'а).
+        if let Some(dk) = state.link_registry.derived_key(&outcome.link_id) {
+            state
+                .resource_links
+                .entry(outcome.link_id)
+                .or_insert_with(|| ResourceLinkContext::new(dk, outcome.link_id, outcome.role));
+        }
+        emit(
+            events_tx,
+            NodeEvent::LinkEstablished {
+                link_id: outcome.link_id,
+                role: outcome.role,
+            },
+        );
+    }
+}
