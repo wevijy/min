@@ -2396,11 +2396,11 @@ pub(super) async fn handle_command<T: Transport>(
                 )),
             )
             .await;
-            // GROUP-ROLES S6b: TOFU-pin. Запоминаем inviter как доверенного
-            // welcome-owner'а — входящий Welcome с self-certifying anchor
-            // должен вывести owner_dest == этот inviter, иначе fail-closed drop
-            // (член-relayer не подменит owner'а в нашей view). Сегодня
-            // inviter == owner (add_member owner-only).
+            // GROUP-ROLES S6b: TOFU pin. Remember the inviter as the expected
+            // Welcome owner: an incoming Welcome whose owner binding names
+            // anyone else is dropped fail-closed, so a relaying member cannot
+            // substitute the owner in our view. Today inviter == owner
+            // (add_member is owner-only).
             state
                 .group_registry
                 .expect_welcome_owner(inviter_dest_hash, clock.unix_ms_i64());
