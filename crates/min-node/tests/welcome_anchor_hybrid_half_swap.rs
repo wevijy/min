@@ -445,7 +445,6 @@ async fn deliver_alice_commit(s: &mut Scene, logs: &LogLines) -> CommitAtCarol {
 /// Every observation is collected before the first assert so that a red run
 /// reports the whole chain, not only its first broken link.
 #[tokio::test]
-#[ignore = "R1: hybrid half-swap in welcome owner-anchor misbinds owner; fixed by GROUP-BURST-ANCHOR-FROM-RATCHET-TREE"]
 async fn welcome_anchor_hybrid_half_swap_cannot_misbind_owner() {
     let (logs, _guard) = capture_logs();
     let mut s = build_scene().await;

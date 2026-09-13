@@ -6122,6 +6122,47 @@ mod tests {
         assert_eq!(alice_reg.pending_qr_token_count(), 0);
     }
 
+    // ===== GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: commit gate =====
+
+    /// The owner binding lives in the GroupContext extensions, so a commit
+    /// that touches them is refused whoever signs it: no role may rename the
+    /// owner. A synthetic summary with no Add and no Remove isolates the rule
+    /// from the Invite and Kick checks.
+    #[test]
+    fn commit_touching_group_context_extensions_is_unauthorized_for_every_role() {
+        let ctx = GroupCtx {
+            openness: Openness::Closed,
+            kind: GroupKind::Group,
+        };
+        let commit = |touches_gce: bool| min_ratchet::CommitAuthInfo {
+            committer: vec![1; 32],
+            added: Vec::new(),
+            removed: Vec::new(),
+            self_removed: Vec::new(),
+            committer_signature_key: vec![1; 32],
+            touches_gce,
+        };
+        let any_target = |_: &[u8]| Role::Member;
+        let roles = [Role::Owner, Role::Admin, Role::Member];
+
+        let refused_plain: Vec<Role> = roles
+            .into_iter()
+            .filter(|role| !authorize_commit(&commit(false), *role, ctx, any_target))
+            .collect();
+        assert!(
+            refused_plain.is_empty(),
+            "control: a commit with no Add, Remove or GCE is refused for {refused_plain:?}",
+        );
+        let allowed_gce: Vec<Role> = roles
+            .into_iter()
+            .filter(|role| authorize_commit(&commit(true), *role, ctx, any_target))
+            .collect();
+        assert!(
+            allowed_gce.is_empty(),
+            "a GroupContextExtensions commit is authorized for {allowed_gce:?}",
+        );
+    }
+
     // ===== GROUP-ROLES S6b: welcome-owner TOFU-pin =====
 
     #[test]
