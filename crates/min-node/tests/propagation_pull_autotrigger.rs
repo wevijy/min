@@ -68,7 +68,7 @@ struct Scene {
     contents: Vec<Vec<u8>>,
 }
 
-async fn spawn_scene(tag: &str, b_configures_node_dest: bool) -> Scene {
+async fn spawn_scene(tag: &str, b_configures_node_dest: bool, b_remembers_node: bool) -> Scene {
     let bob = PrivateIdentity::generate();
     let alice = PrivateIdentity::generate();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
@@ -99,6 +99,7 @@ async fn spawn_scene(tag: &str, b_configures_node_dest: bool) -> Scene {
     let node = PrivateIdentity::generate();
     let c_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
     let c_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
+    let c_identity_pub = node.public().hybrid_bytes().expect("hybrid pub");
     let c_db = tmp_db(&format!("{tag}-c"));
     {
         let s = Store::open(&c_db, None).unwrap();
@@ -158,6 +159,20 @@ async fn spawn_scene(tag: &str, b_configures_node_dest: bool) -> Scene {
             mlkem_prekey: None,
         })
         .unwrap();
+        // `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`: a restarted client already
+        // knows the node from disk, so `warm_up_path_table` seeds the path
+        // before the node's first announce of this session arrives.
+        if b_remembers_node {
+            s.known_dest_upsert(&KnownDest {
+                dest_hash: c_prop.hash,
+                identity_pub: c_identity_pub,
+                next_hop: None,
+                hops: 0,
+                last_seen_ms: min_store::now_ms(),
+                mlkem_prekey: None,
+            })
+            .unwrap();
+        }
     }
     let mut b_config = Config::default();
     // Контрфакт встроен в сцену (как в propagation_pull_e2e.rs): B молчит в
@@ -211,7 +226,7 @@ async fn spawn_scene(tag: &str, b_configures_node_dest: bool) -> Scene {
 /// подняться сам, немедленно после того, как B впервые услышал визитку C.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
-    let mut scene = spawn_scene("auto", true).await;
+    let mut scene = spawn_scene("auto", true, false).await;
 
     let wait_announce = async {
         loop {
@@ -318,7 +333,7 @@ async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
 /// но матч в новом коде не проходит ⇒ синк не должен подняться никогда.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_without_matching_node_dest_never_auto_pulls() {
-    let mut scene = spawn_scene("neg", false).await;
+    let mut scene = spawn_scene("neg", false, false).await;
 
     // Подтверждаем, что B ДЕЙСТВИТЕЛЬНО слышит визитку C — иначе «не
     // сработало» ничего не доказывает (могло не сработать по другой причине).
@@ -391,6 +406,66 @@ async fn client_without_matching_node_dest_never_auto_pulls() {
         2 - q.len()
     );
 
+    std::fs::remove_dir_all(scene.c_db.parent().unwrap()).ok();
+    std::fs::remove_dir_all(scene.b_db.parent().unwrap()).ok();
+}
+
+/// `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`: "sync at start" survives the fix.
+///
+/// After a restart the path to the node comes from disk (`warm_up_path_table`),
+/// so it is already in the table when the node's first announce of the session
+/// arrives. A trigger that only asked "was there no entry before this announce"
+/// would never fire here, and no other start-of-session trigger exists — the
+/// client would stop pulling its mail after its first restart. The path counts
+/// as appearing when it is first heard live, not when it is loaded from disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_that_remembers_the_node_from_disk_still_pulls_on_its_first_announce() {
+    let mut scene = spawn_scene("warm", true, true).await;
+
+    let mut announces_before_sync = 0usize;
+    let mut offered: Option<(u32, u32)> = None;
+    let mut received = 0usize;
+    let wait_recv = async {
+        loop {
+            match scene.evb_rx.recv().await {
+                Some(NodeEvent::AnnounceReceived { .. }) if offered.is_none() => {
+                    announces_before_sync += 1
+                }
+                Some(NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::Offered { available, wanted },
+                }) => offered = Some((available, wanted)),
+                Some(NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::Failed { reason },
+                }) => panic!("синк провалился: {reason}"),
+                Some(NodeEvent::LxmfReceived { .. }) => {
+                    received += 1;
+                    if received == scene.contents.len() {
+                        break;
+                    }
+                }
+                Some(_) => continue,
+                None => panic!("B events закрыты до LxmfReceived"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait_recv)
+        .await
+        .expect("B with a warm path to C must still pull its mail on C's announce");
+
+    assert!(
+        announces_before_sync > 0,
+        "the sync must be triggered by a live announce, not by something else"
+    );
+    assert_eq!(
+        offered,
+        Some((2, 2)),
+        "the node offered and sent both envelopes"
+    );
+
+    scene.cancel_c.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), scene.jc).await;
+    scene.cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), scene.jb).await;
     std::fs::remove_dir_all(scene.c_db.parent().unwrap()).ok();
     std::fs::remove_dir_all(scene.b_db.parent().unwrap()).ok();
 }

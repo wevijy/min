@@ -174,6 +174,8 @@ fn propagation_dest_is_wired_only_into_the_node() {
 ///    `54167bf8`) перезапускает синк на КАЖДОЕ announce ноды C
 ///    (`self_announce_interval_secs=2`, сцена 120 с ⇒ ~30 попыток) — 30-я
 ///    подряд попытка успевает проскочить, потерю первой identify маскируя.
+///    Past tense since `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`: the trigger now
+///    fires once per path appearance (tests at the end of this file).
 ///
 /// Изоляция (без правки production-кода, только сцена теста): в коде нет
 /// отдельного тумблера auto-триггера (он безусловен при настроенном
@@ -257,4 +259,195 @@ fn lost_link_identify_is_recovered_by_idempotent_resend() {
              LINKIDENTIFY: потерянная + retry), а не переигровкой синка с начала — передано {identify_tx}"
         );
     }
+}
+
+/// What client A (node 0) did about its mailbox during one observation window.
+#[derive(Debug, Default)]
+struct SyncTally {
+    /// `PropagationSyncState::Linking` events — one per sync start.
+    linking: usize,
+    /// `Offered { wanted: 0 }` events — syncs that ran to their end.
+    completed: usize,
+    /// `Failed` events.
+    failed: usize,
+    /// `NoNode` reasons, in arrival order.
+    no_node: Vec<String>,
+    /// Announces of C's propagation destination accepted by A: proof that the
+    /// trigger event kept arriving through the window.
+    node_announces: usize,
+    /// LINKIDENTIFY transmissions over the whole run (second instrument).
+    identify_tx: u64,
+}
+
+/// `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`: run the propagation scene for
+/// `window_ms` of virtual time and tally client A's mailbox syncs.
+///
+/// No workload is driven (`run.run()` is not called), so the only link A raises
+/// is its own sync to C. `probe_at_ms` sends one manual `SyncPropagation` to A
+/// at that moment: with no path to the node it answers `NoNode`, which is how
+/// a test observes that the path was really gone instead of assuming it.
+fn tally_client_syncs(
+    loaded: &LoadedScenario,
+    tweak_config: impl Fn(NodeId, &mut min_node::config::Config),
+    window_ms: u64,
+    probe_at_ms: Option<u64>,
+) -> SyncTally {
+    use min_node::{NodeEvent, PropagationSyncStatus as Sync};
+    use std::time::Duration;
+
+    let config_fn = |id: NodeId| {
+        let mut config = min_sim::runner::node_config(loaded, id);
+        tweak_config(id, &mut config);
+        config
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime");
+    runtime.block_on(async {
+        let mut run = min_sim::spawn_scenario(min_sim::SpawnArgs {
+            scenario: &loaded.scenario,
+            config_fn: &config_fn,
+        })
+        .expect("спавн сцены");
+        let node_dest = run.nodes[1]
+            .propagation_dest_hash
+            .expect("C (node 1) is the propagation node");
+        let client_cmd = run.nodes[0].cmd_tx.clone();
+        let mut tally = SyncTally::default();
+        let window = tokio::time::sleep(Duration::from_millis(window_ms));
+        tokio::pin!(window);
+        let probe = tokio::time::sleep(Duration::from_millis(probe_at_ms.unwrap_or(window_ms)));
+        tokio::pin!(probe);
+        let mut probe_pending = probe_at_ms.is_some();
+        loop {
+            tokio::select! {
+                _ = &mut window => break,
+                _ = &mut probe, if probe_pending => {
+                    probe_pending = false;
+                    client_cmd
+                        .send(min_node::NodeCommand::SyncPropagation)
+                        .await
+                        .expect("A command channel");
+                }
+                ev = run.next_event() => {
+                    let Some((node, _t, event)) = ev else { break };
+                    if node != NodeId(0) {
+                        continue;
+                    }
+                    match event {
+                        NodeEvent::PropagationSyncState { status } => match status {
+                            Sync::Linking => tally.linking += 1,
+                            Sync::Offered { wanted: 0, .. } => tally.completed += 1,
+                            Sync::Failed { .. } => tally.failed += 1,
+                            Sync::NoNode { reason } => tally.no_node.push(reason),
+                            Sync::Requested | Sync::Offered { .. } => {}
+                        },
+                        NodeEvent::AnnounceReceived { destination_hash, .. }
+                            if destination_hash == node_dest =>
+                        {
+                            tally.node_announces += 1
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(!probe_pending, "probe was scheduled inside the window");
+        let report = run.shutdown().await;
+        tally.identify_tx = report
+            .transport
+            .tx_by_ctx
+            .get(&min_sim::PktCtx::LinkIdentify)
+            .copied()
+            .unwrap_or(0);
+        tally
+    })
+}
+
+/// `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`: a live announce stream from the
+/// node is not a sync schedule. Policy (`PKT-F10d-G1-AUTOSYNC`, decided
+/// 2026-09-03): sync at start and when a path to the node appears, no
+/// periodic sync — a steady tick hands the node a readable presence schedule.
+///
+/// Pre-registered outcomes (seed 1, 120 s window, C announces every 2 s):
+/// - before the fix: one sync per accepted announce of C's propagation
+///   destination (`linking == node_announces`);
+/// - after: exactly one sync, completed, while A keeps hearing C's announces.
+#[test]
+fn autosync_runs_once_while_the_node_keeps_announcing() {
+    let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let tally = tally_client_syncs(&loaded, |_, _| {}, loaded.scenario.duration_ms, None);
+    assert!(
+        tally.node_announces >= 10,
+        "the trigger event must keep arriving for the count to mean anything: {tally:?}"
+    );
+    assert_eq!(
+        (tally.linking, tally.completed, tally.failed),
+        (1, 1, 0),
+        "a sync per node announce is a periodic sync: {tally:?}"
+    );
+}
+
+/// `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`, second leg of the policy: the path
+/// to the node is lost (C goes offline, A's path-table GC evicts the entry)
+/// and later reappears with C's announce ⇒ exactly one more sync.
+///
+/// A's path TTL is shortened to `PATH_TTL_SECS` so the eviction happens on the
+/// first GC tick (`PATH_GC_INTERVAL_SECS`); the manual probe right after that
+/// tick must answer `NoNode`, which proves the path was actually gone.
+///
+/// Pre-registered outcomes (seed 1, 120 s):
+/// - before the fix: many syncs, one per announce on both sides of the outage;
+/// - after: exactly two syncs (start + path reappearance), both completed, and
+///   exactly one `NoNode` from the probe.
+#[test]
+fn autosync_runs_again_only_after_the_path_to_the_node_was_lost() {
+    use min_node::config::PATH_GC_INTERVAL_SECS;
+    use min_sim::{ScheduledAction, ScheduledEvent};
+
+    const PATH_TTL_SECS: u64 = 20;
+    const NODE_OFFLINE_MS: u64 = 10_000;
+    let gc_tick_ms = PATH_GC_INTERVAL_SECS * 1000;
+    assert!(
+        NODE_OFFLINE_MS + PATH_TTL_SECS * 1000 < gc_tick_ms,
+        "the path must already be stale on the first GC tick"
+    );
+    let probe_ms = gc_tick_ms + 5_000;
+    let node_online_ms = gc_tick_ms + 10_000;
+
+    let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    loaded.scenario.schedule.push(ScheduledEvent {
+        at_ms: NODE_OFFLINE_MS,
+        action: ScheduledAction::NodeOffline { id: NodeId(1) },
+    });
+    loaded.scenario.schedule.push(ScheduledEvent {
+        at_ms: node_online_ms,
+        action: ScheduledAction::NodeOnline { id: NodeId(1) },
+    });
+    let tally = tally_client_syncs(
+        &loaded,
+        |id, config| {
+            if id == NodeId(0) {
+                config.path.ttl_secs = PATH_TTL_SECS;
+            }
+        },
+        loaded.scenario.duration_ms,
+        Some(probe_ms),
+    );
+    assert_eq!(
+        tally.no_node.len(),
+        1,
+        "the probe must find no path to the node: {tally:?}"
+    );
+    assert!(
+        tally.no_node[0].contains("путь"),
+        "NoNode for a reason other than a missing path: {tally:?}"
+    );
+    assert_eq!(
+        (tally.linking, tally.completed, tally.failed),
+        (2, 2, 0),
+        "expected one sync at start and one when the path reappeared: {tally:?}"
+    );
 }

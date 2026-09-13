@@ -5684,6 +5684,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     match *packet {
                         IncomingPacket::Announce(announce) => {
                             tracing::debug!(?from, "announce from peer");
+                            // `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`: read
+                            // BEFORE `handle_incoming_announce` records this
+                            // announce. Auto-sync fires only when this announce
+                            // gives us a live path to our propagation node:
+                            // none in the table (never heard, or evicted by
+                            // path GC), or one only loaded from disk at start
+                            // (`announce_wire == None`, see `PathEntry`). Every
+                            // later announce of the node is a refresh, and
+                            // syncing on it would be the periodic sync the
+                            // user rejected (`PKT-F10d-G1-AUTOSYNC`).
+                            let opens_node_path = config.propagation.node_dest()
+                                == Some(announce.destination_hash)
+                                && !state
+                                    .path_table
+                                    .get(&announce.destination_hash)
+                                    .is_some_and(|entry| entry.announce_wire.is_some());
                             if let Some(outcome) = handle_incoming_announce(
                                 clock,
                                 &announce, &mut state.path_table, Some(&state.store),
@@ -5941,9 +5957,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                 // `begin_propagation_sync` — единый для этого
                                 // и для ручного `NodeCommand::SyncPropagation`
                                 // вызова, а не продублирован здесь.
-                                if config.propagation.node_dest()
-                                    == Some(outcome.destination_hash)
-                                {
+                                // Which announce qualifies: `opens_node_path`
+                                // at the top of this arm (not every one).
+                                if opens_node_path {
                                     begin_propagation_sync(
                                         my_lxmf_dest.hash,
                                         &config.propagation,
