@@ -68,8 +68,8 @@ pub struct IfaceCandidate {
 /// `rmnet_data0` его фильтр промахивается.
 const IGNORED_IFACE_PREFIXES: &[&str] = &["lo", "dummy", "tun", "rmnet"];
 
-/// Порядок предпочтения при выборе ОДНОГО интерфейса: Wi-Fi → проводной →
-/// всё остальное (мосты, docker, кто угодно с link-local).
+/// Order of the adopted interfaces: Wi-Fi → wired → everything else (bridges,
+/// docker, anyone with link-local).
 fn iface_rank(name: &str) -> u8 {
     if name.starts_with("wlan") || name.starts_with("wl") {
         0
@@ -91,42 +91,26 @@ pub fn is_suitable(c: &IfaceCandidate) -> bool {
         && !IGNORED_IFACE_PREFIXES.iter().any(|p| c.name.starts_with(p))
 }
 
-/// `IFACE-AUTO-LIMITS` п.2: выбрать интерфейс для AutoInterface из списка
-/// кандидатов. Чистая функция — часов, сокетов и системных вызовов внутри нет.
+/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: select EVERY suitable interface for
+/// AutoInterface from the candidate list. A pure function — no clocks, sockets
+/// or system calls inside.
 ///
-/// **Чем отличается от эталона и почему.** Эталон
-/// (`AutoInterface.py:215-250`) фильтрует только по именам и адаптирует ВСЕ
-/// подходящие интерфейсы сразу. Здесь добавлен отсев `is_p2p`, которого у него
-/// нет, и он не косметический: на машине разработки два интерфейса с
-/// link-local — `wlan0` и `amn0` (VPN, `POINTOPOINT`, MTU 1376). У
-/// точка-точка-линка нет широковещательного сегмента, на котором ищут соседей,
-/// поэтому multicast туда — это гарантированно ноль соседей и трафик в
-/// туннель. Имени `amn0` ни в одном списке эталона нет и быть не может:
-/// туннели называются как угодно, а флаг у них один и тот же.
+/// The reference (`AutoInterface.py:215-250`) adopts each interface with a
+/// link-local address at once instead of choosing one. Ranking here does not
+/// select (every candidate is taken) — it only keeps the order of the returned
+/// list (and of the log that prints it) deterministic between runs, instead of
+/// following the order of `getifaddrs(3)`.
 ///
-/// Возвращает `None`, если пригодных нет — вызывающий обязан сказать об этом
-/// вслух, а не молча слушать пустоту.
-pub fn select_auto_interface(candidates: &[IfaceCandidate]) -> Option<&IfaceCandidate> {
-    candidates
-        .iter()
-        .filter(|c| is_suitable(c))
-        // Порядок детерминирован до последнего: сначала ранг, потом имя.
-        // Иначе выбор зависел бы от порядка выдачи `getifaddrs(3)`, и один и
-        // тот же узел на одной и той же машине мог бы выбрать разное.
-        .min_by(|a, b| {
-            iface_rank(&a.name)
-                .cmp(&iface_rank(&b.name))
-                .then_with(|| a.name.cmp(&b.name))
-        })
-}
-
-/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: как [`select_auto_interface`], но берёт
-/// ВСЕ пригодные, а не одного лучшего.
+/// **How it differs from the reference and why.** The reference filters by
+/// names only. Here `is_p2p` is filtered out as well, and not cosmetically: the
+/// development machine has two interfaces with link-local — `wlan0` and `amn0`
+/// (VPN, `POINTOPOINT`, MTU 1376). A point-to-point link has no broadcast
+/// segment to look for neighbours on, so multicast there means zero neighbours
+/// for sure and traffic into the tunnel. No reference list names `amn0`, nor
+/// could it: tunnels are named anything, while their flag is always the same.
 ///
-/// Эталон (`AutoInterface.py:215-250`) адаптирует каждый интерфейс с
-/// link-local сразу, а не выбирает один. Ранжирование здесь не для отбора
-/// (кандидатов берут всех) — только чтобы порядок в возвращённом списке (и в
-/// логе, который его печатает) был детерминирован между запусками.
+/// An empty list means nothing is suitable — the caller must say so out loud
+/// rather than listen to emptiness.
 pub fn select_all_auto_interfaces(candidates: &[IfaceCandidate]) -> Vec<&IfaceCandidate> {
     let mut out: Vec<&IfaceCandidate> = candidates.iter().filter(|c| is_suitable(c)).collect();
     out.sort_by(|a, b| {
@@ -168,40 +152,15 @@ pub fn list_iface_candidates() -> io::Result<Vec<IfaceCandidate>> {
     Ok(out)
 }
 
-/// `IFACE-AUTO-LIMITS` п.2: определить интерфейс для AutoInterface **без
-/// участия пользователя**.
+/// `IFACE-AUTO-LIMITS` п.2 + `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: find EVERY
+/// interface suitable for AutoInterface **without the user's help** — a thin
+/// wrapper over [`select_all_auto_interfaces`] on the system's candidates.
 ///
-/// До этого узел требовал явный `--device <ifname>`, и назвать его должен был
-/// человек, знающий имена сетевых интерфейсов. Что именно выбрано и из чего —
-/// пишется в лог на `info`: без этого «соседей не видно» неотличимо от «мы
-/// слушаем не тот интерфейс», а лечатся они по-разному.
-pub fn find_auto_interface() -> io::Result<(String, Ipv6Addr, u32)> {
-    let candidates = list_iface_candidates()?;
-    let seen: Vec<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
-    match select_auto_interface(&candidates) {
-        Some(c) => {
-            info!(
-                chosen = %c.name,
-                addr = %c.addr,
-                candidates = ?seen,
-                "AutoInterface: интерфейс выбран автоматически"
-            );
-            Ok((c.name.clone(), c.addr, c.index))
-        }
-        None => Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!(
-                "нет интерфейса, пригодного для AutoInterface: из {:?} ни один не \
-                 подошёл (нужен up, не loopback, не точка-точка, с link-local IPv6)",
-                seen
-            ),
-        )),
-    }
-}
-
-/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: собрать ВСЕ интерфейсы, пригодные для
-/// AutoInterface, а не только лучший — зеркало [`find_auto_interface`] над
-/// [`select_all_auto_interfaces`] вместо [`select_auto_interface`].
+/// Before п.2 the node required an explicit `--device <ifname>`, named by
+/// someone who knows network interface names. What was adopted, and out of
+/// what, goes to the log at `info`: without it "no neighbours visible" cannot
+/// be told from "we listen on the wrong interface", and the two are cured
+/// differently.
 pub fn find_all_auto_interfaces() -> io::Result<Vec<(String, Ipv6Addr, u32)>> {
     let candidates = list_iface_candidates()?;
     let seen: Vec<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
@@ -404,7 +363,7 @@ impl InterfaceLabel {
     /// Снять метку в момент старта: кто выбран и кто рядом остался.
     ///
     /// Тонкая обёртка над [`Self::from_candidates`] — ровно как
-    /// [`find_auto_interface`] над [`select_auto_interface`]. Системный вызов
+    /// [`find_all_auto_interfaces`] над [`select_all_auto_interfaces`]. Системный вызов
     /// здесь и только здесь, правило — там и проверяемо.
     pub fn probe(chosen: &str) -> Self {
         Self::from_candidates(chosen, &list_iface_candidates().unwrap_or_default())
@@ -414,7 +373,7 @@ impl InterfaceLabel {
     ///
     /// Пригодность спрашивается тем же [`is_suitable`], что и у выбора, и это
     /// обязано оставаться так: «рядом есть пригодный» иначе начнёт называть
-    /// то, что [`select_auto_interface`] не взял бы никогда.
+    /// то, что [`select_all_auto_interfaces`] не взял бы никогда.
     pub fn from_candidates(chosen: &str, candidates: &[IfaceCandidate]) -> Self {
         let others = candidates
             .iter()
@@ -690,7 +649,7 @@ mod tests {
 
     /// Пригодность спрашивают ДВОЕ — выбор и фраза, — и они обязаны спрашивать
     /// одно и то же. Разъехавшись, «рядом есть пригодный» начнёт называть то,
-    /// что `select_auto_interface` не взял бы никогда.
+    /// что `select_all_auto_interfaces` не взял бы никогда.
     #[test]
     fn what_counts_as_suitable_is_one_rule_for_the_choice_and_for_the_message() {
         let candidates = vec![
@@ -720,16 +679,13 @@ mod tests {
             },
         ];
 
-        let chosen = select_auto_interface(&candidates)
-            .expect("wlan0 пригоден")
-            .name
-            .clone();
-        assert_eq!(chosen, "wlan0");
+        assert_eq!(adopted(&candidates), vec!["wlan0"]);
+        let chosen = "wlan0";
 
         // Список берётся ИЗ МЕТКИ, а не считается тестом заново: считая сам,
-        // страж сторожил бы `is_suitable` против `select_auto_interface` и
+        // страж сторожил бы `is_suitable` против `select_all_auto_interfaces` и
         // проспал бы расхождение ровно там, где оно живёт — в `from_candidates`.
-        let label = InterfaceLabel::from_candidates(&chosen, &candidates);
+        let label = InterfaceLabel::from_candidates(chosen, &candidates);
         assert!(
             label.others.is_empty(),
             "p2p-туннель и tun не пригодны ни для выбора, ни для фразы: {:?}",
@@ -747,7 +703,7 @@ mod tests {
             is_loopback: false,
             is_down: false,
         });
-        let label = InterfaceLabel::from_candidates(&chosen, &with_peer);
+        let label = InterfaceLabel::from_candidates(chosen, &with_peer);
         assert_eq!(label.others, vec!["eth0".to_string()]);
     }
 
@@ -766,6 +722,17 @@ mod tests {
 
     fn addr(s: &str) -> Ipv6Addr {
         s.parse().unwrap()
+    }
+
+    /// Names [`select_all_auto_interfaces`] adopts, in its order. The tests of
+    /// the former single choice (`select_auto_interface`, removed by
+    /// `IFACE-AUTO-MULTI-REMAINDER` (5)) assert this whole list: its head is
+    /// what that choice returned, and its tail is what the live code adopts.
+    fn adopted(candidates: &[IfaceCandidate]) -> Vec<&str> {
+        select_all_auto_interfaces(candidates)
+            .into_iter()
+            .map(|c| c.name.as_str())
+            .collect()
     }
 
     fn cand(name: &str) -> IfaceCandidate {
@@ -791,16 +758,13 @@ mod tests {
         let wifi = cand("wlan0");
 
         let all = vec![lo.clone(), vpn.clone(), wifi.clone()];
-        assert_eq!(
-            select_auto_interface(&all).map(|c| c.name.as_str()),
-            Some("wlan0")
-        );
+        assert_eq!(adopted(&all), vec!["wlan0"]);
 
         // Контрольная рука: без Wi-Fi выбирать НЕЧЕГО — туннель не заменитель.
         // Если бы `is_p2p` не отсеивался, здесь выбрался бы `amn0`, и узел
         // слал бы multicast в VPN.
         let no_wifi = vec![lo, vpn];
-        assert_eq!(select_auto_interface(&no_wifi), None);
+        assert!(adopted(&no_wifi).is_empty());
     }
 
     /// Порядок предпочтения и, главное, ДЕТЕРМИНИРОВАННОСТЬ: выбор не должен
@@ -810,25 +774,16 @@ mod tests {
         let forward = vec![cand("docker0"), cand("eth0"), cand("wlan0")];
         let backward = vec![cand("wlan0"), cand("eth0"), cand("docker0")];
         for order in [&forward, &backward] {
-            assert_eq!(
-                select_auto_interface(order).map(|c| c.name.as_str()),
-                Some("wlan0")
-            );
+            assert_eq!(adopted(order), vec!["wlan0", "eth0", "docker0"]);
         }
 
         let wired_only = vec![cand("docker0"), cand("br-1a2b"), cand("eth0")];
-        assert_eq!(
-            select_auto_interface(&wired_only).map(|c| c.name.as_str()),
-            Some("eth0")
-        );
+        assert_eq!(adopted(&wired_only), vec!["eth0", "br-1a2b", "docker0"]);
 
-        // Мост выбирается, только когда больше нечего: он реальный L2-сегмент,
-        // а не туннель, и запрещать его нет причины.
+        // A bridge comes last but is adopted: it is a real L2 segment, not a
+        // tunnel, and there is no reason to refuse it.
         let bridges = vec![cand("docker0"), cand("br-1a2b")];
-        assert_eq!(
-            select_auto_interface(&bridges).map(|c| c.name.as_str()),
-            Some("br-1a2b")
-        );
+        assert_eq!(adopted(&bridges), vec!["br-1a2b", "docker0"]);
     }
 
     /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: `select_all_auto_interfaces` берёт
@@ -878,13 +833,10 @@ mod tests {
     #[test]
     fn android_system_interfaces_are_skipped_by_prefix() {
         let mobile = vec![cand("rmnet_data0"), cand("dummy0"), cand("tun0")];
-        assert_eq!(select_auto_interface(&mobile), None);
+        assert!(adopted(&mobile).is_empty());
 
         let with_wifi = vec![cand("rmnet_data0"), cand("wlan0")];
-        assert_eq!(
-            select_auto_interface(&with_wifi).map(|c| c.name.as_str()),
-            Some("wlan0")
-        );
+        assert_eq!(adopted(&with_wifi), vec!["wlan0"]);
     }
 
     /// Интерфейс в down не кандидат, даже если имя подходящее.
@@ -892,10 +844,7 @@ mod tests {
     fn interface_that_is_down_is_not_chosen() {
         let mut down = cand("wlan0");
         down.is_down = true;
-        assert_eq!(
-            select_auto_interface(&[down, cand("eth0")]).map(|c| c.name.as_str()),
-            Some("eth0")
-        );
+        assert_eq!(adopted(&[down, cand("eth0")]), vec!["eth0"]);
     }
 
     fn found(s: &str) -> io::Result<(Ipv6Addr, u32)> {

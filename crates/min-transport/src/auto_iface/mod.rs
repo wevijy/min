@@ -15,8 +15,8 @@
 //!   слышать друг друга. Discovery-плечо (peering hash) IFAC'ом НЕ оборачивается
 //!   — так же в reference: там оборачивается `Transport`, а не peering-протокол
 //!   интерфейса (`Transport.py:1042-1069` vs `AutoInterface.py:477-494`).
-//! - п.2 Auto-detect — **закрыт** 2026-08-14: `iface::select_auto_interface` +
-//!   `iface::find_auto_interface`, `--device` стал необязательным. Правило
+//! - п.2 Auto-detect — **закрыт** 2026-08-14: `iface::select_all_auto_interfaces` +
+//!   `iface::find_all_auto_interfaces`, `--device` стал необязательным. Правило
 //!   выбора — чистая функция над списком кандидатов (тестируется на
 //!   синтетическом списке, а не только на машине автора). Отличие от эталона
 //!   осознанное: добавлен отсев `IFF_POINTOPOINT` (у эталона его нет, а VPN
