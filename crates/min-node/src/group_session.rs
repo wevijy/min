@@ -575,6 +575,30 @@ impl GroupEntry {
     }
 }
 
+/// HUNT-C2: may an actor holding `actor_role` land this commit? Pure over
+/// the commit summary, so the rule is testable without an MLS scene.
+/// `target_role` names the role of a removed member by its credential.
+fn authorize_commit(
+    info: &min_ratchet::CommitAuthInfo,
+    actor_role: Role,
+    ctx: GroupCtx,
+    target_role: impl Fn(&[u8]) -> Role,
+) -> bool {
+    // Add ⇒ актору нужен Invite (учитывает Openness через ctx).
+    if info.has_add() && !can(actor_role, Action::Invite, None, ctx) {
+        return false;
+    }
+    // Remove чужого ⇒ Kick с иерархией против роли цели.
+    info.removed_others().all(|removed_cred| {
+        can(
+            actor_role,
+            Action::Kick,
+            Some(target_role(removed_cred)),
+            ctx,
+        )
+    })
+}
+
 /// Локальный актор — это всегда `me`, и оба его ключа выводятся здесь, а не
 /// принимаются параметром: передать «свой» хеш можно двумя разными способами
 /// (LXMF dest и identity_hash), и вызывающий, ошибившись, тихо получил бы
@@ -3102,32 +3126,23 @@ impl GroupRegistry {
         let (my_dest, my_identity) = my_role_keys(me);
         let my_role = entry.effective_role(&my_dest, &my_identity);
 
-        let gate = |info: &min_ratchet::CommitAuthInfo| -> bool {
-            // Add ⇒ актору нужен Invite (учитывает Openness через ctx).
-            if info.has_add() && !can(actor_role, Action::Invite, None, ctx) {
-                return false;
+        let target_role = |removed_cred: &[u8]| -> Role {
+            if removed_cred == my_credential.as_slice() {
+                // Удаляют НАС: роль берём у себя, не из `dest_hash_map`.
+                return my_role;
             }
-            // Remove чужого ⇒ Kick с иерархией против роли цели.
-            for removed_cred in info.removed_others() {
-                let target_role = if removed_cred == my_credential.as_slice() {
-                    // Удаляют НАС: роль берём у себя, не из `dest_hash_map`.
-                    my_role
-                } else {
-                    let target_dest = dest_hash_map
-                        .iter()
-                        .find(|(_, cred)| cred.as_slice() == removed_cred)
-                        .map(|(dh, _)| *dh);
-                    match target_dest {
-                        Some(dh) if owner == Some(dh) => Role::Owner,
-                        Some(dh) => role_table.get(&dh).map(|(r, _)| *r).unwrap_or(Role::Member),
-                        None => Role::Member,
-                    }
-                };
-                if !can(actor_role, Action::Kick, Some(target_role), ctx) {
-                    return false;
-                }
+            let target_dest = dest_hash_map
+                .iter()
+                .find(|(_, cred)| cred.as_slice() == removed_cred)
+                .map(|(dh, _)| *dh);
+            match target_dest {
+                Some(dh) if owner == Some(dh) => Role::Owner,
+                Some(dh) => role_table.get(&dh).map(|(r, _)| *r).unwrap_or(Role::Member),
+                None => Role::Member,
             }
-            true
+        };
+        let gate = |info: &min_ratchet::CommitAuthInfo| {
+            authorize_commit(info, actor_role, ctx, target_role)
         };
 
         // `ROLE-CHANGE-FANOUT-NO-RESYNC`: снимок ДО обработки. Докблок
