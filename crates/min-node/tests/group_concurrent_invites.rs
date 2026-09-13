@@ -125,7 +125,9 @@ fn replayed_welcome_does_not_roll_the_group_back() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let dave = PrivateIdentity::generate();
-    let alice_dest: [u8; ADDRESS_LEN] = alice.public().hash();
+    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+        .expect("lxmf delivery destination")
+        .hash;
     let dave_source: [u8; ADDRESS_LEN] = dave.public().hash();
 
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");

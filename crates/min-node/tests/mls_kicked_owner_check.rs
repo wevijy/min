@@ -8,7 +8,8 @@
 //! handler в node.rs (sender==owner ИЛИ drop). Покрытие:
 //! - happy-path: owner-as-sender → check passes;
 //! - forge: non-owner-as-sender → check rejects (group state intact);
-//! - legacy: entry с owner_dest_hash=None → fail-closed drop.
+//! - a join without an inviter hint still records the owner named by the
+//!   owner binding, so no join produces an owner=None entry any more.
 
 use min_identity::ADDRESS_LEN;
 use min_node::group_session::GroupRegistry;
@@ -97,10 +98,12 @@ fn forge_path_non_owner_kick_rejected() {
 }
 
 #[test]
-fn legacy_entry_without_owner_fail_closed() {
-    // Симулируем legacy: handle_welcome'нутая entry без `inviter_dest_hash`
-    // (старый дев-state'ы с V1/V2-blob'ом, или welcomed-member до P1 пишет
-    // owner=None). Любой kicked → drop (fail-closed).
+fn welcome_without_inviter_hint_still_records_the_bound_owner() {
+    // Before GROUP-BURST-ANCHOR-FROM-RATCHET-TREE a join without
+    // `inviter_dest_hash` produced an entry with owner=None, and every kick
+    // was dropped fail-closed. The owner now comes from the owner binding, so
+    // the same join records the real owner: his kick passes, a forged one
+    // does not.
     let owner_id = min_identity::PrivateIdentity::generate();
     let bob_id = min_identity::PrivateIdentity::generate();
 
@@ -123,27 +126,25 @@ fn legacy_entry_without_owner_fail_closed() {
         .expect("kp_resp")
         .expect("some");
 
-    // Bob делает handle_welcome БЕЗ inviter_dest_hash (None) — симулирует
-    // legacy / pre-P1 wiring.
+    // Bob joins with no inviter hint (None).
     bob_reg
         .handle_welcome(&bob_id, &kp_out.welcome_bytes, None, &mut bob_store)
         .expect("welcome");
+    let real_owner_dh = owner_dest_for(&owner_id);
     assert_eq!(
         bob_reg.group_owner_dest_hash(&gid),
-        None,
-        "legacy: owner_dest_hash=None ожидается"
+        Some(real_owner_dh),
+        "владелец взят из owner binding, подсказка не нужна"
     );
 
-    // Любой sender (даже реальный owner) НЕ пройдёт check — fail-closed.
-    let real_owner_dh = owner_dest_for(&owner_id);
     assert!(
-        !mls_kicked_check_passes(&bob_reg, &gid, real_owner_dh),
-        "legacy entry без owner ⇒ kicked drop'ается (fail-closed)"
+        mls_kicked_check_passes(&bob_reg, &gid, real_owner_dh),
+        "kicked от владельца из binding проходит check"
     );
     let attacker = [0xBBu8; ADDRESS_LEN];
     assert!(
         !mls_kicked_check_passes(&bob_reg, &gid, attacker),
-        "forge на legacy entry тоже drop'ается"
+        "forge от не-владельца drop'ается"
     );
 
     // Group state Bob'а не тронут.

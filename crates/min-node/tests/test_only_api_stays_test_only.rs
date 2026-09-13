@@ -2,18 +2,17 @@
 //! публичный API, которым продакшн не пользуется, обязан оставаться
 //! тест-инструментом — и это должно проверяться, а не подразумеваться.
 //!
-//! Записи назывались «заряженное ружьё: новый call-сайт вернёт дыру», и это
-//! ровно так: `build_mls_welcome` строит Welcome **без якоря создателя**, а
-//! `GroupRegistry::handle_welcome` вступает **без проверки, что Welcome от
-//! создателя группы**. Продакшн после `f6a5e2a` ходит только якорным путём и
-//! fail-closed дропает Welcome без якоря — то есть дыра закрыта поведением
-//! вызывающего, а не самой функцией. Один новый вызов возвращает
-//! `SEC-1-P1b-WELCOME-ANCHOR-STRIP`.
+//! The entries used to include `build_mls_welcome` and
+//! `GroupRegistry::handle_welcome`: a Welcome without the creator's anchor and
+//! a join without the creator check. Since
+//! `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` both are the production path — the
+//! Welcome names its owner in its own GroupContext, and `handle_welcome`
+//! checks the owner binding and the signer itself — so they left the list,
+//! and `build_mls_welcome_with_owner_override` no longer exists.
 //!
-//! Удалять эти функции — не автономное решение (сиблинг-строка
-//! `WELCOME-BUILDERS-TEST-ONLY` помечена 🔒). Поэтому здесь не удаление, а
-//! **гейт**: пока их нет в продакшн-коде, тест зелёный; появятся — упадёт, и
-//! автор правки прочитает, почему.
+//! The gate stays for what remains: while these symbols have no production
+//! call site the test is green; once one appears it fails, and the author of
+//! the change reads why.
 //!
 //! ## Чего этот гейт НЕ ловит, и это надо знать
 //!
@@ -29,19 +28,6 @@ use std::path::{Path, PathBuf};
 
 /// Символы, которые обязаны остаться тест-инструментом, и почему.
 const TEST_ONLY: &[(&str, &str)] = &[
-    (
-        "build_mls_welcome",
-        "строит Welcome без якоря создателя — продакшн шлёт только *_anchored",
-    ),
-    (
-        "build_mls_welcome_with_owner_override",
-        "подменяет owner'а в Welcome — инструмент wire-тестов, не путь узла",
-    ),
-    (
-        "handle_welcome",
-        "вступает без проверки «Welcome от создателя» — продакшн зовёт \
-         handle_welcome_from_creator",
-    ),
     (
         "seal_group_message",
         "групповое шифрование min-crypto: продакшн шифрует через MLS-сессию",
@@ -146,15 +132,15 @@ fn test_only_api_has_no_production_call_sites() {
 /// класс, в котором ноль без контрольной руки читается как покрытие.
 #[test]
 fn the_gate_actually_detects_a_call_site() {
-    let sample = "fn caller() {\n    let _ = build_mls_welcome(&me, dest, 1.0, &w);\n}\n\
-                  #[cfg(test)]\nmod tests {\n    let _ = handle_welcome(&bob);\n}\n";
+    let sample = "fn caller() {\n    let _ = seal_group_message(&key, &pt);\n}\n\
+                  #[cfg(test)]\nmod tests {\n    let _ = open_group_message(&key, &ct);\n}\n";
     let prod = production_part(sample);
     assert!(
-        prod.contains("build_mls_welcome("),
+        prod.contains("seal_group_message("),
         "продакшн-половина обязана содержать вызов из продакшн-части"
     );
     assert!(
-        !prod.contains("handle_welcome("),
+        !prod.contains("open_group_message("),
         "вызов из тест-модуля обязан быть отсечён"
     );
 }

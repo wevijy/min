@@ -19,6 +19,13 @@
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::{GroupRegistry, GroupRegistryError};
 
+/// LXMF delivery dest: the owner dest a joiner reads from the owner binding.
+fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+    min_identity::Destination::single_input(&id.public(), "lxmf", &["delivery"])
+        .expect("lxmf delivery destination")
+        .hash
+}
+
 /// Приглашающий создаёт группу и доводит приглашённого до Welcome'а.
 fn issue_welcome(
     inviter: &PrivateIdentity,
@@ -42,14 +49,14 @@ fn issue_welcome(
 }
 
 #[test]
-fn anchored_welcome_records_the_owner_pair() {
-    // Пара `(owner_dest → credential создателя)` — единственная, которую
-    // вступающий может завести честно: credential приходит self-certifying
-    // anchor'ом и тут же сверяется с leaf 0 дерева, а dest — это LXMF
-    // source_hash, прошедший SEC-5 strip.
+fn the_welcome_records_the_owner_pair_named_by_the_binding() {
+    // The `(owner_dest → owner credential)` pair is the one a joiner can
+    // record honestly: both halves come from the owner binding in the
+    // verified GroupContext, and in an owned group the credential equals the
+    // signature key the binding names.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
-    let alice_dest: [u8; ADDRESS_LEN] = alice.public().hash();
+    let alice_dest = lxmf_dest(&alice);
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
     let mut bob_store = min_store::Store::open_in_memory().expect("bob store");
     let mut alice_reg = GroupRegistry::new();
@@ -58,8 +65,8 @@ fn anchored_welcome_records_the_owner_pair() {
     let (gid, welcome) =
         issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
     bob_reg
-        .handle_welcome(&bob, &welcome, Some(alice_dest), &mut bob_store)
-        .expect("Боб вступает по anchored-Welcome'у");
+        .handle_welcome(&bob, &welcome, None, &mut bob_store)
+        .expect("Боб вступает по Welcome'у владельца");
 
     let cred = bob_reg
         .member_credential(&gid, &alice_dest)
@@ -72,15 +79,15 @@ fn anchored_welcome_records_the_owner_pair() {
 }
 
 #[test]
-fn unanchored_welcome_records_nothing() {
-    // Контроль к предыдущему тесту и весь его смысл: пара пишется не потому,
-    // что «dest откуда-то есть», а потому что credential проверен против
-    // leaf 0. Нет anchor'а — нет проверки — нет записи. Иначе это была бы
-    // ровно та подстановка «первый попавшийся hash из пакета», от которой
-    // карта и должна защищать.
+fn a_carrier_supplied_dest_records_nothing() {
+    // Control to the test above and its whole point: the pair is recorded
+    // under the dest the binding names, not under whatever hash the carrier
+    // supplies. Otherwise it would be exactly the "first hash in the packet"
+    // substitution the map exists to prevent. The carrier-side value here is
+    // Alice's identity hash, handed in as the inviter hint.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
-    let alice_dest: [u8; ADDRESS_LEN] = alice.public().hash();
+    let carrier_hint: [u8; ADDRESS_LEN] = alice.public().hash();
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
     let mut bob_store = min_store::Store::open_in_memory().expect("bob store");
     let mut alice_reg = GroupRegistry::new();
@@ -89,12 +96,18 @@ fn unanchored_welcome_records_nothing() {
     let (gid, welcome) =
         issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
     bob_reg
-        .handle_welcome(&bob, &welcome, Some(alice_dest), &mut bob_store)
-        .expect("вступление без anchor'а — legacy-путь");
+        .handle_welcome(&bob, &welcome, Some(carrier_hint), &mut bob_store)
+        .expect("join");
 
     assert!(
-        bob_reg.member_credential(&gid, &alice_dest).is_none(),
-        "непроверенный credential в карту попадать не имеет права"
+        bob_reg.member_credential(&gid, &carrier_hint).is_none(),
+        "пара под значением от переносчика в карту попадать не имеет права"
+    );
+    assert!(
+        bob_reg
+            .member_credential(&gid, &lxmf_dest(&alice))
+            .is_some(),
+        "справка об исполнении: join состоялся и пара записана под dest из binding"
     );
 }
 
@@ -140,7 +153,7 @@ fn the_owner_cannot_be_removed_and_the_epoch_stays_put() {
     // Err ничего не сказал бы о том, успела ли сессия измениться.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
-    let alice_dest: [u8; ADDRESS_LEN] = alice.public().hash();
+    let alice_dest = lxmf_dest(&alice);
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
     let mut bob_store = min_store::Store::open_in_memory().expect("bob store");
     let mut alice_reg = GroupRegistry::new();

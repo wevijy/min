@@ -39,7 +39,8 @@ fn setup() -> Fx {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
-    let alice_id: [u8; ADDRESS_LEN] = alice.public().hash();
+    // The owner pin is the LXMF delivery dest named by the owner binding.
+    let alice_dest = owner_dest_hash(&alice);
 
     let mut alice_store = min_store::Store::open_in_memory().unwrap();
     let mut bob_store = min_store::Store::open_in_memory().unwrap();
@@ -62,7 +63,7 @@ fn setup() -> Fx {
         .unwrap()
         .unwrap();
     bob_reg
-        .handle_welcome(&bob, &out_bob.welcome_bytes, Some(alice_id), &mut bob_store)
+        .handle_welcome(&bob, &out_bob.welcome_bytes, None, &mut bob_store)
         .unwrap();
 
     // Alice добавляет Carol → epoch 2. Bob применяет commit (actor = owner).
@@ -81,19 +82,14 @@ fn setup() -> Fx {
         .apply_commit_for_group(
             &bob,
             &out_carol.commit_bytes,
-            &alice_id,
-            &alice_id,
+            &alice_dest,
+            &alice_dest,
             &mut bob_store,
         )
         .unwrap()
         .expect("owner add applied");
     carol_reg
-        .handle_welcome(
-            &carol,
-            &out_carol.welcome_bytes,
-            Some(alice_id),
-            &mut carol_store,
-        )
+        .handle_welcome(&carol, &out_carol.welcome_bytes, None, &mut carol_store)
         .unwrap();
 
     assert_eq!(bob_reg.session_mut(&gid).unwrap().current_epoch(), 2);
@@ -196,7 +192,7 @@ fn member_forged_add_commit_rejected() {
 fn owner_remove_commit_applied() {
     // Positive control: owner (Alice) удаляет Carol ⇒ Bob применяет.
     let mut fx = setup();
-    let alice_id: [u8; ADDRESS_LEN] = fx.alice.public().hash();
+    let alice_dest = owner_dest_hash(&fx.alice);
     let carol_src: [u8; ADDRESS_LEN] = fx.carol.public().hash();
 
     let ro = fx
@@ -209,8 +205,8 @@ fn owner_remove_commit_applied() {
         .apply_commit_for_group(
             &fx.bob,
             &ro.commit_bytes,
-            &alice_id,
-            &alice_id,
+            &alice_dest,
+            &alice_dest,
             &mut fx.bob_store,
         )
         .expect("apply ok")

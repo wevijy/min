@@ -45,12 +45,12 @@ mod common;
 /// Signed LXMF: destination, source, signature, then the msgpack payload.
 const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 
-/// Forecast of the owner burst on the wire for this 3-member scene, an
-/// estimate and not a measurement: `plans/group-burst-anchor-ratchet-tree.md`
-/// (4407 − 2108 anchor + 60 binding + 12 capabilities + 8 commit leaf).
-const OWNER_BURST_FORECAST_B: usize = 2379;
-/// Band around the forecast; replaced by the measured size once M1 lands.
-const OWNER_BURST_SLACK_B: usize = 32;
+/// Owner burst on the wire for this 3-member scene, measured by T6's own
+/// println. On base `894ec737` it was 4419 B (Welcome 1128 B, Commit 865 B).
+/// The owner binding grew the Welcome by 64 B and the Commit by 4 B, and the
+/// 2108 B anchor left the wire. The estimate made before the code also said
+/// 2379 B, but from a 4407 B base and 80 B of growth: two 12 B errors cancel.
+const OWNER_BURST_WIRE_B: usize = 2379;
 
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -345,7 +345,7 @@ fn the_hunt_finds_an_owner_key_that_is_on_the_wire() {
 }
 
 /// T6: the burst payload names no owner, the payload is the same for every
-/// recipient, and its size on the wire is pinned against the pass-2 forecast.
+/// recipient, and its size on the wire is pinned to the measured value.
 #[tokio::test]
 async fn burst_plaintext_carries_no_owner_identity() {
     let mut s = scene();
@@ -360,7 +360,7 @@ async fn burst_plaintext_carries_no_owner_identity() {
     let wire_len = on_the_wire(&s.bob.public(), s.bob.dest(), &to_bob).len();
     println!(
         "owner burst, 3 members: signed LXMF {} B (payload {} B), Welcome {welcome_len} B, \
-         Commit {commit_len} B, on the wire {wire_len} B; forecast {OWNER_BURST_FORECAST_B} B",
+         Commit {commit_len} B, on the wire {wire_len} B; pinned {OWNER_BURST_WIRE_B} B",
         to_bob.len(),
         to_bob.len() - LXMF_HEADER_LEN,
     );
@@ -375,10 +375,9 @@ async fn burst_plaintext_carries_no_owner_identity() {
         to_bob[LXMF_HEADER_LEN..],
         "the burst payload differs between the newcomer and an old member",
     );
-    assert!(
-        wire_len.abs_diff(OWNER_BURST_FORECAST_B) <= OWNER_BURST_SLACK_B,
-        "owner burst on the wire is {wire_len} B, forecast {OWNER_BURST_FORECAST_B} ± \
-         {OWNER_BURST_SLACK_B} B",
+    assert_eq!(
+        wire_len, OWNER_BURST_WIRE_B,
+        "owner burst on the wire for a 3-member group",
     );
 }
 

@@ -3,8 +3,12 @@
 //! role-certificate extension types, and a joiner reads owner and signer from
 //! the verified `StagedWelcome`.
 //!
-//! Design: `plans/group-burst-anchor-ratchet-tree.md`, second pass §4.3–§4.4
-//! (T4 and the `owner_binding.rs` list).
+//! The arms pin: the `0xFF4D` codec round-trips and rejects any other length
+//! or version; a Welcome whose GroupContext lacks the binding is refused; the
+//! binding survives later epochs and removals unchanged; a KeyPackage that
+//! does not advertise the binding type cannot be added; and the signer
+//! reported to the joiner is the committer who issued the Welcome, not the
+//! member in leaf 0.
 //!
 //! Identities are built with `Identity::from_min_identity`, as in production:
 //! `Identity::new` puts a label into the credential, which an owned group

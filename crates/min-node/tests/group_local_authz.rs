@@ -21,7 +21,7 @@ use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::{GroupRegistry, GroupRegistryError};
 use min_node::roles::{Action, Role};
 
-/// Сцена: Алиса создаёт группу, Боб вступает по anchored-Welcome'у.
+/// Сцена: Алиса создаёт группу, Боб вступает по Welcome'у владельца.
 /// Возвращает `group_id`. Боб после этого — рядовой `Member`: его
 /// `role_table` содержит только владельца.
 fn alice_creates_group_and_bob_joins(
@@ -156,9 +156,10 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
         &mut bob_store,
     );
 
-    // Владелец повышает Боба до Admin (актор — owner-pin сцены).
+    // Владелец повышает Боба до Admin (актор — owner-pin сцены: Alice's LXMF
+    // dest, named by the owner binding).
     let bob_dest = lxmf_dest(&bob);
-    let owner_pin = alice.public().hash();
+    let owner_pin = lxmf_dest(&alice);
     bob_reg
         .apply_role_change(
             &gid,

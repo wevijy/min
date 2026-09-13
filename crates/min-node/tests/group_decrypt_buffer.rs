@@ -13,6 +13,13 @@ use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
 use min_node::group_session::GroupRegistry;
 
+/// LXMF delivery dest: the owner pin a joiner records from the owner binding.
+fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+    min_identity::Destination::single_input(&id.public(), "lxmf", &["delivery"])
+        .expect("lxmf delivery destination")
+        .hash
+}
+
 #[test]
 fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     // 3 participants: Alice (owner) + Bob (initial member) + Carol (added).
@@ -98,8 +105,9 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     assert_eq!(bob_reg.buffered_count(), 1);
 
     // 7. Через какое-то время Alice'ов Commit доходит → Bob applies → epoch=2.
-    // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add.
-    let alice_owner = alice.public().hash();
+    // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add. The pin is
+    // Alice's LXMF delivery dest, named by the owner binding.
+    let alice_owner = lxmf_dest(&alice);
     bob_reg
         .apply_commit_for_group(
             &bob,
@@ -173,8 +181,9 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         .handle_kp_response(carol_src, &carol_kp, &mut alice_store)
         .unwrap()
         .unwrap();
-    // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add.
-    let alice_owner = alice.public().hash();
+    // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add. The pin is
+    // Alice's LXMF delivery dest, named by the owner binding.
+    let alice_owner = lxmf_dest(&alice);
     bob_reg
         .apply_commit_for_group(
             &bob,
