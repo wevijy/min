@@ -7,9 +7,10 @@
 //! `group_prejoin` на каждом write-through — то есть её размер это ещё и цена
 //! каждой записи снимка. Замер соседней руки: 500 001 запись, RSS +42 МБ.
 //!
-//! Две половины лечения — две руки: потолок проверяется поведением, провязка
-//! чистильщика в `node_loop` — по тексту `node.rs` (компилятор вызова не
-//! требует, поэтому иначе её снятие снова осталось бы незамеченным).
+//! Two halves of the fix, two arms: the cap is checked by behaviour, and the
+//! wiring of the cleaner into `node_loop` by the text of `node_loop`'s sources,
+//! `node.rs` and `node/ticks.rs` (the compiler does not require the call, so
+//! removing it would otherwise go unnoticed again).
 
 use min_node::group_session::{GroupRegistry, MAX_WELCOME_DEDUP_ENTRIES, WELCOME_DEDUP_TTL_MS};
 
@@ -67,22 +68,36 @@ fn dedup_still_recognises_a_repeat_within_the_window() {
 
 /// Провязка чистильщика в `node_loop`. Компилятор её не требует: функция
 /// `pub`, и её единственными вызывающими три года были собственные тесты.
-/// Различитель — текст `node.rs`, а не поведение: тик стоит на 60-секундном
-/// интервале, и гонять ради него полный `node_loop` дороже, чем прочитать
-/// строку. Пара к поведенческой руке выше, не замена ей.
+/// The discriminator is the text of `node_loop`'s sources, not behaviour: the
+/// tick runs on a 60-second interval, and running a full `node_loop` for it
+/// costs more than reading a line. It pairs with the behavioural arm above and
+/// does not replace it.
+///
+/// `NODE-LOOP-IS-THE-ONLY-HUB` moves the bodies of `node_loop`'s timer arms
+/// out of `node.rs` into `node/ticks.rs`, one function per arm, and the
+/// `group_pending` arm calls both cleaners. So the count runs over both files.
 #[test]
 fn node_loop_calls_the_dedup_gc() {
-    const NODE_RS: &str = include_str!("../src/node.rs");
-    let calls = NODE_RS.matches("gc_expired_welcome_dedup(").count();
+    const NODE_LOOP_SOURCES: [&str; 2] = [
+        include_str!("../src/node.rs"),
+        include_str!("../src/node/ticks.rs"),
+    ];
+    let count = |needle: &str| -> usize {
+        NODE_LOOP_SOURCES
+            .iter()
+            .map(|source| source.matches(needle).count())
+            .sum()
+    };
+    // The neighbouring cleaner is the control of the instrument itself, checked
+    // first: if its count is zero, what changed is where to look, not the GC.
     assert!(
-        calls >= 1,
-        "в node.rs нет ни одного вызова gc_expired_welcome_dedup — \
-         дедуп-окно снова чистит только потолок"
+        count("gc_expired_buffered(") >= 1,
+        "the instrument reads the wrong files: the neighbouring \
+         gc_expired_buffered is not found in node.rs or node/ticks.rs either"
     );
-    // Соседний чистильщик — контроль самого прибора: если счёт по нему
-    // обнулился, значит поменялся не GC, а способ его искать.
     assert!(
-        NODE_RS.matches("gc_expired_buffered(").count() >= 1,
-        "прибор считает не то: соседний gc_expired_buffered тоже не найден"
+        count("gc_expired_welcome_dedup(") >= 1,
+        "no call to gc_expired_welcome_dedup in node.rs or node/ticks.rs: \
+         the dedup window is again trimmed only by its cap"
     );
 }
