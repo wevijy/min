@@ -53,6 +53,7 @@ mod command;
 mod event_sink;
 mod metrics;
 mod recv;
+mod recv_announce;
 mod recv_data;
 mod recv_link;
 mod recv_link_proof;
@@ -64,6 +65,7 @@ use event_sink::emit;
 pub use event_sink::EventSink;
 pub use metrics::{Metrics, MetricsSnapshot};
 use recv::{on_path_request, on_proof};
+use recv_announce::on_announce;
 use recv_data::{on_link_data, on_nonlink_data, on_ratchet_data};
 use recv_link::{on_link_request, on_preauth_fragment};
 use recv_link_proof::on_link_proof;
@@ -4656,298 +4658,19 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
                     match *packet {
                         IncomingPacket::Announce(announce) => {
-                            tracing::debug!(?from, "announce from peer");
-                            // `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`: read
-                            // BEFORE `handle_incoming_announce` records this
-                            // announce. Auto-sync fires only when this announce
-                            // gives us a live path to our propagation node:
-                            // none in the table (never heard, or evicted by
-                            // path GC), or one only loaded from disk at start
-                            // (`announce_wire == None`, see `PathEntry`). Every
-                            // later announce of the node is a refresh, and
-                            // syncing on it would be the periodic sync the
-                            // user rejected (`PKT-F10d-G1-AUTOSYNC`).
-                            let opens_node_path = config.propagation.node_dest()
-                                == Some(announce.destination_hash)
-                                && !state
-                                    .path_table
-                                    .get(&announce.destination_hash)
-                                    .is_some_and(|entry| entry.announce_wire.is_some());
-                            if let Some(outcome) = handle_incoming_announce(
+                            on_announce(
+                                announce,
+                                from,
                                 clock,
-                                &announce, &mut state.path_table, Some(&state.store),
-                            ) {
-                                // PKT-F15: визитка этого адресата уже в эфире
-                                // — ответил сосед либо объявился он сам. Наш
-                                // отложенный ответ теперь лишний.
-                                //
-                                // `PATH-ANSWER-CANCELLED-BY-UNVERIFIED-ANNOUNCE`:
-                                // снимаем ПОСЛЕ `verify()`, который живёт
-                                // внутри `handle_incoming_announce`. Прежний
-                                // комментарий оправдывал снятие до проверки
-                                // тем, что «факт „в эфире уже летает ответ“
-                                // верен и для битой визитки», — для подделки
-                                // эта посылка ложна: такую визитку не примет
-                                // как ответ ни один другой узел, а наш
-                                // настоящий ответ уже снят. Класс тот же, что
-                                // у `LP-FORGED-DROPS-PENDING-HANDSHAKE` ниже.
-                                state.pending_path_answers.remove(&outcome.destination_hash);
-                                // `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`:
-                                // визитка зачитывается автору ЗДЕСЬ, после
-                                // `verify()` внутри `handle_incoming_announce`,
-                                // а не на допуске выше. До проверки подписи
-                                // `destination_hash` — заявление отправителя, и
-                                // зачёт по нему отдавал атакующему рычаг: 30
-                                // подделок с чужим адресом, поданных с
-                                // меняющихся источников, выжигали бюджет
-                                // жертвы, и её настоящая визитка дропалась
-                                // 60 с. Эталон считает так же
-                                // (`Transport.py:1676-1679`).
-                                state.announce_per_source_rl
-                                    .charge_originator(outcome.destination_hash, clock.now());
-                                // P0: announce — единственный путь роста таблицы,
-                                // значит и единственный источник cap-вытеснений.
-                                // Синхронизируем сразу здесь (а не по gc-тику раз
-                                // в 60s), иначе короткий прогон теряет хвост.
-                                if let Some(sink) = &events_tx {
-                                    sink.note_path_evictions(state.path_table.evictions());
-                                }
-                                // Pathfinder resume: если state.pending_path ждёт
-                                // этот destination — поднимаем pub_id из verify()
-                                // и отправляем отложенный LXMF.
-                                if let Some(resolve) =
-                                    state.pending_path.remove(&outcome.destination_hash)
-                                {
-                                    if let Some(entry) =
-                                        state.path_table.get(&outcome.destination_hash)
-                                    {
-                                        let recipient_pub = entry.public_identity.clone();
-                                        let attempt = resolve.attempt;
-                                        for waiter in resolve.waiters {
-                                            resume_pending_send(
-                                                clock,
-                                                waiter,
-                                                attempt,
-                                                outcome.destination_hash,
-                                                &recipient_pub,
-                                                &me,
-                                                &transport,
-                                                &events_tx,
-                                                &mut state,
-                                            ).await;
-                                        }
-                                    }
-                                }
-                                // A-S4c2-miss-resume: отложенный
-                                // EstablishSecureSession ждал path к этому
-                                // dest — теперь резолвлен, поднимаем Link.
-                                if state.pending_secure_establish
-                                    .remove(&outcome.destination_hash)
-                                    .is_some()
-                                {
-                                    let started = begin_secure_establish(
-                                        outcome.destination_hash,
-                                        &me,
-                                        &mut state.ratchet_registry,
-                                        &transport,
-                                        &mut state.pending_ratchet_links,
-                                        &mut state.bundle_pulls,
-                                        &events_tx,
-                                        &mut state.store,
-                                        &state.path_table,
-                                        true,
-                                    )
-                                    .await;
-                                    // BUG-ESTABLISH-LOST-ON-PULL: правило — в
-                                    // `keeps_request_pending`; здесь важно, что
-                                    // исход больше НЕ отбрасывается.
-                                    if started.keeps_request_pending() {
-                                        state.pending_secure_establish.insert(
-                                            outcome.destination_hash,
-                                            tokio::time::Instant::now(),
-                                        );
-                                    }
-                                }
-                                // MSGR-DELIVERY (SIM-FIND-8): peer снова в
-                                // сети ⇒ его строки очереди становятся
-                                // готовыми немедленно, не дожидаясь
-                                // backoff'а (иначе сообщение лежало бы час
-                                // после его возвращения через минуту).
-                                redrive_delivery_queue(
-                                    &state.store,
-                                    outcome.destination_hash,
-                                    clock.unix_ms_i64(),
-                                    delivery_policy,
-                                    &events_tx,
-                                );
-                                // SIM-FIND-9: peer вернулся (его announce)
-                                // при in-flight LR — ре-шлём сохранённый LR
-                                // сразу, не дожидаясь RATCHET_LINK_TTL-
-                                // fallback'а (≈9.3s лага). Дубль LR безопасен:
-                                // responder идемпотентен (SIM-FIND-4);
-                                // min-gap гасит мульти-соседние копии
-                                // announce-волны.
-                                {
-                                    let rl_now = tokio::time::Instant::now();
-                                    for prl in state.pending_ratchet_links.values_mut() {
-                                        if prl.peer_dest_hash == outcome.destination_hash
-                                            && rl_now.duration_since(prl.last_lr_sent)
-                                                >= LR_ANNOUNCE_RESEND_MIN_GAP
-                                        {
-                                            transport.broadcast(prl.lr_wire.clone()).await;
-                                            prl.last_lr_sent = rl_now;
-                                            // Peer доказал liveness — даём
-                                            // ре-send'у полное LP-окно.
-                                            prl.created_at = rl_now;
-                                            info!(
-                                                dest = %hex::encode(outcome.destination_hash),
-                                                link_id = %hex::encode(prl.pending.expected_link_id),
-                                                "SIM-FIND-9: announce от peer'а — ре-send in-flight LR"
-                                            );
-                                        }
-                                    }
-                                    // ANNOUNCE-A5: то же самое для LR подтяжки
-                                    // бандла. После слима первый контакт
-                                    // НАЧИНАЕТСЯ с него, и без ре-send'а
-                                    // потерянный LR стоил бы всего окна
-                                    // PQ_BUNDLE_PULL_TTL (30 с) молчания —
-                                    // ровно тот лаг, который SIM-FIND-9 убрал
-                                    // у handshake'а.
-                                    for bp in state.bundle_pulls.values_mut() {
-                                        if bp.peer == outcome.destination_hash
-                                            && matches!(
-                                                bp.phase,
-                                                BundlePullPhase::AwaitingLinkProof(_)
-                                            )
-                                            && rl_now.duration_since(bp.last_lr_sent)
-                                                >= LR_ANNOUNCE_RESEND_MIN_GAP
-                                        {
-                                            transport.broadcast(bp.lr_wire.clone()).await;
-                                            bp.last_lr_sent = rl_now;
-                                            bp.created_at = rl_now;
-                                            info!(
-                                                dest = %hex::encode(outcome.destination_hash),
-                                                "A5: announce от peer'а — ре-send LR подтяжки бандла"
-                                            );
-                                        }
-                                    }
-                                }
-                                // SIM-FIND-9: непустая secure-очередь без
-                                // establishment вообще (in-flight LR истёк
-                                // TTL-sweep'ом до возврата peer'а) — новый
-                                // establish, очередь дренится flush-тиком.
-                                {
-                                    // MSGR-DELIVERY (SIM-FIND-8): очередь
-                                    // теперь бывает и durable — строки
-                                    // пережили и уход пира, и наш рестарт.
-                                    // Без этого условия повтор упирался бы
-                                    // в мёртвый Link: сессия отвалилась
-                                    // вместе с уходом адресата, а поднять
-                                    // её было некому.
-                                    let has_queue = state.pending_secure_send
-                                        .get(&outcome.destination_hash)
-                                        .is_some_and(|q| !q.is_empty())
-                                        || state.store
-                                            .outbox_has_unacked(
-                                                outcome.destination_hash,
-                                            )
-                                            .unwrap_or(false);
-                                    let in_flight = state.pending_secure_establish
-                                        .contains_key(&outcome.destination_hash)
-                                        || state.pending_ratchet_links.values().any(|p| {
-                                            p.peer_dest_hash == outcome.destination_hash
-                                        });
-                                    if has_queue
-                                        && !in_flight
-                                        && !state.ratchet_registry
-                                            .is_established(&outcome.destination_hash)
-                                    {
-                                        begin_secure_establish(
-                                            outcome.destination_hash,
-                                            &me,
-                                            &mut state.ratchet_registry,
-                                            &transport,
-                                            &mut state.pending_ratchet_links,
-                                            &mut state.bundle_pulls,
-                                            &events_tx,
-                                            &mut state.store,
-                                            &state.path_table,
-                                            true,
-                                        )
-                                        .await;
-                                    }
-                                }
-                                // Propagation delivery (Шаг 4.5 Phase 2b-3):
-                                // узел-нода при Announce получателя с очередью
-                                // доставляет отложенное. ack = optimistic
-                                // delete (PROP-ACK-MVP).
-                                if config.propagation.enabled {
-                                    if let Some(entry) =
-                                        state.path_table.get(&outcome.destination_hash)
-                                    {
-                                        let recipient_pub =
-                                            entry.public_identity.clone();
-                                        let in_flight =
-                                            delivery_in_flight_transient_ids(
-                                                &state.pending_delivery_links,
-                                                &state.resource_links,
-                                            );
-                                        let more = deliver_propagation_queue(
-                                            outcome.destination_hash,
-                                            &recipient_pub,
-                                            &transport,
-                                            in_flight,
-                                            &config.propagation,
-                                            &events_tx,
-                                            &mut state,
-                                        )
-                                        .await;
-                                        if more {
-                                            state.delivery_backlog
-                                                .insert(outcome.destination_hash);
-                                        } else {
-                                            state.delivery_backlog
-                                                .remove(&outcome.destination_hash);
-                                        }
-                                    }
-                                }
-                                // `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`:
-                                // клиент при Announce СВОЕЙ сконфигурированной
-                                // propagation-ноды сам подтягивает отложенную
-                                // почту — раньше `sync_propagation` не звал
-                                // никто (FFI-путь мёртв, из Kotlin не вызван,
-                                // таймера нет). Триггер = AnnounceReceived, не
-                                // LinkEstablished из записи 2026-09-04:
-                                // `begin_propagation_sync` сам поднимает Link
-                                // и гейтится на `state.path_table`, которую
-                                // заполняет именно Announce — ждать
-                                // LinkEstablished для звонка функции, которая
-                                // САМА его поднимает, было бы циклично
-                                // (решение автора 2026-09-08, подтверждено
-                                // после разбора цикличности).
-                                // Анти-дубль-гейт (не второй Link, пока один
-                                // уже в процессе) живёт ВНУТРИ
-                                // `begin_propagation_sync` — единый для этого
-                                // и для ручного `NodeCommand::SyncPropagation`
-                                // вызова, а не продублирован здесь.
-                                // Which announce qualifies: `opens_node_path`
-                                // at the top of this arm (not every one).
-                                if opens_node_path {
-                                    begin_propagation_sync(
-                                        my_lxmf_dest.hash,
-                                        &config.propagation,
-                                        &transport,
-                                        &events_tx,
-                                        &mut state,
-                                    )
-                                    .await;
-                                }
-                                emit(&events_tx, NodeEvent::AnnounceReceived {
-                                    destination_hash: outcome.destination_hash,
-                                    identity_hash: outcome.identity_hash,
-                                    app_data: outcome.app_data,
-                                });
-                            }
+                                &config,
+                                delivery_policy,
+                                &me,
+                                &my_lxmf_dest,
+                                &transport,
+                                &events_tx,
+                                &mut state,
+                            )
+                            .await;
                         }
                         IncomingPacket::Data(data) => {
                             tracing::debug!(?from, "data from peer");
