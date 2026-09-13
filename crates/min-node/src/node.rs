@@ -60,7 +60,7 @@ mod recv_link_proof;
 mod recv_resource;
 mod ticks;
 
-use command::handle_command;
+use command::{handle_command, on_command};
 use event_sink::emit;
 pub use event_sink::EventSink;
 pub use metrics::{Metrics, MetricsSnapshot};
@@ -4040,197 +4040,20 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
         cmd = cmd_fut => {
             if let Some(command) = cmd {
-                // FT-net4 bug-2/7 (M3): тоггл живёт как loop-local
-                // (мутируется только здесь, читается на receive-path) —
-                // перехватываем до dispatch, не протягивая &mut через
-                // god-сигнатуру handle_command.
-                if let NodeCommand::SetBackgroundDelivery { enabled } = command {
-                    state.background_delivery = enabled;
-                    info!(enabled, "FT-net4: state.background_delivery toggle применён");
-                    continue;
-                }
-                // MSGR-DELIVERY: тумблер досылки исходящих в фоне
-                // (mirror SetBackgroundDelivery — loop-local, читается
-                // только delivery-тиком).
-                if let NodeCommand::SetBackgroundResend { enabled } = command {
-                    state.background_resend = enabled;
-                    info!(enabled, "MSGR-DELIVERY: state.background_resend toggle применён");
-                    continue;
-                }
-                // `PKT-F10d` G1: «забери мою почту». Перехват здесь,
-                // а не в `handle_command`, — тому нужны ещё две
-                // loop-local вещи (`config.propagation` и карта
-                // sync-Link'ов), а его сигнатура и без того god-.
-                if let NodeCommand::SyncPropagation = command {
-                    begin_propagation_sync(
-                        my_lxmf_dest.hash,
-                        &config.propagation,
-                        &transport,
-                        &events_tx,
-                        &mut state,
-                    )
-                    .await;
-                    continue;
-                }
-                // MSGR-DELIVERY: ручной повтор — воскрешаем строку
-                // очереди; отправит ближайший delivery-тик тем же
-                // путём, что и оригинал (без понижения транспорта).
-                if let NodeCommand::ResendOutbox { send_id } = command {
-                    let now_ms = clock.unix_ms_i64();
-                    match state.store.outbox_revive_for_resend(&send_id, now_ms) {
-                        Ok(Some(id)) => {
-                            info!(outbox_id = id, %send_id,
-                                "MSGR-DELIVERY: ручной повтор — строка воскрешена");
-                            emit(&events_tx, NodeEvent::SendReceipt {
-                                send_id,
-                                status: SendStatus::Queued,
-                            });
-                        }
-                        Ok(None) => {
-                            // Строки нет либо она уже доставлена —
-                            // повторять нечего (не ошибка: пользователь
-                            // мог нажать на устаревшем экране).
-                            debug!(%send_id,
-                                "MSGR-DELIVERY: повтор без подходящей строки");
-                        }
-                        Err(e) => warn!(error = %e, %send_id,
-                            "MSGR-DELIVERY: повтор не удался"),
-                    }
-                    continue;
-                }
-                // MSGR-PROFILE: обновить self-статус → пересобрать
-                // state.announce_app_data (mirror SetBackgroundDelivery: loop-local,
-                // перехват до god-сигнатуры handle_command). Следующий
-                // announce-тик несёт новый статус.
-                if let NodeCommand::SetProfileStatus { status } = command {
-                    state.profile_status = status;
-                    state.announce_app_data = crate::profile::encode(
-                        &identity_name,
-                        &state.profile_status,
-                        None,
-                    );
-                    info!(
-                        status_len = state.profile_status.len(),
-                        "MSGR-PROFILE: self-статус обновлён"
-                    );
-                    continue;
-                }
-                // OPT-2-followup: MLS encrypt + CAS-save уходят в
-                // spawn_blocking, которому нужны owned Store/RatchetRegistry
-                // — недостижимо через &mut в god-сигнатуре handle_command.
-                // Перехват до dispatch (mirror SetBackgroundDelivery),
-                // владение возвращается из хелпера.
-                if let NodeCommand::SendLxmfSecure {
-                    send_id,
-                    recipient_hash,
-                    title,
-                    content,
-                    ttl_secs,
-                    reply_quote,
-                    image,
-                    files,
-                } = command
-                {
-                    let (st, reg) = handle_send_secure(
-                        clock,
-                        SendRequest {
-                            send_id,
-                            recipient_hash,
-                            title,
-                            content,
-                            ttl_secs,
-                            reply_quote,
-                            image,
-                            files,
-                        },
-                        &me,
-                        std::mem::take(&mut state.store),
-                        std::mem::take(&mut state.ratchet_registry),
-                        &transport,
-                        &events_tx,
-                        // Explicit P1a-путь outbox-строки не заводит
-                        // ⇒ ни истории, ни повтора (UI на него больше
-                        // не ходит — шлёт через SendLxmf).
-                        None,
-                        None,
-                        delivery_policy,
-                        &mut state,
-                    )
-                    .await;
-                    state.store = st;
-                    state.ratchet_registry = reg;
-                    continue;
-                }
-                // C1: DekUnlock — drain spool'а после unlock тяжёлый
-                // (blocking-IO на каждую строку) ⇒ уносится в spawn_blocking
-                // с owned-Store-move (недостижимо через &mut в god-сигнатуре
-                // handle_command). Перехват до dispatch (mirror
-                // SendLxmfSecure), владение Store возвращается из хелпера.
-                if let NodeCommand::DekUnlock { dek } = command {
-                    state.store = handle_dek_unlock(dek, Arc::clone(&me), state.store, &events_tx).await;
-                    continue;
-                }
-                // PQ-BODY-1 P1b: флип дефолта — тело 1-1 (channel_id_hex==None)
-                // роутится через secure-MLS (fail-closed, БЕЗ opportunistic-
-                // fallback). Channel-посты (channel_id_hex==Some) проваливаются
-                // в handle_command → прежний opportunistic путь (отдельный
-                // namespace, целы). Перехват здесь — mirror SendLxmfSecure:
-                // secure-send нужен owned Store/RatchetRegistry для spawn_blocking
-                // encrypt (недостижимо через &mut god-сигнатуры handle_command).
-                if let NodeCommand::SendLxmf {
-                    channel_id_hex: None,
-                    ..
-                } = &command
-                {
-                    let NodeCommand::SendLxmf {
-                        send_id,
-                        recipient_hash,
-                        title,
-                        content,
-                        ttl_secs,
-                        reply_quote,
-                        image,
-                        files,
-                        ..
-                    } = command
-                    else {
-                        unreachable!("подтверждено паттерном выше")
-                    };
-                    let (st, reg) = handle_send_lxmf_secure_routed(
-                        clock,
-                        SendRequest {
-                            send_id,
-                            recipient_hash,
-                            title,
-                            content,
-                            ttl_secs,
-                            reply_quote,
-                            image,
-                            files,
-                        },
-                        &me,
-                        std::mem::take(&mut state.store),
-                        std::mem::take(&mut state.ratchet_registry),
-                        &transport,
-                        &events_tx,
-                        delivery_policy,
-                        &mut state,
-                    )
-                    .await;
-                    state.store = st;
-                    state.ratchet_registry = reg;
-                    continue;
-                }
-                handle_command(
-                    clock,
+                on_command(
                     command,
+                    clock,
+                    &config,
+                    delivery_policy,
+                    &identity_name,
                     &me,
                     &my_lxmf_dest,
+                    &pathfinder_cfg,
                     &transport,
                     &events_tx,
-                    &pathfinder_cfg,
                     &mut state,
-                ).await;
+                )
+                .await;
             }
         }
 
