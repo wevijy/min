@@ -67,7 +67,7 @@ fn seeded_store(
                 next_hop: None,
                 hops: 0,
                 last_seen_ms: min_store::now_ms(),
-                mlkem_prekey: None,
+                prekey: None,
             })
             .expect("посев bound-записи");
     }

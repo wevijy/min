@@ -115,7 +115,7 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
     }
@@ -153,7 +153,7 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
     }
@@ -381,7 +381,7 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
     }
@@ -417,7 +417,7 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
     }

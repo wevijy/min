@@ -116,7 +116,7 @@ async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
     }

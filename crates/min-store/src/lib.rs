@@ -34,6 +34,7 @@ pub mod mls_groups;
 pub mod mls_state;
 pub mod nonce_journal;
 pub mod outbox;
+pub mod own_prekeys;
 pub mod proof;
 pub mod propagation;
 pub mod retry;
@@ -215,7 +216,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 30;
+pub const LATEST_SCHEMA_VERSION: i64 = 31;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -449,6 +450,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (28, include_str!("migrations/0028_outbox_waiting_peer.sql")),
     (29, include_str!("migrations/0029_pending_send.sql")),
     (30, include_str!("migrations/0030_outbox_payload_kind.sql")),
+    (
+        31,
+        include_str!("migrations/0031_known_dest_signed_prekey.sql"),
+    ),
 ];
 
 /// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым
@@ -1349,7 +1354,74 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].dest_hash, [0x22u8; ADDRESS_LEN]);
         assert_eq!(loaded[0].identity_pub, vec![0x33u8; 64]);
-        assert!(loaded[0].mlkem_prekey.is_none());
+        assert!(loaded[0].prekey.is_none());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// `PREKEY-ROTATION` S2, hard cutover (plan §3 D1): a v30 database holding a
+    /// static, seed-derived prekey of a peer. After the upgrade the old key is
+    /// gone from the raw column — checked by SQL, not through the API, because
+    /// the API would return `None` anyway for a row without the X25519 half —
+    /// and the two new columns exist and are empty, so the peer's part B
+    /// `ver=3` is pulled again.
+    #[test]
+    fn migrate_v30_to_v31_clears_the_static_prekey_and_adds_spk_columns() {
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        let dest = [0x31u8; ADDRESS_LEN];
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
+            for &(n, sql) in MIGRATIONS.iter().filter(|&&(n, _)| n <= 30) {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    rusqlite::params![n],
+                )
+                .unwrap();
+            }
+            // The v30 INSERT shape: a bound peer with a static prekey.
+            conn.execute(
+                "INSERT INTO known_destinations \
+                 (dest_hash, identity_pub, next_hop, hops, last_seen_ms, mlkem_prekey) \
+                 VALUES (?1, ?2, NULL, 1, 30000, ?3)",
+                rusqlite::params![
+                    &dest[..],
+                    &[0x44u8; min_identity::HYBRID_PUBLIC_LEN][..],
+                    &[0x55u8; 1568][..]
+                ],
+            )
+            .unwrap();
+        }
+
+        let s = Store::open(&tmp, None).expect("re-open after v30");
+        let (static_prekey, spk_x25519, spk_valid_until): (
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Option<i64>,
+        ) = s
+            .conn
+            .query_row(
+                "SELECT mlkem_prekey, prekey_x25519, prekey_valid_until \
+                 FROM known_destinations WHERE dest_hash = ?1",
+                rusqlite::params![&dest[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("row survives and the new columns exist");
+        assert_eq!(
+            static_prekey, None,
+            "cutover left the static prekey in place"
+        );
+        assert_eq!(spk_x25519, None);
+        assert_eq!(spk_valid_until, None);
+        assert!(s.known_dest_prekey(dest).unwrap().is_none());
+
+        // The rest of the row is untouched: the peer stays verified.
+        let row = s.known_dest_get(dest).unwrap().expect("row survives");
+        assert!(row.is_pq_bound());
+        assert_eq!(row.hops, 1);
         let _ = std::fs::remove_file(&tmp);
     }
 

@@ -120,7 +120,7 @@ async fn spawn_scene(tag: &str, b_configures_node_dest: bool, b_remembers_node: 
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
     }
@@ -156,7 +156,7 @@ async fn spawn_scene(tag: &str, b_configures_node_dest: bool, b_remembers_node: 
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
         // `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`: a restarted client already
@@ -169,7 +169,7 @@ async fn spawn_scene(tag: &str, b_configures_node_dest: bool, b_remembers_node: 
                 next_hop: None,
                 hops: 0,
                 last_seen_ms: min_store::now_ms(),
-                mlkem_prekey: None,
+                prekey: None,
             })
             .unwrap();
         }

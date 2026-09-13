@@ -241,7 +241,13 @@ async fn observe(arm: Arm) -> Seen {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: arm.prekey_known().then(|| bob_ek.to_vec()),
+            prekey: arm
+                .prekey_known()
+                .then(|| min_store::known_dest::PeerPrekey {
+                    x25519_pub: bob.public().encryption_pub_bytes(),
+                    mlkem_ek: bob_ek.to_vec(),
+                    valid_until: u64::MAX,
+                }),
         })
         .unwrap();
     }

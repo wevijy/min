@@ -14,7 +14,7 @@ pub(super) async fn on_link_data<T: Transport>(
     config: &Config,
     me: &Arc<PrivateIdentity>,
     my_lxmf_dest: &Destination,
-    my_mlkem_prekey: &[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
+    own_prekeys: &mut min_ratchet::prekey_rotation::OfflinePrekeyStore,
     propagation_gate: &crate::propagation::PropagationGate,
     transport: &T,
     events_tx: &Option<EventSink>,
@@ -96,10 +96,12 @@ pub(super) async fn on_link_data<T: Transport>(
             // запросом, пока Link ещё жив.
             let wire = match want {
                 PqBundleWant::Verify => build_own_part_a(me, my_lxmf_dest),
-                PqBundleWant::Prekey => build_own_part_b(
+                PqBundleWant::Prekey => crate::pq_bundle_session::serve_own_part_b(
                     me,
                     my_lxmf_dest,
-                    my_mlkem_prekey,
+                    own_prekeys,
+                    &state.store,
+                    clock.unix_ms() / 1000,
                     crate::handlers::generate_random_hash(),
                 ),
             };

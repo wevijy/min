@@ -167,7 +167,7 @@ mod tests {
                 next_hop: None,
                 hops: 7,
                 last_seen_ms: 0,
-                mlkem_prekey: None,
+                prekey: None,
             })
             .expect("upsert");
         assert_eq!(hops_to(&dest, Some(&table), Some(&store)), Some(7));

@@ -13,7 +13,8 @@ pub(super) async fn on_resource_data<T: Transport>(
     clock: Clock,
     config: &Config,
     me: &Arc<PrivateIdentity>,
-    offline_dk: &min_ratchet::pqxdh::OfflineDecapKey,
+    legacy_offline_dk: &min_ratchet::pqxdh::OfflineDecapKey,
+    own_prekeys: &min_ratchet::prekey_rotation::OfflinePrekeyStore,
     propagation_gate: &crate::propagation::PropagationGate,
     transport: &T,
     events_tx: &Option<EventSink>,
@@ -681,13 +682,20 @@ pub(super) async fn on_resource_data<T: Transport>(
                     .get(1)
                     .is_some_and(|v| min_ratchet::offline_envelope::is_offline_envelope_version(*v))
             {
-                match min_ratchet::offline_envelope::open_offline_envelope(me, offline_dk, &raw) {
-                    Ok((_dest, body)) => {
+                // PREKEY-ROTATION S2: trial-open by the live slots, then
+                // the seed-derived epoch 0 (decrypt-only).
+                let legacy = min_ratchet::prekey_rotation::LegacyEpochZero {
+                    me,
+                    mlkem_dk: legacy_offline_dk,
+                };
+                match own_prekeys.open_offline_envelope(legacy, &raw) {
+                    Ok(opened) => {
                         tracing::info!(
-                            body_len = body.len(),
-                            "P3-D: PQ offline envelope (ver=3) opened → LXMF"
+                            body_len = opened.body.len(),
+                            epoch = opened.epoch,
+                            "P3-D: PQ offline envelope opened → LXMF"
                         );
-                        Some(body)
+                        Some(opened.body)
                     }
                     Err(e) => {
                         warn!(error = %e,

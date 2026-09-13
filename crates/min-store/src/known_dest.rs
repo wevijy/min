@@ -19,11 +19,51 @@ pub struct KnownDest {
     pub next_hop: Option<[u8; ADDRESS_LEN]>,
     pub hops: u8,
     pub last_seen_ms: i64,
-    /// PQ-BODY-1 P3-C: статический ML-KEM-1024 офлайн пре-ключ пира (1568B),
-    /// извлечённый из v2-announce профиля. `None` — legacy/v1 announce (нет
-    /// офлайн PQ-пути). Публичный ключ; приватная decapsulation-часть остаётся
-    /// на устройстве получателя.
-    pub mlkem_prekey: Option<Vec<u8>>,
+    /// PREKEY-ROTATION S2: the peer's current signed offline prekey, as
+    /// verified from part B ver=3. `None` — not learnt yet (the lazy pull
+    /// fetches it before an offline send).
+    pub prekey: Option<PeerPrekey>,
+}
+
+/// Width of the X25519 half of a signed prekey.
+pub const PREKEY_X25519_LEN: usize = 32;
+
+/// PREKEY-ROTATION S2: a peer's signed offline prekey. Public keys only; the
+/// private halves stay on the peer's device. The sender seals an offline
+/// envelope to both halves (`seal_offline_envelope`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct PeerPrekey {
+    /// X25519 half of the prekey.
+    pub x25519_pub: [u8; PREKEY_X25519_LEN],
+    /// ML-KEM-1024 encapsulation key (1568 B; the store does not check width,
+    /// `min-ratchet` does when it verifies part B).
+    pub mlkem_ek: Vec<u8>,
+    /// Unix seconds after which the peer no longer vouches for the key.
+    pub valid_until: u64,
+}
+
+impl std::fmt::Debug for PeerPrekey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerPrekey")
+            .field("x25519_pub", &self.x25519_pub)
+            .field("mlkem_ek_len", &self.mlkem_ek.len())
+            .field("valid_until", &self.valid_until)
+            .finish()
+    }
+}
+
+/// Rebuild a prekey from its three columns; any column unset means no prekey.
+fn prekey_from_columns(
+    x25519: Option<Vec<u8>>,
+    mlkem_ek: Option<Vec<u8>>,
+    valid_until: Option<i64>,
+) -> Option<PeerPrekey> {
+    let x25519_pub: [u8; PREKEY_X25519_LEN] = x25519?.try_into().ok()?;
+    Some(PeerPrekey {
+        x25519_pub,
+        mlkem_ek: mlkem_ek?,
+        valid_until: u64::try_from(valid_until?).unwrap_or(0),
+    })
 }
 
 impl KnownDest {
@@ -43,7 +83,7 @@ impl Store {
     ///   проверяема против адреса (S8c: `dest_hash` коммитит к ML-DSA pub),
     ///   поэтому она вправе перезаписать всё, включая пре-ключ.
     /// - **core-only** — обновляются ТОЛЬКО путевые поля (`next_hop`, `hops`,
-    ///   `last_seen_ms`); `identity_pub` и `mlkem_prekey` существующей строки
+    ///   `last_seen_ms`); `identity_pub` и `prekey` существующей строки
     ///   остаются нетронутыми.
     ///
     /// Второе правило — не оптимизация, а условие работоспособности слим-
@@ -59,15 +99,22 @@ impl Store {
             return Err(StoreError::InvalidIdentityPub { got: len });
         }
         let next_hop: Option<&[u8]> = entry.next_hop.as_ref().map(|h| &h[..]);
-        let prekey: Option<&[u8]> = entry.mlkem_prekey.as_deref();
+        let prekey = entry.prekey.as_ref();
+        let prekey_x25519: Option<&[u8]> = prekey.map(|p| &p.x25519_pub[..]);
+        let prekey_ek: Option<&[u8]> = prekey.map(|p| &p.mlkem_ek[..]);
+        // SQLite INTEGER is i64; a `valid_until` past i64::MAX is "forever" anyway.
+        let prekey_valid_until: Option<i64> =
+            prekey.map(|p| i64::try_from(p.valid_until).unwrap_or(i64::MAX));
         let sql = if entry.is_pq_bound() {
             "INSERT OR REPLACE INTO known_destinations \
-             (dest_hash, identity_pub, next_hop, hops, last_seen_ms, mlkem_prekey) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+             (dest_hash, identity_pub, next_hop, hops, last_seen_ms, \
+              mlkem_prekey, prekey_x25519, prekey_valid_until) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
         } else {
             "INSERT INTO known_destinations \
-             (dest_hash, identity_pub, next_hop, hops, last_seen_ms, mlkem_prekey) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             (dest_hash, identity_pub, next_hop, hops, last_seen_ms, \
+              mlkem_prekey, prekey_x25519, prekey_valid_until) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
              ON CONFLICT(dest_hash) DO UPDATE SET \
              next_hop = excluded.next_hop, hops = excluded.hops, \
              last_seen_ms = excluded.last_seen_ms"
@@ -80,7 +127,9 @@ impl Store {
                 next_hop,
                 entry.hops as i64,
                 entry.last_seen_ms,
-                prekey,
+                prekey_ek,
+                prekey_x25519,
+                prekey_valid_until,
             ],
         )?;
         Ok(())
@@ -153,7 +202,8 @@ impl Store {
     pub fn known_dest_load_recent(&self, limit: usize) -> Result<Vec<KnownDest>> {
         let limit: i64 = limit.try_into().unwrap_or(i64::MAX);
         let mut stmt = self.conn.prepare(
-            "SELECT dest_hash, identity_pub, next_hop, hops, last_seen_ms, mlkem_prekey \
+            "SELECT dest_hash, identity_pub, next_hop, hops, last_seen_ms, \
+             prekey_x25519, mlkem_prekey, prekey_valid_until \
              FROM known_destinations ORDER BY last_seen_ms DESC LIMIT ?1",
         )?;
         let rows = stmt
@@ -183,7 +233,7 @@ impl Store {
                     next_hop,
                     hops: row.get::<_, i64>(3)? as u8,
                     last_seen_ms: row.get(4)?,
-                    mlkem_prekey: row.get(5)?,
+                    prekey: prekey_from_columns(row.get(5)?, row.get(6)?, row.get(7)?),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -225,16 +275,17 @@ impl Store {
         Ok(expired + over_cap)
     }
 
-    /// Вернуть офлайн ML-KEM пре-ключ пира по `dest_hash`, если он был извлечён
-    /// из v2-announce и сохранён. `None` — записи нет либо пир анонсировался без
-    /// пре-ключа (legacy/v1). Потребитель — офлайн-seal (PQ-BODY-1 P3-C).
-    pub fn known_dest_prekey(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<Option<Vec<u8>>> {
+    /// PREKEY-ROTATION S2: the peer's signed offline prekey by `dest_hash`.
+    /// `None` — no row, or no prekey learnt from part B ver=3 yet (including
+    /// every row that predates the v31 cutover). Consumer: the offline seal.
+    pub fn known_dest_prekey(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<Option<PeerPrekey>> {
         let prekey = self
             .conn
             .query_row(
-                "SELECT mlkem_prekey FROM known_destinations WHERE dest_hash = ?1",
+                "SELECT prekey_x25519, mlkem_prekey, prekey_valid_until \
+                 FROM known_destinations WHERE dest_hash = ?1",
                 params![&dest_hash[..]],
-                |row| row.get::<_, Option<Vec<u8>>>(0),
+                |row| Ok(prekey_from_columns(row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         // `optional()` снимает «нет строки» → внешний None; внутренний None —
@@ -316,7 +367,8 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT identity_pub, next_hop, hops, last_seen_ms, mlkem_prekey \
+                "SELECT identity_pub, next_hop, hops, last_seen_ms, \
+                 prekey_x25519, mlkem_prekey, prekey_valid_until \
                  FROM known_destinations WHERE dest_hash = ?1",
                 params![&dest_hash[..]],
                 |row| {
@@ -337,7 +389,7 @@ impl Store {
                         next_hop,
                         hops: row.get::<_, i64>(2)? as u8,
                         last_seen_ms: row.get(3)?,
-                        mlkem_prekey: row.get(4)?,
+                        prekey: prekey_from_columns(row.get(4)?, row.get(5)?, row.get(6)?),
                     })
                 },
             )
@@ -366,7 +418,16 @@ mod tests {
             next_hop: next.map(|n| [n; ADDRESS_LEN]),
             hops,
             last_seen_ms: last_seen,
-            mlkem_prekey: None,
+            prekey: None,
+        }
+    }
+
+    /// A signed prekey whose three halves are all derived from `fill`.
+    fn test_prekey(fill: u8) -> PeerPrekey {
+        PeerPrekey {
+            x25519_pub: [fill; PREKEY_X25519_LEN],
+            mlkem_ek: vec![fill; 1568],
+            valid_until: 1_800_000_000 + u64::from(fill),
         }
     }
 
@@ -533,7 +594,7 @@ mod tests {
     fn get_single_row() {
         let store = Store::open_in_memory().unwrap();
         let mut e = entry(1, 4, 300, Some(8));
-        e.mlkem_prekey = Some(vec![0x33u8; 1568]);
+        e.prekey = Some(test_prekey(0x33));
         store.known_dest_upsert(&e).unwrap();
 
         let got = store
@@ -545,7 +606,7 @@ mod tests {
         assert_eq!(got.next_hop, Some([8; ADDRESS_LEN]));
         assert_eq!(got.hops, 4);
         assert_eq!(got.last_seen_ms, 300);
-        assert_eq!(got.mlkem_prekey, Some(vec![0x33u8; 1568]));
+        assert_eq!(got.prekey, Some(test_prekey(0x33)));
 
         assert!(store.known_dest_get([2; ADDRESS_LEN]).unwrap().is_none());
     }
@@ -563,15 +624,13 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         // Пир БЕЗ пре-ключа: и load_all, и точечный lookup дают None.
         store.known_dest_upsert(&entry(1, 0, 100, None)).unwrap();
-        assert!(store.known_dest_load_all().unwrap()[0]
-            .mlkem_prekey
-            .is_none());
+        assert!(store.known_dest_load_all().unwrap()[0].prekey.is_none());
         assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_none());
 
         // Пир С пре-ключом: значение переживает round-trip и достаётся точечно.
-        let pk = vec![0xABu8; 1568];
+        let pk = test_prekey(0xAB);
         let mut e = entry(2, 0, 200, None);
-        e.mlkem_prekey = Some(pk.clone());
+        e.prekey = Some(pk.clone());
         store.known_dest_upsert(&e).unwrap();
         assert_eq!(
             store.known_dest_prekey([2; ADDRESS_LEN]).unwrap(),
@@ -583,7 +642,7 @@ mod tests {
             .into_iter()
             .find(|k| k.dest_hash == [2; ADDRESS_LEN])
             .unwrap();
-        assert_eq!(loaded.mlkem_prekey, Some(pk));
+        assert_eq!(loaded.prekey, Some(pk));
 
         // Неизвестный dest_hash — тоже None (нет строки).
         assert!(store.known_dest_prekey([9; ADDRESS_LEN]).unwrap().is_none());
@@ -690,7 +749,7 @@ mod tests {
         // lookup честно возвращает None вместо устаревшего ключа.
         let store = Store::open_in_memory().unwrap();
         let mut e = hybrid_entry(1, 0, 100, None);
-        e.mlkem_prekey = Some(vec![0x11u8; 1568]);
+        e.prekey = Some(test_prekey(0x11));
         store.known_dest_upsert(&e).unwrap();
         assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_some());
 
@@ -707,7 +766,7 @@ mod tests {
     fn core_only_upsert_refreshes_path_but_keeps_pq_material() {
         let store = Store::open_in_memory().unwrap();
         let mut bound = hybrid_entry(1, 5, 100, None);
-        bound.mlkem_prekey = Some(vec![0x11u8; 1568]);
+        bound.prekey = Some(test_prekey(0x11));
         store.known_dest_upsert(&bound).unwrap();
 
         // Пришла слим-визитка того же пира: другой путь, PQ-ключа нет.
@@ -725,7 +784,7 @@ mod tests {
         assert_eq!(row.identity_pub, vec![1u8; HYBRID_PUBLIC_LEN]);
         assert_eq!(
             store.known_dest_prekey([1; ADDRESS_LEN]).unwrap(),
-            Some(vec![0x11u8; 1568])
+            Some(test_prekey(0x11))
         );
     }
 
@@ -749,7 +808,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         store.known_dest_upsert(&entry(1, 3, 100, None)).unwrap();
         let mut bound = hybrid_entry(1, 1, 200, None);
-        bound.mlkem_prekey = Some(vec![0x22u8; 1568]);
+        bound.prekey = Some(test_prekey(0x22));
         store.known_dest_upsert(&bound).unwrap();
 
         let loaded = store.known_dest_load_all().unwrap();

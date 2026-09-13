@@ -327,7 +327,7 @@ pub fn handle_incoming_announce(
                     // announce (`prekey_len = 0`) — его единственный источник
                     // теперь PQ-бандл (A3b). Разбирать его отсюда значило бы
                     // держать второй, всегда пустой путь к тому же полю.
-                    mlkem_prekey: None,
+                    prekey: None,
                 };
                 if let Err(e) = s.known_dest_upsert(&entry) {
                     warn!(error = %e, "known_dest_upsert failed");
@@ -3605,7 +3605,7 @@ mod warm_up_tests {
                 next_hop: Some([0x42; ADDRESS_LEN]),
                 hops: 3,
                 last_seen_ms: clock.unix_ms_i64(),
-                mlkem_prekey: None,
+                prekey: None,
             })
             .unwrap();
         dest
@@ -3652,7 +3652,7 @@ mod warm_up_tests {
                 next_hop: None,
                 hops: 1,
                 last_seen_ms: clock.unix_ms_i64(),
-                mlkem_prekey: None,
+                prekey: None,
             })
             .unwrap();
 
@@ -3737,7 +3737,7 @@ mod path_admission_tests {
                     hops: i,
                     // i = 0 самая старая, i = 5 самая свежая.
                     last_seen_ms: now_ms - (6 - i as i64) * 60_000,
-                    mlkem_prekey: None,
+                    prekey: None,
                 })
                 .unwrap();
             dests.push(dest);
@@ -3787,7 +3787,7 @@ mod path_admission_tests {
                     next_hop: None,
                     hops: 1,
                     last_seen_ms,
-                    mlkem_prekey: None,
+                    prekey: None,
                 })
                 .unwrap();
         }
@@ -3855,7 +3855,7 @@ mod slim_announce_tests {
                 next_hop: None,
                 hops: 1,
                 last_seen_ms: clock.unix_ms_i64(),
-                mlkem_prekey: None,
+                prekey: None,
             })
             .unwrap();
         let mut table = PathTable::new();
@@ -3919,7 +3919,11 @@ mod slim_announce_tests {
                 next_hop: None,
                 hops: 0,
                 last_seen_ms: clock.unix_ms_i64(),
-                mlkem_prekey: Some(vec![7u8; 1568]),
+                prekey: Some(min_store::known_dest::PeerPrekey {
+                    x25519_pub: [7u8; 32],
+                    mlkem_ek: vec![7u8; 1568],
+                    valid_until: 1_800_000_000,
+                }),
             })
             .unwrap();
         let mut table = PathTable::new();
@@ -3941,7 +3945,7 @@ mod slim_announce_tests {
         let row = store.known_dest_get(dest.hash).unwrap().expect("persist");
         assert!(row.is_pq_bound());
         assert_eq!(
-            row.mlkem_prekey,
+            row.prekey.map(|p| p.mlkem_ek),
             Some(vec![7u8; 1568]),
             "офлайн пре-ключ из бандла не стёрт визиткой с prekey_len = 0"
         );

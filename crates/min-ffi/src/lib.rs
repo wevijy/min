@@ -2909,7 +2909,12 @@ impl NodeApi {
     /// режется до 64 Б по границе символа. Байты визитки НЕ секретны: это
     /// публичный материал, тот же, что уходит по запросу бандла.
     ///
-    /// Узел для вызова не нужен — читается только identity-файл.
+    /// Узел для вызова не нужен — читаются identity-файл и файл офлайн-слотов.
+    ///
+    /// `PREKEY-ROTATION` S2: part B signs the current epoch of the node's own
+    /// prekey slots (the store's sidecar). Missing slots are created here and
+    /// the node loads them at boot; this call never rotates, because a running
+    /// node holds the slots in RAM and rotates them itself.
     pub fn intro_card_export(
         &self,
         identity: String,
@@ -2922,9 +2927,15 @@ impl NodeApi {
         let id = self.read_identity(&path)?;
         let dest = Destination::single_input(&id.public(), LXMF_APP, LXMF_ASPECTS)
             .map_err(|e| FfiError::Identity(format!("lxmf destination: {e}")))?;
+        let store = self.open_store(&identity)?;
+        let now_secs = u64::try_from(current_time_ms() / 1000).unwrap_or(0);
+        let spk = min_node::pq_bundle_session::load_own_prekeys(&store, now_secs)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+            .current();
         Ok(min_node::pq_bundle_session::build_own_intro_card(
             &id,
             &dest,
+            &spk,
             &display_name,
         ))
     }
@@ -6714,6 +6725,14 @@ mod event_channel_closed_tests {
 ///   видит `NodeLoopState` вовсе, значит пересекаться с его полем не может по
 ///   построению.
 ///
+/// `PREKEY-ROTATION` S2 (2026-09-14) added one site, `intro_card_export`. It
+/// touches no table, only the own-prekey sidecar next to the database, which
+/// the node holds in RAM as a `node_loop` local (not a `NodeLoopState` field):
+/// it reads the file when present and creates it only when absent. A running
+/// node with a file-backed store has already written the file at boot, so the
+/// create branch meets a running node only if that boot save failed — a named
+/// residual, not a reason to route through `NodeCommand`.
+///
 /// Итог: маршрутизация через `NodeCommand` сегодня не нужна НИ ОДНОМУ прямому
 /// открытию. Этот тест не переоткрывает тот вывод — он ловит **будущий** сайт,
 /// добавленный молча: число ниже меняется ⇒ тест красный ⇒ новый сайт обязан
@@ -6729,13 +6748,14 @@ mod store_open_boundary_tests {
     /// называют искомые подстроки, чтобы описать и проверить разбор.
     const SELF_MARKER: &str = "mod store_open_boundary_tests";
 
-    /// Известное число прямых открытий на 2026-09-10 (`self.open_store(` +
+    /// Известное число прямых открытий на 2026-09-14 (PREKEY-ROTATION S2: +1,
+    /// `intro_card_export`; 30 на 2026-09-10) (`self.open_store(` +
     /// `min_store::Store::open(`, вне комментариев, вне этого модуля) —
     /// включает саму реализацию `open_store` (один `min_store::Store::open(`
     /// в её теле). Снято прибором (`direct_store_open_site_count_is_pinned`
     /// сам и есть прибор) — 31 из устной прикидки не сошлось с ним же с
     /// первого раза (спутаны два разных grep-паттерна), поправлено по замеру.
-    const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 30;
+    const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 31;
 
     /// Продакшен-текст файла БЕЗ этого модуля — см. `SELF_MARKER`.
     fn production_source() -> &'static str {

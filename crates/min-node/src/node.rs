@@ -32,9 +32,9 @@ use crate::handlers::{
 use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};
 use crate::pathfinder::random_tag;
 use crate::pq_bundle_session::{
-    bind_verified_part_a, bind_verified_part_b, build_own_part_a, build_own_part_b,
-    is_pq_bundle_part_a_payload, is_pq_bundle_part_b_payload, pq_readiness, seal_split_request,
-    BundleBindError, BundlePull, BundlePullPhase, PqReadiness, PullIntent,
+    bind_verified_part_a, bind_verified_part_b, build_own_part_a, is_pq_bundle_part_a_payload,
+    is_pq_bundle_part_b_payload, pq_readiness, seal_split_request, BundleBindError, BundlePull,
+    BundlePullPhase, PqReadiness, PullIntent,
 };
 use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
@@ -684,7 +684,7 @@ const MESSAGE_RETENTION_KEEP_LAST: i64 = 50_000;
 /// действие её обновляет. То есть TTL меряет не «когда я его добавил», а
 /// «сколько прошло с последнего раза, когда я к этому человеку обращался».
 ///
-/// **Почему 90 дней.** Промах в большую сторону стоит 4963 Б части Б на каждую
+/// **Почему 90 дней.** Промах в большую сторону стоит 5003 Б части Б на каждую
 /// новую привязку бандла пира, которому мы больше не пишем. Промах в меньшую
 /// ничего не ломает и не теряет: отметка возвращается на первой же отправке, а
 /// недостающую часть Б догоняет [`plan_prekey_top_up`], пока сессия с
@@ -3314,13 +3314,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // ключей; `&me` в существующих call-сайтах коэрсится в &PrivateIdentity.
     let me = Arc::new(me);
 
-    // PQ-BODY-1 B.3: статический ML-KEM-1024 офлайн пре-ключ этого узла —
-    // детерминирован из identity-seed, вычисляется ОДИН раз (keygen не бесплатен)
-    // и объявляется во ВСЕХ self-announce'ах (`profile::encode`). По нему
-    // отправитель запечатывает офлайн PQ-конверт, когда мы офлайн (P3-C). dk
-    // (приватный) нужен на приёме (P3-D): открыть доставленный delivery-леном
-    // ver=3 конверт. Держим в scope loop'а (keygen не бесплатен — деривим раз).
-    let (offline_dk, my_mlkem_prekey) =
+    // PREKEY-ROTATION S2: the seed-derived ML-KEM key is epoch 0 — no longer
+    // announced (part B carries the rotating slots below), kept decrypt-only so
+    // that envelopes sealed to it before the cutover still open (P3-D).
+    // Derived once: keygen is not free.
+    let (legacy_offline_dk, _) =
         min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
 
     let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
@@ -3335,19 +3333,31 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // возвращается; ephemeral on-open purge — отдельным spawn_blocking ПОСЛЕ
     // replay (порядок purge-после-replay сохранён, см. ниже).
     let me_boot = Arc::clone(&me);
-    let (store, path_table, nonce_load, group_registry, group_restore) =
+    let (store, path_table, nonce_load, group_registry, group_restore, own_prekeys) =
         tokio::task::spawn_blocking(move || {
+            // PREKEY-ROTATION S2: own offline prekey slots (sidecar file):
+            // load, rotate if due, persist — before anything can serve part B.
+            let own_prekeys =
+                crate::pq_bundle_session::boot_own_prekeys(&store, clock.unix_ms() / 1000);
             let mut path_table = PathTable::new();
             warm_up_path_table(clock, &store, &mut path_table);
             let nonce_load = store
                 .nonce_journal_load_recent(clock.unix_ms_i64(), crate::nonce_cache::DEFAULT_TTL_MS);
             let mut group_registry = crate::group_session::GroupRegistry::new();
             let group_restore = group_registry.restore_from_store(&me_boot, &store);
-            (store, path_table, nonce_load, group_registry, group_restore)
+            (
+                store,
+                path_table,
+                nonce_load,
+                group_registry,
+                group_restore,
+                own_prekeys,
+            )
         })
         .await
         .expect("boot bulk-SQLite spawn_blocking panicked");
     let mut store = store;
+    let mut own_prekeys = own_prekeys;
 
     let link_registry = LinkRegistry::new();
 
@@ -4390,7 +4400,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         clock,
                                         &config,
                                         &me,
-                                        &offline_dk,
+                                        &legacy_offline_dk,
+                                        &own_prekeys,
                                         &propagation_gate,
                                         &transport,
                                         &events_tx,
@@ -4405,7 +4416,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         &config,
                                         &me,
                                         &my_lxmf_dest,
-                                        &my_mlkem_prekey,
+                                        &mut own_prekeys,
                                         &propagation_gate,
                                         &transport,
                                         &events_tx,
@@ -5786,8 +5797,7 @@ async fn delivery_tick<T: Transport>(
                     row.dest_hash,
                     target.node_hash,
                     &target.node_identity,
-                    &target.recipient_pub,
-                    &target.recipient_ek,
+                    &target.recipient_prekey,
                     me,
                     &mut store,
                     transport,
@@ -7041,8 +7051,9 @@ async fn drive_pending_path<T: Transport>(
 struct OfflineTarget {
     node_hash: [u8; ADDRESS_LEN],
     node_identity: PublicIdentity,
-    recipient_pub: PublicIdentity,
-    recipient_ek: [u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
+    /// PREKEY-ROTATION S2: the recipient's signed prekey as bound from part B
+    /// ver=3 — both halves the envelope is sealed to.
+    recipient_prekey: min_ratchet::pq_bundle::SignedPrekey,
     /// `PKT-F10d` **G6**: цена штампа, ОБЪЯВЛЕННАЯ узлом в его визитке.
     /// `None` — узел о себе ничего не сказал (визитка без PN-полей), тогда
     /// платим по конфигу, как до G6.
@@ -7096,9 +7107,9 @@ impl OfflineDecline {
 }
 
 /// Собрать пререквизиты (mirror `drive_pending_path` lookup): `node_pub` из
-/// `path_table`, `recipient_pub` из `path_table` ЛИБО `known_destinations`
-/// (hybrid или core-only — classic-seal'у нужен лишь X25519 pub), пре-ключ из
-/// `known_dest_prekey` (P3-C.1). `Err` = запечатать нечем либо заливать
+/// `path_table`, адресат известен по `path_table` ЛИБО `known_destinations`,
+/// пре-ключ из `known_dest_prekey` (PREKEY-ROTATION S2: both halves of the
+/// signed prekey from part B ver=3). `Err` = запечатать нечем либо заливать
 /// некуда: caller обязан оставить сообщение на прямом пути, а не терять.
 fn offline_target(
     dest: [u8; ADDRESS_LEN],
@@ -7144,7 +7155,10 @@ fn offline_target_inner(
             return Err(OfflineDecline::NodeDeclines);
         }
     }
-    let recipient_pub = path_table
+    // PREKEY-ROTATION S2: the envelope no longer takes the identity X25519 key,
+    // but a recipient we know nothing about stays its own decline, ahead of
+    // "no prekey".
+    path_table
         .get(&dest)
         .map(|e| e.public_identity.clone())
         .or_else(|| {
@@ -7152,24 +7166,29 @@ fn offline_target_inner(
             // загрузки ВСЕЙ таблицы в память ради одной визитки — тот же
             // `known_dest_get`, каким ищет её соседняя `authorize_sync_dest`
             // этой же рамки. В строке лежат `identity_pub` (до 2016 Б) и
-            // `mlkem_prekey` (1568 Б), и платить за них весь раз на каждое
+            // пре-ключ (1568 Б), и платить за них весь раз на каждое
             // офлайн-сообщение не за что.
             store.known_dest_get(dest).ok().flatten().and_then(|kd| {
                 min_identity::PublicIdentity::from_stored_bytes(&kd.identity_pub).ok()
             })
         })
         .ok_or(OfflineDecline::RecipientUnknown)?;
-    let recipient_ek = store
+    let recipient_prekey = store
         .known_dest_prekey(dest)
         .ok()
         .flatten()
-        .and_then(|v| <[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN]>::try_from(v.as_slice()).ok())
+        .and_then(|p| {
+            Some(min_ratchet::pq_bundle::SignedPrekey {
+                valid_until: p.valid_until,
+                x25519_pub: p.x25519_pub,
+                mlkem_ek: p.mlkem_ek.as_slice().try_into().ok()?,
+            })
+        })
         .ok_or(OfflineDecline::NoPrekey)?;
     Ok(OfflineTarget {
         node_hash,
         node_identity,
-        recipient_pub,
-        recipient_ek,
+        recipient_prekey,
         node_stamp_cost: node_pn.map(|pn| pn.stamp_cost),
     })
 }
@@ -7238,8 +7257,7 @@ async fn try_pq_offline_propagation<T: Transport>(
     recipient: [u8; ADDRESS_LEN],
     node_dest: [u8; ADDRESS_LEN],
     node_pub: &PublicIdentity,
-    recipient_pub: &PublicIdentity,
-    recipient_mlkem_ek: &[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
+    recipient_prekey: &min_ratchet::pq_bundle::SignedPrekey,
     me: &PrivateIdentity,
     store: &mut min_store::Store,
     transport: &T,
@@ -7280,19 +7298,23 @@ async fn try_pq_offline_propagation<T: Transport>(
     // `stamp` (дефолт) — конверт `ver=4` + PoW, мы для ноды анонимны;
     // `identify` — `ver=3` даром, но нода узнаёт наш ключ (`LINKIDENTIFY`
     // уходит по установленному Link'у, LP-ветка).
-    let recipient_x25519_pub = recipient_pub.encryption_pub_bytes();
+    //
+    // PREKEY-ROTATION S2: both halves come from the signed prekey bound from
+    // part B ver=3; the identity X25519 key is not part of the envelope.
+    let recipient_x25519_pub = &recipient_prekey.x25519_pub;
+    let recipient_mlkem_ek = &recipient_prekey.mlkem_ek;
     let stamped_upload = propagation_cfg.upload_auth == crate::config::UploadAuth::Stamp;
     let sealed = if stamped_upload {
         min_ratchet::offline_envelope::seal_offline_envelope_stamped_body(
             &recipient,
-            &recipient_x25519_pub,
+            recipient_x25519_pub,
             recipient_mlkem_ek,
             &lxmf_wire,
         )
     } else {
         min_ratchet::offline_envelope::seal_offline_envelope(
             &recipient,
-            &recipient_x25519_pub,
+            recipient_x25519_pub,
             recipient_mlkem_ek,
             &lxmf_wire,
         )

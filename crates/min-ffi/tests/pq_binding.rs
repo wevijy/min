@@ -49,7 +49,7 @@ fn seed_peer(dir: &Path, identity: &str, hybrid: bool) -> [u8; ADDRESS_LEN] {
             next_hop: None,
             hops: 1,
             last_seen_ms: 1_700_000_000_000,
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
     dest_hash

@@ -14,7 +14,7 @@
 //!   │  ◀──────────────── часть А 1964 Б Resource'ом     (чанки + ARQ)
 //!   │  verify против адреса X (S8c) → persist
 //!   │  запрос 27 Б «дай часть Б» ──────────────────▶   S4: сразу, пока Link жив
-//!   │  ◀──────────────── часть Б 4963 Б Resource'ом     офлайновый пре-ключ
+//!   │  ◀──────────────── часть Б 5003 Б Resource'ом     офлайновый пре-ключ
 //! ```
 //!
 //! Запрос и ответ едут РАЗНЫМИ путями намеренно: 27 Б влезают в один
@@ -58,11 +58,15 @@ use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_path::{PathEntry, PathTable};
 use min_ratchet::pq_bundle::{
     encode_split_bundle_request, PqBundleError, PqBundlePartA, PqBundlePartB, PqBundleWant,
-    FRESHNESS_LEN, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN, PQ_BUNDLE_PART_B_PREFIX,
-    PQ_BUNDLE_PART_B_WIRE_LEN,
+    SignedPrekey, FRESHNESS_LEN, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN,
+    PQ_BUNDLE_PART_B_PREFIX, PQ_BUNDLE_PART_B_WIRE_LEN,
 };
-use min_ratchet::pqxdh::MLKEM1024_EK_LEN;
+use min_ratchet::prekey_rotation::{
+    OfflinePrekeyStore, PrekeyPublic, PrekeyStoreError, RotationOutcome,
+};
+use min_store::known_dest::PeerPrekey;
 use thiserror::Error;
+use tracing::warn;
 
 use crate::events::LinkRole;
 
@@ -100,7 +104,7 @@ pub const PQ_BUNDLE_PULL_HARD_TTL: Duration = Duration::from_secs(120);
 /// (`known_dest_prekey`). Сторона, которой бандл нужен лишь чтобы проверить
 /// подпись входящего (`lxmf_source_hash` выводится из полной identity), не
 /// использует пре-ключ ни одним байтом — и до этой правки платила за него
-/// [`min_ratchet::pq_bundle::PQ_BUNDLE_PART_B_WIRE_LEN`] = 4963 Б на каждое
+/// [`min_ratchet::pq_bundle::PQ_BUNDLE_PART_B_WIRE_LEN`] = 5003 Б на каждое
 /// знакомство.
 ///
 /// Аргумент обязателен у [`crate::node`]-вызовов намеренно: пусть новый сайт
@@ -325,13 +329,120 @@ pub fn build_own_part_a(me: &PrivateIdentity, my_dest: &Destination) -> Vec<u8> 
 }
 
 /// Собрать часть Б О СЕБЕ. `freshness` даёт вызывающий — как и у монолита.
+///
+/// `PREKEY-ROTATION` S2: part B carries the signed prekey `spk` (normally
+/// [`OfflinePrekeyStore::current`]), not a key derived from the identity seed.
 pub fn build_own_part_b(
     me: &PrivateIdentity,
     my_dest: &Destination,
-    mlkem_prekey: &[u8; MLKEM1024_EK_LEN],
+    spk: &PrekeyPublic,
     freshness: [u8; FRESHNESS_LEN],
 ) -> Vec<u8> {
-    PqBundlePartB::build(me, my_dest, mlkem_prekey, freshness).to_bytes()
+    PqBundlePartB::build(me, my_dest, spk, freshness).to_bytes()
+}
+
+// ─────────── PREKEY-ROTATION S2: own slots on the node ───────────
+
+/// Why this node's own offline prekey slots could not be loaded.
+#[derive(Debug, Error)]
+pub enum OwnPrekeysError {
+    #[error("own prekey slots: store: {0}")]
+    Store(#[from] min_store::StoreError),
+    #[error("own prekey slots: {0}")]
+    Format(#[from] PrekeyStoreError),
+}
+
+/// Load this node's own offline prekey slots from the store's sidecar. When
+/// none were saved yet, issue the first epoch at `now_secs` and persist it
+/// before returning, so that a key handed out is a key that survives restart.
+/// Never rotates: the caller decides whether it owns rotation
+/// ([`boot_own_prekeys`] does; a reader beside a running node must not).
+pub fn load_own_prekeys(
+    store: &min_store::Store,
+    now_secs: u64,
+) -> Result<OfflinePrekeyStore, OwnPrekeysError> {
+    if let Some(bytes) = store.own_prekeys_load()? {
+        return Ok(OfflinePrekeyStore::from_bytes(&bytes)?);
+    }
+    let fresh = OfflinePrekeyStore::new(now_secs);
+    store.own_prekeys_save(&fresh.to_bytes())?;
+    Ok(fresh)
+}
+
+/// Node boot: load the slots, rotate if the current epoch is due, persist.
+///
+/// A sidecar that does not load (sealed under another DEK, corrupt) cannot
+/// open anything under this store, so it is replaced by a fresh first epoch;
+/// envelopes sealed to the seed-derived epoch 0 still open (decrypt-only).
+pub fn boot_own_prekeys(store: &min_store::Store, now_secs: u64) -> OfflinePrekeyStore {
+    let mut own = match load_own_prekeys(store, now_secs) {
+        Ok(own) => own,
+        Err(e) => {
+            warn!(error = %e, "PREKEY-ROTATION: own prekey slots unreadable — issuing a fresh epoch");
+            let fresh = OfflinePrekeyStore::new(now_secs);
+            if let Err(e) = store.own_prekeys_save(&fresh.to_bytes()) {
+                warn!(error = %e, "PREKEY-ROTATION: fresh prekey slots not persisted");
+            }
+            fresh
+        }
+    };
+    rotate_own_prekeys(&mut own, store, now_secs);
+    own
+}
+
+/// Rotate (and prune) the node's own slots if due, committing the change only
+/// once it is persisted. A rotation kept in RAM alone would hand out a key that
+/// the next restart forgets, so while the store is locked, or when the save
+/// fails, the slots stay as they were and the returned outcome is empty.
+pub fn rotate_own_prekeys(
+    own: &mut OfflinePrekeyStore,
+    store: &min_store::Store,
+    now_secs: u64,
+) -> RotationOutcome {
+    if store.is_locked() {
+        return RotationOutcome::default();
+    }
+    let mut next = match OfflinePrekeyStore::from_bytes(&own.to_bytes()) {
+        Ok(next) => next,
+        Err(e) => {
+            warn!(error = %e, "PREKEY-ROTATION: own prekey slots do not round-trip");
+            return RotationOutcome::default();
+        }
+    };
+    let outcome = next.rotate_if_due(now_secs);
+    if !outcome.rotated() && outcome.pruned.is_empty() {
+        return outcome;
+    }
+    if let Err(e) = store.own_prekeys_save(&next.to_bytes()) {
+        warn!(error = %e, "PREKEY-ROTATION: rotation not persisted — keeping the current epoch");
+        return RotationOutcome::default();
+    }
+    *own = next;
+    outcome
+}
+
+/// Serve part B about ourselves: rotate first if the current epoch is due, then
+/// sign the current epoch's key. Part B is the only way a sender learns the
+/// key, so it must never carry an epoch that has already been retired.
+pub fn serve_own_part_b(
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+    own: &mut OfflinePrekeyStore,
+    store: &min_store::Store,
+    now_secs: u64,
+    freshness: [u8; FRESHNESS_LEN],
+) -> Vec<u8> {
+    rotate_own_prekeys(own, store, now_secs);
+    build_own_part_b(me, my_dest, &own.current(), freshness)
+}
+
+/// A verified signed prekey in its stored form.
+fn stored_prekey(spk: &SignedPrekey) -> PeerPrekey {
+    PeerPrekey {
+        x25519_pub: spk.x25519_pub,
+        mlkem_ek: spk.mlkem_ek.to_vec(),
+        valid_until: spk.valid_until,
+    }
 }
 
 /// Проверить часть А и привязать ML-DSA-ключ к записи о пире.
@@ -381,7 +492,7 @@ pub fn bind_verified_part_a(
             hops,
             last_seen_ms: now_ms,
             // Часть А про пре-ключ ничего не знает — переносим, а не обнуляем.
-            mlkem_prekey: row.as_ref().and_then(|r| r.mlkem_prekey.clone()),
+            prekey: row.as_ref().and_then(|r| r.prekey.clone()),
         })
         .map_err(|e| BundleBindError::Store(e.to_string()))?;
 
@@ -433,7 +544,7 @@ pub fn bind_verified_part_b(
             next_hop,
             hops,
             last_seen_ms: now_ms,
-            mlkem_prekey: Some(prekey.to_vec()),
+            prekey: Some(stored_prekey(&prekey)),
         })
         .map_err(|e| BundleBindError::Store(e.to_string()))?;
     Ok(())
@@ -462,8 +573,9 @@ pub enum BundleBindError {
 /// (NFC, файл, ссылка), а не пакет Reticulum.
 pub const INTRO_CARD_MAGIC: u8 = 0xC5;
 
-/// Версия контейнера визитки.
-pub const INTRO_CARD_VER: u8 = 1;
+/// Версия контейнера визитки. `PREKEY-ROTATION` S2: 2 — the card embeds
+/// part B ver=3 (5003 B); a ver=1 card carries a retired part B and is refused.
+pub const INTRO_CARD_VER: u8 = 2;
 
 /// Потолок display-имени в визитке. Имя НЕ входит в проверяемый материал
 /// (`name_hash` частей А/Б — это хеш аспектов destination, а не имени
@@ -509,16 +621,15 @@ pub enum IntroCardError {
 /// оправдано — экономит эфир. У носителя вроде NFC потолка ёмкости нет, и
 /// разделение превратилось бы в требование «сначала дождись announce».
 ///
-/// Пре-ключ и freshness берутся здесь же, а не приходят аргументами: у
-/// носителя нет фазы «пока Link жив», отдать неверный чужой пре-ключ было бы
-/// нечем поймать, а деривация детерминирована из seed'а identity.
+/// Freshness is drawn here. `PREKEY-ROTATION` S2: the signed prekey `spk` is
+/// the caller's current epoch ([`load_own_prekeys`]); it is no longer derived
+/// from the identity seed.
 pub fn build_own_intro_card(
     me: &PrivateIdentity,
     my_dest: &Destination,
+    spk: &PrekeyPublic,
     display_name: &str,
 ) -> Vec<u8> {
-    let (_dk, mlkem_prekey) =
-        min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
     let freshness = crate::handlers::generate_random_hash();
 
     // Имя режется по ГРАНИЦЕ СИМВОЛА, а не по байту: обрыв внутри UTF-8
@@ -537,7 +648,7 @@ pub fn build_own_intro_card(
     out.extend_from_slice(&my_dest.hash);
     out.extend_from_slice(&me.public().to_bytes());
     out.extend_from_slice(&build_own_part_a(me, my_dest));
-    out.extend_from_slice(&build_own_part_b(me, my_dest, &mlkem_prekey, freshness));
+    out.extend_from_slice(&build_own_part_b(me, my_dest, spk, freshness));
     out.push(name.len() as u8);
     out.extend_from_slice(name.as_bytes());
     out
@@ -626,7 +737,7 @@ pub fn bind_verified_intro_card(
             next_hop,
             hops,
             last_seen_ms: now_ms,
-            mlkem_prekey: Some(prekey.to_vec()),
+            prekey: Some(stored_prekey(&prekey)),
         })
         .map_err(|e| IntroCardError::Store(e.to_string()))?;
 
@@ -640,7 +751,11 @@ pub fn bind_verified_intro_card(
 mod tests {
     use super::*;
     use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
+    use min_ratchet::prekey_rotation::{LegacyEpochZero, PREKEY_ROTATION_PERIOD_SECS};
     use min_store::known_dest::KnownDest;
+
+    /// Unix seconds at which test peers issue their first prekey epoch.
+    const T0: u64 = 1_800_000_000;
 
     /// `SIM-FIND-13-S3`: попытка умирает от ТИШИНЫ, а не от возраста.
     ///
@@ -694,17 +809,22 @@ mod tests {
     struct Peer {
         priv_id: PrivateIdentity,
         dest: Destination,
-        prekey: [u8; MLKEM1024_EK_LEN],
+        spk: PrekeyPublic,
     }
 
     fn peer() -> Peer {
         let priv_id = PrivateIdentity::generate();
         let dest = Destination::single_input(&priv_id.public(), "lxmf", &["delivery"]).unwrap();
-        let (_dk, prekey) = derive_static_mlkem_from_seed(&priv_id.mlkem_derivation_seed());
-        Peer {
-            priv_id,
-            dest,
-            prekey,
+        let spk = OfflinePrekeyStore::new(T0).current();
+        Peer { priv_id, dest, spk }
+    }
+
+    /// The stored form a sender must end up with for this signed prekey.
+    fn stored(spk: &PrekeyPublic) -> PeerPrekey {
+        PeerPrekey {
+            x25519_pub: spk.x25519_pub,
+            mlkem_ek: spk.mlkem_ek.to_vec(),
+            valid_until: spk.valid_until,
         }
     }
 
@@ -713,12 +833,7 @@ mod tests {
             build_own_part_a(&self.priv_id, &self.dest)
         }
         fn part_b_wire(&self) -> Vec<u8> {
-            build_own_part_b(
-                &self.priv_id,
-                &self.dest,
-                &self.prekey,
-                [0x5A; FRESHNESS_LEN],
-            )
+            build_own_part_b(&self.priv_id, &self.dest, &self.spk, [0x5A; FRESHNESS_LEN])
         }
         fn core(&self) -> PublicIdentity {
             PublicIdentity::from_bytes(&self.priv_id.public().to_bytes()).unwrap()
@@ -735,7 +850,7 @@ mod tests {
                 next_hop: Some([0x42; ADDRESS_LEN]),
                 hops,
                 last_seen_ms: 1_000,
-                mlkem_prekey: None,
+                prekey: None,
             })
             .unwrap();
         table.seed(
@@ -765,7 +880,7 @@ mod tests {
         // Диск: строка стала bound, пре-ключ появился, путь НЕ затёрт.
         let row = store.known_dest_get(p.dest.hash).unwrap().unwrap();
         assert!(row.is_pq_bound());
-        assert_eq!(row.mlkem_prekey.as_deref(), Some(&p.prekey[..]));
+        assert_eq!(row.prekey, Some(stored(&p.spk)));
         assert_eq!(row.next_hop, Some([0x42; ADDRESS_LEN]));
         assert_eq!(row.hops, 3);
         assert_eq!(row.last_seen_ms, 9_000);
@@ -806,7 +921,7 @@ mod tests {
             !row.is_pq_bound(),
             "отвергнутый бандл не должен попасть в store"
         );
-        assert!(row.mlkem_prekey.is_none());
+        assert!(row.prekey.is_none());
         assert!(!table.get(&victim.dest.hash).unwrap().is_pq_bound());
     }
 
@@ -908,11 +1023,135 @@ mod tests {
         assert!(!is_pq_bundle_part_a_payload(&[]));
     }
 
+    // -- PREKEY-ROTATION S2 -------------------------------------------------
+
+    /// T4: the key a sender binds from part B is the receiver's CURRENT rotated
+    /// epoch, and an envelope sealed to it still opens after the receiver has
+    /// rotated once more. Part B is produced by the node's own serve function,
+    /// which rotates first: at `T0 + T` epoch 1 is due, so what goes out is
+    /// epoch 2.
+    #[test]
+    fn sender_binds_the_rotated_spk_and_its_envelope_opens_after_rotation() {
+        let receiver = peer();
+        let receiver_store = min_store::Store::open_in_memory().unwrap();
+        let mut own = OfflinePrekeyStore::new(T0);
+        let served_at = T0 + PREKEY_ROTATION_PERIOD_SECS;
+        let wire_b = serve_own_part_b(
+            &receiver.priv_id,
+            &receiver.dest,
+            &mut own,
+            &receiver_store,
+            served_at,
+            [0x5A; FRESHNESS_LEN],
+        );
+        let current = own.current();
+        assert_eq!(
+            current.epoch, 2,
+            "serve rotated the due epoch before signing"
+        );
+
+        let sender_store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        seed_core_only(&sender_store, &mut table, &receiver, 1);
+        bind_verified_part_a(
+            &receiver.part_a_wire(),
+            receiver.dest.hash,
+            &mut table,
+            &sender_store,
+            9_000,
+        )
+        .unwrap();
+        bind_verified_part_b(&wire_b, receiver.dest.hash, &table, &sender_store, 9_000).unwrap();
+
+        let bound = sender_store
+            .known_dest_prekey(receiver.dest.hash)
+            .unwrap()
+            .expect("part B bound a prekey");
+        assert_eq!(bound, stored(&current), "sender holds the current epoch");
+
+        let ek: [u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN] =
+            bound.mlkem_ek.as_slice().try_into().unwrap();
+        let envelope = min_ratchet::offline_envelope::seal_offline_envelope(
+            &receiver.dest.hash,
+            &bound.x25519_pub,
+            &ek,
+            b"sealed to the rotated spk",
+        )
+        .unwrap();
+
+        let outcome = rotate_own_prekeys(
+            &mut own,
+            &receiver_store,
+            served_at + PREKEY_ROTATION_PERIOD_SECS,
+        );
+        assert_eq!(
+            outcome.rotated_to,
+            Some(3),
+            "receiver rotated again before opening"
+        );
+
+        let (legacy_dk, _) =
+            derive_static_mlkem_from_seed(&receiver.priv_id.mlkem_derivation_seed());
+        let opened = own
+            .open_offline_envelope(
+                LegacyEpochZero {
+                    me: &receiver.priv_id,
+                    mlkem_dk: &legacy_dk,
+                },
+                &envelope,
+            )
+            .expect("an epoch in grace opens the envelope");
+        assert_eq!(
+            opened.epoch, 2,
+            "opened by the served epoch, not by epoch 0"
+        );
+        assert_eq!(opened.body, b"sealed to the rotated spk");
+    }
+
+    /// DB file path for a store that really persists the sidecar.
+    fn file_store_path(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "min-node-own-prekeys-{tag}-{}-{:?}.db",
+            std::process::id(),
+            std::thread::current().id()
+        ))
+    }
+
+    /// T7: boot finds slots whose current epoch is overdue, rotates to epoch 2
+    /// and persists it — re-reading the sidecar shows epoch 2, not epoch 1.
+    #[test]
+    fn boot_rotates_an_overdue_sidecar_and_persists_it() {
+        let db = file_store_path("boot");
+        let sidecar = min_store::own_prekeys::own_prekeys_path_for(&db);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+        let store = min_store::Store::open(&db, None).unwrap();
+        store
+            .own_prekeys_save(&OfflinePrekeyStore::new(T0).to_bytes())
+            .unwrap();
+
+        let own = boot_own_prekeys(&store, T0 + PREKEY_ROTATION_PERIOD_SECS + 1);
+        assert_eq!(own.current().epoch, 2, "boot rotated the overdue epoch");
+
+        let reread =
+            OfflinePrekeyStore::from_bytes(&store.own_prekeys_load().unwrap().unwrap()).unwrap();
+        assert_eq!(
+            reread.current().epoch,
+            2,
+            "the rotation reached the sidecar"
+        );
+        assert_eq!(reread.current(), own.current());
+
+        drop(store);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+    }
+
     // -- ONBOARD-1-NFC ------------------------------------------------------
 
     impl Peer {
         fn card(&self, name: &str) -> Vec<u8> {
-            build_own_intro_card(&self.priv_id, &self.dest, name)
+            build_own_intro_card(&self.priv_id, &self.dest, &self.spk, name)
         }
     }
 
@@ -931,7 +1170,7 @@ mod tests {
 
         let row = store.known_dest_get(p.dest.hash).unwrap().unwrap();
         assert!(row.is_pq_bound());
-        assert_eq!(row.mlkem_prekey.as_deref(), Some(&p.prekey[..]));
+        assert_eq!(row.prekey, Some(stored(&p.spk)));
         assert_eq!(row.last_seen_ms, 9_000);
     }
 

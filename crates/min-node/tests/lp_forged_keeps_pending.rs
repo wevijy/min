@@ -171,7 +171,7 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: None,
+            prekey: None,
         })
         .expect("посев bound-записи");
 

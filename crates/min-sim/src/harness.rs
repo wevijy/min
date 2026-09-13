@@ -143,6 +143,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
             min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
         cards.push(NodeCard {
             identity_hybrid: me.public_hybrid_bytes(),
+            x25519_pub: me.public().encryption_pub_bytes(),
             mlkem_ek,
             lxmf_dest,
             propagation_dest,
@@ -234,8 +235,10 @@ struct NodeCard {
     /// (`S8c`: адрес пересчитывается из ключей), в отличие от core-only
     /// визитки слим-announce.
     identity_hybrid: Vec<u8>,
-    /// Статический ML-KEM-1024 офлайн пре-ключ — тот же, что узел кладёт в
-    /// свой PQ-бандл. Без него офлайн-конверт (ver=3) запечатать не из чего.
+    /// PREKEY-ROTATION S2: epoch-0 offline prekey — the identity X25519 key and
+    /// the seed-derived ML-KEM-1024 key. No longer what part B carries (that
+    /// is the node's rotating slot), but the receiver still opens it.
+    x25519_pub: [u8; 32],
     mlkem_ek: [u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
     lxmf_dest: Destination,
     propagation_dest: Option<Destination>,
@@ -294,7 +297,15 @@ fn seed_known_peers(
                 next_hop: None,
                 hops: 1,
                 last_seen_ms: SIM_WALL_EPOCH_MS as i64,
-                mlkem_prekey: Some(peer.mlkem_ek.to_vec()),
+                // PREKEY-ROTATION S2: the seeded key is epoch 0 — identity
+                // X25519 plus the seed-derived ML-KEM key. The receiver still
+                // opens it (decrypt-only), so seeded scenes keep their meaning;
+                // the rotating key reaches senders only by a real part B pull.
+                prekey: Some(min_store::known_dest::PeerPrekey {
+                    x25519_pub: peer.x25519_pub,
+                    mlkem_ek: peer.mlkem_ek.to_vec(),
+                    valid_until: u64::MAX,
+                }),
             })
             .map_err(|e| anyhow::anyhow!("known_dest seed {:?}→{:?}: {e:?}", kp.who, kp.peer))?;
     }

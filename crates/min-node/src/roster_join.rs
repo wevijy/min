@@ -198,7 +198,7 @@ mod tests {
                 next_hop: None,
                 hops: 1,
                 last_seen_ms: CREATED_AT_MS,
-                mlkem_prekey: None,
+                prekey: None,
             })
             .unwrap();
         let sig = min_store::roster_invite::parse_invite(
@@ -276,7 +276,7 @@ mod tests {
                 next_hop: None,
                 hops: 1,
                 last_seen_ms: CREATED_AT_MS,
-                mlkem_prekey: None,
+                prekey: None,
             })
             .unwrap();
         let sig = min_store::roster_invite::parse_invite(

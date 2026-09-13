@@ -207,7 +207,11 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: Some(ek.to_vec()),
+            prekey: Some(min_store::known_dest::PeerPrekey {
+                x25519_pub: bob.public().encryption_pub_bytes(),
+                mlkem_ek: ek.to_vec(),
+                valid_until: u64::MAX,
+            }),
         })
         .unwrap();
     }
@@ -367,7 +371,11 @@ async fn the_mark_is_cleared_once_the_hand_off_finally_works() {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: Some(ek.to_vec()),
+            prekey: Some(min_store::known_dest::PeerPrekey {
+                x25519_pub: bob.public().encryption_pub_bytes(),
+                mlkem_ek: ek.to_vec(),
+                valid_until: u64::MAX,
+            }),
         })
         .unwrap();
     }

@@ -58,6 +58,7 @@ use min_identity::{
 use thiserror::Error;
 
 use crate::pqxdh::MLKEM1024_EK_LEN;
+use crate::prekey_rotation::PrekeyPublic;
 
 /// Префикс ЗАПРОСА бандла (A3b). Отличается и от ответа (`0xC1`), и от
 /// офлайн-конверта (`0xC0`): запрос едет отдельным Link-контекстом
@@ -102,6 +103,12 @@ pub enum PqBundleError {
         "PQ-бандл, часть Б: неверная длина (ожидалось {PQ_BUNDLE_PART_B_WIRE_LEN}, получено {got})"
     )]
     BadPartBLength { got: usize },
+    /// `PREKEY-ROTATION` S2: part B has its own version since the rotating SPK
+    /// went on the wire (hard cutover `ver=2 -> 3`); part A and the request
+    /// stay at [`PQ_BUNDLE_SPLIT_VER`], so one shared variant would name the
+    /// wrong expected value for one of them.
+    #[error("PQ bundle, part B: unsupported version {got} (supported {PQ_BUNDLE_PART_B_VER})")]
+    UnsupportedPartBVersion { got: u8 },
     #[error("PQ-бандл: неизвестный код запрашиваемой части {got:#04x}")]
     UnknownWant { got: u8 },
     /// S4: часть Б пришла для пира, у которого ещё нет ML-DSA-ключа. Проверять
@@ -134,9 +141,15 @@ fn hex_short(bytes: &[u8]) -> String {
 //
 // ```text
 // часть А:  prefix (1) = 0xC3 ‖ ver (1) = 2 ‖ mldsa_public (1952) ‖ name_hash (10)
-// часть Б:  prefix (1) = 0xC4 ‖ ver (1) = 2 ‖ mlkem_prekey (1568) ‖ name_hash (10)
-//                              ‖ freshness (10) ‖ signature (64) ‖ mldsa_signature (3309)
+// часть Б:  prefix (1) = 0xC4 ‖ ver (1) = 3 ‖ name_hash (10) ‖ freshness (10)
+//                              ‖ valid_until (8, BE unix-s) ‖ spk_x25519 (32)
+//                              ‖ spk_mlkem_ek (1568) ‖ signature (64) ‖ mldsa_signature (3309)
 // ```
+//
+// PREKEY-ROTATION S2 (`plans/prekey-rotation.md` §4): part B carries the
+// CURRENT signed prekey of a rotating store (`crate::prekey_rotation`), both
+// halves, plus the moment it retires. `ver=2` (one static, seed-derived ML-KEM
+// key) is refused — hard cutover, no grandfathering (plan §3 D1).
 //
 // `name_hash` есть в ОБЕИХ частях, и это осознанные 10 байт: он входит в
 // подписанный материал, а хранить его нам негде (в `known_destinations` лежат
@@ -167,9 +180,27 @@ pub const PQ_BUNDLE_PART_B_PREFIX: u8 = 0xC4;
 /// 1964 Б — то, что едет при ПЕРВОМ контакте (было 6915).
 pub const PQ_BUNDLE_PART_A_WIRE_LEN: usize = 1 + 1 + ML_DSA_65_PUB_LEN + NAME_HASH_LEN;
 
-/// 4963 Б — то, что едет в фоне, пока пир ещё на связи.
-pub const PQ_BUNDLE_PART_B_WIRE_LEN: usize =
-    1 + 1 + MLKEM1024_EK_LEN + NAME_HASH_LEN + FRESHNESS_LEN + SIGNATURE_LEN + ML_DSA_65_SIG_LEN;
+/// `PREKEY-ROTATION` S2: part B version. Separate from [`PQ_BUNDLE_SPLIT_VER`]
+/// because only part B changed; it is the first byte of the signed material,
+/// so a `ver=2` signature cannot be glued onto the `ver=3` layout.
+pub const PQ_BUNDLE_PART_B_VER: u8 = 3;
+
+/// `valid_until`: big-endian unix seconds at which the SPK stops being current.
+pub const VALID_UNTIL_LEN: usize = 8;
+
+/// The X25519 half of the SPK (the slot's own key, not the identity's).
+pub const SPK_X25519_LEN: usize = 32;
+
+/// 5003 Б — то, что едет в фоне, пока пир ещё на связи.
+pub const PQ_BUNDLE_PART_B_WIRE_LEN: usize = 1
+    + 1
+    + NAME_HASH_LEN
+    + FRESHNESS_LEN
+    + VALID_UNTIL_LEN
+    + SPK_X25519_LEN
+    + MLKEM1024_EK_LEN
+    + SIGNATURE_LEN
+    + ML_DSA_65_SIG_LEN;
 
 /// Какую часть просит запрос. На проводе — один байт; кодируется явно, потому
 /// что «выведи из контекста» здесь означало бы «угадай по тому, что у тебя уже
@@ -278,7 +309,7 @@ impl PqBundlePartA {
     }
 }
 
-/// Часть Б: статический ML-KEM пре-ключ под тем же AND-gate'ом, что и монолит.
+/// Часть Б: текущий SPK (обе половины) под тем же AND-gate'ом, что и монолит.
 ///
 /// `name_hash` дублируется здесь намеренно, и это не забытая нормализация.
 /// Подписанный материал включает `name_hash`, а хранить его нам негде: в
@@ -287,9 +318,12 @@ impl PqBundlePartA {
 /// непроверяемой, и пришлось бы заново тянуть уже полученные 1964 Б.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PqBundlePartB {
-    pub mlkem_prekey: [u8; MLKEM1024_EK_LEN],
     pub name_hash: [u8; NAME_HASH_LEN],
     pub freshness: [u8; FRESHNESS_LEN],
+    /// Unix seconds at which the SPK retires (`issued_at + T`).
+    pub valid_until: u64,
+    pub spk_x25519: [u8; SPK_X25519_LEN],
+    pub spk_mlkem_ek: [u8; MLKEM1024_EK_LEN],
     pub signature: [u8; SIGNATURE_LEN],
     pub mldsa_signature: [u8; ML_DSA_65_SIG_LEN],
 }
@@ -298,32 +332,57 @@ impl std::fmt::Debug for PqBundlePartB {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PqBundlePartB")
             .field("freshness", &hex_short(&self.freshness))
-            .field("mlkem_prekey[..4]", &hex_short(&self.mlkem_prekey[..4]))
+            .field("valid_until", &self.valid_until)
+            .field("spk_mlkem_ek[..4]", &hex_short(&self.spk_mlkem_ek[..4]))
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a verified part B yields: the peer's signed prekey, both halves and
+/// the moment it retires. The epoch number is not on the wire (plan §4 layout);
+/// `valid_until` orders a peer's keys.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SignedPrekey {
+    pub valid_until: u64,
+    pub x25519_pub: [u8; SPK_X25519_LEN],
+    pub mlkem_ek: [u8; MLKEM1024_EK_LEN],
+}
+
+impl std::fmt::Debug for SignedPrekey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignedPrekey")
+            .field("valid_until", &self.valid_until)
+            .field("mlkem_ek[..4]", &hex_short(&self.mlkem_ek[..4]))
             .finish_non_exhaustive()
     }
 }
 
 impl PqBundlePartB {
     /// `freshness` даёт вызывающий — крейт остаётся без часов и без RNG, как и
-    /// [`PqBundle::build`].
+    /// [`PqBundle::build`]. `spk` is the CURRENT public half of the local
+    /// rotating store ([`crate::prekey_rotation::OfflinePrekeyStore::current`]).
     pub fn build(
         me: &PrivateIdentity,
         my_dest: &Destination,
-        mlkem_prekey: &[u8; MLKEM1024_EK_LEN],
+        spk: &PrekeyPublic,
         freshness: [u8; FRESHNESS_LEN],
     ) -> Self {
-        let signed = build_signed_data_ver(
-            PQ_BUNDLE_SPLIT_VER,
+        let signed = build_part_b_signed_data(
+            PQ_BUNDLE_PART_B_VER,
             &my_dest.hash,
             &me.mldsa_public_bytes(),
-            mlkem_prekey,
             &my_dest.name_hash,
             &freshness,
+            spk.valid_until,
+            &spk.x25519_pub,
+            &spk.mlkem_ek,
         );
         Self {
-            mlkem_prekey: *mlkem_prekey,
             name_hash: my_dest.name_hash,
             freshness,
+            valid_until: spk.valid_until,
+            spk_x25519: spk.x25519_pub,
+            spk_mlkem_ek: spk.mlkem_ek,
             signature: me.sign(&signed),
             mldsa_signature: me.mldsa_sign(&signed),
         }
@@ -332,10 +391,12 @@ impl PqBundlePartB {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PQ_BUNDLE_PART_B_WIRE_LEN);
         out.push(PQ_BUNDLE_PART_B_PREFIX);
-        out.push(PQ_BUNDLE_SPLIT_VER);
-        out.extend_from_slice(&self.mlkem_prekey);
+        out.push(PQ_BUNDLE_PART_B_VER);
         out.extend_from_slice(&self.name_hash);
         out.extend_from_slice(&self.freshness);
+        out.extend_from_slice(&self.valid_until.to_be_bytes());
+        out.extend_from_slice(&self.spk_x25519);
+        out.extend_from_slice(&self.spk_mlkem_ek);
         out.extend_from_slice(&self.signature);
         out.extend_from_slice(&self.mldsa_signature);
         out
@@ -348,8 +409,8 @@ impl PqBundlePartB {
         if bytes[0] != PQ_BUNDLE_PART_B_PREFIX {
             return Err(PqBundleError::BadPrefix { got: bytes[0] });
         }
-        if bytes[1] != PQ_BUNDLE_SPLIT_VER {
-            return Err(PqBundleError::UnsupportedVersion { got: bytes[1] });
+        if bytes[1] != PQ_BUNDLE_PART_B_VER {
+            return Err(PqBundleError::UnsupportedPartBVersion { got: bytes[1] });
         }
         let mut cursor = 2;
         let mut take = |n: usize| {
@@ -357,20 +418,26 @@ impl PqBundlePartB {
             cursor += n;
             s
         };
-        let mut mlkem_prekey = [0u8; MLKEM1024_EK_LEN];
-        mlkem_prekey.copy_from_slice(take(MLKEM1024_EK_LEN));
         let mut name_hash = [0u8; NAME_HASH_LEN];
         name_hash.copy_from_slice(take(NAME_HASH_LEN));
         let mut freshness = [0u8; FRESHNESS_LEN];
         freshness.copy_from_slice(take(FRESHNESS_LEN));
+        let mut valid_until = [0u8; VALID_UNTIL_LEN];
+        valid_until.copy_from_slice(take(VALID_UNTIL_LEN));
+        let mut spk_x25519 = [0u8; SPK_X25519_LEN];
+        spk_x25519.copy_from_slice(take(SPK_X25519_LEN));
+        let mut spk_mlkem_ek = [0u8; MLKEM1024_EK_LEN];
+        spk_mlkem_ek.copy_from_slice(take(MLKEM1024_EK_LEN));
         let mut signature = [0u8; SIGNATURE_LEN];
         signature.copy_from_slice(take(SIGNATURE_LEN));
         let mut mldsa_signature = [0u8; ML_DSA_65_SIG_LEN];
         mldsa_signature.copy_from_slice(take(ML_DSA_65_SIG_LEN));
         Ok(Self {
-            mlkem_prekey,
             name_hash,
             freshness,
+            valid_until: u64::from_be_bytes(valid_until),
+            spk_x25519,
+            spk_mlkem_ek,
             signature,
             mldsa_signature,
         })
@@ -390,7 +457,7 @@ impl PqBundlePartB {
         &self,
         expected_dest_hash: &[u8; ADDRESS_LEN],
         bound: &PublicIdentity,
-    ) -> Result<[u8; MLKEM1024_EK_LEN], PqBundleError> {
+    ) -> Result<SignedPrekey, PqBundleError> {
         let mldsa_public = *bound.mldsa_public().ok_or(PqBundleError::PeerNotBound)?;
 
         let recomputed = compute_destination_hash_from_name_hash(&self.name_hash, &bound.hash());
@@ -398,13 +465,15 @@ impl PqBundlePartB {
             return Err(PqBundleError::AddressMismatch);
         }
 
-        let signed = build_signed_data_ver(
-            PQ_BUNDLE_SPLIT_VER,
+        let signed = build_part_b_signed_data(
+            PQ_BUNDLE_PART_B_VER,
             expected_dest_hash,
             &mldsa_public,
-            &self.mlkem_prekey,
             &self.name_hash,
             &self.freshness,
+            self.valid_until,
+            &self.spk_x25519,
+            &self.spk_mlkem_ek,
         );
         if !bound.verify(&signed, &self.signature) {
             return Err(PqBundleError::BadSignature);
@@ -412,7 +481,11 @@ impl PqBundlePartB {
         if !mldsa_verify(&mldsa_public, &signed, &self.mldsa_signature) {
             return Err(PqBundleError::BadMldsaSignature);
         }
-        Ok(self.mlkem_prekey)
+        Ok(SignedPrekey {
+            valid_until: self.valid_until,
+            x25519_pub: self.spk_x25519,
+            mlkem_ek: self.spk_mlkem_ek,
+        })
     }
 }
 
@@ -445,49 +518,62 @@ pub fn decode_split_bundle_request(
     Ok((wanted, want))
 }
 
-/// Тот же материал с ЯВНОЙ версией. Версия входит в подпись первым байтом,
-/// поэтому подпись монолита (`ver = 1`) не годится для части Б (`ver = 2`) и
-/// наоборот — склеить формат со старой подписью нельзя.
-fn build_signed_data_ver(
+/// Signed material of part B with an EXPLICIT version, in plan §4 order:
+/// `ver ‖ dest_hash ‖ mldsa_public ‖ name_hash ‖ freshness ‖ valid_until ‖
+/// spk_x25519 ‖ spk_mlkem_ek`. The version is the first byte, so a signature of
+/// another version (the monolith `ver=1`, the static-prekey split `ver=2`) does
+/// not verify as `ver=3`.
+#[allow(clippy::too_many_arguments)]
+fn build_part_b_signed_data(
     ver: u8,
     destination_hash: &[u8; ADDRESS_LEN],
     mldsa_public: &[u8; ML_DSA_65_PUB_LEN],
-    mlkem_prekey: &[u8; MLKEM1024_EK_LEN],
     name_hash: &[u8; NAME_HASH_LEN],
     freshness: &[u8; FRESHNESS_LEN],
+    valid_until: u64,
+    spk_x25519: &[u8; SPK_X25519_LEN],
+    spk_mlkem_ek: &[u8; MLKEM1024_EK_LEN],
 ) -> Vec<u8> {
     let mut signed = Vec::with_capacity(
-        1 + ADDRESS_LEN + ML_DSA_65_PUB_LEN + MLKEM1024_EK_LEN + NAME_HASH_LEN + FRESHNESS_LEN,
+        1 + ADDRESS_LEN
+            + ML_DSA_65_PUB_LEN
+            + NAME_HASH_LEN
+            + FRESHNESS_LEN
+            + VALID_UNTIL_LEN
+            + SPK_X25519_LEN
+            + MLKEM1024_EK_LEN,
     );
     signed.push(ver);
     signed.extend_from_slice(destination_hash);
     signed.extend_from_slice(mldsa_public);
-    signed.extend_from_slice(mlkem_prekey);
     signed.extend_from_slice(name_hash);
     signed.extend_from_slice(freshness);
+    signed.extend_from_slice(&valid_until.to_be_bytes());
+    signed.extend_from_slice(spk_x25519);
+    signed.extend_from_slice(spk_mlkem_ek);
     signed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pqxdh::derive_static_mlkem_from_seed;
+    use crate::prekey_rotation::{OfflinePrekeyStore, PrekeyPublic};
+
+    /// Unix seconds the test slots are issued at.
+    const T0: u64 = 1_800_000_000;
 
     struct Peer {
         priv_id: PrivateIdentity,
         dest: Destination,
-        prekey: [u8; MLKEM1024_EK_LEN],
+        /// The current SPK of a rotating store — what part B `ver=3` carries.
+        spk: PrekeyPublic,
     }
 
     fn peer() -> Peer {
         let priv_id = PrivateIdentity::generate();
         let dest = Destination::single_input(&priv_id.public(), "lxmf", &["delivery"]).unwrap();
-        let (_dk, prekey) = derive_static_mlkem_from_seed(&priv_id.mlkem_derivation_seed());
-        Peer {
-            priv_id,
-            dest,
-            prekey,
-        }
+        let spk = OfflinePrekeyStore::new(T0).current();
+        Peer { priv_id, dest, spk }
     }
 
     impl Peer {
@@ -509,12 +595,7 @@ mod tests {
             self.part_a().verify(&self.dest.hash, &self.core()).unwrap()
         }
         fn part_b(&self) -> PqBundlePartB {
-            PqBundlePartB::build(
-                &self.priv_id,
-                &self.dest,
-                &self.prekey,
-                [0x5A; FRESHNESS_LEN],
-            )
+            PqBundlePartB::build(&self.priv_id, &self.dest, &self.spk, [0x5A; FRESHNESS_LEN])
         }
     }
 
@@ -528,14 +609,15 @@ mod tests {
         assert_eq!(a.len(), PQ_BUNDLE_PART_A_WIRE_LEN);
         assert_eq!(PQ_BUNDLE_PART_A_WIRE_LEN, 1964);
         assert_eq!(b.len(), PQ_BUNDLE_PART_B_WIRE_LEN);
-        assert_eq!(PQ_BUNDLE_PART_B_WIRE_LEN, 4963);
+        // PREKEY-ROTATION S2: 4963 -> 5003 = +8 `valid_until` +32 `spk_x25519`.
+        assert_eq!(PQ_BUNDLE_PART_B_WIRE_LEN, 5003);
 
         // Первый контакт — то, ради чего слайс: 1964 Б вместо 6915 у прежнего
         // монолита (×3.5). Цена деления названа, а не спрятана: сумма частей
         // 6927 Б = 6915 + лишняя пара `prefix ‖ ver` (2 Б) + дублированный
         // `name_hash` (10 Б), без которого часть Б после рестарта нечем
-        // проверить.
-        assert_eq!(a.len() + b.len(), 6927);
+        // проверить. S2 adds the 40 B of the rotating SPK on top: 6967.
+        assert_eq!(a.len() + b.len(), 6967);
     }
 
     #[test]
@@ -574,18 +656,42 @@ mod tests {
         let wire = p.part_b().to_bytes();
         let parsed = PqBundlePartB::from_bytes(&wire).expect("parse");
 
-        let prekey = parsed.verify(&p.dest.hash, &p.bound()).expect("verify");
-        assert_eq!(prekey, p.prekey);
+        let spk = parsed.verify(&p.dest.hash, &p.bound()).expect("verify");
+        assert_eq!(spk.mlkem_ek, p.spk.mlkem_ek);
+        assert_eq!(spk.x25519_pub, p.spk.x25519_pub);
+        assert_eq!(spk.valid_until, p.spk.valid_until);
     }
 
     #[test]
     fn tampered_prekey_in_part_b_is_rejected() {
         let p = peer();
         let mut b = p.part_b();
-        b.mlkem_prekey[0] ^= 0xFF;
+        b.spk_mlkem_ek[0] ^= 0xFF;
 
         assert_eq!(
             b.verify(&p.dest.hash, &p.bound()),
+            Err(PqBundleError::BadSignature),
+        );
+    }
+
+    /// Both S2 fields are signed: the X25519 half of the SPK (without it forward
+    /// secrecy would rest on ML-KEM alone) and `valid_until` (a sender must not
+    /// be talked into treating a retired key as current).
+    #[test]
+    fn tampered_spk_x25519_or_valid_until_in_part_b_is_rejected() {
+        let p = peer();
+
+        let mut x = p.part_b();
+        x.spk_x25519[0] ^= 0xFF;
+        assert_eq!(
+            x.verify(&p.dest.hash, &p.bound()),
+            Err(PqBundleError::BadSignature),
+        );
+
+        let mut until = p.part_b();
+        until.valid_until += 1;
+        assert_eq!(
+            until.verify(&p.dest.hash, &p.bound()),
             Err(PqBundleError::BadSignature),
         );
     }
@@ -629,34 +735,114 @@ mod tests {
         );
     }
 
-    /// Версия входит в подписанный материал ПЕРВЫМ байтом, поэтому подпись,
-    /// сделанная над материалом старой версии (`ver = 1`, монолит), частью Б не
-    /// становится. Монолита в коде больше нет — материал собираем руками, иначе
-    /// проверять было бы нечего.
+    /// The version is the FIRST byte of the signed material, so a signature
+    /// made over the material of an older version is not a part B `ver=3`:
+    /// neither the monolith (`ver=1`) nor the pre-rotation split (`ver=2`).
+    /// The older material is assembled by hand, over the very same fields.
     #[test]
-    fn signature_over_an_older_version_is_not_a_valid_part_b() {
+    fn signature_over_ver2_material_is_not_a_valid_ver3_part_b() {
         let p = peer();
         let freshness = [0x5A; FRESHNESS_LEN];
-        let signed_v1 = build_signed_data_ver(
-            1,
-            &p.dest.hash,
-            &p.priv_id.mldsa_public_bytes(),
-            &p.prekey,
-            &p.dest.name_hash,
-            &freshness,
-        );
-        let smuggled = PqBundlePartB {
-            mlkem_prekey: p.prekey,
-            name_hash: p.dest.name_hash,
-            freshness,
-            signature: p.priv_id.sign(&signed_v1),
-            mldsa_signature: p.priv_id.mldsa_sign(&signed_v1),
-        };
+        for older in [1u8, PQ_BUNDLE_SPLIT_VER] {
+            let signed_older = build_part_b_signed_data(
+                older,
+                &p.dest.hash,
+                &p.priv_id.mldsa_public_bytes(),
+                &p.dest.name_hash,
+                &freshness,
+                p.spk.valid_until,
+                &p.spk.x25519_pub,
+                &p.spk.mlkem_ek,
+            );
+            let smuggled = PqBundlePartB {
+                name_hash: p.dest.name_hash,
+                freshness,
+                valid_until: p.spk.valid_until,
+                spk_x25519: p.spk.x25519_pub,
+                spk_mlkem_ek: p.spk.mlkem_ek,
+                signature: p.priv_id.sign(&signed_older),
+                mldsa_signature: p.priv_id.mldsa_sign(&signed_older),
+            };
 
+            assert_eq!(
+                smuggled.verify(&p.dest.hash, &p.bound()),
+                Err(PqBundleError::BadSignature),
+                "a signature over ver={older} material verified as part B ver=3",
+            );
+        }
+    }
+
+    /// Hard cutover (plan §3 D1): a part B of the previous version is refused,
+    /// not half-parsed. The 4963-byte `ver=2` layout fails on length before
+    /// anything else; a blob of the new length carrying `ver=2` fails on the
+    /// version byte — the length alone must not be what tells them apart.
+    #[test]
+    fn a_ver2_part_b_is_refused_after_cutover() {
+        const LEGACY_V2_PART_B_WIRE_LEN: usize = 4963;
+        let p = peer();
+
+        let mut legacy = vec![0u8; LEGACY_V2_PART_B_WIRE_LEN];
+        legacy[0] = PQ_BUNDLE_PART_B_PREFIX;
+        legacy[1] = PQ_BUNDLE_SPLIT_VER;
         assert_eq!(
-            smuggled.verify(&p.dest.hash, &p.bound()),
-            Err(PqBundleError::BadSignature),
+            PqBundlePartB::from_bytes(&legacy),
+            Err(PqBundleError::BadPartBLength {
+                got: LEGACY_V2_PART_B_WIRE_LEN
+            }),
         );
+
+        let mut relabelled = p.part_b().to_bytes();
+        relabelled[1] = PQ_BUNDLE_SPLIT_VER;
+        assert_eq!(
+            PqBundlePartB::from_bytes(&relabelled),
+            Err(PqBundleError::UnsupportedPartBVersion {
+                got: PQ_BUNDLE_SPLIT_VER
+            }),
+        );
+    }
+
+    /// Golden: the `ver=3` layout is pinned by length, by field offsets and by a
+    /// digest over a struct with fixed field values. Signatures are fixed bytes
+    /// here on purpose — the pin is about WHERE each field sits, and ML-DSA
+    /// signing is not byte-deterministic.
+    #[test]
+    fn part_b_v3_layout_is_pinned_by_length_and_digest() {
+        use sha2::{Digest, Sha256};
+
+        assert_eq!(PQ_BUNDLE_PART_B_WIRE_LEN, 5003);
+
+        let b = PqBundlePartB {
+            name_hash: [0x11; NAME_HASH_LEN],
+            freshness: [0x22; FRESHNESS_LEN],
+            valid_until: 0x0102_0304_0506_0708,
+            spk_x25519: [0x33; SPK_X25519_LEN],
+            spk_mlkem_ek: [0x44; MLKEM1024_EK_LEN],
+            signature: [0x55; SIGNATURE_LEN],
+            mldsa_signature: [0x66; ML_DSA_65_SIG_LEN],
+        };
+        let wire = b.to_bytes();
+        assert_eq!(wire.len(), 5003);
+
+        assert_eq!(wire[0], PQ_BUNDLE_PART_B_PREFIX);
+        assert_eq!(wire[1], 3);
+        assert_eq!(&wire[2..12], &[0x11; 10]);
+        assert_eq!(&wire[12..22], &[0x22; 10]);
+        assert_eq!(&wire[22..30], &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(&wire[30..62], &[0x33; 32]);
+        assert_eq!(&wire[62..1630], &[0x44; 1568][..]);
+        assert_eq!(&wire[1630..1694], &[0x55; 64][..]);
+        assert_eq!(&wire[1694..], &[0x66; 3309][..]);
+
+        // Cross-checked outside the codec: the same bytes assembled by hand from
+        // the plan §4 layout in Python give the same digest prefix.
+        let digest = Sha256::digest(&wire);
+        assert_eq!(
+            hex_short(&digest[..8]),
+            "7a585fa8dfa4b32d",
+            "part B v3 layout changed — this is a wire break, not a refactor",
+        );
+
+        assert_eq!(PqBundlePartB::from_bytes(&wire), Ok(b));
     }
 
     /// Части различаются ЯВНЫМ тегом. Тест ловит и обратное: монолит, поданный

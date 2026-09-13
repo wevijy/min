@@ -176,7 +176,11 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
             last_seen_ms: min_store::now_ms(),
             // Без пре-ключа офлайн-плечо честно откажется собираться
             // (`OfflineDecline::NoPrekey`) и сцены бы не было.
-            mlkem_prekey: Some(bob_ek.to_vec()),
+            prekey: Some(min_store::known_dest::PeerPrekey {
+                x25519_pub: bob.public().encryption_pub_bytes(),
+                mlkem_ek: bob_ek.to_vec(),
+                valid_until: u64::MAX,
+            }),
         })
         .unwrap();
     }

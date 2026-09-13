@@ -45,7 +45,7 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
     let bob_dest_hash = bob_lxmf.hash;
     let bob_identity_hash = bob_lxmf.identity_hash;
     let bob_mldsa_pub = bob.mldsa_public_bytes();
-    let (_bob_dk, bob_prekey) =
+    let (_bob_dk, bob_seed_ek) =
         min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
     // Core-only взгляд на Боба: то, что даёт слим-визитка (X25519‖Ed25519).
     let bob_core = PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap();
@@ -54,7 +54,8 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
     let pair = mock_ble_pair();
 
     // --- node-B (отвечающий) ---
-    let store_b = Store::open(tmp_db("b"), None).unwrap();
+    let b_db = tmp_db("b");
+    let store_b = Store::open(&b_db, None).unwrap();
     let cancel_b = CancellationToken::new();
     let (evb_tx, _evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
@@ -83,7 +84,7 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
     assert!(
@@ -171,12 +172,31 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
     // Итог на диске: пир перестал быть core-only, и ключи — ИМЕННО Боба.
     // Событие само по себе этого не доказывает: оно говорит «проверка прошла»,
     // а переживёт ли результат рестарт — вопрос к записи.
+    // PREKEY-ROTATION S2: the key Alice must hold is Bob's CURRENT slot as his
+    // node persisted it — not a key derived from his identity seed.
+    let bob_spk = min_ratchet::prekey_rotation::OfflinePrekeyStore::from_bytes(
+        &Store::open(&b_db, None)
+            .unwrap()
+            .own_prekeys_load()
+            .unwrap()
+            .expect("Bob's node persisted its prekey slots"),
+    )
+    .unwrap()
+    .current();
+    assert_ne!(
+        bob_spk.mlkem_ek, bob_seed_ek,
+        "part B no longer carries the seed-derived key"
+    );
     let reopened = Store::open(&a_db, None).unwrap();
     let row = reopened.known_dest_get(bob_dest_hash).unwrap().unwrap();
     assert!(row.is_pq_bound(), "запись о Бобе должна стать bound");
     assert_eq!(
-        row.mlkem_prekey.as_deref(),
-        Some(&bob_prekey[..]),
+        row.prekey,
+        Some(min_store::known_dest::PeerPrekey {
+            x25519_pub: bob_spk.x25519_pub,
+            mlkem_ek: bob_spk.mlkem_ek.to_vec(),
+            valid_until: bob_spk.valid_until,
+        }),
         "офлайн пре-ключ Боба сохранён (вход для PQ-конверта, P3-C)"
     );
     let stored = PublicIdentity::from_stored_bytes(&row.identity_pub).unwrap();

@@ -70,7 +70,7 @@ fn seed_core_only(store: &Store, peer_pub: &PublicIdentity, dest_hash: [u8; 24])
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
 }
@@ -80,7 +80,7 @@ fn seed_core_only(store: &Store, peer_pub: &PublicIdentity, dest_hash: [u8; 24])
 ///
 /// Решение гейта принимается раньше доставки — на привязке части А, — значит к
 /// этому моменту запрос части Б либо ушёл в эфир, либо нет, и окно покрывает
-/// лишь передачу 4963 Б по mock-BLE. Величина откалибрована рукой «свежая
+/// лишь передачу 5003 Б по mock-BLE. Величина откалибрована рукой «свежая
 /// отметка» на той же сцене: она проходит сцену ЦЕЛИКОМ (подтяжка обеих
 /// частей, handshake, доставка) за ~2 с, то есть событие успевает прийти ещё
 /// до начала этого окна. Отсутствие события в других руках — наблюдение, а не
@@ -128,7 +128,7 @@ async fn run_lazy_pull_scene(
     let bob_lxmf = Destination::single_input(&bob_pub, "lxmf", &["delivery"]).unwrap();
     let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
-    let (_bob_dk, bob_prekey) =
+    let (_bob_dk, bob_seed_ek) =
         min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
 
     let pair = mock_ble_pair();
@@ -316,12 +316,31 @@ async fn run_lazy_pull_scene(
     // Второй гейт слайса: офлайн PQ-путь снабжён. До A4 статический ML-KEM
     // пре-ключ приезжал ТОЛЬКО в толстой визитке; теперь его приносит бандл, и
     // `P3-C` (конверт на propagation-ноду) переживает слим announce.
+    // PREKEY-ROTATION S2: the key Alice must hold is Bob's CURRENT slot as his
+    // node persisted it — not a key derived from his identity seed.
+    let bob_spk = min_ratchet::prekey_rotation::OfflinePrekeyStore::from_bytes(
+        &Store::open(&b_db, None)
+            .unwrap()
+            .own_prekeys_load()
+            .unwrap()
+            .expect("Bob's node persisted its prekey slots"),
+    )
+    .unwrap()
+    .current();
+    assert_ne!(
+        bob_spk.mlkem_ek, bob_seed_ek,
+        "part B no longer carries the seed-derived key"
+    );
     let reopened_a = Store::open(&a_db, None).unwrap();
     let row = reopened_a.known_dest_get(bob_dest_hash).unwrap().unwrap();
     assert!(row.is_pq_bound(), "личность Боба проверена и сохранена");
     assert_eq!(
-        row.mlkem_prekey.as_deref(),
-        Some(&bob_prekey[..]),
+        row.prekey,
+        Some(min_store::known_dest::PeerPrekey {
+            x25519_pub: bob_spk.x25519_pub,
+            mlkem_ek: bob_spk.mlkem_ek.to_vec(),
+            valid_until: bob_spk.valid_until,
+        }),
         "офлайн пре-ключ Боба сохранён — вход для PQ-конверта (P3-C)"
     );
 
@@ -336,7 +355,7 @@ async fn run_lazy_pull_scene(
     );
 
     // Обратное направление: Алиса — отправитель, её намерение свежее, часть Б
-    // у неё есть (`row.mlkem_prekey == bob_prekey` выше). Это тоже свойство
+    // у неё есть (`row.prekey == bob_spk` выше). Это тоже свойство
     // сцены, а не руки: сломайся оно — различие рук стало бы бессмысленным.
     assert!(
         reopened_a
@@ -346,7 +365,7 @@ async fn run_lazy_pull_scene(
     );
 
     SceneOutcome {
-        bob_stored_alice_prekey: row_b.mlkem_prekey.is_some(),
+        bob_stored_alice_prekey: row_b.prekey.is_some(),
         bob_prekey_bound_event,
         bob_intent_alive: reopened_b
             .prekey_wanted_is_set(alice_dest_hash, min_store::now_ms(), PREKEY_WANTED_TTL_MS)

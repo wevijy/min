@@ -197,7 +197,7 @@ fn remember_peer(dir: &std::path::Path, identity: &str, hybrid: &[u8], hash: [u8
             next_hop: None,
             hops: 0,
             last_seen_ms: 0,
-            mlkem_prekey: None,
+            prekey: None,
         })
         .unwrap();
 }

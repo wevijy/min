@@ -2182,7 +2182,7 @@ mod node_helper_tests {
                 next_hop: None,
                 hops: 0,
                 last_seen_ms: 1_000,
-                mlkem_prekey: None,
+                prekey: None,
             })
             .unwrap();
 
@@ -2312,7 +2312,7 @@ mod node_helper_tests {
                 next_hop: None,
                 hops: 0,
                 last_seen_ms: 1_000,
-                mlkem_prekey: None,
+                prekey: None,
             })
             .unwrap();
         assert!(
@@ -2580,7 +2580,11 @@ mod node_helper_tests {
                 next_hop: None,
                 hops: 0,
                 last_seen_ms: 0,
-                mlkem_prekey: Some(vec![0x5Au8; min_ratchet::pqxdh::MLKEM1024_EK_LEN]),
+                prekey: Some(min_store::known_dest::PeerPrekey {
+                    x25519_pub: [0x5Au8; 32],
+                    mlkem_ek: vec![0x5Au8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
+                    valid_until: u64::MAX,
+                }),
             })
             .unwrap();
         let n = noted(&store);
@@ -2986,8 +2990,11 @@ mod node_helper_tests {
             bob_dest,
             node_prop,
             &node.public(),
-            &bob.public(),
-            &bob_ek,
+            &min_ratchet::pq_bundle::SignedPrekey {
+                valid_until: u64::MAX,
+                x25519_pub: bob.public().encryption_pub_bytes(),
+                mlkem_ek: bob_ek,
+            },
             &me,
             &mut store,
             &transport,
@@ -4079,7 +4086,13 @@ mod delivery_tick_establish_tests {
                 next_hop: None,
                 hops: 1,
                 last_seen_ms: now_ms,
-                mlkem_prekey: Some(peer_ek.to_vec()),
+                // Epoch 0 (seed-derived, identity X25519): still opens
+                // decrypt-only, so the rest of the scene is unchanged.
+                prekey: Some(min_store::known_dest::PeerPrekey {
+                    x25519_pub: peer.public().encryption_pub_bytes(),
+                    mlkem_ek: peer_ek.to_vec(),
+                    valid_until: u64::MAX,
+                }),
             })
             .unwrap();
 
