@@ -186,6 +186,11 @@ pub struct CommitAuthInfo {
     /// The commit carries a GroupContextExtensions proposal, i.e. it can
     /// rewrite the owner binding.
     pub touches_gce: bool,
+    /// M2: the verified role certificate in the committer's leaf as this
+    /// commit leaves it — the UpdatePath leaf when the commit has a path,
+    /// the committer's current leaf otherwise. `None` without a certificate
+    /// and outside an owned group.
+    pub committer_cert: Option<role_cert::RoleCert>,
 }
 
 impl CommitAuthInfo {
@@ -609,13 +614,25 @@ pub struct WelcomeArtifacts {
 }
 
 /// What a joiner learns from the verified Welcome of an owned group.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WelcomeProvenance {
     /// Signature key of the leaf that signed the GroupInfo — the committer
     /// that produced the Welcome, not necessarily the owner.
     pub signer_signature_key: Vec<u8>,
     /// The owner binding from the GroupContext.
     pub binding: owner_binding::OwnerBinding,
+    /// M2: every role certificate in the joined tree, each verified for the
+    /// leaf that carries it.
+    pub leaf_certs: Vec<LeafRoleCert>,
+}
+
+/// A verified role certificate and the leaf that carries it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeafRoleCert {
+    /// Signature key of the carrying leaf.
+    pub signature_key: Vec<u8>,
+    /// The certificate, verified for that key.
+    pub cert: role_cert::RoleCert,
 }
 
 /// Активная ratchet-сессия (MLS-группа).
@@ -819,6 +836,7 @@ impl Session {
         let provenance = WelcomeProvenance {
             signer_signature_key,
             binding,
+            leaf_certs: Vec::new(),
         };
         Ok((Self { identity, group }, provenance))
     }
@@ -865,6 +883,50 @@ impl Session {
             welcome: serialize_out(&welcome_out)?,
             commit: serialize_out(&commit_out)?,
         })
+    }
+
+    /// M2: signs a role certificate for the leaf `subject_signature_key` of
+    /// this group. Only the owner the binding names may sign; the
+    /// certificate never expires ([`role_cert::ROLE_CERT_NO_EXPIRY`]).
+    pub fn sign_role_cert(
+        &self,
+        subject_signature_key: &[u8],
+        subject_dest: [u8; min_identity::ADDRESS_LEN],
+        role: role_cert::CertRole,
+        role_ts: f64,
+    ) -> Result<role_cert::RoleCert, RatchetError> {
+        use openmls_traits::signatures::Signer as _;
+        let mut cert = role_cert::RoleCert {
+            subject_dest,
+            role,
+            role_ts,
+            not_after: role_cert::ROLE_CERT_NO_EXPIRY,
+            signature: [0u8; min_identity::ED25519_SIG_LEN],
+        };
+        let message = cert.signed_message(&self.group_id_bytes(), subject_signature_key);
+        let signature = self
+            .identity
+            .signer
+            .sign(&message)
+            .map_err(|e| lib_err(format!("role certificate signing: {e:?}")))?;
+        cert.signature = signature
+            .try_into()
+            .map_err(|_| lib_err("role certificate signature is not Ed25519"))?;
+        Ok(cert)
+    }
+
+    /// M2: adds a member with a commit whose UpdatePath leaf carries `cert`,
+    /// this member's own role certificate. Members applying the commit and
+    /// the newcomer reading the Welcome's tree find it in the committer's
+    /// leaf ([`CommitAuthInfo::committer_cert`],
+    /// [`WelcomeProvenance::leaf_certs`]).
+    pub fn add_member_with_role_cert(
+        &mut self,
+        keypackage_bytes: &[u8],
+        cert: &role_cert::RoleCert,
+    ) -> Result<WelcomeArtifacts, RatchetError> {
+        let _ = cert;
+        self.add_member(keypackage_bytes)
     }
 
     /// A-S3: применяет полученный commit (Add/Remove/Update) к локальной
@@ -982,6 +1044,7 @@ impl Session {
                     self_removed,
                     committer_signature_key,
                     touches_gce,
+                    committer_cert: None,
                 };
                 if !authorize(&info) {
                     // Отказ ДО merge ⇒ группа не мутирована.

@@ -6123,6 +6123,7 @@ mod tests {
             self_removed: Vec::new(),
             committer_signature_key: vec![1; 32],
             touches_gce,
+            committer_cert: None,
         };
         let any_target = |_: &[u8]| Role::Member;
         let roles = [Role::Owner, Role::Admin, Role::Member];

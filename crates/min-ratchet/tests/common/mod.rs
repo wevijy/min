@@ -71,18 +71,31 @@ impl RawMember {
         self.signer.to_public_vec()
     }
 
+    /// Group id of the group this participant is in.
+    pub fn group_id(&self) -> Vec<u8> {
+        self.group
+            .as_ref()
+            .expect("raw member is in a group")
+            .group_id()
+            .as_slice()
+            .to_vec()
+    }
+
     /// Serialized KeyPackage whose leaf advertises exactly `extension_types`.
     pub fn keypackage(&self, extension_types: &[u16]) -> Vec<u8> {
-        let capabilities = Capabilities::builder()
-            .extensions(
-                extension_types
-                    .iter()
-                    .map(|t| ExtensionType::from(*t))
-                    .collect(),
-            )
-            .build();
+        self.keypackage_with_leaf_extensions(extension_types, Vec::new())
+    }
+
+    /// Serialized KeyPackage whose leaf advertises `extension_types` and
+    /// carries `extensions`.
+    pub fn keypackage_with_leaf_extensions(
+        &self,
+        extension_types: &[u16],
+        extensions: Vec<Extension>,
+    ) -> Vec<u8> {
         let bundle = KeyPackage::builder()
-            .leaf_node_capabilities(capabilities)
+            .leaf_node_capabilities(capabilities(extension_types))
+            .leaf_node_extensions(Extensions::from_vec(extensions).expect("leaf extensions"))
             .build(
                 BASELINE_CIPHERSUITE,
                 &self.provider,
@@ -128,6 +141,45 @@ impl RawMember {
             .merge_pending_commit(&self.provider)
             .expect("raw add: merge");
         (serialize(&commit), serialize(&welcome))
+    }
+
+    /// Adds a member with a commit that carries no UpdatePath; returns
+    /// `(commit, welcome)`.
+    pub fn add_without_update(&mut self, keypackage_bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let kp = KeyPackageIn::tls_deserialize_exact(keypackage_bytes)
+            .expect("keypackage bytes")
+            .validate(self.provider.crypto(), ProtocolVersion::Mls10)
+            .expect("keypackage validates");
+        let group = self.group.as_mut().expect("raw member is in a group");
+        let (commit, welcome, _) = group
+            .add_members_without_update(&self.provider, &self.signer, &[kp])
+            .expect("raw path-less add");
+        group
+            .merge_pending_commit(&self.provider)
+            .expect("raw path-less add: merge");
+        (serialize(&commit), serialize(&welcome))
+    }
+
+    /// Self-update commit whose new leaf advertises `extension_types` and
+    /// carries `extensions` — a modified client placing whatever it likes
+    /// in its own leaf.
+    pub fn self_update_with_leaf_extensions(
+        &mut self,
+        extension_types: &[u16],
+        extensions: Vec<Extension>,
+    ) -> Vec<u8> {
+        let params = LeafNodeParameters::builder()
+            .with_capabilities(capabilities(extension_types))
+            .with_extensions(Extensions::from_vec(extensions).expect("leaf extensions"))
+            .build();
+        let group = self.group.as_mut().expect("raw member is in a group");
+        let bundle = group
+            .self_update(&self.provider, &self.signer, params)
+            .expect("raw self-update with leaf extensions");
+        group
+            .merge_pending_commit(&self.provider)
+            .expect("raw self-update with leaf extensions: merge");
+        serialize(bundle.commit())
     }
 
     /// Self-update commit whose new leaf keeps this participant's signature
@@ -178,6 +230,22 @@ pub fn binding_extensions(payload: Vec<u8>) -> Vec<Extension> {
         )),
         Extension::Unknown(OWNER_BINDING_EXTENSION_TYPE, UnknownExtension(payload)),
     ]
+}
+
+/// A role-certificate leaf extension with an arbitrary payload.
+pub fn role_cert_extension(payload: Vec<u8>) -> Extension {
+    Extension::Unknown(ROLE_CERT_EXTENSION_TYPE, UnknownExtension(payload))
+}
+
+fn capabilities(extension_types: &[u16]) -> Capabilities {
+    Capabilities::builder()
+        .extensions(
+            extension_types
+                .iter()
+                .map(|t| ExtensionType::from(*t))
+                .collect(),
+        )
+        .build()
 }
 
 fn serialize(out: &MlsMessageOut) -> Vec<u8> {
