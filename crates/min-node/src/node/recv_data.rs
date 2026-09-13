@@ -389,3 +389,277 @@ pub(super) async fn on_nonlink_data<T: Transport>(
         broadcast_relay_packets(relay_pkts, transport).await;
     }
 }
+
+/// `IncomingPacket::Data` over a Link in the RATCHET context: MLS decrypt off the runtime, then the
+/// resulting actions.
+pub(super) async fn on_ratchet_data<T: Transport>(
+    data: DataPacket,
+    link_id: [u8; 16],
+    clock: Clock,
+    me: &Arc<PrivateIdentity>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if let Some(dk) = state.link_registry.derived_key(&link_id) {
+        // OPT-2-followup: on_link_message выполняет sync MLS
+        // decrypt + sync rusqlite save (persist_after_op →
+        // mls_state_save_cas) — уносим в spawn_blocking
+        // (block_in_place пинил worker и паниковал бы на
+        // current_thread runtime). Store/registry move-and-
+        // return через blocking-task; await инлайн сохраняет
+        // save-before-send порядок (A-S1-persist S3).
+        // peer_lookup не может ссылаться на state.path_table из
+        // 'static-замыкания — нужен снимок.
+        // `RATCHET-RX-SNAPSHOTS-PATH-TABLE-PRE-AUTH`:
+        // снимок теперь ОДНОЙ записи, а не всей
+        // таблицы, см. `ratchet_peer_pub_snapshot`.
+        let peer_pubs = ratchet_peer_pub_snapshot(
+            &state.path_table,
+            state.ratchet_registry.dest_for_link(&link_id),
+        );
+        // Трипвайр к посылке снимка: чужой адрес
+        // в lookup'е означает, что посылка
+        // протухла, и молчать об этом нельзя —
+        // `check_identity_binding` прочитает
+        // `None` как MITM.
+        let peer_pub_misses = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let misses_bg = Arc::clone(&peer_pub_misses);
+        // S4: роль Link-сессии → dir AAD
+        // (anti-reflection). peer_dir для open
+        // входящего, my_dir для seal ответов.
+        let Some(link_role) = state.link_registry.get(&link_id).map(|s| s.role) else {
+            tracing::warn!(
+                link = %hex::encode(link_id),
+                "link session gone after dk fetch (TOCTOU); dropping packet"
+            );
+            return;
+        };
+        let peer_dir = link_role.rx_dir();
+        let my_dir = link_role.tx_dir();
+        let me_bg = Arc::clone(me);
+        let token = data.encrypted_token;
+        let mut st = std::mem::take(&mut state.store);
+        let mut reg = std::mem::take(&mut state.ratchet_registry);
+        let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
+            // `RATCHET-RX-JOINERROR-KILLS-NODE-LOOP`:
+            // байты внутри токена выбирает
+            // пир, разбирает их openmls, и
+            // паника там уносила бы весь
+            // `node_loop` через `JoinError`
+            // ниже. Щит на том же уровне,
+            // что и в `min-ratchet`
+            // (`apply_commit_gated` /
+            // `decrypt`): паника → `Err`,
+            // Store и реестр возвращаются
+            // владельцу целыми.
+            // ⚠️ Живёт только при
+            // `panic = "unwind"`; в
+            // поставляемой сборке профиль
+            // `abort` делает его инертным —
+            // см. `RELEASE-ABORT-MAKES-
+            // CATCH-UNWIND-INERT`.
+            let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                reg.on_link_message(
+                    link_id,
+                    dk,
+                    peer_dir,
+                    &token,
+                    &me_bg,
+                    |dh| {
+                        let got = peer_pubs.get(dh).copied();
+                        if got.is_none() {
+                            misses_bg.fetch_add(1, Ordering::Relaxed);
+                        }
+                        got
+                    },
+                    &mut st,
+                )
+            })) {
+                Ok(r) => r,
+                Err(_) => Err(crate::ratchet_session::RatchetSessionError::Ratchet(
+                    "паника при разборе входящего \
+                                                             RATCHET-пакета перехвачена"
+                        .into(),
+                )),
+            };
+            (r, st, reg)
+        })
+        .await
+        // Недостижимо, пока щит выше жив:
+        // паника внутри таска в него и
+        // упирается. Остаётся отмена таска,
+        // которой у `spawn_blocking` нет.
+        .expect("ratchet RX blocking task panicked");
+        state.store = st_back;
+        state.ratchet_registry = reg_back;
+        let misses = peer_pub_misses.load(Ordering::Relaxed);
+        if misses > 0 {
+            tracing::warn!(
+                link = %hex::encode(link_id),
+                misses,
+                "RATCHET-RX: identity-binding спросил адрес \
+                 вне снимка — посылка снимка протухла"
+            );
+        }
+        // ANNOUNCE-A4 (сторона отвечающего):
+        // BUNDLE_REQUEST назвал адрес инициатора —
+        // это первый момент, когда мы знаем, КТО с
+        // нами говорит. Личность непроверена ⇒
+        // отвечать нечем: подпись её сообщений мы
+        // сверить не сможем (`lxmf_source_hash`
+        // выводится из полной identity), и тело
+        // резал бы SEC-5. Снимаем pending, тянем
+        // бандл; повтор запроса (SIM-FIND-6, ~1 с)
+        // застанет нас готовыми.
+        if let Some(peer) = state.ratchet_registry.dest_for_link(&link_id) {
+            if let PqReadiness::NeedsBundle(core) =
+                pq_readiness(&peer, &state.path_table, &state.store)
+            {
+                if state.ratchet_registry.drop_pending_responder(&peer) {
+                    info!(
+                        peer = %hex::encode(peer),
+                        "A4: handshake от непроверенной личности — сперва её PQ-бандл"
+                    );
+                    // Пир жив и только что писал —
+                    // Link не должен протухнуть из-за
+                    // того, что мы отложили ответ.
+                    state.link_registry.note_inbound(&link_id, clock.now());
+                    // Нам ПИШУТ. Нужна только
+                    // личность — сверить
+                    // подпись; его офлайн
+                    // пре-ключ здесь не
+                    // участвует.
+                    let noted = note_prekey_intent(&state.store, peer, PullIntent::ToVerify);
+                    initiate_bundle_pull(
+                        peer,
+                        core,
+                        PqBundleWant::Verify,
+                        noted,
+                        transport,
+                        &mut state.bundle_pulls,
+                        events_tx,
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
+        match res {
+            Ok(actions) => {
+                state.link_registry.note_inbound(&link_id, clock.now());
+                // MSGR-DELIVERY: подтверждения,
+                // накопленные за разбор пачки
+                // (peer_dest, msg_hash). Шлём ПОСЛЕ
+                // цикла — encrypt_app требует
+                // owned state.store/registry, а внутри
+                // они заняты обходом actions.
+                let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> =
+                    Vec::new();
+                for a in actions {
+                    match a {
+                        RatchetAction::SendOnLink {
+                            link_id: lid,
+                            wrapper_flags,
+                            plain,
+                        } => {
+                            let wrapped =
+                                wrap_for_ratchet(&plain, &lid, my_dir, wrapper_flags, &dk);
+                            let pkt =
+                                DataPacket::new_for_link(lid, wrapped, min_packet::CONTEXT_RATCHET);
+                            transport.broadcast(pkt.to_bytes()).await;
+                        }
+                        RatchetAction::Established { dest_hash, role } => {
+                            // MSGR-DELIVERY (SIM-FIND-8):
+                            // сессия с пиром установлена
+                            // ЗАНОВО ⇒ сохранённые кадры
+                            // сделаны прежним ratchet'ом и
+                            // принадлежат прошлой эпохе MLS —
+                            // получатель их отвергнет
+                            // («Wrong Epoch»). Сбрасываем,
+                            // чтобы delivery-тик перешифровал
+                            // из строки текущей сессией.
+                            if let Err(e) = state.store.outbox_clear_retry_frames(dest_hash) {
+                                warn!(error = %e,
+                                                                    "MSGR-DELIVERY: сброс кадров после establish не удался");
+                            }
+                            // PKT-F19: строки этого пира
+                            // снова отправляемы — снять
+                            // backoff и дожать ближайшим
+                            // flush-тиком.
+                            redrive_after_session_up(&state.store, dest_hash, clock.unix_ms_i64());
+                            state.delivery_kick = true;
+                            emit(
+                                events_tx,
+                                NodeEvent::SecureSessionEstablished { dest_hash, role },
+                            );
+                        }
+                        RatchetAction::Failed { dest_hash, reason } => {
+                            emit(
+                                events_tx,
+                                NodeEvent::SecureSessionFailed { dest_hash, reason },
+                            );
+                        }
+                        RatchetAction::DecryptedApp {
+                            dest_hash: peer_dest,
+                            plaintext,
+                        } => {
+                            // `PKT-F12-mtu-policy`: общий хвост
+                            // с Resource-плечом. `rhash` = None:
+                            // это single-packet, прогресс-бара
+                            // приёма у него нет.
+                            ingest_secure_app_body(
+                                clock,
+                                &plaintext,
+                                peer_dest,
+                                None,
+                                me,
+                                transport,
+                                events_tx,
+                                &mut pending_acks,
+                                state,
+                            )
+                            .await;
+                        }
+                        RatchetAction::DesyncDetected {
+                            dest_hash,
+                            peer_credential_pk,
+                            own_epoch,
+                            peer_epoch,
+                        } => emit_session_desync(
+                            events_tx,
+                            dest_hash,
+                            peer_credential_pk,
+                            own_epoch,
+                            peer_epoch,
+                        ),
+                    }
+                }
+                if !pending_acks.is_empty() {
+                    let (st, reg) = send_delivery_acks(
+                        pending_acks,
+                        clock,
+                        me,
+                        std::mem::take(&mut state.store),
+                        std::mem::take(&mut state.ratchet_registry),
+                        &state.link_registry,
+                        transport,
+                    )
+                    .await;
+                    state.store = st;
+                    state.ratchet_registry = reg;
+                }
+            }
+            Err(e) => {
+                warn!(error = %e,
+                                                    link_id = %hex::encode(link_id),
+                                                    "ratchet on_link_message failed");
+            }
+        }
+    } else {
+        tracing::debug!(
+            link_id = %hex::encode(link_id),
+            "ratchet-data на Link без derived_key, игнор"
+        );
+    }
+}
