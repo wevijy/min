@@ -222,13 +222,7 @@ async fn build_scene() -> Scene {
         .unwrap()
         .unwrap();
     bob_reg
-        .handle_welcome_from_creator(
-            &bob,
-            &out_b.welcome_bytes,
-            &alice.public(),
-            alice_dest,
-            &mut bob_store,
-        )
+        .handle_welcome(&bob, &out_b.welcome_bytes, Some(alice_dest), &mut bob_store)
         .unwrap();
     assert_eq!(
         bob_reg.role_of(&gid, &bob_dest),

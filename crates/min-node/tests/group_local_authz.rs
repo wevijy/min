@@ -44,11 +44,10 @@ fn alice_creates_group_and_bob_joins(
         .expect("kp_resp")
         .expect("Some(HandleKpRespOut)");
     bob_reg
-        .handle_welcome_from_creator(
+        .handle_welcome(
             bob,
             &out.welcome_bytes,
-            &alice.public(),
-            alice.public().hash(),
+            Some(alice.public().hash()),
             bob_store,
         )
         .expect("Боб вступает");

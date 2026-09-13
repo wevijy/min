@@ -205,7 +205,6 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
     let alice_sig = scene.alice.sign(&min_node::welcome_owner_anchor_msg(
         &scene.welcome_for_carol,
     ));
-    let alice_pub = scene.alice.public();
     let alice_pubkey_hybrid = scene.alice.public_hybrid_bytes();
 
     // Залповая релейная форма (`min:mls_welcome_relay`), тем же путём, что
@@ -273,11 +272,10 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
     // только в node.rs, поэтому вызов воспроизводит и без адванса часов).
     let err = scene
         .carol_reg
-        .handle_welcome_from_creator(
+        .handle_welcome(
             &scene.carol,
             &scene.welcome_for_carol,
-            &alice_pub,
-            scene.alice_dest,
+            Some(scene.alice_dest),
             &mut scene.carol_store,
         )
         .expect_err("повторный join по тому же Welcome обязан быть отвергнут");

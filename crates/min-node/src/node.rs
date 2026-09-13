@@ -752,13 +752,18 @@ pub struct NodeContext {
 /// тике `F6 S3` из очереди outstanding'ов, а не из хранилища.
 type RetryBurstParts = (Vec<u8>, Vec<u8>, [u8; ADDRESS_LEN]);
 
-/// Приём Welcome'а: dedup → owner-anchor → TOFU-пин → join → `GroupCreated`.
+/// Приём Welcome'а: dedup → join (owner binding, F1a, TOFU-пин) → `GroupCreated`.
 ///
 /// Вынесено из арма (3) потому, что форм на проводе стало две, а приём
 /// обязан остаться одним: обычный `min:mls_welcome` и залп add-member
 /// (`GROUP-BURST-SORTS-RECIPIENTS`), где тот же Welcome едет полем
 /// `min:mls_welcome_relay` с `target_dest_hash` = мы. Разойдись эти два
-/// приёма — вторая форма стала бы дырой мимо anchor-проверки и TOFU-пина.
+/// приёма — вторая форма стала бы дырой мимо проверок владельца.
+///
+/// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner is not read from the
+/// carrier. `handle_welcome` takes it from the owner binding inside the
+/// Welcome, checks that the owner signed it (F1a) and checks the QR pin, so
+/// the sender of these bytes decides nothing about who owns the group.
 #[allow(clippy::too_many_arguments)]
 fn accept_welcome(
     clock: &Clock,
@@ -768,82 +773,17 @@ fn accept_welcome(
     path_table: &PathTable,
     group_registry: &mut crate::group_session::GroupRegistry,
     welcome_bytes: &[u8],
-    anchor: Option<&min_lxmf::WelcomeOwnerAnchor>,
     source_hash: [u8; ADDRESS_LEN],
 ) {
-    // `owner_dest_hash` этой записи — пин авторизации
-    // (`apply_commit_for_group`): кто в нём, тот и распоряжается составом
-    // группы. Задаётся он входящим Welcome'ом, поэтому здесь fail-closed.
-    //
-    // SEC-1-P1b, две дыры одного места:
-    //  - **снятый якорь**: ветка `None ⇒ source_hash` писала
-    //    отправителя. Член группы слал новичку обычный `min:mls_welcome`
-    //    от себя — и становился owner'ом. Теперь Welcome без anchor'а
-    //    отбрасывается целиком (совместимость с unsigned-узлами держать
-    //    не нужно — pre-launch).
-    //  - **переподписанный якорь**: anchor подписывает
-    //    `DOMAIN ‖ sha256(welcome_bytes)`, а welcome_bytes лежат у любого
-    //    relayer'а. Подписать их СВОИМ ключом может кто угодно, подпись
-    //    будет валидна, и «требовать anchor» этот вход не закрывает.
-    //    Поэтому pubkey из anchor'а дальше сверяется с создателем группы
-    //    (leaf 0) уже внутри MLS-состояния — `handle_welcome_from_creator`.
-    //
-    // S8c: anchor.owner_pubkey = 2016B hybrid ⇒ from_hybrid_bytes даёт
-    // BOUND owner ⇒ lxmf_dest_hash_of = binding owner-dest.
-    let Some(anchor) = anchor else {
-        warn!(
-            source = %hex::encode(source_hash),
-            "SEC-1-P1b: Welcome без owner-anchor — fail-closed drop \
-             (снятый якорь записал бы отправителя владельцем группы)",
-        );
-        return;
-    };
-    let verified_owner = min_identity::PublicIdentity::from_hybrid_bytes(&anchor.owner_pubkey)
-        .ok()
-        .filter(|owner_pub| {
-            owner_pub.verify(&welcome_owner_anchor_msg(welcome_bytes), &anchor.owner_sig)
-        });
-    let Some(owner_pub) = verified_owner else {
-        warn!(
-            source = %hex::encode(source_hash),
-            "GROUP-ROLES S5: welcome owner-anchor подпись невалидна — \
-             fail-closed drop (возможна подмена owner'а relayer'ом)",
-        );
-        return;
-    };
-    let owner_for_entry = lxmf_dest_hash_of(&owner_pub);
-    // GROUP-ROLES S6b: TOFU-pin против member-self-substitution. Если мы
-    // присоединяемся по отсканированному QR (есть активное ожидание), то
-    // owner Welcome'а ОБЯЗАН быть тем inviter'ом, которому мы доверяем
-    // out-of-band. Член-relayer, подменивший anchor своим ключом (или
-    // приславший unsigned-relay от себя), даст owner_for_entry ≠ ожидаемого
-    // ⇒ fail-closed drop. Без активных ожиданий (не-QR join) — allow
-    // (fallback на SEC-5 source-verify / S5 baseline).
-    if !group_registry.welcome_owner_allowed(&owner_for_entry) {
-        warn!(
-            source = %hex::encode(source_hash),
-            claimed_owner = %hex::encode(owner_for_entry),
-            "GROUP-ROLES S6b: welcome owner не совпал с TOFU-pinned inviter'ом — \
-             fail-closed drop (возможна member-self-substitution подмена owner'а)",
-        );
-        return;
-    }
     // GROUP-FS F6 S4: dedup — на mesh-релее тот же Welcome может
     // прийти 3-5 раз (direct от owner'а + relay-копии от member'ов).
     // Без дедупа join_from_welcome будет вторично провален с epoch-
     // mismatch + лишняя нагрузка. С дедупом — drop в первой же check.
     //
-    // `WELCOME-DEDUP-MARKS-BEFORE-ANCHOR-CHECK`: отметка стоит ПОСЛЕ трёх
-    // гейтов подлинности, а не перед ними. Раньше она метила голые байты
-    // первой строкой функции, и член группы гасил подлинный Welcome
-    // владельца на всё окно `WELCOME_DEDUP_TTL_MS`, просто прислав новичку
-    // те же байты без якоря: его копию отбрасывал гейт `:726`, но байты уже
-    // были помечены, и настоящая копия падала в этот `return`. То есть
-    // защиту, писанную ровно против члена группы (SEC-1-P1b, комментарий
-    // выше), обходили не сломав, а опередив.
-    //
-    // Смысл дедупа при переносе цел: он существует против 3-5 релей-копий
-    // ОДНОГО подлинного Welcome'а, а всё, что стоит выше, — один verify.
+    // `WELCOME-DEDUP-MARKS-BEFORE-ANCHOR-CHECK` no longer applies: every copy
+    // of the same bytes yields the same join verdict, because nothing the
+    // carrier adds is read. Marking before the join cannot let a member's
+    // copy shadow the owner's.
     let now_ms = clock.unix_ms_i64();
     if group_registry.is_welcome_duplicate(welcome_bytes, now_ms) {
         tracing::debug!(
@@ -852,17 +792,8 @@ fn accept_welcome(
         );
         return;
     }
-    match group_registry.handle_welcome_from_creator(
-        me,
-        welcome_bytes,
-        &owner_pub,
-        owner_for_entry,
-        store,
-    ) {
+    match group_registry.handle_welcome(me, welcome_bytes, None, store) {
         Ok(out) => {
-            // GROUP-ROLES S6b: join состоялся — consume TOFU-ожидание
-            // (one-shot, mirror pending_invites). No-op если не QR-join.
-            group_registry.consume_expected_welcome_owner(&owner_for_entry);
             // `F4-PREJOIN`: join потратил init-key и снял TOFU-пин. Не
             // записав это, рестарт вернул бы к жизни отработавший пин.
             group_registry.persist_prejoin(me, store);
@@ -894,7 +825,18 @@ fn accept_welcome(
                      эти члены в UI пока не появятся",
                 );
             }
-            let mut members = vec![source_hash, my_lxmf_dest_hash(me)];
+            // The owner comes first: the binding names him whichever member
+            // carried the Welcome, so the roster does not depend on the carrier.
+            let owner = group_registry.group_owner_dest_hash(&out.group_id);
+            let mut members: Vec<[u8; ADDRESS_LEN]> = Vec::new();
+            for dest in owner
+                .into_iter()
+                .chain([source_hash, my_lxmf_dest_hash(me)])
+            {
+                if !members.contains(&dest) {
+                    members.push(dest);
+                }
+            }
             for dest in learned {
                 if !members.contains(&dest) {
                     members.push(dest);
@@ -1416,7 +1358,6 @@ async fn dispatch_group_meta_fields<T: Transport>(
             path_table,
             group_registry,
             welcome_bytes,
-            lxmf.welcome_owner_sig.as_ref(),
             lxmf.source_hash,
         );
         return true;
@@ -1565,7 +1506,6 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 path_table,
                 group_registry,
                 &relay.welcome_bytes,
-                lxmf.welcome_owner_sig.as_ref(),
                 lxmf.source_hash,
             );
             return true;

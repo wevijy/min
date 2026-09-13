@@ -486,7 +486,7 @@ struct GroupEntry {
     persisted_version: u64,
     /// GROUP-FS F8 S1: per-group map `dest_hash → MLS credential bytes`.
     /// Три источника, все проверяемые: `handle_kp_response` (кого пригласили
-    /// сами), anchored-Welcome (пара owner'а, только после сверки с leaf 0) и
+    /// сами), owner binding из Welcome'а (пара owner'а) и
     /// [`GroupRegistry::learn_member_credentials`] на join'е — состав дерева,
     /// разрешённый announce-проверенным `path_table`
     /// (`GROUP-ROSTER-NEVER-REACHES-JOINERS`). Невидимыми остаются лишь те,
@@ -584,6 +584,13 @@ fn authorize_commit(
     ctx: GroupCtx,
     target_role: impl Fn(&[u8]) -> Role,
 ) -> bool {
+    // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner binding lives in the
+    // GroupContext extensions, and nothing this node sends ever changes
+    // them. A commit that does would rename the owner, so no role may land
+    // one.
+    if info.touches_gce {
+        return false;
+    }
     // Add ⇒ актору нужен Invite (учитывает Openness через ctx).
     if info.has_add() && !can(actor_role, Action::Invite, None, ctx) {
         return false;
@@ -1894,9 +1901,9 @@ pub struct GroupRegistry {
     /// GROUP-ROLES S6b: scanner-side TOFU-pin ожидаемых welcome-owner'ов.
     /// Key = `inviter_dest_hash` из отсканированного QR (тот, кому новичок
     /// доверяет out-of-band); value = expiry. Заполняется на `AcceptInviteByQr`.
-    /// На incoming Welcome с self-certifying anchor (`min:welcome_owner_sig`)
-    /// выведенный owner_dest ОБЯЗАН быть среди ожидаемых, иначе fail-closed
-    /// drop (member-relayer подменил бы anchor своим ключом). Consume на
+    /// Owner, названный owner binding'ом входящего Welcome'а, ОБЯЗАН быть
+    /// среди ожидаемых, иначе join fail-closed отвергается (группа, которую
+    /// сфабриковал держатель нашего KeyPackage). Consume на
     /// успешный join; GC по TTL (mirror pending_invites). Сегодня
     /// `inviter == owner` (add_member owner-only) ⇒ пин корректен и полон;
     /// admin-invite (inviter≠owner) — будущий revisit (owner-grant delegation).
@@ -2411,7 +2418,12 @@ impl GroupRegistry {
     ) -> Result<Vec<u8>, GroupRegistryError> {
         let group_identity = Identity::from_min_identity(me)?;
         let credential_pk = group_identity.credential_pubkey();
-        let session = Session::create_group(group_identity)?;
+        // SEC-1 P1: owner = тот, кто создаёт группу = `me` (LXMF dest_hash).
+        let owner_dest_hash = my_lxmf_dest_hash_for_owner(me);
+        // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner binding goes into
+        // the GroupContext, so every Welcome of this group names its owner
+        // inside the bytes that openmls verifies, and no carrier has to.
+        let session = Session::create_owned_group(group_identity, owner_dest_hash)?;
         let group_id = session.group_id_bytes();
 
         // Save-before-emit invariant: blob → mls_groups CAS expected=0.
@@ -2419,8 +2431,6 @@ impl GroupRegistry {
         // F8 S1: пустая map (initial — invites ещё pending).
         let dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
         let blocked: BlockTable = BlockTable::new();
-        // SEC-1 P1: owner = тот, кто создаёт группу = `me` (LXMF dest_hash).
-        let owner_dest_hash = my_lxmf_dest_hash_for_owner(me);
         // GROUP-ROLES S1: создатель = Owner; openness=Closed дефолт.
         // S6a: owner закреплён owner-pin'ом ⇒ его ts не участвует в LWW (baseline 0.0).
         let mut role_table = StoredRoleTable::new();
@@ -2672,58 +2682,30 @@ impl GroupRegistry {
         }))
     }
 
-    /// Incoming `min:mls_welcome`: распарсить через singleton-Identity (где
-    /// лежит private init-key) → `Session::join_from_welcome` → save_cas.
-    /// `join_from_welcome` CONSUME'ит Identity (нужно для openmls
-    /// invariants); singleton vacate'нется, для следующей группы будет
-    /// re-created при `ensure_identity`.
+    /// Incoming `min:mls_welcome`: join through the pre-join singleton
+    /// Identity (it holds the private init keys) → `Session::join_owned_group`
+    /// → save_cas.
+    ///
+    /// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the group owner is read from the
+    /// owner binding (`0xFF4D`) in the verified GroupContext and nowhere else.
+    /// The join is refused when the Welcome has no binding, when its signer is
+    /// not the owner the binding names (F1a), or when a QR pin names another
+    /// inviter (TOFU). `_inviter_dest_hash` is ignored: a carrier cannot name
+    /// the owner, and the argument stays only for the existing test call sites.
     pub fn handle_welcome(
         &mut self,
         me: &PrivateIdentity,
         welcome_bytes: &[u8],
-        inviter_dest_hash: Option<[u8; ADDRESS_LEN]>,
+        _inviter_dest_hash: Option<[u8; ADDRESS_LEN]>,
         store: &mut min_store::Store,
     ) -> Result<HandleWelcomeOut, GroupRegistryError> {
-        self.join_welcome(me, welcome_bytes, inviter_dest_hash, None, store)
-    }
-
-    /// `SEC-1-P1b`: join с проверкой, что заявленный owner — **создатель**
-    /// группы, а не любой её член.
-    ///
-    /// Anchor (`min:welcome_owner_sig`) сам по себе этого не доказывает: он
-    /// подписывает `DOMAIN ‖ sha256(welcome_bytes)`, а welcome_bytes есть на
-    /// руках у каждого relayer'а — переподписать их своим ключом может любой
-    /// член, и получатель запишет его в `owner_dest_hash`, то есть в пин
-    /// авторизации `apply_commit_for_group`. Единственный источник правды,
-    /// доступный новичку, — сама MLS-группа: создатель занимает leaf 0 и
-    /// потому идёт первым в `other_members_credentials()` (self — самый
-    /// свежий leaf, из списка исключён). Credential в нашей модели = байты
-    /// Ed25519-pubkey (`Identity::from_min_identity`), поэтому сверка прямая.
-    ///
-    /// Несовпадение ⇒ join отвергается ДО записи в store и в `self.groups`.
-    pub fn handle_welcome_from_creator(
-        &mut self,
-        me: &PrivateIdentity,
-        welcome_bytes: &[u8],
-        owner_pub: &min_identity::PublicIdentity,
-        owner_dest_hash: [u8; ADDRESS_LEN],
-        store: &mut min_store::Store,
-    ) -> Result<HandleWelcomeOut, GroupRegistryError> {
-        self.join_welcome(
-            me,
-            welcome_bytes,
-            Some(owner_dest_hash),
-            Some(owner_pub.sign_pub_bytes().to_vec()),
-            store,
-        )
+        self.join_welcome(me, welcome_bytes, store)
     }
 
     fn join_welcome(
         &mut self,
         me: &PrivateIdentity,
         welcome_bytes: &[u8],
-        inviter_dest_hash: Option<[u8; ADDRESS_LEN]>,
-        expected_creator_credential: Option<Vec<u8>>,
         store: &mut min_store::Store,
     ) -> Result<HandleWelcomeOut, GroupRegistryError> {
         // `F4-MULTI-GROUP-IDENTITY` + `WELCOME-IDENTITY-BURN`: join получает
@@ -2742,7 +2724,7 @@ impl GroupRegistry {
         let identity = self.ensure_identity(me)?.try_clone()?;
         let credential_pk = identity.credential_pubkey();
 
-        let session = Session::join_from_welcome(identity, welcome_bytes)?;
+        let (session, provenance) = Session::join_owned_group(identity, welcome_bytes)?;
 
         // `KP-MINT-UNBOUNDED` (GC-половина): Welcome разобрался ⇒ его init-key
         // потрачен по MLS-семантике, и держать его дальше незачем ни по памяти,
@@ -2763,34 +2745,42 @@ impl GroupRegistry {
             }
         }
 
-        // `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: единственная пара
-        // `(dest_hash → credential)`, которую вступающий узнаёт **честно**.
-        //
-        // Она аутентифицирована с обеих сторон и именно поэтому переживает
-        // проверку ниже: `expected_creator_credential` берётся не из пакета, а
-        // из self-certifying owner-anchor'а (`f6a5e2a`) и здесь же сверяется с
-        // leaf 0 дерева; `inviter_dest_hash` — LXMF source_hash, прошедший
-        // SEC-5 strip. Пара записывается ТОЛЬКО когда обе половины сошлись:
-        // `handle_welcome` без anchor'а (`None`) не записывает ничего.
-        //
-        // Что этим НЕ закрывается: рядовые члены. Их credential'ы вступивший
-        // видит в дереве, но сопоставить с dest_hash'ами не может — для этого
-        // нужен announce-проверенный `sign_pub` из `path_table`, который живёт
-        // в `node.rs`. Брать вместо него отправителя пакета нельзя: любой член
-        // может переслать нам чужой свежий commit раньше автора, и мы записали
-        // бы credential автора на dest_hash пересыльщика.
-        let mut dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
-        if let Some(expected) = expected_creator_credential {
-            let creator = session.other_members_credentials().into_iter().next();
-            if creator.as_deref() != Some(expected.as_slice()) {
-                return Err(GroupRegistryError::Registry(
-                    "welcome owner-anchor не совпал с создателем группы (leaf 0)".into(),
-                ));
-            }
-            if let Some(owner_dest) = inviter_dest_hash {
-                dest_hash_map.insert(owner_dest, expected);
-            }
+        // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner comes from the
+        // binding in the GroupContext, which openmls has checked against the
+        // tree and the GroupInfo signature. No carrier field takes part, so
+        // every copy of these bytes — the owner's burst, a relay forward, a
+        // member's bare copy — yields the same owner.
+        let binding = provenance.binding;
+        // F1a (M1, owner-only): the Welcome must be signed by the owner the
+        // binding names. A member holding a newcomer's KeyPackage can add him
+        // in his own session, and the GroupContext he inherits still names the
+        // real owner; only the signer tells the two apart. The leaf-0 check
+        // this replaces also trusted whoever sat in leaf 0 after the creator
+        // was removed (`owner_pin_does_not_drift_after_creator_removal`).
+        if provenance.signer_signature_key.as_slice() != binding.sign_pub.as_slice() {
+            return Err(GroupRegistryError::Registry(
+                "welcome signer is not the owner named by the owner binding".into(),
+            ));
         }
+        // GROUP-ROLES S6b, moved here from `accept_welcome`: a newcomer who
+        // scanned an inviter's QR accepts only a group whose binding names
+        // that inviter. Without an active pin any owner is accepted (residual
+        // R5: a KeyPackage holder can still invite into a group of his own).
+        let owner_dest = binding.owner_dest;
+        if !self.welcome_owner_allowed(&owner_dest) {
+            return Err(GroupRegistryError::Registry(format!(
+                "welcome owner {} is not the TOFU-pinned inviter",
+                hex::encode(owner_dest)
+            )));
+        }
+        // `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: the one `(dest_hash → credential)`
+        // pair a joiner learns first-hand. Both halves come from the verified
+        // binding, and the credential equals the signature key in an owned
+        // group (R6, enforced by `join_owned_group`). Ordinary members are
+        // resolved later through the announce-verified `path_table`
+        // (`learn_member_credentials`).
+        let mut dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
+        dest_hash_map.insert(owner_dest, binding.sign_pub.to_vec());
         let group_id = session.group_id_bytes();
 
         // Welcome в группу, в которой мы уже состоим, отвергаем.
@@ -2822,28 +2812,17 @@ impl GroupRegistry {
         let joined_epoch = session.current_epoch();
 
         let blocked: BlockTable = BlockTable::new();
-        // `SEC-1-P1b`: `inviter_dest_hash` — это НЕ `source_hash` отправителя
-        // welcome'а. Так было раньше, и ровно этим член группы захватывал
-        // owner-пин: переслал новичку Welcome от себя — и стал владельцем.
-        // Сегодня значение приходит из `handle_welcome_from_creator` как
-        // `lxmf_dest_hash_of(owner_pub)`, где `owner_pub` взят из проверенного
-        // anchor'а и дополнительно сверен с создателем группы (leaf 0) —
-        // см. `expected_creator_credential` выше.
-        // `None` допустим только для `handle_welcome` (legacy/тесты); такая
-        // entry fail-closed на mls_kicked-handler'е.
         // GROUP-ROLES S1: welcomed-member знает только owner ⇒
         // role_table = {owner → Owner}. Остальные роли
         // приедут signed `min:role_change` (S3). openness=Closed дефолт.
         let mut role_table = StoredRoleTable::new();
-        if let Some(owner) = inviter_dest_hash {
-            role_table.insert(owner, (Role::Owner, 0.0));
-        }
+        role_table.insert(owner_dest, (Role::Owner, 0.0));
         let openness = Openness::Closed;
         let blob = encode_entry_blob(
             &session_blob,
             &dest_hash_map,
             &blocked,
-            inviter_dest_hash,
+            Some(owner_dest),
             &role_table,
             openness,
         );
@@ -2881,11 +2860,14 @@ impl GroupRegistry {
                 dest_hash_map,
                 previous_membership,
                 blocked,
-                owner_dest_hash: inviter_dest_hash,
+                owner_dest_hash: Some(owner_dest),
                 role_table,
                 openness,
             },
         );
+        // GROUP-ROLES S6b: the join consumed the QR pin (one-shot, mirror of
+        // pending_invites). No-op for a join without a pin.
+        self.consume_expected_welcome_owner(&owner_dest);
 
         // `KP-REQ-NO-RATE-LIMIT`: вступление ПОТРЕБИЛО один из выданных нами
         // KeyPackage'ей — openmls удаляет его приватную часть. Отдать после
@@ -2894,8 +2876,8 @@ impl GroupRegistry {
         //
         // Снимаем всю память о выдачах, а не запись конкретного источника:
         // какой именно KeyPackage потреблён, здесь неизвестно (Welcome
-        // ссылается на его хеш, а мы храним выдачи по адресу спрашивавшего), а
-        // `inviter_dest_hash` бывает `None`. Цена ошибки в другую сторону —
+        // ссылается на его хеш, а мы храним выдачи по адресу спрашивавшего).
+        // Цена ошибки в другую сторону —
         // мёртвое приглашение; цена этой блунтности — по одной лишней чеканке
         // на каждого ещё ожидающего приглашающего, то есть единицы.
         self.issued_keypackages.clear();

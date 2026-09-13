@@ -58,7 +58,7 @@ fn anchored_welcome_records_the_owner_pair() {
     let (gid, welcome) =
         issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
     bob_reg
-        .handle_welcome_from_creator(&bob, &welcome, &alice.public(), alice_dest, &mut bob_store)
+        .handle_welcome(&bob, &welcome, Some(alice_dest), &mut bob_store)
         .expect("Боб вступает по anchored-Welcome'у");
 
     let cred = bob_reg
@@ -116,7 +116,7 @@ fn removing_someone_we_never_invited_names_the_reason() {
     let (gid, welcome) =
         issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
     bob_reg
-        .handle_welcome_from_creator(&bob, &welcome, &alice.public(), alice_dest, &mut bob_store)
+        .handle_welcome(&bob, &welcome, Some(alice_dest), &mut bob_store)
         .expect("join");
 
     let err = bob_reg
@@ -149,7 +149,7 @@ fn the_owner_cannot_be_removed_and_the_epoch_stays_put() {
     let (gid, welcome) =
         issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
     bob_reg
-        .handle_welcome_from_creator(&bob, &welcome, &alice.public(), alice_dest, &mut bob_store)
+        .handle_welcome(&bob, &welcome, Some(alice_dest), &mut bob_store)
         .expect("join");
     let epoch_before = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
 
@@ -295,7 +295,7 @@ fn a_credential_that_is_not_in_the_tree_never_enters_the_map() {
     let (gid, welcome) =
         issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
     bob_reg
-        .handle_welcome_from_creator(&bob, &welcome, &alice.public(), alice_dest, &mut bob_store)
+        .handle_welcome(&bob, &welcome, Some(alice_dest), &mut bob_store)
         .expect("join");
 
     let fake_dest = [0xee_u8; ADDRESS_LEN];

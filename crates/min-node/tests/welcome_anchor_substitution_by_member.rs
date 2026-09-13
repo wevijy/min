@@ -291,15 +291,13 @@ async fn the_check_that_fires_is_named_leaf0() {
     // сверку с leaf 0, — и читается текст отказа. Без этого «не вступила»
     // неотличимо от отказа по любой другой причине (дедуп, парсинг, TTL).
     let mut scene = build_scene();
-    let bob_pub = scene.bob.public();
     let bob_dest = scene.bob_dest;
     let err = scene
         .carol_reg
-        .handle_welcome_from_creator(
+        .handle_welcome(
             &scene.carol,
             &scene.welcome_for_carol,
-            &bob_pub,
-            bob_dest,
+            Some(bob_dest),
             &mut scene.carol_store,
         )
         .expect_err("подменённый создатель обязан быть отвергнут");

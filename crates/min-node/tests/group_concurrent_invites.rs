@@ -18,7 +18,7 @@
 //! `join_from_welcome` роняет `Identity` и при ОШИБКЕ тоже, обнуляя все
 //! in-flight приглашения узла. Проверяется вторым тестом.
 
-use min_identity::{PrivateIdentity, ADDRESS_LEN};
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::GroupRegistry;
 
 /// Свести приглашающего и приглашённого: приглашающий создаёт группу,
@@ -184,7 +184,8 @@ fn replayed_welcome_does_not_roll_the_group_back() {
 #[test]
 fn rejected_welcome_does_not_burn_pending_invites() {
     // `WELCOME-IDENTITY-BURN`: вход дешёвый — валидный Welcome чужой группы,
-    // отвергнутый проверкой «Welcome обязан прийти от создателя» (f6a5e2a).
+    // отвергнутый ПОСЛЕ join-попытки. Сегодня отказ даёт TOFU-пин: Боб
+    // сканировал QR Алисы, а owner binding группы Mallory называет Mallory.
     // До фикса `?` уносил Identity вместе с приватными init-key всех уже
     // выданных KeyPackage'ей ⇒ легитимное приглашение, висевшее in-flight,
     // становилось мёртвым молча.
@@ -219,15 +220,14 @@ fn rejected_welcome_does_not_burn_pending_invites() {
         1_000,
     );
 
-    // Боб отвергает Welcome Mallory: заявленный owner — Алиса, а создатель
-    // группы (leaf 0) — Mallory ⇒ fail-closed отказ ПОСЛЕ join-попытки.
-    let rejected = bob_reg.handle_welcome_from_creator(
-        &bob,
-        &welcome_m,
-        &alice.public(),
-        alice.public().hash(),
-        &mut bob_store,
-    );
+    // Боб отвергает Welcome Mallory: он ждёт Welcome от Алисы (QR-пин на её
+    // LXMF-адрес), а owner binding группы — Mallory ⇒ fail-closed отказ
+    // ПОСЛЕ join-попытки.
+    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+        .expect("alice lxmf dest")
+        .hash;
+    bob_reg.expect_welcome_owner(alice_dest, 1_000);
+    let rejected = bob_reg.handle_welcome(&bob, &welcome_m, None, &mut bob_store);
     assert!(rejected.is_err(), "подменённый owner обязан быть отвергнут");
     assert_eq!(bob_reg.group_count(), 0, "отказ не создаёт группу");
 
