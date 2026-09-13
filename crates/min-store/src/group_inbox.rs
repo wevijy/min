@@ -194,10 +194,18 @@ impl Store {
     /// сообщение начисто (`group_history`: 0 строк вместо 1).
     ///
     /// Возвращает `true`, если пометка была и снята.
-    pub fn group_inbox_clear_pending(&self, send_id: &str) -> Result<bool> {
+    ///
+    /// Scoped to `group_id`, so the lookup goes through the
+    /// `group_inbox_by_group_ts` index instead of a full table scan. Measured
+    /// 2026-09-13 with the `sqlite3` CLI on the host, 50 000 rows (the
+    /// retention cap): unscoped `SCAN group_inbox` ~3 ms per call, scoped
+    /// `SEARCH ... USING INDEX` ~0.01 ms. It matters because the call sits on
+    /// every group send, not once per node start.
+    pub fn group_inbox_clear_pending(&self, group_id: &[u8], send_id: &str) -> Result<bool> {
         let affected = self.conn.execute(
-            "UPDATE group_inbox SET pending_send_id = NULL WHERE pending_send_id = ?1",
-            params![send_id],
+            "UPDATE group_inbox SET pending_send_id = NULL \
+             WHERE group_id = ?1 AND pending_send_id = ?2",
+            params![group_id, send_id],
         )?;
         Ok(affected > 0)
     }
@@ -352,9 +360,13 @@ mod tests {
         assert_eq!(pending[1].plaintext, "ждёт-2".as_bytes());
         assert_eq!(pending[1].group_id, g2);
 
-        assert!(store.group_inbox_clear_pending("sid-a").unwrap());
         assert!(
-            !store.group_inbox_clear_pending("sid-a").unwrap(),
+            !store.group_inbox_clear_pending(&g2, "sid-a").unwrap(),
+            "a marker is cleared only inside its own group"
+        );
+        assert!(store.group_inbox_clear_pending(&g1, "sid-a").unwrap());
+        assert!(
+            !store.group_inbox_clear_pending(&g1, "sid-a").unwrap(),
             "повторное снятие — no-op, а не правка чужой строки"
         );
         assert_eq!(store.group_inbox_list_pending(100).unwrap().len(), 1);

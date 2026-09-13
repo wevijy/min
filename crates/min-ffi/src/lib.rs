@@ -1191,7 +1191,7 @@ fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Se
         };
         let cmd = CoreCommand::SendGroupMessage {
             send_id: send_id.clone(),
-            group_id: entry.group_id,
+            group_id: entry.group_id.clone(),
             plaintext: entry.plaintext,
         };
         if commands_tx.try_send(cmd).is_err() {
@@ -1203,7 +1203,7 @@ fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Se
             );
             break;
         }
-        match store.group_inbox_clear_pending(&send_id) {
+        match store.group_inbox_clear_pending(&entry.group_id, &send_id) {
             Ok(true) => {}
             Ok(false) => tracing::warn!(%send_id, "ждущая строка группы исчезла до снятия"),
             Err(e) => {
