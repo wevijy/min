@@ -304,12 +304,10 @@ pub fn start_auto_interface(
 
     let discovery = start_discovery(cfgs, Arc::clone(&label))?;
     // `IFACE-AUTO-MULTI-REMAINDER` (3): discovery skips an interface whose group
-    // join was refused, so from here on only the served ones may be named.
+    // join was refused, so from here on only the served ones may be named. The
+    // supervisor names each served interface from `discovery.adopted` itself
+    // (`IFACE-AUTO-MULTI-REMAINDER` (4)) and takes only `others` from `label`.
     let served_names = discovery.adopted.clone();
-    let label = Arc::new(iface::InterfaceLabel {
-        chosen: served_names.join(", "),
-        others: label.others.clone(),
-    });
     // `IFACE-AUTO-LIMITS` п.3: адрес больше не константа запуска — data-плечо
     // должно фильтровать своё эхо по тем же значениям, что и discovery.
     let own_addrs: Vec<_> = discovery.own.iter().map(|own| own.addr.clone()).collect();

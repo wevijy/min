@@ -70,15 +70,21 @@ pub struct TickOutcome {
     /// `[addr%scope_id]:DEFAULT_DISCOVERY_PORT` и потом вызвать [`PeerTable::mark_reverse_sent`].
     pub reverse_targets: Vec<(Ipv6Addr, u32)>,
     /// `IFACE-AUTO-LIMITS` п.4: смена состояния несущей, если она была.
-    pub carrier: Option<CarrierEvent>,
+    ///
+    /// One entry per interface whose carrier changed this tick, as
+    /// `(position in DiscoveryHandle::adopted, event)` —
+    /// `IFACE-AUTO-MULTI-REMAINDER` (4): each interface keeps its own echo
+    /// clock, so a loss is reported where it happened.
+    pub carrier: Vec<(usize, CarrierEvent)>,
 }
 
-/// Pure-state peer registry. Не владеет сокетами и не имеет background task'ов;
-/// сетевые действия делает caller, опираясь на [`TickOutcome`].
-pub struct PeerTable {
-    peers: HashMap<Ipv6Addr, PeerState>,
-    timeout: Duration,
-    reverse_interval: Duration,
+/// `IFACE-AUTO-LIMITS` п.4: the carrier detector of ONE interface — when its
+/// own multicast was last heard back, and what has been reported about it.
+///
+/// `IFACE-AUTO-MULTI-REMAINDER` (4): split out of [`PeerTable`] unchanged, so
+/// that each adopted interface gets its own.
+#[derive(Debug)]
+struct CarrierDetector {
     /// `IFACE-AUTO-LIMITS` п.4: когда последний раз слышали СВОЙ multicast.
     last_self_echo: Option<Instant>,
     /// Отдельно от `last_self_echo`, потому что «ни разу» и «перестало» —
@@ -133,6 +139,95 @@ pub struct PeerTable {
     /// начали слушать» узнаётся от вызывающего, а не из `Instant::now()`.
     first_tick_at: Option<Instant>,
     mcast_echo_timeout: Duration,
+}
+
+impl CarrierDetector {
+    fn new() -> Self {
+        Self {
+            last_self_echo: None,
+            carrier_lost: false,
+            loss_suspected: false,
+            never_heard_reported: false,
+            never_heard_suspected: false,
+            first_tick_at: None,
+            mcast_echo_timeout: super::group::MCAST_ECHO_TIMEOUT,
+        }
+    }
+
+    /// `IFACE-AUTO-LIMITS` п.4, зеркало `AutoInterface.py:443-462`.
+    ///
+    /// Порядок веток значим: «ни разу не слышали» проверяется ПЕРВЫМ, иначе
+    /// узел, у которого multicast режется firewall'ом, сообщал бы «Carrier
+    /// lost» — то есть отправлял бы чинить не то.
+    fn tick(&mut self, now: Instant) -> Option<CarrierEvent> {
+        let started = *self.first_tick_at.get_or_insert(now);
+        let Some(last) = self.last_self_echo else {
+            // Эха не было НИ РАЗУ. Ждём одно окно, прежде чем обвинять сеть:
+            // на старте своё эхо ещё физически не успело вернуться.
+            if self.never_heard_reported || now.duration_since(started) <= self.mcast_echo_timeout {
+                return None;
+            }
+            // `IFACE-AUTO-NEVER-HEARD-FALSE-ON-EARLY-ADDR-CHANGE`: первый тик
+            // за окном только подозревает — ровно как `loss_suspected` у
+            // `Lost`. Эхо, пришедшее до следующего тика, уводит в ветку выше,
+            // и вердикт не выносится вовсе.
+            if !self.never_heard_suspected {
+                self.never_heard_suspected = true;
+                return None;
+            }
+            self.never_heard_reported = true;
+            return Some(CarrierEvent::NeverHeard);
+        };
+
+        let silent = now.duration_since(last) > self.mcast_echo_timeout;
+        match (silent, self.carrier_lost) {
+            // `IFACE-AUTO-CARRY-FOUR` п.1: первый молчаливый тик только
+            // подозревает. Эхо, пришедшее до следующего, подозрение снимает —
+            // и ровно так выглядит смена собственного адреса (см.
+            // `loss_suspected`).
+            (true, false) if !self.loss_suspected => {
+                self.loss_suspected = true;
+                None
+            }
+            (true, false) => {
+                self.loss_suspected = false;
+                self.carrier_lost = true;
+                Some(CarrierEvent::Lost)
+            }
+            // `loss_suspected` здесь заведомо `false`: единственный путь к
+            // `carrier_lost = true` — ветка выше, а она снимает подозрение в
+            // том же движении. Пара (подозреваем И потеряна) недостижима.
+            (false, true) => {
+                debug_assert!(
+                    !self.loss_suspected,
+                    "инвариант carrier_lost ⇒ !loss_suspected сломан: доклад о \
+                     потере оставил подозрение живым"
+                );
+                self.carrier_lost = false;
+                Some(CarrierEvent::Recovered)
+            }
+            // Состояние не менялось — молчим. Событие на каждый тик забило бы
+            // лог и сделало бы редкий настоящий переход незаметным.
+            _ => {
+                self.loss_suspected = false;
+                None
+            }
+        }
+    }
+}
+
+/// Pure-state peer registry. Не владеет сокетами и не имеет background task'ов;
+/// сетевые действия делает caller, опираясь на [`TickOutcome`].
+pub struct PeerTable {
+    peers: HashMap<Ipv6Addr, PeerState>,
+    timeout: Duration,
+    reverse_interval: Duration,
+    /// `IFACE-AUTO-MULTI-REMAINDER` (4): one carrier detector per adopted
+    /// interface, indexed like `DiscoveryHandle::adopted`. A single shared
+    /// detector was fed by every interface's echo, so a live interface kept a
+    /// dead one looking healthy (scene 5 of `tests/netns_two_ifaces.rs`: no
+    /// carrier loss logged while an interface was down).
+    carriers: Vec<CarrierDetector>,
     /// `AUTOIFACE-PEER-TABLE-UNCAPPED`: потолок числа пиров.
     max_peers: usize,
     /// Сколько раз новый пир НЕ был заведён из-за потолка. Отказ без счётчика
@@ -147,13 +242,7 @@ impl PeerTable {
             peers: HashMap::new(),
             timeout,
             reverse_interval,
-            last_self_echo: None,
-            carrier_lost: false,
-            loss_suspected: false,
-            never_heard_reported: false,
-            never_heard_suspected: false,
-            first_tick_at: None,
-            mcast_echo_timeout: super::group::MCAST_ECHO_TIMEOUT,
+            carriers: vec![CarrierDetector::new()],
             max_peers: super::group::MAX_PEERS,
             rejected: 0,
         }
@@ -165,6 +254,15 @@ impl PeerTable {
             super::group::PEERING_TIMEOUT,
             super::group::REVERSE_PEERING_INTERVAL,
         )
+    }
+
+    /// Default timings, and a carrier detector for each of `interfaces`
+    /// adopted interfaces (`IFACE-AUTO-MULTI-REMAINDER` (4)). [`Self::new`]
+    /// and [`Self::with_default_timings`] watch one interface.
+    pub fn for_interfaces(interfaces: usize) -> Self {
+        let mut table = Self::with_default_timings();
+        table.carriers = (0..interfaces).map(|_| CarrierDetector::new()).collect();
+        table
     }
 
     /// Применить multicast event. Возвращает [`PeerEvent::Connected`] только при
@@ -179,8 +277,14 @@ impl PeerTable {
             // Отметка ставится по ЧАСАМ ВЫЗЫВАЮЩЕГО (`self_echo_at`), а не
             // `Instant::now()` здесь: модуль сознательно без часов, чтобы
             // тест мог проиграть суточное окно за миллисекунды.
-            if let DiscoveryEvent::SelfEcho { at } = event {
-                self.last_self_echo = Some(at);
+            //
+            // `IFACE-AUTO-MULTI-REMAINDER` (4): the echo lands on its own
+            // interface's clock only. A position this table has no detector for
+            // cannot come from discovery, which sizes both from one adopted list.
+            if let DiscoveryEvent::SelfEcho { interface, at } = event {
+                if let Some(carrier) = self.carriers.get_mut(interface) {
+                    carrier.last_self_echo = Some(at);
+                }
             }
             return None;
         };
@@ -246,69 +350,13 @@ impl PeerTable {
             true
         });
 
-        outcome.carrier = self.carrier_tick(now);
+        outcome.carrier = self
+            .carriers
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(interface, carrier)| carrier.tick(now).map(|event| (interface, event)))
+            .collect();
         outcome
-    }
-
-    /// `IFACE-AUTO-LIMITS` п.4, зеркало `AutoInterface.py:443-462`.
-    ///
-    /// Порядок веток значим: «ни разу не слышали» проверяется ПЕРВЫМ, иначе
-    /// узел, у которого multicast режется firewall'ом, сообщал бы «Carrier
-    /// lost» — то есть отправлял бы чинить не то.
-    fn carrier_tick(&mut self, now: Instant) -> Option<CarrierEvent> {
-        let started = *self.first_tick_at.get_or_insert(now);
-        let Some(last) = self.last_self_echo else {
-            // Эха не было НИ РАЗУ. Ждём одно окно, прежде чем обвинять сеть:
-            // на старте своё эхо ещё физически не успело вернуться.
-            if self.never_heard_reported || now.duration_since(started) <= self.mcast_echo_timeout {
-                return None;
-            }
-            // `IFACE-AUTO-NEVER-HEARD-FALSE-ON-EARLY-ADDR-CHANGE`: первый тик
-            // за окном только подозревает — ровно как `loss_suspected` у
-            // `Lost`. Эхо, пришедшее до следующего тика, уводит в ветку выше,
-            // и вердикт не выносится вовсе.
-            if !self.never_heard_suspected {
-                self.never_heard_suspected = true;
-                return None;
-            }
-            self.never_heard_reported = true;
-            return Some(CarrierEvent::NeverHeard);
-        };
-
-        let silent = now.duration_since(last) > self.mcast_echo_timeout;
-        match (silent, self.carrier_lost) {
-            // `IFACE-AUTO-CARRY-FOUR` п.1: первый молчаливый тик только
-            // подозревает. Эхо, пришедшее до следующего, подозрение снимает —
-            // и ровно так выглядит смена собственного адреса (см.
-            // `loss_suspected`).
-            (true, false) if !self.loss_suspected => {
-                self.loss_suspected = true;
-                None
-            }
-            (true, false) => {
-                self.loss_suspected = false;
-                self.carrier_lost = true;
-                Some(CarrierEvent::Lost)
-            }
-            // `loss_suspected` здесь заведомо `false`: единственный путь к
-            // `carrier_lost = true` — ветка выше, а она снимает подозрение в
-            // том же движении. Пара (подозреваем И потеряна) недостижима.
-            (false, true) => {
-                debug_assert!(
-                    !self.loss_suspected,
-                    "инвариант carrier_lost ⇒ !loss_suspected сломан: доклад о \
-                     потере оставил подозрение живым"
-                );
-                self.carrier_lost = false;
-                Some(CarrierEvent::Recovered)
-            }
-            // Состояние не менялось — молчим. Событие на каждый тик забило бы
-            // лог и сделало бы редкий настоящий переход незаметным.
-            _ => {
-                self.loss_suspected = false;
-                None
-            }
-        }
     }
 
     /// Отметить что реверс к `addr` был отправлен в момент `at`.
@@ -349,6 +397,54 @@ mod tests {
             scope_id,
             at,
         }
+    }
+
+    impl TickOutcome {
+        /// The carrier change of a table watching ONE interface: none, or one
+        /// on interface 0. Anything else fails here instead of being read past.
+        fn sole_carrier(&self) -> Option<CarrierEvent> {
+            match self.carrier.as_slice() {
+                [] => None,
+                [(0, event)] => Some(*event),
+                other => panic!("a one-interface table reported {other:?}"),
+            }
+        }
+    }
+
+    /// `IFACE-AUTO-MULTI-REMAINDER` (4): each adopted interface has its own
+    /// echo clock. Two interfaces; after one shared echo only interface 1 keeps
+    /// echoing. Interface 0 must be reported lost, and only it: with one shared
+    /// clock the live echo hid the dead interface (scene 5 of
+    /// `tests/netns_two_ifaces.rs` measured `carrier_lost_warnings=0` with an
+    /// interface down).
+    ///
+    /// Execution proof: the arm requires the `Lost` itself, so a detector that
+    /// never ticks cannot pass it; the absence of interface 1 is read off the
+    /// same collected list.
+    #[test]
+    fn a_live_interface_echo_does_not_hide_a_dead_one() {
+        let mut table = PeerTable::for_interfaces(2);
+        let t0 = Instant::now();
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: t0,
+        });
+
+        let mut reported = Vec::new();
+        for tick in 0..=4u32 {
+            let now = t0 + PEER_JOB_INTERVAL * tick;
+            table.apply_event(DiscoveryEvent::SelfEcho {
+                interface: 1,
+                at: now,
+            });
+            reported.extend(table.tick(now).carrier);
+        }
+
+        assert_eq!(
+            reported,
+            vec![(0, CarrierEvent::Lost)],
+            "the silent interface is lost, the echoing one is not"
+        );
     }
 
     #[test]
@@ -499,16 +595,23 @@ mod tests {
         let mut table = PeerTable::with_default_timings();
         let t0 = Instant::now();
 
-        let event = table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+        let event = table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: t0,
+        });
         assert!(event.is_none(), "своё эхо — не сосед");
         assert!(table.is_empty());
 
         // И вот чего раньше не было: эхо услышано, значит несущая жива, и
         // через окно молчания это станет `Lost`, а не `NeverHeard`.
         let t_silent = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
-        assert_eq!(table.tick(t_silent).carrier, None, "первый тик подозревает");
+        assert_eq!(
+            table.tick(t_silent).sole_carrier(),
+            None,
+            "первый тик подозревает"
+        );
         let out = table.tick(t_silent + PEER_JOB_INTERVAL);
-        assert_eq!(out.carrier, Some(CarrierEvent::Lost));
+        assert_eq!(out.sole_carrier(), Some(CarrierEvent::Lost));
     }
 
     /// Тот исход, ради которого п.4 и берётся: multicast не ходит вовсе.
@@ -520,24 +623,27 @@ mod tests {
         let t0 = Instant::now();
 
         // Первое окно — молчим: своё эхо ещё физически не успело вернуться.
-        assert_eq!(table.tick(t0).carrier, None);
-        assert_eq!(table.tick(t0 + Duration::from_secs(1)).carrier, None);
+        assert_eq!(table.tick(t0).sole_carrier(), None);
+        assert_eq!(table.tick(t0 + Duration::from_secs(1)).sole_carrier(), None);
 
         // Окно вышло, эха не было ни разу — но первый такой тик только
         // подозревает (`IFACE-AUTO-NEVER-HEARD-FALSE-ON-EARLY-ADDR-CHANGE`).
         let suspected = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
         assert_eq!(
-            table.tick(suspected).carrier,
+            table.tick(suspected).sole_carrier(),
             None,
             "первый тик за окном только подозревает"
         );
         assert_eq!(
-            table.tick(suspected + PEER_JOB_INTERVAL).carrier,
+            table.tick(suspected + PEER_JOB_INTERVAL).sole_carrier(),
             Some(CarrierEvent::NeverHeard)
         );
         // И только ОДИН раз — иначе он забьёт лог каждые 4 с и настоящий
         // редкий переход станет незаметен.
-        assert_eq!(table.tick(t0 + Duration::from_secs(60)).carrier, None);
+        assert_eq!(
+            table.tick(t0 + Duration::from_secs(60)).sole_carrier(),
+            None
+        );
     }
 
     /// `IFACE-AUTO-NEVER-HEARD-FALSE-ON-EARLY-ADDR-CHANGE`: собственный
@@ -559,28 +665,34 @@ mod tests {
         // Первый тик задаёт точку отсчёта окна (`first_tick_at`); без него
         // отсчёт начался бы с тика ниже и ветка подозрения не исполнилась бы
         // вовсе — ровно это и поймала контрольная рука.
-        assert_eq!(table.tick(t0).carrier, None);
+        assert_eq!(table.tick(t0).sole_carrier(), None);
 
         // Окно вышло, эха не узнано ни разу — подозрение.
         let suspected = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
         assert_eq!(
-            table.tick(suspected).carrier,
+            table.tick(suspected).sole_carrier(),
             None,
             "переход в подозрение исполнен: окно вышло, эха не было"
         );
 
         // Зонд адреса догнал, эхо узналось — ДО подтверждающего тика.
         let echo = suspected + Duration::from_millis(100);
-        table.apply_event(DiscoveryEvent::SelfEcho { at: echo });
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: echo,
+        });
 
         // Подтверждающий тик приходит, но вердикта нет и быть не может.
         assert_eq!(
-            table.tick(suspected + PEER_JOB_INTERVAL).carrier,
+            table.tick(suspected + PEER_JOB_INTERVAL).sole_carrier(),
             None,
             "ложный NeverHeard: эхо вернулось, а диагноз всё равно вынесен"
         );
         // И дальше это обычная живая несущая, а не «ни разу не слышали».
-        assert_eq!(table.tick(echo + Duration::from_secs(1)).carrier, None);
+        assert_eq!(
+            table.tick(echo + Duration::from_secs(1)).sole_carrier(),
+            None
+        );
     }
 
     /// Контроль на той же сцене: без вернувшегося эха вердикт ВЫНОСИТСЯ.
@@ -590,11 +702,11 @@ mod tests {
     fn without_a_returning_echo_the_verdict_still_comes() {
         let mut table = PeerTable::with_default_timings();
         let t0 = Instant::now();
-        assert_eq!(table.tick(t0).carrier, None);
+        assert_eq!(table.tick(t0).sole_carrier(), None);
         let suspected = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
-        assert_eq!(table.tick(suspected).carrier, None);
+        assert_eq!(table.tick(suspected).sole_carrier(), None);
         assert_eq!(
-            table.tick(suspected + PEER_JOB_INTERVAL).carrier,
+            table.tick(suspected + PEER_JOB_INTERVAL).sole_carrier(),
             Some(CarrierEvent::NeverHeard),
             "различитель — вернувшееся эхо, а не выключенный вердикт"
         );
@@ -650,26 +762,35 @@ mod tests {
     fn carrier_is_lost_then_recovered() {
         let mut table = PeerTable::with_default_timings();
         let t0 = Instant::now();
-        table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: t0,
+        });
 
         let t_silent = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
         assert_eq!(
-            table.tick(t_silent).carrier,
+            table.tick(t_silent).sole_carrier(),
             None,
             "первый молчаливый тик только подозревает"
         );
         let t_lost = t_silent + PEER_JOB_INTERVAL;
-        assert_eq!(table.tick(t_lost).carrier, Some(CarrierEvent::Lost));
+        assert_eq!(table.tick(t_lost).sole_carrier(), Some(CarrierEvent::Lost));
         // Состояние не менялось — второго события быть не должно.
         assert_eq!(
-            table.tick(t_lost + Duration::from_secs(4)).carrier,
+            table.tick(t_lost + Duration::from_secs(4)).sole_carrier(),
             None,
             "событие обязано быть на ПЕРЕХОД, а не на каждый тик"
         );
 
         let t_back = t_lost + Duration::from_secs(10);
-        table.apply_event(DiscoveryEvent::SelfEcho { at: t_back });
-        assert_eq!(table.tick(t_back).carrier, Some(CarrierEvent::Recovered));
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: t_back,
+        });
+        assert_eq!(
+            table.tick(t_back).sole_carrier(),
+            Some(CarrierEvent::Recovered)
+        );
     }
 
     /// Контрольная рука. Без неё детектор, который всегда молчит, и детектор,
@@ -681,9 +802,12 @@ mod tests {
         // Эхо каждые 4 с (период `PEER_JOB_INTERVAL`) в течение минуты.
         for i in 0..15u64 {
             let t = t0 + Duration::from_secs(i * 4);
-            table.apply_event(DiscoveryEvent::SelfEcho { at: t });
+            table.apply_event(DiscoveryEvent::SelfEcho {
+                interface: 0,
+                at: t,
+            });
             assert_eq!(
-                table.tick(t).carrier,
+                table.tick(t).sole_carrier(),
                 None,
                 "несущая жива на тике {i}, жаловаться не на что"
             );
@@ -709,7 +833,10 @@ mod tests {
     fn an_address_change_does_not_read_as_a_lost_carrier() {
         let mut table = PeerTable::with_default_timings();
         let t0 = Instant::now();
-        table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: t0,
+        });
 
         let suspect_at = t0 + Duration::from_millis(6600);
         assert!(
@@ -717,7 +844,7 @@ mod tests {
             "сцена обязана ДОХОДИТЬ до шва: без этого тест зелен по недосмотру"
         );
         assert_eq!(
-            table.tick(suspect_at).carrier,
+            table.tick(suspect_at).sole_carrier(),
             None,
             "молчание замечено, но адрес мог смениться — доклад преждевременен"
         );
@@ -725,10 +852,13 @@ mod tests {
         // Задача обновления заметила смену, анонс ушёл с новым токеном, эхо
         // снова узнаётся.
         let echo_back = t0 + Duration::from_millis(7200);
-        table.apply_event(DiscoveryEvent::SelfEcho { at: echo_back });
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: echo_back,
+        });
 
         assert_eq!(
-            table.tick(suspect_at + PEER_JOB_INTERVAL).carrier,
+            table.tick(suspect_at + PEER_JOB_INTERVAL).sole_carrier(),
             None,
             "эхо вернулось до подтверждения — несущая не терялась"
         );
@@ -741,12 +871,15 @@ mod tests {
     fn a_carrier_that_stays_silent_is_still_reported_one_tick_later() {
         let mut table = PeerTable::with_default_timings();
         let t0 = Instant::now();
-        table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: t0,
+        });
 
         let suspect_at = t0 + Duration::from_millis(6600);
-        assert_eq!(table.tick(suspect_at).carrier, None);
+        assert_eq!(table.tick(suspect_at).sole_carrier(), None);
         assert_eq!(
-            table.tick(suspect_at + PEER_JOB_INTERVAL).carrier,
+            table.tick(suspect_at + PEER_JOB_INTERVAL).sole_carrier(),
             Some(CarrierEvent::Lost),
             "эхо так и не вернулось — это настоящая потеря, её обязаны назвать"
         );
@@ -759,28 +892,37 @@ mod tests {
     fn the_suspicion_does_not_survive_a_recovery() {
         let mut table = PeerTable::with_default_timings();
         let t0 = Instant::now();
-        table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: t0,
+        });
 
         let first = t0 + Duration::from_millis(6600);
-        assert_eq!(table.tick(first).carrier, None);
+        assert_eq!(table.tick(first).sole_carrier(), None);
         assert_eq!(
-            table.tick(first + PEER_JOB_INTERVAL).carrier,
+            table.tick(first + PEER_JOB_INTERVAL).sole_carrier(),
             Some(CarrierEvent::Lost)
         );
 
         let back = first + Duration::from_secs(20);
-        table.apply_event(DiscoveryEvent::SelfEcho { at: back });
-        assert_eq!(table.tick(back).carrier, Some(CarrierEvent::Recovered));
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: back,
+        });
+        assert_eq!(
+            table.tick(back).sole_carrier(),
+            Some(CarrierEvent::Recovered)
+        );
 
         // Вторая потеря обязана снова стоить двух тиков.
         let second = back + MCAST_ECHO_TIMEOUT + Duration::from_millis(100);
         assert_eq!(
-            table.tick(second).carrier,
+            table.tick(second).sole_carrier(),
             None,
             "подозрение пережило восстановление — второй раз доложили с одного тика"
         );
         assert_eq!(
-            table.tick(second + PEER_JOB_INTERVAL).carrier,
+            table.tick(second + PEER_JOB_INTERVAL).sole_carrier(),
             Some(CarrierEvent::Lost)
         );
     }
@@ -795,23 +937,35 @@ mod tests {
     fn the_suspicion_does_not_survive_a_returning_echo() {
         let mut table = PeerTable::with_default_timings();
         let t0 = Instant::now();
-        table.apply_event(DiscoveryEvent::SelfEcho { at: t0 });
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: t0,
+        });
 
         // Смена адреса: подозрение возникло и было снято вернувшимся эхом.
-        assert_eq!(table.tick(t0 + Duration::from_millis(6600)).carrier, None);
+        assert_eq!(
+            table.tick(t0 + Duration::from_millis(6600)).sole_carrier(),
+            None
+        );
         let echo_back = t0 + Duration::from_millis(7200);
-        table.apply_event(DiscoveryEvent::SelfEcho { at: echo_back });
-        assert_eq!(table.tick(t0 + Duration::from_millis(10600)).carrier, None);
+        table.apply_event(DiscoveryEvent::SelfEcho {
+            interface: 0,
+            at: echo_back,
+        });
+        assert_eq!(
+            table.tick(t0 + Duration::from_millis(10600)).sole_carrier(),
+            None
+        );
 
         // А теперь несущая теряется по-настоящему — и это снова стоит двух тиков.
         let silent = echo_back + MCAST_ECHO_TIMEOUT + Duration::from_millis(100);
         assert_eq!(
-            table.tick(silent).carrier,
+            table.tick(silent).sole_carrier(),
             None,
             "подозрение пережило снятие — следующее молчание доложено с одного тика"
         );
         assert_eq!(
-            table.tick(silent + PEER_JOB_INTERVAL).carrier,
+            table.tick(silent + PEER_JOB_INTERVAL).sole_carrier(),
             Some(CarrierEvent::Lost)
         );
     }

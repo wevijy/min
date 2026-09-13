@@ -174,9 +174,20 @@ pub fn start(
     let unicast_recv_task = discovery.unicast_recv_task;
     let own: Vec<OwnInterface> = discovery.own;
     let sock = discovery.sock;
+    // `IFACE-AUTO-MULTI-REMAINDER` (4): a carrier phrase names the interface
+    // whose echo changed, not the whole adopted set. `label` contributes only
+    // the interfaces we do not listen on, as in `discovery::start`.
+    let carrier_labels: Vec<InterfaceLabel> = discovery
+        .adopted
+        .into_iter()
+        .map(|chosen| InterfaceLabel {
+            chosen,
+            others: label.others.clone(),
+        })
+        .collect();
 
     let coordinator_task = tokio::spawn(async move {
-        let mut table = PeerTable::with_default_timings();
+        let mut table = PeerTable::for_interfaces(carrier_labels.len());
         // `AUTOIFACE-PEER-TABLE-UNCAPPED`: сколько отказов уже названо вслух.
         // Доклад идёт на тике, а не на отказе: под флудом отказ приходит на
         // каждую датаграмму, и строка на отказ была бы вторым усилителем.
@@ -209,8 +220,10 @@ pub fn start(
                     // «наш multicast не ходит» было неотличимо от «соседей
                     // рядом нет» — а это ровно симптом `FT-net-1-discovery`,
                     // и лечится он в трёх случаях по-разному.
-                    if let Some(event) = outcome.carrier {
-                        let phrase = carrier_phrase(&label, event);
+                    // The table is sized by `carrier_labels` above, so every
+                    // reported position has its label.
+                    for (interface, event) in outcome.carrier {
+                        let phrase = carrier_phrase(&carrier_labels[interface], event);
                         match event {
                             CarrierEvent::Recovered => info!("{phrase}"),
                             CarrierEvent::NeverHeard | CarrierEvent::Lost => warn!("{phrase}"),

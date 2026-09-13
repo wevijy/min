@@ -34,6 +34,12 @@
 //!    hears nothing ⇒ the peer is kept alive through a dead interface (the
 //!    defect). `Disconnected`, then `Connected` with the live scope, frames
 //!    both ways ⇒ the peer moved to the interface that still hears it.
+//!    `IFACE-AUTO-MULTI-REMAINDER` (4) reads the same window's log: no carrier
+//!    loss, or one naming the live interface ⇒ the echo clock is still shared;
+//!    one loss naming the dead interface ⇒ per interface. An announce failure
+//!    warning without the dead interface's name, or more of them than one plus
+//!    one per `ANNOUNCE_SEND_WARN_INTERVAL` ⇒ not named / not rate limited
+//!    (measured before the limit: 165 in the window).
 //! 6. [`a_join_refused_on_one_interface_skips_it_and_serves_the_other`] —
 //!    `IFACE-AUTO-MULTI-REMAINDER` (3). The start fails ⇒ one interface's
 //!    join still takes the whole start down. It succeeds, the peer behind the
@@ -57,7 +63,9 @@ use std::time::Duration;
 
 use min_identity::ADDRESS_LEN;
 use min_packet::DataPacket;
-use min_transport::auto_iface::discovery::{build_socket, build_unicast_socket};
+use min_transport::auto_iface::discovery::{
+    build_socket, build_unicast_socket, ANNOUNCE_SEND_WARN_INTERVAL,
+};
 use min_transport::auto_iface::iface::InterfaceLabel;
 use min_transport::auto_iface::{
     compute_multicast_group, descope_link_local, if_nametoindex, peering_hash,
@@ -1023,6 +1031,10 @@ async fn data_scopes_within(
 /// to our address on the live interface, and the node sends one to the peer
 /// on the scope it currently knows. Both readings are printed before any
 /// assertion (`SHARED_L2 ...`), the defect's as much as the cure's.
+///
+/// The same window's log answers `IFACE-AUTO-MULTI-REMAINDER` (4): which
+/// interface lost its carrier, which one fails to announce, and how often that
+/// failure is said.
 #[test]
 fn on_a_shared_segment_a_dead_interface_hands_the_peer_to_the_live_one() {
     const NAME: &str = "on_a_shared_segment_a_dead_interface_hands_the_peer_to_the_live_one";
@@ -1126,18 +1138,35 @@ fn on_a_shared_segment_a_dead_interface_hands_the_peer_to_the_live_one() {
 
             let heard = peer.heard_within(Duration::from_secs(1)).await;
             let heard_out = |from: Ipv6Addr| heard.contains(&format!("HEARD_DATA {from} {TAG_OUT_AFTER}"));
-            let carrier_lost = warnings_since(logs_from, "потеряна").len();
-            let announce_failed = warnings_since(logs_from, "discovery announce send failed").len();
+            let logged_over = down_at.elapsed();
+            let carrier_lost = warnings_since(logs_from, "потеряна");
+            let carrier_lost_on_dead =
+                warnings_since(logs_from, &format!("на {} потеряна", dead.node_if)).len();
+            let announce_failed = warnings_since(logs_from, "discovery announce send failed");
+            let naming = |ifname: &str| {
+                announce_failed
+                    .iter()
+                    .filter(|line| line.contains(&format!("ifname={ifname} ")))
+                    .count()
+            };
             println!(
                 "SHARED_L2 dead={} live={} window={window:?} disconnected_after={disconnected_after:?} \
                  reconnected={reconnected:?} delivered_live={delivered_live} sends_ok={sends_ok} \
                  sends_err={sends_err} peer_heard_from_live={} peer_heard_from_dead={} \
-                 carrier_lost_warnings={carrier_lost} announce_send_failed_warnings={announce_failed}",
+                 carrier_lost_warnings={} carrier_lost_naming_dead={carrier_lost_on_dead} \
+                 announce_send_failed_warnings={} naming_dead={} naming_live={} logged_over={logged_over:?}",
                 dead.node_if,
                 live.node_if,
                 heard_out(live.node_addr),
                 heard_out(dead.node_addr),
+                carrier_lost.len(),
+                announce_failed.len(),
+                naming(dead.node_if),
+                naming(live.node_if),
             );
+            for line in carrier_lost.iter().chain(&announce_failed) {
+                println!("SHARED_L2_WARN {line}");
+            }
 
             let gone = disconnected_after.unwrap_or_else(|| {
                 panic!(
@@ -1170,6 +1199,30 @@ fn on_a_shared_segment_a_dead_interface_hands_the_peer_to_the_live_one() {
                 heard_out(live.node_addr),
                 "the peer heard nothing from our address on {}: {heard:?}",
                 live.node_if
+            );
+
+            // `IFACE-AUTO-MULTI-REMAINDER` (4). The dead interface's echo stops
+            // at the failure while the live one keeps echoing: exactly one loss,
+            // and it names the dead interface.
+            assert_eq!(
+                (carrier_lost.len(), carrier_lost_on_dead),
+                (1, 1),
+                "one carrier loss, naming {}: {carrier_lost:?}",
+                dead.node_if
+            );
+            // Every announce through the dead interface fails; the warning says
+            // where, and says it at most once plus once per interval.
+            let allowed =
+                1 + (logged_over.as_secs() / ANNOUNCE_SEND_WARN_INTERVAL.as_secs()) as usize;
+            assert!(
+                !announce_failed.is_empty() && naming(dead.node_if) == announce_failed.len(),
+                "announce failure warnings must exist and all name {}: {announce_failed:?}",
+                dead.node_if
+            );
+            assert!(
+                announce_failed.len() <= allowed,
+                "{} announce failure warnings over {logged_over:?}, at most {allowed} allowed",
+                announce_failed.len()
             );
         });
     });

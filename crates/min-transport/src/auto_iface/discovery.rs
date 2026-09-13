@@ -83,7 +83,14 @@ pub enum DiscoveryEvent {
     ///
     /// `at` — по той же причине, что у `PeerAlive`: [`super::peer_table`]
     /// сознательно без часов, чтобы тест мог проиграть окно детерминированно.
-    SelfEcho { at: Instant },
+    ///
+    /// `interface` — the echoing interface's position in
+    /// [`DiscoveryHandle::adopted`] (`IFACE-AUTO-MULTI-REMAINDER` (4)). With
+    /// one echo clock for all interfaces, a live interface's echo hid a dead
+    /// one: scene 5 of `tests/netns_two_ifaces.rs` logged no carrier loss while
+    /// an interface was down. A position, not an ifindex: the ifindex of an
+    /// interface changes under us (`IFACE-AUTO-CARRY-2b`), its place does not.
+    SelfEcho { interface: usize, at: Instant },
 }
 
 /// Our own live address and ifindex on ONE adopted interface —
@@ -278,17 +285,69 @@ pub(super) fn own_announce_token(group_id: &[u8], own_addr: Ipv6Addr) -> [u8; PE
     peering_hash(group_id, &descope_link_local(&own_addr.to_string()))
 }
 
+/// How often a failing announce may say so — `IFACE-AUTO-MULTI-REMAINDER` (4).
+///
+/// An interface that cannot send fails every announce: a WARN every
+/// [`super::group::ANNOUNCE_INTERVAL`] in production, and 165 lines in 33 s in
+/// scene 5 of `tests/netns_two_ifaces.rs` (200 ms announces), burying every
+/// other line of the log. The first failure is said at once, then at most one
+/// line per this interval, carrying the count of failures kept quiet since the
+/// previous line.
+pub const ANNOUNCE_SEND_WARN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Rate limit of one repeating warning: the first occurrence is said at once,
+/// then at most one per `interval`, with the count of the suppressed ones.
+///
+/// Clock-free, like [`super::peer_table`]: the caller passes `now`, so a test
+/// plays the window without waiting for it.
+#[derive(Debug)]
+struct WarnThrottle {
+    interval: Duration,
+    last_said: Option<Instant>,
+    suppressed: u64,
+}
+
+impl WarnThrottle {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last_said: None,
+            suppressed: 0,
+        }
+    }
+
+    /// Record one occurrence at `now`. `Some(n)` — say it now; `n` occurrences
+    /// were kept quiet since the previous line. `None` — keep quiet; it is
+    /// counted into the next line.
+    fn admit(&mut self, now: Instant) -> Option<u64> {
+        let due = self
+            .last_said
+            .is_none_or(|said| now.duration_since(said) >= self.interval);
+        if !due {
+            self.suppressed += 1;
+            return None;
+        }
+        self.last_said = Some(now);
+        Some(std::mem::take(&mut self.suppressed))
+    }
+}
+
 /// Loop: каждые `announce_interval` шлём peering_hash на multicast group.
+///
+/// `ifname` only names the interface in the failure warning: with several
+/// adopted interfaces a failure that does not say where is no diagnosis.
 async fn announce_loop(
     sock: Arc<UdpSocket>,
     dest: SocketAddrV6,
     group_id: Vec<u8>,
     own_addr: watch::Receiver<Ipv6Addr>,
     announce_interval: Duration,
+    ifname: String,
 ) {
     let mut ticker = tokio::time::interval(announce_interval);
     // Первый tick срабатывает мгновенно — это нам и нужно (быстро объявиться).
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut send_failures = WarnThrottle::new(ANNOUNCE_SEND_WARN_INTERVAL);
     loop {
         ticker.tick().await;
         // `borrow()` держит lock — считаем hash и отпускаем ДО await.
@@ -305,7 +364,14 @@ async fn announce_loop(
                 );
             }
             Err(e) => {
-                warn!(error=?e, "discovery announce send failed");
+                if let Some(suppressed) = send_failures.admit(Instant::now()) {
+                    warn!(
+                        ifname = %ifname,
+                        error = ?e,
+                        suppressed,
+                        "discovery announce send failed"
+                    );
+                }
             }
         }
     }
@@ -316,8 +382,9 @@ async fn announce_loop(
 enum Arrival {
     /// Not a neighbour on any adopted interface — dropped before anything else.
     Foreign,
-    /// Our own multicast, looped back on the interface it was sent from.
-    SelfEcho,
+    /// Our own multicast, looped back on the interface it was sent from — at
+    /// this position of the adopted set.
+    SelfEcho(usize),
     /// Our own address, but arriving on ANOTHER adopted interface: two of our
     /// interfaces share one L2 segment (Wi-Fi and Ethernet on the same LAN).
     /// Neither an echo (the carrier detector must not eat it) nor a peer (we
@@ -353,11 +420,11 @@ fn classify_arrival(
     }
     let mut on_our_segment = false;
     let mut own_address = false;
-    for (own_addr, own_ifindex) in own {
+    for (position, (own_addr, own_ifindex)) in own.into_iter().enumerate() {
         let arrived_here = scope_matches_interface(sender, scope_id, own_ifindex);
         if sender == own_addr {
             if arrived_here {
-                return Arrival::SelfEcho;
+                return Arrival::SelfEcho(position);
             }
             own_address = true;
         }
@@ -419,9 +486,12 @@ async fn recv_loop(
             }
             // Self-echo: ядро отдаёт нам обратно наш же multicast, потому что
             // IPV6_MULTICAST_LOOP=1.
-            Arrival::SelfEcho => {
+            Arrival::SelfEcho(interface) => {
                 let _ = tx
-                    .send(DiscoveryEvent::SelfEcho { at: Instant::now() })
+                    .send(DiscoveryEvent::SelfEcho {
+                        interface,
+                        at: Instant::now(),
+                    })
                     .await;
                 continue;
             }
@@ -483,6 +553,7 @@ fn spawn_mcast_leg(
         cfg.group_id.clone(),
         own_addr,
         cfg.announce_interval,
+        cfg.ifname.clone(),
     ));
     McastLeg { announce }
 }
@@ -745,6 +816,7 @@ mod tests {
             super::super::group::DEFAULT_GROUP_ID.to_vec(),
             rx,
             interval,
+            "lo".to_string(),
         ));
         (receiver, tx, task)
     }
@@ -1010,12 +1082,12 @@ mod tests {
 
         assert_eq!(
             classify_arrival("fe80::a".parse().unwrap(), 7, own.clone()),
-            Arrival::SelfEcho
+            Arrival::SelfEcho(0)
         );
         assert_eq!(
             classify_arrival("fe80::b".parse().unwrap(), 9, own.clone()),
-            Arrival::SelfEcho,
-            "the echo of the second interface is recognised too"
+            Arrival::SelfEcho(1),
+            "the echo of the second interface is recognised too, as ITS echo"
         );
         assert_eq!(
             classify_arrival("fe80::a".parse().unwrap(), 9, own.clone()),
@@ -1035,7 +1107,7 @@ mod tests {
         let own = own_set(&[("fe80::a", 7)]);
         assert_eq!(
             classify_arrival("fe80::a".parse().unwrap(), 7, own.clone()),
-            Arrival::SelfEcho
+            Arrival::SelfEcho(0)
         );
         assert_eq!(
             classify_arrival("fe80::2".parse().unwrap(), 7, own.clone()),
@@ -1090,9 +1162,48 @@ mod tests {
             .expect("self-echo обязан быть услышан")
             .expect("канал жив");
         assert!(
-            matches!(event, DiscoveryEvent::SelfEcho { .. }),
-            "получили {event:?}"
+            matches!(event, DiscoveryEvent::SelfEcho { interface: 1, .. }),
+            "the echo must name the second interface (`IFACE-AUTO-MULTI-REMAINDER` (4)): \
+             got {event:?}"
         );
         task.abort();
+    }
+
+    /// `IFACE-AUTO-MULTI-REMAINDER` (4): a failure repeated every announce is
+    /// said once, then at most once per interval, and the line after the quiet
+    /// stretch carries how many were kept quiet — none is lost from the count.
+    ///
+    /// Played at scene 5's cadence (a failure every 200 ms for 33 s), the
+    /// pre-limit shape said 165 lines there. Execution proof: the arm counts
+    /// every occurrence it fed and requires the said and the suppressed ones to
+    /// add up to it.
+    #[test]
+    fn a_repeating_warning_is_said_once_per_interval_with_the_suppressed_count() {
+        let interval = Duration::from_secs(30);
+        let failure_every = Duration::from_millis(200);
+        let start = Instant::now();
+        let mut throttle = WarnThrottle::new(interval);
+
+        let mut fed = 0u64;
+        let mut said = Vec::new();
+        for i in 0..165u32 {
+            let now = start + failure_every * i;
+            fed += 1;
+            if let Some(suppressed) = throttle.admit(now) {
+                said.push((now.duration_since(start), suppressed));
+            }
+        }
+
+        assert_eq!(
+            said,
+            vec![(Duration::ZERO, 0), (interval, 149)],
+            "first failure at once, the next one interval later with the quiet ones"
+        );
+        let counted: u64 = said.iter().map(|(_, suppressed)| suppressed + 1).sum();
+        assert_eq!(
+            counted + throttle.suppressed,
+            fed,
+            "said + suppressed must account for every occurrence fed"
+        );
     }
 }
