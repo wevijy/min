@@ -513,6 +513,8 @@ async fn wait_event<T>(
 /// Live control in the same group: an online post is exactly one row. Rows are
 /// counted per message text, so the control and the drained post cannot mask
 /// each other.
+// The `SCENE` line carries the measured counts for `--nocapture` runs.
+#[allow(clippy::print_stderr)]
 #[test]
 fn drained_group_post_with_an_accepted_member_is_one_history_row() {
     const ONLINE: &str = "online control post";
