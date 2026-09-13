@@ -546,3 +546,182 @@ pub(super) async fn on_secure_flush<T: Transport>(
         state.ratchet_registry = reg;
     }
 }
+
+/// `announce_tick`: rate-capped self-announce (and the propagation node's own announce).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn on_announce_tick<T: Transport>(
+    clock: Clock,
+    config: &Config,
+    identity_name: &str,
+    me: &Arc<PrivateIdentity>,
+    my_lxmf_dest: &Destination,
+    my_propagation_dest: &Option<Destination>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let raw = crate::handlers::announce_wire_observed(
+        &build_self_announce(me, &state.announce_app_data, my_lxmf_dest),
+        "self-tick",
+    );
+    let bytes = raw.len() as u64;
+    let now = clock.now();
+    if !state.announce_limiter.can_send(now, bytes) {
+        // `ANNOUNCE-CAP-HIT-NOT-COUNTED`: до этого срабатывание жило
+        // только в `warn!`, то есть в метриках механизма не было.
+        if let Some(sink) = &events_tx {
+            sink.note_announce_tx_capped();
+        }
+        tracing::warn!(
+            bytes_in_window = state.announce_limiter.bytes_in_window(now),
+            "announce rate-cap hit, skipping self-announce"
+        );
+    } else {
+        let n = transport.broadcast(raw).await;
+        if n > 0 {
+            state.announce_limiter.record_sent(now, bytes);
+            tracing::debug!(receivers = n, "self-announce broadcast");
+        } else {
+            tracing::trace!("self-announce: no peers connected");
+        }
+    }
+    // 2b-3d: propagation-нода также анонсит свой `lxmf.propagation`
+    // dest — иначе клиенты не узнают её destination-hash для
+    // `node_dest_hex`. Тот же rate-cap (state.announce_limiter общий).
+    // `PKT-F10d` G6: `app_data` тут — визитка УЗЛА, а не профиль
+    // пользователя (цена штампа, флаг работы, имя).
+    if let Some(prop_dest) = &my_propagation_dest {
+        let pn_app_data = propagation_app_data(&config.propagation, identity_name, clock);
+        let praw = crate::handlers::announce_wire_observed(
+            &build_self_announce(me, &pn_app_data, prop_dest),
+            "propagation-tick",
+        );
+        let pbytes = praw.len() as u64;
+        let pnow = clock.now();
+        if !state.announce_limiter.can_send(pnow, pbytes) {
+            if let Some(sink) = &events_tx {
+                sink.note_announce_tx_capped();
+            }
+            tracing::warn!("announce rate-cap hit, skipping propagation self-announce");
+        } else {
+            let pn = transport.broadcast(praw).await;
+            if pn > 0 {
+                state.announce_limiter.record_sent(pnow, pbytes);
+                tracing::debug!(receivers = pn, "propagation self-announce broadcast");
+            }
+        }
+    }
+}
+
+/// `kp_req_retry_tick`: retries kp_req for open invites and pulls missing PQ bundles of group
+/// members.
+pub(super) async fn on_kp_req_retry<T: Transport>(
+    clock: Clock,
+    me: &Arc<PrivateIdentity>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    // ANNOUNCE-A5: повтор kp_req по незакрытым
+    // приглашениям. Первое сообщение новому
+    // собеседнику заведомо не проверяется (он знает
+    // нас только по слим-визитке и сперва тянет наш
+    // бандл), поэтому одноразовый kp_req терял бы
+    // группу молча.
+    let now_ms = clock.unix_ms_i64();
+    let due = state
+        .group_registry
+        .pending_invites_due(now_ms, KP_REQ_RETRY_INTERVAL.as_millis() as i64);
+    let now_f64 = clock.unix_secs_f64();
+    for (peer_hash, group_id) in due {
+        let Some(entry) = state.path_table.get(&peer_hash) else {
+            continue;
+        };
+        let recipient_pub = entry.public_identity.clone();
+        // A5: без бандла адресата конверт не откроется —
+        // сперва подтяжка, kp_req уйдёт следующим тиком.
+        if !recipient_pub.is_pq_bound() {
+            if let PqReadiness::NeedsBundle(core_pub) =
+                pq_readiness(&peer_hash, &state.path_table, &state.store)
+            {
+                // Мы его приглашаем — значит будем ему писать.
+                let noted = note_prekey_intent(&state.store, peer_hash, PullIntent::ToSend);
+                initiate_bundle_pull(
+                    peer_hash,
+                    core_pub,
+                    PqBundleWant::Verify,
+                    noted,
+                    transport,
+                    &mut state.bundle_pulls,
+                    events_tx,
+                )
+                .await;
+            }
+            continue;
+        }
+        let signed_lxmf = min_lxmf::build_kp_request(me, peer_hash, now_f64);
+        send_opportunistic(
+            transport,
+            me,
+            peer_hash,
+            &recipient_pub,
+            &signed_lxmf,
+            &mut state.blocked_sends,
+            events_tx,
+            &mut state.store,
+            clock.unix_ms_i64(),
+            Some(&mut MetaResourcePush::new(
+                &state.ratchet_registry,
+                &state.link_registry,
+                &mut state.resource_links,
+            )),
+        )
+        .await;
+        tracing::debug!(
+            peer = %hex::encode(peer_hash),
+            group = %hex::encode(&group_id),
+            "A5: повтор kp_req по pending-invite"
+        );
+    }
+
+    // ANNOUNCE-A5: члены наших групп — это список
+    // тех, кому мы ОБЯЗАНЫ уметь написать
+    // оппортунистически (commit'ы, Welcome-relay,
+    // роли, блокировки), а после слима для этого
+    // нужен их PQ-бандл. Подтягиваем заранее и
+    // здесь же: иначе fan-out упирался бы в
+    // непривязанного соседа и молча пропускался, а
+    // повода подтянуть у нас бы не возникло —
+    // отправка сама себя отменяла бы.
+    // Список ограничен размером групп; подтяжка
+    // идемпотентна по пиру.
+    for cred in state.group_registry.all_other_member_credentials() {
+        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
+            state.path_table.destinations().find_map(|(d, entry)| {
+                (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
+                    .then(|| (*d, entry.public_identity.clone()))
+            });
+        let Some((dest_hash, member_pub)) = resolved else {
+            continue;
+        };
+        if member_pub.is_pq_bound() {
+            continue;
+        }
+        if let PqReadiness::NeedsBundle(core_pub) =
+            pq_readiness(&dest_hash, &state.path_table, &state.store)
+        {
+            // Fan-out member_block — наше исходящее.
+            let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
+            initiate_bundle_pull(
+                dest_hash,
+                core_pub,
+                PqBundleWant::Verify,
+                noted,
+                transport,
+                &mut state.bundle_pulls,
+                events_tx,
+            )
+            .await;
+        }
+    }
+}
