@@ -22,14 +22,16 @@
 //! Отсутствующий прибор здесь ПАДАЕТ, а не пропускается — тот же довод, что в
 //! `netns_ifindex.rs`: тихий `return` читается как покрытие, которого нет.
 
-use std::net::Ipv6Addr;
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::process::Command;
 use std::time::Duration;
 
+use min_transport::auto_iface::discovery::{start_mcast_leg, start_shared_reverse, OwnIdentities};
 use min_transport::auto_iface::iface::InterfaceLabel;
 use min_transport::auto_iface::{
-    compute_multicast_group, start_discovery, DiscoveryConfig, DiscoveryEvent,
-    MulticastAddressType, MulticastScope, DEFAULT_GROUP_ID,
+    compute_multicast_group, descope_link_local, peering_hash, start_discovery,
+    unicast_discovery_port, DiscoveryConfig, DiscoveryEvent, MulticastAddressType, MulticastScope,
+    DEFAULT_GROUP_ID, PEERING_HASH_LEN,
 };
 
 /// Стоит у ребёнка, запущенного внутри namespace'а.

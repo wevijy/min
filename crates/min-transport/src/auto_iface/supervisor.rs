@@ -19,11 +19,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use super::discovery::{own_announce_token, DiscoveryHandle};
+use super::discovery::{own_announce_token, DiscoveryEvent, DiscoveryHandle, OwnIdentities};
 use super::group::{unicast_discovery_port, MAX_PEERS, PEERING_HASH_LEN, PEER_JOB_INTERVAL};
 use super::iface::InterfaceLabel;
 use super::peer_table::{CarrierEvent, PeerEvent, PeerTable};
@@ -226,6 +226,158 @@ pub fn start(
     }
 }
 
+/// Как [`send_reverse_announces`], но токен считаем ПО ЦЕЛИ —
+/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: на N интерфейсах свой адрес не один, у
+/// каждого принятого интерфейса свой, и цель со `scope_id` интерфейса A
+/// обязана нести токен АДРЕСА интерфейса A, а не одного адреса, зафиксированного
+/// при старте.
+///
+/// Не переиспользует [`send_reverse_announces`] (тело почти то же) — та
+/// функция и её тесты остаются нетронутым путём одного интерфейса, см.
+/// [`start_shared`].
+async fn send_reverse_announces_multi(
+    sock: &UdpSocket,
+    targets: &[(Ipv6Addr, u32)],
+    group_id: &[u8],
+    own_identities: &[(Ipv6Addr, u32)],
+    discovery_port: u16,
+) -> Vec<Ipv6Addr> {
+    let mut sent = Vec::new();
+
+    for &(peer_addr, scope_id) in targets {
+        let Some(dest) = reverse_dest(peer_addr, scope_id, discovery_port) else {
+            warn!(
+                discovery_port,
+                "реверс-анонс невозможен: порта discovery_port+1 не существует"
+            );
+            return sent;
+        };
+        // Ifindex цели обязан совпасть с ifindex ОДНОГО из принятых
+        // интерфейсов — не найти такой можно только гонкой с пересборкой
+        // сокета при смене ifindex (`rebuild_mcast_leg_on_ifindex_change`):
+        // цель услышана на старом индексе, `own_identities` уже несёт новый.
+        // Пропускаем ОДНУ цель, а не всё плечо — на следующем тике сойдётся.
+        let Some(&(own_addr, _)) = own_identities
+            .iter()
+            .find(|(_, ifindex)| *ifindex == scope_id)
+        else {
+            warn!(
+                %peer_addr,
+                scope_id,
+                "реверс-анонс невозможен: не знаем своего адреса на интерфейсе с этим ifindex"
+            );
+            continue;
+        };
+        let hash = own_announce_token(group_id, own_addr);
+        match sock.send_to(&hash, dest).await {
+            Ok(n) if n == PEERING_HASH_LEN => {
+                debug!(%peer_addr, port = dest.port(), "reverse announce sent");
+                sent.push(peer_addr);
+            }
+            Ok(n) => warn!(sent = n, "short send on reverse announce"),
+            Err(e) => warn!(error=?e, %peer_addr, "reverse announce send failed"),
+        }
+    }
+    sent
+}
+
+/// Запустить supervisor поверх N discovery-плеч и одного общего реверс-приёма
+/// — `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
+///
+/// `events` — уже СЛИТЫЙ поток: N плеч discovery + общий реверс форвардятся в
+/// один канал в `mod.rs` (там же, где они собираются из `Vec<DiscoveryConfig>`)
+/// — здесь, как и в [`start`], координатор читает ровно один канал.
+///
+/// **Раскрытый компромисс.** [`PeerTable`] — ОДНА на все N плеч, и её
+/// carrier-детектор (`SelfEcho` → [`CarrierEvent`]) видит их слитыми: пока
+/// эхо приходит хотя бы с одного интерфейса, `Lost`/`NeverHeard` не
+/// сработает, даже если конкретный интерфейс оглох. `label.chosen` — поэтому
+/// список всех принятых имён, а не одно: фраза про несущую относится ко всем
+/// сразу, и другого разрешения у неё сегодня нет. Разделить carrier-состояние
+/// по интерфейсам — отдельная строка бэклога, не часть этой задачи (`PeerTable`
+/// формата "один пир — одно состояние" под это не рассчитан).
+pub fn start_shared(
+    mut events: mpsc::Receiver<DiscoveryEvent>,
+    reverse_sock: Arc<UdpSocket>,
+    own_identities: watch::Receiver<OwnIdentities>,
+    group_id: Vec<u8>,
+    discovery_port: u16,
+    label: Arc<InterfaceLabel>,
+) -> (mpsc::Receiver<PeerEvent>, JoinHandle<()>) {
+    let (peer_tx, peer_rx) = mpsc::channel::<PeerEvent>(64);
+
+    let coordinator_task = tokio::spawn(async move {
+        let mut table = PeerTable::with_default_timings();
+        let mut rejections_reported: u64 = 0;
+        let mut peer_jobs = tokio::time::interval(PEER_JOB_INTERVAL);
+        peer_jobs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        info!("auto_iface supervisor started (общий, N интерфейсов)");
+
+        loop {
+            tokio::select! {
+                maybe_event = events.recv() => {
+                    let Some(event) = maybe_event else {
+                        warn!("discovery channel closed, supervisor exiting");
+                        return;
+                    };
+                    if let Some(peer_event) = table.apply_event(event) {
+                        if peer_tx.send(peer_event).await.is_err() {
+                            debug!("peer_events receiver dropped, supervisor exiting");
+                            return;
+                        }
+                    }
+                }
+                _ = peer_jobs.tick() => {
+                    let now = Instant::now();
+                    let outcome = table.tick(now);
+
+                    if let Some(event) = outcome.carrier {
+                        let phrase = carrier_phrase(&label, event);
+                        match event {
+                            CarrierEvent::Recovered => info!("{phrase}"),
+                            CarrierEvent::NeverHeard | CarrierEvent::Lost => warn!("{phrase}"),
+                        }
+                    }
+
+                    let rejected_now = table.rejected();
+                    if rejected_now > rejections_reported {
+                        warn!(
+                            since_last_tick = rejected_now - rejections_reported,
+                            total = rejected_now,
+                            cap = MAX_PEERS,
+                            "auto_iface: таблица пиров заполнена, новые соседи отвергаются — \
+                             либо в сегменте больше узлов, чем потолок, либо кто-то называет \
+                             новые адреса источника"
+                        );
+                        rejections_reported = rejected_now;
+                    }
+
+                    for addr in outcome.disconnected {
+                        let _ = peer_tx.send(PeerEvent::Disconnected(addr)).await;
+                    }
+
+                    // `borrow()` держит lock — снимаем значение ДО await.
+                    let identities = own_identities.borrow().clone();
+                    let delivered = send_reverse_announces_multi(
+                        &reverse_sock,
+                        &outcome.reverse_targets,
+                        &group_id,
+                        &identities,
+                        discovery_port,
+                    )
+                    .await;
+                    for peer_addr in delivered {
+                        table.mark_reverse_sent(peer_addr, Instant::now());
+                    }
+                }
+            }
+        }
+    });
+
+    (peer_rx, coordinator_task)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -382,6 +534,89 @@ mod tests {
             panic!("реверс обязан быть v6: {dest:?}")
         };
         assert_eq!(v6.scope_id(), 3, "link-local без scope_id никуда не уедет");
+    }
+
+    /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: у двух интерфейсов свои link-local
+    /// адреса, и цель, услышанная на интерфейсе A, обязана получить токен
+    /// АДРЕСА A — перепутать с адресом B значит слать заведомо невалидный для
+    /// приёмной стороны кадр (та сверяет hash с адресом ОТПРАВИТЕЛЯ датаграммы,
+    /// а не с содержимым).
+    #[tokio::test]
+    async fn a_multi_reverse_announce_uses_the_own_address_of_the_targets_own_interface() {
+        let listener = UdpSocket::bind("[::1]:0").await.expect("bind listener");
+        let port = listener.local_addr().unwrap().port();
+        let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
+        let discovery_port = port - 1;
+
+        let addr_a: Ipv6Addr = "fe80::a".parse().unwrap();
+        let addr_b: Ipv6Addr = "fe80::b".parse().unwrap();
+        let own_identities = [(addr_a, 7u32), (addr_b, 9u32)];
+        let targets = [(Ipv6Addr::LOCALHOST, 7u32), (Ipv6Addr::LOCALHOST, 9u32)];
+
+        let delivered = send_reverse_announces_multi(
+            &sender,
+            &targets,
+            DEFAULT_GROUP_ID,
+            &own_identities,
+            discovery_port,
+        )
+        .await;
+        assert_eq!(
+            delivered,
+            vec![Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST],
+            "заготовка: обе отправки обязаны удаться"
+        );
+
+        let mut got = std::collections::HashSet::new();
+        for _ in 0..2 {
+            let mut buf = [0u8; PEERING_HASH_LEN];
+            let (n, _) = tokio::time::timeout(Duration::from_secs(2), listener.recv_from(&mut buf))
+                .await
+                .expect("реверс не пришёл")
+                .expect("recv");
+            assert_eq!(n, PEERING_HASH_LEN);
+            got.insert(buf);
+        }
+
+        let mut expected = std::collections::HashSet::new();
+        expected.insert(own_announce_token(DEFAULT_GROUP_ID, addr_a));
+        expected.insert(own_announce_token(DEFAULT_GROUP_ID, addr_b));
+        assert_eq!(
+            got, expected,
+            "каждая цель обязана нести токен адреса СВОЕГО интерфейса, а не чужого"
+        );
+    }
+
+    /// Гонка с пересборкой сокета (`rebuild_mcast_leg_on_ifindex_change`):
+    /// цель услышана на ifindex, которого уже нет в `own_identities`. Эта
+    /// ОДНА цель пропускается — не паника, не отправка с произвольным адресом.
+    #[tokio::test]
+    async fn a_multi_reverse_announce_skips_a_target_on_an_unknown_ifindex() {
+        let listener = UdpSocket::bind("[::1]:0").await.expect("bind listener");
+        let port = listener.local_addr().unwrap().port();
+        let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
+        let discovery_port = port - 1;
+
+        let own_identities = [("fe80::a".parse::<Ipv6Addr>().unwrap(), 7u32)];
+        let targets = [(Ipv6Addr::LOCALHOST, 42u32)];
+
+        let delivered = send_reverse_announces_multi(
+            &sender,
+            &targets,
+            DEFAULT_GROUP_ID,
+            &own_identities,
+            discovery_port,
+        )
+        .await;
+        assert!(
+            delivered.is_empty(),
+            "цель с неизвестным ifindex обязана быть пропущена: {delivered:?}"
+        );
+
+        let mut buf = [0u8; PEERING_HASH_LEN];
+        let idle =
+            tokio::time::timeout(Duration::from_millis(300), listener.recv_from(&mut buf)).await;
+        assert!(idle.is_err(), "ничего не должно было уйти: {idle:?}");
     }
 
     /// Токен реверса зависит от НАШЕГО адреса и ни от чего больше.

@@ -76,6 +76,12 @@ pub enum DiscoveryEvent {
     SelfEcho { at: Instant },
 }
 
+/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: наш собственный (адрес, ifindex) на
+/// КАЖДОМ принятом интерфейсе. Общему реверс-приёму ([`shared_reverse_recv_loop`])
+/// нужно множество — self-echo и scope-фильтр раньше сверялись с одним
+/// значением, потому что интерфейс был один.
+pub type OwnIdentities = Vec<(Ipv6Addr, u32)>;
+
 /// Handle вокруг запущенного discovery: rx-канал событий + join-handles на background задачи.
 /// `sock` экспонирован чтобы supervisor мог слать unicast реверс-announce'ы через тот же сокет.
 pub struct DiscoveryHandle {
@@ -94,6 +100,26 @@ pub struct DiscoveryHandle {
     /// `discovery_port + 1`. Без него реверсы эталона не слышны: он шлёт их
     /// только туда (`AutoInterface.py:482`).
     pub unicast_recv_task: JoinHandle<()>,
+}
+
+/// Handle на ОДНО multicast-плечо discovery — `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
+///
+/// Как [`DiscoveryHandle`], но без unicast-реверса: у N принятых интерфейсов
+/// он один общий, и живёт отдельно (см. [`start_shared_reverse`]) — доказано
+/// безопасным по-другому: multicast SO_REUSEPORT доставляет КАЖДОМУ члену
+/// группы (netns-сцена `two_discovery_legs_hold_group_membership_on_both_ifindexes`),
+/// а unicast SO_REUSEPORT хэширует на ОДНОГО (`DATA-TEST-UDP-SEGMENT-FLAKE-CAUSE-UNKNOWN`)
+/// — поэтому mcast-плечи остаются N независимыми, а реверс-приём нет.
+pub struct McastLegHandle {
+    pub sock: Arc<UdpSocket>,
+    pub own_addr: watch::Receiver<Ipv6Addr>,
+    /// В отличие от [`DiscoveryHandle`] экспонирован явно: агрегатору в
+    /// `mod.rs` он нужен, чтобы собрать [`OwnIdentities`] для общего
+    /// реверс-приёма — там `own_ifindex` не внутренняя деталь одного плеча, а
+    /// вход в состояние, разделяемое между N плечами.
+    pub own_ifindex: watch::Receiver<u32>,
+    pub mcast_leg_task: JoinHandle<()>,
+    pub address_task: JoinHandle<()>,
 }
 
 /// `libc::if_nametoindex(3)` wrapper. Нужен потому что IPv6 multicast join работает
@@ -474,6 +500,172 @@ pub fn start(cfg: DiscoveryConfig, label: Arc<InterfaceLabel>) -> io::Result<Dis
     })
 }
 
+/// Запустить ОДНО multicast-плечо discovery — `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
+///
+/// mcast-часть [`start`], вынесенная для случая N принятых интерфейсов: без
+/// unicast-сокета реверса (тот один общий на все плечи, см.
+/// [`start_shared_reverse`]) и без собственного канала событий — `tx` даёт
+/// вызывающий, и это КАНАЛ, ОБЩИЙ на все N плеч (мод. `mod.rs` заводит один
+/// `mpsc::channel`, клонирует `Sender` на каждое плечо). Так каждое плечо
+/// шлёт события напрямую в общую точку, и отдельный слой
+/// задач-пересыльщиков не нужен вовсе.
+///
+/// [`start`] этот код не переиспользует и не трогает: его тело уже проверено
+/// сценами `netns_two_ifaces.rs` и
+/// `start_listens_for_reverse_announces_on_the_unicast_port` — параметризовать
+/// его под общий/раздельный реверс значило бы рисковать уже проверенным
+/// путём ради кода, которым в проде теперь никто не пользуется (единственный
+/// вызывающий — этот файл, тесты `start` по-прежнему нужны как sanity-сцена
+/// на одном интерфейсе).
+pub fn start_mcast_leg(
+    cfg: DiscoveryConfig,
+    label: Arc<InterfaceLabel>,
+    tx: mpsc::Sender<DiscoveryEvent>,
+) -> io::Result<McastLegHandle> {
+    let sock = Arc::new(build_socket(&cfg)?);
+    info!(
+        ifname = %cfg.ifname,
+        ifindex = cfg.ifindex,
+        mcast = %cfg.mcast_addr,
+        own_addr = %cfg.own_link_local,
+        "discovery mcast leg started"
+    );
+
+    let (own_addr, own_ifindex, address_task) = spawn_address_refresh(
+        cfg.ifname.clone(),
+        cfg.own_link_local,
+        cfg.ifindex,
+        PEER_JOB_INTERVAL,
+        label,
+    );
+
+    let leg = spawn_mcast_leg(
+        Arc::clone(&sock),
+        &cfg,
+        own_addr.clone(),
+        own_ifindex.clone(),
+        tx.clone(),
+    );
+    let mcast_leg_task = tokio::spawn(rebuild_mcast_leg_on_ifindex_change(
+        cfg.clone(),
+        own_ifindex.clone(),
+        own_addr.clone(),
+        tx,
+        leg,
+    ));
+
+    Ok(McastLegHandle {
+        sock,
+        own_addr,
+        own_ifindex,
+        mcast_leg_task,
+        address_task,
+    })
+}
+
+/// Как [`recv_loop`], но приёмное плечо ОБЩЕЕ на N интерфейсов —
+/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
+///
+/// Разница ровно в одном: self-echo и scope-фильтр сверяются с МНОЖЕСТВОМ
+/// `(адрес, ifindex)` — по паре на каждый принятый интерфейс, — а не с одним
+/// значением. Group-hash-валидация и разбор пакета не меняются: они уже были
+/// свойством отправителя, а не получателя, и множество получателя на них не
+/// влияет.
+///
+/// Не переиспользует [`recv_loop`] (тело продублировано) — по той же причине,
+/// что и [`start_mcast_leg`]: `recv_loop` уже покрыт тестами на одном
+/// значении, параметризовать его под множество — риск для уже проверенного
+/// одноинтерфейсного пути ради кода, специфичного для N-интерфейсного.
+pub(super) async fn shared_reverse_recv_loop(
+    sock: Arc<UdpSocket>,
+    group_id: Vec<u8>,
+    own_identities: watch::Receiver<OwnIdentities>,
+    tx: mpsc::Sender<DiscoveryEvent>,
+) {
+    let mut buf = [0u8; 128];
+    loop {
+        let (n, src) = match sock.recv_from(&mut buf).await {
+            Ok(x) => x,
+            Err(e) => {
+                warn!(error=?e, "shared reverse recv failed");
+                continue;
+            }
+        };
+
+        let SocketAddr::V6(src_v6) = src else {
+            continue; // не v6 — игнорим
+        };
+
+        let sender_addr = *src_v6.ip();
+        let scope_id = src_v6.scope_id();
+        // Клонируем ЗНАЧЕНИЕ и сразу отпускаем `Ref` — тем же приёмом, что
+        // `announce_loop` берёт `*own_addr.borrow()` до await: держать guard
+        // watch-канала через `.await` ниже нельзя.
+        let identities = own_identities.borrow().clone();
+
+        if !is_link_neighbour_source(sender_addr)
+            || !identities
+                .iter()
+                .any(|(_, ifindex)| scope_matches_interface(sender_addr, scope_id, *ifindex))
+        {
+            trace!(
+                %sender_addr,
+                scope_id,
+                "drop: источник не сосед ни по одному из наших интерфейсов"
+            );
+            continue;
+        }
+
+        if identities.iter().any(|(addr, _)| *addr == sender_addr) {
+            let _ = tx
+                .send(DiscoveryEvent::SelfEcho { at: Instant::now() })
+                .await;
+            continue;
+        }
+
+        if n != PEERING_HASH_LEN {
+            trace!(received = n, expected = PEERING_HASH_LEN, %sender_addr, "drop: wrong size");
+            continue;
+        }
+
+        let addr_str = descope_link_local(&sender_addr.to_string());
+        let expected = peering_hash(&group_id, &addr_str);
+        if buf[..PEERING_HASH_LEN] != expected[..] {
+            trace!(%sender_addr, "drop: peering hash mismatch");
+            continue;
+        }
+
+        debug!(%sender_addr, scope_id, "shared reverse: peer alive");
+        let _ = tx
+            .send(DiscoveryEvent::PeerAlive {
+                addr: sender_addr,
+                scope_id,
+                at: Instant::now(),
+            })
+            .await;
+    }
+}
+
+/// Поднять общий unicast-сокет реверс-анонсов и приём на нём —
+/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`. Один экземпляр на ВСЕ принятые
+/// интерфейсы; `sock` возвращается отдельно, потому что supervisor'у он нужен
+/// и для отправки реверсов (та же схема, что [`DiscoveryHandle::sock`]).
+pub fn start_shared_reverse(
+    discovery_port: u16,
+    group_id: Vec<u8>,
+    own_identities: watch::Receiver<OwnIdentities>,
+    tx: mpsc::Sender<DiscoveryEvent>,
+) -> io::Result<(Arc<UdpSocket>, JoinHandle<()>)> {
+    let sock = Arc::new(build_unicast_socket(discovery_port)?);
+    let recv_task = tokio::spawn(shared_reverse_recv_loop(
+        Arc::clone(&sock),
+        group_id,
+        own_identities,
+        tx,
+    ));
+    Ok((sock, recv_task))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,6 +914,97 @@ mod tests {
         assert!(
             outcome.is_err(),
             "токен адреса получателя обязан отбрасываться, получили {outcome:?}"
+        );
+        task.abort();
+    }
+
+    /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: то же, что и
+    /// [`a_peering_token_is_accepted_only_when_it_names_its_own_sender`], но
+    /// для ОБЩЕГО приёма — валидация hash'а от `OwnIdentities` не зависит, и
+    /// это обязано остаться так при множестве из нескольких записей, а не
+    /// только при одной.
+    #[tokio::test]
+    async fn shared_reverse_accepts_a_token_that_names_its_own_sender() {
+        let listener = Arc::new(UdpSocket::bind("[::1]:0").await.expect("bind listener"));
+        let port = listener.local_addr().unwrap().port();
+        let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
+        let dest = format!("[::1]:{port}");
+
+        // Множество из ДВУХ записей — ни одна не совпадает с loopback-адресом
+        // по значению, но и не обязана: `scope_matches_interface` пропускает
+        // не-link-local источник независимо от ifindex (см. `group.rs`), а
+        // self-echo здесь не при чём — сверяем hash, а не адрес.
+        let identities: OwnIdentities = vec![
+            ("fe80::dead".parse().unwrap(), 7),
+            ("fe80::beef".parse().unwrap(), 9),
+        ];
+        let (_id_tx, id_rx) = watch::channel(identities);
+        let (tx, mut rx) = mpsc::channel(4);
+        let group_id = super::super::group::DEFAULT_GROUP_ID.to_vec();
+        let task = tokio::spawn(shared_reverse_recv_loop(listener, group_id, id_rx, tx));
+
+        let loopback: Ipv6Addr = "::1".parse().unwrap();
+        let mine = own_announce_token(super::super::group::DEFAULT_GROUP_ID, loopback);
+        sender.send_to(&mine, &dest).await.expect("send own token");
+        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("токен собственного адреса обязан приниматься")
+            .expect("канал жив");
+        assert!(
+            matches!(event, DiscoveryEvent::PeerAlive { addr, .. } if addr == loopback),
+            "получили {event:?}"
+        );
+
+        let theirs = own_announce_token(
+            super::super::group::DEFAULT_GROUP_ID,
+            "fe80::2".parse().unwrap(),
+        );
+        sender
+            .send_to(&theirs, &dest)
+            .await
+            .expect("send peer token");
+        let outcome = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await;
+        assert!(
+            outcome.is_err(),
+            "токен адреса получателя обязан отбрасываться, получили {outcome:?}"
+        );
+        task.abort();
+    }
+
+    /// Self-echo на ОБЩЕМ приёме срабатывает по МНОЖЕСТВУ адресов — не
+    /// только по единственному, как у [`recv_loop`]. Без этого второе плечо
+    /// слышало бы своё собственное эхо как чужого пира.
+    #[tokio::test]
+    async fn shared_reverse_recognizes_self_echo_from_any_identity_in_the_set() {
+        let listener = Arc::new(UdpSocket::bind("[::1]:0").await.expect("bind listener"));
+        let port = listener.local_addr().unwrap().port();
+        let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
+        let dest = format!("[::1]:{port}");
+
+        // Loopback дважды: под разными именами он один и тот же адрес, но
+        // множество из двух записей проверяет, что поиск не тормозит на
+        // первом элементе, вернувшем `false`.
+        let identities: OwnIdentities = vec![
+            ("fe80::dead".parse().unwrap(), 7),
+            ("::1".parse().unwrap(), 0),
+        ];
+        let (_id_tx, id_rx) = watch::channel(identities);
+        let (tx, mut rx) = mpsc::channel(4);
+        let group_id = super::super::group::DEFAULT_GROUP_ID.to_vec();
+        let task = tokio::spawn(shared_reverse_recv_loop(listener, group_id, id_rx, tx));
+
+        // Длина не важна: self-echo проверяется раньше проверки размера.
+        sender
+            .send_to(b"any bytes, self-echo is checked before size", &dest)
+            .await
+            .expect("send self echo");
+        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("self-echo обязан быть услышан")
+            .expect("канал жив");
+        assert!(
+            matches!(event, DiscoveryEvent::SelfEcho { .. }),
+            "получили {event:?}"
         );
         task.abort();
     }

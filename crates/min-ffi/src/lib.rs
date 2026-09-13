@@ -3943,7 +3943,12 @@ impl NodeApi {
             let ifac = config
                 .resolve_ifac()
                 .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
-            let handle = start_auto_interface(cfg, ifac)
+            // `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: `start_auto_interface` берёт
+            // `Vec<DiscoveryConfig>`, но `device` здесь ВСЕГДА явный (см. guard
+            // выше) — авто-детект всех пригодных, в отличие от `run_auto`
+            // (min-cli), в этот путь не входит: FFI-вызывающий (Android UI)
+            // сам называет интерфейс, и один явный `cfg` остаётся одним.
+            let handle = start_auto_interface(vec![cfg], ifac)
                 .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
             ifaces.push(Iface::Auto(handle));
         }

@@ -120,6 +120,23 @@ pub fn select_auto_interface(candidates: &[IfaceCandidate]) -> Option<&IfaceCand
         })
 }
 
+/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: как [`select_auto_interface`], но берёт
+/// ВСЕ пригодные, а не одного лучшего.
+///
+/// Эталон (`AutoInterface.py:215-250`) адаптирует каждый интерфейс с
+/// link-local сразу, а не выбирает один. Ранжирование здесь не для отбора
+/// (кандидатов берут всех) — только чтобы порядок в возвращённом списке (и в
+/// логе, который его печатает) был детерминирован между запусками.
+pub fn select_all_auto_interfaces(candidates: &[IfaceCandidate]) -> Vec<&IfaceCandidate> {
+    let mut out: Vec<&IfaceCandidate> = candidates.iter().filter(|c| is_suitable(c)).collect();
+    out.sort_by(|a, b| {
+        iface_rank(&a.name)
+            .cmp(&iface_rank(&b.name))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
 /// Собрать кандидатов из системы: интерфейсы, у которых есть link-local IPv6.
 pub fn list_iface_candidates() -> io::Result<Vec<IfaceCandidate>> {
     let mut out: Vec<IfaceCandidate> = Vec::new();
@@ -180,6 +197,34 @@ pub fn find_auto_interface() -> io::Result<(String, Ipv6Addr, u32)> {
             ),
         )),
     }
+}
+
+/// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: собрать ВСЕ интерфейсы, пригодные для
+/// AutoInterface, а не только лучший — зеркало [`find_auto_interface`] над
+/// [`select_all_auto_interfaces`] вместо [`select_auto_interface`].
+pub fn find_all_auto_interfaces() -> io::Result<Vec<(String, Ipv6Addr, u32)>> {
+    let candidates = list_iface_candidates()?;
+    let seen: Vec<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
+    let chosen = select_all_auto_interfaces(&candidates);
+    if chosen.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "нет интерфейса, пригодного для AutoInterface: из {:?} ни один не \
+                 подошёл (нужен up, не loopback, не точка-точка, с link-local IPv6)",
+                seen
+            ),
+        ));
+    }
+    info!(
+        chosen = ?chosen.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        candidates = ?seen,
+        "AutoInterface: интерфейсы приняты автоматически (все пригодные)"
+    );
+    Ok(chosen
+        .into_iter()
+        .map(|c| (c.name.clone(), c.addr, c.index))
+        .collect())
 }
 
 /// `IFACE-AUTO-LIMITS` п.3: что случилось с нашим собственным link-local
@@ -784,6 +829,48 @@ mod tests {
             select_auto_interface(&bridges).map(|c| c.name.as_str()),
             Some("br-1a2b")
         );
+    }
+
+    /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: `select_all_auto_interfaces` берёт
+    /// КАЖДЫЙ пригодный, а не одного лучшего — и в том же детерминированном
+    /// порядке, что и одиночный выбор (ранг, потом имя).
+    #[test]
+    fn select_all_takes_every_suitable_interface_in_deterministic_order() {
+        let mut lo = cand("lo");
+        lo.is_loopback = true;
+        let mut vpn = cand("amn0");
+        vpn.is_p2p = true;
+        let backward = vec![cand("eth0"), lo.clone(), cand("wlan0"), vpn.clone()];
+
+        let chosen: Vec<&str> = select_all_auto_interfaces(&backward)
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(
+            chosen,
+            vec!["wlan0", "eth0"],
+            "оба пригодных взяты, порядок — ранг, потом имя, а не порядок ввода"
+        );
+
+        // Контрольная рука: непригодные (`lo`, p2p-туннель) не попадают ни при
+        // каком порядке ввода.
+        let forward = vec![vpn, cand("wlan0"), lo, cand("eth0")];
+        let chosen_forward: Vec<&str> = select_all_auto_interfaces(&forward)
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(chosen_forward, vec!["wlan0", "eth0"]);
+    }
+
+    /// Пустой список кандидатов — пустой результат, не паника и не первый
+    /// попавшийся: `select_all_auto_interfaces` не имеет любимчика на замену
+    /// `min_by`, ему просто нечего фильтровать.
+    #[test]
+    fn select_all_is_empty_when_nothing_is_suitable() {
+        let mut lo = cand("lo");
+        lo.is_loopback = true;
+        assert!(select_all_auto_interfaces(&[lo]).is_empty());
+        assert!(select_all_auto_interfaces(&[]).is_empty());
     }
 
     /// Список пропускаемых имён — префиксами, а не поимённо: у эталона

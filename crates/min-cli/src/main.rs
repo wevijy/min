@@ -15,6 +15,7 @@
 
 use min_identity::ADDRESS_LEN;
 use std::io::IsTerminal;
+use std::net::Ipv6Addr;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -653,8 +654,9 @@ async fn run_auto(
     seconds: u64,
     app_cfg: Config,
 ) -> Result<()> {
-    use min_transport::auto_iface::iface::find_auto_interface;
-    use min_transport::auto_iface::{discovery_config_for, find_link_local, start_auto_interface};
+    use min_transport::auto_iface::{
+        discovery_config_for, find_all_auto_interfaces, find_link_local, start_auto_interface,
+    };
 
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
@@ -666,44 +668,44 @@ async fn run_auto(
     let store_p = store_path(&identity_name)?;
     let store = min_node::node::open_store(&store_p)?;
 
-    // `IFACE-AUTO-LIMITS` п.2: имя интерфейса больше не обязано приходить от
-    // человека. Явный `--device` остаётся и имеет приоритет — это эквивалент
-    // `allowed_interfaces` эталона.
-    let (device, own_addr, ifindex) = match device {
+    // `IFACE-AUTO-LIMITS` п.2 / `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: имя
+    // интерфейса больше не обязано приходить от человека, а без явного имени
+    // адаптируются ВСЕ пригодные, а не один. Явный `--device` остаётся и
+    // имеет приоритет — это эквивалент `allowed_interfaces` эталона, только
+    // сужающий список ровно до одного имени.
+    let adopted: Vec<(String, Ipv6Addr, u32)> = match device {
         Some(name) => {
             let (addr, idx) = find_link_local(&name)
                 .with_context(|| format!("find link-local IPv6 on {name}"))?;
-            (name, addr, idx)
+            vec![(name, addr, idx)]
         }
-        None => find_auto_interface().context("подобрать интерфейс для AutoInterface")?,
+        None => find_all_auto_interfaces().context("подобрать интерфейсы для AutoInterface")?,
     };
 
     // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: группа из `[auto_iface]`, а не
     // из публичной константы RNS. Не задана — провод прежний.
-    let cfg = discovery_config_for(
-        &app_cfg.auto_iface_group_id(),
-        device.clone(),
-        ifindex,
-        own_addr,
-    );
+    let group_id = app_cfg.auto_iface_group_id();
+    let cfgs: Vec<_> = adopted
+        .iter()
+        .map(|(name, addr, idx)| discovery_config_for(&group_id, name.clone(), *idx, *addr))
+        .collect();
 
-    // Адрес снять ДО передачи конфига: `start_auto_interface` его забирает,
-    // а в лог он нужен — по нему видно, на какой группе стоит узел.
-    let mcast_addr = cfg.mcast_addr;
+    // Снимаем ДО передачи: `start_auto_interface` конфиги забирает, а в лог
+    // они нужны — по ним видно, на какой группе и каких интерфейсах стоит узел.
+    let device_names: Vec<&str> = adopted.iter().map(|(name, _, _)| name.as_str()).collect();
+    let mcast_addr = cfgs[0].mcast_addr;
 
     // IFAC на data-плече Wi-Fi (`IFACE-AUTO-LIMITS` п.1) — тот же резолв из
     // конфига, что у TCP-плеч (:422, :549). Без `[interface.*]` c network_name
     // или passphrase это `None`, и провод не меняется.
     let ifac = app_cfg.resolve_ifac().context("resolve IFAC segment")?;
-    let handle = start_auto_interface(cfg, ifac)
-        .with_context(|| format!("start AutoInterface on {device}"))?;
+    let handle = start_auto_interface(cfgs, ifac)
+        .with_context(|| format!("start AutoInterface on {device_names:?}"))?;
 
     info!(
         identity = %my_pub.hex_hash(),
         lxmf_destination = %my_lxmf_dest.hex_hash(),
-        device = %device,
-        own_addr = %own_addr,
-        ifindex,
+        devices = ?device_names,
         mcast = %mcast_addr,
         "started run-auto loop"
     );
