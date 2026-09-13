@@ -35,7 +35,7 @@ const OUTBOX_COLS: &str = "id, dest_hash, payload, status, attempts, created_at_
     next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, \
     read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, \
     reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, \
-    file_name, file_bytes, expires_at_ms, waiting_peer_since_ms";
+    file_name, file_bytes, expires_at_ms, waiting_peer_since_ms, payload_kind";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -100,6 +100,65 @@ impl Status {
     }
 }
 
+/// `OUTBOX-PAYLOAD-KIND`: stored value of [`PayloadKind::Empty`].
+///
+/// These integers are also written as literals by the v30 backfill
+/// (`migrations/0030_outbox_payload_kind.sql`), which SQL cannot tie to Rust
+/// constants; `migration_backfills_payload_kind_like_the_retired_sniff` in
+/// `lib.rs` reads the backfilled rows back through [`PayloadKind::from_i64`]
+/// and goes red if the two sides disagree.
+const PAYLOAD_KIND_EMPTY: i64 = 0;
+/// Stored value of [`PayloadKind::DataPacket`].
+const PAYLOAD_KIND_DATA_PACKET: i64 = 1;
+/// Stored value of [`PayloadKind::RawLxmf`].
+const PAYLOAD_KIND_RAW_LXMF: i64 = 2;
+/// Stored value of [`PayloadKind::PropagationEnvelope`].
+const PAYLOAD_KIND_PROPAGATION_ENVELOPE: i64 = 3;
+
+/// `OUTBOX-PAYLOAD-KIND`: what the `payload` BLOB of an outbox row holds.
+///
+/// The column carries three different wire formats plus "nothing yet", and
+/// the replay dispatch used to tell them apart by sniffing the bytes
+/// (`payload[..ADDRESS_LEN] == dest_hash`, `parse_envelope_outer`). The sniff
+/// was patched twice (`7c652fc`, `f6e318a`), each time after a form it did not
+/// know was broadcast as a garbage packet. The writer knows what it stores, so
+/// the writer records it; readers match on this and never on the bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadKind {
+    /// No replayable wire: a path-miss row before resolution, a secure 1-1
+    /// queue row (its frame lives in `retry_frame`), an awaiting-transport row,
+    /// a local note. Also every row the v30 backfill could not read (sealed
+    /// under the device DEK) — see `0030_outbox_payload_kind.sql`.
+    Empty,
+    /// Opportunistic single-packet `DataPacket` wire, replayable by broadcast.
+    DataPacket,
+    /// Raw signed LXMF wire sent to the recipient as a Resource over a Link.
+    RawLxmf,
+    /// Propagation envelope uploaded to a propagation node as a Resource.
+    PropagationEnvelope,
+}
+
+impl PayloadKind {
+    pub fn as_i64(self) -> i64 {
+        match self {
+            PayloadKind::Empty => PAYLOAD_KIND_EMPTY,
+            PayloadKind::DataPacket => PAYLOAD_KIND_DATA_PACKET,
+            PayloadKind::RawLxmf => PAYLOAD_KIND_RAW_LXMF,
+            PayloadKind::PropagationEnvelope => PAYLOAD_KIND_PROPAGATION_ENVELOPE,
+        }
+    }
+
+    pub fn from_i64(v: i64) -> Option<Self> {
+        Some(match v {
+            PAYLOAD_KIND_EMPTY => Self::Empty,
+            PAYLOAD_KIND_DATA_PACKET => Self::DataPacket,
+            PAYLOAD_KIND_RAW_LXMF => Self::RawLxmf,
+            PAYLOAD_KIND_PROPAGATION_ENVELOPE => Self::PropagationEnvelope,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProofKind {
     Packet,
@@ -127,6 +186,8 @@ pub struct OutboxEntry {
     pub id: i64,
     pub dest_hash: [u8; ADDRESS_LEN],
     pub payload: Vec<u8>,
+    /// `OUTBOX-PAYLOAD-KIND` (v30): what `payload` holds, as its writer said.
+    pub payload_kind: PayloadKind,
     pub status: Status,
     pub attempts: u32,
     pub created_at_ms: i64,
@@ -207,6 +268,9 @@ pub struct OutboxInsertFull<'a> {
     pub send_id: &'a str,
     pub dest_hash: [u8; ADDRESS_LEN],
     pub payload: &'a [u8],
+    /// `OUTBOX-PAYLOAD-KIND`: what `payload` is. No default on purpose — every
+    /// writer states it, because the replay dispatch trusts it blindly.
+    pub payload_kind: PayloadKind,
     pub title: Option<&'a [u8]>,
     pub content: &'a [u8],
     /// epoch-миллисекунды (момент постановки в очередь).
@@ -223,6 +287,12 @@ pub struct OutboxInsertFull<'a> {
 
 impl Store {
     /// Вставить новое исходящее сообщение. Возвращает row-id.
+    ///
+    /// `OUTBOX-PAYLOAD-KIND`: `payload` is an opportunistic `DataPacket` wire
+    /// ([`PayloadKind::DataPacket`]) — the only thing the table held before it
+    /// learned other kinds, and what the one production caller (`min-cli`)
+    /// stores. Any other kind goes through [`Store::outbox_insert_full`] or
+    /// [`Store::outbox_update_payload`].
     pub fn outbox_insert(
         &self,
         dest_hash: [u8; ADDRESS_LEN],
@@ -231,9 +301,14 @@ impl Store {
     ) -> Result<i64> {
         let sealed_payload = self.seal_col(payload)?;
         self.conn.execute(
-            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
-             VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
-            params![&dest_hash[..], sealed_payload, now_ms],
+            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, payload_kind) \
+             VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4)",
+            params![
+                &dest_hash[..],
+                sealed_payload,
+                now_ms,
+                PayloadKind::DataPacket.as_i64()
+            ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -241,6 +316,7 @@ impl Store {
     /// Вставить новое исходящее сообщение с явным `send_id`.
     /// Используется Phase 3a `node_loop`, чтобы caller (FFI) мог coррелировать
     /// `NodeCommand::SendLxmf { send_id }` с последующими `SendReceipt` событиями.
+    /// `payload` is a `DataPacket` wire, as for [`Store::outbox_insert`].
     pub fn outbox_insert_with_send_id(
         &self,
         send_id: &str,
@@ -260,8 +336,8 @@ impl Store {
             None => None,
         };
         self.conn.execute(
-            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, send_id, content, title) \
-             VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4, ?5, ?6)",
+            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, send_id, content, title, payload_kind) \
+             VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4, ?5, ?6, ?7)",
             params![
                 &dest_hash[..],
                 sealed_payload,
@@ -269,6 +345,7 @@ impl Store {
                 send_id,
                 sealed_content,
                 sealed_title,
+                PayloadKind::DataPacket.as_i64(),
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -337,8 +414,8 @@ impl Store {
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
              next_attempt_at_ms, send_id, content, title, expires_at_ms, reply_quote, \
-             lxmf_timestamp_f64, image_bytes, image_type, file_name, file_bytes) \
-             VALUES (?1, ?2, ?14, 0, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             lxmf_timestamp_f64, image_bytes, image_type, file_name, file_bytes, payload_kind) \
+             VALUES (?1, ?2, ?14, 0, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15)",
             params![
                 &a.dest_hash[..],
                 sealed_payload,
@@ -354,6 +431,7 @@ impl Store {
                 sealed_fname,
                 sealed_fbytes,
                 status.as_str(),
+                a.payload_kind.as_i64(),
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -531,11 +609,20 @@ impl Store {
     /// Перезаписать payload outbox-строки. Используется Phase 3b pathfinder'ом:
     /// при path-miss строка инсёртится с пустым payload, после AnnounceReceived
     /// payload восстанавливается через `build_lxmf_datapacket`.
-    pub fn outbox_update_payload(&self, id: i64, payload: &[u8]) -> Result<()> {
+    ///
+    /// `OUTBOX-PAYLOAD-KIND`: the kind is rewritten in the same statement —
+    /// new bytes under the old kind are exactly the mismatch the column exists
+    /// to rule out.
+    pub fn outbox_update_payload(
+        &self,
+        id: i64,
+        payload: &[u8],
+        payload_kind: PayloadKind,
+    ) -> Result<()> {
         let sealed_payload = self.seal_col(payload)?;
         self.conn.execute(
-            "UPDATE outbox SET payload = ?1 WHERE id = ?2",
-            params![sealed_payload, id],
+            "UPDATE outbox SET payload = ?1, payload_kind = ?3 WHERE id = ?2",
+            params![sealed_payload, id, payload_kind.as_i64()],
         )?;
         Ok(())
     }
@@ -789,14 +876,15 @@ impl Store {
         let sealed_content = self.seal_col(content)?;
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
-             next_attempt_at_ms, send_id, content) \
-             VALUES (?1, ?2, 'local', 0, ?3, ?3, ?4, ?5)",
+             next_attempt_at_ms, send_id, content, payload_kind) \
+             VALUES (?1, ?2, 'local', 0, ?3, ?3, ?4, ?5, ?6)",
             params![
                 &dest_hash[..],
                 sealed_payload,
                 now_ms,
                 send_id,
                 sealed_content,
+                PayloadKind::Empty.as_i64(),
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -1060,6 +1148,7 @@ impl Store {
                 id,
                 dest_hash: raw.dest_hash,
                 payload,
+                payload_kind: raw.payload_kind,
                 status: Status::InFlight,
                 attempts: raw.attempts + 1,
                 created_at_ms: raw.created_at_ms,
@@ -1252,7 +1341,7 @@ impl Store {
             // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — см. `outbox_list`.
             let mut stmt = self.conn.prepare(
                 "SELECT * FROM ( \
-                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_type, file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms \
+                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_type, file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind \
                  FROM outbox \
                  WHERE content IS NOT NULL \
                  ORDER BY created_at_ms DESC, id DESC \
@@ -1391,6 +1480,7 @@ impl Store {
                 id: raw.id,
                 dest_hash: raw.dest_hash,
                 payload,
+                payload_kind: raw.payload_kind,
                 status: raw.status,
                 attempts: raw.attempts,
                 created_at_ms: raw.created_at_ms,
@@ -1470,6 +1560,7 @@ struct RawOutbox {
     id: i64,
     dest_hash: [u8; ADDRESS_LEN],
     payload: Vec<u8>,
+    payload_kind: PayloadKind,
     status: Status,
     attempts: u32,
     created_at_ms: i64,
@@ -1553,6 +1644,21 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         file_size: None,
         expires_at_ms: row.get(25)?,
         waiting_peer_since_ms: row.get(26)?,
+        payload_kind: payload_kind_at(row, 27)?,
+    })
+}
+
+/// `OUTBOX-PAYLOAD-KIND`: decode the stored kind. An unknown integer is a
+/// loud conversion error, exactly like an unknown `status` string — guessing a
+/// kind is the defect this column exists to remove.
+fn payload_kind_at(row: &rusqlite::Row, idx: usize) -> rusqlite::Result<PayloadKind> {
+    let stored: i64 = row.get(idx)?;
+    PayloadKind::from_i64(stored).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            idx,
+            rusqlite::types::Type::Integer,
+            format!("unknown outbox payload_kind: {stored}").into(),
+        )
     })
 }
 
@@ -1561,7 +1667,8 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
 /// `length(...)` в `image_size`/`file_size`. `file_name`/`image_type`/
 /// `payload`/`content` остаются (малые либо требуются для decrypt/migrate).
 /// Колонки 0..20 идентичны `row_to_raw`; 21=image_type, 22=file_name,
-/// 23=length(image_bytes), 24=length(file_bytes), 25=waiting_peer_since_ms.
+/// 23=length(image_bytes), 24=length(file_bytes), 25=waiting_peer_since_ms,
+/// 26=payload_kind.
 fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
     let dest_blob: Vec<u8> = row.get(1)?;
     let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
@@ -1613,6 +1720,7 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         // А эта отметка lite-пути НУЖНА: именно он обслуживает историю чата,
         // ради пузыря которой колонка и заведена.
         waiting_peer_since_ms: row.get(25)?,
+        payload_kind: payload_kind_at(row, 26)?,
     })
 }
 
@@ -2062,6 +2170,7 @@ mod tests {
                 send_id: "sid-full",
                 dest_hash: [0x33; ADDRESS_LEN],
                 payload: b"wire-bytes",
+                payload_kind: PayloadKind::RawLxmf,
                 title: Some(b"subj"),
                 content: b"body",
                 now_ms: 2000,
@@ -2078,6 +2187,7 @@ mod tests {
         assert_eq!(e.send_id.as_deref(), Some("sid-full"));
         assert_eq!(e.dest_hash, [0x33; ADDRESS_LEN]);
         assert_eq!(e.payload, b"wire-bytes");
+        assert_eq!(e.payload_kind, PayloadKind::RawLxmf);
         assert_eq!(e.content.as_deref(), Some(b"body".as_ref()));
         assert_eq!(e.title.as_deref(), Some(b"subj".as_ref()));
         assert_eq!(e.status, Status::Pending);
@@ -2112,6 +2222,7 @@ mod tests {
                 send_id: "sid-lite",
                 dest_hash: [6; ADDRESS_LEN],
                 payload: b"wire",
+                payload_kind: PayloadKind::DataPacket,
                 title: None,
                 content: b"body",
                 now_ms: 1000,
@@ -2151,6 +2262,7 @@ mod tests {
                 send_id: "sid-att",
                 dest_hash: dest,
                 payload: b"wire",
+                payload_kind: PayloadKind::DataPacket,
                 title: None,
                 content: b"c",
                 now_ms: 1000,
@@ -2215,11 +2327,110 @@ mod tests {
         let id = store
             .outbox_insert_with_send_id("sid-x", [5; ADDRESS_LEN], b"", None, b"draft", 1000)
             .unwrap();
-        store.outbox_update_payload(id, b"refilled wire").unwrap();
+        store
+            .outbox_update_payload(id, b"refilled wire", PayloadKind::PropagationEnvelope)
+            .unwrap();
         let e = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(e.payload, b"refilled wire");
+        // `OUTBOX-PAYLOAD-KIND`: the kind moves together with the bytes.
+        assert_eq!(e.payload_kind, PayloadKind::PropagationEnvelope);
         // status не трогаем — должен остаться pending.
         assert_eq!(e.status, Status::Pending);
+    }
+
+    /// `OUTBOX-PAYLOAD-KIND`: every reader carries the kind the writer stated,
+    /// and every insert path states one. Non-default kinds are used where the
+    /// API allows, so a reader that silently fell back to the column default
+    /// (`Empty`) or to the legacy meaning (`DataPacket`) would be caught.
+    #[test]
+    fn payload_kind_is_what_the_writer_said_on_every_read_path() {
+        let mut store = Store::open_in_memory().unwrap();
+        let dest = [0x5C; ADDRESS_LEN];
+        let full = |send_id, kind| OutboxInsertFull {
+            send_id,
+            dest_hash: dest,
+            payload: b"bytes",
+            payload_kind: kind,
+            title: None,
+            content: b"body",
+            now_ms: 1000,
+            expires_at_ms: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: None,
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+        };
+        let raw = store
+            .outbox_insert_full(full("sid-raw", PayloadKind::RawLxmf))
+            .unwrap();
+        let envelope = store
+            .outbox_insert_full(full("sid-env", PayloadKind::PropagationEnvelope))
+            .unwrap();
+        let legacy = store.outbox_insert(dest, b"wire", 1000).unwrap();
+        let with_send_id = store
+            .outbox_insert_with_send_id("sid-legacy", dest, b"wire", None, b"c", 1000)
+            .unwrap();
+        let note = store
+            .outbox_insert_local_note("sid-note", dest, b"note", 1000)
+            .unwrap();
+        store
+            .outbox_insert_awaiting_transport(full("sid-wait", PayloadKind::Empty))
+            .unwrap();
+
+        let expected = [
+            (raw, PayloadKind::RawLxmf),
+            (envelope, PayloadKind::PropagationEnvelope),
+            (legacy, PayloadKind::DataPacket),
+            (with_send_id, PayloadKind::DataPacket),
+            (note, PayloadKind::Empty),
+        ];
+        for (id, kind) in expected {
+            assert_eq!(store.outbox_get(id).unwrap().unwrap().payload_kind, kind);
+        }
+        assert_eq!(
+            store
+                .outbox_get_by_send_id("sid-env")
+                .unwrap()
+                .unwrap()
+                .payload_kind,
+            PayloadKind::PropagationEnvelope
+        );
+        let by_id = |rows: Vec<OutboxEntry>| -> Vec<(i64, PayloadKind)> {
+            rows.into_iter().map(|e| (e.id, e.payload_kind)).collect()
+        };
+        let lite = by_id(store.outbox_list_lite(10).unwrap());
+        let list = by_id(store.outbox_list(10).unwrap());
+        // `content IS NOT NULL` keeps legacy `outbox_insert` out of both lists.
+        assert_eq!(lite.len(), 5, "лента: {lite:?}");
+        assert_eq!(lite, list, "lite и full читают kind с разных индексов");
+        assert!(lite.contains(&(envelope, PayloadKind::PropagationEnvelope)));
+        assert_eq!(
+            by_id(store.outbox_list_awaiting_transport(10).unwrap())[0].1,
+            PayloadKind::Empty
+        );
+        let pending = by_id(store.outbox_list_pending(2000, 10).unwrap());
+        assert!(
+            pending.contains(&(raw, PayloadKind::RawLxmf)),
+            "{pending:?}"
+        );
+        let claimed = by_id(store.outbox_claim_due(2000, 10).unwrap());
+        assert!(claimed.contains(&(envelope, PayloadKind::PropagationEnvelope)));
+        assert_eq!(claimed.len(), 4, "claim_due: {claimed:?}");
+    }
+
+    #[test]
+    fn payload_kind_roundtrips_through_its_stored_integer() {
+        for kind in [
+            PayloadKind::Empty,
+            PayloadKind::DataPacket,
+            PayloadKind::RawLxmf,
+            PayloadKind::PropagationEnvelope,
+        ] {
+            assert_eq!(PayloadKind::from_i64(kind.as_i64()), Some(kind));
+        }
+        assert_eq!(PayloadKind::from_i64(-1), None);
     }
 
     #[test]
@@ -3053,6 +3264,7 @@ mod tests {
             send_id,
             dest_hash: dest,
             payload: &[],
+            payload_kind: PayloadKind::Empty,
             title: None,
             content: body.as_bytes(),
             now_ms: 1000,
@@ -3145,6 +3357,7 @@ mod tests {
                 send_id: "snd-ok",
                 dest_hash: [0xBB; ADDRESS_LEN],
                 payload: b"wire",
+                payload_kind: PayloadKind::DataPacket,
                 title: None,
                 content: "письмо".as_bytes(),
                 now_ms: 1000,

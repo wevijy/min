@@ -4162,6 +4162,7 @@ impl NodeApi {
                 send_id: &send_id,
                 dest_hash: recipient_hash,
                 payload: &[],
+                payload_kind: min_store::outbox::PayloadKind::Empty,
                 title: if title_bytes.is_empty() {
                     None
                 } else {

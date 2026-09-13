@@ -170,6 +170,7 @@ pub(super) async fn handle_command<T: Transport>(
                                 send_id: &send_id,
                                 dest_hash: recipient_hash,
                                 payload: &lxmf_wire,
+                                payload_kind: min_store::outbox::PayloadKind::RawLxmf,
                                 title: if title.is_empty() {
                                     None
                                 } else {
@@ -281,6 +282,7 @@ pub(super) async fn handle_command<T: Transport>(
                         send_id: &send_id,
                         dest_hash: recipient_hash,
                         payload: &wire,
+                        payload_kind: min_store::outbox::PayloadKind::DataPacket,
                         title: if title.is_empty() {
                             None
                         } else {
@@ -371,6 +373,7 @@ pub(super) async fn handle_command<T: Transport>(
                         send_id: &send_id,
                         dest_hash: recipient_hash,
                         payload: &[],
+                        payload_kind: min_store::outbox::PayloadKind::Empty,
                         title: if title.is_empty() {
                             None
                         } else {

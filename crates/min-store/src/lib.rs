@@ -215,7 +215,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 29;
+pub const LATEST_SCHEMA_VERSION: i64 = 30;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -448,6 +448,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (27, include_str!("migrations/0027_hold_spools.sql")),
     (28, include_str!("migrations/0028_outbox_waiting_peer.sql")),
     (29, include_str!("migrations/0029_pending_send.sql")),
+    (30, include_str!("migrations/0030_outbox_payload_kind.sql")),
 ];
 
 /// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым
@@ -1446,6 +1447,214 @@ mod tests {
             s.mls_state_find_by_marker(9, &salt, &blinded).unwrap(),
             Some(OLD_PK.to_vec())
         );
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// `OUTBOX-PAYLOAD-KIND`: the v30 backfill classifies rows a v29 binary
+    /// left behind by the SAME rules `process_outbox_row` sniffed with before
+    /// the column existed.
+    ///
+    /// `retired_sniff` below is that sniff, copied from `min-node` at the
+    /// commit that removed it, with the envelope half going through the real
+    /// `parse_envelope_outer`. Every plaintext row is checked three ways: the
+    /// label the corpus was built for, the retired sniff, and what the SQL
+    /// wrote — so a vacuous reference sniff cannot make the comparison pass.
+    /// The corpus sits on the boundaries the sniff draws (header length exact
+    /// and one short, stamp tail exact and one short, unknown version, foreign
+    /// dest, a prefix shorter than the address, both rules matching at once).
+    ///
+    /// Sealed rows are the documented loss: SQL sees ciphertext, so the
+    /// backfill cannot read what they hold and marks them `Empty` (replay
+    /// kills them fail-closed). The sealed row here really is a raw LXMF wire
+    /// once decrypted — the scene check proves the loss is the rule, not an
+    /// accident of the corpus.
+    #[test]
+    fn migration_backfills_payload_kind_like_the_retired_sniff() {
+        use crate::outbox::PayloadKind;
+        use min_crypto::propagation::{
+            parse_envelope_outer, ENVELOPE_STAMP_LEN, PROPAGATION_ENVELOPE_HEADER_LEN,
+            PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ,
+            PROPAGATION_ENVELOPE_VER_PQ_STAMPED,
+        };
+
+        fn retired_sniff(dest: &[u8; ADDRESS_LEN], payload: &[u8]) -> PayloadKind {
+            if payload.is_empty() {
+                return PayloadKind::Empty;
+            }
+            if payload.get(..dest.len()) == Some(&dest[..]) {
+                return PayloadKind::RawLxmf;
+            }
+            if parse_envelope_outer(payload)
+                .map(|outer| outer.dest_hash == *dest)
+                .unwrap_or(false)
+            {
+                return PayloadKind::PropagationEnvelope;
+            }
+            PayloadKind::DataPacket
+        }
+        fn envelope(version: u8, dest: &[u8; ADDRESS_LEN], len: usize) -> Vec<u8> {
+            let mut out = vec![PROPAGATION_ENVELOPE_PREFIX, version];
+            out.extend_from_slice(dest);
+            out.resize(len, 0xE7);
+            out
+        }
+
+        let dest: [u8; ADDRESS_LEN] = std::array::from_fn(|i| 0x10 + i as u8);
+        let other: [u8; ADDRESS_LEN] = std::array::from_fn(|i| 0x80 + i as u8);
+        // Both rules match: the payload starts with this dest AND parses as an
+        // envelope addressed to it. The sniff checked raw LXMF first.
+        let both: [u8; ADDRESS_LEN] = std::array::from_fn(|i| {
+            [PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ][i % 2]
+        });
+        let header = PROPAGATION_ENVELOPE_HEADER_LEN;
+        let stamped = header + ENVELOPE_STAMP_LEN;
+        let data_packet = [&[0x00, 0x00][..], &dest[..], &[0x00], &[0xD5; 40]].concat();
+        let raw_lxmf = [&dest[..], &[0xA1; 64][..]].concat();
+
+        let corpus: Vec<(&str, [u8; ADDRESS_LEN], Vec<u8>, PayloadKind)> = vec![
+            ("empty", dest, Vec::new(), PayloadKind::Empty),
+            (
+                "data-packet",
+                dest,
+                data_packet.clone(),
+                PayloadKind::DataPacket,
+            ),
+            ("raw-lxmf", dest, raw_lxmf.clone(), PayloadKind::RawLxmf),
+            (
+                "envelope-v3-header-exact",
+                dest,
+                envelope(PROPAGATION_ENVELOPE_VER_PQ, &dest, header),
+                PayloadKind::PropagationEnvelope,
+            ),
+            (
+                "envelope-v3-one-short",
+                dest,
+                envelope(PROPAGATION_ENVELOPE_VER_PQ, &dest, header - 1),
+                PayloadKind::DataPacket,
+            ),
+            (
+                "envelope-v4-stamp-exact",
+                dest,
+                envelope(PROPAGATION_ENVELOPE_VER_PQ_STAMPED, &dest, stamped),
+                PayloadKind::PropagationEnvelope,
+            ),
+            (
+                "envelope-v4-stamp-one-short",
+                dest,
+                envelope(PROPAGATION_ENVELOPE_VER_PQ_STAMPED, &dest, stamped - 1),
+                PayloadKind::DataPacket,
+            ),
+            (
+                "envelope-unknown-version",
+                dest,
+                envelope(PROPAGATION_ENVELOPE_VER_PQ_STAMPED + 1, &dest, stamped),
+                PayloadKind::DataPacket,
+            ),
+            (
+                "envelope-foreign-dest",
+                dest,
+                envelope(PROPAGATION_ENVELOPE_VER_PQ, &other, header + 8),
+                PayloadKind::DataPacket,
+            ),
+            (
+                "prefix-shorter-than-address",
+                dest,
+                dest[..ADDRESS_LEN / 2].to_vec(),
+                PayloadKind::DataPacket,
+            ),
+            (
+                "both-rules-match",
+                both,
+                envelope(PROPAGATION_ENVELOPE_VER_PQ, &both, header + 8),
+                PayloadKind::RawLxmf,
+            ),
+        ];
+        // Scene: the "both" payload really satisfies both rules.
+        let (_, both_dest, both_payload, _) = &corpus[corpus.len() - 1];
+        assert_eq!(&both_payload[..ADDRESS_LEN], &both_dest[..]);
+        assert!(parse_envelope_outer(both_payload).is_ok_and(|o| o.dest_hash == *both_dest));
+        for (name, row_dest, payload, label) in &corpus {
+            assert_eq!(
+                retired_sniff(row_dest, payload),
+                *label,
+                "корпус «{name}» не лежит там, где задуман"
+            );
+        }
+
+        const DEK: [u8; 32] = [0x3D; 32];
+        let sealed_raw_lxmf = seal_with(Some(&DEK), &raw_lxmf);
+        assert!(min_crypto::at_rest::is_sealed(&sealed_raw_lxmf));
+
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        let mut ids = Vec::new();
+        let sealed_id;
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
+            for &(n, sql) in MIGRATIONS.iter().filter(|&&(n, _)| n <= 29) {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    rusqlite::params![n],
+                )
+                .unwrap();
+            }
+            // The v29 INSERT shape — no payload_kind column yet.
+            let insert = |row_dest: &[u8; ADDRESS_LEN], payload: &[u8], status: &str| {
+                conn.execute(
+                    "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
+                     next_attempt_at_ms) VALUES (?1, ?2, ?3, 1, 1000, 1000)",
+                    rusqlite::params![&row_dest[..], payload, status],
+                )
+                .unwrap();
+                conn.last_insert_rowid()
+            };
+            for (i, (_, row_dest, payload, _)) in corpus.iter().enumerate() {
+                // Status must not matter to the classification.
+                let status = ["pending", "in_flight", "dead"][i % 3];
+                ids.push(insert(row_dest, payload, status));
+            }
+            sealed_id = insert(&dest, &sealed_raw_lxmf, "in_flight");
+        }
+
+        let s = Store::open(&tmp, Some(DEK)).expect("re-open after v29");
+        let v: i64 = s
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, LATEST_SCHEMA_VERSION);
+
+        let mut checked = 0;
+        for ((name, row_dest, payload, _), id) in corpus.iter().zip(&ids) {
+            let row = s
+                .outbox_get(*id)
+                .unwrap()
+                .expect("строка пережила миграцию");
+            assert_eq!(&row.payload, payload, "«{name}»: payload изменился");
+            assert_eq!(
+                row.payload_kind,
+                retired_sniff(row_dest, payload),
+                "«{name}»: backfill разошёлся со снятым сниффом"
+            );
+            checked += 1;
+        }
+        assert_eq!(
+            checked,
+            corpus.len(),
+            "справка об исполнении: не все строки сверены"
+        );
+
+        let sealed = s.outbox_get(sealed_id).unwrap().unwrap();
+        assert_eq!(sealed.payload, raw_lxmf, "сцена: запечатан именно raw LXMF");
+        assert_eq!(
+            sealed.payload_kind,
+            PayloadKind::Empty,
+            "запечатанную строку SQL прочитать не может — fail-closed Empty"
+        );
+        drop(s);
         let _ = std::fs::remove_file(&tmp);
     }
 

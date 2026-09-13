@@ -1381,6 +1381,7 @@ mod node_helper_tests {
                 send_id: "snd-1",
                 dest_hash: peer,
                 payload: &[],
+                payload_kind: min_store::outbox::PayloadKind::Empty,
                 title: None,
                 content: b"hi",
                 now_ms: 1_000,
@@ -3318,6 +3319,7 @@ mod outbox_replay_resource_tests {
     use crate::events::{NodeEvent, SendStatus};
     use min_identity::ADDRESS_LEN;
     use min_identity::{Destination, PrivateIdentity};
+    use min_store::outbox::PayloadKind;
     use min_transport::{Transport, TransportAddr, TransportEvent};
     use std::sync::{Arc, Mutex};
     use tokio::sync::mpsc;
@@ -3340,6 +3342,44 @@ mod outbox_replay_resource_tests {
         async fn recv(&mut self) -> Option<TransportEvent> {
             None
         }
+    }
+
+    /// `OUTBOX-PAYLOAD-KIND`: an in-flight row whose kind is stated the way
+    /// production states it — separately from the bytes.
+    fn in_flight_row(
+        store: &min_store::Store,
+        dest: [u8; ADDRESS_LEN],
+        payload: &[u8],
+        kind: PayloadKind,
+    ) -> i64 {
+        let id = store.outbox_insert(dest, &[], 1_000).unwrap();
+        store.outbox_update_payload(id, payload, kind).unwrap();
+        assert!(store.outbox_promote_to_in_flight(id).unwrap());
+        id
+    }
+
+    /// Run startup replay over `store`; return the broadcast frames and the
+    /// `Failed` reasons emitted.
+    async fn replay(store: &mut min_store::Store) -> (Vec<Vec<u8>>, Vec<String>) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = CaptureTransport {
+            sent: Arc::clone(&sent),
+        };
+        let (etx, mut erx) = mpsc::channel::<NodeEvent>(16);
+        let sink = Some(EventSink::test(etx));
+        replay_outbox_at_startup(Clock::real(), store, &transport, &sink).await;
+        let mut failed = Vec::new();
+        while let Ok(ev) = erx.try_recv() {
+            if let NodeEvent::SendReceipt {
+                status: SendStatus::Failed { reason },
+                ..
+            } = ev
+            {
+                failed.push(reason);
+            }
+        }
+        let frames = sent.lock().unwrap().clone();
+        (frames, failed)
     }
 
     /// Собрать реальную resource-строку: payload = сырой подписанный LXMF
@@ -3373,8 +3413,7 @@ mod outbox_replay_resource_tests {
             &dest[..],
             "LXMF wire начинается с dest"
         );
-        let outbox_id = store.outbox_insert(dest, &lxmf_wire, 1_000).unwrap();
-        assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
+        in_flight_row(&store, dest, &lxmf_wire, PayloadKind::RawLxmf);
 
         let sent = Arc::new(Mutex::new(Vec::new()));
         let transport = CaptureTransport {
@@ -3435,8 +3474,7 @@ mod outbox_replay_resource_tests {
             "envelope начинается с 0xC0-префикса"
         );
         let mut store = min_store::Store::open_in_memory().unwrap();
-        let outbox_id = store.outbox_insert(dest, &envelope, 1_000).unwrap();
-        assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
+        in_flight_row(&store, dest, &envelope, PayloadKind::PropagationEnvelope);
 
         let sent = Arc::new(Mutex::new(Vec::new()));
         let transport = CaptureTransport {
@@ -3488,23 +3526,6 @@ mod outbox_replay_resource_tests {
             None,
         )
         .unwrap();
-        // `OUTBOX-PAYLOAD-KIND`: дискриминатор `process_outbox_row`
-        // («сырой LXMF wire» = `payload[..ADDRESS_LEN] == dest_hash`) держится
-        // на том, что у DataPacket'а dest лежит на `[2..2+ADDRESS_LEN]`, а не с
-        // нулевого байта. До сих пор этот инвариант был только комментарием у
-        // дискриминатора; здесь он литерал-трипвайр. Сдвинется раскладка
-        // заголовка в `min-packet` — и КАЖДАЯ opportunistic-строка станет
-        // «сырым LXMF» и умрёт `mark_dead` вместо отправки, молча.
-        assert_eq!(
-            &wire[2..2 + ADDRESS_LEN],
-            &dest[..],
-            "dest DataPacket'а уехал со смещения 2 — дискриминатор ослеп"
-        );
-        assert_ne!(
-            &wire[..ADDRESS_LEN],
-            &dest[..],
-            "DataPacket опознаётся как сырой LXMF wire"
-        );
         let mut store = min_store::Store::open_in_memory().unwrap();
         let outbox_id = store.outbox_insert(dest, &wire, 1_000).unwrap();
         assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
@@ -3522,6 +3543,79 @@ mod outbox_replay_resource_tests {
             sent.lock().unwrap().len(),
             1,
             "DataPacket-строка должна replay'нуться одним broadcast'ом"
+        );
+    }
+
+    /// `OUTBOX-PAYLOAD-KIND`, false positive of the retired sniff: a genuine
+    /// `DataPacket` row whose first `ADDRESS_LEN` bytes happen to equal its
+    /// `dest_hash`. The sniff read that as "raw LXMF for a Resource" and
+    /// killed a replayable message; the stored kind says what it is.
+    ///
+    /// The collision is built, not assumed: a HEADER_1 DATA packet to SINGLE
+    /// packs `flags = hops = 0`, so an all-zero address makes the header and
+    /// the address one run of zeros. The scene asserts both facts.
+    #[tokio::test]
+    async fn replay_broadcasts_datapacket_row_even_when_it_starts_with_dest() {
+        let dest = [0u8; ADDRESS_LEN];
+        let wire =
+            min_packet::DataPacket::new(dest, vec![0x5A; 64], min_packet::CONTEXT_NONE).to_bytes();
+        assert_eq!(
+            &wire[..ADDRESS_LEN],
+            &dest[..],
+            "сцена: DataPacket начинается с dest_hash"
+        );
+        assert!(min_packet::compute_packet_hash(&wire).is_some());
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        in_flight_row(&store, dest, &wire, PayloadKind::DataPacket);
+
+        let (frames, failed) = replay(&mut store).await;
+
+        assert_eq!(failed, Vec::<String>::new(), "DataPacket-строку убили");
+        assert_eq!(frames, vec![wire], "DataPacket-строка не replay'нулась");
+    }
+
+    /// `OUTBOX-PAYLOAD-KIND`, false negative of the retired sniff — the shape
+    /// of `f6e318a`: an envelope row in a form the parser does not know. Every
+    /// envelope version was such a form until `parse_envelope_outer` learned
+    /// it; ver=3 rows went out as garbage broadcasts exactly this way. Here
+    /// the version byte is one past the last known one.
+    #[tokio::test]
+    async fn replay_kills_envelope_row_even_in_a_form_the_parser_rejects() {
+        let me = PrivateIdentity::generate();
+        let peer = PrivateIdentity::generate();
+        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let lxmf_raw =
+            min_lxmf::build_with_fields(&me, dest, 1_700_000_000.0, b"offline body", None, None);
+        let (_dk, peer_mlkem_ek) =
+            min_ratchet::pqxdh::derive_static_mlkem_from_seed(&peer.mlkem_derivation_seed());
+        let mut envelope = min_ratchet::offline_envelope::seal_offline_envelope(
+            &dest,
+            &peer.public().encryption_pub_bytes(),
+            &peer_mlkem_ek,
+            &lxmf_raw,
+        )
+        .expect("seal ver=3 envelope");
+        envelope[1] = min_crypto::propagation::PROPAGATION_ENVELOPE_VER_PQ_STAMPED + 1;
+        // Scene: neither sniff rule recognises it, and it hashes as a packet —
+        // so the sniff would have broadcast it.
+        assert!(min_crypto::propagation::parse_envelope_outer(&envelope).is_err());
+        assert_ne!(&envelope[..ADDRESS_LEN], &dest[..]);
+        assert!(min_packet::compute_packet_hash(&envelope).is_some());
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        in_flight_row(&store, dest, &envelope, PayloadKind::PropagationEnvelope);
+
+        let (frames, failed) = replay(&mut store).await;
+
+        assert!(
+            frames.is_empty(),
+            "конверт ушёл в broadcast мусорным пакетом"
+        );
+        assert_eq!(failed, vec!["resource-transfer-interrupted".to_string()]);
+        assert!(
+            store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
+            "envelope-строка должна быть mark_dead, не pending"
         );
     }
 }
@@ -3802,6 +3896,7 @@ mod delivery_tick_establish_tests {
                 send_id: "s-handoff",
                 dest_hash: peer_dest,
                 payload: &[],
+                payload_kind: min_store::outbox::PayloadKind::Empty,
                 title: None,
                 content: b"written while you were away",
                 now_ms,

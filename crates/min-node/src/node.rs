@@ -9849,6 +9849,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         send_id: &send_id,
         dest_hash: recipient_hash,
         payload: &[],
+        payload_kind: min_store::outbox::PayloadKind::Empty,
         title: if title.is_empty() {
             None
         } else {
@@ -11784,7 +11785,11 @@ async fn try_pq_offline_propagation<T: Transport>(
     // in_flight, direct-Link к node_dest; LP-handler (`pending_links`) шлёт
     // Resource ADV. TTL RESOURCE_LINK_TTL: нет LP → honest Failed (GC-tick),
     // НЕ classic-opportunistic leak.
-    if let Err(e) = store.outbox_update_payload(item.outbox_id, &envelope) {
+    if let Err(e) = store.outbox_update_payload(
+        item.outbox_id,
+        &envelope,
+        min_store::outbox::PayloadKind::PropagationEnvelope,
+    ) {
         warn!(error = %e, outbox_id = item.outbox_id,
             "P3-C.2: outbox_update_payload failed");
     }
@@ -11929,7 +11934,11 @@ async fn resume_pending_send<T: Transport>(
                 return;
             }
             // Обновляем outbox payload финальным wire (был пустой при MISS-инсёрте).
-            if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &lxmf_wire) {
+            if let Err(e) = store.outbox_update_payload(
+                waiter.outbox_id,
+                &lxmf_wire,
+                min_store::outbox::PayloadKind::RawLxmf,
+            ) {
                 warn!(error = %e, outbox_id = waiter.outbox_id,
                     "outbox_update_payload (resume large-attach) failed");
             }
@@ -12008,7 +12017,11 @@ async fn resume_pending_send<T: Transport>(
     };
 
     let now_ms = clock.unix_ms_i64();
-    if let Err(e) = store.outbox_update_payload(waiter.outbox_id, &wire) {
+    if let Err(e) = store.outbox_update_payload(
+        waiter.outbox_id,
+        &wire,
+        min_store::outbox::PayloadKind::DataPacket,
+    ) {
         warn!(error = %e, outbox_id = waiter.outbox_id, "outbox_update_payload failed");
     }
     // MSGR-READ: sender-set wire-timestamp (тот же, что в build выше).
@@ -13332,11 +13345,11 @@ pub(crate) fn generate_replay_send_id() -> String {
     format!("snd-replay-{unix_ms}-{}", hex::encode(rnd))
 }
 
-/// Обработать одну outbox-строку: pустой payload (path-miss row после
-/// рестарта — title+content не сохранены) → mark_dead + Failed; сырой
-/// LXMF wire (resource-строка, transfer прерван рестартом —
-/// R4b-integ-restart) → mark_dead + Failed; иначе
-/// promote → proof_record_outgoing → broadcast → emit Sending.
+/// Обработать одну outbox-строку по её `payload_kind` (`OUTBOX-PAYLOAD-KIND`):
+/// `Empty` (path-miss row после рестарта — title+content не сохранены) →
+/// mark_dead + Failed; `RawLxmf`/`PropagationEnvelope` (Resource-строка,
+/// transfer прерван рестартом — R4b-integ-restart) → mark_dead + Failed;
+/// `DataPacket` → promote → proof_record_outgoing → broadcast → emit Sending.
 async fn process_outbox_row<T: Transport>(
     clock: Clock,
     entry: min_store::outbox::OutboxEntry,
@@ -13345,54 +13358,35 @@ async fn process_outbox_row<T: Transport>(
     transport: &T,
     events_tx: &Option<EventSink>,
 ) {
-    if entry.payload.is_empty() {
-        warn!(
-            outbox_id = entry.id,
-            send_id = %send_id,
-            dest = %hex::encode(entry.dest_hash),
-            "outbox replay: empty payload (path-miss row after restart) — marking dead"
-        );
-        if let Err(e) = store.outbox_mark_dead(entry.id, "payload lost after restart") {
-            warn!(error = %e, outbox_id = entry.id, "mark_dead failed during replay");
-        }
-        emit(
-            events_tx,
-            NodeEvent::SendReceipt {
-                send_id,
-                status: SendStatus::Failed {
-                    reason: "lost-during-resolution".to_string(),
-                },
-            },
-        );
-        return;
-    }
-    // R4b-integ-restart: resource-строка держит СЫРОЙ LXMF wire (payload
-    // начинается с dest_hash — by construction `assemble_signed_wire`;
-    // DataPacket wire несёт dest на [2..18]). Его нельзя replay'нуть
-    // broadcast'ом: на wire уйдёт мусорный «пакет» с фиктивным
-    // packet_hash, а строка зависнет in_flight навсегда. Fail-closed:
-    // mark_dead + честный Failed (зеркало empty-payload MISS-строк).
-    let is_raw_lxmf_row = entry.payload.get(..entry.dest_hash.len()) == Some(&entry.dest_hash[..]);
-    // R4b-replay-gate-envelope: propagation-конверт (`0xC0||ver||dest_hash||…`
-    // из `try_pq_offline_propagation`) тоже живёт
-    // in_flight во время Resource-upload'а и точно так же не replay'ится
-    // broadcast'ом. Дискриминатор by construction: header парсится И dest
-    // совпадает со строкой (никаких магических смещений — parse_envelope_outer).
-    let is_envelope_row = min_crypto::propagation::parse_envelope_outer(&entry.payload)
-        .map(|outer| outer.dest_hash == entry.dest_hash)
-        .unwrap_or(false);
-    if is_raw_lxmf_row || is_envelope_row {
+    use min_store::outbox::PayloadKind;
+    // `OUTBOX-PAYLOAD-KIND`: решает вид, записанный автором строки, а не
+    // байты. Прежний сниффер (`payload[..ADDRESS_LEN] == dest_hash`,
+    // `parse_envelope_outer`) чинился дважды (`7c652fc`, `f6e318a`) — оба раза
+    // после того, как незнакомая ему форма ушла в broadcast мусорным пакетом.
+    // Match исчерпывающий намеренно: новый вид не соберётся, пока его не
+    // разведут здесь.
+    let dead = match entry.payload_kind {
+        PayloadKind::DataPacket => None,
+        PayloadKind::Empty => Some(("payload lost after restart", "lost-during-resolution")),
+        // Сырой LXMF wire и propagation-конверт живут in_flight во время
+        // Resource-передачи. Replay broadcast'ом отправил бы мусорный «пакет» с
+        // фиктивным packet_hash, а строка зависла бы in_flight навсегда.
+        // Fail-closed: mark_dead + честный Failed (зеркало Empty-строк).
+        PayloadKind::RawLxmf | PayloadKind::PropagationEnvelope => Some((
+            "resource transfer interrupted by restart",
+            "resource-transfer-interrupted",
+        )),
+    };
+    if let Some((last_error, reason)) = dead {
         warn!(
             outbox_id = entry.id,
             send_id = %send_id,
             len = entry.payload.len(),
             dest = %hex::encode(entry.dest_hash),
-            kind = if is_raw_lxmf_row { "raw-LXMF" } else { "propagation-envelope" },
-            "outbox replay: resource row (transfer interrupted by \
-             restart) — marking dead"
+            kind = ?entry.payload_kind,
+            "outbox replay: row has no replayable wire — marking dead"
         );
-        if let Err(e) = store.outbox_mark_dead(entry.id, "resource transfer interrupted by restart")
-        {
+        if let Err(e) = store.outbox_mark_dead(entry.id, last_error) {
             warn!(error = %e, outbox_id = entry.id, "mark_dead failed during replay");
         }
         emit(
@@ -13400,7 +13394,7 @@ async fn process_outbox_row<T: Transport>(
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: "resource-transfer-interrupted".to_string(),
+                    reason: reason.to_string(),
                 },
             },
         );
