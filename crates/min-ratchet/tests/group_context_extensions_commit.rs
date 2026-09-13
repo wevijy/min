@@ -39,7 +39,6 @@ fn refuse_gce(seen: &mut Seen) -> impl FnOnce(&CommitAuthInfo) -> bool + '_ {
 }
 
 #[test]
-#[ignore = "GROUP-BURST S2: CommitAuthInfo::touches_gce"]
 fn member_gce_commit_rewriting_binding_is_unauthorized() {
     // Arm: Mallory, a member, rewrites the binding to name herself.
     let alice = PrivateIdentity::generate();

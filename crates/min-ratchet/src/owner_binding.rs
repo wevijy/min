@@ -13,9 +13,11 @@
 //! `version (1) ‖ owner Ed25519 signature key (32) ‖ owner LXMF dest (24)`.
 
 use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
-use openmls::prelude::{Capabilities, ExtensionType};
+use openmls::prelude::{
+    Capabilities, Credential, Extension, ExtensionType, Extensions, GroupContext, UnknownExtension,
+};
 
-use crate::RatchetError;
+use crate::{lib_err, RatchetError};
 
 /// GroupContext extension type carrying [`OwnerBinding`] (RFC 9420 §17.3
 /// private-use range `0xFF00..=0xFFFF`).
@@ -57,9 +59,60 @@ impl OwnerBinding {
     /// Decodes an extension payload; any length other than
     /// [`OWNER_BINDING_LEN`] or any version other than
     /// [`OWNER_BINDING_VERSION`] is rejected.
-    pub fn decode(_bytes: &[u8]) -> Result<Self, RatchetError> {
-        // GROUP-BURST S1 stub: S2 implements the codec.
-        Err(RatchetError::MalformedOwnerBinding("not implemented"))
+    pub fn decode(bytes: &[u8]) -> Result<Self, RatchetError> {
+        let bytes: &[u8; OWNER_BINDING_LEN] = bytes
+            .try_into()
+            .map_err(|_| RatchetError::MalformedOwnerBinding("length"))?;
+        let (version, rest) = bytes.split_at(1);
+        if version[0] != OWNER_BINDING_VERSION {
+            return Err(RatchetError::MalformedOwnerBinding("version"));
+        }
+        let (sign_pub, owner_dest) = rest.split_at(ED25519_PUB_LEN);
+        Ok(Self {
+            sign_pub: sign_pub.try_into().map_err(lib_err)?,
+            owner_dest: owner_dest.try_into().map_err(lib_err)?,
+        })
+    }
+
+    /// The binding carried by GroupContext `extensions`: `None` without the
+    /// extension, an error if it is present but malformed.
+    pub(crate) fn from_extensions(
+        extensions: &Extensions<GroupContext>,
+    ) -> Result<Option<Self>, RatchetError> {
+        extensions
+            .unknown(OWNER_BINDING_EXTENSION_TYPE)
+            .map(|extension| Self::decode(&extension.0))
+            .transpose()
+    }
+
+    /// GroupContext extensions of a new owned group.
+    pub(crate) fn group_context_extensions(
+        &self,
+    ) -> Result<Extensions<GroupContext>, RatchetError> {
+        Extensions::single(Extension::Unknown(
+            OWNER_BINDING_EXTENSION_TYPE,
+            UnknownExtension(self.encode().to_vec()),
+        ))
+        .map_err(lib_err)
+    }
+}
+
+/// A group is owned when its GroupContext carries the binding extension at
+/// all — malformed or not — so a garbled binding cannot switch the owned-group
+/// checks off.
+pub(crate) fn is_owned(extensions: &Extensions<GroupContext>) -> bool {
+    extensions.unknown(OWNER_BINDING_EXTENSION_TYPE).is_some()
+}
+
+/// Design R6: a leaf's credential content is its own signature key.
+pub(crate) fn require_credential_is_signature_key(
+    credential: &Credential,
+    signature_key: &[u8],
+) -> Result<(), RatchetError> {
+    if credential.serialized_content() == signature_key {
+        Ok(())
+    } else {
+        Err(RatchetError::CredentialNotSignatureKey)
     }
 }
 

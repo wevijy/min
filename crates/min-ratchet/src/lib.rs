@@ -36,11 +36,13 @@ mod state;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
-use openmls::group::{GroupId, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedWelcome};
+use openmls::group::{
+    GroupId, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedCommit, StagedWelcome,
+};
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, KeyPackage, KeyPackageIn,
-    LeafNodeIndex, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent,
-    Proposal, ProtocolMessage, ProtocolVersion, QueuedProposal, Sender,
+    LeafNode, LeafNodeIndex, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut,
+    ProcessedMessageContent, Proposal, ProtocolMessage, ProtocolVersion, QueuedProposal, Sender,
 };
 use openmls::schedule::{ExternalPsk, PreSharedKeyId, Psk};
 use openmls_basic_credential::SignatureKeyPair;
@@ -558,6 +560,7 @@ impl Identity {
             .into_iter()
             .collect();
         let kp_bundle = KeyPackage::builder()
+            .leaf_node_capabilities(owner_binding::leaf_capabilities())
             .build(
                 BASELINE_CIPHERSUITE,
                 &self.provider,
@@ -626,13 +629,21 @@ impl Session {
     /// GroupContext binds the creator's signature key to `owner_dest`.
     pub fn create_owned_group(
         identity: Identity,
-        _owner_dest: [u8; min_identity::ADDRESS_LEN],
+        owner_dest: [u8; min_identity::ADDRESS_LEN],
     ) -> Result<Self, RatchetError> {
-        // GROUP-BURST S1 stub: capabilities only, S2 adds the binding.
+        let binding = owner_binding::OwnerBinding {
+            sign_pub: identity
+                .signer
+                .to_public_vec()
+                .try_into()
+                .map_err(|_| lib_err("owner signature key is not Ed25519"))?,
+            owner_dest,
+        };
         let cfg = MlsGroupCreateConfig::builder()
             .ciphersuite(BASELINE_CIPHERSUITE)
             .use_ratchet_tree_extension(true)
             .capabilities(owner_binding::leaf_capabilities())
+            .with_group_context_extensions(binding.group_context_extensions()?)
             .build();
         let group = MlsGroup::new(
             &identity.provider,
@@ -646,8 +657,9 @@ impl Session {
 
     /// The owner binding in the current GroupContext, if any.
     pub fn owner_binding(&self) -> Option<owner_binding::OwnerBinding> {
-        // GROUP-BURST S1 stub.
-        None
+        owner_binding::OwnerBinding::from_extensions(self.group.extensions())
+            .ok()
+            .flatten()
     }
 
     /// A-S1-persistence-shim: байты `GroupId` (opaque). Передаются в S2
@@ -756,20 +768,7 @@ impl Session {
         identity: Identity,
         welcome_bytes: &[u8],
     ) -> Result<Self, RatchetError> {
-        let msg_in = MlsMessageIn::tls_deserialize_exact(welcome_bytes).map_err(codec_err)?;
-        let welcome = match msg_in.extract() {
-            MlsMessageBodyIn::Welcome(w) => w,
-            _ => {
-                return Err(RatchetError::UnexpectedBody {
-                    expected: "Welcome",
-                })
-            }
-        };
-        let join_cfg = MlsGroupJoinConfig::builder()
-            .use_ratchet_tree_extension(true)
-            .build();
-        let staged = StagedWelcome::new_from_welcome(&identity.provider, &join_cfg, welcome, None)
-            .map_err(lib_err)?;
+        let staged = stage_welcome(&identity, welcome_bytes)?;
         let group = staged.into_group(&identity.provider).map_err(lib_err)?;
         Ok(Self { identity, group })
     }
@@ -781,16 +780,31 @@ impl Session {
         identity: Identity,
         welcome_bytes: &[u8],
     ) -> Result<(Self, WelcomeProvenance), RatchetError> {
-        // GROUP-BURST S1 stub: no checks, neutral provenance.
-        let session = Self::join_from_welcome(identity, welcome_bytes)?;
+        // Everything is read from the staged Welcome: openmls has verified
+        // the GroupInfo signature with the signer's leaf key and the tree
+        // hash against the GroupContext by now.
+        let staged = stage_welcome(&identity, welcome_bytes)?;
+        let binding =
+            owner_binding::OwnerBinding::from_extensions(staged.group_context().extensions())?
+                .ok_or(RatchetError::MissingOwnerBinding)?;
+        for member in staged.members() {
+            owner_binding::require_credential_is_signature_key(
+                &member.credential,
+                &member.signature_key,
+            )?;
+        }
+        let signer_signature_key = staged
+            .welcome_sender()
+            .map_err(lib_err)?
+            .signature_key()
+            .as_slice()
+            .to_vec();
+        let group = staged.into_group(&identity.provider).map_err(lib_err)?;
         let provenance = WelcomeProvenance {
-            signer_signature_key: Vec::new(),
-            binding: owner_binding::OwnerBinding {
-                sign_pub: [0; min_identity::ED25519_PUB_LEN],
-                owner_dest: [0; min_identity::ADDRESS_LEN],
-            },
+            signer_signature_key,
+            binding,
         };
-        Ok((session, provenance))
+        Ok((Self { identity, group }, provenance))
     }
 
     /// A-S2: добавляет PSK proposal в pending-список группы. При следующем
@@ -817,6 +831,9 @@ impl Session {
         let kp = kp_in
             .validate(self.identity.provider.crypto(), ProtocolVersion::Mls10)
             .map_err(lib_err)?;
+        if owner_binding::is_owned(self.group.extensions()) {
+            require_leaf_bound(kp.leaf_node())?;
+        }
         let (commit_out, welcome_out, _group_info) = self
             .group
             .add_members(
@@ -895,8 +912,24 @@ impl Session {
         .map_err(lib_err)?;
         // Коммиттер — до `into_content` (оно поглощает `processed`).
         let committer = processed.credential().serialized_content().to_vec();
+        // The key that verified the commit: the sender's leaf before merge.
+        let committer_signature_key = match processed.sender() {
+            Sender::Member(index) => self
+                .group
+                .members()
+                .find(|m| m.index == *index)
+                .map(|m| m.signature_key)
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         match processed.into_content() {
             ProcessedMessageContent::StagedCommitMessage(staged) => {
+                if owner_binding::is_owned(self.group.extensions()) {
+                    require_commit_leaves_bound(&staged)?;
+                }
+                let touches_gce = staged
+                    .queued_proposals()
+                    .any(|p| matches!(p.proposal(), Proposal::GroupContextExtensions(_)));
                 // Add-цели: credential каждого добавляемого key-package.
                 let added: Vec<Vec<u8>> = staged
                     .add_proposals()
@@ -931,9 +964,8 @@ impl Session {
                     added,
                     removed,
                     self_removed,
-                    // GROUP-BURST S1 stub.
-                    committer_signature_key: Vec::new(),
-                    touches_gce: false,
+                    committer_signature_key,
+                    touches_gce,
                 };
                 if !authorize(&info) {
                     // Отказ ДО merge ⇒ группа не мутирована.
@@ -1177,6 +1209,47 @@ impl Session {
             _ => Err(RatchetError::UnsupportedContent),
         }
     }
+}
+
+/// Parses and stages a Welcome for `identity` without creating the group.
+fn stage_welcome(identity: &Identity, welcome_bytes: &[u8]) -> Result<StagedWelcome, RatchetError> {
+    let msg_in = MlsMessageIn::tls_deserialize_exact(welcome_bytes).map_err(codec_err)?;
+    let welcome = match msg_in.extract() {
+        MlsMessageBodyIn::Welcome(w) => w,
+        _ => {
+            return Err(RatchetError::UnexpectedBody {
+                expected: "Welcome",
+            })
+        }
+    };
+    let join_cfg = MlsGroupJoinConfig::builder()
+        .use_ratchet_tree_extension(true)
+        .build();
+    StagedWelcome::new_from_welcome(&identity.provider, &join_cfg, welcome, None).map_err(lib_err)
+}
+
+/// Design R6 for one leaf.
+fn require_leaf_bound(leaf: &LeafNode) -> Result<(), RatchetError> {
+    owner_binding::require_credential_is_signature_key(
+        leaf.credential(),
+        leaf.signature_key().as_slice(),
+    )
+}
+
+/// Design R6 for every leaf a commit brings into the tree — the same three
+/// sources `StagedCommit::credentials_to_verify` lists: the UpdatePath leaf,
+/// Update proposals, and added KeyPackages.
+fn require_commit_leaves_bound(staged: &StagedCommit) -> Result<(), RatchetError> {
+    if let Some(leaf) = staged.update_path_leaf_node() {
+        require_leaf_bound(leaf)?;
+    }
+    for update in staged.update_proposals() {
+        require_leaf_bound(update.update_proposal().leaf_node())?;
+    }
+    for add in staged.add_proposals() {
+        require_leaf_bound(add.add_proposal().key_package().leaf_node())?;
+    }
+    Ok(())
 }
 
 fn serialize_out(out: &MlsMessageOut) -> Result<Vec<u8>, RatchetError> {

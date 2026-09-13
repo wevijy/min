@@ -25,7 +25,6 @@ fn identity(private: &PrivateIdentity) -> Identity {
 }
 
 #[test]
-#[ignore = "GROUP-BURST S2: R6 at join"]
 fn signer_credential_not_equal_signature_key_is_rejected() {
     // Arm: the Welcome signer's credential is a label, not its key.
     let labelled = Identity::new(b"alice").expect("label identity");
@@ -51,7 +50,6 @@ fn signer_credential_not_equal_signature_key_is_rejected() {
 }
 
 #[test]
-#[ignore = "GROUP-BURST S2: R6 in UpdatePath"]
 fn update_path_credential_not_equal_signature_key_is_rejected() {
     let alice = PrivateIdentity::generate();
     let alice_key = alice.public().sign_pub_bytes().to_vec();
@@ -85,7 +83,6 @@ fn update_path_credential_not_equal_signature_key_is_rejected() {
 }
 
 #[test]
-#[ignore = "GROUP-BURST S2: R6 for added KeyPackages"]
 fn added_keypackage_credential_not_equal_signature_key_is_rejected() {
     let alice = PrivateIdentity::generate();
     let alice_key = alice.public().sign_pub_bytes().to_vec();

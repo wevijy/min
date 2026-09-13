@@ -38,7 +38,6 @@ fn alice_binding(alice: &PrivateIdentity) -> OwnerBinding {
 }
 
 #[test]
-#[ignore = "GROUP-BURST S2: owner binding codec"]
 fn binding_codec_round_trips_and_is_strict() {
     let binding = OwnerBinding {
         sign_pub: [7; ED25519_PUB_LEN],
@@ -74,7 +73,6 @@ fn binding_codec_round_trips_and_is_strict() {
 }
 
 #[test]
-#[ignore = "GROUP-BURST S2: KeyPackage capabilities"]
 fn keypackage_advertises_binding_and_role_cert_types() {
     let me = PrivateIdentity::generate();
     let kp_bytes = identity(&me).keypackage().expect("keypackage");
@@ -97,7 +95,6 @@ fn keypackage_advertises_binding_and_role_cert_types() {
 /// refused; then the control — an owned group's Welcome is accepted and
 /// names the creator.
 #[test]
-#[ignore = "GROUP-BURST S2: join_owned_group fails closed without binding"]
 fn welcome_without_owner_binding_is_rejected() {
     let alice = PrivateIdentity::generate();
 
@@ -127,7 +124,6 @@ fn welcome_without_owner_binding_is_rejected() {
 }
 
 #[test]
-#[ignore = "GROUP-BURST S2: binding in GroupContext"]
 fn binding_survives_epochs_and_removals() {
     let alice = PrivateIdentity::generate();
     let alice_cred = alice.public().sign_pub_bytes().to_vec();
@@ -184,16 +180,17 @@ fn binding_survives_epochs_and_removals() {
 /// sits in the GroupContext, a KeyPackage that does not advertise its type
 /// cannot be added.
 #[test]
-#[ignore = "GROUP-BURST S2: binding makes the capability mandatory"]
 fn keypackage_without_capability_cannot_be_added() {
     let alice = PrivateIdentity::generate();
     let mut a = Session::create_owned_group(identity(&alice), ALICE_DEST).expect("owned group");
 
     let bare = RawMember::honest().keypackage(&[]);
     let refused = a.add_member(&bare).err();
+    // `ProposalValidationError::InsufficientCapabilities`
+    // (`openmls group/errors.rs:499-501`).
     assert!(
-        refused.is_some(),
-        "a KeyPackage without the 0xFF4D capability must not be added to an owned group"
+        matches!(&refused, Some(RatchetError::Library(m)) if m.contains("capabilities of the add proposal are insufficient")),
+        "a KeyPackage without the 0xFF4D capability must not be added to an owned group, got {refused:?}"
     );
     assert_eq!(
         a.current_epoch(),
@@ -205,12 +202,16 @@ fn keypackage_without_capability_cannot_be_added() {
     a.add_member(&bob.keypackage().expect("kp"))
         .expect("control: a production KeyPackage is added");
     assert_eq!(a.current_epoch(), 1, "control: the add advanced the epoch");
+
+    let mut plain = Session::create_group(identity(&alice)).expect("plain group");
+    plain
+        .add_member(&RawMember::honest().keypackage(&[]))
+        .expect("control: without a binding the same KeyPackage is added");
 }
 
 /// The Welcome signer is the committer that produced it, read from the
 /// verified tree — not leaf 0 and not the binding.
 #[test]
-#[ignore = "GROUP-BURST S2: WelcomeProvenance from StagedWelcome"]
 fn welcome_sender_is_the_committer_not_leaf_zero() {
     let alice = PrivateIdentity::generate();
     let bob_priv = PrivateIdentity::generate();
