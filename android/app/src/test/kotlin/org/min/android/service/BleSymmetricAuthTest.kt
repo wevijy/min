@@ -19,9 +19,10 @@ import uniffi.min_ffi.BleEphemeralSignature
  * сверять заявленный адрес не с чем по построению, `addressVerified` всегда
  * `false`. Прежний тест `symmetricAuthClosesTheEvictionForAKnownPeer` (MISMATCH
  * останавливает атакующего, заявившего чужой id) снят вместе с механизмом,
- * который он проверял — актуальный замер той сцены живёт в
- * `BleServerDeviceMapEvictionTest` (снова 5 из 5, но это принятое допущение,
- * не регрессия: узнавание постоянного собеседника — задача слоя выше).
+ * который он проверял. Заявлять чужой id с тех пор не во что: `BleRadioManager`
+ * ключует `serverDeviceById` меткой, которую peripheral сам чеканит на
+ * соединение, а не записанным id; замер ключёвки —
+ * `BleServerDeviceMapEvictionTest.aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing`.
  */
 class BleSymmetricAuthTest {
 

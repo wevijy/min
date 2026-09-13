@@ -55,11 +55,18 @@ import uniffi.min_ffi.BleEphemeralSignature
  * Поэтому 2026-09-08 из `BleSymmetricAuthTest` удалён прежний после-фиксовый
  * замер этой сцены, `symmetricAuthClosesTheEvictionForAKnownPeer`: он
  * проверял, что MISMATCH останавливает атакующего с чужим id, а сверять id
- * стало не с чем. `peripheralOnPeerProof` проверяет только подпись одноразовой
- * пары и заявленный id не читает, так что атакующий с id настоящего пира снова
- * проходит оба раунда и вытесняет его запись. Это принятое допущение, а не
- * регрессия: узнавание постоянного собеседника — задача слоя выше (визитка,
- * обмен бандлом), а не BLE.
+ * стало не с чем. Сцена этого файла тоже больше не описывает продакшн: та же
+ * задача перестала ключевать `serverDeviceById` заявленным id. RX-ветка
+ * `BleRadioManager` содержимое первого write не читает, а ключом берёт метку,
+ * которую peripheral сам чеканит на `device.address`
+ * (`linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)`), — заявлять
+ * чужой id не во что. Что разные соединения получают разные ключи и `put`
+ * второго не вытесняет запись первого, замеряет
+ * [aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing] (с контрфактной рукой,
+ * ключующей все линки одним id). Вытеснить запись другого пира можно только
+ * с тем же `device.address`, пока его метка лежит в `serverLabelByAddr`
+ * (при отключении она удаляется). Что `BleRadioManager` проводит хелперы
+ * именно так, прочитано в коде, прибором не снято — `UNCONFIRMED`.
  */
 class BleServerDeviceMapEvictionTest {
 
@@ -107,10 +114,13 @@ class BleServerDeviceMapEvictionTest {
      * (нужен второй раунд, `peripheralOnPeerProof`) — `realReached` из
      * предусловия строки 92 стал `false`, и живой прогон этого теста
      * красен структурно, не по регрессии. `@Ignore`, не переписываю под
-     * новый контракт — это дублировало бы
-     * `BleSymmetricAuthTest.symmetricAuthStillAdmitsUnknownPeerWithSameRightsAsCentral`
-     * (любой заявленный id проходит оба раунда) вместе с
-     * [evictionSucceedsForEveryAttackerLinkExamined] ниже.
+     * новый контракт: сцена ключует карту заявленным id, а продакшн так
+     * больше не ключует (см. шапку). Что любой заявленный id проходит оба
+     * раунда FSM, меряет
+     * `BleSymmetricAuthTest.symmetricAuthStillAdmitsUnknownPeerWithSameRightsAsCentral`;
+     * текущую ключёвку карты — [aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing];
+     * голую механику `put` под одним ключом —
+     * [evictionSucceedsForEveryAttackerLinkExamined].
      */
     @Ignore(
         "До-фиксовый сценарий: peripheralOnChallenge больше не ведёт к " +
@@ -184,9 +194,12 @@ class BleServerDeviceMapEvictionTest {
      * должна), а не текущую достижимость этого вызова с продовым кодом.
      * Текущая достижимость с реальным FSM-гейтом — предыдущий тест выше
      * (`@Ignore`) и `BleSymmetricAuthTest`. Читать «5 из 5» здесь как
-     * «put вытесняет, если его вызвать», а не как «дыра открыта». С удалением
-     * binding-оракула вызов снова достижим для атакующего с чужим id — это
-     * принятое допущение, разобранное в шапке файла.
+     * «put вытесняет, если его вызвать», а не как «дыра открыта». Ключ
+     * чужой записи с другого соединения в продакшне не получить: ключ —
+     * метка соединения, а не заявленный id (шапка файла). Разные ключи на
+     * разных линках на уровне хелперов меряет
+     * [aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing]; проводка в
+     * `BleRadioManager` прочитана, не замерена — `UNCONFIRMED`.
      */
     @Test
     fun evictionSucceedsForEveryAttackerLinkExamined() {
@@ -211,5 +224,67 @@ class BleServerDeviceMapEvictionTest {
         println("[EVICT] линков атакующего рассмотрено=$examined, вытеснений=$evicted")
         assertEquals("рассмотрены все 5", 5, examined)
         assertEquals("вытеснение сработало на каждом", 5, evicted)
+    }
+
+    /**
+     * Current keying of `serverDeviceById`, measured on the two helpers the
+     * peripheral RX branch of `BleRadioManager` wires together: the key is
+     * the hex of a label the peripheral mints for itself per `device.address`
+     * ([linkLabel] + [mintLinkLabel]), not an id the remote side writes.
+     *
+     * Production arm: the real link and five attacker links each get their own
+     * key, so no registration displaces another; the same address maps back to
+     * the same key (the label cache), which is the only way to land on an
+     * existing key. Counterfactual arm: every link keyed by one id, as the RX
+     * branch did with the written id until `BLE-IDENTITY-CHAR-WORLD-READABLE`;
+     * it must evict on every attacker link, otherwise the zero above only
+     * means the instrument cannot see eviction.
+     */
+    @Test
+    fun aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing() {
+        val realLink = "AA:BB:CC:01:00:00"
+        val attackerLinks = (0 until 5).map { "AA:BB:CC:02:00:%02x".format(it) }
+
+        val labels = ConcurrentHashMap<String, ByteArray>()
+        val serverDeviceById = ConcurrentHashMap<String, String>()
+        val realKey = linkLabel(realLink, ::mintLinkLabel, labels).bleIdHex()
+        assertNull(registerAuthedServerPeer(realKey, "device-of-the-real-peer", serverDeviceById))
+        var examined = 0
+        var evicted = 0
+        for (link in attackerLinks) {
+            examined++
+            val key = linkLabel(link, ::mintLinkLabel, labels).bleIdHex()
+            if (registerAuthedServerPeer(key, "device-$link", serverDeviceById) != null) evicted++
+        }
+        println(
+            "[EVICT-LABEL] production: links examined=$examined, evictions=$evicted, " +
+                "map size=${serverDeviceById.size}",
+        )
+        assertEquals("all attacker links examined", attackerLinks.size, examined)
+        assertEquals("no attacker link displaced an entry", 0, evicted)
+        assertEquals("real peer's entry in place", "device-of-the-real-peer", serverDeviceById[realKey])
+        assertEquals("one entry per link", 1 + attackerLinks.size, serverDeviceById.size)
+        assertEquals(
+            "same address maps to the same key",
+            realKey,
+            linkLabel(realLink, ::mintLinkLabel, labels).bleIdHex(),
+        )
+
+        val oneIdForAll = { realPeerId }
+        val cfLabels = ConcurrentHashMap<String, ByteArray>()
+        val cfServerDeviceById = ConcurrentHashMap<String, String>()
+        val cfRealKey = linkLabel(realLink, oneIdForAll, cfLabels).bleIdHex()
+        assertNull(registerAuthedServerPeer(cfRealKey, "device-of-the-real-peer", cfServerDeviceById))
+        var cfEvicted = 0
+        for (link in attackerLinks) {
+            val key = linkLabel(link, oneIdForAll, cfLabels).bleIdHex()
+            if (registerAuthedServerPeer(key, "device-$link", cfServerDeviceById) != null) cfEvicted++
+        }
+        println(
+            "[EVICT-LABEL] counterfactual (one id for all links): evictions=$cfEvicted, " +
+                "map size=${cfServerDeviceById.size}",
+        )
+        assertEquals("counterfactual evicts on every attacker link", attackerLinks.size, cfEvicted)
+        assertEquals("counterfactual keeps a single entry", 1, cfServerDeviceById.size)
     }
 }
