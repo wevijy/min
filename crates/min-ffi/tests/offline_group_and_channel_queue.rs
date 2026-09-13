@@ -477,3 +477,223 @@ async fn queue_refuses_a_channel_post_from_a_non_owner() {
     std::fs::remove_dir_all(&dir_o).ok();
     std::fs::remove_dir_all(&dir_m).ok();
 }
+
+/// Wait on `api`'s event feed until `pick` returns `Some`, or give up.
+///
+/// The budget counts events, and every event gets its own timeout: a silent
+/// feed ends the wait instead of hanging the test.
+async fn wait_event<T>(
+    api: &NodeApi,
+    budget: usize,
+    mut pick: impl FnMut(NodeEvent) -> Option<T>,
+) -> Option<T> {
+    for _ in 0..budget {
+        match tokio::time::timeout(Duration::from_secs(5), api.recv_event()).await {
+            Ok(Ok(Some(ev))) => {
+                if let Some(found) = pick(ev) {
+                    return Some(found);
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// `GROUP-HISTORY-DOUBLE-ROW-ON-DRAINED-POST`: a group post written offline
+/// must stay ONE history row after the startup drain, also in a group that
+/// has an accepted member.
+///
+/// The "group of one" arm above cannot see a duplicate: there the node exits
+/// with `no known members yet` before its own history write. This scene gets
+/// past that exit on purpose — two nodes, the member has joined through the
+/// Welcome, and the receipt of the drained message is checked not to be that
+/// exit, so the arm measures the insert and not the early return.
+///
+/// Live control in the same group: an online post is exactly one row. Rows are
+/// counted per message text, so the control and the drained post cannot mask
+/// each other.
+#[test]
+fn drained_group_post_with_an_accepted_member_is_one_history_row() {
+    const ONLINE: &str = "online control post";
+    const OFFLINE: &str = "written with the transport off";
+
+    let dir_a = temp_dir("dup-alice");
+    let dir_b = temp_dir("dup-bob");
+    for d in [&dir_a, &dir_b] {
+        std::fs::write(
+            d.join("config.toml"),
+            "[announce]\nself_interval_secs = 1\n",
+        )
+        .unwrap();
+    }
+    let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None).unwrap();
+    let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
+    let alice_dest = alice
+        .identity_create("alice".to_string(), false, false)
+        .unwrap()
+        .destination_hash_hex;
+    let bob_dest = bob
+        .identity_create("bob".to_string(), false, false)
+        .unwrap()
+        .destination_hash_hex;
+
+    let rows_with = |text: &str, gid: &str| {
+        alice
+            .group_history("alice".to_string(), gid.to_string(), 500)
+            .expect("group history is readable")
+            .into_iter()
+            .filter(|h| h.text == text)
+            .collect::<Vec<_>>()
+    };
+
+    let test_rt = rt();
+    test_rt.block_on(async {
+        let addr = bob
+            .start_listen(
+                "bob".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("bob listen");
+        alice
+            .start_client("alice".to_string(), addr.clone(), "delivery".to_string())
+            .await
+            .expect("alice client");
+
+        let heard_bob = wait_event(&alice, 60, |ev| match ev {
+            NodeEvent::AnnounceReceived {
+                destination_hash_hex,
+                ..
+            } if destination_hash_hex == bob_dest => Some(()),
+            _ => None,
+        })
+        .await;
+        assert!(heard_bob.is_some(), "alice never heard bob's announce");
+        let heard_alice = wait_event(&bob, 60, |ev| match ev {
+            NodeEvent::AnnounceReceived {
+                destination_hash_hex,
+                ..
+            } if destination_hash_hex == alice_dest => Some(()),
+            _ => None,
+        })
+        .await;
+        assert!(heard_alice.is_some(), "bob never heard alice's announce");
+
+        alice
+            .create_group("duo".to_string(), vec![bob_dest.clone()])
+            .await
+            .expect("create_group accepted by a running node");
+        let gid = wait_event(&alice, 200, |ev| match ev {
+            NodeEvent::GroupCreated { group_id_hex, .. } => Some(group_id_hex),
+            _ => None,
+        })
+        .await
+        .expect("alice never reported the created group");
+        // Proof the member is ACCEPTED, not merely invited: bob joins only by
+        // processing the Welcome.
+        let joined = wait_event(&bob, 400, |ev| match ev {
+            NodeEvent::GroupCreated { group_id_hex, .. } if group_id_hex == gid => Some(()),
+            _ => None,
+        })
+        .await;
+        assert!(joined.is_some(), "bob never joined the group via Welcome");
+
+        // Live control: an online post.
+        let online_id = alice
+            .send_group_message(None, gid.clone(), ONLINE.to_string())
+            .await
+            .expect("online group send accepted");
+        let online_status = wait_event(&alice, 400, |ev| match ev {
+            NodeEvent::SendReceipt { send_id, status } if send_id == online_id => Some(status),
+            _ => None,
+        })
+        .await
+        .expect("no receipt for the online control post");
+        let bob_got_online = wait_event(&bob, 400, |ev| match ev {
+            NodeEvent::GroupMessageReceived { plaintext, .. } if plaintext == ONLINE.as_bytes() => {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        assert!(
+            bob_got_online.is_some(),
+            "bob never decrypted the online post — the member is not in the group"
+        );
+
+        // The user turns every transport off and writes.
+        alice.stop().await.expect("alice stop");
+        let online_rows = rows_with(ONLINE, &gid).len();
+        let queued_id = alice
+            .queue_group_message_offline(
+                "alice".to_string(),
+                None,
+                gid.clone(),
+                OFFLINE.to_string(),
+            )
+            .expect("offline queue accepts the post");
+        let queued_rows = rows_with(OFFLINE, &gid);
+
+        // The transport comes back: the startup drain hands the post to the node.
+        alice
+            .start_client("alice".to_string(), addr.clone(), "delivery".to_string())
+            .await
+            .expect("alice client restart");
+        // Proof of execution: a receipt under the QUEUED send_id exists only if
+        // the drain built the command and `node_loop` handled it.
+        let drained_status = wait_event(&alice, 400, |ev| match ev {
+            NodeEvent::SendReceipt { send_id, status } if send_id == queued_id => Some(status),
+            _ => None,
+        })
+        .await
+        .expect("no receipt for the drained post — the drain never reached the node");
+        alice.stop().await.ok();
+        bob.stop().await.ok();
+
+        let drained_rows = rows_with(OFFLINE, &gid);
+        eprintln!(
+            "SCENE online_status={online_status:?} online_rows={online_rows} \
+             queued_rows={} queued_pending={} drained_status={drained_status:?} \
+             drained_rows={} drained_pending={}",
+            queued_rows.len(),
+            queued_rows.iter().filter(|r| r.pending).count(),
+            drained_rows.len(),
+            drained_rows.iter().filter(|r| r.pending).count(),
+        );
+
+        assert_eq!(online_rows, 1, "live control: an online post is one row");
+        assert_eq!(queued_rows.len(), 1, "the queued post is one row");
+        assert!(
+            queued_rows[0].pending,
+            "the queued row names itself pending"
+        );
+        // Discriminator against the "group of one" scene: the drained message
+        // must have got past the early exits, up to the node's history write.
+        assert!(
+            !matches!(
+                drained_status,
+                min_ffi::SendStatus::Failed { ref reason }
+                    if reason.contains("no known members") || reason.contains("unknown")
+            ),
+            "the drained post hit an early exit, the scene measured nothing: \
+             {drained_status:?}"
+        );
+        assert_eq!(
+            drained_rows.len(),
+            1,
+            "the drained post must stay one history row, not the queued row plus the node's"
+        );
+        assert_eq!(
+            drained_rows[0].ts_ms, queued_rows[0].ts_ms,
+            "the surviving row is the one the user wrote, not a node-written copy"
+        );
+        assert!(
+            !drained_rows[0].pending,
+            "the drain is done — the pending marker must be gone"
+        );
+    });
+    std::fs::remove_dir_all(&dir_a).ok();
+    std::fs::remove_dir_all(&dir_b).ok();
+}

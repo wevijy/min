@@ -1159,15 +1159,15 @@ fn map_status(s: min_store::outbox::Status, waiting_peer_since_ms: Option<i64>) 
 /// `group_history` = 0 строк вместо 1: ровно ту потерю, ради которой строка и
 /// заводилась.
 ///
-/// Пометка снимается ПОСЛЕ постановки в очередь: переполнение канала тогда
-/// просто оставляет сообщение ждать следующего старта.
+/// `GROUP-HISTORY-DOUBLE-ROW-ON-DRAINED-POST`: the marker is NOT taken off
+/// here. The node's `SendGroupMessage` arm does it, and the fact that a marker
+/// was there is how it knows to skip its own history row. Cleared here on
+/// enqueue, it was gone before the node looked: measured 2026-09-13 on a 2-node
+/// scene with an accepted member (`drained_group_post_with_an_accepted_member_
+/// is_one_history_row`), `group_history` held 2 rows for the drained post.
 ///
-/// ⚠️ Остаток, `UNCONFIRMED`: когда у группы есть участники, узел свою строку
-/// напишет, и в чате окажутся две — наша и его. Подавить дубль можно только на
-/// стороне `min-node` (пропустить исходящую запись, если сообщение пришло из
-/// очереди ожидания), это вне границы правки. Различитель, которым это
-/// проверяется: 2-node сцена с группой, у которой есть принятый участник, —
-/// сколько строк отдаст `group_history` после разбора очереди.
+/// On a full command channel nothing reaches the node, so the marker stays and
+/// the post waits for the next start — as before.
 fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Sender<CoreCommand>) {
     let entries = match store.group_inbox_list_pending(COMMANDS_BUFFER as i64) {
         Ok(e) if !e.is_empty() => e,
@@ -1190,8 +1190,8 @@ fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Se
             continue;
         };
         let cmd = CoreCommand::SendGroupMessage {
-            send_id: send_id.clone(),
-            group_id: entry.group_id.clone(),
+            send_id,
+            group_id: entry.group_id,
             plaintext: entry.plaintext,
         };
         if commands_tx.try_send(cmd).is_err() {
@@ -1202,13 +1202,6 @@ fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Se
                 "очередь команд переполнена: остаток ждущих сообщений групп ждёт дальше"
             );
             break;
-        }
-        match store.group_inbox_clear_pending(&entry.group_id, &send_id) {
-            Ok(true) => {}
-            Ok(false) => tracing::warn!(%send_id, "ждущая строка группы исчезла до снятия"),
-            Err(e) => {
-                tracing::warn!(error = %e, %send_id, "снять пометку со строки группы не удалось")
-            }
         }
         sent += 1;
     }

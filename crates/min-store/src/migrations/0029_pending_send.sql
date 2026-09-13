@@ -18,7 +18,9 @@
 --
 -- `NULL` = строка обычная (уже отправленная нами либо принятая от другого).
 -- Не-`NULL` = строка ждёт транспорта; её разбирает startup-drain на стороне
--- FFI, и он же снимает пометку. Отдельная колонка, а не вывод из существующих
+-- FFI. The marker in `group_inbox` is cleared by the node's `SendGroupMessage`
+-- arm (`GROUP-HISTORY-DOUBLE-ROW-ON-DRAINED-POST`), in `roster_posts` by the
+-- drain. Отдельная колонка, а не вывод из существующих
 -- полей: `OUTBOX-PAYLOAD-KIND` уже назван в проекте ошибкой ровно за такой
 -- вывод — поле, заведённое для другого, меняет смысл молча.
 --
