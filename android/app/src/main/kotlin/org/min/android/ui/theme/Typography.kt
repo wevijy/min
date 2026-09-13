@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.sp
  * смены: бандл кастомного шрифта = 1 строка здесь, без правок экранов.
  *
  * Слоты — идиоматика Material3 (`MaterialTheme.typography.<slot>`); экраны
- * переводятся на `style = MaterialTheme.typography.X` (per-file маппинг —
- * `IMPROVEMENTS.md` UI-TYPO). letterSpacing консервативно (0; лёгкий минус
+ * переводятся на `style = MaterialTheme.typography.X` (задача UI-TYPO,
+ * пофайлово). letterSpacing консервативно (0; лёгкий минус
  * только на крупных) — без over-tuning (goal: не «оптимизации ради оптимизаций»).
  */
 val AppFontFamily: FontFamily = FontFamily.Default

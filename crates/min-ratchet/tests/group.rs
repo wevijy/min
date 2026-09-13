@@ -11,7 +11,7 @@
 //! Persistence (out-of-process reload) и group-PQ-PSK (распространение
 //! одинакового hybrid-секрета на N>2 — pairwise PQXDH vs distributed
 //! secret-sharing) — осознанные **carries** A-S3, требуют отдельных
-//! архитектурных решений (см. RATCHET-1 entry в IMPROVEMENTS.md).
+//! архитектурных решений (записаны carries задачи RATCHET-1).
 
 use min_ratchet::{CommitAuthInfo, Identity, RatchetError, Session};
 

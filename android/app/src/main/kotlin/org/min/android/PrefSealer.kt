@@ -20,8 +20,8 @@ import timber.log.Timber
  * `propagation_node_hex` НЕ запечатываются: код-автор задокументировал их
  * как «публичный адрес (не секрет) → plain prefs» ([MinApp.propagationNodeHex]).
  * Counter-argument (network-public ≠ at-rest-safe: plaintext на диске даёт
- * device↔address attribution forensic-доступу) вынесен в IMPROVEMENTS как
- * открытое developer-решение, не флипается молча. `active_identity` тоже
+ * device↔address attribution forensic-доступу) оставлен открытым
+ * developer-решением, не флипается молча. `active_identity` тоже
  * skip — имя identity и так утекает именем файла `<name>.identity` в
  * `filesDir`; sealing prefs-копии при незапечатанном имени файла = театр.
  *

@@ -29,7 +29,7 @@ const GROUP_AEAD_INFO: &[u8] = b"min-group-aead-v2";
 /// Симметричный секрет канала/группы (RNS GROUP PSK).
 ///
 /// Сырьё зануляется при `Drop` (`Zeroizing`) — secret-at-rest hygiene
-/// (IMPROVEMENTS §5 SEC-4: «нет zeroize» — рек. №1 арх-ревью). К адресу
+/// (SEC-4: раньше сырьё не занулялось — рек. №1 арх-ревью). К адресу
 /// destination НЕ относится: GROUP-адрес считается как SINGLE
 /// (`min-identity::Destination::group_input`); PSK только шифрует payload.
 pub struct GroupSecret(Zeroizing<[u8; GROUP_SECRET_LEN]>);

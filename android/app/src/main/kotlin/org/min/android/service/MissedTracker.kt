@@ -13,8 +13,8 @@ package org.min.android.service
  * не падает — проверяется отдельно `dumpsys`/no-crash).
  *
  * Семантика «при reconnect» из спеки реализована как **missed-while-
- * backgrounded** (counter-argument лежал в удалённом `IMPROVEMENTS.md` §6,
- * достаётся через `git show 69410cd^:IMPROVEMENTS.md`):
+ * backgrounded** (developer-решение; counter-argument против буквального
+ * «при reconnect»):
  * shipped-архитектура FGS-always-online ⇒ строгий offline→online редок и
  * пропускал бы доминирующий кейс; LXMF без node-side store-and-forward ⇒
  * сообщения не приходят burst'ом. Сброс — при возврате в foreground.
@@ -22,7 +22,7 @@ package org.min.android.service
  * N3-решение (advisor): данные = только счётчики per-sender ⇒ нотиф
  * рендерится `InboxStyle` (строка на отправителя), НЕ `MessagingStyle`
  * (та требует тел сообщений → scope-взрыв + немедленная
- * lock-redaction-проблема; «MessagingStyle» в `IMPROVEMENTS` —
+ * lock-redaction-проблема; «MessagingStyle» в исходной задаче —
  * казуальный лейбл N1-автора, не контракт).
  *
  * `@Synchronized`: `record()` зовётся из event-loop (Dispatchers.IO),

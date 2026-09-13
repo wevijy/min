@@ -5141,7 +5141,8 @@ impl NodeApi {
         // `COMMANDS_BUFFER` (64) — 1-1 больше не отъедает часть бюджета
         // (см. выше), но сам предел для группы/roster остаётся: у него
         // тот же класс проблемы, что чинил `AWAITING-TRANSPORT-DRAIN-CAP-64`,
-        // просто не тот же экземпляр. Не расширено этой правкой — см. ledger.
+        // просто не тот же экземпляр. Этой правкой не расширено, отдельной
+        // задачей остаток пока не заведён.
         drain_pending_group_messages(&ctx.store, &commands_tx);
         drain_pending_roster_posts(&ctx.store, &ctx.me, &commands_tx);
 
