@@ -9,8 +9,9 @@ Everything below is unreleased work on `main`. The first tag will be `v0.1.0`,
 cut when the v0.1 milestone in
 `ROADMAP.md` is met — bench acceptance on two devices, not an empty backlog.
 
-For the full history, `git log` is authoritative; this file summarises what a
-user or a packager would care about.
+History from before publication is summarised here. From the first public
+commit on, `git log` is authoritative; this file summarises what a user or a
+packager would care about.
 
 ## [Unreleased]
 

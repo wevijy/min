@@ -4,7 +4,8 @@
 
 > **This file says where the project is going and why.** It is *not* a task
 > tracker: the single source of truth for what is open is GitHub Issues.
-> Closed work lives in the git log.
+> Closed work from before publication is summarised in `CHANGELOG.md`; from
+> the first public commit on, it lives in the git log.
 
 ## Vision
 
