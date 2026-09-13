@@ -26,6 +26,7 @@
 
 pub mod handshake;
 pub mod offline_envelope;
+pub mod owner_binding;
 pub mod pq_bundle;
 pub mod pqxdh;
 pub mod prekey_rotation;
@@ -123,6 +124,18 @@ pub enum RatchetError {
     /// tamper / чужой ключ / неверный пре-ключ).
     #[error("offline envelope: {0}")]
     OfflineEnvelope(String),
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`: the Welcome's GroupContext
+    /// carries no owner binding; an owned-group join fails closed.
+    #[error("group context carries no owner binding")]
+    MissingOwnerBinding,
+    /// The owner binding payload is not a v1 binding of the exact length.
+    #[error("malformed owner binding: {0}")]
+    MalformedOwnerBinding(&'static str),
+    /// A leaf of an owned group carries a credential that is not its own
+    /// signature key (design R6): the gate matches members by credential
+    /// bytes, so such a leaf would read as whoever's key it claims.
+    #[error("leaf credential is not its signature key")]
+    CredentialNotSignatureKey,
 }
 
 /// HUNT-C2: сводка того, ЧТО входящий commit сделает с составом группы, для
@@ -149,6 +162,12 @@ pub struct CommitAuthInfo {
     /// другой участник: без этого поля добровольный выход читался бы как
     /// `Kick` и требовал бы прав, которых у накрывающего может не быть.
     pub self_removed: Vec<Vec<u8>>,
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`: the committer's leaf signature
+    /// key — what the owner binding and role certificates name.
+    pub committer_signature_key: Vec<u8>,
+    /// The commit carries a GroupContextExtensions proposal, i.e. it can
+    /// rewrite the owner binding.
+    pub touches_gce: bool,
 }
 
 impl CommitAuthInfo {
@@ -570,6 +589,16 @@ pub struct WelcomeArtifacts {
     pub commit: Vec<u8>,
 }
 
+/// What a joiner learns from the verified Welcome of an owned group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WelcomeProvenance {
+    /// Signature key of the leaf that signed the GroupInfo — the committer
+    /// that produced the Welcome, not necessarily the owner.
+    pub signer_signature_key: Vec<u8>,
+    /// The owner binding from the GroupContext.
+    pub binding: owner_binding::OwnerBinding,
+}
+
 /// Активная ratchet-сессия (MLS-группа).
 pub struct Session {
     identity: Identity,
@@ -591,6 +620,34 @@ impl Session {
         )
         .map_err(lib_err)?;
         Ok(Self { identity, group })
+    }
+
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`: creates a group whose
+    /// GroupContext binds the creator's signature key to `owner_dest`.
+    pub fn create_owned_group(
+        identity: Identity,
+        _owner_dest: [u8; min_identity::ADDRESS_LEN],
+    ) -> Result<Self, RatchetError> {
+        // GROUP-BURST S1 stub: capabilities only, S2 adds the binding.
+        let cfg = MlsGroupCreateConfig::builder()
+            .ciphersuite(BASELINE_CIPHERSUITE)
+            .use_ratchet_tree_extension(true)
+            .capabilities(owner_binding::leaf_capabilities())
+            .build();
+        let group = MlsGroup::new(
+            &identity.provider,
+            &identity.signer,
+            &cfg,
+            identity.credential_with_key.clone(),
+        )
+        .map_err(lib_err)?;
+        Ok(Self { identity, group })
+    }
+
+    /// The owner binding in the current GroupContext, if any.
+    pub fn owner_binding(&self) -> Option<owner_binding::OwnerBinding> {
+        // GROUP-BURST S1 stub.
+        None
     }
 
     /// A-S1-persistence-shim: байты `GroupId` (opaque). Передаются в S2
@@ -715,6 +772,25 @@ impl Session {
             .map_err(lib_err)?;
         let group = staged.into_group(&identity.provider).map_err(lib_err)?;
         Ok(Self { identity, group })
+    }
+
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`: joins an owned group and
+    /// returns who signed the Welcome and whom the GroupContext names as
+    /// owner. Fails closed without a binding.
+    pub fn join_owned_group(
+        identity: Identity,
+        welcome_bytes: &[u8],
+    ) -> Result<(Self, WelcomeProvenance), RatchetError> {
+        // GROUP-BURST S1 stub: no checks, neutral provenance.
+        let session = Self::join_from_welcome(identity, welcome_bytes)?;
+        let provenance = WelcomeProvenance {
+            signer_signature_key: Vec::new(),
+            binding: owner_binding::OwnerBinding {
+                sign_pub: [0; min_identity::ED25519_PUB_LEN],
+                owner_dest: [0; min_identity::ADDRESS_LEN],
+            },
+        };
+        Ok((session, provenance))
     }
 
     /// A-S2: добавляет PSK proposal в pending-список группы. При следующем
@@ -855,6 +931,9 @@ impl Session {
                     added,
                     removed,
                     self_removed,
+                    // GROUP-BURST S1 stub.
+                    committer_signature_key: Vec::new(),
+                    touches_gce: false,
                 };
                 if !authorize(&info) {
                     // Отказ ДО merge ⇒ группа не мутирована.
