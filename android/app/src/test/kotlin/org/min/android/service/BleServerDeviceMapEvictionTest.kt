@@ -116,7 +116,8 @@ class BleServerDeviceMapEvictionTest {
         "До-фиксовый сценарий: peripheralOnChallenge больше не ведёт к " +
             "Authed за один раунд (SEC-BLE-SYMMETRIC-AUTH). Числа этого " +
             "замера: вытеснение на 5 из 5 линков атакующего. После-фиксовая версия " +
-            "той же сцены — BleSymmetricAuthTest.symmetricAuthClosesTheEvictionForAKnownPeer.",
+            "той же сцены удалена 2026-09-08 вместе с binding-оракулом " +
+            "(BLE-IDENTITY-CHAR-WORLD-READABLE) — см. шапку файла.",
     )
     @Test
     fun aStrangerClaimingAKnownPeersIdEvictsItsRoutingEntry() {
