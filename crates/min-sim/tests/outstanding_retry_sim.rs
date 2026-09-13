@@ -36,13 +36,14 @@
 //! | RoleChange retry signed with a fresh ts      | 3 / 5 | 7        |
 //! | retry never pairs into the add-burst         | 5 / 5 | 7        |
 //!
-//! Red in the first row: the ignored scene at the bottom. The fresh-ts row adds
+//! Red in the first row: the two-newcomer Welcome scene, then ignored, since
+//! fixed by `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`. The fresh-ts row adds
 //! exactly one red, `role_change_retry_keeps_its_original_ts`.
 
 use min_node::config::Config;
 use min_node::group_session::OUTSTANDING_RETRY_MIN_MS;
 use min_node::{NodeCommand, NodeEvent};
-use min_sim::{load_scenario_str, spawn_scenario, NodeId, PktCtx, SimRun, SpawnArgs};
+use min_sim::{load_scenario_str, spawn_scenario, LinkModel, NodeId, PktCtx, SimRun, SpawnArgs};
 use std::time::Duration;
 
 /// One hop of the scene's link. A whole second, so that "after `kp_resp`
@@ -61,6 +62,14 @@ const ACK_AT_MS: u64 = 30_000;
 const ACT_AT_MS: u64 = 50_000;
 /// Slack for one delivery after the retry tick.
 const DELIVERY_SLACK_MS: u64 = 5 * LINK_LATENCY_MS;
+/// Gap between successive invitations of one group. `CreateGroup` with several
+/// newcomers lands their `kp_resp`s on the owner in the same virtual
+/// millisecond, and that order is not fixed: measured 2026-09-13 on
+/// `8bbae797`, 2 of 109 runs gave epoch 1 to the second newcomer, so the drop
+/// hit a frame addressed to someone else. A quarter hop apart, epoch order is
+/// invitation order, and every `kp_resp` still leaves before the half-hop mark
+/// where the Welcome scenes arm the drop.
+const INVITE_STAGGER_MS: u64 = LINK_LATENCY_MS / 4;
 /// Role wire bytes (`Role::to_u8`).
 const ROLE_ADMIN: u8 = 1;
 const ROLE_MEMBER: u8 = 2;
@@ -233,6 +242,55 @@ impl Scene {
             "precondition: owner never decrypted the ack message, formation fan-out stays queued"
         );
         group_id
+    }
+
+    /// Owner creates the group with `newcomers[0]` now, then invites each next
+    /// newcomer `INVITE_STAGGER_MS` after the previous one. Epoch `i + 1` goes
+    /// to `newcomers[i]`. Returns the group id.
+    async fn create_with_staggered_invites(&mut self, newcomers: &[u32]) -> Vec<u8> {
+        let start = self.run.net.now_ms();
+        self.command(
+            OWNER,
+            NodeCommand::CreateGroup {
+                name: "retry".into(),
+                initial_members: vec![self.dest(newcomers[0])],
+            },
+        )
+        .await;
+        for (i, newcomer) in (1u64..).zip(&newcomers[1..]) {
+            self.pump_until(start + i * INVITE_STAGGER_MS).await;
+            let group_id = self.group_id();
+            let member_dest_hash = self.dest(*newcomer);
+            self.command(
+                OWNER,
+                NodeCommand::AddGroupMember {
+                    group_id,
+                    member_dest_hash,
+                },
+            )
+            .await;
+        }
+        self.group_id()
+    }
+
+    /// Virtual ms when the owner put the add-burst of `epoch` for `newcomer`
+    /// on the air. `None` also when that epoch went to someone else.
+    fn added_at(&self, newcomer: u32, epoch: u64) -> Option<u64> {
+        let dest = self.dest(newcomer);
+        self.log.iter().find_map(|(who, at, ev)| match ev {
+            NodeEvent::GroupMemberAdded {
+                member_dest_hash,
+                new_epoch,
+                ..
+            } if *who == OWNER && *member_dest_hash == dest && *new_epoch == epoch => Some(*at),
+            _ => None,
+        })
+    }
+
+    fn applied_at(&self, node: u32, epoch: u64) -> Option<u64> {
+        self.first_at(node, |ev| {
+            matches!(ev, NodeEvent::GroupCommitApplied { new_epoch, .. } if *new_epoch == epoch)
+        })
     }
 
     fn group_id(&self) -> Vec<u8> {
@@ -487,38 +545,32 @@ fn role_change_retry_keeps_its_original_ts() {
 /// newcomer's burst is lost. The retry re-sends Welcome(1), Welcome(2) and
 /// Commit(to 1) of the same group in one tick.
 ///
-/// **Red, measured 2026-09-13.** `retry_burst` in `node_loop` is a map keyed
-/// by `group_id`, so of several Welcome retries in one group only the last
-/// one's `(welcome, commit, newcomer)` survives, and every burst-riding retry
-/// of that group is sent with it. Probe on the re-send: to newcomer 1 went
-/// newcomer 2's Welcome with `target = 2`, on each of 5 retry ticks
-/// (120..360 s, 15 re-sends), and newcomer 1 never joined. Counterfactual arm
-/// with the retry kept out of the burst: newcomer 1 joins on the first retry
-/// tick (121 s) and applies epoch 2 in the same second.
+/// **`OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`.** `retry_burst` in `node_loop`
+/// was a map keyed by `group_id`, so of several Welcome retries in one group
+/// only the last one's `(welcome, commit, newcomer)` survived, and every
+/// burst-riding retry of that group was sent with it. Probe on the re-send
+/// (2026-09-13, `8bbae797`): every retry to newcomer 1 carried newcomer 2's
+/// Welcome with `target = 2` (64 of 64 over 32 runs, one tick each), and
+/// newcomer 1 never joined: 32 of 32 red. Keyed by `(group_id, target_epoch)`,
+/// the Welcome of epoch 1 has no Commit of its own epoch and goes out plain,
+/// while Commit(2) to newcomer 1 rides epoch 2's burst.
 #[test]
-#[ignore = "OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP: retry sends newcomer 1 \
-            the other newcomer's Welcome; newcomer 1 never joins"]
 fn lost_first_welcome_among_two_newcomers_is_delivered_by_the_retry() {
     block_on_paused(async {
         let (lost_newcomer, other_newcomer) = (1, 2);
         let mut scene = Scene::spawn(3);
         scene.pump_until(ACT_AT_MS).await;
-        let initial_members = vec![scene.dest(lost_newcomer), scene.dest(other_newcomer)];
         scene
-            .command(
-                OWNER,
-                NodeCommand::CreateGroup {
-                    name: "retry".into(),
-                    initial_members,
-                },
-            )
+            .create_with_staggered_invites(&[lost_newcomer, other_newcomer])
             .await;
+        // Both `kp_resp`s left by +L+stagger; epoch 1's burst leaves at +2L and
+        // is the first Lxmf frame after arming, its first copy to node 1.
         scene.pump_until(ACT_AT_MS + LINK_LATENCY_MS * 3 / 2).await;
         scene.run.net.drop_first_pkt_with_ctx(PktCtx::Lxmf);
         scene.pump_until(ACT_AT_MS + 4 * LINK_LATENCY_MS).await;
         let burst_at = scene
-            .first_at(OWNER, |ev| matches!(ev, NodeEvent::GroupMemberAdded { .. }))
-            .expect("owner sent the add-bursts");
+            .added_at(lost_newcomer, 1)
+            .expect("precondition: owner sent epoch 1's add-burst to the first newcomer");
         assert_eq!(scene.lost(), 1, "the hook dropped exactly one frame");
         assert!(
             scene.joined_at(other_newcomer).is_some(),
@@ -535,6 +587,98 @@ fn lost_first_welcome_among_two_newcomers_is_delivered_by_the_retry() {
             burst_at,
             before_retry,
             scene.joined_at(lost_newcomer),
+        );
+    });
+}
+
+/// Commit consumer, add-burst branch, late epoch: three newcomers join one by
+/// one (epochs 1, 2, 3), nobody speaks, so every entry of the three invitations
+/// is still queued on the first retry tick. The earliest member misses epoch
+/// 3's burst — its edge to the owner is down for the instant that burst leaves
+/// — and has to get Commit(3) from the retry.
+///
+/// Pre-registered reading (written before the first run, 2026-09-13):
+/// * red, "never got it", with Lxmf frames re-sent on the tick ⇒ the retry of
+///   Commit(3) left carrying another epoch's Commit: the second instance of
+///   `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP` (the burst pairs a Welcome with
+///   the group's first queued Commit, epoch 2 here);
+/// * green, with frames re-sent and Commit(3) applied no earlier than the
+///   retry ⇒ a late-epoch Commit retry is not glued to an earlier epoch;
+/// * red on a precondition or on the pre-retry checkpoint ⇒ the scene proves
+///   nothing either way.
+///
+/// **Measured 2026-09-13 on `8bbae797`: the first reading.** Red, "never got
+/// it", 222 Lxmf frames on the tick. Probe on the re-send: all 6 retries of the
+/// tick left as one burst of epoch 3's Welcome with epoch 2's Commit, so the
+/// early member got Commit(2) again instead of Commit(3). Keyed by
+/// `(group_id, target_epoch)`: green, Commit(3) applied at 121 s, 179 frames,
+/// every one of them at 120..130 s (126 the owner's) — the retry's own
+/// fragments, not background traffic.
+#[test]
+fn lost_late_epoch_commit_is_applied_after_the_retry() {
+    block_on_paused(async {
+        let (early, middle, late) = (1, 2, 3);
+        let mut scene = Scene::spawn(4);
+        scene.pump_until(ACT_AT_MS).await;
+        scene
+            .create_with_staggered_invites(&[early, middle, late])
+            .await;
+        // Epoch 2's burst leaves at +2L+stagger, epoch 3's at +2L+2·stagger.
+        // The edge is down only around the second instant; frames already in
+        // flight on it still land.
+        let epoch3_leaves = ACT_AT_MS + 2 * LINK_LATENCY_MS + 2 * INVITE_STAGGER_MS;
+        scene
+            .pump_until(epoch3_leaves - INVITE_STAGGER_MS / 2)
+            .await;
+        scene.run.net.disconnect(NodeId(OWNER), NodeId(early));
+        scene
+            .pump_until(epoch3_leaves + INVITE_STAGGER_MS / 2)
+            .await;
+        let mut link = LinkModel::preset_tcp_lan();
+        link.latency_ms = LINK_LATENCY_MS;
+        scene.run.net.connect(NodeId(OWNER), NodeId(early), link);
+        scene.pump_until(ACT_AT_MS + 5 * LINK_LATENCY_MS).await;
+
+        let sent_at = scene
+            .added_at(late, 3)
+            .expect("precondition: owner sent epoch 3's add-burst to the late newcomer");
+        for (newcomer, epoch) in [(early, 1), (middle, 2)] {
+            assert!(
+                scene.added_at(newcomer, epoch).is_some(),
+                "precondition: epoch {epoch} did not go to node {newcomer}"
+            );
+        }
+        for m in [early, middle, late] {
+            assert!(
+                scene.joined_at(m).is_some(),
+                "precondition: node {m} did not join"
+            );
+        }
+        assert!(
+            scene.applied_at(early, 2).is_some(),
+            "precondition: the early member did not apply epoch 2"
+        );
+        assert!(
+            scene.applied_at(middle, 3).is_some(),
+            "precondition: the middle member missed epoch 3, the cut hit more than one burst"
+        );
+
+        scene.pump_until(sent_at + retry_min_ms() - 1).await;
+        let before_retry = scene.applied_at(early, 3);
+        let lxmf_before_retry = scene.lxmf_tx();
+        scene
+            .pump_until(sent_at + retry_min_ms() + RETRY_TICK_PERIOD_MS + DELIVERY_SLACK_MS)
+            .await;
+        let retried_frames = scene.lxmf_tx() - lxmf_before_retry;
+        assert!(
+            retried_frames >= 1,
+            "proof of execution: no Lxmf frame left on the retry tick"
+        );
+        assert_recovered_by_retry(
+            &format!("Commit of epoch 3 (add-burst, {retried_frames} frames retried)"),
+            sent_at,
+            before_retry,
+            scene.applied_at(early, 3),
         );
     });
 }

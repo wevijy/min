@@ -4416,11 +4416,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             // единым пакетом, что и первичный залп.
             //
             // Хранилище при этом не меняется: welcome, commit и адрес новичка
-            // берутся из очереди ЭТОЙ ЖЕ группы (у всех её outstanding'ов один
-            // target_epoch, значит и артефакты одни). Нет пары «Welcome +
-            // Commit» — сортировать нечего: остались либо одни Commit'ы
-            // (новичок уже ack'нул), либо один Welcome (старых членов нет).
-            let retry_burst: std::collections::HashMap<Vec<u8>, RetryBurstParts> = retries
+            // берутся из очереди повторов. `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`:
+            // ключ — `(group_id, target_epoch)`, а не group_id. В очереди одной
+            // группы лежат приглашения РАЗНЫХ epoch'ей, пока никто не ack'нул;
+            // по group_id из них выживал последний Welcome, и с ним уезжали все
+            // повторы группы — первому новичку чужой Welcome, старому члену
+            // Commit другой epoch'и. Один `add_member` даёт один Welcome и один
+            // Commit на epoch, поэтому пара по epoch'е однозначна. Нет пары —
+            // сортировать нечего: остались либо одни Commit'ы (новичок уже
+            // ack'нул, или это Remove), либо один Welcome (старых членов нет).
+            let retry_burst: std::collections::HashMap<(Vec<u8>, u64), RetryBurstParts> = retries
                 .iter()
                 .filter_map(|r| {
                     let crate::group_session::FanoutKind::Welcome(w) = &r.kind else {
@@ -4433,7 +4438,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     })?;
                     let commit = retries.iter().find_map(|o| match &o.kind {
                         crate::group_session::FanoutKind::Commit(c)
-                            if o.group_id == r.group_id =>
+                            if o.group_id == r.group_id && o.target_epoch == r.target_epoch =>
                         {
                             Some(c.clone())
                         }
@@ -4446,7 +4451,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     {
                         return None;
                     }
-                    Some((r.group_id.clone(), (w.clone(), commit, newcomer_dest)))
+                    Some((
+                        (r.group_id.clone(), r.target_epoch),
+                        (w.clone(), commit, newcomer_dest),
+                    ))
                 })
                 .collect();
             for retry in retries {
@@ -4468,13 +4476,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 // поля, которое `encode_payload` вырежет по
                 // cap'у, значит каждый тик класть в эфир
                 // пустой meta-LXMF. Пропускаем и говорим.
-                // `ROLE-CHANGE-FANOUT-NO-RESYNC`: burst берётся по group_id, а
-                // тот смену роли от приглашения не отличает — без этого фильтра
-                // повтор роли молча уезжал бы add-пакетом.
+                // `ROLE-CHANGE-FANOUT-NO-RESYNC`: смену роли от приглашения ключ
+                // burst'а отличает только через сторож её epoch'и — без этого
+                // фильтра повтор роли держался бы на выборе того сторожа.
                 let burst_parts = retry
                     .kind
                     .rides_the_add_burst()
-                    .then(|| retry_burst.get(&retry.group_id))
+                    .then(|| retry_burst.get(&(retry.group_id.clone(), retry.target_epoch)))
                     .flatten();
                 let signed_lxmf = if let Some((w, c, target)) = burst_parts {
                     min_lxmf::build_mls_add_burst_anchored(

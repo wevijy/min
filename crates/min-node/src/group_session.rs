@@ -332,10 +332,12 @@ pub enum FanoutKind {
 impl FanoutKind {
     /// Едет ли повтор единым add-пакетом (`build_mls_add_burst_anchored`).
     ///
-    /// Burst собирает Welcome+Commit ОДНОГО приглашения, и берётся он в
-    /// `node_loop` по group_id — то есть по признаку, который смены роли не
-    /// отличает. Подставить burst вместо повтора роли значило бы роль не
-    /// отправить вовсе, а адресату прислать второй раз уже полученное.
+    /// Burst собирает Welcome+Commit ОДНОГО приглашения и берётся в
+    /// `node_loop` по `(group_id, target_epoch)`. Смену роли этот ключ
+    /// отличает только через [`ROLE_CHANGE_NEVER_EPOCH_ACKED`] — сторож,
+    /// выбранный ради ack-правила, а не ради burst'а. Подставить burst вместо
+    /// повтора роли значило бы роль не отправить вовсе, а адресату прислать
+    /// второй раз уже полученное.
     ///
     /// Сплошной `match`, а не `matches!`: следующий вариант обязан выбрать
     /// сторону, а не получить `false` молчанием.
@@ -383,6 +385,12 @@ pub struct OutstandingRetry {
     pub group_id: Vec<u8>,
     pub target_cred: Vec<u8>,
     pub kind: FanoutKind,
+    /// `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`: epoch приглашения, которому
+    /// принадлежит повтор. Один `add_member` двигает epoch на единицу и даёт
+    /// один Welcome и одни commit-байты на всех старых членов, поэтому
+    /// `(group_id, target_epoch)` называет ровно одно приглашение; по одному
+    /// group_id повтор первого новичка уезжал с Welcome'ом последнего.
+    pub target_epoch: u64,
 }
 
 /// Истёкший outstanding — caller эмитит `GroupMemberInviteFailed`.
@@ -4002,6 +4010,7 @@ impl GroupRegistry {
                         group_id: group_id.clone(),
                         target_cred: o.target_cred.clone(),
                         kind: o.kind.clone(),
+                        target_epoch: o.target_epoch,
                     });
                     o.last_sent_ms = now_ms;
                 }
@@ -4814,6 +4823,23 @@ mod tests {
         // last_sent_ms обновился ⇒ следующий retry только через 60s.
         let (retries, _) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS + 1);
         assert!(retries.is_empty(), "сразу следом не повторяем");
+    }
+
+    /// `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`: повтор несёт epoch своего
+    /// приглашения — по нему `node_loop` собирает Welcome и Commit в один пакет.
+    #[test]
+    fn tick_outstanding_carries_each_entry_target_epoch() {
+        let mut reg = GroupRegistry::new();
+        let g = vec![0xAA; 8];
+        reg.record_outstanding(g.clone(), vec![1; 32], dummy_outstanding_kind(), 1, 1_000);
+        reg.record_outstanding(g.clone(), vec![2; 32], dummy_outstanding_kind(), 2, 1_000);
+        let (retries, _) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS);
+        let mut epochs: Vec<(Vec<u8>, u64)> = retries
+            .into_iter()
+            .map(|r| (r.target_cred, r.target_epoch))
+            .collect();
+        epochs.sort();
+        assert_eq!(epochs, vec![(vec![1; 32], 1), (vec![2; 32], 2)]);
     }
 
     #[test]
