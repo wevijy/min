@@ -1574,6 +1574,22 @@ pub(super) async fn handle_command<T: Transport>(
             // GROUP-FS F5: MLS encrypt → fan-out HIT-only к known members.
             // Encrypt ОДИН раз (общий group key MLS); тот же ciphertext
             // едет каждому. Per-member ack (read-receipt aggregation) — F6.
+            //
+            // `GROUP-HISTORY-DOUBLE-ROW-ON-DRAINED-POST`: a post written with
+            // the transport off already has its history row
+            // (`group_inbox_insert_pending`), and the startup drain hands it
+            // here under that row's `send_id`. `true` below means the row
+            // exists, so the outgoing insert at the end of this arm is skipped.
+            // Taken off before the early returns: a post that fails here stays
+            // in history as written, not as waiting forever. On a store error
+            // the insert still happens — a duplicate row beats a lost one.
+            let already_in_history = state
+                .store
+                .group_inbox_clear_pending(&group_id, &send_id)
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, %send_id, "group_inbox_clear_pending failed");
+                    false
+                });
             let Some(session) = state.group_registry.session_mut(&group_id) else {
                 emit(
                     events_tx,
@@ -1760,14 +1776,16 @@ pub(super) async fn handle_command<T: Transport>(
             // Sender = my_lxmf_dest_hash(me) (наш LXMF dest для консистентности;
             // mine=true ⇒ UI рисует справа независимо от sender).
             let send_ts_ms = (now_f64 * 1000.0) as i64;
-            if let Err(e) = state.store.group_inbox_insert(
-                &group_id,
-                my_lxmf_dest_hash(me),
-                true,
-                &plaintext,
-                send_ts_ms,
-            ) {
-                tracing::warn!(error = %e, "F5 group_inbox_insert (outgoing) failed");
+            if !already_in_history {
+                if let Err(e) = state.store.group_inbox_insert(
+                    &group_id,
+                    my_lxmf_dest_hash(me),
+                    true,
+                    &plaintext,
+                    send_ts_ms,
+                ) {
+                    tracing::warn!(error = %e, "F5 group_inbox_insert (outgoing) failed");
+                }
             }
             emit(events_tx, NodeEvent::SendReceipt { send_id, status });
         }
