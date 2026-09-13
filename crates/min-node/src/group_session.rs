@@ -2008,7 +2008,8 @@ impl GroupRegistry {
     /// GROUP-ROLES S6b: TOFU-решение по welcome-owner'у (pure, тестируемо).
     /// `true` ⇔ нет активных ожиданий (не-QR join — fallback на SEC-5
     /// source-verify / прежний S5 baseline) ЛИБО `owner_dest` среди ожидаемых
-    /// inviter'ов. `false` ⇒ член-relayer подменил anchor → fail-closed drop.
+    /// inviter'ов. `false` ⇒ the Welcome's owner binding names someone other
+    /// than the pinned inviter → fail-closed drop (`join_welcome`).
     pub fn welcome_owner_allowed(&self, owner_dest: &[u8; ADDRESS_LEN]) -> bool {
         self.expected_welcome_owners.is_empty()
             || self.expected_welcome_owners.contains_key(owner_dest)
@@ -3294,8 +3295,8 @@ impl GroupRegistry {
     /// Цель задаётся LXMF `dest_hash`'ем, а MLS удаляет по credential'у, так
     /// что вся операция упирается в [`GroupEntry::dest_hash_map`]. Карту
     /// наполняет [`handle_kp_response`] — то есть тот, кто приглашал. Ещё одна
-    /// пара, `(owner_dest → credential создателя)`, заводится на вступлении по
-    /// anchored-Welcome'у. Всё остальное — рядовые члены, которых мы не
+    /// пара, `(owner_dest → credential владельца)`, заводится на вступлении из
+    /// owner binding'а Welcome'а. Всё остальное — рядовые члены, которых мы не
     /// приглашали сами — в карту сегодня не попадает, и удалить их нельзя:
     /// `MemberCredentialUnknown`.
     ///
@@ -4121,8 +4122,8 @@ impl GroupRegistry {
     /// Сначала по сроку годности — это не меняет семантику окна вообще.
     /// Если и после этого потолок достигнут (окно забито СВЕЖИМИ записями,
     /// то есть идёт залп), отдаём более старую половину: дедуп — оптимизация
-    /// против релей-копий, а не гейт вступления (за него отвечает проверка
-    /// anchor'а), и потерянная запись стоит одного лишнего разбора Welcome'а.
+    /// против релей-копий, а не гейт вступления (за него отвечают owner
+    /// binding и проверка подписанта), и потерянная запись стоит одного лишнего разбора Welcome'а.
     /// Половина, а не одна запись: обход O(n) тогда приходится на n/2 вставок.
     fn trim_welcome_dedup(&mut self, now_ms: i64) {
         if self.recent_welcomes.len() < MAX_WELCOME_DEDUP_ENTRIES {
@@ -4166,7 +4167,7 @@ impl GroupRegistry {
     /// вернёт [`GroupRegistryError::MemberCredentialUnknown`].
     ///
     /// Знание накапливается тремя путями: [`Self::handle_kp_response`] (кого
-    /// мы приглашали сами), вступление по anchored-Welcome'у (владелец) и
+    /// мы приглашали сами), вступление по owner binding'у Welcome'а (владелец) и
     /// [`Self::learn_member_credentials`] на join'е (состав дерева, сверенный
     /// с announce-проверенным `path_table`). Без привязки к адресу остаются
     /// только те, кто ещё ни разу не анонсировался.
@@ -4195,13 +4196,12 @@ impl GroupRegistry {
     /// - **Welcomed-member-side**: карта наполняется на join'е из дерева
     ///   через announce-проверенный `path_table`
     ///   ([`Self::learn_member_credentials`]), плюс `owner_dest_hash` из
-    ///   anchored-Welcome'а. Не анонсировавшиеся члены остаются
+    ///   owner binding'а Welcome'а. Не анонсировавшиеся члены остаются
     ///   нераспознанными — их `mls_left` дропается (false-negative).
     ///
     /// **Почему сверяем ДВА хеша.** Сегодня `owner_dest_hash` — LXMF
     /// delivery-dest на обеих сторонах: `my_lxmf_dest_hash_for_owner` в
-    /// `create_group` и `lxmf_dest_hash_of(owner_pub)` из anchor'а в
-    /// `handle_welcome_from_creator`. Сверка против `identity_hash` — это
+    /// `create_group` и `binding.owner_dest` в `join_welcome`. Сверка против `identity_hash` — это
     /// хвост прежней смешанной семантики (когда welcome-сторона писала туда
     /// `lxmf.source_hash`); ветка сохранена как терпимость к старым записям.
     pub fn is_member(
@@ -6161,7 +6161,7 @@ mod tests {
     fn s6b_expected_owner_allowed_other_rejected() {
         let mut reg = GroupRegistry::new();
         let inviter = [0x11; ADDRESS_LEN];
-        let relayer = [0x22; ADDRESS_LEN]; // член-relayer пытается подменить anchor
+        let relayer = [0x22; ADDRESS_LEN]; // a binding naming someone other than the inviter
         reg.expect_welcome_owner(inviter, 1_000);
         assert_eq!(reg.expected_welcome_owner_count(), 1);
         // Честный welcome: owner == inviter → allow.

@@ -1,6 +1,12 @@
 //! `WELCOME-ANCHOR-LEAF0-ASSUMPTION`: замер посылки, а НЕ её починка.
 //!
-//! `min-node/src/group_session.rs` проверяет «owner, подписавший якорь
+//! Since `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` no production check relies on
+//! leaf 0: the joiner takes the owner from the owner binding and requires the
+//! Welcome signer to be that owner. The measurements below stay as a record of
+//! openmls 0.8.1 leaf ordering; the paragraph that follows describes the check
+//! as it was.
+//!
+//! `min-node/src/group_session.rs` проверял «owner, подписавший якорь
 //! Welcome'а, = создатель группы», беря
 //! `Session::other_members_credentials().into_iter().next()` и полагаясь на
 //! то, что создатель занимает leaf 0 и потому идёт в списке первым. Проверка

@@ -99,13 +99,13 @@ fn happy_path_owner_side_mls_left_from_known_member_accepted() {
 fn happy_path_welcomed_member_accepts_mls_left_from_owner() {
     // Bob (welcomed) знает только owner_dest_hash.
     //
-    // ⚠️ Сцена проверяет ЛЕГАСИ-ветку, а не сегодняшний production. Сегодня
-    // приёмная сторона кладёт в `owner_dest_hash` LXMF delivery-dest,
-    // выведенный из pubkey проверенного anchor'а (`handle_welcome_from_creator`),
-    // а не `lxmf.source_hash`. Здесь скармливается identity_hash — тот вид
-    // хеша, который писала прежняя проводка, — и тест зелёный потому, что
-    // `is_member` терпит оба. Ветку держим намеренно (старые записи), но
-    // «так делает production» это больше не значит.
+    // ⚠️ The scene checks the LEGACY branch, not today's production path.
+    // Today the joiner stores in `owner_dest_hash` the LXMF delivery dest
+    // named by the Welcome's owner binding (`GroupRegistry::handle_welcome`),
+    // not `lxmf.source_hash`. The identity_hash fed here is the kind of hash
+    // the old wiring wrote, and the test is green because `is_member`
+    // tolerates both. The branch stays on purpose (old records), but it no
+    // longer describes what production does.
     let alice = min_identity::PrivateIdentity::generate();
     let bob = min_identity::PrivateIdentity::generate();
     let alice_dh = lxmf_dest_for(&alice);

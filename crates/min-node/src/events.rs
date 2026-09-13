@@ -897,7 +897,7 @@ pub enum NodeCommand {
     /// GROUP-FS F8 S1: удалить члена из существующей MLS-группы.
     /// Цель задаётся `dest_hash`'ем, MLS удаляет по credential'у ⇒ операция
     /// упирается в `GroupRegistry.dest_hash_map`, которую наполняет тот, кто
-    /// приглашал (плюс пара владельца — на вступлении по anchored-Welcome'у).
+    /// приглашал (плюс пара владельца — на вступлении, из owner binding'а).
     /// Node_loop делает `remove_member_by_identity` → Commit fan-out HIT-only
     /// к оставшимся членам (mirror F6 S2 add path) → save_cas нового
     /// epoch'а. Удалённый сам узнаёт об уходе через `apply_commit`.
