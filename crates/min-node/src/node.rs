@@ -3944,6 +3944,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     &mut state,
                 )
                 .await;
+            } else {
+                // Every sender is gone. A closed receiver answers `None` at
+                // once, so polling it again would spin the loop: park the arm
+                // the way a node without a command channel starts.
+                commands = None;
             }
         }
 
