@@ -19,7 +19,7 @@
 //! | pinned newcomer, any carrier | RED: bare copy is dropped | green |
 //! | pinned newcomer refuses a foreign binding | green: anchor TOFU | green: binding TOFU |
 //! | unpinned newcomer accepts a fabricated group (R5) | green | green |
-//! | T2 no drift after the creator is removed | RED: leaf 0 moves to Bob | green: signer is not the owner |
+//! | T2 no drift after the creator is removed | RED: leaf 0 moves to Bob | green: the binding still names Alice |
 //! | T-CF member issues a Welcome in his own name | green: leaf 0 | green: signer is not the owner |
 //! | Welcome without a binding | RED: joined | green: refused |
 //!
@@ -452,7 +452,9 @@ struct AtCarol {
 }
 
 /// T9a: whichever carrier brings the Welcome, Carol records the owner named
-/// by the group, and her `GroupCreated` lists that owner.
+/// by the group, and her `GroupCreated` lists that owner. The carrier stays
+/// first in that list: `min-sim/examples/welcome_relay_cost.rs` reads
+/// `members[0]` as who delivered the Welcome.
 #[tokio::test]
 async fn every_carrier_of_the_welcome_binds_the_owner_named_in_the_group() {
     let mut report = Vec::new();
@@ -471,10 +473,12 @@ async fn every_carrier_of_the_welcome_binds_the_owner_named_in_the_group() {
             created: group_created_members(&events),
         };
         let alice = s.alice.dest();
+        let carrier_dest = lxmf_dest(&sender);
         let ok = at_carol.member
             && at_carol.owner == Some(alice)
             && at_carol.created.len() == 1
-            && at_carol.created[0].contains(&alice);
+            && at_carol.created[0].contains(&alice)
+            && at_carol.created[0].first() == Some(&carrier_dest);
         if !ok {
             failed.push(carrier);
         }
@@ -485,7 +489,7 @@ async fn every_carrier_of_the_welcome_binds_the_owner_named_in_the_group() {
     }
     assert!(
         failed.is_empty(),
-        "carriers that did not bind Alice: {failed:?}\n{}",
+        "carriers that did not bind Alice or were not listed first: {failed:?}\n{}",
         report.join("\n"),
     );
 }

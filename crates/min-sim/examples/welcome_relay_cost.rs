@@ -12,7 +12,7 @@
 //!
 //! * **Кто доставил.** `accept_welcome` кладёт отправителя принятого
 //!   Welcome'а первым элементом `NodeEvent::GroupCreated::members`
-//!   (`vec![source_hash, my_lxmf_dest_hash(me)]`), а дедуп
+//!   (`source_hash`, then me, then the owner from the binding), а дедуп
 //!   (`WELCOME_DEDUP_TTL_MS`) гарантирует, что засчитана ПЕРВАЯ доехавшая
 //!   копия. Совпал с адресом владельца — доставил владелец; совпал с адресом
 //!   участника — доставил релей.
@@ -148,25 +148,22 @@ const C_EVENTS: usize = 0;
 const C_FORWARDED: usize = 1;
 const C_NO_PATH: usize = 2;
 const C_FOREIGN_GROUP: usize = 3;
-const C_RELAY_NO_ANCHOR: usize = 4;
-const C_DEDUP_DROP: usize = 5;
-const C_BURST_SENT: usize = 6;
-const C_JOIN_LOGGED: usize = 7;
-const C_N: usize = 8;
+const C_DEDUP_DROP: usize = 4;
+const C_BURST_SENT: usize = 5;
+const C_JOIN_LOGGED: usize = 6;
+const C_N: usize = 7;
 
 const LABELS: [&str; C_N] = [
     "событий min_node рассмотрено",
     "форвардов релея отправлено",
     "форвард отменён: нет пути к новичку",
     "форвард отменён: не наша группа",
-    "форвард отменён: нет owner-anchor",
     "Welcome отброшен дедупом (лишняя копия)",
     "пакетов залпа отправлено владельцем",
     "вступлений по Welcome (лог узла)",
 ];
 
 static COUNTERS: [AtomicU64; C_N] = [
-    AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
@@ -197,7 +194,7 @@ fn snapshot_counters() -> [u64; C_N] {
 /// Подписчик-счётчик: минимальный `Subscriber` без хранилища спанов.
 ///
 /// `tracing_subscriber::registry` здесь не нужен и был бы дороже: спаны
-/// сцены нам не интересны, интересны ровно семь сообщений узла.
+/// сцены нам не интересны, интересны ровно шесть сообщений узла.
 struct ArmCounter;
 
 struct Message(String);
@@ -232,17 +229,15 @@ impl tracing::Subscriber for ArmCounter {
         let mut msg = Message(String::new());
         event.record(&mut msg);
         let m = msg.0.as_str();
-        // Порядок веток: подстроки не пересекаются, но «welcome_relay без
-        // owner-anchor» и «Welcome без owner-anchor» различаются ровно
-        // первым словом — их нельзя схлопывать.
+        // The substrings do not overlap. The "no owner-anchor" bucket left
+        // with the anchor itself (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`):
+        // the relay arm no longer has that refusal to log.
         if m.contains("welcome_relay forwarded as mls_welcome") {
             bump(C_FORWARDED);
         } else if m.contains("welcome_relay forward — no path") {
             bump(C_NO_PATH);
         } else if m.contains("welcome_relay для НЕ-нашей группы") {
             bump(C_FOREIGN_GROUP);
-        } else if m.contains("welcome_relay без owner-anchor") {
-            bump(C_RELAY_NO_ANCHOR);
         } else if m.contains("Welcome dedup — already saw recently") {
             bump(C_DEDUP_DROP);
         } else if m.contains("add-burst: один пакет залпа отправлен") {

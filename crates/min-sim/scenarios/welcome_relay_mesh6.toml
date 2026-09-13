@@ -10,7 +10,7 @@
 # пакетом новичку и каждому существующему члену; член с путём к новичку
 # форвардит Welcome от себя (`node.rs` арм 4b). Приёмная сторона кладёт
 # отправителя принятого Welcome'а ПЕРВЫМ элементом `NodeEvent::GroupCreated
-# ::members` (`accept_welcome`: `vec![source_hash, my_lxmf_dest_hash(me)]`),
+# ::members` (`accept_welcome`: `source_hash`, then me, then the owner),
 # то есть сцена различает «доставил владелец» и «доставил участник» без
 # правок в узле. Дедуп (`WELCOME_DEDUP_TTL_MS`) гарантирует, что засчитана
 # ровно ПЕРВАЯ доехавшая копия.

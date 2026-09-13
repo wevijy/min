@@ -825,13 +825,15 @@ fn accept_welcome(
                      эти члены в UI пока не появятся",
                 );
             }
-            // The owner comes first: the binding names him whichever member
-            // carried the Welcome, so the roster does not depend on the carrier.
+            // The carrier stays first: `min-sim/examples/welcome_relay_cost.rs`
+            // reads `members[0]` as who delivered the Welcome. The owner named
+            // by the binding follows, so the roster lists him whichever member
+            // carried the Welcome.
             let owner = group_registry.group_owner_dest_hash(&out.group_id);
             let mut members: Vec<[u8; ADDRESS_LEN]> = Vec::new();
-            for dest in owner
+            for dest in [source_hash, my_lxmf_dest_hash(me)]
                 .into_iter()
-                .chain([source_hash, my_lxmf_dest_hash(me)])
+                .chain(owner)
             {
                 if !members.contains(&dest) {
                     members.push(dest);
