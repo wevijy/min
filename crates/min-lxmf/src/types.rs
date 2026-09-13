@@ -258,6 +258,13 @@ pub struct LxmfMessage {
     /// путь остаётся неизменным. `None` для обычных сообщений / не-Min /
     /// малформ (forward-compat).
     pub group_meta_frag: Option<GroupMetaFragRef>,
+    /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: `Some(invite_blob)` ⇒ a roster
+    /// owner pushed us an invite blob (`MRI1`, `min:rost_inv`) instead of a QR
+    /// code or share link. Self-verifying (owner identity and signature inside
+    /// the blob, checked by `min_store::roster_invite::parse_invite` in the
+    /// receive handler); stripped for unverified senders in `from_parsed`.
+    /// `None` for ordinary, non-Min and malformed messages.
+    pub roster_invite_blob: Option<Vec<u8>>,
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: один фрагмент нарезки из

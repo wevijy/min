@@ -457,6 +457,28 @@ pub fn build_roster_remove(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: empty meta message from a roster
+/// owner to a known contact, `fields[0xFD]={"min:rost_inv": invite_blob}`.
+/// `invite_blob` is the output of `min_store::roster_invite::sign_invite`
+/// (`MRI1`), the very object a QR code or share link carries; only the
+/// delivery differs. The receiver runs `parse_invite` and asks the user
+/// (accept goes through `NodeApi::roster_accept`, as for a QR invite). SEC-5
+/// nulls `roster_invite_blob` for an unverified sender. The node sends it only
+/// inside a secure-MLS session (`PQ-BODY-1`), never opportunistically.
+pub fn build_roster_invite(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    invite_blob: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        roster_invite_blob: Some(invite_blob),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// GROUP-FS F3: KeyPackage-request — empty-meta-msg от owner'а к будущему
 /// члену группы. `fields[0xFD]={"min:kp_req": true}`. Title/content пустые.
 /// Получатель отвечает [`build_kp_response`] со своим свежим KeyPackage

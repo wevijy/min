@@ -1831,6 +1831,17 @@ pub enum NodeEvent {
     RosterRemovedSelf {
         roster_id_hex: String,
     },
+    /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: a roster owner pushed us an
+    /// invite instead of a QR code or share link. The node has verified the
+    /// sender, the owner signature inside the blob and that the sender is that
+    /// owner, but has NOT mutated the store: the UI asks the user and on accept
+    /// calls `roster_accept(invite_bytes)`, the same path as a QR invite.
+    RosterInviteReceived {
+        roster_id_hex: String,
+        name: String,
+        policy: FfiRosterPolicy,
+        invite_bytes: Vec<u8>,
+    },
     /// GROUP-FS F4: MLS-группа создана локально (через `create_group`-команду
     /// либо через handle_welcome от owner'а). `group_id_hex` = `Session::
     /// group_id_bytes` (hex). `members_hex` — известные на этот момент
@@ -2239,6 +2250,17 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::RosterRemovedSelf { roster_id_hex } => {
             NodeEvent::RosterRemovedSelf { roster_id_hex }
         }
+        CoreEvent::RosterInviteReceived {
+            roster_id_hex,
+            name,
+            policy,
+            invite_bytes,
+        } => NodeEvent::RosterInviteReceived {
+            roster_id_hex,
+            name,
+            policy: policy_to_ffi(policy),
+            invite_bytes,
+        },
         CoreEvent::GroupCreated {
             group_id,
             members,
@@ -4523,6 +4545,36 @@ impl NodeApi {
             member_identity_hex,
         })
         .await
+    }
+
+    /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: owner invites the known
+    /// contact `target_dest_hash_hex` into roster `roster_id_hex` directly,
+    /// bypassing the out-of-band QR/share. Does not mutate the local store:
+    /// membership appears after the target accepts and its join round-trips
+    /// (`SendRosterJoin` → `apply_incoming_roster_join`).
+    ///
+    /// Returns the `send_id` under which the node reports the outcome as
+    /// `NodeEvent::SendReceipt`: `Sending` once the invite is on the secure
+    /// Link, `Failed { reason }` when the caller is not the owner, no secure
+    /// session to the target is up yet (establishment is started then, so a
+    /// retry can succeed) or the session's Link is down. `send_id_hint` works
+    /// as in `send_lxmf`: a caller-made id lets the UI match a receipt that
+    /// arrives before this call returns.
+    pub async fn roster_invite_member(
+        &self,
+        send_id_hint: Option<String>,
+        target_dest_hash_hex: String,
+        roster_id_hex: String,
+    ) -> Result<String, FfiError> {
+        let target_dest_hash = parse_dest_hash(&target_dest_hash_hex)?;
+        let send_id = send_id_hint.unwrap_or_else(generate_send_id);
+        self.dispatch_command(CoreCommand::SendRosterInvite {
+            send_id: send_id.clone(),
+            target_dest_hash,
+            roster_id_hex,
+        })
+        .await?;
+        Ok(send_id)
     }
 
     /// GROUP-FS F11-S1: создать MLS-группу с собой как owner'ом. `name`

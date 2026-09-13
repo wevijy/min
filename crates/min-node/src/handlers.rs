@@ -536,6 +536,7 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.roster_leave.is_some()
         || lxmf.roster_remove.is_some()
         || lxmf.roster_join_sig.is_some()
+        || lxmf.roster_invite_blob.is_some()
         // Группа (MLS): обмен ключами, мембершип, application-сообщения.
         || lxmf.kp_request
         || lxmf.kp_response.is_some()
@@ -2938,6 +2939,91 @@ mod channel_post_tests {
         assert!(
             outcome.spooled_sender.is_some(),
             "сигнал node.rs для BackgroundMessageSpooled-нотифа"
+        );
+    }
+
+    /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: the owner's invite arrives over
+    /// the secure session as an empty-body meta message. It must not land in
+    /// the 1-1 history as an empty bubble. Proof of execution: the outcome
+    /// still carries the blob, so the branch ran and only the inbox was
+    /// skipped.
+    #[test]
+    fn roster_invite_meta_does_not_land_in_inbox() {
+        let alice = PrivateIdentity::generate(); // owner
+        let bob = PrivateIdentity::generate(); // invitee
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+        let blob =
+            min_store::roster_invite::sign_invite(&alice, "ch", RosterPolicy::Channel, 1).unwrap();
+        let raw = min_lxmf::build_roster_invite(&alice, bob_lxmf.hash, 1_750_000_000.5, &blob);
+
+        let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
+            .expect("parsed");
+        assert!(out.verified, "scene: the owner is verified");
+        assert_eq!(out.roster_invite_blob.as_deref(), Some(&blob[..]));
+        assert_eq!(
+            store.inbox_list(10).unwrap().len(),
+            0,
+            "an invite meta message must not create an inbox row",
+        );
+    }
+
+    /// SEC-5: an invite field from a sender whose signature does not verify is
+    /// stripped before it can reach the dispatcher. The control arm is the
+    /// test above: the same wire from a correctly-bound sender keeps the blob.
+    /// Here the path table binds the sender's address to a different
+    /// (PQ-bound) key, so verification fails without taking the A5 hold branch.
+    #[test]
+    fn roster_invite_blob_is_stripped_for_unverified_sender() {
+        let alice = PrivateIdentity::generate();
+        let impostor = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), impostor.public());
+        let blob =
+            min_store::roster_invite::sign_invite(&alice, "ch", RosterPolicy::Channel, 1).unwrap();
+        let raw = min_lxmf::build_roster_invite(&alice, bob_lxmf.hash, 1_750_000_000.5, &blob);
+
+        let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
+            .expect("parsed");
+        assert!(!out.verified, "scene: signature must not verify");
+        assert!(!out.needs_bundle, "scene: must not take the A5 hold branch");
+        assert!(
+            out.roster_invite_blob.is_none(),
+            "SEC-5: unverified sender's invite field must be stripped",
+        );
+    }
+
+    /// Wire cap guard: `min_lxmf::MAX_ROSTER_INVITE_BYTES` lives in min-lxmf,
+    /// which cannot see the invite format in min-store. The largest legal
+    /// invite (a name of `MAX_NAME_LEN` bytes) must survive build and ingest;
+    /// the encoder silently drops an over-cap blob, so a format that outgrew
+    /// the cap would otherwise ship invites that never arrive.
+    #[test]
+    fn roster_invite_with_longest_name_fits_the_wire_cap() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+        let name = "n".repeat(min_store::roster_invite::MAX_NAME_LEN);
+        let blob =
+            min_store::roster_invite::sign_invite(&alice, &name, RosterPolicy::Channel, 1).unwrap();
+        let raw = min_lxmf::build_roster_invite(&alice, bob_lxmf.hash, 1_750_000_000.5, &blob);
+
+        let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
+            .expect("parsed");
+        assert!(out.verified, "scene: the owner is verified");
+        assert!(
+            out.roster_invite_blob.as_deref() == Some(&blob[..]),
+            "a {}-byte invite must fit MAX_ROSTER_INVITE_BYTES ({})",
+            blob.len(),
+            min_lxmf::MAX_ROSTER_INVITE_BYTES,
         );
     }
 }

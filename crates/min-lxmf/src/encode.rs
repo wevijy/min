@@ -71,6 +71,9 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) pad_len: usize,
     /// MSGR-DELIVERY: подтверждение доставки — хэш подтверждаемого сообщения.
     pub(crate) delivery_ack: Option<&'a [u8; DELIVERY_ACK_LEN]>,
+    /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: invite blob (`MRI1`) a roster
+    /// owner pushes to a known contact instead of a QR code or share link.
+    pub(crate) roster_invite_blob: Option<&'a [u8]>,
 }
 
 /// Значение мета-ключа `fields[0xFD]` в стадированном виде.
@@ -147,6 +150,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         welcome_owner_sig,
         delivery_ack,
         group_meta_frag,
+        roster_invite_blob,
         pad_len,
     } = args;
     let mut buf = Vec::new();
@@ -269,6 +273,10 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
                 && !chunk.is_empty()
                 && (chunk.len() as u64) <= MAX_GROUP_META_FRAG_CHUNK_BYTES
         });
+    // `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: non-empty and capped on encode,
+    // mirroring the cap on decode.
+    let rost_invite: Option<&[u8]> =
+        roster_invite_blob.filter(|b| !b.is_empty() && (b.len() as u64) <= MAX_ROSTER_INVITE_BYTES);
     // Мета-записи стадируются в список В ТОМ ЖЕ порядке, в котором писались
     // раньше, и длина берётся из него. До этого каждое из 32 расширений жило
     // в функции трижды: фильтр-локаль, слагаемое в сумме на 29 членов и блок
@@ -408,6 +416,9 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
                 MetaVal::Bin(chunk),
             ]),
         ));
+    }
+    if let Some(b) = rost_invite {
+        meta.push((MIN_ROST_INVITE_KEY, MetaVal::Bin(b)));
     }
     // `META-PADDING-POLICY`: набивка — ПОСЛЕДНИЙ ключ. Тогда сообщение без
     // набивки байт-идентично прежнему, и ни один golden не сдвигается.

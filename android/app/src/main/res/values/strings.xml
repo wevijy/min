@@ -452,6 +452,16 @@
     <string name="rosters_post_send">Опубликовать</string>
     <string name="rosters_delete_title">Удалить?</string>
     <string name="rosters_delete_confirm">Удалить «%1$s»? Это снимет всех участников.</string>
+    <!-- ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: invite pushed straight to a contact -->
+    <string name="rosters_invite_member">Пригласить контакт</string>
+    <string name="rosters_invite_member_title">Кого пригласить?</string>
+    <string name="rosters_invite_member_empty">Нет доступных контактов</string>
+    <string name="rosters_invite_prompt_title">Приглашение в канал</string>
+    <string name="rosters_invite_prompt_body">«%1$s» приглашает вас присоединиться</string>
+    <string name="rosters_invite_accept">Принять</string>
+    <string name="rosters_invite_decline">Отклонить</string>
+    <string name="rosters_invite_sent">Приглашение отправлено. Контакт увидит его и сможет принять.</string>
+    <string name="rosters_invite_failed">Приглашение не отправлено: %1$s</string>
     <!-- MSGR-EDITDEL B5: Edit/Delete UI в чате -->
     <string name="chat_edit">Изменить</string>
     <string name="chat_delete">Удалить</string>

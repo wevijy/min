@@ -34,6 +34,7 @@ import org.min.android.ui.blocked.BlockedContactsScreen
 import org.min.android.ui.nfc.NfcExchangeScreen
 import org.min.android.ui.privacy.PrivacySettingsScreen
 import org.min.android.ui.recovery.RecoverySettingsScreen
+import org.min.android.ui.rosters.RosterInviteDialog
 import org.min.android.ui.rosters.RosterViewScreen
 import org.min.android.ui.rosters.RostersScreen
 import org.min.android.ui.settings.InterfaceSettingsScreen
@@ -304,5 +305,8 @@ fun MinNavGraph(
     }
         // A-S1-S4b: глобальный desync-prompt поверх текущего экрана.
         DesyncDialog(rootNodeVm)
+        // ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: global accept/decline prompt
+        // for pushed invites, hosted the same way as the desync prompt.
+        RosterInviteDialog(rootNodeVm)
     }
 }

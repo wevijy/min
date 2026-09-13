@@ -1,6 +1,7 @@
 package org.min.android.ui.rosters
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -84,6 +86,9 @@ fun RosterViewScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
     var showInvite by remember { mutableStateOf(false) }
+    // `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: the owner pushes an invite to a
+    // known contact instead of a QR code or share link (`showInvite` above).
+    var showInviteMember by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(rosterIdHex, activeIdentity, state.rostersChangedTick) {
@@ -137,6 +142,10 @@ fun RosterViewScreen(
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.rosters_share_invite)) },
                             onClick = { showMenu = false; showInvite = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.rosters_invite_member)) },
+                            onClick = { showMenu = false; showInviteMember = true },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.rosters_delete)) },
@@ -250,6 +259,42 @@ fun RosterViewScreen(
                 bytes.joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xFF) }
             },
             onDismiss = { showInvite = false },
+        )
+    }
+
+    if (showInviteMember) {
+        InviteMemberDialog(
+            rosterIdHex = rosterIdHex,
+            membersProvider = { nodeVm.rosterMembers(activeIdentity, rosterIdHex) },
+            candidates = state.chats
+                .distinctBy { it.peerHashHex }
+                .map { it.peerHashHex to it.name.ifBlank { it.peerHashHex.take(8) } },
+            onInvite = { targetDestHashHex ->
+                nodeVm.rosterInviteMember(targetDestHashHex, rosterIdHex)
+                showInviteMember = false
+            },
+            onDismiss = { showInviteMember = false },
+        )
+    }
+
+    // `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: how the invite sent from this
+    // screen ended. A refusal is shown with the core's reason, since the send
+    // itself returns before the node decides.
+    state.rosterInviteNotice?.takeIf { it.rosterIdHex == rosterIdHex }?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { nodeVm.dismissRosterInviteNotice() },
+            title = { Text(stringResource(R.string.rosters_invite_member)) },
+            text = {
+                Text(
+                    notice.failedReason?.let { stringResource(R.string.rosters_invite_failed, it) }
+                        ?: stringResource(R.string.rosters_invite_sent),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { nodeVm.dismissRosterInviteNotice() }) {
+                    Text(stringResource(R.string.close))
+                }
+            },
         )
     }
 
@@ -530,6 +575,56 @@ private fun InviteDialog(
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        },
+    )
+}
+
+/**
+ * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: known contacts ([candidates], from
+ * `state.chats`) minus current members ([membersProvider]). A tap sends the
+ * invite and closes the dialog: `SendRosterInvite` takes exactly one target.
+ */
+@Composable
+private fun InviteMemberDialog(
+    rosterIdHex: String,
+    membersProvider: suspend () -> List<RosterMemberInfo>,
+    candidates: List<Pair<String, String>>,
+    onInvite: (targetDestHashHex: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var pickable by remember(rosterIdHex) { mutableStateOf<List<Pair<String, String>>?>(null) }
+    LaunchedEffect(rosterIdHex) {
+        val known = try {
+            membersProvider().map { memberWireTarget(it).lowercase() }.toSet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+        pickable = candidates.filter { (hash, _) -> hash.lowercase() !in known }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.rosters_invite_member_title)) },
+        text = {
+            val list = pickable
+            when {
+                list == null -> Text(stringResource(R.string.rosters_members_loading))
+                list.isEmpty() -> Text(stringResource(R.string.rosters_invite_member_empty))
+                else -> LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+                    items(list, key = { it.first }) { (hash, name) ->
+                        Text(
+                            text = name,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onInvite(hash) }
+                                .padding(vertical = 12.dp),
+                        )
+                    }
                 }
             }
         },

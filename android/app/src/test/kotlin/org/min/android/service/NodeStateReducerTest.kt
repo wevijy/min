@@ -178,4 +178,41 @@ class NodeStateReducerTest {
         val cleared = NodeStateReducer.applyReaction(set, 10.0, ReactionSide.MINE, "")
         assertNull(cleared[0].reactionMineEmoji)
     }
+
+    // --- ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH ---------------------------------
+
+    private val rosterId = "0123456789abcdef0123456789abcdef"
+
+    @Test
+    fun roster_invite_failed_receipt_raises_notice_with_reason() {
+        val start = NodeUiState(rosterInviteSends = mapOf("inv-1" to rosterId))
+        val ev = NodeEvent.SendReceipt("inv-1", SendStatus.Failed("no secure session"))
+        val next = NodeStateReducer.applyRosterInviteReceipt(start, ev)
+        assertEquals(RosterInviteNotice(rosterId, "no secure session"), next.rosterInviteNotice)
+        assertTrue("a settled invite send is forgotten", next.rosterInviteSends.isEmpty())
+    }
+
+    @Test
+    fun roster_invite_sending_receipt_raises_sent_notice() {
+        val start = NodeUiState(rosterInviteSends = mapOf("inv-1" to rosterId))
+        val ev = NodeEvent.SendReceipt("inv-1", SendStatus.Sending)
+        val next = NodeStateReducer.applyRosterInviteReceipt(start, ev)
+        assertEquals(RosterInviteNotice(rosterId, null), next.rosterInviteNotice)
+        assertTrue(next.rosterInviteSends.isEmpty())
+    }
+
+    @Test
+    fun receipt_of_an_unrelated_send_leaves_invite_state_untouched() {
+        val start = NodeUiState(rosterInviteSends = mapOf("inv-1" to rosterId))
+        val ev = NodeEvent.SendReceipt("snd-9", SendStatus.Failed("x"))
+        assertSame(start, NodeStateReducer.applyRosterInviteReceipt(start, ev))
+    }
+
+    @Test
+    fun repeated_invite_for_the_same_roster_prompts_once() {
+        val ev = NodeEvent.RosterInviteReceived(rosterId, "ch", uniffi.min_ffi.FfiRosterPolicy.CHANNEL, byteArrayOf(1))
+        val once = NodeStateReducer.applyRosterInviteReceived(NodeUiState(), ev)
+        val twice = NodeStateReducer.applyRosterInviteReceived(once, ev)
+        assertEquals(1, twice.pendingRosterInvites.size)
+    }
 }

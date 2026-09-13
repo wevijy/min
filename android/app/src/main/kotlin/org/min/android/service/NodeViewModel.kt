@@ -326,6 +326,44 @@ data class NodeUiState(
      * `null` = нет открытого prompt'а. Live-only (не персистится).
      */
     val desyncPrompt: DesyncInfo? = null,
+    /**
+     * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: invites a roster owner pushed to
+     * us (`NodeEvent.RosterInviteReceived`) that are not answered yet, at most
+     * one per roster. The core does not mutate the store on receipt:
+     * membership appears only through [NodeViewModel.rosterAccept] with the
+     * `inviteBytes` kept here, the same path as a QR invite. Live-only.
+     */
+    val pendingRosterInvites: List<PendingRosterInvite> = emptyList(),
+    /**
+     * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: our own invite sends still waiting
+     * for their `SendReceipt`, `sendId → rosterIdHex`. Filled before the FFI
+     * call, so a receipt that arrives before the call returns still matches.
+     */
+    val rosterInviteSends: Map<String, String> = emptyMap(),
+    /** Outcome of the last invite we sent, shown on its roster screen; `null` = none. */
+    val rosterInviteNotice: RosterInviteNotice? = null,
+)
+
+/**
+ * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: one unanswered pushed invite.
+ * `inviteBytes` is the same self-verifying blob a QR invite carries; the UI
+ * hands it to [NodeViewModel.rosterAccept] unchanged.
+ */
+data class PendingRosterInvite(
+    val rosterIdHex: String,
+    val name: String,
+    val policy: FfiRosterPolicy,
+    val inviteBytes: ByteArray,
+)
+
+/**
+ * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: how our invite into [rosterIdHex]
+ * ended. `failedReason == null` means it left on the secure link; otherwise
+ * the core's refusal text (not the owner, no secure session yet, link down).
+ */
+data class RosterInviteNotice(
+    val rosterIdHex: String,
+    val failedReason: String?,
 )
 
 /**
@@ -1348,6 +1386,19 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(desyncPrompt = null) }
     }
 
+    /**
+     * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: drop a pushed-invite prompt from
+     * the queue, after accept (done by a separate [rosterAccept] call) or after
+     * decline (the invite is simply forgotten; the owner is not told).
+     */
+    fun dismissRosterInvite(rosterIdHex: String) {
+        _state.update { st ->
+            st.copy(
+                pendingRosterInvites = st.pendingRosterInvites.filterNot { it.rosterIdHex == rosterIdHex },
+            )
+        }
+    }
+
     private fun publish() {
         _state.update {
             it.copy(
@@ -1463,6 +1514,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // Delivered/Failed (Sending → progress продолжает
                 // прогрессировать через ResourceSendProgress events).
                 _state.update { NodeStateReducer.applySendReceiptProgress(it, ev) }
+                _state.update { NodeStateReducer.applyRosterInviteReceipt(it, ev) }
                 publish()
             }
             is NodeEvent.ResourceSendProgress -> {
@@ -1642,6 +1694,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 refreshRosters()
+            }
+            is NodeEvent.RosterInviteReceived -> {
+                // ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: the core has not touched
+                // the store, so only the prompt is queued; rosterList stays as
+                // is until the user accepts through rosterAccept.
+                _state.update { NodeStateReducer.applyRosterInviteReceived(it, ev) }
             }
             is NodeEvent.GroupCreated -> {
                 // F11-S4: owner после createGroup ИЛИ welcomed после kp_resp.
@@ -2058,6 +2116,40 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launchFfi("sendRosterRemove") {
             nodeApi.sendRosterRemove(memberHashHex, rosterIdHex, memberIdentityHex)
         }
+    }
+
+    /**
+     * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: the owner pushes an invite into
+     * [rosterIdHex] to a known contact instead of a QR code or share link.
+     * The outcome comes back as a `SendReceipt` under a locally made `sendId`
+     * and lands in [NodeUiState.rosterInviteNotice]; a failed FFI call lands
+     * there too. The owner is not told about a decline: as with a QR invite, a
+     * new member shows up only when their join arrives.
+     */
+    fun rosterInviteMember(targetDestHashHex: String, rosterIdHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeRepository
+        val sendId = "inv-${System.currentTimeMillis()}-${(0 until 0xFFFFFF).random().toString(16)}"
+        _state.update { it.copy(rosterInviteSends = it.rosterInviteSends + (sendId to rosterIdHex)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { nodeApi.rosterInviteMember(sendId, targetDestHashHex, rosterIdHex) }
+                .onFailure { e ->
+                    Timber.w(e, "rosterInviteMember failed")
+                    _state.update {
+                        it.copy(
+                            rosterInviteSends = it.rosterInviteSends - sendId,
+                            rosterInviteNotice = RosterInviteNotice(
+                                rosterIdHex,
+                                e.message ?: e.javaClass.simpleName,
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+
+    /** `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: the invite outcome was seen. */
+    fun dismissRosterInviteNotice() {
+        _state.update { it.copy(rosterInviteNotice = null) }
     }
 
     /** MSGR-EDITDEL B5: запросить delete нашего исходящего сообщения. */

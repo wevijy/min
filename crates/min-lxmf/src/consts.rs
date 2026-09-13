@@ -465,3 +465,18 @@ pub(crate) const MAX_SKIP_ELEMENTS: u64 = 65_536;
 
 /// S8c: длина hybrid-identity (core 64 + ML-DSA-65 pub 1952) = 2016B.
 pub const HYBRID_IDENTITY_LEN: usize = 64 + min_identity::ML_DSA_65_PUB_LEN;
+
+/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: meta key of an invite blob a roster
+/// owner pushes straight to a known contact instead of a QR code or share
+/// link. Value = `bin`, the `MRI1` output of
+/// `min_store::roster_invite::sign_invite`, self-verifying (owner identity and
+/// signature inside the blob). The receiver runs `parse_invite` and asks the
+/// user; receipt never mutates the store. SEC-5 strips it for an unverified
+/// sender (mirror `min:qr_invite`).
+pub(crate) const MIN_ROST_INVITE_KEY: &str = "min:rost_inv";
+
+/// DoS cap for `min:rost_inv`. The largest invite blob is
+/// `HEADER_LEN(2031) + MAX_NAME_LEN(256) + SIG_LEN(64)` = 2351 B
+/// (`min_store::roster_invite`); rounded up for headroom. min-node guards the
+/// pair with a longest-name invite that must survive build and parse.
+pub const MAX_ROSTER_INVITE_BYTES: u64 = 2560;

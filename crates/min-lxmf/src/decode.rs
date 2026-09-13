@@ -47,6 +47,9 @@ pub(crate) struct MinFields {
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: один фрагмент нарезки
     /// (`min:group_meta_frag`).
     pub(crate) group_meta_frag: Option<GroupMetaFragRef>,
+    /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: invite blob pushed by a roster
+    /// owner (`min:rost_inv`).
+    pub(crate) roster_invite_blob: Option<Vec<u8>>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -324,6 +327,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.member_block = parse_member_block_slice(val);
         } else if key == MIN_GROUP_META_FRAG_KEY.as_bytes() {
             out.group_meta_frag = parse_group_meta_frag_slice(val);
+        } else if key == MIN_ROST_INVITE_KEY.as_bytes() {
+            out.roster_invite_blob = parse_roster_invite_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —

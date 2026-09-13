@@ -114,6 +114,43 @@ object NodeStateReducer {
      * прогресса отправки. Чистый срез [NodeEvent.SendReceipt] (патч самого
      * msgMap-списка остаётся в ViewModel). Для не-финальных статусов — no-op.
      */
+    /**
+     * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: settle one of our invite sends.
+     * The core reports an invite as `Sending` once it is on the secure link or
+     * `Failed` with a reason; either ends the wait and raises a notice.
+     * Receipts of other sends, and non-final statuses, leave the state as is.
+     */
+    fun applyRosterInviteReceipt(state: NodeUiState, event: NodeEvent.SendReceipt): NodeUiState {
+        val rosterIdHex = state.rosterInviteSends[event.sendId] ?: return state
+        val failedReason = when (val status = event.status) {
+            is SendStatus.Failed -> status.reason
+            is SendStatus.Sending, is SendStatus.Delivered -> null
+            else -> return state
+        }
+        return state.copy(
+            rosterInviteSends = state.rosterInviteSends - event.sendId,
+            rosterInviteNotice = RosterInviteNotice(rosterIdHex, failedReason),
+        )
+    }
+
+    /**
+     * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: queue a pushed invite prompt, at
+     * most one per roster: an owner who taps "invite" twice must not make the
+     * contact answer twice.
+     */
+    fun applyRosterInviteReceived(
+        state: NodeUiState,
+        event: NodeEvent.RosterInviteReceived,
+    ): NodeUiState =
+        if (state.pendingRosterInvites.any { it.rosterIdHex == event.rosterIdHex }) {
+            state
+        } else {
+            state.copy(
+                pendingRosterInvites = state.pendingRosterInvites +
+                    PendingRosterInvite(event.rosterIdHex, event.name, event.policy, event.inviteBytes),
+            )
+        }
+
     fun applySendReceiptProgress(state: NodeUiState, event: NodeEvent.SendReceipt): NodeUiState =
         if (event.status is SendStatus.Delivered || event.status is SendStatus.Failed) {
             state.copy(sendProgress = state.sendProgress - event.sendId)

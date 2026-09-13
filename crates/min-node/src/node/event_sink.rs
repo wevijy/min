@@ -602,6 +602,10 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::SessionDesyncDetected { .. } => (Band::Reliable, "SessionDesyncDetected"),
         NodeEvent::ScreenPolicyReceived { .. } => (Band::Reliable, "ScreenPolicyReceived"),
         NodeEvent::RosterRemovedSelf { .. } => (Band::Reliable, "RosterRemovedSelf"),
+        // Reliable: the event is the only carrier of the invite. The store is
+        // not mutated before an explicit accept, so a dropped event could only
+        // be recovered by the owner sending the invite again by hand.
+        NodeEvent::RosterInviteReceived { .. } => (Band::Reliable, "RosterInviteReceived"),
         NodeEvent::GroupMemberRemoved { .. } => (Band::Reliable, "GroupMemberRemoved"),
         NodeEvent::GroupKicked { .. } => (Band::Reliable, "GroupKicked"),
         NodeEvent::GroupMemberBlockedReject { .. } => (Band::Reliable, "GroupMemberBlockedReject"),

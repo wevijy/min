@@ -962,6 +962,7 @@ mod node_helper_tests {
             role_change: None,
             member_block: None,
             group_meta_frag: None,
+            roster_invite_blob: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1228,6 +1229,7 @@ mod node_helper_tests {
             role_change: None,
             member_block: None,
             group_meta_frag: None,
+            roster_invite_blob: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1283,6 +1285,7 @@ mod node_helper_tests {
             role_change: None,
             member_block: None,
             group_meta_frag: None,
+            roster_invite_blob: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1330,6 +1333,147 @@ mod node_helper_tests {
             other => panic!("ожидали ChannelPostReceived, получили {other:?}"),
         }
         assert!(rx.try_recv().is_err(), "должно быть ровно одно событие");
+    }
+
+    /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: empty meta outcome carrying an
+    /// invite blob, as `LxmfOutcome::from_parsed` builds it for a verified
+    /// sender.
+    fn fake_outcome_roster_invite(
+        source_hash: [u8; ADDRESS_LEN],
+        invite_blob: Vec<u8>,
+    ) -> LxmfOutcome {
+        let mut o = fake_outcome_channel(source_hash, "", b"");
+        o.channel_id = None;
+        o.content = Vec::new();
+        o.roster_invite_blob = Some(invite_blob);
+        o
+    }
+
+    fn signed_invite(owner: &PrivateIdentity) -> Vec<u8> {
+        min_store::roster_invite::sign_invite(owner, "test-channel", RosterPolicy::Channel, 1_000)
+            .unwrap()
+    }
+
+    /// Drain every event the dispatcher emitted for one outcome.
+    fn run_invite_outcome(
+        store: &min_store::Store,
+        me: &PrivateIdentity,
+        outcome: LxmfOutcome,
+    ) -> Vec<NodeEvent> {
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        emit_lxmf_or_apply_receipt(
+            Clock::real(),
+            &Some(EventSink::test(tx)),
+            store,
+            me,
+            outcome,
+        );
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    /// A valid invite pushed by its owner raises exactly one
+    /// `RosterInviteReceived` with the blob's fields, and the store is NOT
+    /// mutated: the roster appears only on an explicit accept from the UI.
+    #[test]
+    fn roster_invite_blob_with_valid_signature_emits_received_event_without_mutating_store() {
+        let owner = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let invite_blob = signed_invite(&owner);
+        let outcome = fake_outcome_roster_invite(author_delivery_hash(&owner), invite_blob.clone());
+        let events = run_invite_outcome(&store, &me, outcome);
+        assert_eq!(
+            events.len(),
+            1,
+            "exactly one event expected, got {events:?}"
+        );
+        match &events[0] {
+            NodeEvent::RosterInviteReceived {
+                roster_id_hex,
+                name,
+                policy,
+                invite_bytes,
+            } => {
+                let parsed = min_store::roster_invite::parse_invite(&invite_blob).unwrap();
+                assert_eq!(roster_id_hex, &hex::encode(parsed.roster_id));
+                assert_eq!(name, "test-channel");
+                assert_eq!(*policy, RosterPolicy::Channel);
+                assert_eq!(invite_bytes, &invite_blob);
+            }
+            other => panic!("expected RosterInviteReceived, got {other:?}"),
+        }
+        assert_eq!(
+            store.roster_list().unwrap().len(),
+            0,
+            "receiving an invite must not create the roster without an explicit accept",
+        );
+    }
+
+    /// A flipped signature bit makes `parse_invite` refuse, and no event is
+    /// raised: nobody can pass off an unsigned blob as someone's invite.
+    #[test]
+    fn roster_invite_blob_with_tampered_signature_is_dropped_silently() {
+        let owner = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut invite_blob = signed_invite(&owner);
+        let last = invite_blob.len() - 1;
+        invite_blob[last] ^= 0x01;
+        let outcome = fake_outcome_roster_invite(author_delivery_hash(&owner), invite_blob);
+        let events = run_invite_outcome(&store, &me, outcome);
+        assert!(
+            events.is_empty(),
+            "tampered signature must raise no event, got {events:?}"
+        );
+    }
+
+    /// Owner-only v1: a genuine blob relayed by someone who is not its owner
+    /// raises no prompt. The control arm is the valid-signature test above:
+    /// the same blob from the owner's address does raise one.
+    #[test]
+    fn roster_invite_blob_pushed_by_non_owner_is_dropped() {
+        let owner = PrivateIdentity::generate();
+        let relayer = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let outcome =
+            fake_outcome_roster_invite(author_delivery_hash(&relayer), signed_invite(&owner));
+        let events = run_invite_outcome(&store, &me, outcome);
+        assert!(
+            events.is_empty(),
+            "an invite whose sender is not the roster owner must be dropped, got {events:?}",
+        );
+    }
+
+    /// An invite to a roster we already hold raises no prompt: accepting it
+    /// would only fail on the existing row (`roster_join` inserts).
+    #[test]
+    fn roster_invite_for_an_already_joined_roster_raises_no_prompt() {
+        let owner = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let invite_blob = signed_invite(&owner);
+        let invite = min_store::roster_invite::parse_invite(&invite_blob).unwrap();
+        store
+            .roster_join(
+                invite.roster_id,
+                &invite.owner_identity,
+                &invite.name,
+                invite.policy,
+                invite.created_at_ms,
+                2_000,
+            )
+            .unwrap();
+        let outcome = fake_outcome_roster_invite(author_delivery_hash(&owner), invite_blob);
+        let events = run_invite_outcome(&store, &me, outcome);
+        assert!(
+            events.is_empty(),
+            "an invite to an already-held roster must not prompt again, got {events:?}",
+        );
     }
 
     /// MSGR-DELIVERY: очередь сдаётся ТОЛЬКО по TTL. Контракт
@@ -4245,7 +4389,7 @@ mod queue_rebuild_refuses_multi_file {
     /// `handle_send_lxmf_secure_routed` берёт `state: &mut NodeLoopState`
     /// целиком — минимум по образцу `node_helper_tests::sync_scene_state`:
     /// пусто везде, кроме `ratchet_registry` (нужен `my_dest`).
-    fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> NodeLoopState {
+    pub(super) fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> NodeLoopState {
         NodeLoopState {
             path_table: PathTable::new(),
             group_registry: crate::group_session::GroupRegistry::new(),
@@ -4857,5 +5001,218 @@ mod group_meta_resource_push {
             over, 0,
             "нарезка обязана держаться под бюджетом originator'а"
         );
+    }
+}
+
+/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: the sender-side gates of
+/// `SendRosterInvite`. The invite carries the roster name and policy, so the
+/// handler must (1) refuse a non-owner, (2) never put it on the opportunistic
+/// envelope (`PQ-BODY-1`), and (3) never fail silently: every refusal is a
+/// `SendReceipt { Failed }` under the caller's `send_id`.
+///
+/// The three arms share one scene and differ only in the role the store holds
+/// and in whether a path to the target is known, so an empty wire in one arm
+/// reads as "refused", not "not executed": the receipt is the proof that the
+/// handler ran to its decision.
+#[cfg(test)]
+mod roster_invite_send_gates {
+    use super::queue_rebuild_refuses_multi_file::minimal_state;
+    use super::*;
+    use crate::clock::Clock;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_packet::DataPacket;
+    use min_path::PathEntry;
+    use min_store::roster::RosterPolicy;
+    use min_transport::{Transport, TransportAddr, TransportEvent};
+    use std::sync::{Arc, Mutex};
+
+    struct CaptureTransport {
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+    impl Transport for CaptureTransport {
+        async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+            self.sent.lock().unwrap().push(bytes);
+            1
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, bytes: Vec<u8>) -> usize {
+            self.sent.lock().unwrap().push(bytes);
+            1
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    struct Outcome {
+        receipts: Vec<(String, SendStatus)>,
+        frames: Vec<Vec<u8>>,
+        target: [u8; ADDRESS_LEN],
+        state: NodeLoopState,
+    }
+
+    impl Outcome {
+        /// Frames that are single-destination DATA packets to the target:
+        /// exactly what the opportunistic envelope puts on the wire.
+        fn opportunistic_frames_to_target(&self) -> usize {
+            self.frames
+                .iter()
+                .filter_map(|f| DataPacket::from_bytes(f).ok())
+                .filter(|p| p.target.as_single() == Some(&self.target))
+                .count()
+        }
+    }
+
+    enum Role {
+        Owner,
+        Member,
+    }
+
+    async fn run_invite(role: Role, path_known: bool) -> Outcome {
+        let me = PrivateIdentity::generate();
+        let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let target = PrivateIdentity::generate();
+        let target_pub = target.public();
+        let target_dest = Destination::single_input(&target_pub, "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+
+        let mut state = minimal_state(my_lxmf.hash);
+        let roster_id = match role {
+            Role::Owner => state
+                .store
+                .roster_create(
+                    &me.public_hybrid_bytes(),
+                    "ch",
+                    RosterPolicy::Channel,
+                    1_000,
+                )
+                .unwrap(),
+            Role::Member => {
+                let owner = PrivateIdentity::generate();
+                let rid = [0x42; 16];
+                state
+                    .store
+                    .roster_join(
+                        rid,
+                        &owner.public_hybrid_bytes(),
+                        "ch",
+                        RosterPolicy::Channel,
+                        1_000,
+                        2_000,
+                    )
+                    .unwrap();
+                rid
+            }
+        };
+        if path_known {
+            assert!(
+                target_pub.is_pq_bound(),
+                "scene: target identity must be PQ-bound"
+            );
+            state.path_table.seed(
+                target_dest,
+                PathEntry {
+                    public_identity: target_pub,
+                    hops: 0,
+                    transport_id: None,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+        }
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = CaptureTransport {
+            sent: Arc::clone(&sent),
+        };
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(64);
+        handle_command(
+            Clock::real(),
+            NodeCommand::SendRosterInvite {
+                send_id: "inv-1".to_string(),
+                target_dest_hash: target_dest,
+                roster_id_hex: hex::encode(roster_id),
+            },
+            &me,
+            &my_lxmf,
+            &transport,
+            &Some(EventSink::test(tx)),
+            &PathfinderConfig::default(),
+            &mut state,
+        )
+        .await;
+
+        let mut receipts = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let NodeEvent::SendReceipt { send_id, status } = ev {
+                receipts.push((send_id, status));
+            }
+        }
+        let frames = sent.lock().unwrap().clone();
+        Outcome {
+            receipts,
+            frames,
+            target: target_dest,
+            state,
+        }
+    }
+
+    fn failed(reason: &str) -> Vec<(String, SendStatus)> {
+        vec![(
+            "inv-1".to_string(),
+            SendStatus::Failed {
+                reason: reason.to_string(),
+            },
+        )]
+    }
+
+    /// Gate (1): a member (not the owner) is refused visibly and nothing,
+    /// not even a session-establishment attempt, reaches the wire.
+    #[tokio::test]
+    async fn non_owner_invite_is_refused_visibly_and_puts_nothing_on_the_wire() {
+        let out = run_invite(Role::Member, true).await;
+        assert_eq!(out.receipts, failed(ROSTER_INVITE_NOT_OWNER));
+        assert_eq!(
+            out.frames.len(),
+            0,
+            "a refused non-owner must not touch the wire"
+        );
+        assert!(out.state.pending_ratchet_links.is_empty());
+    }
+
+    /// Gate (2)+(3), path known: no secure session ⇒ visible refusal, zero
+    /// opportunistic frames to the target, and establishment is started so a
+    /// retry can succeed (a pending ratchet Link is the proof).
+    #[tokio::test]
+    async fn owner_invite_without_secure_session_never_goes_opportunistic() {
+        let out = run_invite(Role::Owner, true).await;
+        assert_eq!(out.receipts, failed(ROSTER_INVITE_NO_SECURE_SESSION));
+        assert_eq!(
+            out.opportunistic_frames_to_target(),
+            0,
+            "PQ-BODY-1: the invite must not fall back to the opportunistic envelope",
+        );
+        assert_eq!(
+            out.state.pending_ratchet_links.len(),
+            1,
+            "the refusal must start secure-session establishment to the target",
+        );
+    }
+
+    /// Gate (3), path unknown: the former "HIT-only" silent drop. Now a visible
+    /// refusal plus a path request remembered for the establish resume.
+    #[tokio::test]
+    async fn owner_invite_without_path_fails_visibly_and_requests_path() {
+        let out = run_invite(Role::Owner, false).await;
+        assert_eq!(out.receipts, failed(ROSTER_INVITE_NO_SECURE_SESSION));
+        assert!(
+            out.state.pending_secure_establish.contains_key(&out.target),
+            "a path miss must be remembered for the establish resume",
+        );
+        assert!(!out.frames.is_empty(), "a path request must be broadcast");
     }
 }

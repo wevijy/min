@@ -143,6 +143,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
         role_change: p.fields.role_change,
         member_block: p.fields.member_block,
         group_meta_frag: p.fields.group_meta_frag,
+        roster_invite_blob: p.fields.roster_invite_blob,
     })
 }
 

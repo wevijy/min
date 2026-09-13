@@ -450,6 +450,16 @@
     <string name="rosters_post_send">Send</string>
     <string name="rosters_delete_title">Delete?</string>
     <string name="rosters_delete_confirm">Delete \"%1$s\"? This removes all members.</string>
+    <!-- ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: push invite directly to a contact -->
+    <string name="rosters_invite_member">Invite contact</string>
+    <string name="rosters_invite_member_title">Invite whom?</string>
+    <string name="rosters_invite_member_empty">No available contacts</string>
+    <string name="rosters_invite_prompt_title">Channel invite</string>
+    <string name="rosters_invite_prompt_body">\"%1$s\" invites you to join</string>
+    <string name="rosters_invite_accept">Accept</string>
+    <string name="rosters_invite_decline">Decline</string>
+    <string name="rosters_invite_sent">Invite sent. The contact will see it and can accept.</string>
+    <string name="rosters_invite_failed">Invite not sent: %1$s</string>
     <!-- MSGR-EDITDEL B5: Edit/Delete UI in chat -->
     <string name="chat_edit">Edit</string>
     <string name="chat_delete">Delete</string>

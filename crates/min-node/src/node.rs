@@ -598,6 +598,25 @@ const SECURE_BODY_OVER_RESOURCE_CAP: &str = "body exceeds Resource MAX_EFFICIENT
 const SECURE_MULTI_FILE_UNSUPPORTED: &str =
     "long-term queue stores one file attachment: send them one per message";
 
+/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: refusal text of
+/// `SendRosterInvite` when the caller is not the roster owner. The UI only
+/// offers the action to the owner; this is the node-side gate behind it.
+const ROSTER_INVITE_NOT_OWNER: &str = "only the roster owner can invite members";
+
+/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: refusal text of
+/// `SendRosterInvite` when no live secure-MLS session to the target exists.
+/// The invite carries the roster name and policy, so it is never sent over the
+/// opportunistic envelope (`PQ-BODY-1`); the handler starts establishment
+/// instead, and the same action succeeds once the session is up.
+const ROSTER_INVITE_NO_SECURE_SESSION: &str =
+    "no secure session with this contact yet: establishing it, retry shortly";
+
+/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: refusal text of
+/// `SendRosterInvite` when the session is Established but its Link is gone.
+/// Nothing is encrypted in that state, so no ratchet generation is burnt.
+const ROSTER_INVITE_LINK_DOWN: &str =
+    "secure link to this contact is down: retry when they are back online";
+
 /// Период wakeup-тика для проверки `pending_path` deadline'ов. Точные
 /// deadlines хранятся в `PathPhase` — тик лишь периодически просыпается
 /// и зачищает expired-записи. 500ms — компромисс между latency реакции
@@ -2244,6 +2263,15 @@ fn emit_lxmf_or_apply_receipt(
                     );
                 }
             }
+            return;
+        }
+        // `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: the owner pushed a signed
+        // invite (min:rost_inv) straight to us. SEC-5 has already nulled the
+        // field for an unverified sender (`LxmfOutcome::from_parsed`); the
+        // rest of the gate is in `apply_incoming_roster_invite`. The store is
+        // not mutated: consent comes from the UI via `NodeApi::roster_accept`.
+        if let Some(blob) = lxmf.roster_invite_blob.as_ref() {
+            apply_incoming_roster_invite(tx, store, lxmf.source_hash, blob);
             return;
         }
     }
@@ -10976,8 +11004,8 @@ async fn handle_send_secure<T: Transport>(
     clock: Clock,
     req: SendRequest,
     me: &PrivateIdentity,
-    mut store: min_store::Store,
-    mut registry: RatchetRegistry,
+    store: min_store::Store,
+    registry: RatchetRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
     // MSGR-DELIVERY: строка очереди, которую эта отправка обслуживает.
@@ -10990,8 +11018,6 @@ async fn handle_send_secure<T: Transport>(
     delivery: DeliveryPolicy,
     state: &mut NodeLoopState,
 ) -> (min_store::Store, RatchetRegistry) {
-    let link_registry = &state.link_registry;
-    let resource_links = &mut state.resource_links;
     let SendRequest {
         send_id,
         recipient_hash,
@@ -11030,6 +11056,48 @@ async fn handle_send_secure<T: Transport>(
         image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
         &files,
     );
+    transmit_secure_lxmf(
+        clock,
+        send_id,
+        recipient_hash,
+        lxmf_wire,
+        image.is_some() || !files.is_empty(),
+        store,
+        registry,
+        transport,
+        events_tx,
+        outbox_id.map(|id| (id, delivery)),
+        state,
+    )
+    .await
+}
+
+/// Encrypts an already signed LXMF wire for an Established peer and puts it on
+/// the secure Link: one packet up to [`crate::sender::SECURE_BODY_LXMF_MAX`],
+/// a Resource over the same Link above it (same MLS ciphertext either way).
+///
+/// Shared tail of [`handle_send_secure`] and of meta pushes that must never go
+/// opportunistic (`NodeCommand::SendRosterInvite`, PQ-BODY-1). The caller has
+/// already checked `is_established`. `outbox` is the queue row this send serves
+/// together with its delivery policy; `None` means an untracked send, whose
+/// outcome is final and reported only through `SendReceipt`.
+#[allow(clippy::too_many_arguments)]
+async fn transmit_secure_lxmf<T: Transport>(
+    clock: Clock,
+    send_id: String,
+    recipient_hash: [u8; ADDRESS_LEN],
+    lxmf_wire: Vec<u8>,
+    has_attach: bool,
+    mut store: min_store::Store,
+    mut registry: RatchetRegistry,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    outbox: Option<(i64, DeliveryPolicy)>,
+    state: &mut NodeLoopState,
+) -> (min_store::Store, RatchetRegistry) {
+    let link_registry = &state.link_registry;
+    let resource_links = &mut state.resource_links;
+    let outbox_id = outbox.map(|(id, _)| id);
     // `PKT-F12-mtu-policy` (решение автора 2026-07-31): размер выбирает
     // ТРАНСПОРТ, а не приговор. Не влезло в single-packet — едем Resource'ом
     // поверх ТОГО ЖЕ secure-Link'а: у Resource ARQ по частям, и потеря чинится
@@ -11047,8 +11115,7 @@ async fn handle_send_secure<T: Transport>(
     if via_resource && lxmf_wire.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
         warn!(
             len = lxmf_wire.len(),
-            has_attach = image.is_some() || !files.is_empty(),
-            "PKT-F12-mtu-policy: тело больше Resource MAX_EFFICIENT_SIZE"
+            has_attach, "PKT-F12-mtu-policy: тело больше Resource MAX_EFFICIENT_SIZE"
         );
         emit(
             events_tx,
@@ -11156,7 +11223,7 @@ async fn handle_send_secure<T: Transport>(
     // к конкретному `link_id` и умирает вместе с Link'ом — повтор соберёт её
     // на актуальном. `msg_hash` считается от подписанного LXMF-wire, то есть
     // получатель выведет тот же хэш из расшифрованного тела и вернёт в ACK'е.
-    if let Some(id) = outbox_id {
+    if let Some((id, delivery)) = outbox {
         if let Err(e) = store.outbox_set_retry_frame(id, &plain, wrapper_flags, &msg_hash) {
             warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: retry-кадр не сохранён — повтор будет требовать re-encrypt");
         }
@@ -11312,6 +11379,69 @@ async fn handle_send_secure<T: Transport>(
         },
     );
     (store, registry)
+}
+
+/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: turns a pushed invite into a
+/// `RosterInviteReceived` prompt, or drops it without a trace for the UI.
+///
+/// Three drops, each closing its own hole:
+/// - the blob does not parse or its owner signature fails (`parse_invite`
+///   verifies it) — a forgery;
+/// - the LXMF sender is not the owner named inside the blob — a valid invite
+///   a member or a relayer forwards is not the owner's push, and the owner-only
+///   rule of v1 would be void if anyone holding a blob could prompt anyone;
+/// - the roster is already held locally — a repeated push must not prompt
+///   again for something already joined.
+fn apply_incoming_roster_invite(
+    tx: &Option<EventSink>,
+    store: &min_store::Store,
+    source_hash: [u8; ADDRESS_LEN],
+    blob: &[u8],
+) {
+    let invite = match min_store::roster_invite::parse_invite(blob) {
+        Ok(invite) => invite,
+        Err(err) => {
+            warn!(error = %err, "roster invite: parse_invite failed (drop)");
+            return;
+        }
+    };
+    // `parse_invite` has verified the signature against this identity, so a
+    // blob whose identity bytes do not decode never reaches this point.
+    let Ok(owner_pub) = min_identity::PublicIdentity::from_hybrid_bytes(&invite.owner_identity)
+    else {
+        warn!("roster invite: owner identity does not decode (drop)");
+        return;
+    };
+    if lxmf_dest_hash_of(&owner_pub) != source_hash {
+        warn!(
+            sender = %hex::encode(source_hash),
+            "roster invite: sender is not the roster owner (drop)"
+        );
+        return;
+    }
+    match store.roster_get(&invite.roster_id) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            debug!(
+                roster = %hex::encode(invite.roster_id),
+                "roster invite: roster already held, no prompt"
+            );
+            return;
+        }
+        Err(e) => {
+            warn!(error = %e, "roster invite: roster_get failed (drop)");
+            return;
+        }
+    }
+    emit(
+        tx,
+        NodeEvent::RosterInviteReceived {
+            roster_id_hex: hex::encode(invite.roster_id),
+            name: invite.name,
+            policy: invite.policy,
+            invite_bytes: blob.to_vec(),
+        },
+    );
 }
 
 /// GROUP-FS F4: LXMF dest_hash нашей identity (helper для GroupCreated event).

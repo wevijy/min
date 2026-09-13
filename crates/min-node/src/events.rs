@@ -7,6 +7,7 @@
 use min_identity::ADDRESS_LEN;
 use min_lxmf::{EditRef, ReactionRef, RosterRemoveRef};
 use min_packet::ProofKind;
+use min_store::roster::RosterPolicy;
 use min_store::ReactionSide;
 use min_transport::TransportAddr;
 
@@ -282,6 +283,21 @@ pub enum NodeEvent {
     /// `roster_delete(R)` локально. UI закрывает RosterViewScreen и
     /// скрывает roster из списка. Sender верифицирован как owner.
     RosterRemovedSelf { roster_id_hex: String },
+    /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: a roster owner pushed us an
+    /// invite (`min:rost_inv`) instead of a QR code or share link. Emitted
+    /// only when the LXMF sender is verified (SEC-5), the owner signature
+    /// inside the blob checks out (`min_store::roster_invite::parse_invite`),
+    /// the sender is the owner named in the blob, and the roster is not held
+    /// yet. The store is NOT mutated: membership appears only after an
+    /// explicit `NodeApi::roster_accept(invite_bytes)` from the UI, the same
+    /// path as a QR invite (`ONBOARD-3`), including the `SendRosterJoin`
+    /// round-trip to the owner.
+    RosterInviteReceived {
+        roster_id_hex: String,
+        name: String,
+        policy: RosterPolicy,
+        invite_bytes: Vec<u8>,
+    },
     /// GROUP-FS F4: MLS-группа создана локально (либо через
     /// `NodeCommand::CreateGroup`, либо после успешного
     /// `handle_welcome` от owner'а). `group_id` — `Session::group_id_bytes`
@@ -813,6 +829,25 @@ pub enum NodeCommand {
         /// байт. `Vec`, а не массив: команда переезжает границу FFI.
         invite_sig: Vec<u8>,
     },
+    /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: owner pushes the signed
+    /// invite blob of roster `roster_id_hex` straight to a known contact
+    /// `target_dest_hash`, bypassing the out-of-band QR/share. The caller's
+    /// store is NOT mutated: membership appears only after the target accepts
+    /// and its `SendRosterJoin` round-trips back (the same path as joining
+    /// via a link).
+    ///
+    /// Owner-only, enforced by the node handler. The blob carries the roster
+    /// name and policy, so it travels ONLY inside an established secure-MLS
+    /// session (`PQ-BODY-1`), never over the opportunistic envelope. Outcome
+    /// is reported as [`NodeEvent::SendReceipt`] under `send_id`: `Sending`
+    /// once the frame is on the Link, `Failed` when the caller is not the
+    /// owner, no secure session is up yet (session establishment is started
+    /// then, so a retry can succeed), or the session's Link is down.
+    SendRosterInvite {
+        send_id: String,
+        target_dest_hash: [u8; ADDRESS_LEN],
+        roster_id_hex: String,
+    },
     /// GROUP-remove-wire: owner посылает сигнал «member M исключён из
     /// roster R». Caller (Android) уже выполнил `roster_remove_member`
     /// локально. Нотификаций две и они независимы: исключённому (HIT-only,
@@ -1233,6 +1268,16 @@ pub struct LxmfOutcome {
     /// unverified ⇒ `None` (иначе атакер мог бы скармливать произвольные
     /// чанки в сборку под чужим source).
     pub group_meta_frag: Option<min_lxmf::GroupMetaFragRef>,
+    /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: `Some(invite_blob)` ⇒ a roster
+    /// owner pushed us an invite (`min:rost_inv`) instead of a QR code or
+    /// share link. The blob is self-verifying (owner identity and signature
+    /// inside it, `min_store::roster_invite::parse_invite`), and the receive
+    /// handler additionally requires the LXMF sender to be that owner. Receipt
+    /// never mutates the store: the node emits `RosterInviteReceived` and waits
+    /// for an explicit accept from the UI (`NodeApi::roster_accept`), so nobody
+    /// can silently plant a roster on us. SEC-5 strip: unverified ⇒ `None`
+    /// (mirror `min:qr_invite`).
+    pub roster_invite_blob: Option<Vec<u8>>,
     /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
     /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
     /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
@@ -1311,6 +1356,7 @@ impl LxmfOutcome {
                 role_change: lxmf.role_change,
                 member_block: lxmf.member_block,
                 group_meta_frag: lxmf.group_meta_frag,
+                roster_invite_blob: lxmf.roster_invite_blob,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,
@@ -1356,6 +1402,7 @@ impl LxmfOutcome {
                 role_change: None,
                 member_block: None,
                 group_meta_frag: None,
+                roster_invite_blob: None,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,

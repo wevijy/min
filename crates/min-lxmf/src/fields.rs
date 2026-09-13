@@ -119,6 +119,15 @@ pub(crate) fn parse_welcome_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     parse_capped_bin(bytes, MAX_WELCOME_BYTES, false)
 }
 
+/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: msgpack-bin slice → invite blob
+/// (`MRI1`) bytes, capped at [`MAX_ROSTER_INVITE_BYTES`]. The content is not
+/// parsed or verified here; the caller runs
+/// `min_store::roster_invite::parse_invite` (min-lxmf does not depend on
+/// min-store).
+pub(crate) fn parse_roster_invite_slice(bytes: &[u8]) -> Option<Vec<u8>> {
+    parse_capped_bin(bytes, MAX_ROSTER_INVITE_BYTES, true)
+}
+
 /// SEC-1 P1: msgpack-bin слайс → owner_dest_hash для override'а в
 /// `handle_welcome`. Длина ровно [`DESTINATION_LEN`]; иное ⇒ `None`
 /// (forward-compat — старые узлы / fuzz).

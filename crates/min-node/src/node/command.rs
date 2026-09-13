@@ -6,6 +6,57 @@
 
 use super::*;
 
+/// Starts a secure session with `dest_hash` on behalf of an explicit request
+/// (`NodeCommand::EstablishSecureSession`, or a send that must not go out
+/// without one). The caller has already checked that no session is Established.
+///
+/// Path HIT: the ratchet Link is initiated at once. Path MISS: a PathRequest
+/// goes out and `pending_secure_establish` remembers the request, resumed on
+/// `AnnounceReceived` (A-S4c2-miss-resume). A HIT without a verified identity
+/// pulls the PQ bundle first (ANNOUNCE-A4).
+async fn request_secure_session<T: Transport>(
+    dest_hash: [u8; ADDRESS_LEN],
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let started = begin_secure_establish(
+        dest_hash,
+        me,
+        &mut state.ratchet_registry,
+        transport,
+        &mut state.pending_ratchet_links,
+        &mut state.bundle_pulls,
+        events_tx,
+        &mut state.store,
+        &state.path_table,
+        true,
+    )
+    .await;
+    match started {
+        SecureEstablishStart::Unknown => {
+            broadcast_path_request(dest_hash, transport).await;
+            state
+                .pending_secure_establish
+                .insert(dest_hash, tokio::time::Instant::now());
+            info!(
+                dest = %hex::encode(dest_hash),
+                "A-S4c2-miss-resume: no path — PathRequest broadcast, ждём resolve"
+            );
+        }
+        // ANNOUNCE-A5: a bundle pull started, so the handshake request stays
+        // pending (the rule and its cost live in `keeps_request_pending`).
+        other => {
+            if other.keeps_request_pending() {
+                state
+                    .pending_secure_establish
+                    .insert(dest_hash, tokio::time::Instant::now());
+            }
+        }
+    }
+}
+
 /// Диспатч входящей команды от caller'а. Stage-4 Phase 3b: PathTable hit →
 /// собираем DataPacket и отправляем; PathTable miss → broadcast PathRequest,
 /// заводим/дополняем `PendingResolve` в `pending_path` (Phase 3d: несколько
@@ -588,44 +639,7 @@ pub(super) async fn handle_command<T: Transport>(
                 );
                 return;
             }
-            // A-S4c2-miss-resume: HIT → сразу direct-Link initiator; MISS →
-            // PathRequest + state.pending_secure_establish, resume на AnnounceReceived
-            // (mirror LXMF pathfinder-resume вместо прежнего Failed{no path}).
-            // ANNOUNCE-A4: HIT без проверенной личности → сперва PQ-бандл.
-            let started = begin_secure_establish(
-                dest_hash,
-                me,
-                &mut state.ratchet_registry,
-                transport,
-                &mut state.pending_ratchet_links,
-                &mut state.bundle_pulls,
-                events_tx,
-                &mut state.store,
-                &state.path_table,
-                true,
-            )
-            .await;
-            match started {
-                SecureEstablishStart::Unknown => {
-                    broadcast_path_request(dest_hash, transport).await;
-                    state
-                        .pending_secure_establish
-                        .insert(dest_hash, tokio::time::Instant::now());
-                    info!(
-                        dest = %hex::encode(dest_hash),
-                        "A-S4c2-miss-resume: no path — PathRequest broadcast, ждём resolve"
-                    );
-                }
-                // ANNOUNCE-A5: подтяжка началась — ЗАПОМИНАЕМ, что handshake
-                // ждут (правило и его цена — `keeps_request_pending`).
-                other => {
-                    if other.keeps_request_pending() {
-                        state
-                            .pending_secure_establish
-                            .insert(dest_hash, tokio::time::Instant::now());
-                    }
-                }
-            }
+            request_secure_session(dest_hash, me, transport, events_tx, state).await;
         }
         NodeCommand::RequestPqBundle { dest_hash } => {
             // ANNOUNCE-A3b: core-ключи пира нужны и для Link'а (verify LP), и
@@ -1201,6 +1215,118 @@ pub(super) async fn handle_command<T: Transport>(
                 outcome = ?sent,
                 "SendRosterJoin: join-request отправлен",
             );
+        }
+        NodeCommand::SendRosterInvite {
+            send_id,
+            target_dest_hash,
+            roster_id_hex,
+        } => {
+            // `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: the owner pushes a signed
+            // invite straight to a known contact instead of an out-of-band QR or
+            // link. Our own store is not touched: membership appears only through
+            // the `SendRosterJoin` round-trip once the target accepts, the same
+            // path a self-served join by link takes (`ONBOARD-3`).
+            //
+            // Every refusal is reported as a `Failed` receipt under `send_id`:
+            // the FFI call returns before this arm runs, so a log line alone
+            // would be a silent drop for the user.
+            let fail = |reason: String| {
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id: send_id.clone(),
+                        status: SendStatus::Failed { reason },
+                    },
+                );
+            };
+            let Some(roster_id) = parse_roster_id_hex_node(&roster_id_hex) else {
+                warn!(roster = %roster_id_hex, "SendRosterInvite: invalid roster_id");
+                fail(format!("invalid roster id: {roster_id_hex}"));
+                return;
+            };
+            let row = match state.store.roster_get(&roster_id) {
+                Ok(Some(row)) => row,
+                Ok(None) => {
+                    warn!(roster = %roster_id_hex, "SendRosterInvite: roster not found locally");
+                    fail(format!("roster not found: {roster_id_hex}"));
+                    return;
+                }
+                Err(e) => {
+                    warn!(error = %e, "SendRosterInvite: roster_get failed");
+                    fail(format!("store: {e}"));
+                    return;
+                }
+            };
+            // Owner-only v1: the invite carries the owner's signature over the
+            // roster, so nobody else can mint one. The gate lives here and not
+            // only in the UI, because this command is the whole FFI surface.
+            if row.my_role != min_store::roster::RosterRole::Owner {
+                warn!(roster = %roster_id_hex, "SendRosterInvite: caller is not the roster owner");
+                fail(ROSTER_INVITE_NOT_OWNER.into());
+                return;
+            }
+            // PQ-BODY-1: the invite rides only inside an established secure-MLS
+            // session, never the opportunistic X25519-only envelope. Without a
+            // session we start one through the same funnel as the explicit
+            // `EstablishSecureSession` command and let the user retry; this
+            // arm keeps no queue of its own.
+            if !state.ratchet_registry.is_established(&target_dest_hash) {
+                request_secure_session(target_dest_hash, me, transport, events_tx, state).await;
+                fail(ROSTER_INVITE_NO_SECURE_SESSION.into());
+                return;
+            }
+            // SIM-FIND-8: a dead Link must be detected before `encrypt_app`,
+            // which advances the ratchet; a generation spent on a frame that
+            // never leaves would desynchronise the peers.
+            let link_alive = state
+                .ratchet_registry
+                .established_link_id(&target_dest_hash)
+                .is_some_and(|lid| state.link_registry.derived_key(&lid).is_some());
+            if !link_alive {
+                fail(ROSTER_INVITE_LINK_DOWN.into());
+                return;
+            }
+            let invite_blob = match min_store::roster_invite::sign_invite(
+                me,
+                &row.name,
+                row.policy,
+                row.created_at_ms,
+            ) {
+                Ok(b) => b,
+                Err(e) => {
+                    warn!(error = ?e, "SendRosterInvite: sign_invite failed");
+                    fail(format!("sign invite: {e:?}"));
+                    return;
+                }
+            };
+            let lxmf_wire = min_lxmf::build_roster_invite(
+                me,
+                target_dest_hash,
+                clock.unix_secs_f64(),
+                &invite_blob,
+            );
+            debug!(
+                target = %hex::encode(target_dest_hash),
+                roster = %roster_id_hex,
+                len = lxmf_wire.len(),
+                "SendRosterInvite: invite handed to the secure Link",
+            );
+            let (store, registry) = transmit_secure_lxmf(
+                clock,
+                send_id,
+                target_dest_hash,
+                lxmf_wire,
+                false,
+                std::mem::take(&mut state.store),
+                std::mem::take(&mut state.ratchet_registry),
+                transport,
+                events_tx,
+                None,
+                state,
+            )
+            .await;
+            state.store = store;
+            state.ratchet_registry = registry;
         }
         NodeCommand::SendRosterRemove {
             member_hash,
