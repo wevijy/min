@@ -32,7 +32,7 @@ fn alice_creates_group_and_bob_joins(
     bob_reg: &mut GroupRegistry,
     bob_store: &mut min_store::Store,
 ) -> Vec<u8> {
-    let bob_source: [u8; ADDRESS_LEN] = bob.public().hash();
+    let bob_source: [u8; ADDRESS_LEN] = lxmf_dest(bob);
     let gid = alice_reg
         .create_group(alice, &[bob_source], alice_store, 1_000)
         .expect("create_group");
@@ -131,6 +131,66 @@ fn the_owner_still_starts_invites() {
 }
 
 #[test]
+fn an_admin_without_a_certificate_does_not_start_an_invite() {
+    // M2: the role alone no longer lets an admin invite. Members and the
+    // newcomer accept an Add only from the owner or from a leaf carrying the
+    // owner's certificate, so an admin without one would move his epoch alone.
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+    let mut bob_store = min_store::Store::open_in_memory().expect("bob store");
+    let mut alice_reg = GroupRegistry::new();
+    let mut bob_reg = GroupRegistry::new();
+    let gid = alice_creates_group_and_bob_joins(
+        &alice,
+        &mut alice_reg,
+        &mut alice_store,
+        &bob,
+        &mut bob_reg,
+        &mut bob_store,
+    );
+    let bob_dest = lxmf_dest(&bob);
+    let owner_pin = lxmf_dest(&alice);
+    for (reg, store) in [
+        (&mut alice_reg, &mut alice_store),
+        (&mut bob_reg, &mut bob_store),
+    ] {
+        reg.apply_role_change(
+            &gid,
+            &owner_pin,
+            &owner_pin,
+            &bob_dest,
+            Role::Admin.to_u8(),
+            10.0,
+            store,
+        )
+        .expect("promotion by the owner")
+        .expect("the role changed");
+    }
+
+    let carol = PrivateIdentity::generate();
+    let err = bob_reg
+        .register_pending_invite(&bob, &gid, carol.public().hash(), 2_000)
+        .expect_err("an admin without a certificate does not start an invite");
+    assert!(
+        matches!(err, GroupRegistryError::InviteCertMissing { .. }),
+        "the refusal must name the missing certificate, got: {err:?}"
+    );
+    assert_eq!(bob_reg.pending_count(), 0, "refused before any side effect");
+
+    // Control: the owner's certificate is all that was missing.
+    let cert = alice_reg
+        .issue_role_cert(&gid, bob_dest)
+        .expect("the owner certifies an admin");
+    bob_reg
+        .accept_role_cert(&bob, &gid, &cert, &mut bob_store)
+        .expect("Bob accepts his certificate");
+    bob_reg
+        .register_pending_invite(&bob, &gid, carol.public().hash(), 2_000)
+        .expect("a certified admin starts the invite");
+}
+
+#[test]
 fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
     // Единственный путь, которым рядовой член честно получает чужой
     // credential: побыть админом и позвать кого-то лично. Понижение обязано
@@ -160,18 +220,29 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
     // dest, named by the owner binding).
     let bob_dest = lxmf_dest(&bob);
     let owner_pin = lxmf_dest(&alice);
-    bob_reg
-        .apply_role_change(
+    for (reg, store) in [
+        (&mut alice_reg, &mut alice_store),
+        (&mut bob_reg, &mut bob_store),
+    ] {
+        reg.apply_role_change(
             &gid,
             &owner_pin,
             &owner_pin,
             &bob_dest,
             Role::Admin.to_u8(),
             10.0,
-            &mut bob_store,
+            store,
         )
         .expect("повышение от владельца")
         .expect("роль изменилась");
+    }
+    // M2: inviting needs the owner's certificate, not the role alone.
+    let cert = alice_reg
+        .issue_role_cert(&gid, bob_dest)
+        .expect("the owner certifies an admin");
+    bob_reg
+        .accept_role_cert(&bob, &gid, &cert, &mut bob_store)
+        .expect("Bob accepts his certificate");
 
     // Админ зовёт Кэрол лично ⇒ её credential попадает в карту Боба.
     let carol_source: [u8; ADDRESS_LEN] = carol.public().hash();

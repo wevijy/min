@@ -1,0 +1,688 @@
+//! `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`, stage M2: an admin invites with
+//! an owner-signed role certificate in his MLS leaf, and members and the
+//! newcomer read the same certificate from the same tree bytes
+//! (`INVITE-AUTHORITY-ONE-PREDICATE`).
+//!
+//! Scenes are built on registries directly: the rule lives in
+//! `group_session`, and the certificate's delivery (`min:role_cert`) is node
+//! wiring that is not in this stage.
+//!
+//! Arms, by the design's test ids:
+//! - T10: a certified admin adds a member; the owner, a member who missed
+//!   the promotion and the newcomer all land on one epoch. Counterfactuals:
+//!   an uncertified admin cannot start the invite
+//!   (`group_local_authz::an_admin_without_a_certificate_does_not_start_an_invite`),
+//!   and a commit he forces anyway is refused by members and newcomer alike.
+//! - T3: forged authority. A member without a certificate is the forced
+//!   commit above with a weaker actor. A certificate of another leaf and a
+//!   certificate signed by anyone but the owner cannot be placed or issued
+//!   through the node API; receivers of crafted commits carrying them are
+//!   covered in `min-ratchet/tests/role_cert_leaf.rs`. A group fabricated
+//!   with a binding that names Alice is an open fork (ignored arm below).
+//! - T11, the half that exists: a demoted admin with a modified client
+//!   invites with his old certificate. Informed members refuse, a member who
+//!   missed the demotion applies, the newcomer joins and is stuck.
+//!   **T11's "after not_after" half and T12 are not applicable:** under the
+//!   decision U1 a certificate carries no expiry
+//!   (`ROLE_CERT_NO_EXPIRY`), and revocation is Kick.
+//! - T13: a newcomer pinned on an admin accepts that admin's Welcome only.
+//! - U2: an admin appointed by an admin gets a certificate only after the
+//!   owner confirms explicitly.
+//!
+//! Run: `cargo test -p min-node --test group_role_cert`.
+
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+use min_node::group_session::{
+    GroupRegistry, GroupRegistryError, HandleCommitOut, HandleKpRespOut,
+};
+use min_node::roles::{Action, Role};
+use min_ratchet::role_cert::RoleCert;
+
+const T0: i64 = 1_000;
+const PROMOTION_TS: f64 = 100.0;
+const DEMOTION_TS: f64 = 200.0;
+
+struct Node {
+    id: PrivateIdentity,
+    dest: [u8; ADDRESS_LEN],
+    reg: GroupRegistry,
+    store: min_store::Store,
+}
+
+impl Node {
+    fn new() -> Self {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"])
+            .expect("lxmf delivery destination")
+            .hash;
+        Self {
+            id,
+            dest,
+            reg: GroupRegistry::new(),
+            store: min_store::Store::open_in_memory().expect("store"),
+        }
+    }
+
+    fn epoch(&mut self, gid: &[u8]) -> u64 {
+        self.reg
+            .session_mut(gid)
+            .expect("group is known")
+            .current_epoch()
+    }
+
+    /// A fresh registry restored from this node's store, as after a restart.
+    fn restarted(&self) -> GroupRegistry {
+        let mut reg = GroupRegistry::new();
+        reg.restore_from_store(&self.id, &self.store)
+            .expect("restore_from_store");
+        reg
+    }
+}
+
+/// The two addresses a received packet names its sender by.
+#[derive(Clone, Copy)]
+struct Actor {
+    dest: [u8; ADDRESS_LEN],
+    identity: [u8; ADDRESS_LEN],
+}
+
+impl Node {
+    fn actor(&self) -> Actor {
+        Actor {
+            dest: self.dest,
+            identity: self.id.public().hash(),
+        }
+    }
+}
+
+struct Scene {
+    alice: Node,
+    bob: Node,
+    carol: Node,
+    gid: Vec<u8>,
+}
+
+/// Alice owns the group; Bob and Carol joined by her Welcomes.
+fn scene() -> Scene {
+    let mut alice = Node::new();
+    let mut bob = Node::new();
+    let mut carol = Node::new();
+    let gid = alice
+        .reg
+        .create_group(&alice.id, &[bob.dest, carol.dest], &mut alice.store, T0)
+        .expect("create_group");
+    let add_bob = kp_round(&mut alice, &mut bob);
+    join(&mut bob, &add_bob);
+    let add_carol = kp_round(&mut alice, &mut carol);
+    apply(&mut bob, &add_carol.commit_bytes, alice.actor()).expect("bob applies add-carol");
+    join(&mut carol, &add_carol);
+    Scene {
+        alice,
+        bob,
+        carol,
+        gid,
+    }
+}
+
+/// The KeyPackage exchange of an already registered pending invite.
+fn kp_round(inviter: &mut Node, newcomer: &mut Node) -> HandleKpRespOut {
+    let kp = newcomer
+        .reg
+        .handle_kp_request(&newcomer.id, inviter.dest, T0)
+        .expect("kp_req");
+    inviter
+        .reg
+        .handle_kp_response(newcomer.dest, &kp, &mut inviter.store)
+        .expect("kp_resp")
+        .expect("pending invite matched")
+}
+
+/// A registered invite plus its KeyPackage exchange.
+fn invite(inviter: &mut Node, newcomer: &mut Node, gid: &[u8]) -> HandleKpRespOut {
+    inviter
+        .reg
+        .register_pending_invite(&inviter.id, gid, newcomer.dest, T0)
+        .expect("the inviter may invite");
+    kp_round(inviter, newcomer)
+}
+
+fn join(newcomer: &mut Node, out: &HandleKpRespOut) {
+    newcomer
+        .reg
+        .handle_welcome(&newcomer.id, &out.welcome_bytes, None, &mut newcomer.store)
+        .expect("newcomer joins");
+}
+
+fn apply(member: &mut Node, commit: &[u8], actor: Actor) -> Option<HandleCommitOut> {
+    member
+        .reg
+        .apply_commit_for_group(
+            &member.id,
+            commit,
+            &actor.dest,
+            &actor.identity,
+            &mut member.store,
+        )
+        .expect("apply_commit_for_group does not fail")
+}
+
+fn change_role(
+    on: &mut Node,
+    gid: &[u8],
+    actor: Actor,
+    target: [u8; ADDRESS_LEN],
+    role: Role,
+    ts: f64,
+) {
+    on.reg
+        .apply_role_change(
+            gid,
+            &actor.dest,
+            &actor.identity,
+            &target,
+            role.to_u8(),
+            ts,
+            &mut on.store,
+        )
+        .expect("role change accepted");
+}
+
+/// Alice issues Bob's certificate for his current role; Bob accepts it.
+fn certify(owner: &Node, subject: &mut Node, gid: &[u8]) -> Vec<u8> {
+    let bytes = owner
+        .reg
+        .issue_role_cert(gid, subject.dest)
+        .expect("the owner certifies a current admin");
+    let stored = subject
+        .reg
+        .accept_role_cert(&subject.id, gid, &bytes, &mut subject.store)
+        .expect("the subject accepts his certificate");
+    assert!(stored, "a first certificate is stored");
+    bytes
+}
+
+/// T10: Carol missed Bob's promotion, and the certificate in Bob's leaf is
+/// all she needs. Dave, who knows no roles at all, reads the same leaf.
+#[test]
+fn a_certified_admin_adds_a_member_and_everyone_lands_on_one_epoch() {
+    let Scene {
+        mut alice,
+        mut bob,
+        mut carol,
+        gid,
+    } = scene();
+    let mut dave = Node::new();
+    let owner = alice.actor();
+    let bob_dest = bob.dest;
+    change_role(&mut alice, &gid, owner, bob_dest, Role::Admin, PROMOTION_TS);
+    change_role(&mut bob, &gid, owner, bob_dest, Role::Admin, PROMOTION_TS);
+    certify(&alice, &mut bob, &gid);
+    assert_eq!(
+        carol.reg.role_of(&gid, &bob.dest),
+        Some(Role::Member),
+        "scene control: Carol missed the promotion",
+    );
+
+    let add_dave = invite(&mut bob, &mut dave, &gid);
+    let bob_epoch = bob.epoch(&gid);
+    assert!(
+        apply(&mut alice, &add_dave.commit_bytes, bob.actor()).is_some(),
+        "the owner applies a certified admin's Add",
+    );
+    assert!(
+        apply(&mut carol, &add_dave.commit_bytes, bob.actor()).is_some(),
+        "a member who missed the promotion applies it at once",
+    );
+    join(&mut dave, &add_dave);
+
+    let epochs = [
+        alice.epoch(&gid),
+        bob_epoch,
+        carol.epoch(&gid),
+        dave.epoch(&gid),
+    ];
+    assert!(
+        epochs.iter().all(|e| *e == bob_epoch),
+        "alice, bob, carol, dave epochs: {epochs:?}",
+    );
+    assert_eq!(dave.reg.role_of(&gid, &bob.dest), Some(Role::Admin));
+    assert_eq!(
+        carol.reg.role_of(&gid, &bob.dest),
+        Some(Role::Admin),
+        "Carol learned Bob's role from the certificate she applied",
+    );
+    assert_eq!(dave.reg.group_owner_dest_hash(&gid), Some(alice.dest));
+}
+
+/// T10 counterfactual: every member knows Bob is an admin, and still none
+/// of them, nor the newcomer, accepts an Add without a certificate — the
+/// role alone would leave the newcomer refusing what members applied.
+#[test]
+fn an_add_forced_by_an_uncertified_admin_is_refused_by_members_and_newcomer() {
+    let Scene {
+        mut alice,
+        mut bob,
+        mut carol,
+        gid,
+    } = scene();
+    let mut dave = Node::new();
+    let owner = alice.actor();
+    let bob_dest = bob.dest;
+    for node in [&mut alice, &mut bob, &mut carol] {
+        change_role(node, &gid, owner, bob_dest, Role::Admin, PROMOTION_TS);
+    }
+    let alice_epoch = alice.epoch(&gid);
+    let carol_epoch = carol.epoch(&gid);
+
+    let dave_kp = dave
+        .reg
+        .handle_kp_request(&dave.id, bob.dest, T0)
+        .expect("kp_req");
+    let forced = bob
+        .reg
+        .session_mut(&gid)
+        .expect("bob's session")
+        .add_member(&dave_kp)
+        .expect("the session builds the commit");
+
+    assert!(apply(&mut alice, &forced.commit, bob.actor()).is_none());
+    assert!(apply(&mut carol, &forced.commit, bob.actor()).is_none());
+    assert_eq!(alice.epoch(&gid), alice_epoch);
+    assert_eq!(carol.epoch(&gid), carol_epoch);
+    let joined = dave
+        .reg
+        .handle_welcome(&dave.id, &forced.welcome, None, &mut dave.store);
+    assert!(
+        joined.is_err(),
+        "the newcomer refuses an uncertified admin's Welcome"
+    );
+    assert!(!dave.reg.am_member_of(&gid));
+}
+
+/// T3: a certificate is bound to its subject's leaf key and to the owner's
+/// signature. Nobody but the subject accepts it, nobody but the owner issues
+/// one, and nobody can place another leaf's certificate in his own.
+#[test]
+fn a_certificate_serves_only_its_subject_and_only_the_owner_issues_one() {
+    let Scene {
+        mut alice,
+        mut bob,
+        mut carol,
+        gid,
+    } = scene();
+    let mut dave = Node::new();
+    let owner = alice.actor();
+    let (bob_dest, carol_dest) = (bob.dest, carol.dest);
+    for node in [&mut alice, &mut bob, &mut carol] {
+        change_role(node, &gid, owner, bob_dest, Role::Admin, PROMOTION_TS);
+        change_role(node, &gid, owner, carol_dest, Role::Admin, PROMOTION_TS);
+    }
+    let bob_cert = alice
+        .reg
+        .issue_role_cert(&gid, bob.dest)
+        .expect("control: the owner certifies Bob");
+
+    let taken = carol
+        .reg
+        .accept_role_cert(&carol.id, &gid, &bob_cert, &mut carol.store);
+    assert!(
+        taken.is_err(),
+        "Carol accepted Bob's certificate: {taken:?}"
+    );
+
+    let mut garbled = bob_cert.clone();
+    *garbled.last_mut().expect("non-empty") ^= 1;
+    let garbled_taken = bob
+        .reg
+        .accept_role_cert(&bob.id, &gid, &garbled, &mut bob.store);
+    assert!(garbled_taken.is_err(), "a garbled certificate was accepted");
+
+    assert!(
+        bob.reg.issue_role_cert(&gid, carol.dest).is_err(),
+        "an admin issued a certificate",
+    );
+
+    let dave_kp = dave
+        .reg
+        .handle_kp_request(&dave.id, carol.dest, T0)
+        .expect("kp_req");
+    let carol_epoch = carol.epoch(&gid);
+    let placed = carol
+        .reg
+        .session_mut(&gid)
+        .expect("carol's session")
+        .add_member_with_role_cert(
+            &dave_kp,
+            &RoleCert::decode(&bob_cert).expect("the owner's certificate decodes"),
+        );
+    assert!(
+        placed.is_err(),
+        "Carol placed Bob's certificate in her leaf"
+    );
+    assert_eq!(
+        carol.epoch(&gid),
+        carol_epoch,
+        "a refused placement moves no epoch"
+    );
+
+    assert_eq!(
+        bob.reg
+            .accept_role_cert(&bob.id, &gid, &bob_cert, &mut bob.store)
+            .expect("control: Bob accepts his own certificate"),
+        true,
+    );
+    assert_eq!(
+        bob.reg
+            .accept_role_cert(&bob.id, &gid, &bob_cert, &mut bob.store)
+            .expect("a repeat is not an error"),
+        false,
+        "a repeat of the stored certificate stores nothing",
+    );
+}
+
+/// T3, fabricated group: Mallory holds Dave's KeyPackage and makes a group
+/// whose binding pairs his own key with Alice's address. Dave scanned
+/// Alice's QR.
+///
+/// Measured red on this branch: the binding's address is not tied to its
+/// key, and `join_welcome` has no identity for the pinned address to compare
+/// with. Closing it needs a decision (pin the inviter's signature key at QR
+/// time, or check the binding against a known identity on the Welcome path),
+/// and both sit in node wiring.
+#[test]
+#[ignore = "open fork: a binding may pair any key with the pinned address"]
+fn a_newcomer_pinned_on_alice_refuses_a_group_fabricated_in_her_name() {
+    let alice = Node::new();
+    let mallory = Node::new();
+    let mut dave = Node::new();
+    let identity = min_ratchet::Identity::from_min_identity(&mallory.id).expect("identity");
+    let mut fabricated =
+        min_ratchet::Session::create_owned_group(identity, alice.dest).expect("fabricated group");
+    let dave_kp = dave
+        .reg
+        .handle_kp_request(&dave.id, mallory.dest, T0)
+        .expect("kp_req");
+    let arts = fabricated.add_member(&dave_kp).expect("add dave");
+    dave.reg.expect_welcome_owner(alice.dest, T0);
+
+    let joined = dave
+        .reg
+        .handle_welcome(&dave.id, &arts.welcome, None, &mut dave.store);
+    assert!(
+        joined.is_err(),
+        "a newcomer pinned on Alice joined Mallory's group as Alice's",
+    );
+}
+
+/// T11 (the half that exists under U1): Alice demotes Bob, Carol misses the
+/// demotion, and Bob's modified client invites Dave with the certificate he
+/// kept. The honest client refuses first.
+#[test]
+fn a_demoted_admin_forking_with_his_old_certificate_strands_the_newcomer() {
+    let Scene {
+        mut alice,
+        mut bob,
+        mut carol,
+        gid,
+    } = scene();
+    let mut dave = Node::new();
+    let owner = alice.actor();
+    let bob_dest = bob.dest;
+    for node in [&mut alice, &mut bob, &mut carol] {
+        change_role(node, &gid, owner, bob_dest, Role::Admin, PROMOTION_TS);
+    }
+    let old_cert = certify(&alice, &mut bob, &gid);
+    for node in [&mut alice, &mut bob] {
+        change_role(node, &gid, owner, bob_dest, Role::Member, DEMOTION_TS);
+    }
+    assert!(
+        alice.reg.issue_role_cert(&gid, bob.dest).is_err(),
+        "the owner no longer certifies Bob",
+    );
+
+    let honest = bob
+        .reg
+        .register_pending_invite(&bob.id, &gid, dave.dest, T0)
+        .expect_err("the honest client refuses a demoted admin");
+    assert!(
+        matches!(
+            honest,
+            GroupRegistryError::NotAuthorized {
+                action: Action::Invite,
+                actor_role: Role::Member,
+                ..
+            }
+        ),
+        "{honest:?}",
+    );
+
+    let dave_kp = dave
+        .reg
+        .handle_kp_request(&dave.id, bob.dest, T0)
+        .expect("kp_req");
+    let forced = bob
+        .reg
+        .session_mut(&gid)
+        .expect("bob's session")
+        .add_member_with_role_cert(
+            &dave_kp,
+            &RoleCert::decode(&old_cert).expect("certificate decodes"),
+        )
+        .expect("the session still places a certificate for its own key");
+    let alice_epoch = alice.epoch(&gid);
+
+    assert!(
+        apply(&mut alice, &forced.commit, bob.actor()).is_none(),
+        "the owner, who demoted Bob, refuses",
+    );
+    assert!(
+        apply(&mut carol, &forced.commit, bob.actor()).is_some(),
+        "a member who missed the demotion applies: the existing fork class",
+    );
+    dave.reg
+        .handle_welcome(&dave.id, &forced.welcome, None, &mut dave.store)
+        .expect("the newcomer, who knows no demotion, joins");
+    assert_eq!(alice.epoch(&gid), alice_epoch);
+    assert_eq!(dave.epoch(&gid), carol.epoch(&gid));
+    assert!(
+        dave.epoch(&gid) > alice_epoch,
+        "the newcomer is stranded ahead of the owner",
+    );
+}
+
+/// T13: Dave scanned Bob's QR. Carol, a certified admin too, invites him
+/// first and is refused; Bob's Welcome is accepted. Erin, unpinned, takes
+/// Carol's Welcome, so the refusal is the pin and not the Welcome.
+#[test]
+fn a_newcomer_pinned_on_an_admin_accepts_only_that_admins_welcome() {
+    let Scene {
+        mut alice,
+        mut bob,
+        mut carol,
+        gid,
+    } = scene();
+    let mut dave = Node::new();
+    let mut erin = Node::new();
+    let owner = alice.actor();
+    let (bob_dest, carol_dest) = (bob.dest, carol.dest);
+    for node in [&mut alice, &mut bob, &mut carol] {
+        change_role(node, &gid, owner, bob_dest, Role::Admin, PROMOTION_TS);
+        change_role(node, &gid, owner, carol_dest, Role::Admin, PROMOTION_TS);
+    }
+    certify(&alice, &mut bob, &gid);
+    certify(&alice, &mut carol, &gid);
+
+    let add_erin = invite(&mut carol, &mut erin, &gid);
+    join(&mut erin, &add_erin);
+
+    dave.reg.expect_welcome_owner(bob.dest, T0);
+    let from_carol = invite(&mut carol, &mut dave, &gid);
+    let refused =
+        dave.reg
+            .handle_welcome(&dave.id, &from_carol.welcome_bytes, None, &mut dave.store);
+    assert!(
+        refused.is_err(),
+        "a Welcome from an admin other than the pinned one was accepted"
+    );
+    assert_eq!(
+        dave.reg.expected_welcome_owner_count(),
+        1,
+        "the refusal keeps the pin"
+    );
+
+    let from_bob = invite(&mut bob, &mut dave, &gid);
+    join(&mut dave, &from_bob);
+    assert_eq!(
+        dave.reg.expected_welcome_owner_count(),
+        0,
+        "the join consumes the pin"
+    );
+    assert_eq!(dave.reg.group_owner_dest_hash(&gid), Some(alice.dest));
+}
+
+/// U2: Bob, an admin, appoints Carol. Alice's node records Carol as waiting
+/// for confirmation and issues nothing until Alice confirms; the waiting
+/// state survives a restart.
+#[test]
+fn an_admin_appointed_by_an_admin_is_certified_only_after_the_owner_confirms() {
+    let Scene {
+        mut alice,
+        mut bob,
+        mut carol,
+        gid,
+    } = scene();
+    let owner = alice.actor();
+    let (bob_dest, carol_dest) = (bob.dest, carol.dest);
+    for node in [&mut alice, &mut bob, &mut carol] {
+        change_role(node, &gid, owner, bob_dest, Role::Admin, PROMOTION_TS);
+    }
+    assert!(
+        alice.reg.pending_admin_certs(&gid).is_empty(),
+        "the owner's own promotion waits for nothing",
+    );
+    certify(&alice, &mut bob, &gid);
+
+    let appointer = bob.actor();
+    for node in [&mut alice, &mut bob, &mut carol] {
+        change_role(
+            node,
+            &gid,
+            appointer,
+            carol_dest,
+            Role::Admin,
+            PROMOTION_TS + 1.0,
+        );
+    }
+    assert_eq!(alice.reg.pending_admin_certs(&gid), vec![carol.dest]);
+    assert!(
+        bob.reg.pending_admin_certs(&gid).is_empty(),
+        "only the owner's node records confirmations",
+    );
+    assert!(
+        alice.reg.issue_role_cert(&gid, carol.dest).is_err(),
+        "a certificate was issued without confirmation",
+    );
+    let not_yet = carol
+        .reg
+        .register_pending_invite(&carol.id, &gid, [0x44; ADDRESS_LEN], T0)
+        .expect_err("an unconfirmed admin cannot invite");
+    assert!(
+        matches!(not_yet, GroupRegistryError::InviteCertMissing { .. }),
+        "{not_yet:?}",
+    );
+    assert_eq!(
+        alice.restarted().pending_admin_certs(&gid),
+        vec![carol.dest],
+        "the waiting state survives a restart",
+    );
+
+    let cert = alice
+        .reg
+        .confirm_admin_cert(&gid, carol.dest, &mut alice.store)
+        .expect("the owner confirms");
+    assert!(alice.reg.pending_admin_certs(&gid).is_empty());
+    assert!(alice.restarted().pending_admin_certs(&gid).is_empty());
+    assert!(
+        alice
+            .reg
+            .confirm_admin_cert(&gid, carol.dest, &mut alice.store)
+            .is_err(),
+        "nothing is left to confirm",
+    );
+    assert!(
+        alice.reg.issue_role_cert(&gid, carol.dest).is_ok(),
+        "a confirmed admin's certificate can be issued again",
+    );
+
+    assert!(carol
+        .reg
+        .accept_role_cert(&carol.id, &gid, &cert, &mut carol.store)
+        .expect("carol accepts"));
+    carol
+        .reg
+        .register_pending_invite(&carol.id, &gid, [0x44; ADDRESS_LEN], T0)
+        .expect("a confirmed admin invites");
+    carol
+        .restarted()
+        .register_pending_invite(&carol.id, &gid, [0x45; ADDRESS_LEN], T0)
+        .expect("the accepted certificate survives a restart");
+}
+
+/// The owner certifies current admins only, and a later role change
+/// withdraws a pending confirmation.
+#[test]
+fn the_owner_certifies_current_admins_only() {
+    let Scene {
+        mut alice,
+        mut bob,
+        carol,
+        gid,
+    } = scene();
+    assert!(
+        alice.reg.issue_role_cert(&gid, carol.dest).is_err(),
+        "a member"
+    );
+    assert!(
+        alice.reg.issue_role_cert(&gid, alice.dest).is_err(),
+        "the owner herself"
+    );
+
+    let owner = alice.actor();
+    let (bob_dest, carol_dest) = (bob.dest, carol.dest);
+    for node in [&mut alice, &mut bob] {
+        change_role(node, &gid, owner, bob_dest, Role::Admin, PROMOTION_TS);
+    }
+    assert!(
+        alice.reg.issue_role_cert(&gid, bob.dest).is_ok(),
+        "control: an admin"
+    );
+
+    let appointer = bob.actor();
+    change_role(
+        &mut alice,
+        &gid,
+        appointer,
+        carol_dest,
+        Role::Admin,
+        PROMOTION_TS + 1.0,
+    );
+    assert_eq!(alice.reg.pending_admin_certs(&gid), vec![carol.dest]);
+    change_role(
+        &mut alice,
+        &gid,
+        owner,
+        carol_dest,
+        Role::Member,
+        DEMOTION_TS,
+    );
+    assert!(
+        alice.reg.pending_admin_certs(&gid).is_empty(),
+        "a demotion withdraws the pending confirmation",
+    );
+
+    change_role(&mut alice, &gid, owner, bob_dest, Role::Member, DEMOTION_TS);
+    assert!(
+        alice.reg.issue_role_cert(&gid, bob.dest).is_err(),
+        "a demoted admin"
+    );
+}

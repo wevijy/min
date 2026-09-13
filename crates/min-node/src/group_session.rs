@@ -275,6 +275,12 @@ pub enum GroupRegistryError {
         actor_role: Role,
         target_role: Option<Role>,
     },
+    /// M2: our role allows inviting, but we hold no owner-signed role
+    /// certificate for it. Members and the newcomer accept an Add only from
+    /// the owner or from a leaf carrying a certificate, so starting the
+    /// invite would move our epoch alone.
+    #[error("no role certificate for inviting into group {group_id}")]
+    InviteCertMissing { group_id: String },
 }
 
 /// Результат обработки incoming `min:kp_resp`. На success — caller строит
@@ -604,6 +610,13 @@ fn authorize_commit(
             ctx,
         )
     })
+}
+
+/// M2 stub.
+#[allow(dead_code)]
+fn certified_role(cert: (Role, f64), local: Option<(Role, f64)>) -> Role {
+    let _ = (cert, local);
+    Role::Member
 }
 
 /// Локальный актор — это всегда `me`, и оба его ключа выводятся здесь, а не
@@ -3554,6 +3567,41 @@ impl GroupRegistry {
         self.groups.get(group_id).map(|e| e.openness)
     }
 
+    /// M2 stub.
+    pub fn issue_role_cert(
+        &self,
+        _group_id: &[u8],
+        _subject_dest: [u8; ADDRESS_LEN],
+    ) -> Result<Vec<u8>, GroupRegistryError> {
+        Err(GroupRegistryError::Registry("not implemented".into()))
+    }
+
+    /// M2 stub.
+    pub fn confirm_admin_cert(
+        &mut self,
+        _group_id: &[u8],
+        _subject_dest: [u8; ADDRESS_LEN],
+        _store: &mut min_store::Store,
+    ) -> Result<Vec<u8>, GroupRegistryError> {
+        Err(GroupRegistryError::Registry("not implemented".into()))
+    }
+
+    /// M2 stub.
+    pub fn pending_admin_certs(&self, _group_id: &[u8]) -> Vec<[u8; ADDRESS_LEN]> {
+        Vec::new()
+    }
+
+    /// M2 stub.
+    pub fn accept_role_cert(
+        &mut self,
+        _me: &PrivateIdentity,
+        _group_id: &[u8],
+        _cert_bytes: &[u8],
+        _store: &mut min_store::Store,
+    ) -> Result<bool, GroupRegistryError> {
+        Err(GroupRegistryError::Registry("not implemented".into()))
+    }
+
     /// GROUP-ROLES S4: credentials (Ed25519 sign-pubkey) всех членов группы
     /// КРОМЕ self — fan-out targets для opportunistic-рассылки signed
     /// `min:role_change` (mirror `leave_group`/`remove_member`). Unknown
@@ -6144,6 +6192,44 @@ mod tests {
             allowed_gce.is_empty(),
             "a GroupContextExtensions commit is authorized for {allowed_gce:?}",
         );
+    }
+
+    /// M2: a certificate is one LWW record among the local ones, and it
+    /// grants no more than the role it names. A newcomer, with no local
+    /// records, reads the certificate as it is.
+    #[test]
+    fn a_certificate_grants_at_most_its_role_and_yields_to_a_newer_record() {
+        let cert = (Role::Admin, 100.0);
+        let cases = [
+            (None, Role::Admin, "newcomer"),
+            (
+                Some((Role::Member, 50.0)),
+                Role::Admin,
+                "older member record",
+            ),
+            (Some((Role::Member, 200.0)), Role::Member, "newer demotion"),
+            (
+                Some((Role::Member, 100.0)),
+                Role::Member,
+                "equal ts, least privilege",
+            ),
+            (
+                Some((Role::Admin, 300.0)),
+                Role::Admin,
+                "newer re-promotion",
+            ),
+            (
+                Some((Role::Owner, 300.0)),
+                Role::Admin,
+                "newer record above the certificate",
+            ),
+        ];
+        let wrong: Vec<&str> = cases
+            .iter()
+            .filter(|(local, want, _)| certified_role(cert, *local) != *want)
+            .map(|(_, _, name)| *name)
+            .collect();
+        assert!(wrong.is_empty(), "wrong certified role for: {wrong:?}");
     }
 
     // ===== GROUP-ROLES S6b: welcome-owner TOFU-pin =====

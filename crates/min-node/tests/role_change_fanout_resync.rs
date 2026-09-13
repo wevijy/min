@@ -17,6 +17,14 @@
 //! законного Admin'а и форжа нечем. Здесь измеряется другое: **что меняет
 //! опоздавшее знание, когда оно всё-таки приезжает.**
 //!
+//! M2 (role certificates) moved the scene from Add to Remove. An admin's Add
+//! now carries the owner's certificate in his leaf, so a member who missed
+//! the promotion applies it at once
+//! (`group_role_cert::a_certified_admin_adds_a_member_and_everyone_lands_on_one_epoch`),
+//! and an Add without one is no longer authorized by the role arriving late
+//! (`a_late_role_no_longer_authorizes_an_uncertified_add` below). Remove
+//! still rides on the role alone, and that is where deferral is measured.
+//!
 //! Сцена трёхузловая, но собрана на реестрах напрямую, а не в симуляторе:
 //! механизм живёт в `apply_commit_for_group`, а не в доставке, и sim добавил
 //! бы к замеру только свои таймауты.
@@ -44,9 +52,9 @@ fn epoch(reg: &mut GroupRegistry, gid: &[u8]) -> u64 {
         .current_epoch()
 }
 
-/// Общая сцена обеих рук: Алиса-владелец, Боб повышен до Admin'а, Кэрол
-/// повышения НЕ получила, Боб добавил Дэйва и провернул epoch, Алиса его
-/// догнала. Возвращает всё, что нужно для замера на стороне Кэрол.
+/// The scene shared by the arms: Alice owns the group, Bob is promoted to
+/// Admin, Carol misses the promotion, Bob removes Dave and moves the epoch,
+/// and Alice catches up. Returns what the measurement on Carol's side needs.
 struct Scene {
     alice: PrivateIdentity,
     alice_dest: [u8; ADDRESS_LEN],
@@ -55,27 +63,64 @@ struct Scene {
     gid: Vec<u8>,
     alice_reg: GroupRegistry,
     alice_store: min_store::Store,
+    bob_reg: GroupRegistry,
     carol: PrivateIdentity,
     carol_reg: GroupRegistry,
     carol_store: min_store::Store,
-    /// Commit Боба-Admin'а (add Dave). Кэрол считает Боба рядовым членом.
+    /// Admin Bob's commit (remove Dave). Carol takes Bob for a plain member.
     bob_commit: Vec<u8>,
-    /// Epoch группы после commit'а Боба (Алиса и Боб на ней).
+    /// The group's epoch after Bob's commit (Alice and Bob are on it).
     epoch_after_bob: u64,
-    /// Epoch, на которой Кэрол осталась, пропустив повышение.
+    /// The epoch Carol stayed on, having missed the promotion.
     epoch_before_bob: u64,
+}
+
+/// The owner adds `newcomer` (whose registry mints the KeyPackage) and
+/// every listed member applies the commit. Returns the Welcome; joining is
+/// the caller's business.
+fn owner_adds(
+    alice: &PrivateIdentity,
+    alice_reg: &mut GroupRegistry,
+    alice_store: &mut min_store::Store,
+    gid: &[u8],
+    newcomer: (&PrivateIdentity, &mut GroupRegistry),
+    members: &mut [(&PrivateIdentity, &mut GroupRegistry, &mut min_store::Store)],
+) -> Vec<u8> {
+    let (newcomer, newcomer_reg) = newcomer;
+    let alice_dest = lxmf_dest(alice);
+    let newcomer_dest = lxmf_dest(newcomer);
+    alice_reg
+        .register_pending_invite(alice, gid, newcomer_dest, T0)
+        .expect("the owner invites");
+    let kp = newcomer_reg
+        .handle_kp_request(newcomer, alice_dest, T0)
+        .expect("kp_req");
+    let out = alice_reg
+        .handle_kp_response(newcomer_dest, &kp, alice_store)
+        .expect("kp_resp")
+        .expect("pending invite matched");
+    for (member, reg, store) in members.iter_mut() {
+        reg.apply_commit_for_group(
+            member,
+            &out.commit_bytes,
+            &alice_dest,
+            &alice.public().hash(),
+            store,
+        )
+        .expect("member applies the owner's add")
+        .expect("commit applied");
+    }
+    out.welcome_bytes
 }
 
 fn build_scene() -> Scene {
     let alice = PrivateIdentity::generate(); // owner
-    let bob = PrivateIdentity::generate(); // повышается до Admin
-    let carol = PrivateIdentity::generate(); // пропускает повышение
-    let dave = PrivateIdentity::generate(); // кого добавляет Боб
+    let bob = PrivateIdentity::generate(); // promoted to Admin
+    let carol = PrivateIdentity::generate(); // misses the promotion
+    let dave = PrivateIdentity::generate(); // removed by Bob
 
     let alice_dest = lxmf_dest(&alice);
     let bob_dest = lxmf_dest(&bob);
-    let carol_dest = lxmf_dest(&carol);
-    let dave_dest = lxmf_dest(&dave);
 
     let mut alice_store = min_store::Store::open_in_memory().expect("store a");
     let mut bob_store = min_store::Store::open_in_memory().expect("store b");
@@ -83,70 +128,60 @@ fn build_scene() -> Scene {
     let mut alice_reg = GroupRegistry::new();
     let mut bob_reg = GroupRegistry::new();
     let mut carol_reg = GroupRegistry::new();
-    let mut dave_reg = GroupRegistry::new();
 
     let gid = alice_reg
-        .create_group(&alice, &[bob_dest, carol_dest], &mut alice_store, T0)
+        .create_group(&alice, &[], &mut alice_store, T0)
         .expect("create_group");
 
-    // Боб вступает (epoch 1).
-    let bob_kp = bob_reg
-        .handle_kp_request(&bob, alice_dest, T0)
-        .expect("bob kp_req");
-    let add_bob = alice_reg
-        .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
-        .expect("add bob")
-        .expect("pending Боба");
+    // Bob joins (epoch 1).
+    let welcome = owner_adds(
+        &alice,
+        &mut alice_reg,
+        &mut alice_store,
+        &gid,
+        (&bob, &mut bob_reg),
+        &mut [],
+    );
     bob_reg
-        .handle_welcome(
-            &bob,
-            &add_bob.welcome_bytes,
-            Some(alice_dest),
-            &mut bob_store,
-        )
+        .handle_welcome(&bob, &welcome, None, &mut bob_store)
         .expect("bob join");
 
-    // Кэрол вступает (epoch 2); Боб применяет commit её добавления.
-    let carol_kp = carol_reg
-        .handle_kp_request(&carol, alice_dest, T0)
-        .expect("carol kp_req");
-    let add_carol = alice_reg
-        .handle_kp_response(carol_dest, &carol_kp, &mut alice_store)
-        .expect("add carol")
-        .expect("pending Кэрол");
-    bob_reg
-        .apply_commit_for_group(
-            &bob,
-            &add_carol.commit_bytes,
-            &alice_dest,
-            &alice.public().hash(),
-            &mut bob_store,
-        )
-        .expect("bob applies add-carol")
-        .expect("commit применён");
+    // Carol joins (epoch 2); Bob applies her add.
+    let welcome = owner_adds(
+        &alice,
+        &mut alice_reg,
+        &mut alice_store,
+        &gid,
+        (&carol, &mut carol_reg),
+        &mut [(&bob, &mut bob_reg, &mut bob_store)],
+    );
     carol_reg
-        .handle_welcome(
-            &carol,
-            &add_carol.welcome_bytes,
-            Some(alice_dest),
-            &mut carol_store,
-        )
+        .handle_welcome(&carol, &welcome, None, &mut carol_store)
         .expect("carol join");
 
-    let epoch_before_bob = epoch(&mut alice_reg, &gid);
-    assert_eq!(
-        epoch(&mut bob_reg, &gid),
-        epoch_before_bob,
-        "Боб в ногу с Алисой"
+    // Dave is added (epoch 3); Bob and Carol apply.
+    owner_adds(
+        &alice,
+        &mut alice_reg,
+        &mut alice_store,
+        &gid,
+        (&dave, &mut GroupRegistry::new()),
+        &mut [
+            (&bob, &mut bob_reg, &mut bob_store),
+            (&carol, &mut carol_reg, &mut carol_store),
+        ],
     );
+
+    let epoch_before_bob = epoch(&mut alice_reg, &gid);
+    assert_eq!(epoch(&mut bob_reg, &gid), epoch_before_bob, "Bob in step");
     assert_eq!(
         epoch(&mut carol_reg, &gid),
         epoch_before_bob,
-        "Кэрол в ногу"
+        "Carol in step"
     );
 
-    // Алиса повышает Боба до Admin. Боб узнаёт, Кэрол — НЕТ (её `role_change`
-    // дропнут: рассылка одноразовая и оппортунистическая).
+    // Alice promotes Bob. Bob learns it, Carol does NOT (her `role_change`
+    // was dropped: the fan-out is one-shot and opportunistic).
     for (reg, store) in [
         (&mut alice_reg, &mut alice_store),
         (&mut bob_reg, &mut bob_store),
@@ -160,61 +195,63 @@ fn build_scene() -> Scene {
             PROMOTION_TS,
             store,
         )
-        .expect("role_change принят");
+        .expect("role_change accepted");
     }
     assert_eq!(
         carol_reg.role_of(&gid, &bob_dest),
         Some(Role::Member),
-        "контроль сцены: Кэрол по-прежнему считает Боба рядовым",
+        "scene control: Carol still takes Bob for a plain member",
     );
 
-    // Боб-Admin приглашает Дэйва и проворачивает epoch у себя.
+    // Admin Bob removes Dave and moves the epoch on his side. The pair
+    // (Dave's address → credential) comes the way a joiner learns it.
+    let dave_dest = lxmf_dest(&dave);
+    let dave_credential = min_ratchet::Identity::from_min_identity(&dave)
+        .expect("dave identity")
+        .credential_pubkey();
     bob_reg
-        .register_pending_invite(&bob, &gid, dave_dest, T0 + 1_000)
-        .expect("Боб вправе приглашать");
-    let dave_kp = dave_reg
-        .handle_kp_request(&dave, bob_dest, T0 + 1_000)
-        .expect("dave kp_req");
-    let add_dave = bob_reg
-        .handle_kp_response(dave_dest, &dave_kp, &mut bob_store)
-        .expect("add dave")
-        .expect("pending Дэйва");
+        .learn_member_credentials(&gid, &[(dave_dest, dave_credential)], &mut bob_store)
+        .expect("bob learns dave's credential");
+    let remove_dave = bob_reg
+        .remove_member(&bob, &gid, dave_dest, &mut bob_store)
+        .expect("an admin may remove a member");
 
     let epoch_after_bob = epoch(&mut bob_reg, &gid);
     assert!(
         epoch_after_bob > epoch_before_bob,
-        "справка об исполнении: Боб действительно провернул epoch",
+        "proof of execution: Bob did move the epoch",
     );
 
-    // Алиса знает Боба Admin'ом ⇒ применяет.
+    // Alice knows Bob is an admin ⇒ applies.
     alice_reg
         .apply_commit_for_group(
             &alice,
-            &add_dave.commit_bytes,
+            &remove_dave.commit_bytes,
             &bob_dest,
             &bob.public().hash(),
             &mut alice_store,
         )
         .expect("alice applies")
-        .expect("commit применён владельцем");
+        .expect("the owner applies the commit");
     assert_eq!(
         epoch(&mut alice_reg, &gid),
         epoch_after_bob,
-        "Алиса догнала Боба",
+        "Alice caught up with Bob",
     );
 
     Scene {
         alice,
         alice_dest,
-        bob_dest,
         bob_identity: bob.public().hash(),
+        bob_dest,
         gid,
         alice_reg,
         alice_store,
+        bob_reg,
         carol,
         carol_reg,
         carol_store,
-        bob_commit: add_dave.commit_bytes,
+        bob_commit: remove_dave.commit_bytes,
         epoch_after_bob,
         epoch_before_bob,
     }
@@ -394,5 +431,75 @@ fn deferral_alone_does_not_authorize_the_unknown_admin() {
         s.carol_reg.deferred_count_for_group(&s.gid),
         2,
         "оба commit'а ждут в очереди, ни один не применён",
+    );
+}
+
+/// M2: the late role authorizes Bob's Remove but no longer an Add without a
+/// certificate. Bob forces an Add of Frank on top of his Remove; Carol holds
+/// both, the promotion arrives, and a repeat of the Add unwinds the queue up
+/// to the Add and no further.
+#[test]
+fn a_late_role_no_longer_authorizes_an_uncertified_add() {
+    let mut s = build_scene();
+    let frank = PrivateIdentity::generate();
+    let mut frank_reg = GroupRegistry::new();
+    let frank_kp = frank_reg
+        .handle_kp_request(&frank, s.bob_dest, T0 + 3_000)
+        .expect("frank kp_req");
+    let forced_add = s
+        .bob_reg
+        .session_mut(&s.gid)
+        .expect("bob's session")
+        .add_member(&frank_kp)
+        .expect("the session builds the commit")
+        .commit;
+
+    for commit in [&s.bob_commit, &forced_add] {
+        let out = s
+            .carol_reg
+            .apply_commit_for_group(
+                &s.carol,
+                commit,
+                &s.bob_dest,
+                &s.bob_identity,
+                &mut s.carol_store,
+            )
+            .expect("the call does not fail");
+        assert!(out.is_none(), "nothing applies before the role arrives");
+    }
+    assert_eq!(s.carol_reg.deferred_count_for_group(&s.gid), 2);
+
+    s.carol_reg
+        .apply_role_change(
+            &s.gid,
+            &s.alice_dest,
+            &s.alice.public().hash(),
+            &s.bob_dest,
+            Role::Admin.to_u8(),
+            PROMOTION_TS,
+            &mut s.carol_store,
+        )
+        .expect("the late role_change is accepted");
+    let repeat = s
+        .carol_reg
+        .apply_commit_for_group(
+            &s.carol,
+            &forced_add,
+            &s.bob_dest,
+            &s.bob_identity,
+            &mut s.carol_store,
+        )
+        .expect("the call does not fail");
+
+    assert_eq!(
+        repeat.map(|out| out.new_epoch),
+        Some(s.epoch_after_bob),
+        "the Remove lands and the Add does not",
+    );
+    assert_eq!(epoch(&mut s.carol_reg, &s.gid), s.epoch_after_bob);
+    assert_eq!(
+        s.carol_reg.deferred_count_for_group(&s.gid),
+        1,
+        "the uncertified Add stays deferred",
     );
 }
