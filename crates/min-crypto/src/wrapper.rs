@@ -9,10 +9,11 @@
 //! ```
 //!
 //! **Назначение.** Внешний контейнер вокруг inner [`crate::Token`] добавляет:
-//! - `version` — algo-tag для wire-эволюции (закрывает SEC-12, см. §A A5);
-//! - `flags` — резерв для future опций (identity-stamp-attached etc, §B B Q5);
+//! - `version` — algo-tag для wire-эволюции (закрывает SEC-12). Своей версии
+//!   ratchet-пакеты не получили: едут под `WRAPPER_VERSION_V1`, различаясь `flags`;
+//! - `flags` — резерв для future опций (identity-stamp — `F_HAS_IDENTITY_STAMP`);
 //! - `wrapper_hmac` — anti-downgrade: атакующий не может подменить version
-//!   на «слабый» алгоритм (HMAC сломается; см. §C C2 «коробка-в-коробке»).
+//!   на «слабый» алгоритм (HMAC сломается: он покрывает version, flags и inner Token).
 //!
 //! **Domain separation.** Wrapper-mac-key выводится HKDF'ом из того же base
 //! derived_key, что и inner Token, через info=`min-wrapper-mac-v1` — это
