@@ -41,9 +41,10 @@ use openmls::group::{
     GroupId, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedCommit, StagedWelcome,
 };
 use openmls::prelude::{
-    BasicCredential, Ciphersuite, Credential, CredentialWithKey, KeyPackage, KeyPackageIn,
-    LeafNode, LeafNodeIndex, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut,
-    ProcessedMessageContent, Proposal, ProtocolMessage, ProtocolVersion, QueuedProposal, Sender,
+    BasicCredential, Ciphersuite, Credential, CredentialWithKey, Extension, Extensions, KeyPackage,
+    KeyPackageIn, LeafNode, LeafNodeIndex, LeafNodeParameters, MlsMessageBodyIn, MlsMessageIn,
+    MlsMessageOut, ProcessedMessageContent, Proposal, ProtocolMessage, ProtocolVersion,
+    QueuedProposal, Sender, UnknownExtension,
 };
 use openmls::schedule::{ExternalPsk, PreSharedKeyId, Psk};
 use openmls_basic_credential::SignatureKeyPair;
@@ -833,10 +834,13 @@ impl Session {
             .as_slice()
             .to_vec();
         let group = staged.into_group(&identity.provider).map_err(lib_err)?;
+        // Design R7b over the whole tree. Only the joined group exposes it;
+        // a refusal here drops the group before anyone persists it.
+        let leaf_certs = role_cert::tree_role_certs(&group, &binding)?;
         let provenance = WelcomeProvenance {
             signer_signature_key,
             binding,
-            leaf_certs: Vec::new(),
+            leaf_certs,
         };
         Ok((Self { identity, group }, provenance))
     }
@@ -861,13 +865,7 @@ impl Session {
         &mut self,
         keypackage_bytes: &[u8],
     ) -> Result<WelcomeArtifacts, RatchetError> {
-        let kp_in = KeyPackageIn::tls_deserialize_exact(keypackage_bytes).map_err(codec_err)?;
-        let kp = kp_in
-            .validate(self.identity.provider.crypto(), ProtocolVersion::Mls10)
-            .map_err(lib_err)?;
-        if owner_binding::is_owned(self.group.extensions()) {
-            require_leaf_bound(kp.leaf_node())?;
-        }
+        let kp = self.validated_keypackage(keypackage_bytes)?;
         let (commit_out, welcome_out, _group_info) = self
             .group
             .add_members(
@@ -885,6 +883,31 @@ impl Session {
         })
     }
 
+    /// A KeyPackage about to be added: validated by openmls and, in an owned
+    /// group, bound (R6) and carrying nothing but a valid certificate (R7b).
+    fn validated_keypackage(&self, keypackage_bytes: &[u8]) -> Result<KeyPackage, RatchetError> {
+        let kp_in = KeyPackageIn::tls_deserialize_exact(keypackage_bytes).map_err(codec_err)?;
+        let kp = kp_in
+            .validate(self.identity.provider.crypto(), ProtocolVersion::Mls10)
+            .map_err(lib_err)?;
+        if let Some(binding) = self.required_binding()? {
+            require_leaf_valid(kp.leaf_node(), self.group.group_id().as_slice(), &binding)?;
+        }
+        Ok(kp)
+    }
+
+    /// The binding of an owned group; `None` for a group without one. A
+    /// group that carries the extension but cannot decode it is an error, so
+    /// a garbled binding cannot switch the owned-group checks off.
+    fn required_binding(&self) -> Result<Option<owner_binding::OwnerBinding>, RatchetError> {
+        if !owner_binding::is_owned(self.group.extensions()) {
+            return Ok(None);
+        }
+        owner_binding::OwnerBinding::from_extensions(self.group.extensions())?
+            .ok_or(RatchetError::MissingOwnerBinding)
+            .map(Some)
+    }
+
     /// M2: signs a role certificate for the leaf `subject_signature_key` of
     /// this group. Only the owner the binding names may sign; the
     /// certificate never expires ([`role_cert::ROLE_CERT_NO_EXPIRY`]).
@@ -896,6 +919,10 @@ impl Session {
         role_ts: f64,
     ) -> Result<role_cert::RoleCert, RatchetError> {
         use openmls_traits::signatures::Signer as _;
+        let binding = self.owner_binding().ok_or(RatchetError::NotGroupOwner)?;
+        if self.identity.signer.to_public_vec() != binding.sign_pub {
+            return Err(RatchetError::NotGroupOwner);
+        }
         let mut cert = role_cert::RoleCert {
             subject_dest,
             role,
@@ -925,8 +952,56 @@ impl Session {
         keypackage_bytes: &[u8],
         cert: &role_cert::RoleCert,
     ) -> Result<WelcomeArtifacts, RatchetError> {
-        let _ = cert;
-        self.add_member(keypackage_bytes)
+        let binding = self
+            .owner_binding()
+            .ok_or(RatchetError::MissingOwnerBinding)?;
+        // Our own certificate first: a certificate for another leaf would be
+        // refused by every receiver, after our epoch had already moved.
+        cert.verify(
+            &self.group_id_bytes(),
+            &self.identity.signer.to_public_vec(),
+            &binding,
+        )?;
+        let kp = self.validated_keypackage(keypackage_bytes)?;
+        let extensions = Extensions::single(Extension::Unknown(
+            owner_binding::ROLE_CERT_EXTENSION_TYPE,
+            UnknownExtension(cert.encode().to_vec()),
+        ))
+        .map_err(lib_err)?;
+        // `add_members` with leaf parameters: openmls builds the UpdatePath
+        // leaf from them and keeps them in later path leaves.
+        let bundle = self
+            .group
+            .commit_builder()
+            .propose_adds(Some(kp))
+            .force_self_update(true)
+            .leaf_node_parameters(
+                LeafNodeParameters::builder()
+                    .with_extensions(extensions)
+                    .build(),
+            )
+            .load_psks(self.identity.provider.storage())
+            .map_err(lib_err)?
+            .build(
+                self.identity.provider.rand(),
+                self.identity.provider.crypto(),
+                &self.identity.signer,
+                |_| true,
+            )
+            .map_err(lib_err)?
+            .stage_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        let welcome_out = bundle
+            .to_welcome_msg()
+            .ok_or_else(|| lib_err("add commit produced no Welcome"))?;
+        let (commit_out, _, _) = bundle.into_contents();
+        self.group
+            .merge_pending_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        Ok(WelcomeArtifacts {
+            welcome: serialize_out(&welcome_out)?,
+            commit: serialize_out(&commit_out)?,
+        })
     }
 
     /// A-S3: применяет полученный commit (Add/Remove/Update) к локальной
@@ -991,20 +1066,27 @@ impl Session {
         // Коммиттер — до `into_content` (оно поглощает `processed`).
         let committer = processed.credential().serialized_content().to_vec();
         // The key that verified the commit: the sender's leaf before merge.
-        let committer_signature_key = match processed.sender() {
-            Sender::Member(index) => self
-                .group
-                .members()
-                .find(|m| m.index == *index)
-                .map(|m| m.signature_key)
-                .unwrap_or_default(),
-            _ => Vec::new(),
+        let sender_index = match processed.sender() {
+            Sender::Member(index) => Some(*index),
+            _ => None,
         };
+        let committer_signature_key = sender_index
+            .and_then(|index| self.group.members().find(|m| m.index == index))
+            .map(|m| m.signature_key)
+            .unwrap_or_default();
         match processed.into_content() {
             ProcessedMessageContent::StagedCommitMessage(staged) => {
-                if owner_binding::is_owned(self.group.extensions()) {
-                    require_commit_leaves_bound(&staged)?;
-                }
+                let committer_cert = match self.required_binding()? {
+                    Some(binding) => {
+                        require_commit_leaves_valid(
+                            &staged,
+                            self.group.group_id().as_slice(),
+                            &binding,
+                        )?;
+                        self.committer_cert(&staged, sender_index, &binding)?
+                    }
+                    None => None,
+                };
                 let touches_gce = staged
                     .queued_proposals()
                     .any(|p| matches!(p.proposal(), Proposal::GroupContextExtensions(_)));
@@ -1044,7 +1126,7 @@ impl Session {
                     self_removed,
                     committer_signature_key,
                     touches_gce,
-                    committer_cert: None,
+                    committer_cert,
                 };
                 if !authorize(&info) {
                     // Отказ ДО merge ⇒ группа не мутирована.
@@ -1056,6 +1138,29 @@ impl Session {
                 Ok(())
             }
             _ => Err(RatchetError::UnsupportedContent),
+        }
+    }
+
+    /// M2: the certificate in the committer's leaf as `staged` leaves it. A
+    /// newcomer reads the signer's leaf from the tree whether or not the
+    /// commit had a path, so without a path the committer's current leaf
+    /// answers, not "no certificate".
+    fn committer_cert(
+        &self,
+        staged: &StagedCommit,
+        sender_index: Option<LeafNodeIndex>,
+        binding: &owner_binding::OwnerBinding,
+    ) -> Result<Option<role_cert::RoleCert>, RatchetError> {
+        let group_id = self.group.group_id().as_slice();
+        match (staged.update_path_leaf_node(), sender_index) {
+            (Some(leaf), _) => role_cert::leaf_role_cert(
+                leaf.extensions(),
+                group_id,
+                leaf.signature_key().as_slice(),
+                binding,
+            ),
+            (None, Some(index)) => role_cert::tree_leaf_role_cert(&self.group, index, binding),
+            (None, None) => Ok(None),
         }
     }
 
@@ -1307,26 +1412,46 @@ fn stage_welcome(identity: &Identity, welcome_bytes: &[u8]) -> Result<StagedWelc
     StagedWelcome::new_from_welcome(&identity.provider, &join_cfg, welcome, None).map_err(lib_err)
 }
 
-/// Design R6 for one leaf.
-fn require_leaf_bound(leaf: &LeafNode) -> Result<(), RatchetError> {
+/// Designs R6 and R7b for one leaf of an owned group: its credential is its
+/// signature key, and it carries nothing but a certificate valid for it.
+fn require_leaf_valid(
+    leaf: &LeafNode,
+    group_id: &[u8],
+    binding: &owner_binding::OwnerBinding,
+) -> Result<(), RatchetError> {
     owner_binding::require_credential_is_signature_key(
         leaf.credential(),
         leaf.signature_key().as_slice(),
-    )
+    )?;
+    role_cert::leaf_role_cert(
+        leaf.extensions(),
+        group_id,
+        leaf.signature_key().as_slice(),
+        binding,
+    )?;
+    Ok(())
 }
 
-/// Design R6 for every leaf a commit brings into the tree — the same three
+/// R6 and R7b for every leaf a commit brings into the tree — the same three
 /// sources `StagedCommit::credentials_to_verify` lists: the UpdatePath leaf,
 /// Update proposals, and added KeyPackages.
-fn require_commit_leaves_bound(staged: &StagedCommit) -> Result<(), RatchetError> {
+fn require_commit_leaves_valid(
+    staged: &StagedCommit,
+    group_id: &[u8],
+    binding: &owner_binding::OwnerBinding,
+) -> Result<(), RatchetError> {
     if let Some(leaf) = staged.update_path_leaf_node() {
-        require_leaf_bound(leaf)?;
+        require_leaf_valid(leaf, group_id, binding)?;
     }
     for update in staged.update_proposals() {
-        require_leaf_bound(update.update_proposal().leaf_node())?;
+        require_leaf_valid(update.update_proposal().leaf_node(), group_id, binding)?;
     }
     for add in staged.add_proposals() {
-        require_leaf_bound(add.add_proposal().key_package().leaf_node())?;
+        require_leaf_valid(
+            add.add_proposal().key_package().leaf_node(),
+            group_id,
+            binding,
+        )?;
     }
     Ok(())
 }

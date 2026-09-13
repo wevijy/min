@@ -19,13 +19,19 @@
 //! longer verifies.
 
 use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN, ED25519_SIG_LEN};
+use openmls::group::MlsGroup;
+use openmls::prelude::{
+    Capabilities, Credential, ExtensionType, Extensions, LeafNode, LeafNodeIndex, ParentNode,
+};
+use openmls::treesync::LeafNodeSource;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::crypto::OpenMlsCrypto;
 use openmls_traits::types::SignatureScheme;
 use openmls_traits::OpenMlsProvider;
+use tls_codec::{Deserialize as _, Serialize as _, TlsDeserialize, TlsSize, VLBytes};
 
-use crate::owner_binding::OwnerBinding;
-use crate::{lib_err, RatchetError};
+use crate::owner_binding::{OwnerBinding, ROLE_CERT_EXTENSION_TYPE};
+use crate::{codec_err, lib_err, LeafRoleCert, RatchetError};
 
 /// The only certificate version this build reads or writes.
 pub const ROLE_CERT_VERSION: u8 = 1;
@@ -186,6 +192,123 @@ impl RoleCert {
         not_after.copy_from_slice(&self.not_after.to_be_bytes());
         out
     }
+}
+
+/// Design R7b for one leaf of an owned group: the leaf carries no extension
+/// but a role certificate, and a carried certificate decodes and verifies
+/// for `signature_key`, the leaf's own key. Returns that certificate.
+///
+/// The allowlist keeps members from inflating their leaves, which every
+/// later Welcome carries, and keeps the one extension the gates read
+/// well-formed wherever it is.
+pub(crate) fn leaf_role_cert(
+    extensions: &Extensions<LeafNode>,
+    group_id: &[u8],
+    signature_key: &[u8],
+    binding: &OwnerBinding,
+) -> Result<Option<RoleCert>, RatchetError> {
+    for extension in extensions.iter() {
+        let extension_type = extension.extension_type();
+        if extension_type != ExtensionType::Unknown(ROLE_CERT_EXTENSION_TYPE) {
+            return Err(RatchetError::ForbiddenLeafExtension(u16::from(
+                extension_type,
+            )));
+        }
+    }
+    let Some(payload) = extensions.unknown(ROLE_CERT_EXTENSION_TYPE) else {
+        return Ok(None);
+    };
+    let cert = RoleCert::decode(&payload.0)?;
+    cert.verify(group_id, signature_key, binding)?;
+    Ok(Some(cert))
+}
+
+/// R7b over every leaf of `group`'s tree; returns the certificates found.
+pub(crate) fn tree_role_certs(
+    group: &MlsGroup,
+    binding: &OwnerBinding,
+) -> Result<Vec<LeafRoleCert>, RatchetError> {
+    let group_id = group.group_id().as_slice();
+    let mut certs = Vec::new();
+    for (_, leaf) in tree_leaves(group)? {
+        if let Some(cert) = leaf_role_cert(
+            &leaf.extensions,
+            group_id,
+            leaf.signature_key.as_slice(),
+            binding,
+        )? {
+            certs.push(LeafRoleCert {
+                signature_key: leaf.signature_key.as_slice().to_vec(),
+                cert,
+            });
+        }
+    }
+    Ok(certs)
+}
+
+/// R7b for the current leaf at `index` of `group`'s tree; returns its
+/// certificate.
+pub(crate) fn tree_leaf_role_cert(
+    group: &MlsGroup,
+    index: LeafNodeIndex,
+    binding: &OwnerBinding,
+) -> Result<Option<RoleCert>, RatchetError> {
+    let group_id = group.group_id().as_slice();
+    match tree_leaves(group)?
+        .into_iter()
+        .find(|(leaf_index, _)| *leaf_index == index.u32())
+    {
+        Some((_, leaf)) => leaf_role_cert(
+            &leaf.extensions,
+            group_id,
+            leaf.signature_key.as_slice(),
+            binding,
+        ),
+        None => Ok(None),
+    }
+}
+
+/// A leaf of an exported ratchet tree, read back field by field.
+///
+/// openmls exposes the extensions of our own leaf and of an UpdatePath leaf,
+/// but not of other members' current leaves; the exported tree carries them
+/// in its TLS encoding (RFC 9420 §7.2), so this mirrors that layout.
+#[derive(TlsDeserialize, TlsSize)]
+struct TreeLeaf {
+    _encryption_key: VLBytes,
+    signature_key: VLBytes,
+    _credential: Credential,
+    _capabilities: Capabilities,
+    _leaf_node_source: LeafNodeSource,
+    extensions: Extensions<LeafNode>,
+    _signature: VLBytes,
+}
+
+/// A node of an exported ratchet tree (RFC 9420 §7.8 `Node`).
+#[derive(TlsDeserialize, TlsSize)]
+#[repr(u8)]
+enum TreeNode {
+    #[tls_codec(discriminant = 1)]
+    Leaf(Box<TreeLeaf>),
+    #[tls_codec(discriminant = 2)]
+    Parent(Box<ParentNode>),
+}
+
+/// Full leaves of `group`'s tree with their leaf indices.
+fn tree_leaves(group: &MlsGroup) -> Result<Vec<(u32, TreeLeaf)>, RatchetError> {
+    let bytes = group
+        .export_ratchet_tree()
+        .tls_serialize_detached()
+        .map_err(codec_err)?;
+    let nodes = Vec::<Option<TreeNode>>::tls_deserialize_exact(bytes).map_err(codec_err)?;
+    let mut leaves = Vec::new();
+    for (node_index, node) in nodes.into_iter().enumerate() {
+        if let Some(TreeNode::Leaf(leaf)) = node {
+            let leaf_index = u32::try_from(node_index / 2).map_err(lib_err)?;
+            leaves.push((leaf_index, *leaf));
+        }
+    }
+    Ok(leaves)
 }
 
 #[cfg(test)]
