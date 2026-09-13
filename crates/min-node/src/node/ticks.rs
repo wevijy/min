@@ -282,3 +282,267 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
         }
     }
 }
+
+/// `outbox_tick`: replays due outbox rows, runs delivery retries and starts missing secure
+/// sessions.
+pub(super) async fn on_outbox_tick<T: Transport>(
+    clock: Clock,
+    config: &Config,
+    delivery_policy: DeliveryPolicy,
+    me: &Arc<PrivateIdentity>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    // Forward-looking: в steady-state startup-replay уже забрал
+    // все pending+due строки, и `handle_command` оставляет новые
+    // в `in_flight` сразу после broadcast. outbox_tick'у есть
+    // что делать только когда какой-то будущий путь (transport
+    // failure retry, manual resurrect через UI) положит row
+    // обратно в `pending` с просроченным `next_attempt_at_ms`.
+    let now_ms = clock.unix_ms_i64();
+    match state.store.outbox_list_pending(now_ms, 64) {
+        Ok(entries) => {
+            for entry in entries {
+                if state.pending_path.contains_key(&entry.dest_hash) {
+                    // BUG-1: строка в активной path-резолюции —
+                    // её жизненным циклом владеет drive_pending_path
+                    // (resume на Announce / NoPath на исчерпании).
+                    // Убийство empty-payload здесь = ложный
+                    // Failed{lost-during-resolution}. Skip — startup
+                    // replay (state.pending_path пуст) не затронут.
+                    continue;
+                }
+                let send_id = entry
+                    .send_id
+                    .clone()
+                    .unwrap_or_else(generate_replay_send_id);
+                process_outbox_row(
+                    clock,
+                    entry,
+                    send_id,
+                    &mut state.store,
+                    transport,
+                    events_tx,
+                )
+                .await;
+            }
+        }
+        Err(e) => warn!(error = %e, "outbox_list_pending failed on tick"),
+    }
+    // MSGR-DELIVERY (SIM-FIND-8): очередь secure 1-1 живёт в
+    // `in_flight` (её строки opportunistic-путь трогать не
+    // должен) ⇒ отдельный проход по неподтверждённым.
+    let (st, reg, needs_establish) = delivery_tick(
+        clock,
+        delivery_policy,
+        state.background_resend,
+        me,
+        std::mem::take(&mut state.store),
+        std::mem::take(&mut state.ratchet_registry),
+        transport,
+        events_tx,
+        &config.propagation,
+        state,
+    )
+    .await;
+    state.store = st;
+    state.ratchet_registry = reg;
+    // PKT-F19: строка ждёт, сессии нет — поднять её ЗДЕСЬ.
+    // Раньше повторный establish запускал только входящий
+    // announce адресата, и он пропадал впустую, если
+    // заставал в реестре ещё не собранный gc-тиком мёртвый
+    // `Pending*` (`start_initiator` → `AlreadyInFlight`).
+    // Условие — то же, что на announce-пути, чтобы не
+    // заводить второй handshake к тому же пиру.
+    for dest in needs_establish {
+        let in_flight = state.pending_secure_establish.contains_key(&dest)
+            || state
+                .pending_ratchet_links
+                .values()
+                .any(|p| p.peer_dest_hash == dest);
+        if in_flight || state.ratchet_registry.is_established(&dest) {
+            continue;
+        }
+        begin_secure_establish(
+            dest,
+            me,
+            &mut state.ratchet_registry,
+            transport,
+            &mut state.pending_ratchet_links,
+            &mut state.bundle_pulls,
+            events_tx,
+            &mut state.store,
+            &state.path_table,
+            true,
+        )
+        .await;
+    }
+}
+
+/// `secure_flush_tick`: drains deferred secure 1-1 sends to Established peers and expires the rest.
+pub(super) async fn on_secure_flush<T: Transport>(
+    clock: Clock,
+    config: &Config,
+    delivery_policy: DeliveryPolicy,
+    me: &Arc<PrivateIdentity>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    // PQ-BODY-1 P1b: flush очереди отложенных secure 1-1 сообщений.
+    // (1) dest'ы, ставшие Established → дреним очередь через
+    // handle_send_secure (size-gate + MLS encrypt + Link-broadcast,
+    // owned Store/registry move-return — тот же путь, что opt-in
+    // SendLxmfSecure). (2) записи старше SECURE_SEND_ESTABLISH_TTL и
+    // всё ещё не Established → из RAM-карты выбрасываются, а строка
+    // очереди ОСТАЁТСЯ (`MSGR-DELIVERY`/`SIM-FIND-8`, см. код ветки
+    // ниже): «не доставлено» решает только TTL очереди. Прежний
+    // `Failed` + `mark_dead` здесь и давал «45/45 потеряно» в
+    // churn-сценариях. Fail-closed остаётся в силе — opportunistic-
+    // fallback'а для тела 1-1 нет.
+    // TTL(30s) > path(15s)+LP(10s у СОСЕДА), поэтому
+    // покрывает и restore→vanilla fallback-ретрай (даём handshake'у
+    // дозреть). PKT-F16: у дальнего пира окно LP растёт по хопам и
+    // сумма перестаёт помещаться — см. док SECURE_SEND_ESTABLISH_TTL.
+    if !state.pending_secure_send.is_empty() {
+        let ready: Vec<[u8; ADDRESS_LEN]> = state
+            .pending_secure_send
+            .keys()
+            .filter(|d| state.ratchet_registry.is_established(d))
+            .copied()
+            .collect();
+        for dest in ready {
+            let Some(queue) = state.pending_secure_send.remove(&dest) else {
+                continue;
+            };
+            for item in queue {
+                let (st, reg) = handle_send_secure(
+                    clock,
+                    SendRequest {
+                        send_id: item.send_id,
+                        recipient_hash: dest,
+                        title: item.title,
+                        content: item.content,
+                        ttl_secs: item.ttl_secs,
+                        reply_quote: item.reply_quote,
+                        image: item.image,
+                        files: item.files,
+                    },
+                    me,
+                    std::mem::take(&mut state.store),
+                    std::mem::take(&mut state.ratchet_registry),
+                    transport,
+                    events_tx,
+                    Some(item.outbox_id),
+                    Some(item.wire_ts),
+                    delivery_policy,
+                    state,
+                )
+                .await;
+                state.store = st;
+                state.ratchet_registry = reg;
+            }
+        }
+        let now = tokio::time::Instant::now();
+        let expired: Vec<[u8; ADDRESS_LEN]> = state
+            .pending_secure_send
+            .iter()
+            .filter(|(d, q)| {
+                !state.ratchet_registry.is_established(d)
+                    && q.iter()
+                        .any(|i| now.duration_since(i.enqueued_at) > SECURE_SEND_ESTABLISH_TTL)
+            })
+            .map(|(d, _)| *d)
+            .collect();
+        for dest in expired {
+            let Some(queue) = state.pending_secure_send.remove(&dest) else {
+                continue;
+            };
+            // P3-C.2: получатель офлайн (secure establish timeout).
+            // Известен статич. ML-KEM пре-ключ + настроена propagation-
+            // нода? → PQ офлайн-конверт на ноду (fail-closed PQ, НЕ
+            // classic opportunistic).
+            let target = offline_target(
+                dest,
+                &state.path_table,
+                &state.store,
+                &config.propagation,
+                events_tx,
+            );
+            // `BUNDLE-B-LAZY-PULL`: отказ офлайн-плеча теперь
+            // НАЗВАН. Раньше все причины схлопывались в `None`
+            // и наружу выходил один `debug!` «establish не
+            // успел» — по нему нельзя было отличить «ноды нет»
+            // от «пре-ключа нет», а лечения у них разные.
+            if let Err(why) = target.as_ref() {
+                info!(
+                    peer = %hex::encode(dest),
+                    reason = why.as_str(),
+                    queued = queue.len(),
+                    "офлайн-плечо не собрано — сообщение ждёт прямого пути",
+                );
+            }
+            for item in queue {
+                if let Ok(t) = target.as_ref() {
+                    let pushed = try_pq_offline_propagation(
+                        item.offline_body(),
+                        dest,
+                        t.node_hash,
+                        &t.node_identity,
+                        &t.recipient_pub,
+                        &t.recipient_ek,
+                        me,
+                        &mut state.store,
+                        transport,
+                        events_tx,
+                        &mut state.pending_links,
+                        &config.propagation,
+                        t.node_stamp_cost,
+                    )
+                    .await;
+                    if pushed {
+                        continue;
+                    }
+                }
+                // MSGR-DELIVERY (SIM-FIND-8): раньше здесь было
+                // mark_dead + Failed — сообщение умирало через
+                // 30 секунд только потому, что адресат ещё не
+                // появился в сети. Это и давало «45/45 потеряно»
+                // в churn-сценариях. Теперь строка остаётся в
+                // долговременной очереди (она уже in_flight):
+                // delivery-тик поднимет сессию по announce
+                // адресата и дошлёт, а «не доставлено»
+                // наступит только по TTL очереди.
+                // Из памяти запись уходит — тело живёт в строке.
+                debug!(
+                    outbox_id = item.outbox_id,
+                    peer = %hex::encode(dest),
+                    "MSGR-DELIVERY: establish не успел — сообщение остаётся в очереди",
+                );
+            }
+        }
+    }
+    // PKT-F19: сессия поднялась ⇒ дожать durable-очередь
+    // здесь, а не через период `outbox_tick`. Флаг, а не
+    // безусловный прогон: SELECT'ы по outbox четыре раза
+    // в секунду на телефоне — цена без повода.
+    if state.delivery_kick {
+        state.delivery_kick = false;
+        let (st, reg, _needs) = delivery_tick(
+            clock,
+            delivery_policy,
+            state.background_resend,
+            me,
+            std::mem::take(&mut state.store),
+            std::mem::take(&mut state.ratchet_registry),
+            transport,
+            events_tx,
+            &config.propagation,
+            state,
+        )
+        .await;
+        state.store = st;
+        state.ratchet_registry = reg;
+    }
+}
