@@ -303,6 +303,13 @@ pub fn start_auto_interface(
     let label = Arc::new(label);
 
     let discovery = start_discovery(cfgs, Arc::clone(&label))?;
+    // `IFACE-AUTO-MULTI-REMAINDER` (3): discovery skips an interface whose group
+    // join was refused, so from here on only the served ones may be named.
+    let served_names = discovery.adopted.clone();
+    let label = Arc::new(iface::InterfaceLabel {
+        chosen: served_names.join(", "),
+        others: label.others.clone(),
+    });
     // `IFACE-AUTO-LIMITS` п.3: адрес больше не константа запуска — data-плечо
     // должно фильтровать своё эхо по тем же значениям, что и discovery.
     let own_addrs: Vec<_> = discovery.own.iter().map(|own| own.addr.clone()).collect();
@@ -315,7 +322,7 @@ pub fn start_auto_interface(
     info!(
         port = data_port,
         ifac = ifac.is_some(),
-        ifaces = ?adopted_names,
+        ifaces = ?served_names,
         "auto_iface data socket bound"
     );
 

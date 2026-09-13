@@ -114,6 +114,11 @@ pub struct DiscoveryHandle {
     pub events: mpsc::Receiver<DiscoveryEvent>,
     /// The shared multicast receive socket (one for all adopted interfaces).
     pub sock: Arc<UdpSocket>,
+    /// Names of the interfaces actually served, in the order of the configs
+    /// given to [`start`]. An interface skipped at start
+    /// (`IFACE-AUTO-MULTI-REMAINDER` (3)) is not here, and nothing that names
+    /// the adopted set may name it.
+    pub adopted: Vec<String>,
     /// One entry per adopted interface, in the order of the configs given to
     /// [`start`]. The data plane clones the addresses for its self-echo filter:
     /// it must judge "ours" by the same addresses the announces carry.
@@ -160,6 +165,9 @@ pub fn if_nametoindex(name: &str) -> io::Result<u32> {
 ///    one socket (`IFACE-AUTO-SINGLE-INTERFACE-ONLY`). The kernel keeps a
 ///    membership per (group, ifindex) pair, and delivery reports the arrival
 ///    interface in `sin6_scope_id`, so one socket tells the interfaces apart.
+///    A join refused on one ifindex does not fail the socket
+///    (`IFACE-AUTO-MULTI-REMAINDER` (3)): the outcome of each join comes back
+///    in the order of `ifindexes`, and the caller decides what a refusal means.
 /// 4. bind to `[::]:port` — слушаем любые входящие на этом порту; multicast filter
 ///    обеспечивает IGMP membership.
 ///
@@ -169,7 +177,7 @@ pub fn build_socket(
     mcast_addr: Ipv6Addr,
     discovery_port: u16,
     ifindexes: &[u32],
-) -> io::Result<UdpSocket> {
+) -> io::Result<(UdpSocket, Vec<io::Result<()>>)> {
     let sock = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
 
     sock.set_only_v6(true)?;
@@ -178,16 +186,17 @@ pub fn build_socket(
     sock.set_reuse_port(true)?;
     sock.set_nonblocking(true)?;
 
-    for &ifindex in ifindexes {
-        sock.join_multicast_v6(&mcast_addr, ifindex)?;
-    }
+    let joins = ifindexes
+        .iter()
+        .map(|&ifindex| sock.join_multicast_v6(&mcast_addr, ifindex))
+        .collect();
 
     let bind_addr = SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, discovery_port, 0, 0);
     sock.bind(&bind_addr.into())?;
 
     // socket2::Socket → std::net::UdpSocket → tokio::net::UdpSocket.
     let std_sock: std::net::UdpSocket = sock.into();
-    UdpSocket::from_std(std_sock)
+    Ok((UdpSocket::from_std(std_sock)?, joins))
 }
 
 /// Build the send-only multicast socket of ONE interface.
@@ -558,7 +567,9 @@ async fn rebuild_mcast_leg_on_ifindex_change(
 /// own name with the same `others`.
 ///
 /// All sockets are built before any task is spawned: a failure leaves nothing
-/// running behind the returned error.
+/// running behind the returned error. A group join refused on one interface
+/// is not such a failure: that interface is skipped with a warning
+/// ([`DiscoveryHandle::adopted`] lists the served ones).
 pub fn start(
     cfgs: Vec<DiscoveryConfig>,
     label: Arc<InterfaceLabel>,
@@ -584,11 +595,44 @@ pub fn start(
     }
 
     let ifindexes: Vec<u32> = cfgs.iter().map(|c| c.ifindex).collect();
-    let sock = Arc::new(build_socket(mcast_addr, discovery_port, &ifindexes)?);
+    let (sock, joins) = build_socket(mcast_addr, discovery_port, &ifindexes)?;
+    let sock = Arc::new(sock);
+
+    // `IFACE-AUTO-MULTI-REMAINDER` (3): a join refused on ONE interface skips
+    // that interface, not the start — the reference catches a per-interface
+    // failure, logs "skipping it" and serves the rest (`AutoInterface.py:
+    // 309-314`). Measured in `tests/netns_two_ifaces.rs` scene 6: a device with
+    // an MTU below 1280 refuses the join with `EINVAL`, and before this the
+    // healthy interface beside it went down with the start. Only when every
+    // interface refuses is there nothing to serve, and the last refusal is the
+    // error — for a single interface, the same error as before.
+    let mut adopted_cfgs = Vec::with_capacity(cfgs.len());
+    let mut refusal = None;
+    for (cfg, joined) in cfgs.into_iter().zip(joins) {
+        match joined {
+            Ok(()) => adopted_cfgs.push(cfg),
+            Err(e) => {
+                warn!(
+                    ifname = %cfg.ifname,
+                    ifindex = cfg.ifindex,
+                    error = %e,
+                    "auto_iface: joining the discovery group failed; this interface is \
+                     skipped, the others are served"
+                );
+                refusal = Some(e);
+            }
+        }
+    }
+    if let (true, Some(e)) = (adopted_cfgs.is_empty(), refusal) {
+        return Err(e);
+    }
+    let cfgs = adopted_cfgs;
+    let adopted: Vec<String> = cfgs.iter().map(|c| c.ifname.clone()).collect();
+
     let unicast_sock = Arc::new(build_unicast_socket(discovery_port)?);
-    let announce_socks = ifindexes
+    let announce_socks = cfgs
         .iter()
-        .map(|&ifindex| build_announce_socket(ifindex))
+        .map(|cfg| build_announce_socket(cfg.ifindex))
         .collect::<io::Result<Vec<_>>>()?;
 
     let (tx, rx) = mpsc::channel(64);
@@ -653,6 +697,7 @@ pub fn start(
     Ok(DiscoveryHandle {
         events: rx,
         sock,
+        adopted,
         own,
         mcast_recv_task,
         announce_tasks,

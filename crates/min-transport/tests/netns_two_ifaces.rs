@@ -34,6 +34,11 @@
 //!    hears nothing ⇒ the peer is kept alive through a dead interface (the
 //!    defect). `Disconnected`, then `Connected` with the live scope, frames
 //!    both ways ⇒ the peer moved to the interface that still hears it.
+//! 6. [`a_join_refused_on_one_interface_skips_it_and_serves_the_other`] —
+//!    `IFACE-AUTO-MULTI-REMAINDER` (3). The start fails ⇒ one interface's
+//!    join still takes the whole start down. It succeeds, the peer behind the
+//!    healthy interface is found, and one warning names the refused one ⇒ the
+//!    interface is skipped, as the reference does.
 //!
 //! A missing instrument FAILS here instead of skipping, for the reason given in
 //! `netns_ifindex.rs`: a silent `return` reads as coverage that is not there.
@@ -946,8 +951,17 @@ fn per_interface_receive_sockets_on_a_reuseport_port_lose_unicast_stickily() {
             drop(shared);
 
             // Arm M.
-            let ma = build_socket(group(), MCAST_PORT, &[wires[0].node_index]).expect("mcast a");
-            let mb = build_socket(group(), MCAST_PORT, &[wires[1].node_index]).expect("mcast b");
+            let joined = |ifindex: u32| {
+                let (sock, joins) =
+                    build_socket(group(), MCAST_PORT, &[ifindex]).expect("mcast socket");
+                assert!(
+                    joins.iter().all(Result::is_ok),
+                    "join on {ifindex}: {joins:?}"
+                );
+                sock
+            };
+            let ma = joined(wires[0].node_index);
+            let mb = joined(wires[1].node_index);
             peer.send(&format!("MCAST {MCAST_PORT} {MCAST_COUNT}"));
             peer.expect("MCAST_SENT", Duration::from_secs(5)).await;
             let (got_a, got_b) = (drain(&ma).await, drain(&mb).await);
@@ -1159,4 +1173,106 @@ fn on_a_shared_segment_a_dead_interface_hands_the_peer_to_the_live_one() {
             );
         });
     });
+}
+
+/// Scene 6, `IFACE-AUTO-MULTI-REMAINDER` (3). A group join refused on ONE
+/// interface skips that interface; the start and the other interface survive.
+///
+/// No seam is needed to make a join fail: an MTU below the IPv6 minimum (1280)
+/// makes the kernel drop the device's IPv6 state, and a join on it is then
+/// refused with `EINVAL` while the device and its ifindex stay. The premise
+/// check below measures exactly that with a plain socket before the node
+/// starts. The reference catches any per-interface failure and moves on
+/// ("Could not configure the system interface ... skipping it",
+/// `AutoInterface.py:309-314`).
+#[test]
+fn a_join_refused_on_one_interface_skips_it_and_serves_the_other() {
+    const NAME: &str = "a_join_refused_on_one_interface_skips_it_and_serves_the_other";
+    scene(NAME, || {
+        capture_logs();
+        runtime().block_on(async move {
+            let (mut peer, wires) = wire_scene(NAME).await;
+            let (healthy, refused) = (&wires[0], &wires[1]);
+            let cfgs = wires
+                .iter()
+                .map(|w| scene_config(w.node_if, w.node_index, w.node_addr))
+                .collect();
+
+            ip(&["link", "set", refused.node_if, "mtu", "1000"]);
+            // Premise, on a plain socket: the join is refused on `refused` and
+            // accepted on `healthy`. Without the second half a scene where
+            // every join fails would pass the first.
+            let probe = std::net::UdpSocket::bind("[::]:0").expect("probe socket");
+            let refusal = probe
+                .join_multicast_v6(&group(), refused.node_index)
+                .expect_err("INSTRUMENT BROKEN: the join on the MTU-1000 device was accepted");
+            assert_eq!(refusal.raw_os_error(), Some(libc_einval()), "{refusal}");
+            probe
+                .join_multicast_v6(&group(), healthy.node_index)
+                .expect("INSTRUMENT BROKEN: the join on the healthy device was refused");
+            drop(probe);
+
+            let logs_from = LOGS.lock().unwrap().len();
+            let mut node = match start_auto_interface(cfgs, None) {
+                Ok(node) => node,
+                Err(e) => panic!(
+                    "a join refused on {} took the whole start down: {e}",
+                    refused.node_if
+                ),
+            };
+            peer.send("ANNOUNCE");
+
+            let connected = connected_within(&mut node.peer_events, Duration::from_secs(3)).await;
+            assert_eq!(
+                connected,
+                HashMap::from([(healthy.peer_addr, healthy.node_index)]),
+                "the healthy interface must be served"
+            );
+            assert_eq!(
+                group_membership_ifindexes(group()),
+                vec![healthy.node_index],
+                "the kernel holds the group on the healthy device only"
+            );
+            let observed = peer.heard_within(Duration::from_secs(2)).await;
+            assert!(
+                observed.contains(&heard("HEARD_MCAST", healthy.node_addr, healthy.peer_if)),
+                "the peer does not hear us on the healthy interface: {observed:?}"
+            );
+
+            let named = |ifname: &str| warnings_since(logs_from, &format!("ifname={ifname} "));
+            let about_refused = named(refused.node_if);
+            println!(
+                "SKIP warnings_about_refused={} warnings_about_healthy={}",
+                about_refused.len(),
+                named(healthy.node_if).len()
+            );
+            assert_eq!(
+                about_refused.len(),
+                1,
+                "exactly one warning names the skipped interface: {about_refused:?}"
+            );
+            assert!(
+                named(healthy.node_if).is_empty(),
+                "the healthy interface is named in a warning: {:?}",
+                named(healthy.node_if)
+            );
+
+            // Nothing left to serve is still an error, the kernel's own:
+            // skipping must not turn a start on zero interfaces into a success.
+            let only_refused = vec![scene_config(
+                refused.node_if,
+                refused.node_index,
+                refused.node_addr,
+            )];
+            match start_auto_interface(only_refused, None) {
+                Ok(_) => panic!("a start whose every join was refused reported success"),
+                Err(e) => assert_eq!(e.raw_os_error(), Some(libc_einval()), "{e}"),
+            }
+        });
+    });
+}
+
+/// `EINVAL` on Linux; the scene only runs there (`unshare`).
+fn libc_einval() -> i32 {
+    22
 }
