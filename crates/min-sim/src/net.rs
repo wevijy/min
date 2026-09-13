@@ -238,6 +238,17 @@ impl SimNet {
             .min()
     }
 
+    /// `SIM-INTERFACE-NO-DROPPED-FRAMES`: frames the transmitter queue of `id`
+    /// has cut since the start, the per-node share of
+    /// [`MediumReport::queue_drops`].
+    ///
+    /// `0` without a medium is a fact, not a default: the pre-P1 model has no
+    /// transmitter queue, so there is nothing to overflow.
+    pub(crate) fn queue_drops(&self, id: NodeId) -> u64 {
+        let inner = self.inner.lock().expect("SimNet mutex poisoned");
+        inner.radios.get(&id).map_or(0, |radio| radio.queue_drops)
+    }
+
     /// Подключить sink NDJSON-трейса (S4). События до вызова не буферятся.
     pub fn set_trace(&self, sink: TraceSink) {
         self.inner.lock().expect("SimNet mutex poisoned").trace = Some(sink);
@@ -1131,6 +1142,44 @@ mod medium_tests {
         assert_eq!(report.tx_frames, 5);
         assert_eq!(report.queue_drops, 0);
         assert_eq!(report.collisions, 0);
+    }
+
+    /// `SIM-INTERFACE-NO-DROPPED-FRAMES`: a node learns that its transmitter
+    /// queue cut a frame only through [`Transport::dropped_frames`]. With the
+    /// trait default of `0` the group-meta fragment retry in `min-node` (gated
+    /// on that counter growing) never ran in any sim scene, while the BLE
+    /// queue cut most fragments of `group_air_cost` and no one retried them.
+    ///
+    /// The count belongs to the node's own radio: a leaf whose queue never
+    /// overflowed reports zero even though the hub next to it dropped.
+    #[tokio::test(start_paused = true)]
+    async fn sim_interface_reports_its_own_queue_drops_as_dropped_frames() {
+        use min_transport::Transport;
+
+        let mut model = MediumModel::preset_ble();
+        model.queue_depth = 4;
+        let (net, _hub, _leaves, ifaces) = star_net(model, 1);
+        let (hub_iface, leaf_iface) = (&ifaces[0], &ifaces[1]);
+
+        for _ in 0..40 {
+            hub_iface.broadcast(frame(512)).await;
+        }
+
+        let report = net.medium_report().expect("medium is enabled");
+        assert_eq!(
+            report.queue_drops, 36,
+            "precondition: the hub queue has to cut the tail of the burst"
+        );
+        assert_eq!(
+            hub_iface.dropped_frames(),
+            report.queue_drops,
+            "the hub transport must report every frame its queue cut"
+        );
+        assert_eq!(
+            leaf_iface.dropped_frames(),
+            0,
+            "the leaf never offered a frame, so its queue cut nothing"
+        );
     }
 
     /// `BANDWIDTH-BPS-HALF-DEAD-UNDER-MEDIUM`: со включённой средой

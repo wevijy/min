@@ -53,6 +53,18 @@ impl Transport for SimInterface {
         self.inbox.recv().await
     }
 
+    /// `SIM-INTERFACE-NO-DROPPED-FRAMES`: frames this node's transmitter queue
+    /// cut (drop-tail of the medium model).
+    ///
+    /// Implemented explicitly, as `QUEUE-2` requires of every transport: with
+    /// the trait default of `0` the node could not tell "the queue was full"
+    /// from "no peers", so the group-meta fragment retry never ran in the
+    /// simulator. The count is one per cut frame, whatever the number of
+    /// neighbours it was addressed to.
+    fn dropped_frames(&self) -> u64 {
+        self.net.queue_drops(self.id)
+    }
+
     /// `ANNOUNCE-CAP-BANDWIDTH`: **знаем** — сцена задаёт полосу явно.
     ///
     /// Это первое плечо, отвечающее не `None`: продакшн-транспорты полосы не
