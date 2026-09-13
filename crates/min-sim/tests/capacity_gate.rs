@@ -109,7 +109,8 @@
 //! разделение полное (худший HEAD 57 мс против лучшего контрфакта 288 мс).
 //! Отсюда [`MID_CROWD_FIRST_CONTACT_P50_CEILING_MS`] — он и есть сторож S4.
 //!
-//! Пере-базировать (вторая рука — тот же вызов из worktree на `df16e0b`):
+//! Пере-базировать (вторая рука — тот же вызов на дереве контрфакта из
+//! «Пере-базирования ANNOUNCE-A7» выше: A4 закрыт, слима ещё нет):
 //! ```text
 //! cargo run -p min-sim --release --example run_campaign -- \
 //!     crates/min-sim/scenarios/ble_crowd.toml --seeds 5 \

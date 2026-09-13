@@ -1144,8 +1144,8 @@ fn map_status(s: min_store::outbox::Status, waiting_peer_since_ms: Option<i64>) 
 /// (`min-node/src/node.rs::drain_awaiting_transport_at_startup`) — узел сам
 /// владеет `store` и диспетчером, разбор идёт напрямую через `handle_command`
 /// внутри `min-node`, минуя канал команд, и предела `COMMANDS_BUFFER`
-/// (64 строки) больше нет. Строка держится для `git log --grep` по имени
-/// функции.
+/// (64 строки) больше нет. Абзац — надгробие удалённой отсюда функции
+/// `drain_awaiting_transport`: поиск по её имени приводит сюда, к новому месту.
 ///
 /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: отдать узлу сообщения
 /// MLS-групп, написанные при выключенных транспортах.
