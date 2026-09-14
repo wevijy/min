@@ -5101,16 +5101,17 @@ impl NodeApi {
 }
 
 impl NodeApi {
-    /// Общий «хвост» всех `start_*`-методов: строит cancel-token + 3 канала +
-    /// `NodeContext`, спавнит `node_loop` с готовым `transport` (единственная
-    /// различающаяся часть строит caller), публикует rx-концы и — для BLE-
-    /// транспортов — `BleRadioPort`, затем фиксирует `RunState` в **уже
-    /// удерживаемом** `guard`. TOCTOU-инвариант: caller держит guard с момента
-    /// `AlreadyRunning`-проверки и передаёт `&mut *guard` сюда — новый узел не
-    /// может стартовать между check и spawn. Раньше эти ~35 строк были
-    /// скопированы в 6 `start_*` дословно (различие — лишь построение
-    /// транспорта). В приватном (НЕ `#[uniffi::export]`) блоке: аргументы
-    /// (`RunState`/`NodeContext`-поля/`MultiTransport`) — не uniffi-liftable.
+    /// The common tail of every `start_*` method: builds the cancel token, the
+    /// three channels and the `NodeContext`, publishes the receiver ends (and,
+    /// for BLE transports, the `BleRadioPort`), then spawns `node_loop` with
+    /// the ready `transport` (the one part each caller builds itself) and
+    /// stores `RunState` in the guard the caller **already holds**. TOCTOU
+    /// invariant: the caller holds the guard from its `AlreadyRunning` check
+    /// and passes `&mut *guard` here, so no other node can start between the
+    /// check and the spawn. These lines used to be copied into the `start_*`
+    /// methods verbatim (only the transport differed). Lives in a private (not
+    /// `#[uniffi::export]`) block: the arguments (`RunState`, `NodeContext`
+    /// fields, `MultiTransport`) are not uniffi-liftable.
     #[allow(clippy::too_many_arguments)]
     async fn finalize_start(
         &self,
@@ -5148,6 +5149,23 @@ impl NodeApi {
             commands: Some(commands_rx),
         };
 
+        // `FFI-START-DROP-ORPHANS-NODE-LOOP`: every await of this function
+        // comes before the drains and the spawn. The caller's future can be
+        // dropped at any await (a cancelled Kotlin coroutine frees it). When
+        // these receiver locks were taken after the spawn, a drop here left a
+        // `node_loop` running with no `RunState`: `stop()` could not reach it
+        // and the next start spawned a second one. Dropped here now, the start
+        // has spawned nothing and has not run the roster drain below, which
+        // clears pending markers; the receivers it published have no senders
+        // left and read as an idle node. The spawn and the `RunState` store
+        // run in one poll.
+        *self.events_rx.lock().await = Some(events_rx);
+        *self.receipts_rx.lock().await = Some(receipts_rx);
+        if let Some(port) = ble_port {
+            *self.ble_inbound.lock().await = Some(port.inbound_tx);
+            *self.ble_outbound.lock().await = Some(port.outbound_rx);
+        }
+
         // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: разбор написанного, пока не
         // было включено ни одного транспорта, теперь делает сам `node_loop`
         // (`AWAITING-TRANSPORT-DRAIN-CAP-64` — см. `drain_awaiting_transport_at_startup`
@@ -5170,13 +5188,6 @@ impl NodeApi {
 
         let runtime_handle = self.runtime_handle()?;
         let join = runtime_handle.spawn(async move { node_loop(transport, ctx).await });
-
-        *self.events_rx.lock().await = Some(events_rx);
-        *self.receipts_rx.lock().await = Some(receipts_rx);
-        if let Some(port) = ble_port {
-            *self.ble_inbound.lock().await = Some(port.inbound_tx);
-            *self.ble_outbound.lock().await = Some(port.outbound_rx);
-        }
         *guard = Some(RunState {
             cancel,
             join,
@@ -6976,5 +6987,196 @@ mod roster_post_queue_overflow_tests {
                 panic!("no copy was enqueued, so the caller must get Err(Transport), got {other:?}")
             }
         }
+    }
+}
+
+/// `FFI-START-DROP-ORPHANS-NODE-LOOP`: a `start_*` future dropped while it
+/// waits inside `finalize_start` must not leave a `node_loop` behind. Nothing
+/// could stop such a loop: the caller has no `RunState`, so `stop()` answers
+/// `NotRunning` and the next start spawns a second loop next to it.
+///
+/// Two counters read the loop from outside:
+/// - `Arc::strong_count` of `NodeApi::metrics`: the loop's `NodeContext` holds
+///   the only other clone, through its `EventSink`;
+/// - the alive-task count of the `NodeApi` runtime: `node_loop` is spawned
+///   there, while the TCP accept loop is spawned from `serve` on the test
+///   runtime and is not counted.
+///
+/// A completed start calibrates both before the arms run.
+#[cfg(test)]
+// The printed readings are proof of execution, printed on green too; the
+// workspace `print_stdout` lint is lifted for this module only.
+#[allow(clippy::print_stdout)]
+mod start_drop_orphan_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const LISTEN_ADDR: &str = "127.0.0.1:0";
+    /// How long a dropped start may take to leave no loop behind.
+    const ORPHAN_WINDOW: Duration = Duration::from_millis(500);
+    /// Lets a started loop spawn what it spawns before a reading.
+    const SETTLE: Duration = Duration::from_millis(300);
+    const POLL: Duration = Duration::from_millis(10);
+    const START_LIMIT: Duration = Duration::from_secs(10);
+
+    struct Stand {
+        api: Arc<NodeApi>,
+        dir: PathBuf,
+    }
+
+    impl Drop for Stand {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    fn stand() -> Stand {
+        let dir = std::env::temp_dir().join(format!(
+            "min-ffi-start-drop-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).expect("stand config dir");
+        let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).expect("NodeApi::new");
+        api.identity_create("alice".into(), false, false)
+            .expect("identity_create");
+        Stand { api, dir }
+    }
+
+    /// The `NodeApi` itself plus one per live `NodeContext`.
+    fn contexts(api: &NodeApi) -> usize {
+        Arc::strong_count(&api.metrics)
+    }
+
+    /// Alive tasks on the runtime `node_loop` is spawned on.
+    fn loop_tasks(api: &NodeApi) -> usize {
+        api.runtime_handle()
+            .expect("NodeApi runtime")
+            .metrics()
+            .num_alive_tasks()
+    }
+
+    fn start(api: &NodeApi) -> impl std::future::Future<Output = Result<String, FfiError>> + '_ {
+        api.start_listen("alice".into(), LISTEN_ADDR.into(), "delivery".into())
+    }
+
+    /// Time until no context and no loop task is left, or `None` after `limit`.
+    async fn wait_idle(api: &NodeApi, limit: Duration) -> Option<Duration> {
+        let started = Instant::now();
+        loop {
+            if contexts(api) == 1 && loop_tasks(api) == 0 {
+                return Some(started.elapsed());
+            }
+            if started.elapsed() >= limit {
+                return None;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_start_leaves_no_node_loop_behind() {
+        let stand = stand();
+        let api = &*stand.api;
+        assert_eq!(
+            (contexts(api), loop_tasks(api)),
+            (1, 0),
+            "idle before any start"
+        );
+
+        // Control: one completed start, then stop.
+        tokio::time::timeout(START_LIMIT, start(api))
+            .await
+            .expect("control start timed out")
+            .expect("control start");
+        tokio::time::sleep(SETTLE).await;
+        let (control_contexts, control_tasks) = (contexts(api), loop_tasks(api));
+        api.stop().await.expect("control stop");
+        let control_idle = wait_idle(api, Duration::from_secs(2)).await;
+        println!(
+            "ARM control contexts={control_contexts} loop_tasks={control_tasks} \
+             idle_after_stop={control_idle:?}"
+        );
+        assert!(
+            control_contexts == 2 && control_tasks >= 1 && control_idle.is_some(),
+            "instrument void: a live loop must read contexts == 2 and loop_tasks >= 1, \
+             and a stopped one must read idle"
+        );
+
+        // (a) A start dropped while it waits on a receiver lock. The test holds
+        // `events_rx` the way an in-flight `recv_event` does. Once the
+        // `NodeContext` exists, the only await points left in `finalize_start`
+        // are the receiver locks, so seeing it between polls puts the future
+        // there.
+        let held = api.events_rx.lock().await;
+        let mut pending = Box::pin(start(api));
+        let deadline = Instant::now() + START_LIMIT;
+        while contexts(api) < 2 {
+            tokio::select! {
+                biased;
+                result = &mut pending => {
+                    panic!("start returned while events_rx was held: {result:?}")
+                }
+                () = tokio::time::sleep(POLL) => {}
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the start never built its NodeContext"
+            );
+        }
+        assert!(
+            api.state.try_lock().is_err(),
+            "the start must still hold the state guard when it is dropped"
+        );
+        let tasks_in_window = loop_tasks(api);
+        drop(pending);
+        drop(held);
+        let state_is_none = api.state.lock().await.is_none();
+        let idle_after_drop = wait_idle(api, ORPHAN_WINDOW).await;
+        let (drop_contexts, drop_tasks) = (contexts(api), loop_tasks(api));
+        // The receivers a dropped start may have published have no senders
+        // left: reading them must look like an idle node, not hang or fail.
+        let event_after_drop = tokio::time::timeout(Duration::from_secs(1), api.recv_event()).await;
+        println!(
+            "ARM a loop_tasks_in_window={tasks_in_window} state_is_none={state_is_none} \
+             idle_after_drop={idle_after_drop:?} contexts={drop_contexts} loop_tasks={drop_tasks} \
+             recv_event={event_after_drop:?}"
+        );
+
+        // (b) The next start after the drop.
+        tokio::time::timeout(START_LIMIT, start(api))
+            .await
+            .expect("second start timed out")
+            .expect("second start");
+        tokio::time::sleep(SETTLE).await;
+        let (second_contexts, second_tasks) = (contexts(api), loop_tasks(api));
+        api.stop().await.expect("second stop");
+        tokio::time::sleep(SETTLE).await;
+        println!(
+            "ARM b contexts={second_contexts} loop_tasks={second_tasks} \
+             control_loop_tasks={control_tasks}; after stop contexts={} loop_tasks={}",
+            contexts(api),
+            loop_tasks(api)
+        );
+
+        assert!(
+            state_is_none,
+            "a dropped start must not leave RunState behind"
+        );
+        assert!(
+            matches!(event_after_drop, Ok(Ok(None))),
+            "recv_event after a dropped start must read as an idle node: {event_after_drop:?}"
+        );
+        assert!(
+            idle_after_drop.is_some(),
+            "a dropped start left a node_loop running: contexts={drop_contexts} \
+             loop_tasks={drop_tasks} after {ORPHAN_WINDOW:?}"
+        );
+        assert!(
+            second_contexts == 2 && second_tasks <= control_tasks,
+            "the start after a dropped one must leave exactly one live loop: \
+             contexts={second_contexts} (one loop reads 2), loop_tasks={second_tasks} \
+             (one loop read {control_tasks})"
+        );
     }
 }
