@@ -33,10 +33,10 @@
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::{
-    GroupRegistry, GroupRegistryError, HandleCommitOut, HandleKpRespOut,
+    GroupRegistry, GroupRegistryError, HandleCommitOut, HandleKpRespOut, MAX_LWW_TABLE_ENTRIES,
 };
 use min_node::roles::{Action, Role};
-use min_ratchet::role_cert::RoleCert;
+use min_ratchet::role_cert::{CertRole, RoleCert};
 
 const T0: i64 = 1_000;
 const PROMOTION_TS: f64 = 100.0;
@@ -365,6 +365,24 @@ fn a_certificate_serves_only_its_subject_and_only_the_owner_issues_one() {
         "a refused placement moves no epoch"
     );
 
+    let misnamed = alice
+        .reg
+        .session_mut(&gid)
+        .expect("alice's session")
+        .sign_role_cert(
+            &bob.id.public().sign_pub_bytes(),
+            carol.dest,
+            CertRole::Admin,
+            PROMOTION_TS,
+        )
+        .expect("the owner's session signs");
+    assert!(
+        bob.reg
+            .accept_role_cert(&bob.id, &gid, &misnamed.encode(), &mut bob.store)
+            .is_err(),
+        "Bob accepted a certificate for his key that names Carol's address",
+    );
+
     assert!(
         bob.reg
             .accept_role_cert(&bob.id, &gid, &bob_cert, &mut bob.store)
@@ -627,8 +645,8 @@ fn an_admin_appointed_by_an_admin_is_certified_only_after_the_owner_confirms() {
         .expect("the accepted certificate survives a restart");
 }
 
-/// The owner certifies current admins only, and a later role change
-/// withdraws a pending confirmation.
+/// The owner certifies current admins only, and a later role change or a
+/// removal withdraws a pending confirmation.
 #[test]
 fn the_owner_certifies_current_admins_only() {
     let Scene {
@@ -678,10 +696,120 @@ fn the_owner_certifies_current_admins_only() {
         alice.reg.pending_admin_certs(&gid).is_empty(),
         "a demotion withdraws the pending confirmation",
     );
+    change_role(
+        &mut alice,
+        &gid,
+        appointer,
+        carol_dest,
+        Role::Admin,
+        DEMOTION_TS + 1.0,
+    );
+    assert_eq!(
+        alice.reg.pending_admin_certs(&gid),
+        vec![carol.dest],
+        "control: a second appointment waits",
+    );
+    alice
+        .reg
+        .remove_member(&alice.id, &gid, carol.dest, &mut alice.store)
+        .expect("the owner removes Carol");
+    assert!(
+        alice.reg.pending_admin_certs(&gid).is_empty(),
+        "a removal withdraws the pending confirmation",
+    );
 
     change_role(&mut alice, &gid, owner, bob_dest, Role::Member, DEMOTION_TS);
     assert!(
         alice.reg.issue_role_cert(&gid, bob.dest).is_err(),
         "a demoted admin"
     );
+}
+
+/// The role table is capped at `MAX_LWW_TABLE_ENTRIES`; a pending
+/// confirmation whose role record is evicted leaves with it.
+#[test]
+fn an_evicted_role_record_takes_its_pending_confirmation_along() {
+    let Scene {
+        mut alice,
+        bob,
+        carol,
+        gid,
+    } = scene();
+    let owner = alice.actor();
+    change_role(&mut alice, &gid, owner, bob.dest, Role::Admin, PROMOTION_TS);
+    change_role(&mut alice, &gid, bob.actor(), carol.dest, Role::Admin, 1.0);
+    assert_eq!(
+        alice.reg.pending_admin_certs(&gid),
+        vec![carol.dest],
+        "control: Carol waits"
+    );
+
+    // Newer records push the oldest out; Carol's, at ts 1.0, goes first.
+    for i in 0..MAX_LWW_TABLE_ENTRIES {
+        let mut target = [0xEE; ADDRESS_LEN];
+        target[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        change_role(
+            &mut alice,
+            &gid,
+            owner,
+            target,
+            Role::Member,
+            PROMOTION_TS + 1.0 + i as f64,
+        );
+    }
+    assert_eq!(
+        alice.reg.role_of(&gid, &carol.dest),
+        Some(Role::Member),
+        "control: Carol's admin record was evicted",
+    );
+    assert!(
+        alice.reg.pending_admin_certs(&gid).is_empty(),
+        "an evicted record left its pending confirmation behind",
+    );
+}
+
+/// The initiator's check repeats when the KeyPackage arrives: a demotion
+/// that lands between the invite and the response stops the Add before our
+/// epoch moves.
+#[test]
+fn a_demotion_before_the_keypackage_arrives_stops_the_add() {
+    let Scene {
+        mut alice,
+        mut bob,
+        carol: _,
+        gid,
+    } = scene();
+    let mut dave = Node::new();
+    let owner = alice.actor();
+    let bob_dest = bob.dest;
+    for node in [&mut alice, &mut bob] {
+        change_role(node, &gid, owner, bob_dest, Role::Admin, PROMOTION_TS);
+    }
+    certify(&alice, &mut bob, &gid);
+    bob.reg
+        .register_pending_invite(&bob.id, &gid, dave.dest, T0)
+        .expect("a certified admin invites");
+    change_role(&mut bob, &gid, owner, bob_dest, Role::Member, DEMOTION_TS);
+    let bob_epoch = bob.epoch(&gid);
+
+    let kp = dave
+        .reg
+        .handle_kp_request(&dave.id, bob.dest, T0)
+        .expect("kp_req");
+    let refused = bob
+        .reg
+        .handle_kp_response(dave.dest, &kp, &mut bob.store)
+        .expect_err("a demoted admin builds no Add");
+    assert!(
+        matches!(
+            refused,
+            GroupRegistryError::NotAuthorized {
+                action: Action::Invite,
+                actor_role: Role::Member,
+                ..
+            }
+        ),
+        "{refused:?}",
+    );
+    assert_eq!(bob.epoch(&gid), bob_epoch, "no epoch moved");
 }
