@@ -11,7 +11,7 @@
 //! (это делает A-S4c2 wiring; здесь чистые байты subtype||payload).
 //!
 //! - **`0x01` BUNDLE_REQUEST** — Alice → Bob:
-//!   `subtype(1) | initiator_lxmf_dest_hash(16) | bundle_wire(1601)` = 1618B fixed.
+//!   `subtype(1) | initiator_lxmf_dest_hash(24) | bundle_wire(1601)` = 1626B fixed.
 //!   Bundle = [`crate::pqxdh::InitiatorBundle::to_wire_bytes`].
 //!   `initiator_lxmf_dest_hash` нужен Bob'у для identity-binding (lookup
 //!   alice's long-term Ed25519 в path_table) и для адресации

@@ -1157,9 +1157,29 @@ pub(super) async fn on_path_retry<T: Transport>(
         ) else {
             continue;
         };
-        let wrapped = wrap_for_ratchet(&plain, &link_id, dir, wrapper_flags, &link_key);
-        let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
-        transport.broadcast(pkt.to_bytes()).await;
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): если стадия уже ушла Resource'ом
+        // (`send_ratchet_stage`) и передача ещё в полёте, дыры лечит её
+        // собственный ARQ — слепой backoff-повтор здесь завёл бы ВТОРОЙ
+        // конкурентный Resource-transfer того же груза (mirror `adv_arrived`
+        // у `bundle_pulls` выше в этом же тике).
+        if oversized_handshake_stage(wrapper_flags, &plain)
+            && state
+                .resource_links
+                .get(&link_id)
+                .is_some_and(|r| r.has_outgoing())
+        {
+            continue;
+        }
+        send_ratchet_stage(
+            transport,
+            &mut state.resource_links,
+            link_id,
+            dir,
+            wrapper_flags,
+            &plain,
+            &link_key,
+        )
+        .await;
         tracing::debug!(
             link_id = %hex::encode(link_id),
             "SIM-FIND-6: handshake-stage retransmit"

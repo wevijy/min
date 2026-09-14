@@ -4636,6 +4636,233 @@ fn forget_link_satellites(
     note_ratchet_link_closed(ratchet_registry, link_id, events_tx);
 }
 
+/// `RELAY-DOES-NOT-CHECK-MTU` (R): `plain` стадии — рукопожатие, и он не
+/// влезает в один Link-кадр (`min_packet::mtu::LINK_MDU`). Раздельно от
+/// app-тела (`PKT-F12-mtu-policy`, тег `0xC5`) — тег/маркер там другой.
+fn oversized_handshake_stage(wrapper_flags: u8, plain: &[u8]) -> bool {
+    wrapper_flags & min_crypto::wrapper::flags::F_MLS_HANDSHAKE != 0
+        && plain.len() > min_packet::mtu::LINK_MDU
+}
+
+/// `RELAY-DOES-NOT-CHECK-MTU` (R): отправить один `RatchetAction::SendOnLink`
+/// — сырым кадром, если влезает, иначе Resource'ом поверх уже поднятого
+/// Link'а (тот же приём, что `PKT-F12-mtu-policy` для app-тела, тег `0xC6`
+/// вместо `0xC5`). BUNDLE_REQUEST'у сначала уходит пустой raw-маркер
+/// (`F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`) — единственная стадия, у которой на
+/// приёмной стороне ещё нет `dest_for_link` (см.
+/// `ratchet_session::accepts_resource_handshake`). Общий caller для трёх
+/// продакшен-сайтов (`recv_link_proof.rs`, `recv_data.rs`, `ticks.rs`) —
+/// решение «сырым или Resource'ом» живёт в одном месте.
+async fn send_ratchet_stage<T: Transport>(
+    transport: &T,
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    link_id: [u8; 16],
+    dir: u8,
+    wrapper_flags: u8,
+    plain: &[u8],
+    link_key: &[u8; 64],
+) {
+    if !oversized_handshake_stage(wrapper_flags, plain) {
+        let wrapped = wrap_for_ratchet(plain, &link_id, dir, wrapper_flags, link_key);
+        let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
+        transport.broadcast(pkt.to_bytes()).await;
+        return;
+    }
+    if crate::ratchet_session::handshake_stage_needs_announce(plain) {
+        let marker = wrap_for_ratchet(
+            &[],
+            &link_id,
+            dir,
+            min_crypto::wrapper::flags::F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE,
+            link_key,
+        );
+        let marker_pkt = DataPacket::new_for_link(link_id, marker, min_packet::CONTEXT_RATCHET);
+        transport.broadcast(marker_pkt.to_bytes()).await;
+    }
+    let Some(rctx) = resource_links.get_mut(&link_id) else {
+        warn!(
+            link_id = %hex::encode(link_id),
+            "RELAY-DOES-NOT-CHECK-MTU: негабаритная handshake-стадия без Resource-контекста на Link'е, drop"
+        );
+        return;
+    };
+    let wire = crate::ratchet_session::wrap_handshake_resource(plain);
+    let mut adv: Option<(u8, Vec<u8>)> = None;
+    for attempt in 0..3 {
+        match rctx.start_send_untracked(&wire, &random4(), &random4()) {
+            Ok(Some(a)) => {
+                adv = Some(a);
+                break;
+            }
+            Ok(None) => break,
+            Err(e) if attempt < 2 => {
+                warn!(error = %e, attempt, "RELAY-DOES-NOT-CHECK-MTU: handshake start_send collision, retry")
+            }
+            Err(e) => warn!(error = %e, "RELAY-DOES-NOT-CHECK-MTU: handshake start_send failed"),
+        }
+    }
+    if let Some((ctx, payload)) = adv {
+        let pkt = DataPacket::new_for_link(link_id, payload, ctx);
+        transport.broadcast(pkt.to_bytes()).await;
+    }
+}
+
+/// `RELAY-DOES-NOT-CHECK-MTU` (R) / ANNOUNCE-A4: общий гейт для single-packet
+/// (`on_ratchet_data`) и Resource-доставленных (`on_resource_data`)
+/// handshake-приёмов. `link_id` только что мог получить свежую привязку
+/// (`dest_for_link`) — если PQ-личность этого пира ещё не проверена, снять
+/// только что созданный `PendingResponder` и подтянуть бандл вместо ответа
+/// RESPONSE_AND_KP'ом. `drop_pending_responder` — единственный самогейт: для
+/// PendingInitiator/Established он `false`, поэтому вызов безопасен после
+/// ЛЮБОЙ стадии, не только BUNDLE_REQUEST. `true` ⇒ вызывающий обязан
+/// отбросить действия только что завершённого разбора (запись, к которой они
+/// относятся, больше не существует).
+async fn announce_a4_gate<T: Transport>(
+    link_id: [u8; 16],
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> bool {
+    let Some(peer) = state.ratchet_registry.dest_for_link(&link_id) else {
+        return false;
+    };
+    let PqReadiness::NeedsBundle(core) = pq_readiness(&peer, &state.path_table, &state.store)
+    else {
+        return false;
+    };
+    if !state.ratchet_registry.drop_pending_responder(&peer) {
+        return false;
+    }
+    info!(
+        peer = %hex::encode(peer),
+        "A4: handshake от непроверенной личности — сперва её PQ-бандл"
+    );
+    // Пир жив и только что писал — Link не должен протухнуть из-за того, что
+    // мы отложили ответ.
+    state.link_registry.note_inbound(&link_id, clock.now());
+    let noted = note_prekey_intent(&state.store, peer, PullIntent::ToVerify);
+    initiate_bundle_pull(
+        peer,
+        core,
+        PqBundleWant::Verify,
+        noted,
+        transport,
+        &mut state.bundle_pulls,
+        events_tx,
+    )
+    .await;
+    true
+}
+
+/// Применить действия, вернувшиеся из разбора ratchet-сообщения (single-packet
+/// ИЛИ Resource-доставленного, `RELAY-DOES-NOT-CHECK-MTU` R) — общий хвост
+/// `on_ratchet_data` и `on_resource_data`'s handshake-ветки. `rhash_hex` имеет
+/// смысл только для завершённого Resource-приёма (атрибуция прогресса в
+/// `ingest_secure_app_body`); `None` для single-packet пути.
+#[allow(clippy::too_many_arguments)]
+async fn apply_ratchet_actions<T: Transport>(
+    actions: Vec<RatchetAction>,
+    my_dir: u8,
+    link_key: &[u8; 64],
+    rhash_hex: Option<String>,
+    clock: Clock,
+    me: &Arc<PrivateIdentity>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> = Vec::new();
+    for a in actions {
+        match a {
+            RatchetAction::SendOnLink {
+                link_id: lid,
+                wrapper_flags,
+                plain,
+            } => {
+                send_ratchet_stage(
+                    transport,
+                    &mut state.resource_links,
+                    lid,
+                    my_dir,
+                    wrapper_flags,
+                    &plain,
+                    link_key,
+                )
+                .await;
+            }
+            RatchetAction::Established { dest_hash, role } => {
+                // MSGR-DELIVERY (SIM-FIND-8): сессия с пиром установлена
+                // ЗАНОВО ⇒ сохранённые кадры сделаны прежним ratchet'ом и
+                // принадлежат прошлой эпохе MLS — получатель их отвергнет
+                // («Wrong Epoch»). Сбрасываем, чтобы delivery-тик
+                // перешифровал из строки текущей сессией.
+                if let Err(e) = state.store.outbox_clear_retry_frames(dest_hash) {
+                    warn!(error = %e,
+                        "MSGR-DELIVERY: сброс кадров после establish не удался");
+                }
+                // PKT-F19: строки этого пира снова отправляемы — снять
+                // backoff и дожать ближайшим flush-тиком.
+                redrive_after_session_up(&state.store, dest_hash, clock.unix_ms_i64());
+                state.delivery_kick = true;
+                emit(
+                    events_tx,
+                    NodeEvent::SecureSessionEstablished { dest_hash, role },
+                );
+            }
+            RatchetAction::Failed { dest_hash, reason } => {
+                emit(
+                    events_tx,
+                    NodeEvent::SecureSessionFailed { dest_hash, reason },
+                );
+            }
+            RatchetAction::DecryptedApp {
+                dest_hash: peer_dest,
+                plaintext,
+            } => {
+                ingest_secure_app_body(
+                    clock,
+                    &plaintext,
+                    peer_dest,
+                    rhash_hex.clone(),
+                    me,
+                    transport,
+                    events_tx,
+                    &mut pending_acks,
+                    state,
+                )
+                .await;
+            }
+            RatchetAction::DesyncDetected {
+                dest_hash,
+                peer_credential_pk,
+                own_epoch,
+                peer_epoch,
+            } => emit_session_desync(
+                events_tx,
+                dest_hash,
+                peer_credential_pk,
+                own_epoch,
+                peer_epoch,
+            ),
+        }
+    }
+    if !pending_acks.is_empty() {
+        let (st, reg) = send_delivery_acks(
+            pending_acks,
+            clock,
+            me,
+            std::mem::take(&mut state.store),
+            std::mem::take(&mut state.ratchet_registry),
+            &state.link_registry,
+            transport,
+        )
+        .await;
+        state.store = st;
+        state.ratchet_registry = reg;
+    }
+}
+
 /// A-S4c2: общий шов «поднять direct-Link под PQXDH→MLS handshake».
 /// Зовётся из `EstablishSecureSession` (HIT) и из MISS-resume (после
 /// path-resolution на `AnnounceReceived`). На ошибке `start_initiator`

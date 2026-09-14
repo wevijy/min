@@ -48,6 +48,13 @@ pub mod flags {
     /// Wiring в `min-node` сделан — флаг ставится и разбирается в
     /// `ratchet_session` (см. `wrap_for_ratchet` / разбор входящего).
     pub const F_MLS_HANDSHAKE: u8 = 0b0000_0100;
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): маркер «следующий Resource на этом
+    /// Link'е — рукопожатие», отправляется пустым `plain` непосредственно
+    /// перед ADV. Нужен ТОЛЬКО для BUNDLE_REQUEST — единственной стадии,
+    /// адресованной стороне, у которой ещё нет `dest_for_link` (см.
+    /// `ratchet_session::accepts_resource_handshake`); RESPONSE_AND_KP и
+    /// WELCOME уже находят её через штатный `dest_for_link`.
+    pub const F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE: u8 = 0b0000_1000;
     // Future: F_PADDED, F_FRAGMENTED, F_COMPRESSED, ...
 }
 

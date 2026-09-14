@@ -595,8 +595,19 @@ fn send_lxmf_to_known_peer_emits_receipts() {
         );
 
         // 4) Alice должна получить LxmfReceived, verified=true.
+        //
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): бюджет здесь был по той же причине,
+        // что у шага 3 выше, и её же ремонтом — считать по СМЫСЛУ, не по
+        // числу чужих событий. Негабаритные handshake-стадии
+        // (BUNDLE_REQUEST/RESPONSE_AND_KP/WELCOME) теперь едут Resource'ом
+        // поверх уже поднятого Link'а, сверх уже штатного Resource-пула
+        // PQ-бандла (ANNOUNCE-A5) — и каждый Resource-transfer сыплет
+        // `ResourceReceiveProgress` по 20% (5 событий на трансфер). Прежних 15
+        // «чужих» событий бюджет не переживает: замер (RUST_LOG-трасса,
+        // однократный прогон) насчитал 14 до какого-либо LxmfReceived —
+        // 60 даёт запас вдвое сверху при том же per-recv таймауте.
         let mut alice_got_lxmf = false;
-        for _ in 0..15 {
+        for _ in 0..60 {
             let ev = recv_with_timeout(&alice, Duration::from_secs(2))
                 .await
                 .expect("alice recv timeout (lxmf)");

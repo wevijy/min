@@ -667,6 +667,101 @@ pub(super) async fn on_resource_data<T: Transport>(
                     );
                 }
             }
+        }
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): handshake-стадия (BUNDLE_REQUEST /
+        // RESPONSE_AND_KP / WELCOME), приехавшая Resource'ом вместо одного
+        // сырого кадра — ML-KEM-1024 делает их структурно негабаритными
+        // (`min_packet::mtu::LINK_MDU`). Тот же приём, что
+        // `PKT-F12-mtu-policy` строкой выше, свой тег (`0xC6`) и свой гейт:
+        // `dest_for_link` одного BUNDLE_REQUEST'а не видит (адресат ещё не
+        // известен), поэтому `accepts_resource_handshake` подключает и
+        // raw-маркер `F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`.
+        else if state.ratchet_registry.accepts_resource_handshake(&link_id)
+            && crate::ratchet_session::unwrap_handshake_resource(&raw).is_some()
+        {
+            let plain_owned = crate::ratchet_session::unwrap_handshake_resource(&raw)
+                .expect("проверено условием ветки")
+                .to_vec();
+            let rhash_hex = r.completed_rhash_hex.clone();
+            // OPT-2-followup (см. `on_ratchet_data`): `dispatch_handshake`
+            // делает ML-KEM/Ed25519-работу синхронно — тот же щит, тот же
+            // spawn_blocking, что у single-packet пути.
+            let peer_pubs = ratchet_peer_pub_snapshot(
+                &state.path_table,
+                state.ratchet_registry.dest_for_link(&link_id),
+            );
+            let peer_pub_misses = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let misses_bg = Arc::clone(&peer_pub_misses);
+            let me_bg = Arc::clone(me);
+            let mut st = std::mem::take(&mut state.store);
+            let mut reg = std::mem::take(&mut state.ratchet_registry);
+            let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
+                // RATCHET-RX-JOINERROR-KILLS-NODE-LOOP: см. on_ratchet_data —
+                // тот же щит, тот же источник риска (openmls/ML-KEM внутри).
+                let hs_res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    reg.on_resource_handshake_message(
+                        link_id,
+                        &plain_owned,
+                        &me_bg,
+                        |dh| {
+                            let got = peer_pubs.get(dh).copied();
+                            if got.is_none() {
+                                misses_bg.fetch_add(1, Ordering::Relaxed);
+                            }
+                            got
+                        },
+                        &mut st,
+                    )
+                })) {
+                    Ok(hs_res) => hs_res,
+                    Err(_) => Err(crate::ratchet_session::RatchetSessionError::Ratchet(
+                        "паника при разборе Resource-доставленного RATCHET-сообщения перехвачена"
+                            .into(),
+                    )),
+                };
+                (hs_res, st, reg)
+            })
+            .await
+            .expect("ratchet resource-RX blocking task panicked");
+            state.store = st_back;
+            state.ratchet_registry = reg_back;
+            let misses = peer_pub_misses.load(Ordering::Relaxed);
+            if misses > 0 {
+                tracing::warn!(
+                    link = %hex::encode(link_id),
+                    misses,
+                    "RATCHET-RESOURCE-RX: identity-binding спросил адрес вне снимка — посылка снимка протухла"
+                );
+            }
+            // ANNOUNCE-A4: тот же гейт, что у single-packet пути — см.
+            // `announce_a4_gate`.
+            if !announce_a4_gate(link_id, clock, transport, events_tx, state).await {
+                match res {
+                    Ok(actions) => {
+                        state.link_registry.note_inbound(&link_id, clock.now());
+                        if let (Some(link_key), Some(dir)) = (
+                            state.link_registry.derived_key(&link_id),
+                            state.link_registry.get(&link_id).map(|s| s.role.tx_dir()),
+                        ) {
+                            apply_ratchet_actions(
+                                actions, dir, &link_key, rhash_hex, clock, me, transport,
+                                events_tx, state,
+                            )
+                            .await;
+                        } else {
+                            warn!(
+                                link_id = %hex::encode(link_id),
+                                "RATCHET-RESOURCE-RX: link исчез между приёмом и ответом, действия отброшены"
+                            );
+                        }
+                    }
+                    Err(e) => warn!(
+                        error = %e,
+                        link_id = %hex::encode(link_id),
+                        "RATCHET-RESOURCE-RX: on_resource_handshake_message failed"
+                    ),
+                }
+            }
         } else {
             // P3-D: PQ офлайн-конверт (0xC0),
             // доставленный delivery-леном (P2-A.2), —

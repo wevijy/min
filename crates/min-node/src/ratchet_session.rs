@@ -8,6 +8,17 @@
 //!   - `flags = F_MLS_APP_MESSAGE` ⇒ `plain` = TLS-bytes MLS PrivateMessage
 //!     (`Session::encrypt` output).
 //!
+//! `RELAY-DOES-NOT-CHECK-MTU` (R): ML-KEM-1024 делает handshake-стадии
+//! структурно негабаритными для релея (BUNDLE_REQUEST 1711 Б / RESPONSE_AND_KP
+//! 2056 Б / WELCOME 992 Б на потолке 499 Б) — стадия, не влезающая в
+//! [`min_packet::mtu::LINK_MDU`], едет Resource'ом поверх уже поднятого Link'а
+//! вместо одного сырого кадра (`wrap_handshake_resource`/`send_ratchet_stage`
+//! в `min-node/src/node.rs`), тем же приёмом, что `PKT-F12-mtu-policy` — для
+//! app-тела. BUNDLE_REQUEST — единственная стадия без адресата на приёмной
+//! стороне (`dest_for_link` ещё пуст), поэтому ей предшествует пустой
+//! raw-маркер `F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`
+//! (см. [`RatchetRegistry::accepts_resource_handshake`]).
+//!
 //! Identity-binding (MITM-defense): после Established сверяем
 //! `Session::other_member_credential()` с long-term Ed25519 пира из
 //! path_table; несовпадение ⇒ `Failed` (НЕ Established).
@@ -44,7 +55,7 @@
 
 use min_identity::ADDRESS_LEN;
 use min_packet::LINK_ID_LEN;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::clock::Clock;
@@ -255,6 +266,45 @@ pub fn unwrap_secure_resource(raw: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// `RELAY-DOES-NOT-CHECK-MTU` (R): тот же приём, что [`SECURE_RESOURCE_PREFIX`],
+/// но для handshake-стадии (`plain` = subtype-prefixed handshake-stream, см.
+/// [`min_ratchet::handshake`]), а не MLS app-шифротекста. Отдельный тег —
+/// демукс на приёме не должен путать «рукопожатие» с «телом уже установленной
+/// сессии»: у первого `dest_for_link` может ещё не существовать.
+pub const HANDSHAKE_RESOURCE_PREFIX: u8 = 0xC6;
+
+/// Версия обёртки [`HANDSHAKE_RESOURCE_PREFIX`] (см. [`SECURE_RESOURCE_VER`]).
+pub const HANDSHAKE_RESOURCE_VER: u8 = 1;
+
+/// Завернуть handshake-стадию для отправки Resource'ом поверх Link'а.
+pub fn wrap_handshake_resource(plain: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + plain.len());
+    out.push(HANDSHAKE_RESOURCE_PREFIX);
+    out.push(HANDSHAKE_RESOURCE_VER);
+    out.extend_from_slice(plain);
+    out
+}
+
+/// Обратное [`wrap_handshake_resource`]. Пустой payload отвергается тем же
+/// доводом, что у [`unwrap_secure_resource`]: `dispatch_handshake` пустой
+/// `plain` не читает никогда.
+pub fn unwrap_handshake_resource(raw: &[u8]) -> Option<&[u8]> {
+    match raw {
+        [HANDSHAKE_RESOURCE_PREFIX, HANDSHAKE_RESOURCE_VER, plain @ ..] if !plain.is_empty() => {
+            Some(plain)
+        }
+        _ => None,
+    }
+}
+
+/// `RELAY-DOES-NOT-CHECK-MTU` (R): нужен ли raw-маркер
+/// (`F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`) перед Resource-ADV этой стадии.
+/// Только BUNDLE_REQUEST: остальные стадии отвечают на что-то, уже
+/// зарегистрировавшее `dest_for_link` на приёмной стороне.
+pub fn handshake_stage_needs_announce(plain: &[u8]) -> bool {
+    plain.first() == Some(&HS_TYPE_BUNDLE_REQUEST)
+}
+
 /// WIRE-CRYPTO-2 S4: XChaCha20-Poly1305 AEAD-обёртка байтов для отправки
 /// `RatchetAction::SendOnLink`. `dir` = `tx_dir` НАШЕЙ роли в Link (anti-
 /// reflection); `wrapper_flags` (F_MLS_*) едут cleartext-байтом, аутентифицированы
@@ -400,6 +450,13 @@ pub struct RatchetRegistry {
     /// Сколько handshake'ов снято именно по исчерпанию ретрансмитов. Без
     /// этого счётчика руки замера неразличимы: обе дают «сессии нет».
     hs_exhausted: u64,
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): link_id'ы, на которые ушёл
+    /// `F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE` — на этом Link'е ждём
+    /// Resource-доставленный BUNDLE_REQUEST, даже пока `dest_for_link` для
+    /// него ещё пуст (демукс `recv_resource.rs`). Одноразовая запись:
+    /// снимается в [`Self::on_resource_handshake_message`] и в
+    /// [`Self::on_link_closed`] (Link умер раньше передачи).
+    expected_bundle_via_resource: HashSet<[u8; LINK_ID_LEN]>,
 }
 
 impl RatchetRegistry {
@@ -414,6 +471,7 @@ impl RatchetRegistry {
                 crate::config::DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS,
             ),
             hs_exhausted: 0,
+            expected_bundle_via_resource: HashSet::new(),
         }
     }
 }
@@ -488,6 +546,18 @@ impl RatchetRegistry {
     /// (initiator-side после LP, responder-side после BUNDLE_REQUEST).
     pub fn dest_for_link(&self, link_id: &[u8; LINK_ID_LEN]) -> Option<[u8; ADDRESS_LEN]> {
         self.link_to_dest.get(link_id).copied()
+    }
+
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): гейт демукса `recv_resource.rs` для
+    /// Resource-доставленной handshake-стадии — mirror `state.bundle_pulls`
+    /// у ANNOUNCE-A3b, обобщённый на обе стороны Link'а. `true`, если этот
+    /// `link_id` уже привязан к пиру (RESPONSE_AND_KP/WELCOME отвечают на
+    /// что-то, что сами и завели), либо получил raw-маркер
+    /// `F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE` (первый BUNDLE_REQUEST — до
+    /// `dest_for_link` адресата ещё нет). Тег `0xC6` лишь подтверждает форму:
+    /// тег без контекста не демукс (`BUG-ENVELOPE-PREFIX-COLLISION`).
+    pub fn accepts_resource_handshake(&self, link_id: &[u8; LINK_ID_LEN]) -> bool {
+        self.dest_for_link(link_id).is_some() || self.expected_bundle_via_resource.contains(link_id)
     }
 
     /// SIM-FIND-9: снять осиротевший pre-LP `PendingInitiator` (`link_id:
@@ -623,6 +693,13 @@ impl RatchetRegistry {
         // link_state::LinkRole сессии). Anti-reflection: отражённый назад наш пакет
         // несёт наш tx_dir ≠ peer_dir → AEAD-тег не сойдётся.
         let (flags, plain) = unwrap_ratchet(wrapped, &link_id, peer_dir, &link_key)?;
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): raw-маркер перед Resource-ADV
+        // BUNDLE_REQUEST'а — пустой `plain` намеренно (см. флаг), поэтому
+        // проверяется ДО общего guard'а «plain пуст».
+        if flags & F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE != 0 {
+            self.expected_bundle_via_resource.insert(link_id);
+            return Ok(vec![]);
+        }
         if plain.is_empty() {
             return Err(RatchetSessionError::Wrap("ratchet plain пуст".into()));
         }
@@ -658,6 +735,30 @@ impl RatchetRegistry {
             return Err(RatchetSessionError::Wrap("resource-app ct пуст".into()));
         }
         self.dispatch_app(link_id, mls_ct, store)
+    }
+
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): mirror [`Self::on_resource_app_message`]
+    /// для handshake-стадий — та же экономия: внешний Link-слой и
+    /// [`unwrap_handshake_resource`] снял вызывающий, дальше — ТОТ ЖЕ
+    /// `dispatch_handshake`, что и single-packet путь (персист, dedup,
+    /// concurrent-init tiebreak — всё в одном месте). Снимает
+    /// `expected_bundle_via_resource`-маркер безусловно (одноразовый —
+    /// повторная передача либо не понадобится, либо получит свежий маркер).
+    pub fn on_resource_handshake_message(
+        &mut self,
+        link_id: [u8; 16],
+        plain: &[u8],
+        me: &PrivateIdentity,
+        peer_pub_lookup: impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]>,
+        store: &mut min_store::Store,
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+        self.expected_bundle_via_resource.remove(&link_id);
+        if plain.is_empty() {
+            return Err(RatchetSessionError::Wrap(
+                "resource-handshake plain пуст".into(),
+            ));
+        }
+        self.dispatch_handshake(link_id, plain, me, &peer_pub_lookup, store)
     }
 
     /// A-S1-persist S3: snapshot Established-сессии в store. CAS-save с
@@ -1436,6 +1537,11 @@ impl RatchetRegistry {
     ///
     /// Идемпотентно: повторный вызов для того же link_id → `None`.
     pub fn on_link_closed(&mut self, link_id: &[u8; 16]) -> Option<LinkClosedOutcome> {
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): маркер может существовать для
+        // link_id БЕЗ `link_to_dest`-записи (Link умер до того, как
+        // Resource-доставленный BUNDLE_REQUEST вообще пришёл) — снимаем
+        // безусловно, до раннего возврата ниже.
+        self.expected_bundle_via_resource.remove(link_id);
         let dest = self.link_to_dest.remove(link_id)?;
         // Rekey-Link умер при живой Established на ДРУГОМ Link'е → тихий
         // clear слота (сессия работает; peer ре-инициирует rotate сам).
@@ -1601,6 +1707,225 @@ mod tests {
             "тег сам по себе не отличает открытый LXMF от MLS-груза — \
              демукс держится на контексте Link'а"
         );
+    }
+
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): та же форма, что у
+    /// `secure_resource_wrapper_roundtrips_and_rejects_neighbours`, для
+    /// handshake-обёртки (`0xC6`, не `0xC5`).
+    #[test]
+    fn handshake_resource_wrapper_roundtrips_and_rejects_neighbours() {
+        let plain = vec![HS_TYPE_BUNDLE_REQUEST; 1626];
+        let wrapped = wrap_handshake_resource(&plain);
+        assert_eq!(wrapped.len(), plain.len() + 2);
+        assert_eq!(unwrap_handshake_resource(&wrapped), Some(&plain[..]));
+
+        assert_eq!(unwrap_handshake_resource(&[]), None);
+        assert_eq!(
+            unwrap_handshake_resource(&[HANDSHAKE_RESOURCE_PREFIX]),
+            None
+        );
+        assert_eq!(
+            unwrap_handshake_resource(&[HANDSHAKE_RESOURCE_PREFIX, HANDSHAKE_RESOURCE_VER]),
+            None
+        );
+        assert_eq!(
+            unwrap_handshake_resource(&[
+                HANDSHAKE_RESOURCE_PREFIX,
+                HANDSHAKE_RESOURCE_VER + 1,
+                0xAA
+            ]),
+            None
+        );
+        // Соседи по неймспейсу, включая `0xC5` (app-тело).
+        for foreign in [0xC0u8, 0xC3, 0xC4, SECURE_RESOURCE_PREFIX] {
+            assert_eq!(
+                unwrap_handshake_resource(&[foreign, HANDSHAKE_RESOURCE_VER, 0xAA]),
+                None,
+                "префикс {foreign:#04X} принадлежит другому грузу"
+            );
+        }
+    }
+
+    /// Только BUNDLE_REQUEST просит raw-маркер перед ADV — RESPONSE_AND_KP и
+    /// WELCOME отвечают на что-то, уже знающее `dest_for_link`.
+    #[test]
+    fn handshake_stage_needs_announce_only_for_bundle_request() {
+        assert!(handshake_stage_needs_announce(&[
+            HS_TYPE_BUNDLE_REQUEST,
+            0xAA
+        ]));
+        assert!(!handshake_stage_needs_announce(&[
+            HS_TYPE_RESPONSE_AND_KP,
+            0xAA
+        ]));
+        assert!(!handshake_stage_needs_announce(&[HS_TYPE_WELCOME, 0xAA]));
+        assert!(!handshake_stage_needs_announce(&[]));
+    }
+
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): гейт демукса до и после маркера, и
+    /// снятие маркера при закрытии Link'а, даже когда `dest_for_link` для
+    /// него так и не появился (BUNDLE_REQUEST не доехал вовсе).
+    #[test]
+    fn accepts_resource_handshake_gates_on_marker_or_dest() {
+        let (_bob_pid, bob_dest, _bob_pub) = make("lxmf");
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let link_id = [0x33u8; 16];
+        let link_key = [0x44u8; 64];
+
+        assert!(!bob.accepts_resource_handshake(&link_id));
+
+        let marker = wrap_for_ratchet(
+            &[],
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE,
+            &link_key,
+        );
+        let mut store_b = min_store::Store::open_in_memory().expect("store-b");
+        let acts = bob
+            .on_link_message(
+                link_id,
+                link_key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &marker,
+                &_bob_pid,
+                |_| None,
+                &mut store_b,
+            )
+            .expect("маркер: пустой plain не отвергается");
+        assert!(acts.is_empty(), "маркер не порождает действий");
+        assert!(bob.accepts_resource_handshake(&link_id));
+
+        // Link умер раньше, чем Resource-BUNDLE_REQUEST доехал: маркер
+        // снимается, хотя `link_to_dest` для этого link_id никогда не
+        // существовал (ранний возврат `on_link_closed` его не видит).
+        assert!(bob.on_link_closed(&link_id).is_none());
+        assert!(!bob.accepts_resource_handshake(&link_id));
+    }
+
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): полный handshake, но все три стадии —
+    /// Resource'ом (`wrap_handshake_resource`/`on_resource_handshake_message`),
+    /// не одним сырым кадром. BUNDLE_REQUEST'у предшествует raw-маркер, как
+    /// того требует `accepts_resource_handshake` на стороне Bob'а.
+    #[test]
+    fn full_handshake_via_resource_round_trip() {
+        let (alice_pid, alice_dest, alice_pub) = make("lxmf");
+        let (bob_pid, bob_dest, bob_pub) = make("lxmf");
+        let link_id = [0xEFu8; 16];
+        let link_key = [0x99u8; 64];
+
+        let mut alice = RatchetRegistry::new(alice_dest);
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut store_a = min_store::Store::open_in_memory().expect("store-a");
+        let mut store_b = min_store::Store::open_in_memory().expect("store-b");
+
+        let alice_lookup = |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> {
+            (*dh == alice_dest).then_some(alice_pub)
+        };
+        let bob_lookup =
+            |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> { (*dh == bob_dest).then_some(bob_pub) };
+
+        // Alice: start + on_link_established → BUNDLE_REQUEST.
+        alice.start_initiator(bob_dest, &alice_pid).expect("start");
+        let acts = alice
+            .on_link_established_as_initiator(bob_dest, link_id)
+            .expect("on_link_established");
+        let RatchetAction::SendOnLink {
+            plain: bundle_req, ..
+        } = &acts[0]
+        else {
+            panic!("expected SendOnLink")
+        };
+        assert!(handshake_stage_needs_announce(bundle_req));
+
+        // Маркер перед ADV: без него Bob не признал бы Resource-груз своим.
+        let marker = wrap_for_ratchet(
+            &[],
+            &link_id,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE,
+            &link_key,
+        );
+        bob.on_link_message(
+            link_id,
+            link_key,
+            min_crypto::LINK_DIR_INITIATOR,
+            &marker,
+            &bob_pid,
+            alice_lookup,
+            &mut store_b,
+        )
+        .expect("маркер");
+        assert!(bob.accepts_resource_handshake(&link_id));
+
+        let bob_acts = bob
+            .on_resource_handshake_message(
+                link_id,
+                bundle_req,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .expect("bob resource BUNDLE_REQUEST");
+        // Маркер одноразовый: снят внутри on_resource_handshake_message.
+        assert_eq!(bob.dest_for_link(&link_id), Some(alice_dest));
+        let RatchetAction::SendOnLink {
+            plain: response_kp, ..
+        } = &bob_acts[0]
+        else {
+            panic!("expected SendOnLink (RESPONSE_AND_KP)")
+        };
+        assert!(!handshake_stage_needs_announce(response_kp));
+
+        // RESPONSE_AND_KP: Alice уже знает dest_for_link (сама завела link_id
+        // в on_link_established_as_initiator) — маркер не нужен.
+        assert!(alice.accepts_resource_handshake(&link_id));
+        let alice_acts = alice
+            .on_resource_handshake_message(
+                link_id,
+                response_kp,
+                &alice_pid,
+                bob_lookup,
+                &mut store_a,
+            )
+            .expect("alice resource RESPONSE_AND_KP");
+        assert!(matches!(alice_acts[0], RatchetAction::SendOnLink { .. }));
+        assert!(matches!(
+            alice_acts[1],
+            RatchetAction::Established {
+                role: LinkRole::Initiator,
+                ..
+            }
+        ));
+        let RatchetAction::SendOnLink {
+            plain: welcome_plain,
+            ..
+        } = &alice_acts[0]
+        else {
+            unreachable!()
+        };
+        assert!(!handshake_stage_needs_announce(welcome_plain));
+
+        // WELCOME: Bob уже знает dest_for_link (заведён при BUNDLE_REQUEST).
+        let bob_acts2 = bob
+            .on_resource_handshake_message(
+                link_id,
+                welcome_plain,
+                &bob_pid,
+                alice_lookup,
+                &mut store_b,
+            )
+            .expect("bob resource WELCOME");
+        assert!(matches!(
+            bob_acts2[0],
+            RatchetAction::Established {
+                role: LinkRole::Responder,
+                ..
+            }
+        ));
+
+        assert!(alice.is_established(&bob_dest));
+        assert!(bob.is_established(&alice_dest));
     }
 
     /// ANNOUNCE-A4 (сторона отвечающего): снятие `PendingResponder` не ломает
