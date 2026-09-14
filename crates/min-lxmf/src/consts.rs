@@ -439,6 +439,16 @@ pub(crate) const MIN_ROST_INVITE_KEY: &str = "min:rost_inv";
 /// pair with a longest-name invite that must survive build and parse.
 pub const MAX_ROSTER_INVITE_BYTES: u64 = 2560;
 
+/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2 (Min-extension): the group
+/// owner's node delivers an admin's role certificate to that admin. Form —
+/// msgpack `array[bin group_id, bin cert]`, the certificate exactly
+/// [`ROLE_CERT_LEN`] bytes. The certificate is opaque here: min-node verifies
+/// it under the group's owner binding for the receiver's own leaf key, so the
+/// sender is not what authorizes it. Stripped for an unverified sender in
+/// `from_parsed` all the same (SEC-5). `min:` namespace ⇒ python-LXMF ignores
+/// it.
+pub(crate) const MIN_ROLE_CERT_KEY: &str = "min:role_cert";
+
 /// Length of a role certificate carried by `min:role_cert`. The format lives
 /// in `min_ratchet::role_cert`, which min-lxmf does not depend on; min-node
 /// ties the two lengths with a compile-time assert.

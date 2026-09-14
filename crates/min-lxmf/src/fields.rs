@@ -127,6 +127,24 @@ pub(crate) fn parse_roster_invite_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     parse_capped_bin(bytes, MAX_ROSTER_INVITE_BYTES, true)
 }
 
+/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: `[bin group_id, bin cert]` →
+/// [`RoleCertRef`]. Any structural fault ⇒ `None` (forward-compat, parse does
+/// not fail). `group_id` non-empty ≤ [`MAX_GROUP_ID_BYTES`]; the certificate
+/// exactly [`ROLE_CERT_LEN`] bytes.
+pub(crate) fn parse_role_cert_slice(bytes: &[u8]) -> Option<RoleCertRef> {
+    // declared-span gate (group_id + certificate + msgpack headers).
+    if bytes.len() as u64 > MAX_GROUP_ID_BYTES + ROLE_CERT_LEN as u64 + 32 {
+        return None;
+    }
+    let mut c = Cursor::new(bytes);
+    if rmp::decode::read_array_len(&mut c).ok()? != 2 {
+        return None;
+    }
+    let group_id = read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?;
+    let cert = read_exact_bin::<ROLE_CERT_LEN>(&mut c)?;
+    Some(RoleCertRef { group_id, cert })
+}
+
 /// GROUP-FS F6: msgpack-bin слайс → MLS Commit bytes. Cap [`MAX_COMMIT_BYTES`].
 pub(crate) fn parse_commit_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     parse_capped_bin(bytes, MAX_COMMIT_BYTES, false)

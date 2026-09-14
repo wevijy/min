@@ -326,6 +326,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.group_meta_frag = parse_group_meta_frag_slice(val);
         } else if key == MIN_ROST_INVITE_KEY.as_bytes() {
             out.roster_invite_blob = parse_roster_invite_slice(val);
+        } else if key == MIN_ROLE_CERT_KEY.as_bytes() {
+            out.role_cert = parse_role_cert_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —

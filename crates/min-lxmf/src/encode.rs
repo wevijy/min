@@ -151,7 +151,6 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         role_cert,
         pad_len,
     } = args;
-    let _ = role_cert;
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
     rmp::encode::write_f64(&mut buf, timestamp).expect("write_f64");
@@ -267,6 +266,11 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // mirroring the cap on decode.
     let rost_invite: Option<&[u8]> =
         roster_invite_blob.filter(|b| !b.is_empty() && (b.len() as u64) <= MAX_ROSTER_INVITE_BYTES);
+    // M2 role certificate: group id non-empty and capped, certificate exactly
+    // ROLE_CERT_LEN, mirroring decode.
+    let role_cert: Option<(&[u8], &[u8])> = role_cert.filter(|(g, c)| {
+        !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES && c.len() == ROLE_CERT_LEN
+    });
     // Мета-записи стадируются в список В ТОМ ЖЕ порядке, в котором писались
     // раньше, и длина берётся из него. До этого каждое из 32 расширений жило
     // в функции трижды: фильтр-локаль, слагаемое в сумме на 29 членов и блок
@@ -400,6 +404,12 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(b) = rost_invite {
         meta.push((MIN_ROST_INVITE_KEY, MetaVal::Bin(b)));
+    }
+    if let Some((group_id, cert)) = role_cert {
+        meta.push((
+            MIN_ROLE_CERT_KEY,
+            MetaVal::Arr(vec![MetaVal::Bin(group_id), MetaVal::Bin(cert)]),
+        ));
     }
     // `META-PADDING-POLICY`: набивка — ПОСЛЕДНИЙ ключ. Тогда сообщение без
     // набивки байт-идентично прежнему, и ни один golden не сдвигается.
