@@ -372,19 +372,15 @@ private fun PostBubble(post: ChannelPost, mine: Boolean) {
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium,
             )
-            // HUNT-C5-residual: delivery-предупреждение для своих постов.
+            // HUNT-C5-residual: тотальный провал fan-out'а — это про свой узел
+            // (перегружен, повтор осмысленен), в отличие от точечного
+            // недоступного получателя в канале (CHANNEL-POST-UNDELIVERED-
+            // MEANS-NOT-QUEUED: решение автора 2026-09-14 — маркер по
+            // отдельным адресатам не делаем, при доступной аудитории он
+            // почти всегда включён и приучает игнорировать предупреждения).
             if (mine && post.sendFailed) {
                 Text(
                     text = stringResource(R.string.channel_post_send_failed),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            } else if (mine && post.undeliveredTo.isNotEmpty()) {
-                Text(
-                    text = stringResource(
-                        R.string.channel_post_undelivered,
-                        post.undeliveredTo.joinToString(", "),
-                    ),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.labelSmall,
                 )

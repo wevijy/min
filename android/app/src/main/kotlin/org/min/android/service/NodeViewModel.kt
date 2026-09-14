@@ -115,12 +115,10 @@ data class ChannelPost(
     /// post пришёл через owner-relay (group-policy). UI рисует «Bob:».
     /// `null` для прямых owner-постов / каналов.
     val relayedFromHex: String? = null,
-    /// HUNT-C5-residual: display-имена участников, которым owner-fan-out НЕ
-    /// поставился (буфер Full) — пост до них не дошёл. Пусто = доставлено всем.
-    /// Только для своих постов (`sourceHashHex` пуст).
-    val undeliveredTo: List<String> = emptyList(),
     /// HUNT-C5-residual: тотальный провал fan-out'а (узел перегружен, никому
-    /// не поставилось) — отдельно от partial `undeliveredTo`.
+    /// не поставилось). Точечного «не доставлено конкретному участнику» нет
+    /// (CHANNEL-POST-UNDELIVERED-MEANS-NOT-QUEUED: решение автора
+    /// 2026-09-14 — в канале при живой аудитории он почти всегда включён).
     val sendFailed: Boolean = false,
 )
 
@@ -2249,17 +2247,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         // HUNT-C5-residual: НЕ fire-and-forget — ловим outcome fan-out'а.
-        // `skippedMembers` (dest_hash тех, кому буфер Full не дал поставиться)
-        // → имена → помечаем пост «кому не доставлено». Тотальный провал =
-        // FfiException → `sendFailed` (узел перегружен, повтор).
+        // Точечный `skippedMembers` больше не помечаем на посте
+        // (CHANNEL-POST-UNDELIVERED-MEANS-NOT-QUEUED, решение автора
+        // 2026-09-14). Тотальный провал = FfiException → `sendFailed`
+        // (узел перегружен, повтор).
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { nodeApi.rosterPost(identity, rosterIdHex, content) }
-                .onSuccess { outcome ->
-                    if (outcome.skippedMembers.isNotEmpty()) {
-                        val names = outcome.skippedMembers.map { nameFor(it) }
-                        updateChannelPost(rosterIdHex, postId) { it.copy(undeliveredTo = names) }
-                    }
-                }
                 .onFailure { e ->
                     Timber.w(e, "rosterPost failed")
                     updateChannelPost(rosterIdHex, postId) { it.copy(sendFailed = true) }

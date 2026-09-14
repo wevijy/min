@@ -425,7 +425,6 @@
     <string name="rosters_role_member">Участник</string>
     <string name="rosters_invite_loading">Готовим QR…</string>
     <string name="rosters_invite_error">Не удалось получить приглашение</string>
-    <string name="channel_post_undelivered">⚠ Не доставлено: %1$s</string>
     <string name="channel_post_send_failed">⚠ Не отправлено — узел занят, повторите</string>
     <string name="rosters_invite_hint">Покажите QR — собеседник отсканирует и присоединится.</string>
     <string name="rosters_cancel">Отмена</string>
