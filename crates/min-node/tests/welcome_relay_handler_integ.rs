@@ -519,10 +519,25 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
         1,
         "с того же пакета обязан уйти ровно один forward к Carol'е"
     );
+    // `GROUP-CONTROL-NO-APPLY-ACK`: Bob (existing member) also unicasts his
+    // own "applied" ack for the Commit back to whoever delivered it — Alice
+    // here (`make_add_burst_outcome` signs the burst as her). Checked by
+    // reassembled message count, not frame count: the Welcome forward to
+    // Carol already exceeds `ORIGINATOR_WIRE_MAX` on its own (see
+    // `GROUP-WIRE-NO-SIZE-GATE` above) and rides several `min:group_meta_frag`
+    // frames, while the ack's own bytes are far under that cap and need none.
+    assert_eq!(
+        common::group_meta_messages(&pkts, &fx.alice).len(),
+        1,
+        "Bob обязан unicast-подтвердить применённый Commit тому, кто его прислал",
+    );
     assert!(
-        pkts.iter()
-            .all(|p| p.windows(ADDRESS_LEN).any(|w| w == fx.carol_dest)),
-        "DataPacket destination = Carol'ин dest_hash у КАЖДОГО кадра нарезки",
+        pkts.iter().all(|p| {
+            p.windows(ADDRESS_LEN).any(|w| w == fx.carol_dest)
+                || p.windows(ADDRESS_LEN).any(|w| w == fx.alice_dest)
+        }),
+        "DataPacket destination = Carol'ин (forward) или Alice'ин (ack) dest_hash \
+         у КАЖДОГО кадра — третьего адресата в этой сцене нет",
     );
 }
 

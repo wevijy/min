@@ -73,6 +73,9 @@ pub(crate) struct EncodePayloadArgs<'a> {
     /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: `(group_id, cert)` — an
     /// admin's role certificate the group owner's node delivers to that admin.
     pub(crate) role_cert: Option<(&'a [u8], &'a [u8])>,
+    /// `GROUP-CONTROL-NO-APPLY-ACK`: `(group_id, epoch)` — a member's
+    /// confirmation that it applied a Welcome/Commit.
+    pub(crate) group_ack: Option<(&'a [u8], u64)>,
 }
 
 /// Значение мета-ключа `fields[0xFD]` в стадированном виде.
@@ -149,6 +152,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         group_meta_frag,
         roster_invite_blob,
         role_cert,
+        group_ack,
         pad_len,
     } = args;
     let mut buf = Vec::new();
@@ -271,6 +275,10 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     let role_cert: Option<(&[u8], &[u8])> = role_cert.filter(|(g, c)| {
         !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES && c.len() == ROLE_CERT_LEN
     });
+    // GROUP-CONTROL-NO-APPLY-ACK: group id non-empty and capped, mirroring
+    // decode. `epoch` is any `u64` — no structural constraint to mirror.
+    let group_ack: Option<(&[u8], u64)> =
+        group_ack.filter(|(g, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
     // Мета-записи стадируются в список В ТОМ ЖЕ порядке, в котором писались
     // раньше, и длина берётся из него. До этого каждое из 32 расширений жило
     // в функции трижды: фильтр-локаль, слагаемое в сумме на 29 членов и блок
@@ -409,6 +417,12 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         meta.push((
             MIN_ROLE_CERT_KEY,
             MetaVal::Arr(vec![MetaVal::Bin(group_id), MetaVal::Bin(cert)]),
+        ));
+    }
+    if let Some((group_id, epoch)) = group_ack {
+        meta.push((
+            MIN_GROUP_ACK_KEY,
+            MetaVal::Arr(vec![MetaVal::Bin(group_id), MetaVal::Uint(epoch)]),
         ));
     }
     // `META-PADDING-POLICY`: набивка — ПОСЛЕДНИЙ ключ. Тогда сообщение без

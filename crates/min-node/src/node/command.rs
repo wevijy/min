@@ -2815,9 +2815,11 @@ async fn certify_appointed_admin<T: Transport>(
 
 /// M2: deliver a role certificate to its subject over `min:role_cert`.
 ///
-/// One opportunistic send with no retry queue: a missing path or a lost
-/// packet leaves the admin uncertified until the owner appoints or confirms
-/// him again.
+/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S4 follow-up (a): queued for
+/// retry like Welcome/Commit/RoleChange — a missing path or a lost packet no
+/// longer leaves the admin uncertified until the owner appoints or confirms
+/// him again; `on_group_pending`'s retry tick re-sends it (mirror the other
+/// `FanoutKind`s).
 #[allow(clippy::too_many_arguments)]
 async fn send_role_cert<T: Transport>(
     clock: Clock,
@@ -2829,6 +2831,19 @@ async fn send_role_cert<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // Recorded BEFORE the send attempt, and even when there is no path yet:
+    // the retry tick re-resolves the path itself on every tick (mirror
+    // Welcome/Commit), so a subject who is offline right now still gets
+    // certified once they come back.
+    if let Some(target_cred) = state.group_registry.credential_of(group_id, subject_dest) {
+        state.group_registry.record_outstanding(
+            group_id.to_vec(),
+            target_cred,
+            crate::group_session::FanoutKind::RoleCert(cert.to_vec()),
+            crate::group_session::ROLE_CHANGE_NEVER_EPOCH_ACKED,
+            clock.unix_ms_i64(),
+        );
+    }
     let Some(subject_pub) = state
         .path_table
         .get(&subject_dest)
@@ -2837,7 +2852,7 @@ async fn send_role_cert<T: Transport>(
         tracing::debug!(
             group = %hex::encode(group_id),
             subject = %hex::encode(subject_dest),
-            "M2: role_cert not sent — no path to the subject",
+            "M2: role_cert not sent now — no path to the subject, queued for retry",
         );
         return;
     };
@@ -3246,10 +3261,16 @@ mod role_change_fanout_retry_tests {
             "справка об исполнении: арм дошёл до apply — роль применена локально",
         );
 
+        // M2 (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S4): promoting to Admin
+        // also puts the admin's role certificate on the air, and that
+        // fan-out is recorded the same way — one more outstanding entry
+        // (the cert to Bob) on top of the two RoleChange entries (one per
+        // existing member) the scene already covered.
         assert_eq!(
             s.reg.outstanding_count(),
-            2,
-            "промах пути обязан оставить по записи на каждого из двух членов",
+            3,
+            "промах пути обязан оставить по записи на каждого из двух членов \
+             плюс сертификат нового админа",
         );
     }
 
@@ -3276,24 +3297,28 @@ mod role_change_fanout_retry_tests {
             assert!(expired.is_empty(), "TTL ещё не вышел");
             assert_eq!(
                 retries.len(),
-                2,
+                3,
                 "справка об исполнении: тик #{tick} действительно вернул повторы",
             );
             for r in retries {
-                let FanoutKind::RoleChange {
-                    target_dest,
-                    new_role,
-                    ts,
-                } = r.kind
-                else {
-                    panic!(
-                        "повтор смены роли обязан быть RoleChange, а не {:?}",
-                        r.kind
-                    );
-                };
-                assert_eq!(target_dest, s.bob_dest);
-                assert_eq!(new_role, Role::Admin.to_u8());
-                seen.push(ts);
+                match r.kind {
+                    FanoutKind::RoleChange {
+                        target_dest,
+                        new_role,
+                        ts,
+                    } => {
+                        assert_eq!(target_dest, s.bob_dest);
+                        assert_eq!(new_role, Role::Admin.to_u8());
+                        seen.push(ts);
+                    }
+                    // M2: the cert retry has no per-message `ts` to compare —
+                    // the signed bytes are fixed at issuance and just resent
+                    // as-is; this test is only about RoleChange's LWW `ts`.
+                    FanoutKind::RoleCert(_) => {}
+                    other => panic!(
+                        "повтор смены роли обязан быть RoleChange или RoleCert, а не {other:?}"
+                    ),
+                }
             }
         }
 

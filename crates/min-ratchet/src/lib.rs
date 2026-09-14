@@ -1368,6 +1368,20 @@ impl Session {
     /// Расшифровывает прикладное сообщение.
     /// Поддерживает только `PrivateMessage` (app-сообщения).
     pub fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, RatchetError> {
+        self.decrypt_with_sender(ciphertext).map(|(pt, _)| pt)
+    }
+
+    /// `GROUP-CONTROL-NO-APPLY-ACK` S4: mirror [`Session::decrypt`], additionally
+    /// returning the MLS credential of the application message's sender —
+    /// captured from `processed` BEFORE `.into_content()` consumes it (same
+    /// pattern `apply_commit_gated` uses for `committer`). The node-side
+    /// caller uses this to narrow which target's outstanding fan-out an
+    /// observed decrypt is allowed to ack, instead of the group-wide "any
+    /// member reached this epoch" heuristic.
+    pub fn decrypt_with_sender(
+        &mut self,
+        ciphertext: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), RatchetError> {
         let msg_in = MlsMessageIn::tls_deserialize_exact(ciphertext).map_err(codec_err)?;
         let protocol_message: ProtocolMessage = match msg_in.extract() {
             MlsMessageBodyIn::PrivateMessage(pm) => pm.into(),
@@ -1388,8 +1402,13 @@ impl Session {
         }))
         .map_err(|_| RatchetError::Library("openmls panic in process_message (decrypt)".into()))?
         .map_err(lib_err)?;
+        // Отправитель — до `into_content` (оно поглощает `processed`), mirror
+        // `apply_commit_gated`'s `committer`.
+        let sender_credential = processed.credential().serialized_content().to_vec();
         match processed.into_content() {
-            ProcessedMessageContent::ApplicationMessage(app) => Ok(app.into_bytes()),
+            ProcessedMessageContent::ApplicationMessage(app) => {
+                Ok((app.into_bytes(), sender_credential))
+            }
             _ => Err(RatchetError::UnsupportedContent),
         }
     }

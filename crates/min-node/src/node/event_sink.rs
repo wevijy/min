@@ -617,6 +617,13 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // Поимённый перечень и его проверка — `every_group_mirror_delta_is_reliable`.
         NodeEvent::GroupCreated { .. } => (Band::Reliable, "GroupCreated"),
         NodeEvent::GroupMemberAdded { .. } => (Band::Reliable, "GroupMemberAdded"),
+        // Reliable, same reasoning as `RosterInviteReceived`: this event is
+        // the only carrier of the "Приглашён"→"В группе" transition
+        // (`GROUP-CONTROL-NO-APPLY-ACK` decision 2026-09-14) — a dropped
+        // one strands the member on "Приглашён" until they manually retry.
+        // Not in `group_mirror_deltas()`: it is a per-member status flag,
+        // not a membership-set delta (that's already `GroupMemberAdded`).
+        NodeEvent::GroupMemberJoinConfirmed { .. } => (Band::Reliable, "GroupMemberJoinConfirmed"),
         NodeEvent::GroupLeft { .. } => (Band::Reliable, "GroupLeft"),
         NodeEvent::GroupRoleChanged { .. } => (Band::Reliable, "GroupRoleChanged"),
         NodeEvent::GroupMemberBlocked { .. } => (Band::Reliable, "GroupMemberBlocked"),

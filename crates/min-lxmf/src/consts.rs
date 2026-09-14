@@ -453,3 +453,13 @@ pub(crate) const MIN_ROLE_CERT_KEY: &str = "min:role_cert";
 /// in `min_ratchet::role_cert`, which min-lxmf does not depend on; min-node
 /// ties the two lengths with a compile-time assert.
 pub const ROLE_CERT_LEN: usize = 106;
+
+/// `GROUP-CONTROL-NO-APPLY-ACK` (Min-extension): a member confirms it
+/// decrypted and applied a Welcome or Commit, unicast straight back to
+/// whoever delivered that Welcome/Commit — not the group owner separately,
+/// not the whole group (decision 2026-09-14, "receiver = only the
+/// issuer"). Form — msgpack `array[bin group_id, uint epoch]`. Carries
+/// exactly `applied, epoch=N` and nothing else (privacy review 2026-09-14:
+/// no extra telemetry beyond what the retry queue needs to clear one
+/// target's entry). `min:` namespace ⇒ python-LXMF ignores it.
+pub(crate) const MIN_GROUP_ACK_KEY: &str = "min:group_ack";

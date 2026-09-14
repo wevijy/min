@@ -186,7 +186,21 @@ pub const OUTSTANDING_RETRY_MIN_MS: i64 = 60_000;
 /// GROUP-FS F6 S3: TTL outstanding fan-out'а — после этого срока owner
 /// отдаёт UI `GroupMemberInviteFailed{reason="commit-ack-timeout"}`.
 /// Mirror `PENDING_INVITE_TTL_MS` для семантической симметрии.
+///
+/// `GROUP-CONTROL-NO-APPLY-ACK` decision 5 (2026-09-14): this IS the retry
+/// budget for a silent/offline member — capped backoff, N tries over T
+/// hours, not an unbounded auto-retry. `T` = this constant;
+/// [`OUTSTANDING_RETRY_BUDGET_TRIES`] names `N`. After the budget is spent,
+/// `GroupMemberInviteFailed` is the "не в сети" signal and further retry is
+/// manual only (`NodeCommand::AddGroupMember` again).
 pub const OUTSTANDING_EXPIRE_MS: i64 = PENDING_INVITE_TTL_MS;
+
+/// `GROUP-CONTROL-NO-APPLY-ACK` decision 5: `N` in "N tries over T hours" —
+/// named so no call site re-derives the budget from a magic number. Retries
+/// fire every [`OUTSTANDING_RETRY_MIN_MS`] until [`OUTSTANDING_EXPIRE_MS`]
+/// (`T`), so the cadence bounds the count structurally; this constant makes
+/// that bound explicit for logs/UI rather than leaving `N` implicit.
+pub const OUTSTANDING_RETRY_BUDGET_TRIES: i64 = OUTSTANDING_EXPIRE_MS / OUTSTANDING_RETRY_MIN_MS;
 
 /// GROUP-FS F6 S3: DoS-кап на буферизованные app-msg'и на группу. Если
 /// очередь полна — старейший дропается (FIFO), чтобы атакер не мог
@@ -334,6 +348,16 @@ pub enum FanoutKind {
         new_role: u8,
         ts: f64,
     },
+    /// M2: owner-signed role certificate (`min:role_cert`), unicast straight
+    /// to its subject — not fanned to the whole group like `RoleChange`.
+    /// `target_cred` in the owning [`OutstandingFanout`] is the subject's
+    /// own MLS credential, same convention as `Welcome`/`Commit`. The
+    /// certificate bytes are re-sent as they are (owner-signed, nothing to
+    /// re-sign on retry — mirror `Welcome`/`Commit`); `target_epoch` uses
+    /// [`ROLE_CHANGE_NEVER_EPOCH_ACKED`] for the same reason `RoleChange`
+    /// does: a certificate does not move the group epoch, so TTL is the
+    /// only limiter.
+    RoleCert(Vec<u8>),
 }
 
 impl FanoutKind {
@@ -344,14 +368,15 @@ impl FanoutKind {
     /// отличает только через [`ROLE_CHANGE_NEVER_EPOCH_ACKED`] — сторож,
     /// выбранный ради ack-правила, а не ради burst'а. Подставить burst вместо
     /// повтора роли значило бы роль не отправить вовсе, а адресату прислать
-    /// второй раз уже полученное.
+    /// второй раз уже полученное. Сертификат роли — той же природы: он не
+    /// часть приглашения, у него нет своей пары (welcome, commit) для burst'а.
     ///
     /// Сплошной `match`, а не `matches!`: следующий вариант обязан выбрать
     /// сторону, а не получить `false` молчанием.
     pub fn rides_the_add_burst(&self) -> bool {
         match self {
             FanoutKind::Welcome(_) | FanoutKind::Commit(_) => true,
-            FanoutKind::RoleChange { .. } => false,
+            FanoutKind::RoleChange { .. } | FanoutKind::RoleCert(_) => false,
         }
     }
 }
@@ -364,6 +389,9 @@ impl FanoutKind {
 /// повтор, адресованный тому, кто как раз ничего не получил. Значение,
 /// которого наблюдаемая epoch достичь не может, оставляет единственным
 /// ограничителем TTL (`OUTSTANDING_EXPIRE_MS`).
+///
+/// M2: [`FanoutKind::RoleCert`] использует то же значение по той же причине
+/// — сертификат роли тоже не двигает epoch группы.
 pub const ROLE_CHANGE_NEVER_EPOCH_ACKED: u64 = u64::MAX;
 
 #[derive(Debug, Clone)]
@@ -1823,6 +1851,7 @@ fn put_count(out: &mut Vec<u8>, n: usize) {
 const FANOUT_TAG_WELCOME: u8 = 0x01;
 const FANOUT_TAG_COMMIT: u8 = 0x02;
 const FANOUT_TAG_ROLE_CHANGE: u8 = 0x03;
+const FANOUT_TAG_ROLE_CERT: u8 = 0x04;
 
 /// Длина payload'а [`FanoutKind::RoleChange`] на диске: адресат + байт роли +
 /// биты `f64`-timestamp'а. Проверяется при разборе — короче/длиннее значит
@@ -1912,6 +1941,10 @@ fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
                 }
                 FanoutKind::Commit(b) => {
                     out.push(FANOUT_TAG_COMMIT);
+                    put_blob(&mut out, b);
+                }
+                FanoutKind::RoleCert(b) => {
+                    out.push(FANOUT_TAG_ROLE_CERT);
                     put_blob(&mut out, b);
                 }
                 FanoutKind::RoleChange {
@@ -2017,6 +2050,7 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
             let kind = match tag {
                 FANOUT_TAG_WELCOME => FanoutKind::Welcome(payload),
                 FANOUT_TAG_COMMIT => FanoutKind::Commit(payload),
+                FANOUT_TAG_ROLE_CERT => FanoutKind::RoleCert(payload),
                 FANOUT_TAG_ROLE_CHANGE => decode_role_change_fanout(&payload)?,
                 other => {
                     return Err(GroupRegistryError::Registry(format!(
@@ -2182,6 +2216,11 @@ pub struct GroupRegistry {
 struct FragBuf {
     total: u8,
     chunks: Vec<Option<Vec<u8>>>,
+    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: момент первого фрагмента этой
+    /// нарезки. TTL считается от него, а не от последнего фрагмента — иначе
+    /// отправитель, доливающий по одному чанку раз в TTL, держал бы буфер
+    /// вечно.
+    first_seen_ms: i64,
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: потолок ОДНОВРЕМЕННО начатых
@@ -2191,6 +2230,24 @@ struct FragBuf {
 /// потолка молча дропаются (mirror `MAX_BLOCKED_SEND_PEERS`) — отправитель,
 /// у которого хватает пути, повторит нарезку на следующем tick'е ретрая.
 const MAX_FRAG_BUFS: usize = 64;
+
+/// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: TTL незавершённой нарезки. Mirror
+/// [`BUFFER_TTL_MS`]/[`WELCOME_DEDUP_TTL_MS`] — тот же codebase-стандарт
+/// «5 минут» для короткоживущего сборочного состояния, тем же прибором
+/// (`gc_expired_frag_bufs`, зовётся из tick'а `on_group_pending`, mirror
+/// `gc_expired_buffered`/`gc_expired_welcome_dedup`), и тем же поводом:
+/// честная нарезка доезжает за секунды (частичный повтор фрагмента —
+/// `GROUP_META_FRAG_SEND_RETRIES` × `GROUP_META_FRAG_SEND_BACKOFF`, миллисекунды;
+/// повтор ВСЕГО сообщения целиком — `OUTSTANDING_RETRY_MIN_MS` = 60s, и он
+/// приходит с НОВЫМ `blob_id`, так что старый буфер всё равно осиротевает).
+/// Только TTL, без LRU-вытеснения живых буферов при переполнении: в отличие
+/// от `recent_welcomes` (дедуп-кэш, потерять запись безопасно — максимум
+/// пропустят дубликат), вытеснение здесь стирает УЖЕ полученные чанки
+/// чужого в процессе собираемого сообщения — то есть текущий трафик хуже
+/// временного отказа новому. Патологический отправитель, шлющий по одному
+/// чанку `total>1` 64 раза подряд, получает бюджет ещё раз каждые 5 минут —
+/// тот же бюджет, что и до этой правки (переполнение), но не навсегда.
+const FRAG_BUF_TTL_MS: i64 = 5 * 60_000;
 
 impl Default for GroupRegistry {
     fn default() -> Self {
@@ -2225,19 +2282,29 @@ impl GroupRegistry {
     /// рассинхрон/подмена индексов ⇒ фрагмент отвергается, существующий
     /// буфер НЕ трогается (не даём одному кривому/злонамеренному пакету
     /// испортить уже накопленную честную нарезку). Новый `(source_hash,
-    /// blob_id)` сверх [`MAX_FRAG_BUFS`] отвергается целиком.
+    /// blob_id)` сверх [`MAX_FRAG_BUFS`] — сначала [`Self::gc_expired_frag_bufs`]
+    /// (`GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: живые буферы моложе
+    /// [`FRAG_BUF_TTL_MS`] это не освобождает), и только если после этого
+    /// всё ещё нет места — отвергается целиком.
     pub fn record_fragment(
         &mut self,
         source_hash: [u8; ADDRESS_LEN],
         frag: &min_lxmf::GroupMetaFragRef,
+        now_ms: i64,
     ) -> Option<Vec<u8>> {
         let key = (source_hash, frag.blob_id);
-        if !self.frag_bufs.contains_key(&key) && self.frag_bufs.len() >= MAX_FRAG_BUFS {
-            return None;
+        if !self.frag_bufs.contains_key(&key) {
+            if self.frag_bufs.len() >= MAX_FRAG_BUFS {
+                self.gc_expired_frag_bufs(now_ms);
+            }
+            if self.frag_bufs.len() >= MAX_FRAG_BUFS {
+                return None;
+            }
         }
         let buf = self.frag_bufs.entry(key).or_insert_with(|| FragBuf {
             total: frag.total,
             chunks: vec![None; frag.total as usize],
+            first_seen_ms: now_ms,
         });
         if buf.total != frag.total || (frag.index as usize) >= buf.chunks.len() {
             return None;
@@ -4096,6 +4163,19 @@ impl GroupRegistry {
             .unwrap_or_default()
     }
 
+    /// M2: MLS credential (sign-pubkey) of `dest` in `group_id`'s
+    /// `dest_hash_map` — the same value `sign_admin_cert` resolves
+    /// internally. Used to key `record_outstanding` for a `RoleCert`
+    /// fan-out (mirror `target_cred` for `Welcome`/`Commit`) without a
+    /// `path_table` lookup, so an outstanding retry can be recorded even
+    /// when the subject's path is not known yet. `None` for an unknown
+    /// group or dest — cannot happen right after a successful
+    /// `issue_role_cert`/`confirm_admin_cert`, which requires the same
+    /// lookup to succeed first.
+    pub fn credential_of(&self, group_id: &[u8], dest: [u8; ADDRESS_LEN]) -> Option<Vec<u8>> {
+        self.groups.get(group_id)?.dest_hash_map.get(&dest).cloned()
+    }
+
     /// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: записать пары
     /// `(dest_hash → credential)`, разрешённые вызывающим по
     /// **announce-проверенному** ключу подписи из `path_table`.
@@ -4495,6 +4575,37 @@ impl GroupRegistry {
         removed
     }
 
+    /// `GROUP-CONTROL-NO-APPLY-ACK`: precise ack — clears only the
+    /// outstanding entry whose `target_cred` matches AND `target_epoch <=
+    /// observed_epoch`, instead of [`ack_outstanding_for_group`]'s "any
+    /// member reached this epoch" rule, which clears retries even for
+    /// members who never received anything (maintainer diagnosis 2026-09-14: one
+    /// member's app-msg was clearing the retry for members who never got
+    /// the Commit). Two callers: the `min:group_ack` receive handler
+    /// (decision 2026-09-14 — the primary signal, keyed by the acker's own
+    /// credential via `credential_of`), and the app-msg decrypt path
+    /// narrowed to the sender's credential from
+    /// `Session::decrypt_with_sender` (same bug, second occurrence).
+    /// Returns the number of entries removed (0 or 1 — `target_cred` is
+    /// unique per `(group_id, kind)` by construction of `record_outstanding`).
+    pub fn ack_outstanding_for_target(
+        &mut self,
+        group_id: &[u8],
+        target_cred: &[u8],
+        observed_epoch: u64,
+    ) -> usize {
+        let Some(queue) = self.outstanding_fanouts.get_mut(group_id) else {
+            return 0;
+        };
+        let before = queue.len();
+        queue.retain(|o| !(o.target_cred == target_cred && o.target_epoch <= observed_epoch));
+        let removed = before - queue.len();
+        if queue.is_empty() {
+            self.outstanding_fanouts.remove(group_id);
+        }
+        removed
+    }
+
     /// GROUP-FS F6 S3: tick — вернуть `(retries, expired)`.
     /// • retries: outstandings, которые надо переслать прямо сейчас
     ///   (`last_sent_ms + RETRY_MIN <= now_ms`). На вызывающей стороне
@@ -4661,6 +4772,22 @@ impl GroupRegistry {
         self.recent_welcomes
             .retain(|_, &mut t| now_ms.saturating_sub(t) < WELCOME_DEDUP_TTL_MS);
         before - self.recent_welcomes.len()
+    }
+
+    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: дропнуть незавершённые нарезки
+    /// старше [`FRAG_BUF_TTL_MS`] (mirror `gc_expired_buffered`/
+    /// `gc_expired_welcome_dedup`). Возвращает количество дропнутых.
+    pub fn gc_expired_frag_bufs(&mut self, now_ms: i64) -> usize {
+        let before = self.frag_bufs.len();
+        self.frag_bufs
+            .retain(|_, buf| now_ms.saturating_sub(buf.first_seen_ms) < FRAG_BUF_TTL_MS);
+        before - self.frag_bufs.len()
+    }
+
+    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: количество незавершённых
+    /// нарезок (тесты+диагностика).
+    pub fn frag_bufs_count(&self) -> usize {
+        self.frag_bufs.len()
     }
 
     /// GROUP-FS F6 S4: forge-protection — relay'у разрешено форвардить
@@ -5445,6 +5572,57 @@ mod tests {
         assert_eq!(removed, 0);
     }
 
+    /// `GROUP-CONTROL-NO-APPLY-ACK`: the bug `ack_outstanding_for_group`
+    /// has — a message from ANY member clears retries for EVERY member of
+    /// the group, even one who never received their own Commit (maintainer
+    /// diagnosis 2026-09-14). `ack_outstanding_for_target` is the fix:
+    /// acking cred A at epoch=1 must leave cred B's still-outstanding
+    /// epoch=1 entry alone.
+    #[test]
+    fn ack_outstanding_for_target_clears_only_matching_cred() {
+        let mut reg = GroupRegistry::new();
+        let g = vec![0xAA; 8];
+        let cred_a = vec![1u8; 32];
+        let cred_b = vec![2u8; 32];
+        reg.record_outstanding(
+            g.clone(),
+            cred_a.clone(),
+            dummy_outstanding_kind(),
+            1,
+            1_000,
+        );
+        reg.record_outstanding(
+            g.clone(),
+            cred_b.clone(),
+            dummy_outstanding_kind(),
+            1,
+            1_000,
+        );
+        let removed = reg.ack_outstanding_for_target(&g, &cred_a, 1);
+        assert_eq!(removed, 1, "только cred_a снят");
+        assert_eq!(reg.outstanding_count(), 1, "cred_b всё ещё в очереди");
+        // cred_b's own ack clears the remaining entry.
+        let removed = reg.ack_outstanding_for_target(&g, &cred_b, 1);
+        assert_eq!(removed, 1);
+        assert_eq!(reg.outstanding_count(), 0);
+    }
+
+    #[test]
+    fn ack_outstanding_for_target_respects_epoch_and_unknown_group() {
+        let mut reg = GroupRegistry::new();
+        let g = vec![0xBB; 8];
+        let cred = vec![9u8; 32];
+        reg.record_outstanding(g.clone(), cred.clone(), dummy_outstanding_kind(), 2, 1_000);
+        // Observed epoch below target_epoch ⇒ not yet caught up, entry stays.
+        assert_eq!(reg.ack_outstanding_for_target(&g, &cred, 1), 0);
+        assert_eq!(reg.outstanding_count(), 1);
+        // Unknown group ⇒ 0, mirror `ack_outstanding_for_unknown_group_returns_zero`.
+        assert_eq!(reg.ack_outstanding_for_target(b"unknown", &cred, 5), 0);
+        // Matching cred at/after target_epoch ⇒ cleared.
+        assert_eq!(reg.ack_outstanding_for_target(&g, &cred, 2), 1);
+        assert_eq!(reg.outstanding_count(), 0);
+    }
+
     #[test]
     fn buffer_app_msg_caps_at_max() {
         let mut reg = GroupRegistry::new();
@@ -5572,6 +5750,99 @@ mod tests {
         assert_eq!(reg.buffered_count(), 1);
         let flushed = reg.flush_buffered_for_group(&g);
         assert_eq!(flushed[0].ciphertext, b"new");
+    }
+
+    #[test]
+    fn gc_expired_frag_bufs_drops_stale() {
+        let mut reg = GroupRegistry::new();
+        let source = [9u8; ADDRESS_LEN];
+        let old_blob = [1u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
+        let new_blob = [2u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
+        reg.record_fragment(
+            source,
+            &min_lxmf::GroupMetaFragRef {
+                blob_id: old_blob,
+                index: 0,
+                total: 2,
+                chunk: vec![1],
+            },
+            1_000,
+        );
+        reg.record_fragment(
+            source,
+            &min_lxmf::GroupMetaFragRef {
+                blob_id: new_blob,
+                index: 0,
+                total: 2,
+                chunk: vec![2],
+            },
+            1_000 + FRAG_BUF_TTL_MS,
+        );
+        let dropped = reg.gc_expired_frag_bufs(1_000 + FRAG_BUF_TTL_MS);
+        assert_eq!(dropped, 1, "old дропнут (ровно TTL = expired)");
+        assert_eq!(reg.frag_bufs_count(), 1);
+    }
+
+    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: до фикса — 64/64 незавершённых
+    /// нарезок отвергают ЛЮБУЮ новую пару `(source_hash, blob_id)`, включая
+    /// честную одночастную, НАВСЕГДА (буфер освобождается только полной
+    /// сборкой). Справка об исполнении: `record_fragment` для всех 64
+    /// заполняющих вызовов реально вернул `None` (неполно, не отказ по
+    /// иной причине) — проверено `assert!` в цикле, а не по факту
+    /// заполнения счётчика.
+    #[test]
+    fn record_fragment_evicts_stale_bufs_on_overflow() {
+        let mut reg = GroupRegistry::new();
+        let source = [7u8; ADDRESS_LEN];
+        for i in 0..MAX_FRAG_BUFS {
+            let mut blob_id = [0u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
+            blob_id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            let frag = min_lxmf::GroupMetaFragRef {
+                blob_id,
+                index: 0,
+                total: 2,
+                chunk: vec![0xAA],
+            };
+            let out = reg.record_fragment(source, &frag, 1_000);
+            assert!(out.is_none(), "buf #{i} неполон — ждём второй чанк");
+        }
+        assert_eq!(reg.frag_bufs_count(), MAX_FRAG_BUFS);
+
+        // Сверх потолка, до TTL — честная нарезка всё ещё отвергается
+        // (старые буферы ещё живы).
+        let mut too_soon_blob_id = [0u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
+        too_soon_blob_id[0] = 0xEE;
+        let too_soon = min_lxmf::GroupMetaFragRef {
+            blob_id: too_soon_blob_id,
+            index: 0,
+            total: 1,
+            chunk: b"too-soon".to_vec(),
+        };
+        assert_eq!(
+            reg.record_fragment(source, &too_soon, 1_000 + FRAG_BUF_TTL_MS - 1),
+            None,
+            "буфер ещё полон, TTL не наступил",
+        );
+
+        // После TTL: 64 стухших буфера освобождают место, честная
+        // одночастная нарезка собирается сразу этим же вызовом.
+        let mut honest_blob_id = [0u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
+        honest_blob_id[0] = 0xFF;
+        let honest = min_lxmf::GroupMetaFragRef {
+            blob_id: honest_blob_id,
+            index: 0,
+            total: 1,
+            chunk: b"honest-reassembly".to_vec(),
+        };
+        let out = reg.record_fragment(source, &honest, 1_000 + FRAG_BUF_TTL_MS);
+        assert_eq!(
+            out,
+            Some(b"honest-reassembly".to_vec()),
+            "GROUP-META-FRAG-BUFS-NEVER-EXPIRE: TTL освободил место",
+        );
+        // 64 протухших дропнуты gc'ом внутри record_fragment; новый буфер
+        // собрался и тут же удалился (one-shot) — карта снова пуста.
+        assert_eq!(reg.frag_bufs_count(), 0);
     }
 
     #[test]
@@ -7017,6 +7288,13 @@ mod tests {
                         last_sent_ms: 3,
                         expires_at_ms: 4,
                     },
+                    OutstandingFanout {
+                        target_cred: vec![0xC4; 32],
+                        kind: FanoutKind::RoleCert(vec![0xE2; ROLE_CERT_LEN]),
+                        target_epoch: ROLE_CHANGE_NEVER_EPOCH_ACKED,
+                        last_sent_ms: 5,
+                        expires_at_ms: 6,
+                    },
                 ],
             )],
             recent_welcomes: vec![([0x33; 32], 777)],
@@ -7047,7 +7325,7 @@ mod tests {
 
         let (gid, queue) = &back.outstanding_fanouts[0];
         assert_eq!(gid, &vec![7, 7]);
-        assert_eq!(queue.len(), 3);
+        assert_eq!(queue.len(), 4);
         assert!(matches!(&queue[0].kind, FanoutKind::Welcome(b) if b == &vec![0xE1; 8]));
         assert!(matches!(&queue[1].kind, FanoutKind::Commit(b) if b.is_empty()));
         assert_eq!(queue[0].target_epoch, u64::MAX);
@@ -7071,6 +7349,13 @@ mod tests {
             1_756_000_000.125_f64.to_bits(),
             "ts обязан вернуться БИТ В БИТ — LWW сравнивает подписанное число",
         );
+        // M2: сертификат роли переживает рестарт так же, как Welcome/Commit
+        // — иначе повтор доставки терялся бы на каждом перезапуске owner'а.
+        assert!(matches!(
+            &queue[3].kind,
+            FanoutKind::RoleCert(b) if b == &vec![0xE2; ROLE_CERT_LEN]
+        ));
+        assert_eq!(queue[3].target_epoch, ROLE_CHANGE_NEVER_EPOCH_ACKED);
 
         assert_eq!(back.recent_welcomes, vec![([0x33; 32], 777)]);
         assert_eq!(back.pending_qr_tokens[0].1.group_id, vec![5]);

@@ -1462,6 +1462,16 @@ pub(super) async fn on_group_pending<T: Transport>(
                     target_dest,
                     *new_role,
                 ),
+                // M2: как и Welcome/Commit, сертификат едет опять как есть
+                // (owner-signed, envelope ts свежий — сами байты цельность
+                // не теряют).
+                crate::group_session::FanoutKind::RoleCert(cert) => min_lxmf::build_role_cert(
+                    me,
+                    dest_hash,
+                    clock.unix_ms_i64() as f64 / 1000.0,
+                    &retry.group_id,
+                    cert,
+                ),
             }
         };
         send_opportunistic(
@@ -1488,6 +1498,7 @@ pub(super) async fn on_group_pending<T: Transport>(
                 crate::group_session::FanoutKind::Welcome(_) => "welcome",
                 crate::group_session::FanoutKind::Commit(_) => "commit",
                 crate::group_session::FanoutKind::RoleChange { .. } => "role_change",
+                crate::group_session::FanoutKind::RoleCert(_) => "role_cert",
             },
             "F6 S3 retry: fan-out повтор",
         );
@@ -1508,6 +1519,18 @@ pub(super) async fn on_group_pending<T: Transport>(
                 new_role,
                 "GROUP-ROLES: повтор смены роли истёк по TTL, до члена \
                  она так и не доехала",
+            );
+            continue;
+        }
+        // M2: истёкшая доставка role_cert — тоже не «приглашение», а
+        // sign_pub, лежащий в target_cred, — единственного адресата, а не
+        // приглашённого. `GroupMemberInviteFailed` здесь так же соврал бы.
+        if matches!(&expired.kind, crate::group_session::FanoutKind::RoleCert(_)) {
+            tracing::debug!(
+                group = %hex::encode(&expired.group_id),
+                cred = %hex::encode(&expired.target_cred),
+                "M2: повтор доставки role_cert истёк по TTL, до адресата \
+                 так и не доехал",
             );
             continue;
         }
@@ -1549,6 +1572,16 @@ pub(super) async fn on_group_pending<T: Transport>(
         tracing::debug!(
             dropped = dedup_dropped,
             "GROUP-FS F6 S4: gc_expired_welcome_dedup дропнул stale-записи",
+        );
+    }
+    // `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: та же уборка для незавершённых
+    // нарезок group-meta — иначе буфер живёт до следующего входящего
+    // фрагмента (который может не прийти никогда) вместо периодического тика.
+    let frag_dropped = state.group_registry.gc_expired_frag_bufs(now_ms);
+    if frag_dropped > 0 {
+        tracing::debug!(
+            dropped = frag_dropped,
+            "GROUP-META-FRAG-BUFS-NEVER-EXPIRE: gc_expired_frag_bufs дропнул stale-нарезки",
         );
     }
 }

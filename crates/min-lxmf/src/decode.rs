@@ -51,6 +51,9 @@ pub(crate) struct MinFields {
     /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: an admin's role certificate
     /// delivered by the group owner's node (`min:role_cert`).
     pub(crate) role_cert: Option<RoleCertRef>,
+    /// `GROUP-CONTROL-NO-APPLY-ACK`: a member's confirmation that it applied
+    /// a Welcome/Commit at some epoch (`min:group_ack`).
+    pub(crate) group_ack: Option<GroupAckRef>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -328,6 +331,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8]) -> MinFields {
             out.roster_invite_blob = parse_roster_invite_slice(val);
         } else if key == MIN_ROLE_CERT_KEY.as_bytes() {
             out.role_cert = parse_role_cert_slice(val);
+        } else if key == MIN_GROUP_ACK_KEY.as_bytes() {
+            out.group_ack = parse_group_ack_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —

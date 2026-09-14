@@ -48,6 +48,16 @@
 //! what the two-checkpoint reading forbids. Both RoleChange scenes therefore
 //! drop a DEMOTION, which issues no certificate; each promotes the target
 //! losslessly first, to have an admin to demote.
+//!
+//! **Re-verified 2026-09-14** (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S4
+//! follow-up (b)): the dodge above was written ahead of M2 landing and never
+//! actually run against real M2 code until now. `cargo test -p min-sim
+//! --test outstanding_retry_sim role_change` on M2-landed `b1d95496`:
+//! `lost_role_change_is_applied_after_the_retry` and
+//! `role_change_retry_keeps_its_original_ts` both green, 2 of 2. The
+//! demotion-only design holds: certificate issuance only fires on
+//! promotion, so a demotion scene still has the retry as its one path to
+//! the observable.
 
 use min_node::config::Config;
 use min_node::group_session::OUTSTANDING_RETRY_MIN_MS;

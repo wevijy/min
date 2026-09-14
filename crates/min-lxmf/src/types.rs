@@ -241,6 +241,12 @@ pub struct LxmfMessage {
     /// it for its own leaf key. Stripped for unverified senders in
     /// `from_parsed`. `None` for ordinary, non-Min and malformed messages.
     pub role_cert: Option<RoleCertRef>,
+    /// `GROUP-CONTROL-NO-APPLY-ACK`: `Some(GroupAckRef)` ⇒ a member confirms
+    /// it applied a Welcome/Commit at `epoch` (`min:group_ack`). Empty
+    /// content/title. Unicast to whoever delivered that Welcome/Commit;
+    /// the receive handler clears only that target's outstanding retry
+    /// entry. `None` for ordinary, non-Min and malformed messages.
+    pub group_ack: Option<GroupAckRef>,
 }
 
 /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: the pair `(group_id, cert)` from
@@ -250,6 +256,15 @@ pub struct LxmfMessage {
 pub struct RoleCertRef {
     pub group_id: Vec<u8>,
     pub cert: [u8; ROLE_CERT_LEN],
+}
+
+/// `GROUP-CONTROL-NO-APPLY-ACK`: the pair `(group_id, epoch)` from
+/// `fields[0xFD]["min:group_ack"]`. Caps by construction: `group_id`
+/// non-empty and at most [`MAX_GROUP_ID_BYTES`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupAckRef {
+    pub group_id: Vec<u8>,
+    pub epoch: u64,
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: один фрагмент нарезки из

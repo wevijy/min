@@ -777,6 +777,10 @@ type RetryBurstParts = (Vec<u8>, Vec<u8>, [u8; ADDRESS_LEN]);
 /// Welcome, checks that the owner signed it (F1a) and checks the QR pin, so
 /// the sender of these bytes decides nothing about who owns the group.
 #[allow(clippy::too_many_arguments)]
+/// Возвращает `Some((group_id, epoch))` на success — caller шлёт по нему
+/// `GROUP-CONTROL-NO-APPLY-ACK` unicast-подтверждение обратно `source_hash`
+/// (кто доставил Welcome); `None` на dedup-drop или `handle_welcome` failure
+/// (ack посылать нечего и некому).
 fn accept_welcome(
     clock: &Clock,
     tx: &Option<EventSink>,
@@ -786,7 +790,7 @@ fn accept_welcome(
     group_registry: &mut crate::group_session::GroupRegistry,
     welcome_bytes: &[u8],
     source_hash: [u8; ADDRESS_LEN],
-) {
+) -> Option<(Vec<u8>, u64)> {
     // GROUP-FS F6 S4: dedup — на mesh-релее тот же Welcome может
     // прийти 3-5 раз (direct от owner'а + relay-копии от member'ов).
     // Без дедупа join_from_welcome будет вторично провален с epoch-
@@ -802,7 +806,7 @@ fn accept_welcome(
             source = %hex::encode(source_hash),
             "GROUP-FS F6 S4: Welcome dedup — already saw recently, silent drop",
         );
-        return;
+        return None;
     }
     match group_registry.handle_welcome(me, welcome_bytes, None, store) {
         Ok(out) => {
@@ -869,8 +873,19 @@ fn accept_welcome(
                 group = %hex::encode(&out.group_id),
                 "GROUP-FS F4: joined group via Welcome",
             );
+            // `GROUP-CONTROL-NO-APPLY-ACK`: epoch мы только что достигли этим
+            // самым `handle_welcome` — `session_mut` не может отсутствовать
+            // сразу после успешного join'а.
+            let epoch = group_registry
+                .session_mut(&out.group_id)
+                .map(|s| s.current_epoch())
+                .unwrap_or_default();
+            Some((out.group_id, epoch))
         }
-        Err(e) => warn!(error = ?e, "handle_welcome failed"),
+        Err(e) => {
+            warn!(error = ?e, "handle_welcome failed");
+            None
+        }
     }
 }
 
@@ -949,7 +964,10 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
     mut push: Option<&mut MetaResourcePush<'_>>,
 ) -> bool {
     if let Some(frag) = lxmf.group_meta_frag.as_ref() {
-        let Some(reassembled) = ctx.group_registry.record_fragment(lxmf.source_hash, frag) else {
+        let Some(reassembled) =
+            ctx.group_registry
+                .record_fragment(lxmf.source_hash, frag, clock.unix_ms_i64())
+        else {
             // Фрагмент учтён (либо отвергнут по DoS/рассинхрон-гейту в
             // `record_fragment`) — в обоих случаях нарезка не наш обычный
             // dispatcher, событие поглощено без побочных эффектов.
@@ -1350,7 +1368,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
 
     // (3) Incoming mls_welcome: join + emit GroupCreated.
     if let Some(welcome_bytes) = lxmf.mls_welcome.as_deref() {
-        accept_welcome(
+        if let Some((group_id, epoch)) = accept_welcome(
             &clock,
             tx,
             store,
@@ -1359,7 +1377,28 @@ async fn dispatch_group_meta_fields<T: Transport>(
             group_registry,
             welcome_bytes,
             lxmf.source_hash,
-        );
+        ) {
+            // `GROUP-CONTROL-NO-APPLY-ACK`: unicast "applied" back to
+            // whoever delivered this Welcome (decision 2026-09-14, a1) — no
+            // path to them ⇒ we simply can't ack faster than their own
+            // OUTSTANDING_RETRY_MIN_MS cadence this time.
+            if let Some((dest, pub_id)) = source_resolved.as_ref() {
+                let signed = min_lxmf::build_group_ack(me, *dest, now_f64, &group_id, epoch);
+                send_opportunistic(
+                    transport,
+                    me,
+                    *dest,
+                    pub_id,
+                    &signed,
+                    blocked_sends,
+                    tx,
+                    store,
+                    clock.unix_ms_i64(),
+                    push.as_deref_mut(),
+                )
+                .await;
+            }
+        }
         return true;
     }
 
@@ -1402,6 +1441,27 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     new_epoch = out.new_epoch,
                     "GROUP-FS F6: commit applied + event emitted",
                 );
+                // `GROUP-CONTROL-NO-APPLY-ACK`: unicast "applied" back to
+                // whoever delivered this Commit (decision 2026-09-14, a1) —
+                // mirror the Welcome-side ack above. No path to them ⇒ their
+                // own OUTSTANDING_RETRY_MIN_MS cadence is what carries it.
+                if let Some((dest, pub_id)) = source_resolved.as_ref() {
+                    let signed =
+                        min_lxmf::build_group_ack(me, *dest, now_f64, &out.group_id, out.new_epoch);
+                    send_opportunistic(
+                        transport,
+                        me,
+                        *dest,
+                        pub_id,
+                        &signed,
+                        blocked_sends,
+                        tx,
+                        store,
+                        clock.unix_ms_i64(),
+                        push.as_deref_mut(),
+                    )
+                    .await;
+                }
                 // GROUP-FS F6 S3: flush буферизованных app-msg'ей —
                 // повтор decrypt'а после продвинутого epoch'а. Это
                 // закрывает app-msg-before-commit ordering на mesh-релее.
@@ -1487,7 +1547,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
         // и обычный `min:mls_welcome`: проверки владельца и TOFU-пин обязаны
         // быть ровно те же, иначе новая форма стала бы обходом старых проверок.
         if target == my_lxmf_dest_hash(me) {
-            accept_welcome(
+            if let Some((group_id, epoch)) = accept_welcome(
                 &clock,
                 tx,
                 store,
@@ -1496,7 +1556,30 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 group_registry,
                 &relay.welcome_bytes,
                 lxmf.source_hash,
-            );
+            ) {
+                // `GROUP-CONTROL-NO-APPLY-ACK`: this is the actual first-hop
+                // path a newcomer joins through (GROUP-BURST-SORTS-RECIPIENTS
+                // — the owner's burst wraps the newcomer's own Welcome as a
+                // `min:mls_welcome_relay` targeted at them, not a bare
+                // `min:mls_welcome`). Mirror arm (3)'s ack-send here too, or
+                // the owner never learns the newcomer actually joined.
+                if let Some((dest, pub_id)) = source_resolved.as_ref() {
+                    let signed = min_lxmf::build_group_ack(me, *dest, now_f64, &group_id, epoch);
+                    send_opportunistic(
+                        transport,
+                        me,
+                        *dest,
+                        pub_id,
+                        &signed,
+                        blocked_sends,
+                        tx,
+                        store,
+                        clock.unix_ms_i64(),
+                        push.as_deref_mut(),
+                    )
+                    .await;
+                }
+            }
             return true;
         }
         // group_id явно в wire (Welcome не peek'аем — он шифрует
@@ -1982,19 +2065,28 @@ async fn dispatch_group_meta_fields<T: Transport>(
             );
             return true;
         };
-        match session.decrypt(&app.ciphertext) {
-            Ok(plaintext) => {
-                // GROUP-FS F6 S3: ack — successful decrypt подтверждает,
-                // что хотя бы один член группы дошёл до текущего epoch'а.
-                // Снимаем outstandings с target_epoch <= current.
+        match session.decrypt_with_sender(&app.ciphertext) {
+            Ok((plaintext, sender_cred)) => {
+                // `GROUP-CONTROL-NO-APPLY-ACK`: narrowed ack — a successful
+                // decrypt only proves ITS OWN sender reached this epoch, not
+                // every outstanding target in the group (the bug this line
+                // replaces: `ack_outstanding_for_group` cleared retries even
+                // for members who never received anything, maintainer diagnosis
+                // 2026-09-14). `sender_cred` comes from MLS `decrypt`
+                // itself, not the LXMF envelope's `source_hash` — a relay
+                // could carry the packet without being its MLS sender.
                 let observed_epoch = session.current_epoch();
-                let acked = group_registry.ack_outstanding_for_group(&app.group_id, observed_epoch);
+                let acked = group_registry.ack_outstanding_for_target(
+                    &app.group_id,
+                    &sender_cred,
+                    observed_epoch,
+                );
                 if acked > 0 {
                     tracing::debug!(
                         group = %hex::encode(&app.group_id),
                         observed_epoch,
                         acked,
-                        "GROUP-FS F6 S3: outstanding fan-out'ы ack'нуты",
+                        "GROUP-FS F6 S3: outstanding fan-out'ы ack'нуты (app-msg)",
                     );
                 }
                 // F5-group-history-ffi: persist incoming до emit (lxmf
@@ -2044,6 +2136,45 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 );
             }
         }
+        return true;
+    }
+
+    // (6) `GROUP-CONTROL-NO-APPLY-ACK`: incoming `min:group_ack` — a member
+    // confirms it decrypted+applied the Welcome/Commit we sent it, at
+    // `epoch`. Unicast, receiver-only (decision 2026-09-14): resolve the
+    // acker's MLS credential the same way `sign_admin_cert` does
+    // (`credential_of`) and clear only THAT target's outstanding entry —
+    // this is the primary ack signal (a1), narrower than the app-msg path
+    // above by construction (one dest ⇒ one credential ⇒ one entry).
+    if let Some(ack) = &lxmf.group_ack {
+        let Some(cred) = group_registry.credential_of(&ack.group_id, lxmf.source_hash) else {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(&ack.group_id),
+                "GROUP-CONTROL-NO-APPLY-ACK: group_ack от неизвестного в группе dest — drop",
+            );
+            return true;
+        };
+        let acked = group_registry.ack_outstanding_for_target(&ack.group_id, &cred, ack.epoch);
+        if acked > 0 {
+            // UI two-state transition (decision 2026-09-14): "Приглашён" →
+            // "В группе", no intermediate state.
+            emit(
+                tx,
+                NodeEvent::GroupMemberJoinConfirmed {
+                    group_id: ack.group_id.clone(),
+                    member_dest_hash: lxmf.source_hash,
+                    epoch: ack.epoch,
+                },
+            );
+        }
+        tracing::debug!(
+            source = %hex::encode(lxmf.source_hash),
+            group = %hex::encode(&ack.group_id),
+            epoch = ack.epoch,
+            acked,
+            "GROUP-CONTROL-NO-APPLY-ACK: group_ack processed",
+        );
         return true;
     }
 
@@ -9653,6 +9784,7 @@ fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
         || m.role_change.is_some()
         || m.member_block.is_some()
         || m.role_cert.is_some()
+        || m.group_ack.is_some()
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: нарезать уже подписанный
@@ -9699,10 +9831,11 @@ fn absorb_frag_before_hold(
     group_registry: &mut crate::group_session::GroupRegistry,
     src: [u8; ADDRESS_LEN],
     wire: Vec<u8>,
+    now_ms: i64,
 ) -> Option<Vec<u8>> {
     let frag = min_lxmf::parse(&wire).ok().and_then(|m| m.group_meta_frag);
     match frag {
-        Some(frag) => group_registry.record_fragment(src, &frag),
+        Some(frag) => group_registry.record_fragment(src, &frag, now_ms),
         None => Some(wire),
     }
 }

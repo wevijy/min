@@ -3017,3 +3017,80 @@ fn no_role_cert_key_byte_identical() {
         );
     }
 }
+
+// ===== GROUP-CONTROL-NO-APPLY-ACK: min:group_ack =====
+
+/// The fields map `{0xFD: {"min:group_ack": [gid, epoch]}}` with raw parts,
+/// for decode arms that break one part the encoder would never write.
+fn group_ack_fields(gid: &[u8], epoch: u64) -> Vec<u8> {
+    let mut f = Vec::new();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_str(&mut f, "min:group_ack").unwrap();
+    rmp::encode::write_array_len(&mut f, 2).unwrap();
+    rmp::encode::write_bin(&mut f, gid).unwrap();
+    rmp::encode::write_uint(&mut f, epoch).unwrap();
+    f
+}
+
+#[test]
+fn build_group_ack_roundtrip_and_signed() {
+    let alice = PrivateIdentity::generate(); // whoever delivered Welcome/Commit
+    let dest = [5u8; DESTINATION_LEN]; // that same peer's LXMF delivery dest
+    let gid = b"sample-mls-group-id-bytes".to_vec();
+    let w = build_group_ack(&alice, dest, 7.0, &gid, 3);
+    let m = parse(&w).expect("parse");
+    let ack = m.group_ack.clone().expect("group_ack parsed");
+    assert_eq!(ack.group_id, gid);
+    assert_eq!(ack.epoch, 3);
+    assert!(
+        m.title.is_empty() && m.content.is_empty(),
+        "applied, epoch=N and nothing else"
+    );
+    assert!(
+        m.role_change.is_none() && m.member_block.is_none() && m.role_cert.is_none(),
+        "group_ack is not mistaken for another group key"
+    );
+    verify(&m, &alice.public(), &w).expect("signature verifies");
+}
+
+#[test]
+fn build_group_ack_empty_or_oversize_gid_dropped_at_encode() {
+    let alice = PrivateIdentity::generate();
+    let dest = [5u8; DESTINATION_LEN];
+    let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
+    for (label, gid) in [("empty", &[][..]), ("oversize", &huge[..])] {
+        let w = build_group_ack(&alice, dest, 1.0, gid, 1);
+        let m = parse(&w).expect("parse");
+        assert!(m.group_ack.is_none(), "{label} group_id => not written");
+        assert!(
+            !w.windows(14).any(|s| s == b"min:group_ack"),
+            "{label} group_id => no key on the wire"
+        );
+    }
+}
+
+#[test]
+fn group_ack_oversize_gid_dropped_at_decode() {
+    let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
+    let wire = wire_with_fields(b"", &group_ack_fields(&huge, 1));
+    let m = parse(&wire).expect("parse does not fail");
+    assert!(m.group_ack.is_none());
+}
+
+#[test]
+fn no_group_ack_key_byte_identical() {
+    // Regression: the key is written only when set; other builders stay
+    // byte-identical and carry no min:group_ack.
+    let alice = PrivateIdentity::generate();
+    let dest = [3u8; DESTINATION_LEN];
+    let plain = build(&alice, dest, 1.0, b"hi");
+    let cert = build_role_cert(&alice, dest, 1.0, b"gid", &sample_cert(1));
+    for w in [&plain, &cert] {
+        assert!(
+            !w.windows(14).any(|s| s == b"min:group_ack"),
+            "the wire must not carry min:group_ack"
+        );
+    }
+}

@@ -145,6 +145,24 @@ pub(crate) fn parse_role_cert_slice(bytes: &[u8]) -> Option<RoleCertRef> {
     Some(RoleCertRef { group_id, cert })
 }
 
+/// `GROUP-CONTROL-NO-APPLY-ACK`: `[bin group_id, uint epoch]` →
+/// [`GroupAckRef`]. Any structural fault ⇒ `None` (forward-compat, parse
+/// does not fail). `group_id` non-empty ≤ [`MAX_GROUP_ID_BYTES`]; `epoch`
+/// any `u64`.
+pub(crate) fn parse_group_ack_slice(bytes: &[u8]) -> Option<GroupAckRef> {
+    // declared-span gate (group_id + epoch uint + msgpack headers).
+    if bytes.len() as u64 > MAX_GROUP_ID_BYTES + 32 {
+        return None;
+    }
+    let mut c = Cursor::new(bytes);
+    if rmp::decode::read_array_len(&mut c).ok()? != 2 {
+        return None;
+    }
+    let group_id = read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?;
+    let epoch = rmp::decode::read_int::<u64, _>(&mut c).ok()?;
+    Some(GroupAckRef { group_id, epoch })
+}
+
 /// GROUP-FS F6: msgpack-bin слайс → MLS Commit bytes. Cap [`MAX_COMMIT_BYTES`].
 pub(crate) fn parse_commit_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     parse_capped_bin(bytes, MAX_COMMIT_BYTES, false)

@@ -345,6 +345,20 @@ pub enum NodeEvent {
         member_dest_hash: [u8; ADDRESS_LEN],
         new_epoch: u64,
     },
+    /// `GROUP-CONTROL-NO-APPLY-ACK`: `member_dest_hash` confirmed (via
+    /// `min:group_ack`) that it decrypted and applied the Welcome/Commit we
+    /// sent it, at `epoch`. This is the second and last of the two UI
+    /// states decided 2026-09-14 — "Приглашён" (`GroupMemberAdded`, queued)
+    /// → "В группе" (this event), no intermediate state. Subsumes
+    /// `GROUP-ADD-MEANS-QUEUED-NOT-JOINED`: `GroupMemberAdded` alone used to
+    /// be the only signal and UI read it as "joined", when it only meant
+    /// "queued" — this event is the actual join confirmation that was
+    /// missing.
+    GroupMemberJoinConfirmed {
+        group_id: Vec<u8>,
+        member_dest_hash: [u8; ADDRESS_LEN],
+        epoch: u64,
+    },
     /// GROUP-FS F6 S2: receiver-side эмит после `apply_commit` (existing
     /// member продвинулся к новой epoch). UI рисует «состав группы
     /// обновлён». В F11 разрешается в конкретное событие add/remove
@@ -1283,6 +1297,13 @@ pub struct LxmfOutcome {
     /// it verifies under the group's owner binding for our own leaf key.
     /// SEC-5 strip: unverified ⇒ `None` all the same.
     pub role_cert: Option<min_lxmf::RoleCertRef>,
+    /// `GROUP-CONTROL-NO-APPLY-ACK`: `Some` ⇒ a member confirms it applied
+    /// a Welcome/Commit at some epoch (`min:group_ack`), unicast to
+    /// whoever delivered it. The receive handler resolves the acker's MLS
+    /// credential via `credential_of` and clears only that target's
+    /// outstanding retry entry. SEC-5 strip: unverified ⇒ `None` (a forged
+    /// ack could otherwise silence a real retry).
+    pub group_ack: Option<min_lxmf::GroupAckRef>,
     /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
     /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
     /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
@@ -1361,6 +1382,7 @@ impl LxmfOutcome {
                 group_meta_frag: lxmf.group_meta_frag,
                 roster_invite_blob: lxmf.roster_invite_blob,
                 role_cert: lxmf.role_cert,
+                group_ack: lxmf.group_ack,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,
@@ -1406,6 +1428,7 @@ impl LxmfOutcome {
                 group_meta_frag: None,
                 roster_invite_blob: None,
                 role_cert: None,
+                group_ack: None,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,

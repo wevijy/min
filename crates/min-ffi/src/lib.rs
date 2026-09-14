@@ -1875,6 +1875,15 @@ pub enum NodeEvent {
         member_dest_hash_hex: String,
         new_epoch: u64,
     },
+    /// `GROUP-CONTROL-NO-APPLY-ACK`: `member_dest_hash_hex` confirmed
+    /// (`min:group_ack`) it applied the Welcome/Commit we sent it. UI
+    /// transition (decision 2026-09-14): "Приглашён" (`GroupMemberAdded`) →
+    /// "В группе" (this event) — exactly two states, no intermediate.
+    GroupMemberJoinConfirmed {
+        group_id_hex: String,
+        member_dest_hash_hex: String,
+        epoch: u64,
+    },
     /// GROUP-FS F6 S2: receiver-side эмит после `apply_commit` —
     /// существующий член продвинулся к новой epoch'е. UI: «состав
     /// группы обновлён» (конкретное add/remove diff = F11 carry).
@@ -2291,6 +2300,15 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             group_id_hex: hex::encode(&group_id),
             member_dest_hash_hex: hex::encode(member_dest_hash),
             new_epoch,
+        },
+        CoreEvent::GroupMemberJoinConfirmed {
+            group_id,
+            member_dest_hash,
+            epoch,
+        } => NodeEvent::GroupMemberJoinConfirmed {
+            group_id_hex: hex::encode(&group_id),
+            member_dest_hash_hex: hex::encode(member_dest_hash),
+            epoch,
         },
         CoreEvent::GroupCommitApplied {
             group_id,

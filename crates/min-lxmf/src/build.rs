@@ -788,6 +788,29 @@ pub fn build_role_cert(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// `GROUP-CONTROL-NO-APPLY-ACK`: a member confirms it decrypted and applied
+/// a Welcome/Commit, unicast to `destination_hash` — whoever delivered that
+/// Welcome/Commit (not the group owner separately, not the whole group).
+/// `fields[0xFD]={"min:group_ack": [group_id, epoch]}`; title and content
+/// are empty. Carries exactly `applied, epoch=N` — nothing else (privacy
+/// review 2026-09-14). An empty or oversize group id is silently not
+/// written (a sender bug), the same way the other group meta builders drop
+/// malformed input.
+pub fn build_group_ack(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    group_id: &[u8],
+    epoch: u64,
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        group_ack: Some((group_id, epoch)),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// GROUP-FS F10 S4: invite-acceptance — scanner шлёт inviter'у 32-байт token
 /// из `min://invite` QR-кода. `fields[0xFD]={"min:qr_invite": <token>}`.
 /// Title/content пустые. Длина токена ≠ [`QR_INVITE_TOKEN_LEN`] ⇒ молча НЕ
