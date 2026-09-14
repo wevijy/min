@@ -963,6 +963,7 @@ mod node_helper_tests {
             member_block: None,
             group_meta_frag: None,
             roster_invite_blob: None,
+            role_cert: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1228,6 +1229,7 @@ mod node_helper_tests {
             member_block: None,
             group_meta_frag: None,
             roster_invite_blob: None,
+            role_cert: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1282,6 +1284,7 @@ mod node_helper_tests {
             member_block: None,
             group_meta_frag: None,
             roster_invite_blob: None,
+            role_cert: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -5225,5 +5228,410 @@ mod roster_invite_send_gates {
             "a path miss must be remembered for the establish resume",
         );
         assert!(!out.frames.is_empty(), "a path request must be broadcast");
+    }
+}
+
+/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: the owner's node delivers an
+/// admin's role certificate (`min:role_cert`), and the admin's node stores
+/// it through the production receive path.
+///
+/// The owner's side runs the production command arm (`handle_command`) over
+/// a transport that keeps every frame. The admin's side takes the frames
+/// addressed to him through `handle_incoming_data` and
+/// `handle_incoming_group_meta`, reassembling fragments on the way, as
+/// `node_loop` does. What the scenes measure is the admin's right to invite
+/// (`register_pending_invite`): it is refused until his certificate is
+/// stored. Each scene first asserts that the arm it measures ran (the owner's
+/// command changed his registry, or the admin's receive path decoded the
+/// frame), so a refusal reads as "no certificate", not as "nothing ran".
+#[cfg(test)]
+mod role_cert_delivery {
+    use super::queue_rebuild_refuses_multi_file::minimal_state;
+    use super::*;
+    use crate::clock::Clock;
+    use crate::group_session::{GroupRegistry, HandleKpRespOut};
+    use crate::roles::Role;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_packet::DataPacket;
+    use min_path::{PathEntry, PathTable};
+    use min_transport::{Transport, TransportAddr, TransportEvent};
+    use std::sync::{Arc, Mutex};
+
+    const T0: i64 = 1_000;
+    /// Role changes applied straight to registries carry this timestamp; the
+    /// command arms sign with the real clock, which is always later.
+    const EARLY_TS: f64 = 100.0;
+    const NEWCOMER: [u8; ADDRESS_LEN] = [0x44; ADDRESS_LEN];
+
+    struct CaptureTransport {
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+    impl Transport for CaptureTransport {
+        async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+            self.sent.lock().unwrap().push(bytes);
+            1
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, bytes: Vec<u8>) -> usize {
+            self.sent.lock().unwrap().push(bytes);
+            1
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    fn capture() -> (CaptureTransport, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = CaptureTransport {
+            sent: Arc::clone(&sent),
+        };
+        (transport, sent)
+    }
+
+    struct Peer {
+        id: PrivateIdentity,
+        dest: [u8; ADDRESS_LEN],
+        reg: GroupRegistry,
+        store: min_store::Store,
+        path: PathTable,
+    }
+
+    /// The two addresses a received packet names its sender by.
+    type Actor = ([u8; ADDRESS_LEN], [u8; ADDRESS_LEN]);
+
+    impl Peer {
+        fn new() -> Self {
+            let id = PrivateIdentity::generate();
+            let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"])
+                .unwrap()
+                .hash;
+            Self {
+                id,
+                dest,
+                reg: GroupRegistry::new(),
+                store: min_store::Store::open_in_memory().unwrap(),
+                path: PathTable::new(),
+            }
+        }
+
+        fn actor(&self) -> Actor {
+            (self.dest, self.id.public().hash())
+        }
+
+        /// A path to `other`, with the PQ-bound identity an announce gives.
+        fn knows(&mut self, other: &Peer) {
+            let public_identity = other.id.public();
+            assert!(public_identity.is_pq_bound(), "scene: a PQ-bound peer");
+            self.path.seed(
+                other.dest,
+                PathEntry {
+                    public_identity,
+                    hops: 1,
+                    transport_id: None,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+        }
+
+        fn appoint_admin(&mut self, gid: &[u8], actor: Actor, target: [u8; ADDRESS_LEN], ts: f64) {
+            self.reg
+                .apply_role_change(
+                    gid,
+                    &actor.0,
+                    &actor.1,
+                    &target,
+                    Role::Admin.to_u8(),
+                    ts,
+                    &mut self.store,
+                )
+                .expect("the appointment is authorized");
+        }
+
+        fn may_invite(&mut self, gid: &[u8]) -> bool {
+            self.reg
+                .register_pending_invite(&self.id, gid, NEWCOMER, T0)
+                .is_ok()
+        }
+
+        /// Run one production command arm on this node and return the frames
+        /// it put on the wire. Registry, store and path table move into the
+        /// loop state for the call and back out after it.
+        async fn run(&mut self, command: NodeCommand) -> Vec<Vec<u8>> {
+            let my_lxmf =
+                Destination::single_input(&self.id.public(), "lxmf", &["delivery"]).unwrap();
+            let mut state = minimal_state(self.dest);
+            std::mem::swap(&mut state.group_registry, &mut self.reg);
+            std::mem::swap(&mut state.store, &mut self.store);
+            std::mem::swap(&mut state.path_table, &mut self.path);
+            let (transport, sent) = capture();
+            handle_command(
+                Clock::real(),
+                command,
+                &self.id,
+                &my_lxmf,
+                &transport,
+                &None,
+                &PathfinderConfig::default(),
+                &mut state,
+            )
+            .await;
+            std::mem::swap(&mut state.group_registry, &mut self.reg);
+            std::mem::swap(&mut state.store, &mut self.store);
+            std::mem::swap(&mut state.path_table, &mut self.path);
+            let frames = sent.lock().unwrap().clone();
+            frames
+        }
+
+        /// Hand every frame addressed to this node to its production receive
+        /// path.
+        async fn receive(&mut self, frames: &[Vec<u8>]) -> Received {
+            let (tx, mut rx) = mpsc::channel::<NodeEvent>(64);
+            let sink = Some(EventSink::test(tx));
+            let (transport, _) = capture();
+            let mut nonces = crate::nonce_cache::NonceTracker::new();
+            let mut blocked = HashMap::new();
+            let mut decoded = 0;
+            for frame in frames {
+                let Ok(data) = DataPacket::from_bytes(frame) else {
+                    continue;
+                };
+                if data.target.as_single() != Some(&self.dest) {
+                    continue;
+                }
+                let outcome = crate::handlers::handle_incoming_data(
+                    Clock::real(),
+                    &data,
+                    &self.id,
+                    &self.dest,
+                    None,
+                    &self.path,
+                    None,
+                    true,
+                    &crate::handlers::no_stamp_gate(),
+                    &mut nonces,
+                );
+                let Some(lxmf) = outcome.lxmf else {
+                    continue;
+                };
+                decoded += 1;
+                handle_incoming_group_meta(
+                    Clock::real(),
+                    &sink,
+                    &mut self.store,
+                    &self.id,
+                    &transport,
+                    &self.path,
+                    &mut self.reg,
+                    &lxmf,
+                    &mut blocked,
+                )
+                .await;
+            }
+            drop(sink);
+            let mut events = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                events.push(event);
+            }
+            Received { decoded, events }
+        }
+    }
+
+    /// What a node's receive path made of a batch of frames.
+    #[derive(Debug)]
+    struct Received {
+        /// Frames addressed to the node that decoded to an LXMF message.
+        decoded: usize,
+        events: Vec<NodeEvent>,
+    }
+
+    fn kp_round(owner: &mut Peer, newcomer: &mut Peer) -> HandleKpRespOut {
+        let kp = newcomer
+            .reg
+            .handle_kp_request(&newcomer.id, owner.dest, T0)
+            .expect("kp_req");
+        owner
+            .reg
+            .handle_kp_response(newcomer.dest, &kp, &mut owner.store)
+            .expect("kp_resp")
+            .expect("pending invite matched")
+    }
+
+    fn join(newcomer: &mut Peer, out: &HandleKpRespOut) {
+        newcomer
+            .reg
+            .handle_welcome(&newcomer.id, &out.welcome_bytes, None, &mut newcomer.store)
+            .expect("newcomer joins");
+    }
+
+    /// Alice owns the group, Bob and Carol joined by her Welcomes, and every
+    /// node knows a path to every other.
+    fn group() -> (Peer, Peer, Peer, Vec<u8>) {
+        let mut alice = Peer::new();
+        let mut bob = Peer::new();
+        let mut carol = Peer::new();
+        let gid = alice
+            .reg
+            .create_group(&alice.id, &[bob.dest, carol.dest], &mut alice.store, T0)
+            .expect("create_group");
+        let add_bob = kp_round(&mut alice, &mut bob);
+        join(&mut bob, &add_bob);
+        let add_carol = kp_round(&mut alice, &mut carol);
+        let (alice_dest, alice_identity) = alice.actor();
+        bob.reg
+            .apply_commit_for_group(
+                &bob.id,
+                &add_carol.commit_bytes,
+                &alice_dest,
+                &alice_identity,
+                &mut bob.store,
+            )
+            .expect("apply_commit_for_group")
+            .expect("bob applies add-carol");
+        join(&mut carol, &add_carol);
+        alice.knows(&bob);
+        alice.knows(&carol);
+        bob.knows(&alice);
+        bob.knows(&carol);
+        carol.knows(&alice);
+        carol.knows(&bob);
+        (alice, bob, carol, gid)
+    }
+
+    /// Bob is Alice's admin; Bob appointed Carol, so on Alice's node Carol
+    /// waits for the owner's confirmation (decision U2).
+    fn carol_waits() -> (Peer, Peer, Peer, Vec<u8>) {
+        let (mut alice, mut bob, mut carol, gid) = group();
+        let by_alice = alice.actor();
+        let by_bob = bob.actor();
+        let bob_dest = bob.dest;
+        for peer in [&mut alice, &mut bob, &mut carol] {
+            peer.appoint_admin(&gid, by_alice, bob_dest, EARLY_TS);
+        }
+        let carol_dest = carol.dest;
+        for peer in [&mut alice, &mut carol] {
+            peer.appoint_admin(&gid, by_bob, carol_dest, EARLY_TS + 1.0);
+        }
+        assert_eq!(
+            alice.reg.pending_admin_certs(&gid),
+            vec![carol.dest],
+            "scene: Carol waits for Alice's confirmation"
+        );
+        assert!(!carol.may_invite(&gid), "scene: Carol holds no certificate");
+        (alice, bob, carol, gid)
+    }
+
+    #[tokio::test]
+    async fn the_owners_promotion_delivers_the_certificate_the_admin_invites_with() {
+        let (mut alice, mut bob, _carol, gid) = group();
+        let frames = alice
+            .run(NodeCommand::ChangeGroupRole {
+                group_id: gid.clone(),
+                target_dest_hash: bob.dest,
+                new_role: Role::Admin.to_u8(),
+            })
+            .await;
+        let received = bob.receive(&frames).await;
+        assert_eq!(
+            bob.reg.role_of(&gid, &bob.dest),
+            Some(Role::Admin),
+            "proof of execution: Bob's dispatcher took the owner's frames: {received:?}"
+        );
+        assert!(
+            bob.may_invite(&gid),
+            "Bob invites with the certificate the owner's node delivered: {received:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_owners_confirmation_delivers_the_certificate_of_an_admin_appointed_by_an_admin() {
+        let (mut alice, _bob, mut carol, gid) = carol_waits();
+        let frames = alice
+            .run(NodeCommand::ConfirmGroupAdminCert {
+                group_id: gid.clone(),
+                subject_dest_hash: carol.dest,
+            })
+            .await;
+        assert!(
+            alice.reg.pending_admin_certs(&gid).is_empty(),
+            "proof of execution: the owner's node confirmed Carol"
+        );
+        let received = carol.receive(&frames).await;
+        assert!(
+            carol.may_invite(&gid),
+            "Carol invites with the certificate the owner's confirmation delivered: {received:?}"
+        );
+    }
+
+    /// The owner appointing a waiting admin himself is his confirmation: the
+    /// wait is withdrawn, so the certificate must go out with it, or Carol
+    /// would be left neither waiting nor certified.
+    #[tokio::test]
+    async fn the_owners_own_appointment_of_a_waiting_admin_certifies_him() {
+        let (mut alice, _bob, mut carol, gid) = carol_waits();
+        let frames = alice
+            .run(NodeCommand::ChangeGroupRole {
+                group_id: gid.clone(),
+                target_dest_hash: carol.dest,
+                new_role: Role::Admin.to_u8(),
+            })
+            .await;
+        assert!(
+            alice.reg.pending_admin_certs(&gid).is_empty(),
+            "proof of execution: the owner's appointment withdrew the wait"
+        );
+        // Carol is already Admin on Alice's node, so the appointment is a
+        // same-role timestamp bump: no role change goes out, only the
+        // certificate can.
+        let received = carol.receive(&frames).await;
+        assert!(
+            carol.may_invite(&gid),
+            "Carol invites with the certificate the owner's appointment delivered: {received:?}"
+        );
+    }
+
+    /// Delivery order is not guaranteed: when the certificate lands before
+    /// the `min:role_change`, the latter is a no-op by LWW order, so the
+    /// certificate is the only place the admin's UI can learn his new role.
+    #[tokio::test]
+    async fn a_certificate_that_outruns_the_role_change_tells_the_ui_the_new_role() {
+        let (mut alice, mut bob, _carol, gid) = group();
+        let by_alice = alice.actor();
+        alice.appoint_admin(&gid, by_alice, bob.dest, EARLY_TS);
+        let cert = alice
+            .reg
+            .issue_role_cert(&gid, bob.dest)
+            .expect("the owner certifies his admin");
+        let raw = min_lxmf::build_role_cert(&alice.id, bob.dest, EARLY_TS, &gid, &cert);
+        let (frame, _) =
+            crate::sender::build_datapacket_from_raw_lxmf(&bob.id.public(), bob.dest, &raw)
+                .expect("frame");
+        assert_eq!(
+            bob.reg.role_of(&gid, &bob.dest),
+            Some(Role::Member),
+            "scene: Bob has not heard of his promotion"
+        );
+
+        let received = bob.receive(&[frame]).await;
+
+        assert_eq!(received.decoded, 1, "proof of execution: the frame decoded");
+        let told = received.events.iter().any(|event| {
+            matches!(
+                event,
+                NodeEvent::GroupRoleChanged { group_id, target_dest_hash, new_role }
+                    if *group_id == gid
+                        && *target_dest_hash == bob.dest
+                        && *new_role == Role::Admin.to_u8()
+            )
+        });
+        assert!(
+            told,
+            "the UI learns Bob's role from his certificate: {received:?}"
+        );
+        assert!(bob.may_invite(&gid), "and Bob invites with it");
     }
 }

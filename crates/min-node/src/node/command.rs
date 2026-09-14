@@ -2546,6 +2546,23 @@ pub(super) async fn handle_command<T: Transport>(
                 }
             }
         }
+        NodeCommand::ConfirmGroupAdminCert {
+            group_id,
+            subject_dest_hash,
+        } => {
+            if let Err(reason) = state.group_registry.confirm_admin_cert(
+                &group_id,
+                subject_dest_hash,
+                &mut state.store,
+            ) {
+                warn!(
+                    group = %hex::encode(&group_id),
+                    subject = %hex::encode(subject_dest_hash),
+                    reason = ?reason,
+                    "M2: ConfirmGroupAdminCert refused",
+                );
+            }
+        }
         NodeCommand::RequestGroupRoles { group_id, dests } => {
             // GROUP-ROLES S7: snapshot ролей для UI-гидрации. `role_of`
             // авторитетен (persisted RoleTable, переживает рестарт). Unknown

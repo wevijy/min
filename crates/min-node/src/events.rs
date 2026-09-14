@@ -973,6 +973,15 @@ pub enum NodeCommand {
         target_dest_hash: [u8; ADDRESS_LEN],
         new_role: u8,
     },
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2, decision U2: the group
+    /// owner confirms an admin appointed by another admin. The owner's node
+    /// signs that admin's role certificate, withdraws the wait and delivers
+    /// the certificate to him (`min:role_cert`). Refused with a warning on any
+    /// node but the owner's and for a subject who does not wait.
+    ConfirmGroupAdminCert {
+        group_id: Vec<u8>,
+        subject_dest_hash: [u8; ADDRESS_LEN],
+    },
     /// GROUP-ROLES S7: запрос снимка ролей членов группы для UI-гидрации.
     /// node_loop читает `role_of` для каждого `dests`-элемента + `openness_of`
     /// и эмитит [`NodeEvent::GroupRolesSnapshot`]. Command→event (без oneshot:
@@ -1264,6 +1273,12 @@ pub struct LxmfOutcome {
     /// can silently plant a roster on us. SEC-5 strip: unverified ⇒ `None`
     /// (mirror `min:qr_invite`).
     pub roster_invite_blob: Option<Vec<u8>>,
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: `Some` ⇒ the group owner's
+    /// node delivered an admin's role certificate (`min:role_cert`). The
+    /// certificate authenticates itself: the receive handler stores it only if
+    /// it verifies under the group's owner binding for our own leaf key.
+    /// SEC-5 strip: unverified ⇒ `None` all the same.
+    pub role_cert: Option<min_lxmf::RoleCertRef>,
     /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
     /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
     /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
@@ -1341,6 +1356,7 @@ impl LxmfOutcome {
                 member_block: lxmf.member_block,
                 group_meta_frag: lxmf.group_meta_frag,
                 roster_invite_blob: lxmf.roster_invite_blob,
+                role_cert: None,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,
@@ -1385,6 +1401,7 @@ impl LxmfOutcome {
                 member_block: None,
                 group_meta_frag: None,
                 roster_invite_blob: None,
+                role_cert: None,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,

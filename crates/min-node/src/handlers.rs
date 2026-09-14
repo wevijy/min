@@ -3026,6 +3026,62 @@ mod channel_post_tests {
             min_lxmf::MAX_ROSTER_INVITE_BYTES,
         );
     }
+
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: the owner's node delivers an
+    /// admin's role certificate as an empty-body meta message. It must not land
+    /// in the 1-1 history as an empty bubble. Proof of execution: the outcome
+    /// still carries the certificate, so it is kept for the group dispatcher
+    /// and only the inbox was skipped.
+    #[test]
+    fn role_cert_not_inserted_into_inbox() {
+        let alice = PrivateIdentity::generate(); // the group owner
+        let bob = PrivateIdentity::generate(); // the admin
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+        let cert = [0x4Eu8; min_lxmf::ROLE_CERT_LEN];
+        let raw = min_lxmf::build_role_cert(&alice, bob_lxmf.hash, 1_750_000_000.5, b"gid", &cert);
+
+        let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
+            .expect("parsed");
+        assert!(out.verified, "scene: the owner is verified");
+        let kept = out
+            .role_cert
+            .as_ref()
+            .expect("the certificate is kept for consume");
+        assert_eq!(kept.cert, cert);
+        assert_eq!(
+            store.inbox_list(10).unwrap().len(),
+            0,
+            "a certificate meta message must not create an inbox row",
+        );
+    }
+
+    /// SEC-5: a certificate field from a sender whose signature does not verify
+    /// is stripped before it can reach the dispatcher. The control arm is the
+    /// test above: the same wire from a correctly-bound sender keeps it.
+    #[test]
+    fn role_cert_is_stripped_for_unverified_sender() {
+        let alice = PrivateIdentity::generate();
+        let impostor = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), impostor.public());
+        let cert = [0x4Eu8; min_lxmf::ROLE_CERT_LEN];
+        let raw = min_lxmf::build_role_cert(&alice, bob_lxmf.hash, 1_750_000_000.5, b"gid", &cert);
+
+        let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
+            .expect("parsed");
+        assert!(!out.verified, "scene: signature must not verify");
+        assert!(!out.needs_bundle, "scene: must not take the A5 hold branch");
+        assert!(
+            out.role_cert.is_none(),
+            "SEC-5: unverified sender's certificate field must be stripped",
+        );
+    }
 }
 
 #[cfg(test)]
