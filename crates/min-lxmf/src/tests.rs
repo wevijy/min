@@ -2878,3 +2878,142 @@ fn no_group_meta_frag_key_byte_identical_to_pre_fragmentation() {
         );
     }
 }
+
+// ===== GROUP-BURST-ANCHOR-FROM-RATCHET-TREE M2: min:role_cert =====
+
+/// A certificate-shaped byte string: the codec treats it as opaque, so any
+/// `ROLE_CERT_LEN` bytes stand in for an owner-signed certificate.
+fn sample_cert(fill: u8) -> [u8; ROLE_CERT_LEN] {
+    [fill; ROLE_CERT_LEN]
+}
+
+/// The fields map `{0xFD: {"min:role_cert": [gid, cert]}}` with raw parts,
+/// for decode arms that break one part the encoder would never write.
+fn role_cert_fields(gid: &[u8], cert: &[u8]) -> Vec<u8> {
+    let mut f = Vec::new();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_str(&mut f, "min:role_cert").unwrap();
+    rmp::encode::write_array_len(&mut f, 2).unwrap();
+    rmp::encode::write_bin(&mut f, gid).unwrap();
+    rmp::encode::write_bin(&mut f, cert).unwrap();
+    f
+}
+
+#[test]
+fn build_role_cert_roundtrip_and_signed() {
+    let alice = PrivateIdentity::generate(); // the group owner
+    let dest = [5u8; DESTINATION_LEN]; // the admin the certificate is for
+    let gid = b"sample-mls-group-id-bytes".to_vec();
+    let cert = sample_cert(0x4E);
+    let w = build_role_cert(&alice, dest, 7.0, &gid, &cert);
+    let m = parse(&w).expect("parse");
+    let rc = m.role_cert.clone().expect("role_cert parsed");
+    assert_eq!(rc.group_id, gid);
+    assert_eq!(rc.cert, cert);
+    assert!(m.title.is_empty() && m.content.is_empty());
+    assert!(
+        m.role_change.is_none() && m.member_block.is_none(),
+        "role_cert is not mistaken for another group key"
+    );
+    verify(&m, &alice.public(), &w).expect("signature verifies");
+}
+
+#[test]
+fn role_cert_golden_bytes() {
+    // Golden: the exact meta fragment. Pins the fixstr key, array(2), and the
+    // certificate as bin8 of exactly ROLE_CERT_LEN bytes. Literal, non-circular.
+    let alice = PrivateIdentity::generate();
+    let dest = [5u8; DESTINATION_LEN];
+    let cert = sample_cert(0xAB);
+    let w = build_role_cert(&alice, dest, 1.0, b"gid8", &cert);
+    // "min:role_cert" is 13 characters => fixstr 0xAD (0xA0 | 13).
+    let mut expected = vec![
+        0xAD, b'm', b'i', b'n', b':', b'r', b'o', b'l', b'e', b'_', b'c', b'e', b'r', b't',
+        0x92, // array len 2
+        0xC4, 0x04, b'g', b'i', b'd', b'8', // bin8(4) group_id
+        0xC4, 0x6A, // bin8(106) certificate
+    ];
+    assert_eq!(
+        ROLE_CERT_LEN, 0x6A,
+        "the golden pins a 106-byte certificate"
+    );
+    expected.extend_from_slice(&cert);
+    assert!(
+        w.windows(expected.len()).any(|s| s == expected.as_slice()),
+        "role_cert meta fragment must match the golden bytes"
+    );
+}
+
+#[test]
+fn build_role_cert_wrong_length_dropped_at_encode() {
+    let alice = PrivateIdentity::generate();
+    let dest = [5u8; DESTINATION_LEN];
+    for len in [ROLE_CERT_LEN - 1, ROLE_CERT_LEN + 1] {
+        let w = build_role_cert(&alice, dest, 1.0, b"gid", &vec![1u8; len]);
+        let m = parse(&w).expect("parse");
+        assert!(
+            m.role_cert.is_none(),
+            "{len}-byte certificate => not written"
+        );
+        assert!(
+            !w.windows(13).any(|s| s == b"min:role_cert"),
+            "{len}-byte certificate => no key on the wire"
+        );
+    }
+}
+
+#[test]
+fn build_role_cert_empty_or_oversize_gid_dropped_at_encode() {
+    let alice = PrivateIdentity::generate();
+    let dest = [5u8; DESTINATION_LEN];
+    let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
+    for (label, gid) in [("empty", &[][..]), ("oversize", &huge[..])] {
+        let w = build_role_cert(&alice, dest, 1.0, gid, &sample_cert(1));
+        let m = parse(&w).expect("parse");
+        assert!(m.role_cert.is_none(), "{label} group_id => not written");
+        assert!(
+            !w.windows(13).any(|s| s == b"min:role_cert"),
+            "{label} group_id => no key on the wire"
+        );
+    }
+}
+
+#[test]
+fn role_cert_wrong_length_dropped_at_decode() {
+    // Adversarial: a sender that ignored the exact length.
+    for len in [ROLE_CERT_LEN - 1, ROLE_CERT_LEN + 1] {
+        let wire = wire_with_fields(b"", &role_cert_fields(b"gid", &vec![1u8; len]));
+        let m = parse(&wire).expect("parse does not fail");
+        assert!(m.role_cert.is_none(), "{len}-byte certificate => None");
+    }
+    // Control: the same frame with the exact length decodes.
+    let wire = wire_with_fields(b"", &role_cert_fields(b"gid", &sample_cert(1)));
+    assert!(parse(&wire).expect("parse").role_cert.is_some());
+}
+
+#[test]
+fn role_cert_oversize_gid_dropped_at_decode() {
+    let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
+    let wire = wire_with_fields(b"", &role_cert_fields(&huge, &sample_cert(1)));
+    let m = parse(&wire).expect("parse does not fail");
+    assert!(m.role_cert.is_none());
+}
+
+#[test]
+fn no_role_cert_key_byte_identical() {
+    // Regression: the key is written only when set; other builders stay
+    // byte-identical and carry no min:role_cert.
+    let alice = PrivateIdentity::generate();
+    let dest = [3u8; DESTINATION_LEN];
+    let plain = build(&alice, dest, 1.0, b"hi");
+    let role = build_role_change(&alice, dest, 1.0, b"gid", &[1u8; DESTINATION_LEN], 1);
+    let block = build_member_block(&alice, dest, 1.0, b"gid", &[1u8; DESTINATION_LEN], true);
+    for w in [&plain, &role, &block] {
+        assert!(
+            !w.windows(13).any(|s| s == b"min:role_cert"),
+            "the wire must not carry min:role_cert"
+        );
+    }
+}

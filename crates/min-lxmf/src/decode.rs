@@ -48,6 +48,9 @@ pub(crate) struct MinFields {
     /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: invite blob pushed by a roster
     /// owner (`min:rost_inv`).
     pub(crate) roster_invite_blob: Option<Vec<u8>>,
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: an admin's role certificate
+    /// delivered by the group owner's node (`min:role_cert`).
+    pub(crate) role_cert: Option<RoleCertRef>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).

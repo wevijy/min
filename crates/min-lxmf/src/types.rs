@@ -235,6 +235,21 @@ pub struct LxmfMessage {
     /// receive handler); stripped for unverified senders in `from_parsed`.
     /// `None` for ordinary, non-Min and malformed messages.
     pub roster_invite_blob: Option<Vec<u8>>,
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: `Some(RoleCertRef)` ⇒ the
+    /// group owner's node delivered an admin's role certificate
+    /// (`min:role_cert`). Empty content/title. Opaque here; min-node verifies
+    /// it for its own leaf key. Stripped for unverified senders in
+    /// `from_parsed`. `None` for ordinary, non-Min and malformed messages.
+    pub role_cert: Option<RoleCertRef>,
+}
+
+/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: the pair `(group_id, cert)` from
+/// `fields[0xFD]["min:role_cert"]`. Caps by construction: `group_id` non-empty
+/// and at most [`MAX_GROUP_ID_BYTES`], `cert` exactly [`ROLE_CERT_LEN`] bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoleCertRef {
+    pub group_id: Vec<u8>,
+    pub cert: [u8; ROLE_CERT_LEN],
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: один фрагмент нарезки из

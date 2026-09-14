@@ -767,6 +767,27 @@ pub fn build_member_block(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: the group owner's node delivers
+/// an admin's role certificate to that admin.
+/// `fields[0xFD]={"min:role_cert": [group_id, cert]}`; title and content are
+/// empty. A certificate that is not exactly [`ROLE_CERT_LEN`] bytes, or an
+/// empty or oversize group id, is silently not written (a sender bug), the
+/// same way the other group meta builders drop malformed input.
+pub fn build_role_cert(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    group_id: &[u8],
+    cert: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        role_cert: Some((group_id, cert)),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// GROUP-FS F10 S4: invite-acceptance — scanner шлёт inviter'у 32-байт token
 /// из `min://invite` QR-кода. `fields[0xFD]={"min:qr_invite": <token>}`.
 /// Title/content пустые. Длина токена ≠ [`QR_INVITE_TOKEN_LEN`] ⇒ молча НЕ

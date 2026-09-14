@@ -438,3 +438,8 @@ pub(crate) const MIN_ROST_INVITE_KEY: &str = "min:rost_inv";
 /// (`min_store::roster_invite`); rounded up for headroom. min-node guards the
 /// pair with a longest-name invite that must survive build and parse.
 pub const MAX_ROSTER_INVITE_BYTES: u64 = 2560;
+
+/// Length of a role certificate carried by `min:role_cert`. The format lives
+/// in `min_ratchet::role_cert`, which min-lxmf does not depend on; min-node
+/// ties the two lengths with a compile-time assert.
+pub const ROLE_CERT_LEN: usize = 106;

@@ -70,6 +70,9 @@ pub(crate) struct EncodePayloadArgs<'a> {
     /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: invite blob (`MRI1`) a roster
     /// owner pushes to a known contact instead of a QR code or share link.
     pub(crate) roster_invite_blob: Option<&'a [u8]>,
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: `(group_id, cert)` — an
+    /// admin's role certificate the group owner's node delivers to that admin.
+    pub(crate) role_cert: Option<(&'a [u8], &'a [u8])>,
 }
 
 /// Значение мета-ключа `fields[0xFD]` в стадированном виде.
@@ -145,8 +148,10 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         delivery_ack,
         group_meta_frag,
         roster_invite_blob,
+        role_cert,
         pad_len,
     } = args;
+    let _ = role_cert;
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 4).expect("write_array_len");
     rmp::encode::write_f64(&mut buf, timestamp).expect("write_f64");
