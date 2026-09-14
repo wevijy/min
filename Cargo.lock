@@ -1634,6 +1634,7 @@ version = "0.0.15"
 dependencies = [
  "anyhow",
  "hex",
+ "min-channel",
  "min-crypto",
  "min-identity",
  "min-lxmf",
