@@ -277,6 +277,10 @@ struct SyncTally {
     node_announces: usize,
     /// LINKIDENTIFY transmissions over the whole run (second instrument).
     identify_tx: u64,
+    /// PathRequest transmissions over the whole run. In this scene only A
+    /// sends one: C is not a relay, and no other node has a propagation node
+    /// configured, so this counts A's start-of-session path requests.
+    path_request_tx: u64,
 }
 
 /// `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`: run the propagation scene for
@@ -362,6 +366,12 @@ fn tally_client_syncs(
             .get(&min_sim::PktCtx::LinkIdentify)
             .copied()
             .unwrap_or(0);
+        tally.path_request_tx = report
+            .transport
+            .tx_by_ctx
+            .get(&min_sim::PktCtx::PathRequest)
+            .copied()
+            .unwrap_or(0);
         tally
     })
 }
@@ -402,6 +412,9 @@ fn autosync_runs_once_while_the_node_keeps_announcing() {
 /// - before the fix: many syncs, one per announce on both sides of the outage;
 /// - after: exactly two syncs (start + path reappearance), both completed, and
 ///   exactly one `NoNode` from the probe.
+///
+/// `PKT-F10d-G1-AUTOSYNC`: C's return connects A to it a second time, and that
+/// reconnect must not repeat A's start-of-session path request to the node.
 #[test]
 fn autosync_runs_again_only_after_the_path_to_the_node_was_lost() {
     use min_node::config::PATH_GC_INTERVAL_SECS;
@@ -449,5 +462,9 @@ fn autosync_runs_again_only_after_the_path_to_the_node_was_lost() {
         (tally.linking, tally.completed, tally.failed),
         (2, 2, 0),
         "expected one sync at start and one when the path reappeared: {tally:?}"
+    );
+    assert_eq!(
+        tally.path_request_tx, 1,
+        "one path request to the node per start, not one per reconnect: {tally:?}"
     );
 }

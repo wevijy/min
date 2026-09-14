@@ -65,7 +65,7 @@ use event_sink::emit;
 pub use event_sink::EventSink;
 pub use metrics::{Metrics, MetricsSnapshot};
 use recv::{on_path_request, on_proof};
-use recv_announce::on_announce;
+use recv_announce::{on_announce, request_node_path_at_start};
 use recv_data::{on_link_data, on_nonlink_data, on_ratchet_data};
 use recv_link::{on_link_request, on_preauth_fragment};
 use recv_link_proof::on_link_proof;
@@ -3486,6 +3486,9 @@ struct NodeLoopState {
     profile_status: String,
     announce_app_data: Vec<u8>,
     delivery_kick: bool,
+    /// The start-of-session path request to our propagation node was sent
+    /// (`recv_announce::request_node_path_at_start`).
+    node_path_requested: bool,
 }
 
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
@@ -4082,6 +4085,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         profile_status,
         announce_app_data,
         delivery_kick,
+        node_path_requested: false,
     };
 
     drain_awaiting_transport_at_startup(
@@ -4268,6 +4272,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 TransportEvent::PeerConnected(addr) => {
                     info!(?addr, "peer connected");
                     emit(&events_tx, NodeEvent::PeerConnected { addr });
+                    request_node_path_at_start(&config, &transport, &mut state).await;
                 }
                 TransportEvent::PeerDisconnected(addr) => {
                     info!(?addr, "peer disconnected");

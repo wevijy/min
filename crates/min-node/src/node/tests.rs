@@ -133,6 +133,7 @@ mod queue1_blocked_send_drops {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         }
     }
 
@@ -686,6 +687,7 @@ mod node_helper_tests {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         }
     }
 
@@ -3952,6 +3954,7 @@ mod delivery_tick_establish_tests {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         }
     }
 
@@ -4571,6 +4574,7 @@ mod queue_rebuild_refuses_multi_file {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         }
     }
 

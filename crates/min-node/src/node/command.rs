@@ -3224,6 +3224,7 @@ mod role_change_fanout_retry_tests {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         };
 
         handle_command(
