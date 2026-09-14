@@ -1520,7 +1520,7 @@ checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
 
 [[package]]
 name = "min-channel"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "bzip2",
  "hex",
@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "min-cli"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "clap",
@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "min-crypto"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "aes",
  "argon2",
@@ -1576,7 +1576,7 @@ dependencies = [
 
 [[package]]
 name = "min-ffi"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "hex",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "min-identity"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "bip39",
  "ed25519-dalek",
@@ -1618,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "min-lxmf"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "hex",
  "min-identity",
@@ -1630,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "min-node"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "hex",
@@ -1659,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "min-packet"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "min-path"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "min-identity",
  "min-packet",
@@ -1681,7 +1681,7 @@ dependencies = [
 
 [[package]]
 name = "min-ratchet"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "getrandom 0.3.4",
  "hkdf",
@@ -1703,7 +1703,7 @@ dependencies = [
 
 [[package]]
 name = "min-resource"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "hex",
  "min-crypto",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "min-sim"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "hex",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "min-store"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "hex",
  "min-crypto",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "min-transport"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "bytes",
  "hex",
