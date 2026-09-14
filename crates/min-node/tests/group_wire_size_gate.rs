@@ -44,6 +44,7 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::group_session::GroupRegistry;
+use min_node::roles::Role;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
 use min_transport::{connect_persistent, serve};
@@ -440,5 +441,98 @@ fn welcome_and_commit_headroom_is_measured() {
         "Welcome {welcome_len} Б внезапно влез в ENCRYPTED_MDU {} — пересчитай \
          посылку задачи",
         min_packet::mtu::ENCRYPTED_MDU
+    );
+}
+
+/// M2: the admin role certificate is the one piece of group meta that DOES
+/// ride a single packet — measured, not assumed.
+///
+/// The counterfactual arm that drops `role_cert` from
+/// `is_segmentable_group_meta` (WD) stayed green in `cargo test -p min-node
+/// --lib`, and that scope cannot explain why: its capture transport swallows
+/// a frame of any size, so `ensure_relayable` — the only gate that opens the
+/// branch where the class list is consulted — never fails there. This is the
+/// instrument that can, measuring the same three steps `send_opportunistic`
+/// measures: signed LXMF -> `min_crypto::encrypt` -> `DataPacket::to_bytes()`.
+///
+/// The answer is 371 B against a 475 B budget, so the entry is not today's
+/// delivery path for a certificate. It stays anyway, and this test says with
+/// how much room: the list is a MIRROR of the fields
+/// `dispatch_group_meta_fields` reads, and a field missing from it is a field
+/// that silently would not be segmented once it grows. The headroom is thin
+/// enough to be worth a guard — `MAX_GROUP_ID_BYTES` alone is 64 B against a
+/// 16-byte group id here.
+#[test]
+fn role_cert_message_rides_one_packet_with_a_measured_headroom() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let mut store = min_store::Store::open_in_memory().unwrap();
+    let mut bob_store = min_store::Store::open_in_memory().unwrap();
+    let mut reg = GroupRegistry::new();
+    let mut bob_reg = GroupRegistry::new();
+    let dest = |id: &PrivateIdentity| {
+        Destination::single_input(&id.public(), "lxmf", &["delivery"])
+            .expect("single_input")
+            .hash
+    };
+    let owner_dest = dest(&alice);
+    let bob_dest = dest(&bob);
+    let gid = reg
+        .create_group(&alice, &[bob_dest], &mut store, 1_000)
+        .expect("create_group");
+    // The certificate binds the subject's MLS leaf key, so the scene needs a
+    // real join and not a name on the roster.
+    let kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .expect("kp_req");
+    let out = reg
+        .handle_kp_response(bob_dest, &kp, &mut store)
+        .expect("kp_resp")
+        .expect("Some(HandleKpRespOut)");
+    bob_reg
+        .handle_welcome(
+            &bob,
+            &out.welcome_bytes,
+            Some(alice.public().hash()),
+            &mut bob_store,
+        )
+        .expect("Bob joins");
+    reg.apply_role_change(
+        &gid,
+        &owner_dest,
+        &owner_dest,
+        &bob_dest,
+        Role::Admin.to_u8(),
+        10.0,
+        &mut store,
+    )
+    .expect("promotion by the owner")
+    .expect("the role changed");
+    let cert = reg
+        .issue_role_cert(&gid, bob_dest)
+        .expect("the owner certifies his admin");
+
+    let signed = min_lxmf::build_role_cert(&alice, bob_dest, 1_700_000_000.0, &gid, &cert);
+    let envelope = min_crypto::encrypt(&bob.public(), &signed);
+    let wire_len = min_packet::DataPacket::new(bob_dest, envelope, min_packet::CONTEXT_NONE)
+        .to_bytes()
+        .len();
+
+    let budget = min_packet::mtu::ORIGINATOR_WIRE_MAX;
+    assert_eq!(
+        (gid.len(), cert.len()),
+        (16, min_lxmf::ROLE_CERT_LEN),
+        "the measurement below is about THIS shape of certificate message"
+    );
+    assert_eq!(
+        wire_len, 371,
+        "the certificate message on the wire moved (budget {budget} B); re-read what it means for \
+         `is_segmentable_group_meta` instead of bumping the number"
+    );
+    assert!(
+        wire_len <= budget,
+        "a certificate no longer fits one packet ({wire_len} B against {budget} B) — from here the \
+         `role_cert` entry in `is_segmentable_group_meta` is the delivery path, and the counterfactual \
+         arm that removes it must go red"
     );
 }
