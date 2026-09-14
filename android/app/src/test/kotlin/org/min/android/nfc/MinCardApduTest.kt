@@ -13,15 +13,15 @@ import org.junit.Test
  * проверяема БЕЗ второго аппарата — peer-to-peer NFC эмулятор не
  * воспроизводит, а разбор кадров от железа не зависит.
  *
- * Размер реальной визитки взят не с потолка: 7017 Б фикс
+ * Размер реальной визитки взят не с потолка: 7058 Б фикс
  * (`INTRO_CARD_FIXED_LEN` = magic 1 + ver 1 + адрес 24 + core 64 + часть А
- * 1964 + часть Б 4963 + name_len 1) плюс хвост имени.
+ * 1964 + часть Б 5003 + name_len 1) плюс хвост имени.
  */
 class MinCardApduTest {
 
     private companion object {
         /** Визитка без имени — минимальный реальный размер. */
-        const val CARD_FIXED_LEN = 7017
+        const val CARD_FIXED_LEN = 7058
     }
 
     private fun payload(size: Int): ByteArray =

@@ -28,6 +28,36 @@ pub(super) fn on_ephemeral(clock: Clock, state: &mut NodeLoopState) {
     }
 }
 
+/// `prekey_rotation_tick`: `PREKEY-ROTATION` S3 — drives
+/// `OfflinePrekeyStore::rotate_if_due` on a fixed cadence
+/// ([`super::PREKEY_ROTATION_TICK_SECS`]), independent of any peer asking for
+/// part B. Before S3 rotation only happened at boot (`boot_own_prekeys`) and
+/// while serving a live part-B request (`serve_own_part_b`); a node that runs
+/// for weeks without either never rotated. `own_prekeys` is a loop-local, not
+/// a `NodeLoopState` field (same reason the 13 interval timers stay locals —
+/// it is touched by exactly the receive arms and this tick), so it is passed
+/// in directly rather than through `state`.
+///
+/// No-ops while the store is locked
+/// ([`crate::pq_bundle_session::rotate_own_prekeys`]): that is by design, not
+/// a gap this tick needs to work around — see the S3 design note on the
+/// locked-DEK case on that function's doc comment.
+pub(super) fn on_prekey_rotation(
+    clock: Clock,
+    own_prekeys: &mut min_ratchet::prekey_rotation::OfflinePrekeyStore,
+    state: &NodeLoopState,
+) {
+    let now_secs = clock.unix_ms() / 1000;
+    let outcome = crate::pq_bundle_session::rotate_own_prekeys(own_prekeys, &state.store, now_secs);
+    if outcome.rotated() || !outcome.pruned.is_empty() {
+        info!(
+            rotated_to = ?outcome.rotated_to,
+            pruned = outcome.pruned.len(),
+            "PREKEY-ROTATION: periodic tick rotated/pruned own offline prekey slots"
+        );
+    }
+}
+
 /// `nonce_persist_tick`: journals pending nonces and expires old ones.
 pub(super) fn on_nonce_persist(clock: Clock, state: &mut NodeLoopState) {
     // C-S3c: async-batched persist + periodic gc для NonceTracker.

@@ -357,6 +357,14 @@ pub enum OwnPrekeysError {
 /// before returning, so that a key handed out is a key that survives restart.
 /// Never rotates: the caller decides whether it owns rotation
 /// ([`boot_own_prekeys`] does; a reader beside a running node must not).
+///
+/// `PREKEY-ROTATION` S3: the first-epoch creation is race-safe against a
+/// concurrent caller doing the same thing for the same store path (FFI's
+/// `intro_card_export` vs. the node loop's own boot both call this before
+/// either has claimed the sidecar). [`min_store::Store::own_prekeys_save_new`]
+/// only writes if the file is still absent; the loser re-reads and adopts the
+/// winner's epoch instead of handing out a key that was never the one
+/// persisted.
 pub fn load_own_prekeys(
     store: &min_store::Store,
     now_secs: u64,
@@ -365,8 +373,15 @@ pub fn load_own_prekeys(
         return Ok(OfflinePrekeyStore::from_bytes(&bytes)?);
     }
     let fresh = OfflinePrekeyStore::new(now_secs);
-    store.own_prekeys_save(&fresh.to_bytes())?;
-    Ok(fresh)
+    if store.own_prekeys_save_new(&fresh.to_bytes())? {
+        return Ok(fresh);
+    }
+    // Lost the race: someone else created the sidecar between our `load` and
+    // our `save_new`. Their epoch is the durable one — use it.
+    match store.own_prekeys_load()? {
+        Some(bytes) => Ok(OfflinePrekeyStore::from_bytes(&bytes)?),
+        None => Ok(fresh), // the winner's file vanished again — fall back to ours
+    }
 }
 
 /// Node boot: load the slots, rotate if the current epoch is due, persist.
@@ -394,6 +409,26 @@ pub fn boot_own_prekeys(store: &min_store::Store, now_secs: u64) -> OfflinePreke
 /// once it is persisted. A rotation kept in RAM alone would hand out a key that
 /// the next restart forgets, so while the store is locked, or when the save
 /// fails, the slots stay as they were and the returned outcome is empty.
+///
+/// `PREKEY-ROTATION` S3: this is also the whole policy for "a slot past its
+/// window while the DEK is locked". A locked store neither rotates NOR
+/// prunes (both happen together, gated by the same check above), so the
+/// overdue epoch simply stays exactly as it was: still served in part B
+/// ([`serve_own_part_b`] calls this first, then signs `own.current()`
+/// regardless of whether it just rotated), and still live for trial-open
+/// ([`OfflinePrekeyStore::open_offline_envelope`] does not consult
+/// `valid_until` either — presence in `slots` is the only gate). Nothing
+/// anywhere compares a `valid_until` against wall-clock `now` before sealing
+/// or opening (`grep valid_until` turns up only the signed wire field and its
+/// round-trip, never a staleness check), so a sender who seals against an
+/// epoch that is overdue-but-not-yet-pruned always succeeds, and the locked
+/// node can still open it — the private half is in RAM, independent of the
+/// DEK. The cost is silent: forward secrecy stops advancing for as long as
+/// the device stays locked, resuming on the next unlock (boot or tick). This
+/// is the considered choice, not a gap — an enforced expiry would trade a
+/// benign FS pause for actual delivery failures, the same regression already
+/// rejected once for `ONBOARD-1-NFC` (CONTINUITY.md, PREKEY-ROTATION entry:
+/// "a cutoff today would reject cards with a live key — a pure regression").
 pub fn rotate_own_prekeys(
     own: &mut OfflinePrekeyStore,
     store: &min_store::Store,
@@ -1143,6 +1178,50 @@ mod tests {
         assert_eq!(reread.current(), own.current());
 
         drop(store);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+    }
+
+    // -- PREKEY-ROTATION S3 --------------------------------------------------
+
+    /// The race gap 4 closes: two independent `Store` handles on the same
+    /// path (FFI's `intro_card_export` vs. the node loop's boot) both find no
+    /// sidecar and both call `load_own_prekeys` — before the fix, the second
+    /// writer's `own_prekeys_save` would silently clobber the first writer's
+    /// already-handed-out epoch. Simulated by calling `load_own_prekeys`
+    /// twice against two separate `Store::open` handles with nothing on disk
+    /// yet: the second call must return the FIRST call's epoch, not its own
+    /// fresh one, and what is on the sidecar afterwards must match it.
+    #[test]
+    fn a_second_loader_on_an_empty_sidecar_adopts_the_first_loaders_epoch() {
+        let db = file_store_path("race");
+        let sidecar = min_store::own_prekeys::own_prekeys_path_for(&db);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+
+        let first_store = min_store::Store::open(&db, None).unwrap();
+        let first = load_own_prekeys(&first_store, T0).unwrap();
+
+        let second_store = min_store::Store::open(&db, None).unwrap();
+        let second = load_own_prekeys(&second_store, T0 + 1).unwrap();
+
+        assert_eq!(
+            second.current(),
+            first.current(),
+            "the loser adopts the winner's epoch instead of handing out an unpersisted one"
+        );
+
+        let on_disk =
+            OfflinePrekeyStore::from_bytes(&first_store.own_prekeys_load().unwrap().unwrap())
+                .unwrap();
+        assert_eq!(
+            on_disk.current(),
+            first.current(),
+            "exactly one epoch reached the sidecar — the first writer's"
+        );
+
+        drop(first_store);
+        drop(second_store);
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(&sidecar);
     }

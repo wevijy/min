@@ -72,8 +72,8 @@ use recv_link_proof::on_link_proof;
 use recv_resource::on_resource_data;
 use ticks::{
     on_announce_tick, on_ephemeral, on_group_pending, on_kp_req_retry, on_nonce_persist,
-    on_outbox_tick, on_path_gc, on_path_retry, on_proof_gc, on_resource_watchdog, on_secure_flush,
-    on_watchdog,
+    on_outbox_tick, on_path_gc, on_path_retry, on_prekey_rotation, on_proof_gc,
+    on_resource_watchdog, on_secure_flush, on_watchdog,
 };
 
 /// Один waiter за path-разрешением: исходящий LXMF ждёт, пока разрешится
@@ -668,6 +668,17 @@ const PATH_ANSWER_MAX_PENDING: usize = 64;
 /// не real-time-критично; сообщение исчезает в пределах минуты после
 /// дедлайна). Config-вынос = carry (YAGNI).
 const EPHEMERAL_SWEEP_SECS: u64 = 60;
+
+/// `PREKEY-ROTATION` S3: период проверки «не пора ли ротировать/прополоть
+/// собственные офлайн-слоты» (`OfflinePrekeyStore::rotate_if_due`), НЕЗАВИСИМО
+/// от того, спрашивает ли кто-то часть Б. Без этого тика ротация случается
+/// только на старте узла (`boot_own_prekeys`) и при обслуживании чужого
+/// запроса части Б (`serve_own_part_b`) — узел, который неделями простаивает
+/// без входящих запросов, тем не менее обязан ротировать вовремя, иначе
+/// объявляемая эпоха стухает молча. 1 час — как и у остальных обслуживающих
+/// тиков здесь, окно `T`/`G` меряется днями (`PREKEY_ROTATION_PERIOD_SECS`,
+/// `PREKEY_GRACE_SECS`), поэтому часовая гранулярность ничего не теряет.
+const PREKEY_ROTATION_TICK_SECS: u64 = 60 * 60;
 
 /// PROD-STORE-RETENTION: верхний предел строк на таблицу сообщений (inbox /
 /// outbox / group_inbox) — periodic-GC (на `proof_gc_tick`) удаляет старейшие
@@ -3512,6 +3523,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
     ephemeral_tick.tick().await; // skip immediate (startup-sweep ниже)
 
+    // `PREKEY-ROTATION` S3: skip the immediate tick — `boot_own_prekeys`
+    // above already rotated/pruned once at `now`, and firing again 0s later
+    // adds nothing.
+    let mut prekey_rotation_tick =
+        tokio::time::interval(Duration::from_secs(PREKEY_ROTATION_TICK_SECS));
+    prekey_rotation_tick.tick().await;
+
     // `ANNOUNCE-CAP-BANDWIDTH`: бюджет лимитера — процент от полосы, и полосу
     // теперь может назвать сам транспорт. Выбор именуем в логе: молчаливое
     // «взяли откуда-то» — ровно та непрозрачность, из-за которой лимитер
@@ -4091,6 +4109,10 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
         _ = ephemeral_tick.tick() => {
             on_ephemeral(clock, &mut state);
+        }
+
+        _ = prekey_rotation_tick.tick() => {
+            on_prekey_rotation(clock, &mut own_prekeys, &state);
         }
 
         _ = nonce_persist_tick.tick() => {

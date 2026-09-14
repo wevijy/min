@@ -4214,6 +4214,126 @@ mod delivery_tick_establish_tests {
     }
 }
 
+/// `PREKEY-ROTATION` S3: `on_prekey_rotation` — гейт 1 («нет периодического
+/// тика, ротация только при загрузке узла и по чужому запросу части Б»).
+///
+/// Логику `rotate_if_due`/`rotate_own_prekeys` покрывают
+/// `crates/min-node/src/pq_bundle_session.rs` (S1/S2/S3) — здесь проверяется
+/// ровно ТИКОВЫЙ ОБЁРТЧИК: что `ticks::on_prekey_rotation` действительно
+/// берёт `state.store` (а не какое-то другое поле) и ротирует переданный
+/// `own_prekeys`, БЕЗ единого чужого запроса части Б — то самое, что до S3
+/// не происходило вовсе.
+#[cfg(test)]
+mod prekey_rotation_tick_tests {
+    use super::ticks::on_prekey_rotation;
+    use crate::clock::Clock;
+    use crate::link_state::LinkRegistry;
+    use crate::ratchet_session::RatchetRegistry;
+    use min_identity::ADDRESS_LEN;
+    use min_ratchet::prekey_rotation::{OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS};
+    use min_transport::TransportAddr;
+
+    /// Минимум по образцу `delivery_tick_establish_tests::minimal_state`:
+    /// тику нужен только `state.store`, остальное — дефолт.
+    fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
+        super::NodeLoopState {
+            path_table: min_path::PathTable::new(),
+            group_registry: crate::group_session::GroupRegistry::new(),
+            store: min_store::Store::open_in_memory().unwrap(),
+            link_registry: LinkRegistry::new(),
+            ratchet_registry: RatchetRegistry::new(my_dest),
+            resource_links: std::collections::HashMap::new(),
+            pending_links: std::collections::HashMap::new(),
+            pending_delivery_links: std::collections::HashMap::new(),
+            pending_sync_links: std::collections::HashMap::new(),
+            sync_links: std::collections::HashMap::new(),
+            pending_ratchet_links: std::collections::HashMap::new(),
+            pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
+            pending_path: std::collections::HashMap::new(),
+            pending_path_answers: std::collections::HashMap::new(),
+            relay: super::RelayState::<TransportAddr>::new(my_dest),
+            announce_limiter: super::AnnounceRateLimiter::new(
+                9_600,
+                2.0,
+                std::time::Duration::from_secs(60),
+            ),
+            announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            held_announces: Default::default(),
+            path_answer_rl: super::IncomingPerSourceLimiter::new(),
+            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                usize::MAX,
+                u64::MAX,
+            ),
+            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            nonce_tracker: crate::nonce_cache::NonceTracker::new(),
+            tracked_uploads: std::collections::HashMap::new(),
+            bundle_pulls: std::collections::HashMap::new(),
+            bundle_served: std::collections::HashSet::new(),
+            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+            held_driven_at: tokio::time::Instant::now(),
+            blocked_sends: std::collections::HashMap::new(),
+            blocked_since: std::collections::HashMap::new(),
+            delivery_backlog: std::collections::HashSet::new(),
+            pending_secure_establish: std::collections::HashMap::new(),
+            pending_secure_send: std::collections::HashMap::new(),
+            background_delivery: false,
+            background_resend: false,
+            profile_status: String::new(),
+            announce_app_data: Vec::new(),
+            delivery_kick: false,
+        }
+    }
+
+    /// Узел простаивает (ни одного чужого запроса части Б) дольше `T`: без
+    /// тика эпоха осталась бы висеть overdue до следующей загрузки. Тик —
+    /// единственное действующее лицо здесь.
+    #[tokio::test]
+    async fn idle_node_still_rotates_on_the_tick_alone() {
+        const T0: u64 = 1_700_000_000;
+        let my_dest = [0x11; ADDRESS_LEN];
+        let state = minimal_state(my_dest);
+        let mut own_prekeys = OfflinePrekeyStore::new(T0);
+        assert_eq!(own_prekeys.current().epoch, 1, "предусловие: эпоха 1");
+
+        // `on_prekey_rotation` only reads `clock.unix_ms()` — no timers to
+        // drive, so the clock is built directly at the target wall-time
+        // rather than via `tokio::time::advance` (which needs a paused
+        // runtime this test does not otherwise need).
+        let clock = Clock::virtual_paused((T0 + PREKEY_ROTATION_PERIOD_SECS + 1) * 1000);
+
+        on_prekey_rotation(clock, &mut own_prekeys, &state);
+        assert_eq!(
+            own_prekeys.current().epoch,
+            2,
+            "тик обязан ротировать переждавшую срок эпоху без единого запроса части Б"
+        );
+        // Sidecar persistence of a rotation is already covered end-to-end by
+        // `boot_rotates_an_overdue_sidecar_and_persists_it` in
+        // `pq_bundle_session.rs`; the in-memory store here has no path to
+        // persist to (`own_prekeys_path()` returns `None`), so this test's
+        // scope is deliberately limited to the RAM mutation `on_prekey_rotation`
+        // is responsible for.
+    }
+
+    /// Контрфакт: до срока тик ничего не трогает — иначе «ротирует» было бы
+    /// неотличимо от «ротирует ВСЕГДА, независимо от срока».
+    #[tokio::test]
+    async fn a_fresh_epoch_is_not_rotated_early() {
+        const T0: u64 = 1_700_000_000;
+        let my_dest = [0x22; ADDRESS_LEN];
+        let state = minimal_state(my_dest);
+        let mut own_prekeys = OfflinePrekeyStore::new(T0);
+
+        let clock = Clock::virtual_paused((T0 + 1) * 1000);
+        on_prekey_rotation(clock, &mut own_prekeys, &state);
+        assert_eq!(
+            own_prekeys.current().epoch,
+            1,
+            "срок не наступил — тик обязан быть no-op"
+        );
+    }
+}
+
 /// `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: рука, **исполняющая**
 /// `apply_upload_verdict`, а не соседняя с ним.
 ///

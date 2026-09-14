@@ -79,6 +79,55 @@ impl Store {
         std::fs::rename(&tmp, &path)?;
         Ok(())
     }
+
+    /// `PREKEY-ROTATION` S3: persist the FIRST epoch only if the sidecar does
+    /// not exist yet. Two independent callers can both reach "no slots on
+    /// disk" for the same store path and both try to create the first epoch —
+    /// FFI's `intro_card_export` (`min_node::pq_bundle_session::load_own_prekeys`,
+    /// called before the node has ever booted, or while it runs) racing the
+    /// node loop's own boot (`boot_own_prekeys`). Unconditional overwrite
+    /// (`own_prekeys_save`) would let the second writer silently discard the
+    /// first writer's epoch — including one already handed to a peer (an NFC
+    /// card physically exchanged) — losing that epoch's private half forever.
+    ///
+    /// Returns `Ok(true)` when this call created the file (the caller's slots
+    /// are now the ones on disk), `Ok(false)` when it already existed (the
+    /// caller lost the race and must re-read rather than trust its own
+    /// in-memory copy). `Err(Locked)` while locked; no-op-`true` for an
+    /// in-memory store (no file, so no race to lose).
+    ///
+    /// Writes the final path directly with `O_EXCL` instead of the
+    /// temp-file-then-rename dance `own_prekeys_save` uses: `std::fs::rename`
+    /// has no "fail if destination exists" mode, so the rename trick cannot
+    /// express create-if-absent. A torn write here on first-run power loss
+    /// degrades to the pre-existing "sidecar does not load" fallback
+    /// (`load_own_prekeys`/`boot_own_prekeys` already reissue a fresh epoch
+    /// for a corrupt or unreadable sidecar) — nothing new to harden against.
+    pub fn own_prekeys_save_new(&self, slots: &[u8]) -> Result<bool> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let Some(path) = self.own_prekeys_path() else {
+            return Ok(true);
+        };
+        let blob = seal_with_domain(self.dek.as_deref(), slots, OWN_PREKEYS_DOMAIN);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(mut file) => {
+                file.write_all(&blob)?;
+                file.sync_all()?;
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -192,6 +241,55 @@ mod tests {
         ));
         store.unlock(DEK);
         assert_eq!(store.own_prekeys_load().unwrap().as_deref(), Some(SLOTS));
+        cleanup(&db);
+    }
+
+    /// `own_prekeys_save_new` is the primitive `PREKEY-ROTATION` S3 leans on
+    /// to make first-epoch creation race-safe: the first call wins and
+    /// creates the file, a second call against the same path loses and must
+    /// not have touched what the first one wrote.
+    #[test]
+    fn own_prekeys_save_new_only_the_first_writer_wins() {
+        let db = db_path("create-new");
+        cleanup(&db);
+        let store = Store::open(&db, Some(DEK)).unwrap();
+
+        assert!(
+            store.own_prekeys_save_new(SLOTS).unwrap(),
+            "first writer creates the file"
+        );
+        assert!(
+            !store
+                .own_prekeys_save_new(b"a different loser epoch")
+                .unwrap(),
+            "second writer on the same path loses the race"
+        );
+        assert_eq!(
+            store.own_prekeys_load().unwrap().as_deref(),
+            Some(SLOTS),
+            "the loser's write never landed"
+        );
+        cleanup(&db);
+    }
+
+    /// A locked store can neither create nor overwrite the sidecar via
+    /// `own_prekeys_save_new` — same rule as plain `own_prekeys_save`.
+    #[test]
+    fn a_locked_store_does_not_create_own_prekeys_new() {
+        let db = db_path("create-new-locked");
+        cleanup(&db);
+        let mut store = Store::open(&db, Some(DEK)).unwrap();
+        store.lock();
+        assert!(matches!(
+            store.own_prekeys_save_new(SLOTS),
+            Err(crate::StoreError::Locked)
+        ));
+        store.unlock(DEK);
+        assert_eq!(
+            store.own_prekeys_load().unwrap(),
+            None,
+            "nothing was created"
+        );
         cleanup(&db);
     }
 

@@ -982,7 +982,7 @@ pub(super) async fn handle_command<T: Transport>(
             // намерение здесь; часть Б приедет либо сразу (личность уже
             // проверена ⇒ догон), либо прицепом к первой подтяжке бандла.
             // Кнопки «подтянуть ключ» в UI нет намеренно: смысл действия —
-            // «это мой собеседник», а не «скачай 4963 байта».
+            // «это мой собеседник», а не «скачай 5003 байта».
             let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
             if let Some((bound_pub, noted)) =
                 plan_prekey_top_up(dest_hash, &state.store, &state.path_table, noted)

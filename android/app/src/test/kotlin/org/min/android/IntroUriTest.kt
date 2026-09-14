@@ -29,9 +29,9 @@ class IntroUriTest {
 
     @Test
     fun round_trip_over_a_corpus_of_lengths() {
-        // 1..64 закрывает все три остатка по модулю 3 многократно; 7018 и 7082
+        // 1..64 закрывает все три остатка по модулю 3 многократно; 7058 и 7122
         // — реальные границы визитки (INTRO_CARD_FIXED_LEN и она же + имя).
-        val lengths = (1..64).toList() + listOf(1963, 4963, 7018, 7082)
+        val lengths = (1..64).toList() + listOf(1963, 5003, 7058, 7122)
         var checked = 0
         for (n in lengths) {
             val original = card(n)
@@ -46,7 +46,7 @@ class IntroUriTest {
 
     @Test
     fun built_link_has_the_family_shape_and_needs_no_escaping() {
-        val link = IntroUri.build(card(7018))
+        val link = IntroUri.build(card(7058))
         assertTrue(link.startsWith("min://intro?c="))
         val payload = link.removePrefix("min://intro?c=")
         // Алфавит base64url целиком легален в query ⇒ ни одного `%`, `+`, `/`
@@ -54,7 +54,7 @@ class IntroUriTest {
         // вторично при percent-encoding.
         assertTrue(payload.all { it.isLetterOrDigit() || it == '-' || it == '_' })
         // Порядок величины ссылки — тот, ради которого QR отвергнут.
-        assertEquals(9358, payload.length)
+        assertEquals(9411, payload.length)
     }
 
     @Test
