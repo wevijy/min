@@ -547,6 +547,7 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.mls_left.is_some()
         || lxmf.mls_kicked.is_some()
         || lxmf.qr_invite_token.is_some()
+        || lxmf.role_cert.is_some()
 }
 
 /// Обработать входящий DATA-пакет (single destination).

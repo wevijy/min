@@ -1833,6 +1833,57 @@ async fn dispatch_group_meta_fields<T: Transport>(
         return true;
     }
 
+    // (4d-quater) `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: incoming
+    // `min:role_cert`, our admin certificate from the owner's node. The sender
+    // does not authorize it: `accept_role_cert` stores it only if it verifies
+    // under the group's owner binding for our own leaf key and names our
+    // address. A certificate that lands before its `min:role_change` raises
+    // our role itself, and the role change is then an LWW no-op, so the UI
+    // learns the new role here.
+    if let Some(ref rc) = lxmf.role_cert {
+        let group_id = &rc.group_id;
+        if !group_registry.am_member_of(group_id) {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(group_id),
+                "M2: role_cert for a group we are not in — drop",
+            );
+            return true;
+        }
+        let my_dest = lxmf_dest_hash_of(&me.public());
+        let before = group_registry.role_of(group_id, &my_dest);
+        match group_registry.accept_role_cert(me, group_id, &rc.cert, store) {
+            Ok(stored) => {
+                let after = group_registry.role_of(group_id, &my_dest);
+                if let Some(new_role) = after.filter(|role| Some(*role) != before) {
+                    emit(
+                        tx,
+                        NodeEvent::GroupRoleChanged {
+                            group_id: group_id.clone(),
+                            target_dest_hash: my_dest,
+                            new_role: new_role.to_u8(),
+                        },
+                    );
+                }
+                tracing::debug!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(group_id),
+                    stored,
+                    "M2: role_cert accepted",
+                );
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    source = %hex::encode(lxmf.source_hash),
+                    group = %hex::encode(group_id),
+                    reason = ?reason,
+                    "M2: role_cert rejected — drop (fail-closed)",
+                );
+            }
+        }
+        return true;
+    }
+
     // (4e) GROUP-FS F10 S4: incoming `min:qr_invite` от scanner'а. Owner-side
     // консьюм token'а: если valid + not expired + scanner НЕ в admin-block —
     // запускаем стандартный AddGroupMember flow (register_pending_invite +
@@ -9518,6 +9569,9 @@ pub const GROUP_META_FRAG_CHUNK_BYTES: usize = min_packet::mtu::ORIGINATOR_WIRE_
 // Накладные выше сняты в bin8-режиме msgpack'а (чанк < 256 Б); при чанке
 // от 256 Б они на байт больше, и константа стала бы враньём молча.
 const _: () = assert!(GROUP_META_FRAG_CHUNK_BYTES < 256);
+// M2: min-lxmf carries the role certificate as exactly `ROLE_CERT_LEN` bytes
+// without depending on min-ratchet, where the format lives.
+const _: () = assert!(min_lxmf::ROLE_CERT_LEN == min_ratchet::role_cert::ROLE_CERT_LEN);
 const _: () = assert!(GROUP_META_FRAG_CHUNK_BYTES > 0);
 // Приёмный декодер режет чанк своим cap'ом — отправитель обязан быть под ним.
 const _: () =
@@ -9576,6 +9630,7 @@ fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
         || m.qr_invite_token.is_some()
         || m.role_change.is_some()
         || m.member_block.is_some()
+        || m.role_cert.is_some()
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: нарезать уже подписанный

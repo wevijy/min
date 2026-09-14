@@ -2399,8 +2399,9 @@ pub(super) async fn handle_command<T: Transport>(
             // GROUP-ROLES S6b: TOFU pin. Remember the inviter as the expected
             // Welcome owner: an incoming Welcome whose owner binding names
             // anyone else is dropped fail-closed, so a relaying member cannot
-            // substitute the owner in our view. Today inviter == owner
-            // (add_member is owner-only).
+            // substitute the owner in our view. The inviter is the owner or,
+            // since M2 (decision D2), an admin whose role certificate
+            // signs the Welcome.
             state
                 .group_registry
                 .expect_welcome_owner(inviter_dest_hash, clock.unix_ms_i64());
@@ -2527,6 +2528,17 @@ pub(super) async fn handle_command<T: Transport>(
                     // записи бэклога живёт ровно столько, сколько узел помнит
                     // о неразосланном (mirror add-member, node.rs).
                     state.group_registry.persist_prejoin(me, &mut state.store);
+                    certify_appointed_admin(
+                        clock,
+                        &group_id,
+                        target_dest_hash,
+                        new_role,
+                        me,
+                        transport,
+                        events_tx,
+                        state,
+                    )
+                    .await;
                 }
                 Ok(None) => {
                     tracing::debug!(
@@ -2534,6 +2546,17 @@ pub(super) async fn handle_command<T: Transport>(
                         target = %hex::encode(target_dest_hash),
                         "GROUP-ROLES S4: ChangeGroupRole no-op (target уже в этой роли)",
                     );
+                    certify_appointed_admin(
+                        clock,
+                        &group_id,
+                        target_dest_hash,
+                        new_role,
+                        me,
+                        transport,
+                        events_tx,
+                        state,
+                    )
+                    .await;
                 }
                 Err(reason) => {
                     warn!(
@@ -2550,17 +2573,32 @@ pub(super) async fn handle_command<T: Transport>(
             group_id,
             subject_dest_hash,
         } => {
-            if let Err(reason) = state.group_registry.confirm_admin_cert(
+            match state.group_registry.confirm_admin_cert(
                 &group_id,
                 subject_dest_hash,
                 &mut state.store,
             ) {
-                warn!(
-                    group = %hex::encode(&group_id),
-                    subject = %hex::encode(subject_dest_hash),
-                    reason = ?reason,
-                    "M2: ConfirmGroupAdminCert refused",
-                );
+                Ok(cert) => {
+                    send_role_cert(
+                        clock,
+                        &group_id,
+                        subject_dest_hash,
+                        &cert,
+                        me,
+                        transport,
+                        events_tx,
+                        state,
+                    )
+                    .await;
+                }
+                Err(reason) => {
+                    warn!(
+                        group = %hex::encode(&group_id),
+                        subject = %hex::encode(subject_dest_hash),
+                        reason = ?reason,
+                        "M2: ConfirmGroupAdminCert refused",
+                    );
+                }
             }
         }
         NodeCommand::RequestGroupRoles { group_id, dests } => {
@@ -2727,6 +2765,106 @@ async fn dispatch_member_block<T: Transport>(
             "GROUP-ROLES S6c: member_block fan-out sent opportunistic",
         );
     }
+}
+
+/// M2: on the owner's node, an appointment to Admin issues the admin's role
+/// certificate and delivers it. The owner's appointment of an admin who
+/// already holds the role counts too: it withdraws a pending U2
+/// confirmation, and without the certificate that admin would be left
+/// neither waiting nor certified. `issue_role_cert` refuses on any node but
+/// the owner's and for an admin who still waits for the owner's
+/// confirmation; both refusals are expected and only logged.
+#[allow(clippy::too_many_arguments)]
+async fn certify_appointed_admin<T: Transport>(
+    clock: Clock,
+    group_id: &[u8],
+    subject_dest: [u8; ADDRESS_LEN],
+    new_role: u8,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if new_role != crate::roles::Role::Admin.to_u8() {
+        return;
+    }
+    match state.group_registry.issue_role_cert(group_id, subject_dest) {
+        Ok(cert) => {
+            send_role_cert(
+                clock,
+                group_id,
+                subject_dest,
+                &cert,
+                me,
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        }
+        Err(reason) => {
+            tracing::debug!(
+                group = %hex::encode(group_id),
+                subject = %hex::encode(subject_dest),
+                reason = ?reason,
+                "M2: no role certificate issued for this appointment",
+            );
+        }
+    }
+}
+
+/// M2: deliver a role certificate to its subject over `min:role_cert`.
+///
+/// One opportunistic send with no retry queue: a missing path or a lost
+/// packet leaves the admin uncertified until the owner appoints or confirms
+/// him again.
+#[allow(clippy::too_many_arguments)]
+async fn send_role_cert<T: Transport>(
+    clock: Clock,
+    group_id: &[u8],
+    subject_dest: [u8; ADDRESS_LEN],
+    cert: &[u8],
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(subject_pub) = state
+        .path_table
+        .get(&subject_dest)
+        .map(|entry| entry.public_identity.clone())
+    else {
+        tracing::debug!(
+            group = %hex::encode(group_id),
+            subject = %hex::encode(subject_dest),
+            "M2: role_cert not sent — no path to the subject",
+        );
+        return;
+    };
+    let signed_lxmf =
+        min_lxmf::build_role_cert(me, subject_dest, clock.unix_secs_f64(), group_id, cert);
+    send_opportunistic(
+        transport,
+        me,
+        subject_dest,
+        &subject_pub,
+        &signed_lxmf,
+        &mut state.blocked_sends,
+        events_tx,
+        &mut state.store,
+        clock.unix_ms_i64(),
+        Some(&mut MetaResourcePush::new(
+            &state.ratchet_registry,
+            &state.link_registry,
+            &mut state.resource_links,
+        )),
+    )
+    .await;
+    tracing::debug!(
+        group = %hex::encode(group_id),
+        subject = %hex::encode(subject_dest),
+        "M2: role_cert sent opportunistic",
+    );
 }
 
 /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: роли членов группы + её

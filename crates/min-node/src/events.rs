@@ -964,6 +964,10 @@ pub enum NodeCommand {
     /// / unknown group) — silent warn без события. No-op (target уже в роли) —
     /// без fan-out. `new_role` = `Role::to_u8` (0=Owner/1=Admin/2=Member).
     ///
+    /// M2: on the owner's node an appointment to Admin also delivers the
+    /// admin's role certificate (`min:role_cert`), including the owner's own
+    /// appointment of an admin who already holds the role.
+    ///
     /// **Граница S4:** receiver применит наш `role_change` лишь если в ЕГО
     /// локальной RoleTable мы достаточно привилегированы (owner — всегда;
     /// admin — только на узлах, уже знающих нас как admin). Полная синхро
@@ -1356,7 +1360,7 @@ impl LxmfOutcome {
                 member_block: lxmf.member_block,
                 group_meta_frag: lxmf.group_meta_frag,
                 roster_invite_blob: lxmf.roster_invite_blob,
-                role_cert: None,
+                role_cert: lxmf.role_cert,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,

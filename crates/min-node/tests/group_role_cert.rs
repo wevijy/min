@@ -4,8 +4,8 @@
 //! (`INVITE-AUTHORITY-ONE-PREDICATE`).
 //!
 //! Scenes are built on registries directly: the rule lives in
-//! `group_session`, and the certificate's delivery (`min:role_cert`) is node
-//! wiring that is not in this stage.
+//! `group_session`. The certificate's delivery (`min:role_cert`) is node
+//! wiring, measured in `node::tests::role_cert_delivery`.
 //!
 //! Arms, by the design's test ids:
 //! - T10: a certified admin adds a member; the owner, a member who missed
