@@ -110,6 +110,7 @@ mod queue1_blocked_send_drops {
                 std::time::Duration::from_secs(60),
             ),
             announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            held_announces: Default::default(),
             path_answer_rl: super::IncomingPerSourceLimiter::new(),
             resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
                 usize::MAX,
@@ -662,6 +663,7 @@ mod node_helper_tests {
                 std::time::Duration::from_secs(60),
             ),
             announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            held_announces: Default::default(),
             path_answer_rl: super::IncomingPerSourceLimiter::new(),
             resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
                 usize::MAX,
@@ -3921,6 +3923,7 @@ mod delivery_tick_establish_tests {
                 std::time::Duration::from_secs(60),
             ),
             announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            held_announces: Default::default(),
             path_answer_rl: super::IncomingPerSourceLimiter::new(),
             resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
                 usize::MAX,
@@ -4419,6 +4422,7 @@ mod queue_rebuild_refuses_multi_file {
                 std::time::Duration::from_secs(60),
             ),
             announce_per_source_rl: IncomingPerSourceLimiter::new(),
+            held_announces: Default::default(),
             path_answer_rl: IncomingPerSourceLimiter::new(),
             resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
                 usize::MAX,

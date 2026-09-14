@@ -3031,6 +3031,7 @@ mod role_change_fanout_retry_tests {
                 std::time::Duration::from_secs(60),
             ),
             announce_per_source_rl: IncomingPerSourceLimiter::new(),
+            held_announces: Default::default(),
             path_answer_rl: IncomingPerSourceLimiter::new(),
             resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
                 usize::MAX,

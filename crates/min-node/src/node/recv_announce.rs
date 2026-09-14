@@ -305,3 +305,58 @@ pub(super) async fn on_announce<T: Transport>(
         );
     }
 }
+
+/// `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`: an announce refused by the per-source limiter is
+/// held instead of dropped (see [`crate::announce_hold`]); [`on_held_announce_release`] feeds it
+/// back later.
+pub(super) fn hold_refused_announce(
+    announce: &min_packet::AnnouncePacket,
+    from: TransportAddr,
+    state: &mut NodeLoopState,
+) {
+    let outcome = state.held_announces.hold(announce.clone(), from);
+    tracing::trace!(?from, ?outcome, "ANNOUNCE-HOLD: limiter-refused announce");
+}
+
+/// `held_announce_tick`: releases at most one held announce per
+/// [`crate::announce_hold::HELD_ANNOUNCE_RELEASE_INTERVAL`] into the path a limiter-admitted
+/// announce takes — relay when the transport mode relays, then [`on_announce`], whose verify
+/// decides. The limiter is not asked again: it already refused this announce once, and the
+/// release pacing is what bounds the extra verify work.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn on_held_announce_release<T: Transport>(
+    clock: Clock,
+    config: &Config,
+    delivery_policy: DeliveryPolicy,
+    me: &Arc<PrivateIdentity>,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some((announce, from)) = state.held_announces.release(clock.now()) else {
+        return;
+    };
+    tracing::trace!(
+        ?from,
+        destination = %hex::encode(announce.destination_hash),
+        "ANNOUNCE-HOLD: releasing held announce"
+    );
+    if config.transport.mode != TransportMode::Off {
+        let packet = IncomingPacket::Announce(announce.clone());
+        relay_packet(transport, events_tx, from, &packet, clock.now(), state).await;
+    }
+    on_announce(
+        announce,
+        from,
+        clock,
+        config,
+        delivery_policy,
+        me,
+        my_lxmf_dest,
+        transport,
+        events_tx,
+        state,
+    )
+    .await;
+}

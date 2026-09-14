@@ -3273,6 +3273,7 @@ struct NodeLoopState {
     relay: RelayState<TransportAddr>,
     announce_limiter: AnnounceRateLimiter,
     announce_per_source_rl: IncomingPerSourceLimiter,
+    held_announces: crate::announce_hold::HeldAnnounces,
     path_answer_rl: IncomingPerSourceLimiter,
     resource_budget: crate::resource_budget::GlobalRxBudget,
     propagation_throttle: crate::propagation::PropagationThrottle,
@@ -3454,6 +3455,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let delivery_policy = DeliveryPolicy::from_config(&config.outbox);
     let mut proof_gc_tick = tokio::time::interval(Duration::from_secs(60));
     proof_gc_tick.tick().await;
+    let mut held_announce_tick =
+        tokio::time::interval(crate::announce_hold::HELD_ANNOUNCE_POLL_INTERVAL);
+    held_announce_tick.tick().await;
     let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
     ephemeral_tick.tick().await; // skip immediate (startup-sweep ниже)
 
@@ -3858,6 +3862,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         relay,
         announce_limiter,
         announce_per_source_rl,
+        held_announces: crate::announce_hold::HeldAnnounces::default(),
         path_answer_rl,
         resource_budget,
         propagation_throttle,
@@ -4045,6 +4050,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             on_proof_gc(clock, &config, &mut state);
         }
 
+        _ = held_announce_tick.tick() => {
+            recv_announce::on_held_announce_release(
+                clock, &config, delivery_policy, &me, &my_lxmf_dest, &transport, &events_tx,
+                &mut state,
+            )
+            .await;
+        }
+
         ev = transport.recv() => {
             let Some(event) = ev else { return Ok(()) };
             match event {
@@ -4107,6 +4120,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             if let Some(sink) = &events_tx {
                                 sink.note_announce_rx_rate_limited();
                             }
+                            recv_announce::hold_refused_announce(a, from, &mut state);
                             continue;
                         }
                     }

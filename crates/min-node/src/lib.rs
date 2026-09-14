@@ -12,6 +12,7 @@
 /// ТУ ЖЕ границу, из которой считался бюджет пакета в `min-lxmf`.
 pub use min_lxmf::MAX_AVATAR_BYTES;
 
+pub mod announce_hold;
 pub mod announce_rate;
 pub mod clock;
 pub mod config;
