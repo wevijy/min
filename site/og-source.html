@@ -37,11 +37,16 @@ svg{ width:470px; height:404px; display:block; }
     <circle cx="40" cy="118" r="4"/><circle cx="68" cy="152" r="4"/>
     <circle cx="100" cy="128" r="4"/><circle cx="140" cy="151" r="4"/><circle cx="166" cy="118" r="4"/>
   </g>
-  <path d="M17 140 Q 40 96 75 34 Q 88 52 100 70 Q 112 52 125 34 Q 160 96 183 140"
+  <path d="M17 140 Q 40 96 75 34 Q 88 52 100 70"
+        fill="none" stroke="#E8EBF2" stroke-width="5" stroke-linecap="round"
+        stroke-linejoin="round" filter="url(#g)"/>
+  <path d="M100 70 Q 112 52 125 34 Q 160 96 183 140"
         fill="none" stroke="#E8944A" stroke-width="5" stroke-linecap="round"
         stroke-linejoin="round" filter="url(#g)"/>
+  <g fill="#E8EBF2" filter="url(#g)">
+    <circle cx="17" cy="140" r="6"/><circle cx="75" cy="34" r="6"/><circle cx="100" cy="70" r="6"/>
+  </g>
   <g fill="#E8944A" filter="url(#g)">
-    <circle cx="17" cy="140" r="6"/><circle cx="75" cy="34" r="6"/>
-    <circle cx="100" cy="70" r="6"/><circle cx="125" cy="34" r="6"/><circle cx="183" cy="140" r="6"/>
+    <circle cx="125" cy="34" r="6"/><circle cx="183" cy="140" r="6"/>
   </g>
 </svg>

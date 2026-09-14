@@ -220,6 +220,7 @@ nav a{
   transition: color .18s ease, border-color .18s ease;
 }
 nav a:hover{ color: var(--text); border-bottom-color: var(--signal); }
+nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .82em; transform: translateY(-.05em); }
 
 .lang{
   display: inline-flex;
@@ -674,6 +675,7 @@ footer{
       <a href="#route" data-en="Route">Маршрут</a>
       <a href="#crypto" data-en="Cryptography">Криптография</a>
       <a href="#privacy" data-en="Privacy">Приватность</a>
+      <a href="prototype/index.html#/chats" target="_blank" rel="noopener" data-en="Prototype<span class=&quot;ext&quot;>&#8599;</span>">Прототип<span class="ext">&#8599;</span></a>
       <a href="#status" data-en="Status">Статус</a>
     </nav>
     <div class="lang" role="group" aria-label="Язык / Language">
@@ -921,6 +923,12 @@ footer{
             <div class="stack-tight">
               <h2 data-en="An ordinary messenger on top of all that">Обычный мессенджер поверх всего этого</h2>
               <p class="prose" data-en="Mesh is the plumbing, not the interface. Personal chats, MLS groups, broadcast channels, attachments, files, voice messages, reactions, disappearing messages — the reference for the interaction is Telegram, and the delivery state of every single message is visible.">Меш — это водопровод, а не интерфейс. Личные чаты, MLS-группы, каналы-вещание, вложения, файлы, голосовые, реакции, исчезающие сообщения — референс взаимодействия Telegram, и состояние доставки видно на каждом сообщении.</p>
+              <div class="cta-row">
+                <a class="btn btn-primary" href="prototype/index.html#/chats" target="_blank" rel="noopener" data-en="Open the live prototype">Открыть живой прототип</a>
+              </div>
+              <p class="hero-note" data-en="<b>Interface only.</b> The mesh, encryption and delivery underneath are not wired in &mdash; this is a clickable design, not the app. We will swap it for a screen recording once the real thing runs end to end.">
+                <b>Только интерфейс.</b> Меш, шифрование и доставка под ним пока не подключены — это кликабельный дизайн, не приложение. Заменим на запись экрана, когда всё заработает целиком.
+              </p>
             </div>
             <div class="spec">
               <div class="spec-row"><span class="spec-k" data-en="platform">платформа</span><span class="spec-v" data-en="Android (Kotlin, Jetpack Compose)">Android · Kotlin, Jetpack Compose</span></div>
