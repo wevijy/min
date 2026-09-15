@@ -131,6 +131,139 @@ fn an_admin_add_carries_the_certificate_to_members_and_to_the_newcomer() {
     assert_eq!(alice.current_epoch(), bob.current_epoch());
 }
 
+/// `GROUP-OWNERSHIP-CONTINUITY`: the owner grants Bob co-ownership; Bob
+/// activates it on-chain (same lazy-placement rule as an admin cert) and,
+/// without the owner taking any further part, delegates admin rights to
+/// Rob, who then invites a newcomer under that delegated certificate
+/// himself. Members and the newcomer must both resolve it through pass B.
+#[test]
+fn a_co_owner_delegates_an_admin_certificate_that_others_verify_in_pass_b() {
+    let mut alice = owned_group();
+    let (bob_private, mut bob) = join_production(&mut alice);
+    let bob_key = key(&bob_private);
+    let bob_owner_cert = alice
+        .sign_role_cert(&bob_key, BOB_DEST, CertRole::Owner, 10.0)
+        .expect("owner grants co-ownership");
+
+    // Bob activates his co-owner certificate on-chain the first time he
+    // invites, carrying it in his own leaf exactly as an admin would.
+    let rob_private = PrivateIdentity::generate();
+    let rob_id = identity(&rob_private);
+    let rob_key = key(&rob_private);
+    let add_rob = bob
+        .add_member_with_role_cert(&rob_id.keypackage().expect("kp"), &bob_owner_cert)
+        .expect("co-owner adds with his own certificate");
+    alice
+        .apply_commit(&add_rob.commit)
+        .expect("owner applies the co-owner's add");
+    let (mut rob, _) = Session::join_owned_group(rob_id, &add_rob.welcome).expect("rob joins");
+
+    // The owner takes no further part from here: Bob, a verified co-owner,
+    // delegates admin rights to Rob.
+    let delegated = bob
+        .sign_delegated_role_cert(
+            &bob_owner_cert,
+            &rob_key,
+            ROB_DEST,
+            20.0,
+            ROLE_CERT_NO_EXPIRY,
+        )
+        .expect("a verified co-owner delegates an admin certificate");
+    assert_eq!(delegated.role, CertRole::Admin);
+    let binding = bob.owner_binding().expect("binding");
+    assert!(
+        delegated
+            .verify(&bob.group_id_bytes(), &rob_key, &binding)
+            .is_err(),
+        "control: pass A alone does not see a co-owner's signature",
+    );
+
+    let eve = identity(&PrivateIdentity::generate());
+    let add_eve = rob
+        .add_member_with_role_cert(&eve.keypackage().expect("kp"), &delegated)
+        .expect("the delegate invites under his certificate");
+
+    assert_eq!(
+        committer_cert(&mut alice, &add_eve.commit).expect("owner applies the delegate's add"),
+        Some(delegated),
+        "the owner must resolve the delegate's certificate through pass B",
+    );
+
+    let (_, provenance) = Session::join_owned_group(eve, &add_eve.welcome).expect("eve joins");
+    assert_eq!(provenance.signer_signature_key, rob_key);
+    let mut certs = provenance.leaf_certs.clone();
+    certs.sort_by_key(|c| c.signature_key.clone());
+    let mut expected = vec![
+        LeafRoleCert {
+            signature_key: bob_key,
+            cert: bob_owner_cert,
+        },
+        LeafRoleCert {
+            signature_key: rob_key,
+            cert: delegated,
+        },
+    ];
+    expected.sort_by_key(|c| c.signature_key.clone());
+    assert_eq!(
+        certs, expected,
+        "the newcomer must find both the co-owner's and the delegate's certificates"
+    );
+}
+
+/// Counterfactual: a co-owner may never delegate `role: Owner` — the depth
+/// rule is structural in [`Session::sign_delegated_role_cert`], which always
+/// signs `Admin` regardless of what the caller might want.
+#[test]
+fn a_co_owner_cannot_sign_a_delegated_owner_certificate() {
+    let mut alice = owned_group();
+    let (bob_private, bob) = join_production(&mut alice);
+    let bob_key = key(&bob_private);
+    let bob_owner_cert = alice
+        .sign_role_cert(&bob_key, BOB_DEST, CertRole::Owner, 10.0)
+        .expect("owner grants co-ownership");
+    let rob_key = key(&PrivateIdentity::generate());
+    let delegated = bob
+        .sign_delegated_role_cert(
+            &bob_owner_cert,
+            &rob_key,
+            ROB_DEST,
+            20.0,
+            ROLE_CERT_NO_EXPIRY,
+        )
+        .expect("a verified co-owner delegates");
+    assert_eq!(
+        delegated.role,
+        CertRole::Admin,
+        "sign_delegated_role_cert must never grant Owner"
+    );
+}
+
+/// Counterfactual: an ordinary member (no accepted `RoleCert{Owner}`) cannot
+/// delegate, even by presenting someone else's certificate — the proof is
+/// checked against the presenter's own signing key, not just decoded.
+#[test]
+fn presenting_someone_elses_owner_certificate_does_not_grant_delegation() {
+    let mut alice = owned_group();
+    let (bob_private, _bob) = join_production(&mut alice);
+    let bob_key = key(&bob_private);
+    let bob_owner_cert = alice
+        .sign_role_cert(&bob_key, BOB_DEST, CertRole::Owner, 10.0)
+        .expect("owner grants Bob co-ownership");
+    let (_carol_private, carol) = join_production(&mut alice);
+    let rob_key = key(&PrivateIdentity::generate());
+    let refused = carol.sign_delegated_role_cert(
+        &bob_owner_cert,
+        &rob_key,
+        ROB_DEST,
+        20.0,
+        ROLE_CERT_NO_EXPIRY,
+    );
+    assert!(
+        matches!(refused, Err(RatchetError::NotGroupOwner)),
+        "carol delegated by presenting bob's certificate: {refused:?}"
+    );
+}
+
 #[test]
 fn a_welcome_from_the_owner_carries_no_certificate_until_one_is_placed() {
     // Control for the test above: certificates exist in the tree only once

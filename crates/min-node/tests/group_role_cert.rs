@@ -28,12 +28,18 @@
 //! - T13: a newcomer pinned on an admin accepts that admin's Welcome only.
 //! - U2: an admin appointed by an admin gets a certificate only after the
 //!   owner confirms explicitly.
+//! - `GROUP-OWNERSHIP-CONTINUITY`: a co-owner keeps the group running after
+//!   the binding owner goes dark (continuity scenario), the U-CO4 fix
+//!   (a co-owner cannot mint a second one — `role_table` marks both `Owner`,
+//!   so the plain rank check alone does not catch it), and the U-CO1 cap
+//!   (at most two co-owners, reassignment allowed).
 //!
 //! Run: `cargo test -p min-node --test group_role_cert`.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::{
-    GroupRegistry, GroupRegistryError, HandleCommitOut, HandleKpRespOut, MAX_LWW_TABLE_ENTRIES,
+    GroupRegistry, GroupRegistryError, HandleCommitOut, HandleKpRespOut, RoleChangeReject,
+    MAX_LWW_TABLE_ENTRIES,
 };
 use min_node::roles::{Action, Role};
 use min_ratchet::role_cert::{CertRole, RoleCert};
@@ -812,4 +818,260 @@ fn a_demotion_before_the_keypackage_arrives_stops_the_add() {
         "{refused:?}",
     );
     assert_eq!(bob.epoch(&gid), bob_epoch, "no epoch moved");
+}
+
+/// `GROUP-OWNERSHIP-CONTINUITY` continuity scenario: Alice mints Bob a
+/// co-owner, then goes dark — no call below touches `alice.reg` again. Bob
+/// alone keeps the group running: he invites Dave, delegates him an Admin
+/// certificate himself (U-CO2: a co-owner-issued certificate, not an
+/// owner-issued one), and Dave, in turn, invites a newcomer. Carol, who
+/// never learns Bob's or Dave's roles locally (she is never sent a single
+/// `change_role`, same as the "member who missed the promotion" arm of T10),
+/// still accepts every commit on the certificate chain carried in the tree
+/// alone (`INVITE-AUTHORITY-ONE-PREDICATE`), and the final newcomer's Welcome
+/// names both Bob and Dave from that same chain.
+#[test]
+fn a_co_owner_keeps_the_group_running_after_the_owner_goes_dark() {
+    let Scene {
+        mut alice,
+        mut bob,
+        mut carol,
+        gid,
+    } = scene();
+    let owner = alice.actor();
+    let bob_dest = bob.dest;
+
+    // Alice mints Bob a co-owner while she is still around.
+    for node in [&mut alice, &mut bob] {
+        change_role(node, &gid, owner, bob_dest, Role::Owner, PROMOTION_TS);
+    }
+    let owner_cert = alice
+        .reg
+        .issue_owner_cert(&gid, bob_dest)
+        .expect("the binding owner mints a co-owner certificate");
+    assert!(bob
+        .reg
+        .accept_role_cert(&bob.id, &gid, &owner_cert, &mut bob.store)
+        .expect("bob accepts his co-owner certificate"),);
+
+    // A member's own certificate is only lazily embedded on his leaf on his
+    // next self-committing invite (`add_member_with_role_cert`) — Bob's
+    // invite of Dave plants it, and also teaches bob's own registry Dave's
+    // credential (needed below to delegate him a certificate). This apply is
+    // the last thing Alice's node ever does here.
+    let mut dave = Node::new();
+    let dave_dest = dave.dest;
+    let add_dave = invite(&mut bob, &mut dave, &gid);
+    assert!(
+        apply(&mut alice, &add_dave.commit_bytes, bob.actor()).is_some(),
+        "alice applies bob's co-owner-carrying add — her last act",
+    );
+    assert!(
+        apply(&mut carol, &add_dave.commit_bytes, bob.actor()).is_some(),
+        "carol applies it too, without ever learning bob's role locally",
+    );
+    join(&mut dave, &add_dave);
+
+    // Alice is dark from here on: no further call touches `alice.reg`.
+
+    // Bob — a co-owner, not the binding owner — promotes Dave to Admin and
+    // delegates him a certificate himself.
+    let co_owner = bob.actor();
+    change_role(
+        &mut bob,
+        &gid,
+        co_owner,
+        dave_dest,
+        Role::Admin,
+        DEMOTION_TS,
+    );
+    change_role(
+        &mut dave,
+        &gid,
+        co_owner,
+        dave_dest,
+        Role::Admin,
+        DEMOTION_TS,
+    );
+    let delegated_cert = bob
+        .reg
+        .issue_role_cert(&gid, dave_dest)
+        .expect("a co-owner delegates an admin certificate");
+    assert!(dave
+        .reg
+        .accept_role_cert(&dave.id, &gid, &delegated_cert, &mut dave.store)
+        .expect("dave accepts it — pass B verifies against bob's tree-visible co-owner key"),);
+
+    // Dave, now a delegated admin, invites Eve. Carol — who has no local
+    // role record for bob or dave at all — must accept on the certificates
+    // alone.
+    let mut eve = Node::new();
+    let add_eve = invite(&mut dave, &mut eve, &gid);
+    assert!(
+        apply(&mut carol, &add_eve.commit_bytes, dave.actor()).is_some(),
+        "carol, with no local role record for dave, accepts on his delegated certificate",
+    );
+    assert!(
+        apply(&mut bob, &add_eve.commit_bytes, dave.actor()).is_some(),
+        "bob, the delegating co-owner, applies dave's add",
+    );
+    join(&mut eve, &add_eve);
+
+    assert_eq!(
+        eve.reg.role_of(&gid, &bob_dest),
+        Some(Role::Owner),
+        "eve learns bob is a co-owner from the certificate chain in the welcome tree",
+    );
+    assert_eq!(
+        eve.reg.role_of(&gid, &dave_dest),
+        Some(Role::Admin),
+        "eve learns dave's delegated role the same way",
+    );
+    assert_eq!(
+        eve.reg.group_owner_dest_hash(&gid),
+        Some(alice.dest),
+        "the binding owner is still alice — bob remains a co-owner, not a replacement root",
+    );
+}
+
+/// `GROUP-OWNERSHIP-CONTINUITY` U-CO4 guardrail: `role_table` marks a
+/// co-owner with the same `Role::Owner` as the binding owner, so the plain
+/// rank check in `apply_role_change` (`new_role.rank() > actor_role.rank()`)
+/// does not catch a co-owner trying to mint a second one — `2 > 2` is false
+/// for both. Only the binding owner may grant `Owner`.
+#[test]
+fn a_co_owner_cannot_grant_ownership_to_a_third_party() {
+    let Scene {
+        mut alice,
+        mut bob,
+        carol,
+        gid,
+    } = scene();
+    let owner = alice.actor();
+    let bob_dest = bob.dest;
+    for node in [&mut alice, &mut bob] {
+        change_role(node, &gid, owner, bob_dest, Role::Owner, PROMOTION_TS);
+    }
+
+    let co_owner = bob.actor();
+    let rejected = bob
+        .reg
+        .apply_role_change(
+            &gid,
+            &co_owner.dest,
+            &co_owner.identity,
+            &carol.dest,
+            Role::Owner.to_u8(),
+            PROMOTION_TS + 1.0,
+            &mut bob.store,
+        )
+        .expect_err("a co-owner may not mint a second co-owner");
+    assert!(
+        matches!(rejected, RoleChangeReject::OwnerGrantRequiresBindingOwner),
+        "{rejected:?}",
+    );
+    assert_eq!(
+        bob.reg.role_of(&gid, &carol.dest),
+        Some(Role::Member),
+        "the rejected grant left carol's role untouched",
+    );
+}
+
+/// `GROUP-OWNERSHIP-CONTINUITY` U-CO1: at most two co-owners at once. The
+/// owner may reassign (demote the old, promote a new one) without ever
+/// exceeding the cap at any single step, but may not grow past it.
+#[test]
+fn the_owner_may_reassign_a_co_owner_but_not_exceed_the_cap() {
+    let Scene {
+        mut alice,
+        bob,
+        carol,
+        gid,
+    } = scene();
+    let dave = Node::new();
+    let owner = alice.actor();
+    let (bob_dest, carol_dest, dave_dest) = (bob.dest, carol.dest, dave.dest);
+
+    change_role(&mut alice, &gid, owner, bob_dest, Role::Owner, PROMOTION_TS);
+    change_role(
+        &mut alice,
+        &gid,
+        owner,
+        carol_dest,
+        Role::Owner,
+        PROMOTION_TS + 1.0,
+    );
+
+    let rejected = alice
+        .reg
+        .apply_role_change(
+            &gid,
+            &owner.dest,
+            &owner.identity,
+            &dave_dest,
+            Role::Owner.to_u8(),
+            PROMOTION_TS + 2.0,
+            &mut alice.store,
+        )
+        .expect_err("a third simultaneous co-owner exceeds the cap");
+    assert!(
+        matches!(rejected, RoleChangeReject::CoOwnerCapReached),
+        "{rejected:?}",
+    );
+
+    // Reassignment: demote Bob, then promote Dave into the freed slot.
+    change_role(
+        &mut alice,
+        &gid,
+        owner,
+        bob_dest,
+        Role::Admin,
+        PROMOTION_TS + 3.0,
+    );
+    alice
+        .reg
+        .apply_role_change(
+            &gid,
+            &owner.dest,
+            &owner.identity,
+            &dave_dest,
+            Role::Owner.to_u8(),
+            PROMOTION_TS + 4.0,
+            &mut alice.store,
+        )
+        .expect("reassigning a freed co-owner slot is allowed");
+    assert_eq!(alice.reg.role_of(&gid, &dave_dest), Some(Role::Owner));
+    assert_eq!(alice.reg.role_of(&gid, &carol_dest), Some(Role::Owner));
+    assert_eq!(alice.reg.role_of(&gid, &bob_dest), Some(Role::Admin));
+}
+
+/// `GROUP-OWNERSHIP-CONTINUITY`: `issue_owner_cert` is refused on any node
+/// but the binding owner's — the depth rule (a co-owner cannot mint another
+/// co-owner) holds at the app layer here, on top of the cryptographic proof
+/// `Session::sign_delegated_role_cert` requires.
+#[test]
+fn a_co_owner_cannot_issue_another_co_owner_certificate() {
+    let Scene {
+        mut alice,
+        mut bob,
+        carol,
+        gid,
+    } = scene();
+    let owner = alice.actor();
+    let bob_dest = bob.dest;
+    for node in [&mut alice, &mut bob] {
+        change_role(node, &gid, owner, bob_dest, Role::Owner, PROMOTION_TS);
+    }
+    let owner_cert = alice
+        .reg
+        .issue_owner_cert(&gid, bob_dest)
+        .expect("the binding owner mints a co-owner certificate");
+    bob.reg
+        .accept_role_cert(&bob.id, &gid, &owner_cert, &mut bob.store)
+        .expect("bob accepts his co-owner certificate");
+
+    assert!(
+        bob.reg.issue_owner_cert(&gid, carol.dest).is_err(),
+        "a co-owner may not issue an owner certificate for anyone",
+    );
 }

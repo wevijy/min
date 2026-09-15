@@ -2049,6 +2049,20 @@ pub enum NodeEvent {
         own_epoch: u64,
         peer_epoch: u64,
     },
+    /// `PROP-ACK-MVP`: announce propagation-ноды — зеркало
+    /// [`min_node::NodeEvent::PropagationNodeAnnounced`]. Отдельно от
+    /// `AnnounceReceived`, чтобы Kotlin мог построить список нод БЕЗ
+    /// авто-выбора первой услышанной.
+    PropagationNodeAnnounced {
+        destination_hash_hex: String,
+        /// Узел принимает почту прямо сейчас; `false` — показать бейдж «не
+        /// принимает почту сейчас», выбор не блокировать.
+        enabled: bool,
+        /// Стоимость PoW в битах, которую узел требует за заливку.
+        stamp_cost: u32,
+        /// Имя узла для UI. Может быть пустым.
+        name: String,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -2455,8 +2469,75 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             own_epoch,
             peer_epoch,
         },
+        CoreEvent::PropagationNodeAnnounced {
+            destination_hash,
+            enabled,
+            stamp_cost,
+            name,
+        } => NodeEvent::PropagationNodeAnnounced {
+            destination_hash_hex: hex::encode(destination_hash),
+            enabled,
+            stamp_cost,
+            name,
+        },
     };
     Some(ev)
+}
+
+/// `PROP-ACK-MVP`: `convert_core_event` — приёмка FFI-конвертации напрямую, без
+/// node_loop (функция не `pub`, поэтому тест внутри крейта, как
+/// `logcat_filter_tests` выше, а не в `tests/*` — интеграционный тест не видит
+/// приватную функцию, а делать её публичной ради теста было бы более широким
+/// диффом, чем нужно).
+#[cfg(test)]
+mod convert_core_event_propagation_node_tests {
+    use super::*;
+
+    #[test]
+    fn pn_announce_converts_with_all_fields_and_hex_hash() {
+        let destination_hash = [0x11u8; ADDRESS_LEN];
+        let core = CoreEvent::PropagationNodeAnnounced {
+            destination_hash,
+            enabled: true,
+            stamp_cost: 12,
+            name: "min-relay-1".to_string(),
+        };
+        let ev = convert_core_event(core).expect("PropagationNodeAnnounced имеет FFI-зеркало");
+        match ev {
+            NodeEvent::PropagationNodeAnnounced {
+                destination_hash_hex,
+                enabled,
+                stamp_cost,
+                name,
+            } => {
+                assert_eq!(destination_hash_hex, hex::encode(destination_hash));
+                assert!(enabled);
+                assert_eq!(stamp_cost, 12);
+                assert_eq!(name, "min-relay-1");
+            }
+            other => panic!("ожидался PropagationNodeAnnounced, получено {other:?}"),
+        }
+    }
+
+    /// Контрфакт по счётчику вариантов: обычный `AnnounceReceived` (без
+    /// PN-визитки, разбор которой живёт в `min-node`, не здесь) обязан
+    /// продолжать конвертироваться в СВОЙ вариант, а не в
+    /// `PropagationNodeAnnounced` — конвертация 1:1, новая ветка ничего не
+    /// отбирает у соседней.
+    #[test]
+    fn announce_received_still_converts_to_its_own_variant() {
+        let destination_hash = [0x22u8; ADDRESS_LEN];
+        let core = CoreEvent::AnnounceReceived {
+            destination_hash,
+            identity_hash: None,
+            app_data: Vec::new(),
+        };
+        let ev = convert_core_event(core).expect("AnnounceReceived имеет FFI-зеркало");
+        assert!(
+            matches!(ev, NodeEvent::AnnounceReceived { .. }),
+            "ожидался AnnounceReceived, получено {ev:?}"
+        );
+    }
 }
 
 /// Состояние одного активного запуска node_loop. Хранится в `Mutex<Option<...>>`

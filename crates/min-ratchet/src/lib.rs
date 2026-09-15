@@ -148,7 +148,12 @@ pub enum RatchetError {
     /// group and this leaf key.
     #[error("role certificate does not verify")]
     InvalidRoleCert,
-    /// Only the owner the binding names signs role certificates.
+    /// Only the owner the binding names signs an owner-issued role
+    /// certificate. `GROUP-OWNERSHIP-CONTINUITY`: a delegated (co-owner→
+    /// admin) certificate is signed by a co-owner instead
+    /// ([`Session::sign_delegated_role_cert`]), but only when the caller
+    /// presents its own currently-valid `Owner`-role certificate — this
+    /// error also covers that proof failing.
     #[error("not the owner named by the owner binding")]
     NotGroupOwner,
     /// Design R7b: a leaf of an owned group carries an extension other than
@@ -891,7 +896,13 @@ impl Session {
             .validate(self.identity.provider.crypto(), ProtocolVersion::Mls10)
             .map_err(lib_err)?;
         if let Some(binding) = self.required_binding()? {
-            require_leaf_valid(kp.leaf_node(), self.group.group_id().as_slice(), &binding)?;
+            let co_owner_keys = role_cert::tree_co_owner_keys(&self.group, &binding)?;
+            require_leaf_valid(
+                kp.leaf_node(),
+                self.group.group_id().as_slice(),
+                &binding,
+                &co_owner_keys,
+            )?;
         }
         Ok(kp)
     }
@@ -942,6 +953,61 @@ impl Session {
         Ok(cert)
     }
 
+    /// `GROUP-OWNERSHIP-CONTINUITY`: a verified co-owner signs a delegated
+    /// Admin certificate for `subject_signature_key`/`subject_dest`. `own_cert`
+    /// is the caller's own `RoleCert{role: Owner}`, accepted earlier from the
+    /// real owner — the caller proves its authority by presenting it, checked
+    /// here against the binding, so a caller cannot claim co-ownership it does
+    /// not hold. Always signs `role: Admin`; the depth rule (a co-owner cannot
+    /// mint another co-owner) is structural here, not a runtime branch.
+    pub fn sign_delegated_role_cert(
+        &self,
+        own_cert: &role_cert::RoleCert,
+        subject_signature_key: &[u8],
+        subject_dest: [u8; min_identity::ADDRESS_LEN],
+        role_ts: f64,
+        not_after: u64,
+    ) -> Result<role_cert::RoleCert, RatchetError> {
+        use openmls_traits::signatures::Signer as _;
+        let binding = self.owner_binding().ok_or(RatchetError::NotGroupOwner)?;
+        let my_signer_pub = self.identity.signer.to_public_vec();
+        if own_cert.role != role_cert::CertRole::Owner
+            || own_cert
+                .verify_against_key(&self.group_id_bytes(), &my_signer_pub, &binding.sign_pub)
+                .is_err()
+        {
+            return Err(RatchetError::NotGroupOwner);
+        }
+        let mut cert = role_cert::RoleCert {
+            subject_dest,
+            role: role_cert::CertRole::Admin,
+            role_ts,
+            not_after,
+            signature: [0u8; min_identity::ED25519_SIG_LEN],
+        };
+        let message = cert.signed_message(&self.group_id_bytes(), subject_signature_key);
+        let signature = self
+            .identity
+            .signer
+            .sign(&message)
+            .map_err(|e| lib_err(format!("delegated role certificate signing: {e:?}")))?;
+        cert.signature = signature
+            .try_into()
+            .map_err(|_| lib_err("delegated role certificate signature is not Ed25519"))?;
+        Ok(cert)
+    }
+
+    /// `GROUP-OWNERSHIP-CONTINUITY`: signing keys of every co-owner currently
+    /// verified in the tree (pass A) — the trust root a delegated (co-owner→
+    /// admin) certificate must check against when the owner binding alone
+    /// does not verify it.
+    pub fn co_owner_signing_keys(&self) -> Result<Vec<Vec<u8>>, RatchetError> {
+        let binding = self
+            .owner_binding()
+            .ok_or(RatchetError::MissingOwnerBinding)?;
+        role_cert::tree_co_owner_keys(&self.group, &binding)
+    }
+
     /// M2: adds a member with a commit whose UpdatePath leaf carries `cert`,
     /// this member's own role certificate. Members applying the commit and
     /// the newcomer reading the Welcome's tree find it in the committer's
@@ -957,10 +1023,16 @@ impl Session {
             .ok_or(RatchetError::MissingOwnerBinding)?;
         // Our own certificate first: a certificate for another leaf would be
         // refused by every receiver, after our epoch had already moved.
-        cert.verify(
+        // `GROUP-OWNERSHIP-CONTINUITY`: `verify_delegatable` also accepts our
+        // own certificate when it is a co-owner's delegated Admin cert, not
+        // just an owner-issued one — the co-owner key it needs comes from
+        // the tree as it stands before this commit.
+        let co_owner_keys = role_cert::tree_co_owner_keys(&self.group, &binding)?;
+        cert.verify_delegatable(
             &self.group_id_bytes(),
             &self.identity.signer.to_public_vec(),
             &binding,
+            &co_owner_keys,
         )?;
         let kp = self.validated_keypackage(keypackage_bytes)?;
         let extensions = Extensions::single(Extension::Unknown(
@@ -1078,12 +1150,14 @@ impl Session {
             ProcessedMessageContent::StagedCommitMessage(staged) => {
                 let committer_cert = match self.required_binding()? {
                     Some(binding) => {
+                        let co_owner_keys = role_cert::tree_co_owner_keys(&self.group, &binding)?;
                         require_commit_leaves_valid(
                             &staged,
                             self.group.group_id().as_slice(),
                             &binding,
+                            &co_owner_keys,
                         )?;
-                        self.committer_cert(&staged, sender_index, &binding)?
+                        self.committer_cert(&staged, sender_index, &binding, &co_owner_keys)?
                     }
                     None => None,
                 };
@@ -1150,6 +1224,7 @@ impl Session {
         staged: &StagedCommit,
         sender_index: Option<LeafNodeIndex>,
         binding: &owner_binding::OwnerBinding,
+        co_owner_keys: &[Vec<u8>],
     ) -> Result<Option<role_cert::RoleCert>, RatchetError> {
         let group_id = self.group.group_id().as_slice();
         match (staged.update_path_leaf_node(), sender_index) {
@@ -1158,6 +1233,7 @@ impl Session {
                 group_id,
                 leaf.signature_key().as_slice(),
                 binding,
+                co_owner_keys,
             ),
             (None, Some(index)) => role_cert::tree_leaf_role_cert(&self.group, index, binding),
             (None, None) => Ok(None),
@@ -1433,10 +1509,13 @@ fn stage_welcome(identity: &Identity, welcome_bytes: &[u8]) -> Result<StagedWelc
 
 /// Designs R6 and R7b for one leaf of an owned group: its credential is its
 /// signature key, and it carries nothing but a certificate valid for it.
+/// `GROUP-OWNERSHIP-CONTINUITY`: `co_owner_keys` extends the certificate
+/// check to a two-pass trust walk (see [`role_cert::leaf_role_cert`]).
 fn require_leaf_valid(
     leaf: &LeafNode,
     group_id: &[u8],
     binding: &owner_binding::OwnerBinding,
+    co_owner_keys: &[Vec<u8>],
 ) -> Result<(), RatchetError> {
     owner_binding::require_credential_is_signature_key(
         leaf.credential(),
@@ -1447,6 +1526,7 @@ fn require_leaf_valid(
         group_id,
         leaf.signature_key().as_slice(),
         binding,
+        co_owner_keys,
     )?;
     Ok(())
 }
@@ -1458,18 +1538,25 @@ fn require_commit_leaves_valid(
     staged: &StagedCommit,
     group_id: &[u8],
     binding: &owner_binding::OwnerBinding,
+    co_owner_keys: &[Vec<u8>],
 ) -> Result<(), RatchetError> {
     if let Some(leaf) = staged.update_path_leaf_node() {
-        require_leaf_valid(leaf, group_id, binding)?;
+        require_leaf_valid(leaf, group_id, binding, co_owner_keys)?;
     }
     for update in staged.update_proposals() {
-        require_leaf_valid(update.update_proposal().leaf_node(), group_id, binding)?;
+        require_leaf_valid(
+            update.update_proposal().leaf_node(),
+            group_id,
+            binding,
+            co_owner_keys,
+        )?;
     }
     for add in staged.add_proposals() {
         require_leaf_valid(
             add.add_proposal().key_package().leaf_node(),
             group_id,
             binding,
+            co_owner_keys,
         )?;
     }
     Ok(())

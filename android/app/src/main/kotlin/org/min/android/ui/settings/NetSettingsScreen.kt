@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.MinApp
 import org.min.android.NodeUri
+import org.min.android.PropagationNodeInfo
 import org.min.android.R
 import org.min.android.nodeDisplayName
 import org.min.android.nodeEndpointOf
@@ -147,6 +148,38 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     )
                 }
                 AddRow(stringResource(R.string.net_node_add)) { addNodeOpen = true }
+            }
+
+            // ── УЗЛЫ ХРАНЕНИЯ ПОЧТЫ ─────────────────────────────────────
+            // `PROP-ACK-MVP`: discoverable list built from announce'ов
+            // (`NodeEvent.PropagationNodeAnnounced`), не ручной hex-ввод.
+            // Никакого авто-выбора первого элемента — выбор только тапом.
+            SectionLabel(stringResource(R.string.net_propagation_label), count = ui.propagationNodes.size)
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                if (ui.propagationNodes.isEmpty()) {
+                    Text(
+                        stringResource(R.string.net_propagation_empty),
+                        color = MaterialTheme.minColors.text3,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    )
+                } else {
+                    ui.propagationNodes.forEach { node ->
+                        PropagationNodeRow(
+                            node = node,
+                            active = app.propagationNodeHex
+                                ?.equals(node.destinationHashHex, ignoreCase = true) == true,
+                            onSelect = {
+                                // Применение выбора требует рестарта узла —
+                                // тот же путь, что у `RelayRow` выше.
+                                app.propagationNodeHex = node.destinationHashHex
+                                if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
+                                    nodeVm.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
+                                }
+                            },
+                        )
+                    }
+                }
             }
             ui.error?.let {
                 Text(
@@ -270,6 +303,44 @@ private fun NodeRow(
     }
 }
 
+
+/**
+ * `PROP-ACK-MVP`: one discovered propagation node. Tap selects it as the
+ * node this client stores/fetches mail from (config write + node restart,
+ * same path as [RelayRow]'s toggle). The badge for `enabled=false` is
+ * informational only — the node-side gate already fails closed on its own,
+ * so this row never blocks the tap.
+ */
+@Composable
+private fun PropagationNodeRow(node: PropagationNodeInfo, active: Boolean, onSelect: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(ROW_HEIGHT)
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        StatusDot(active = active)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                node.name.ifBlank { node.destinationHashHex.take(8) },
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!node.enabled) {
+                Text(
+                    stringResource(R.string.net_propagation_disabled_badge),
+                    color = MaterialTheme.minColors.text3,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun DeleteButton(onClick: () -> Unit) {

@@ -493,6 +493,16 @@ pub enum NodeEvent {
     /// (`NodeCommand::SyncPropagation`). Порт `propagation_transfer_state`
     /// (`LXMRouter.PR_*`) в объёме, который у нас реально наблюдаем.
     PropagationSyncState { status: PropagationSyncStatus },
+    /// `PROP-ACK-MVP`: announce propagation-ноды (визитка `pn_announce`) —
+    /// отдельно от обычного `AnnounceReceived`, чтобы UI мог построить список
+    /// БЕЗ авто-выбора: событие только сообщает "нода объявилась", решение,
+    /// сделать ли её активной, — за пользователем.
+    PropagationNodeAnnounced {
+        destination_hash: [u8; ADDRESS_LEN],
+        enabled: bool,
+        stamp_cost: u32,
+        name: String,
+    },
 }
 
 /// `PKT-F10d` **G1**: состояние клиентского синка с propagation-нодой.

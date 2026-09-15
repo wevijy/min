@@ -1254,7 +1254,13 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         );
                     }
                     burst_targets.extend(existing_targets.iter().cloned());
-                    for (dest_hash, member_pub) in &burst_targets {
+                    // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: растянуть залп во
+                    // времени вместо одного синхронного broadcast всем
+                    // адресатам разом — см. `GROUP_BURST_FANOUT_PACING`.
+                    for (i, (dest_hash, member_pub)) in burst_targets.iter().enumerate() {
+                        if i > 0 {
+                            tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
+                        }
                         let signed_lxmf = min_lxmf::build_mls_add_burst(
                             me,
                             *dest_hash,
@@ -1290,7 +1296,13 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     // add_member уже продвинул, поэтому Commit старым членам
                     // всё равно уходит — иначе owner уедет от всех сразу, а не
                     // только от новичка. Залпа тут нет: сортировать нечего.
-                    for (dest_hash, member_pub) in &existing_targets {
+                    // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: тот же класс залпа
+                    // (один пакет всем существующим членам разом), тот же
+                    // пейсинг между адресатами.
+                    for (i, (dest_hash, member_pub)) in existing_targets.iter().enumerate() {
+                        if i > 0 {
+                            tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
+                        }
                         let signed_lxmf =
                             min_lxmf::build_mls_commit(me, *dest_hash, now_f64, &out.commit_bytes);
                         send_opportunistic(
@@ -4064,7 +4076,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // resurrect_in_flight + list_pending + emit Queued + process_outbox_row
     // на каждой строке. Запускается synchronously до главного `select!` —
     // первый `outbox_tick` подхватит хвост, если > 256 строк.
-    replay_outbox_at_startup(clock, &mut store, &transport, &events_tx).await;
+    // PROD-POLISH: store уходит и возвращается владением (round-trip через
+    // spawn_blocking внутри), см. функцию ниже.
+    store = replay_outbox_at_startup(clock, store, &transport, &events_tx).await;
 
     // MSGR-EPHEMERAL (E1b-node): on-open sweep — сообщения, истёкшие пока
     // узел был выключен, удаляются сразу при старте (не висят до первого
@@ -9332,14 +9346,35 @@ async fn process_outbox_row<T: Transport>(
 /// `select!`. Resurrect всех `in_flight` → `pending`, потом list первые
 /// 256 pending+due строк и processing каждой. Эмитит `Queued` per row,
 /// чтобы Kotlin-сторона увидела рестарт-замысел через `recv_event`.
+///
+/// PROD-POLISH: `outbox_resurrect_in_flight` + `outbox_list_pending` —
+/// синхронный SQLite, который раньше выполнялся прямо на executor'е
+/// безусловно на каждом старте узла (даже при пустом outbox). Уходят в
+/// spawn_blocking тем же owned-Store-move паттерном (OPT-2-followup), что
+/// boot warm-up и purge вокруг этого вызова в `node_loop` — отсюда `Store`
+/// берётся и возвращается владением, а не по `&mut`. Остаток функции
+/// (`outbox_set_send_id` на редких schema-v1 строках, `process_outbox_row`)
+/// НЕ тронут: он безусловно чередуется с `.await` на `transport.broadcast`
+/// внутри `send_lxmf_now` — тот же код, что и живой send-путь, и обёртка
+/// в spawn_blocking по каждой итерации добавила бы накладные расходы там,
+/// где сейчас нет ни одного гарантированного блокирующего вызова на пустом
+/// outbox.
 async fn replay_outbox_at_startup<T: Transport>(
     clock: Clock,
-    store: &mut min_store::Store,
+    store: min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-) {
+) -> min_store::Store {
     let now_ms = clock.unix_ms_i64();
-    let resurrected = match store.outbox_resurrect_in_flight(now_ms) {
+    let (mut store, resurrect_res, list_res) = tokio::task::spawn_blocking(move || {
+        let resurrect_res = store.outbox_resurrect_in_flight(now_ms);
+        let list_res = store.outbox_list_pending(now_ms, 256);
+        (store, resurrect_res, list_res)
+    })
+    .await
+    .expect("outbox replay spawn_blocking panicked");
+
+    let resurrected = match resurrect_res {
         Ok(n) => n,
         Err(e) => {
             warn!(error = %e, "outbox_resurrect_in_flight failed");
@@ -9353,15 +9388,15 @@ async fn replay_outbox_at_startup<T: Transport>(
         );
     }
 
-    let entries = match store.outbox_list_pending(now_ms, 256) {
+    let entries = match list_res {
         Ok(e) => e,
         Err(e) => {
             warn!(error = %e, "outbox_list_pending failed on startup");
-            return;
+            return store;
         }
     };
     if entries.is_empty() {
-        return;
+        return store;
     }
     info!(
         count = entries.len(),
@@ -9385,8 +9420,9 @@ async fn replay_outbox_at_startup<T: Transport>(
                 status: SendStatus::Queued,
             },
         );
-        process_outbox_row(clock, entry, send_id, store, transport, events_tx).await;
+        process_outbox_row(clock, entry, send_id, &mut store, transport, events_tx).await;
     }
+    store
 }
 
 /// `AWAITING-TRANSPORT-DRAIN-CAP-64`: разобрать очередь `SEND-WITHOUT-
@@ -10047,6 +10083,22 @@ const GROUP_META_FRAG_SEND_RETRIES: usize = 8;
 /// снять кадры с очереди. Ноль (`yield_now`) недостаточен — очередь снимает
 /// не планировщик, а завершившаяся запись в сокет.
 const GROUP_META_FRAG_SEND_BACKOFF: Duration = Duration::from_millis(2);
+
+/// `GROUP-BURST-OVERFLOWS-RADIO-QUEUE`: пауза МЕЖДУ АДРЕСАТАМИ одного залпа
+/// добавления и одного тика S3-повтора. Оба места раньше слали свой пакет
+/// (Welcome+Commit, у больших групп — 19-23 фрагмента) всем адресатам
+/// синхронным циклом `for ... { send_opportunistic(...).await }` без единой
+/// реальной паузы между итерациями: `yield_now` внутри нарезки одного
+/// сообщения не двигает время, а очередь передатчика (32 кадра у BLE)
+/// снимается по мере хода эфирного времени. Итог — очередь одного узла
+/// получала фрагменты сразу нескольких адресатов в один и тот же виртуальный
+/// момент и резала хвост.
+///
+/// Величина — не подгон под число: тот же порядок, что и
+/// [`GROUP_META_FRAG_SEND_BACKOFF`] (снятое отдельно время слива одного
+/// кадра), но кратно больше, потому что здесь нужно освободить место не под
+/// один повторяемый кадр, а под хвост следующего адресата.
+const GROUP_BURST_FANOUT_PACING: Duration = Duration::from_millis(20);
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: годится ли уже подписанный
 /// `min:`-wire под опаковую нарезку.

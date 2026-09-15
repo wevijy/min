@@ -165,6 +165,19 @@ impl RoleCert {
         subject_signature_key: &[u8],
         binding: &OwnerBinding,
     ) -> Result<(), RatchetError> {
+        self.verify_against_key(group_id, subject_signature_key, &binding.sign_pub)
+    }
+
+    /// `GROUP-OWNERSHIP-CONTINUITY`: checks the signature of an arbitrary
+    /// Ed25519 key over this certificate — the primitive [`Self::verify`]
+    /// (pass A, against the owner binding) and the two-pass co-owner walk
+    /// (pass B, against a co-owner's key) both build on.
+    pub fn verify_against_key(
+        &self,
+        group_id: &[u8],
+        subject_signature_key: &[u8],
+        signer_key: &[u8; ED25519_PUB_LEN],
+    ) -> Result<(), RatchetError> {
         if subject_signature_key.len() != ED25519_PUB_LEN {
             return Err(RatchetError::InvalidRoleCert);
         }
@@ -173,10 +186,49 @@ impl RoleCert {
             .verify_signature(
                 SignatureScheme::ED25519,
                 &self.signed_message(group_id, subject_signature_key),
-                &binding.sign_pub,
+                signer_key,
                 &self.signature,
             )
             .map_err(|_| RatchetError::InvalidRoleCert)
+    }
+
+    /// `GROUP-OWNERSHIP-CONTINUITY`: two-level trust walk. Pass A is
+    /// [`Self::verify`] against the owner binding directly — an owner-issued
+    /// certificate of either role. Pass B, tried only when pass A fails and
+    /// only for a certificate that does **not** claim `role: Owner`, checks
+    /// against every key in `co_owner_keys` — a co-owner's delegated Admin
+    /// certificate. The depth rule lives here: a certificate that verifies
+    /// only in pass B can never carry `Owner` (a co-owner cannot mint
+    /// another co-owner), independent of what byte the wire carries.
+    pub fn verify_delegatable(
+        &self,
+        group_id: &[u8],
+        subject_signature_key: &[u8],
+        binding: &OwnerBinding,
+        co_owner_keys: &[Vec<u8>],
+    ) -> Result<(), RatchetError> {
+        if self
+            .verify(group_id, subject_signature_key, binding)
+            .is_ok()
+        {
+            return Ok(());
+        }
+        if self.role == CertRole::Owner {
+            return Err(RatchetError::InvalidRoleCert);
+        }
+        for key in co_owner_keys {
+            let Ok(key) = <&[u8] as TryInto<[u8; ED25519_PUB_LEN]>>::try_into(key.as_slice())
+            else {
+                continue;
+            };
+            if self
+                .verify_against_key(group_id, subject_signature_key, &key)
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        Err(RatchetError::InvalidRoleCert)
     }
 
     /// Everything but the signature, in wire order.
@@ -195,8 +247,10 @@ impl RoleCert {
 }
 
 /// Design R7b for one leaf of an owned group: the leaf carries no extension
-/// but a role certificate, and a carried certificate decodes and verifies
-/// for `signature_key`, the leaf's own key. Returns that certificate.
+/// but a role certificate, and a carried certificate decodes and verifies —
+/// against the owner binding, or (`GROUP-OWNERSHIP-CONTINUITY`, non-`Owner`
+/// roles only) against one of `co_owner_keys` — for `signature_key`, the
+/// leaf's own key. Returns that certificate.
 ///
 /// The allowlist keeps members from inflating their leaves, which every
 /// later Welcome carries, and keeps the one extension the gates read
@@ -206,6 +260,7 @@ pub(crate) fn leaf_role_cert(
     group_id: &[u8],
     signature_key: &[u8],
     binding: &OwnerBinding,
+    co_owner_keys: &[Vec<u8>],
 ) -> Result<Option<RoleCert>, RatchetError> {
     for extension in extensions.iter() {
         let extension_type = extension.extension_type();
@@ -219,16 +274,51 @@ pub(crate) fn leaf_role_cert(
         return Ok(None);
     };
     let cert = RoleCert::decode(&payload.0)?;
-    cert.verify(group_id, signature_key, binding)?;
+    cert.verify_delegatable(group_id, signature_key, binding, co_owner_keys)?;
     Ok(Some(cert))
 }
 
+/// `GROUP-OWNERSHIP-CONTINUITY`, pass A: signing keys of every leaf whose
+/// certificate verifies directly against the owner binding and grants
+/// `role: Owner` — the trust root pass B (in [`leaf_role_cert`] via
+/// [`RoleCert::verify_delegatable`]) walks. A leaf with no certificate, a
+/// malformed one, or one that does not verify against the binding is simply
+/// not a co-owner key candidate here; the fail-closed allowlist/decode check
+/// still runs on every leaf in the main pass below.
+pub(crate) fn tree_co_owner_keys(
+    group: &MlsGroup,
+    binding: &OwnerBinding,
+) -> Result<Vec<Vec<u8>>, RatchetError> {
+    let group_id = group.group_id().as_slice();
+    let mut keys = Vec::new();
+    for (_, leaf) in tree_leaves(group)? {
+        let Some(payload) = leaf.extensions.unknown(ROLE_CERT_EXTENSION_TYPE) else {
+            continue;
+        };
+        let Ok(cert) = RoleCert::decode(&payload.0) else {
+            continue;
+        };
+        if cert.role == CertRole::Owner
+            && cert
+                .verify(group_id, leaf.signature_key.as_slice(), binding)
+                .is_ok()
+        {
+            keys.push(leaf.signature_key.as_slice().to_vec());
+        }
+    }
+    Ok(keys)
+}
+
 /// R7b over every leaf of `group`'s tree; returns the certificates found.
+/// Two-level trust (`GROUP-OWNERSHIP-CONTINUITY`): pass A first, over the
+/// whole tree, to find every co-owner key, then every leaf against pass A
+/// plus those keys.
 pub(crate) fn tree_role_certs(
     group: &MlsGroup,
     binding: &OwnerBinding,
 ) -> Result<Vec<LeafRoleCert>, RatchetError> {
     let group_id = group.group_id().as_slice();
+    let co_owner_keys = tree_co_owner_keys(group, binding)?;
     let mut certs = Vec::new();
     for (_, leaf) in tree_leaves(group)? {
         if let Some(cert) = leaf_role_cert(
@@ -236,6 +326,7 @@ pub(crate) fn tree_role_certs(
             group_id,
             leaf.signature_key.as_slice(),
             binding,
+            &co_owner_keys,
         )? {
             certs.push(LeafRoleCert {
                 signature_key: leaf.signature_key.as_slice().to_vec(),
@@ -254,6 +345,7 @@ pub(crate) fn tree_leaf_role_cert(
     binding: &OwnerBinding,
 ) -> Result<Option<RoleCert>, RatchetError> {
     let group_id = group.group_id().as_slice();
+    let co_owner_keys = tree_co_owner_keys(group, binding)?;
     match tree_leaves(group)?
         .into_iter()
         .find(|(leaf_index, _)| *leaf_index == index.u32())
@@ -263,6 +355,7 @@ pub(crate) fn tree_leaf_role_cert(
             group_id,
             leaf.signature_key.as_slice(),
             binding,
+            &co_owner_keys,
         ),
         None => Ok(None),
     }
@@ -409,6 +502,61 @@ mod tests {
         signed_by(&s.owner, GROUP_ID, &s.subject_key)
             .verify(GROUP_ID, &s.subject_key, &s.binding)
             .expect("control: the owner's certificate verifies");
+    }
+
+    #[test]
+    fn a_delegated_admin_certificate_verifies_against_a_co_owner_key() {
+        let s = scene();
+        let co_owner = PrivateIdentity::generate();
+        let co_owner_key = co_owner.public().sign_pub_bytes().to_vec();
+        let delegated = signed_by(&co_owner, GROUP_ID, &s.subject_key);
+        assert!(
+            delegated
+                .verify(GROUP_ID, &s.subject_key, &s.binding)
+                .is_err(),
+            "control: pass A alone does not see a co-owner's signature",
+        );
+        delegated
+            .verify_delegatable(GROUP_ID, &s.subject_key, &s.binding, &[co_owner_key])
+            .expect("pass B verifies against the co-owner's key");
+    }
+
+    #[test]
+    fn the_depth_rule_refuses_a_pass_b_owner_certificate() {
+        let s = scene();
+        let co_owner = PrivateIdentity::generate();
+        let co_owner_key = co_owner.public().sign_pub_bytes().to_vec();
+        let mut forged_co_owner = signed_by(&co_owner, GROUP_ID, &s.subject_key);
+        forged_co_owner.role = CertRole::Owner;
+        // Editing `role` after signing breaks the signature too (the field
+        // is signed) — resign so this exercises the depth rule, not just a
+        // tampered-signature rejection.
+        forged_co_owner.signature =
+            co_owner.sign(&forged_co_owner.signed_message(GROUP_ID, &s.subject_key));
+        let result = forged_co_owner.verify_delegatable(
+            GROUP_ID,
+            &s.subject_key,
+            &s.binding,
+            &[co_owner_key],
+        );
+        assert!(
+            matches!(result, Err(RatchetError::InvalidRoleCert)),
+            "a co-owner minted another co-owner: {result:?}",
+        );
+    }
+
+    #[test]
+    fn a_signer_outside_the_binding_and_the_co_owner_list_does_not_verify() {
+        let s = scene();
+        let stranger = PrivateIdentity::generate();
+        let real_co_owner_key = PrivateIdentity::generate()
+            .public()
+            .sign_pub_bytes()
+            .to_vec();
+        let cert = signed_by(&stranger, GROUP_ID, &s.subject_key);
+        let result =
+            cert.verify_delegatable(GROUP_ID, &s.subject_key, &s.binding, &[real_co_owner_key]);
+        assert!(matches!(result, Err(RatchetError::InvalidRoleCert)));
     }
 
     #[test]

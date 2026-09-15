@@ -193,6 +193,11 @@
     <string name="net_prop_invalid">Нужно 32 hex-символа (0–9, a–f)</string>
     <string name="net_prop_saved">Сохранено</string>
 
+    <!-- `PROP-ACK-MVP`: discoverable propagation-node list. -->
+    <string name="net_propagation_label">Узлы хранения почты</string>
+    <string name="net_propagation_empty">Пока не услышано ни одного узла</string>
+    <string name="net_propagation_disabled_badge">не принимает почту сейчас</string>
+
     <!-- foreground service -->
     <string name="svc_notif_title">Min работает</string>
     <string name="svc_notif_idle">Ожидание подключения</string>

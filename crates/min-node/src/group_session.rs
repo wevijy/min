@@ -607,13 +607,22 @@ impl GroupEntry {
     /// тем же значением дважды = одноключевая семантика (так и делает
     /// обёртка).
     fn effective_role(&self, dest: &[u8; ADDRESS_LEN], identity: &[u8; ADDRESS_LEN]) -> Role {
-        if self.owner_dest_hash == Some(*dest) || self.owner_dest_hash == Some(*identity) {
+        if self.owner_pin_matches(dest, identity) {
             return Role::Owner;
         }
         self.role_table
             .get(dest)
             .map(|(r, _)| *r)
             .unwrap_or(Role::Member)
+    }
+
+    /// Whether `dest`/`identity` names the binding owner (owner-pin, mixed
+    /// LXMF-dest / identity-hash semantics — see [`Self::effective_role`]).
+    /// `GROUP-OWNERSHIP-CONTINUITY` U-CO4: distinguishes the cryptographic
+    /// root from a co-owner, who also reads `Role::Owner` via `role_table`
+    /// but is not this.
+    fn owner_pin_matches(&self, dest: &[u8; ADDRESS_LEN], identity: &[u8; ADDRESS_LEN]) -> bool {
+        self.owner_dest_hash == Some(*dest) || self.owner_dest_hash == Some(*identity)
     }
 
     /// `GroupCtx` этой группы. `kind` — `Group`: в blob он не хранится, а
@@ -630,6 +639,31 @@ impl GroupEntry {
         self.session
             .owner_binding()
             .is_some_and(|binding| binding.sign_pub.as_slice() == self.credential_pk.as_slice())
+    }
+
+    /// `GROUP-OWNERSHIP-CONTINUITY`: we hold an accepted `RoleCert{role:
+    /// Owner}` — a co-owner, distinct from the binding owner itself
+    /// ([`Self::is_binding_owner`]). Local record, not re-verified against
+    /// the tree here; issuance call sites present it to
+    /// [`Session::sign_delegated_role_cert`], which checks it cryptographically.
+    fn is_co_owner(&self) -> bool {
+        self.certs
+            .own
+            .as_ref()
+            .is_some_and(|cert| cert.role == CertRole::Owner)
+    }
+
+    /// `GROUP-OWNERSHIP-CONTINUITY` U-CO1: how many `role_table` entries other
+    /// than the binding owner itself currently read `Role::Owner` (i.e. how
+    /// many co-owner slots are filled). Used to enforce [`MAX_CO_OWNERS`] in
+    /// `apply_role_change`.
+    fn co_owner_count(&self) -> usize {
+        self.role_table
+            .iter()
+            .filter(|(dest, (role, _))| {
+                *role == Role::Owner && self.owner_dest_hash != Some(**dest)
+            })
+            .count()
     }
 
     /// M2: the role our own Add is authorized with by members and the
@@ -650,7 +684,10 @@ impl GroupEntry {
 
     /// M2: signs an Admin certificate for `subject_dest` from its current
     /// role record. The subject must be an admin by that record, and its
-    /// leaf key must be known.
+    /// leaf key must be known. `GROUP-OWNERSHIP-CONTINUITY`: on a co-owner's
+    /// node (never the binding owner's), this is a delegated certificate —
+    /// U-CO2's shorter default lifetime, [`Session::sign_delegated_role_cert`]'s
+    /// own cryptographic proof of co-ownership.
     fn sign_admin_cert(
         &self,
         group_id: &[u8],
@@ -672,11 +709,78 @@ impl GroupEntry {
                 member_dest_hash: hex::encode(subject_dest),
             }
         })?;
-        let cert = self
-            .session
-            .sign_role_cert(key, subject_dest, CertRole::Admin, role_ts)?;
+        let cert = if self.is_binding_owner() {
+            self.session
+                .sign_role_cert(key, subject_dest, CertRole::Admin, role_ts)?
+        } else {
+            let own_cert = self.certs.own.as_ref().ok_or(RatchetError::NotGroupOwner)?;
+            let not_after = delegated_admin_cert_not_after(role_ts);
+            self.session.sign_delegated_role_cert(
+                own_cert,
+                key,
+                subject_dest,
+                role_ts,
+                not_after,
+            )?
+        };
         Ok(cert.encode().to_vec())
     }
+
+    /// `GROUP-OWNERSHIP-CONTINUITY`: signs an Owner-role (co-owner)
+    /// certificate for `subject_dest` from its current role record. The
+    /// subject must be a co-owner by that record ([`GroupRegistry::apply_role_change`]
+    /// grants it, gated to the binding owner — U-CO4), and its leaf key must
+    /// be known. Owner-issued, so no expiry (U1, same as an admin cert).
+    fn sign_owner_cert(
+        &self,
+        group_id: &[u8],
+        subject_dest: [u8; ADDRESS_LEN],
+    ) -> Result<Vec<u8>, GroupRegistryError> {
+        let role_ts = match self.role_table.get(&subject_dest) {
+            Some((Role::Owner, ts)) if self.owner_dest_hash != Some(subject_dest) => *ts,
+            other => {
+                return Err(GroupRegistryError::Registry(format!(
+                    "{} is not a co-owner of group {} (record {other:?})",
+                    hex::encode(subject_dest),
+                    hex::encode(group_id),
+                )));
+            }
+        };
+        let key = self.dest_hash_map.get(&subject_dest).ok_or_else(|| {
+            GroupRegistryError::MemberCredentialUnknown {
+                group_id: hex::encode(group_id),
+                member_dest_hash: hex::encode(subject_dest),
+            }
+        })?;
+        let cert = self
+            .session
+            .sign_role_cert(key, subject_dest, CertRole::Owner, role_ts)?;
+        Ok(cert.encode().to_vec())
+    }
+}
+
+/// U-CO2: default lifetime of a co-owner-issued (delegated) Admin
+/// certificate — shorter than an owner-issued one
+/// ([`min_ratchet::role_cert::ROLE_CERT_NO_EXPIRY`]), so a compromised
+/// co-owner does not burn every right it ever delegated for the group's
+/// whole remaining life. `not_after` is configured at issuance (this
+/// function), not hardcoded across the format; there is currently no
+/// per-issuance override call site, so this is the value every delegated
+/// certificate gets. **Verification does not enforce `not_after` yet**
+/// (`plans/group-ownership-cert.md` §1 — untouched by this design): this
+/// only shortens the value written on the wire, ready for a future check.
+const DELEGATED_ROLE_CERT_TTL_SECS: u64 = 90 * 24 * 60 * 60;
+
+/// `GROUP-OWNERSHIP-CONTINUITY` U-CO1: at most this many co-owners at once.
+/// Reassignment (demote an existing co-owner, promote another) is allowed —
+/// it does not add a new occupant to the cap — only growing past it is
+/// refused (see `apply_role_change`'s `CoOwnerCapReached`).
+const MAX_CO_OWNERS: usize = 2;
+
+/// See [`DELEGATED_ROLE_CERT_TTL_SECS`]. `role_ts` is a unix-seconds LWW
+/// timestamp (fractional part discarded).
+fn delegated_admin_cert_not_after(role_ts: f64) -> u64 {
+    (role_ts.max(0.0) as u64).saturating_add(DELEGATED_ROLE_CERT_TTL_SECS)
 }
 
 /// Saves `entry` at its current epoch with the CAS version it holds.
@@ -870,6 +974,16 @@ pub enum RoleChangeReject {
     /// Запрошенная роль выше ранга актора (`new_role > actor`) — нельзя
     /// повысить кого-то выше себя (§5 дизайн-дока, поверх `can`).
     NewRoleAboveActor,
+    /// `GROUP-OWNERSHIP-CONTINUITY` U-CO4: `new_role == Owner`, но актор — не
+    /// криптографический владелец. `role_table` метит со-владельца тем же
+    /// `Role::Owner`, поэтому ранговая проверка выше (`NewRoleAboveActor`) не
+    /// ловит со-владельца, пытающегося назначить второго; этот вариант —
+    /// именно та брешь, закрытая в `plans/group-ownership-cert.md` §7.
+    OwnerGrantRequiresBindingOwner,
+    /// `GROUP-OWNERSHIP-CONTINUITY` U-CO1: у группы уже максимум
+    /// [`MAX_CO_OWNERS`] со-владельцев; переназначение (демоут старого +
+    /// промоут нового) разрешено, новое имя сверх потолка — нет.
+    CoOwnerCapReached,
     /// CAS-persist blob V4 не удался (версия разъехалась / store-ошибка).
     Persist(String),
 }
@@ -3934,11 +4048,44 @@ impl GroupRegistry {
             kind: GroupKind::Group,
         };
         if !can(actor_role, Action::PromoteDemote, Some(target_role), ctx) {
-            return Err(RoleChangeReject::NotAuthorized);
+            // `GROUP-OWNERSHIP-CONTINUITY` U-CO1: `can`'s generic hierarchy
+            // requires the target's rank strictly below the actor's
+            // (`t.rank() < actor.rank()`), which a co-owner never satisfies —
+            // she sits at the same rank ceiling as the owner. That blocks
+            // the one case U-CO1 explicitly allows: the real owner demoting
+            // or reassigning an *existing* co-owner. Bypass narrowly for
+            // that: the binding owner (owner-pin, not just rank — a
+            // co-owner must not get this) acting on a co-owner who is not
+            // herself; every other actor/target pair still goes through
+            // `can` unchanged.
+            let owner_reassigns_a_co_owner = target_role == Role::Owner
+                && entry.owner_dest_hash != Some(*target_dest)
+                && entry.owner_pin_matches(actor_dest, actor_identity);
+            if !owner_reassigns_a_co_owner {
+                return Err(RoleChangeReject::NotAuthorized);
+            }
         }
         // §5: нельзя присвоить роль выше своего ранга.
         if new_role.rank() > actor_role.rank() {
             return Err(RoleChangeReject::NewRoleAboveActor);
+        }
+        // `GROUP-OWNERSHIP-CONTINUITY` U-CO4: `role_table` метит со-владельца
+        // тем же `Role::Owner`, что и криптографического владельца, поэтому
+        // ранговая проверка выше не различает их (`Owner.rank() > Owner.rank()`
+        // ложно для обоих). Дарить `Owner` вправе только реальный владелец —
+        // `owner_pin_matches` смотрит на АКТОРА, а не на локальный узел
+        // (`is_binding_owner` отвечает про нас, а не про отправителя).
+        if new_role == Role::Owner && !entry.owner_pin_matches(actor_dest, actor_identity) {
+            return Err(RoleChangeReject::OwnerGrantRequiresBindingOwner);
+        }
+        // U-CO1: максимум `MAX_CO_OWNERS` со-владельцев одновременно, с
+        // переназначением (target, уже числящийся Owner, не занимает новый
+        // слот — повторная выдача/подтверждение не блокируется потолком).
+        if new_role == Role::Owner
+            && target_role != Role::Owner
+            && entry.co_owner_count() >= MAX_CO_OWNERS
+        {
+            return Err(RoleChangeReject::CoOwnerCapReached);
         }
 
         // S6a LWW/replay: применяем ⇔ входящий доминирует над хранимым
@@ -4034,19 +4181,24 @@ impl GroupRegistry {
     /// M2: the owner's node signs an Admin certificate for `subject_dest`,
     /// a current admin by its role record. The caller delivers the bytes to
     /// the subject, who stores them with [`Self::accept_role_cert`].
+    /// `GROUP-OWNERSHIP-CONTINUITY`: a co-owner's node signs too — a
+    /// delegated certificate, immediately (no pending-confirmation wait;
+    /// U2's wait is specifically for an admin nominating another admin, and
+    /// a co-owner outranks that).
     ///
-    /// Refused for an unknown group, on any node but the owner's
-    /// (`NotGroupOwner`), for anyone who is not an admin by record (the
-    /// owner included), for an admin whose leaf key is unknown, and for an
-    /// admin appointed by an admin who still waits for the owner's
-    /// confirmation (decision U2, [`Self::confirm_admin_cert`]).
+    /// Refused for an unknown group, on any node but the owner's or a
+    /// co-owner's (`NotGroupOwner`), for anyone who is not an admin by
+    /// record (the owner included), for an admin whose leaf key is unknown,
+    /// and — on the owner's node only — for an admin appointed by an admin
+    /// who still waits for the owner's confirmation (decision U2,
+    /// [`Self::confirm_admin_cert`]).
     pub fn issue_role_cert(
         &self,
         group_id: &[u8],
         subject_dest: [u8; ADDRESS_LEN],
     ) -> Result<Vec<u8>, GroupRegistryError> {
         let entry = self.known_group(group_id)?;
-        if !entry.is_binding_owner() {
+        if !entry.is_binding_owner() && !entry.is_co_owner() {
             return Err(RatchetError::NotGroupOwner.into());
         }
         if entry.certs.pending_admin.contains(&subject_dest) {
@@ -4057,6 +4209,29 @@ impl GroupRegistry {
             )));
         }
         entry.sign_admin_cert(group_id, subject_dest)
+    }
+
+    /// `GROUP-OWNERSHIP-CONTINUITY`: the owner's node signs an Owner-role
+    /// (co-owner) certificate for `subject_dest`, a current co-owner by its
+    /// role record ([`Self::apply_role_change`] grants that role, gated to
+    /// the binding owner — U-CO4). The caller delivers the bytes to the
+    /// subject, who stores them with [`Self::accept_role_cert`].
+    ///
+    /// Refused for an unknown group, on any node but the binding owner's —
+    /// **never** a co-owner's: the depth rule (a co-owner cannot mint
+    /// another co-owner) is enforced here and again, cryptographically, in
+    /// [`Session::sign_role_cert`] — and for anyone who is not a co-owner by
+    /// record, or whose leaf key is unknown.
+    pub fn issue_owner_cert(
+        &self,
+        group_id: &[u8],
+        subject_dest: [u8; ADDRESS_LEN],
+    ) -> Result<Vec<u8>, GroupRegistryError> {
+        let entry = self.known_group(group_id)?;
+        if !entry.is_binding_owner() {
+            return Err(RatchetError::NotGroupOwner.into());
+        }
+        entry.sign_owner_cert(group_id, subject_dest)
     }
 
     /// M2, decision U2: the owner confirms an admin appointed by an
@@ -4093,12 +4268,16 @@ impl GroupRegistry {
             .unwrap_or_default()
     }
 
-    /// M2: stores a certificate the owner issued for us, the one our Adds
-    /// will carry. `Ok(true)` when it was stored, `Ok(false)` when the stored
+    /// M2: stores a certificate the owner (or, `GROUP-OWNERSHIP-CONTINUITY`,
+    /// a verified co-owner) issued for us, the one our Adds will carry.
+    /// `Ok(true)` when it was stored, `Ok(false)` when the stored
     /// certificate is the same or newer by LWW order.
     ///
-    /// The certificate must decode, verify under the group's owner binding
-    /// for our own leaf key, and name one of our addresses.
+    /// The certificate must decode, verify — under the group's owner
+    /// binding directly, or under a co-owner's key currently verified in our
+    /// tree view for a non-`Owner` role (the two-pass walk,
+    /// [`RoleCert::verify_delegatable`]) — for our own leaf key, and name
+    /// one of our addresses.
     pub fn accept_role_cert(
         &mut self,
         me: &PrivateIdentity,
@@ -4113,7 +4292,8 @@ impl GroupRegistry {
             .owner_binding()
             .ok_or(RatchetError::MissingOwnerBinding)?;
         let cert = RoleCert::decode(cert_bytes)?;
-        cert.verify(group_id, &entry.credential_pk, &binding)?;
+        let co_owner_keys = entry.session.co_owner_signing_keys()?;
+        cert.verify_delegatable(group_id, &entry.credential_pk, &binding, &co_owner_keys)?;
         if cert.subject_dest != my_dest && cert.subject_dest != my_identity {
             return Err(GroupRegistryError::Registry(format!(
                 "role certificate names {}, not us",

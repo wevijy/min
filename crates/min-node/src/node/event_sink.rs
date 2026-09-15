@@ -667,6 +667,11 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::InviteTokenGenerated { .. } => (Band::Droppable, "InviteTokenGenerated"),
         NodeEvent::QrInviteAccepted { .. } => (Band::Droppable, "QrInviteAccepted"),
         NodeEvent::PropagationSyncState { .. } => (Band::Droppable, "PropagationSyncState"),
+        // Droppable, same reasoning as `AnnounceReceived` right above it: this
+        // is the same announce, emitted alongside it, and the node re-announces
+        // periodically — a dropped one is refreshed by the node's next announce,
+        // not lost for good.
+        NodeEvent::PropagationNodeAnnounced { .. } => (Band::Droppable, "PropagationNodeAnnounced"),
     }
 }
 

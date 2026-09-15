@@ -62,7 +62,7 @@ use min_ratchet::pq_bundle::{
     PQ_BUNDLE_PART_B_PREFIX, PQ_BUNDLE_PART_B_WIRE_LEN,
 };
 use min_ratchet::prekey_rotation::{
-    OfflinePrekeyStore, PrekeyPublic, PrekeyStoreError, RotationOutcome,
+    OfflinePrekeyStore, PrekeyPublic, PrekeyStoreError, RotationOutcome, PREKEY_GRACE_SECS,
 };
 use min_store::known_dest::PeerPrekey;
 use thiserror::Error;
@@ -646,6 +646,22 @@ pub enum IntroCardError {
     Verify(PqBundleError),
     #[error("persist не удался: {0}")]
     Store(String),
+    /// `ONBOARD-1`: пре-ключ визитки старше `valid_until + PREKEY_GRACE_SECS` —
+    /// эпоха, которой он подписан, уже вышла у пира из grace-окна
+    /// ([`OfflinePrekeyStore::rotate_if_due`] стирает такой seed), и сообщение,
+    /// запечатанное на неё, никогда не откроется. Раньше (до `PREKEY-ROTATION`
+    /// S2) это было структурно невозможно: пре-ключ выводился из identity-seed'а
+    /// и не протухал. Явный отказ здесь — и есть деградация «протух ⇒ за
+    /// свежим в announce»: тихая запись мёртвого ключа привела бы к
+    /// «отправил — не дошло», неотличимому от зависания.
+    #[error(
+        "визитка отвергнута: пре-ключ протух {valid_until}+{grace} < {now} — нужна свежая ссылка"
+    )]
+    Expired {
+        valid_until: u64,
+        grace: u64,
+        now: u64,
+    },
 }
 
 /// Собрать СВОЮ визитку целиком: адрес, core-ключи, часть А и часть Б.
@@ -754,6 +770,23 @@ pub fn bind_verified_intro_card(
     let prekey = part_b
         .verify(&dest_hash, &bound)
         .map_err(IntroCardError::Verify)?;
+
+    // `ONBOARD-1`: визитка — офлайн-носитель, читаемый спустя дни или недели
+    // после выпуска ("показал QR, ушёл, пишу"), в отличие от живого провода,
+    // где часть Б всегда сервится текущей эпохой (`serve_own_part_b` ротирует
+    // ДО подписи). Grace-окно — тот же порог, которым сам пир стирает seed
+    // (`OfflinePrekeyStore::rotate_if_due`): после него эпоха у пира уже
+    // недоступна, и молчаливая запись такого пре-ключа выглядела бы снаружи
+    // как «отправил — не дошло», без единого сигнала о причине.
+    let now_secs = u64::try_from(now_ms).unwrap_or(0) / 1000;
+    let dead_since = prekey.valid_until.saturating_add(PREKEY_GRACE_SECS);
+    if now_secs > dead_since {
+        return Err(IntroCardError::Expired {
+            valid_until: prekey.valid_until,
+            grace: PREKEY_GRACE_SECS,
+            now: now_secs,
+        });
+    }
 
     // Одна запись, а не две: обе части проверены до записи, поэтому
     // промежуточного состояния «личность есть, пре-ключа нет» тут не бывает.
@@ -1374,5 +1407,54 @@ mod tests {
             bind_verified_intro_card(&wrong_ver, &store, 9_000),
             Err(IntroCardError::Malformed(_))
         ));
+    }
+
+    // -- ONBOARD-1: явная деградация на протухшей визитке --------------------
+
+    /// Момент, после которого пре-ключ визитки `peer()` (эпоха выпущена в
+    /// `T0`) уже точно мёртв у пира: `rotate_if_due` стёр бы этот seed. Он же
+    /// момент, начиная с которого визитка обязана отвергаться, а не молча
+    /// приниматься с ключом, которым уже некому открыть конверт.
+    fn dead_since() -> u64 {
+        T0 + PREKEY_ROTATION_PERIOD_SECS + min_ratchet::prekey_rotation::PREKEY_GRACE_SECS
+    }
+
+    /// Красный до фикса: старая реализация принимала визитку с любым
+    /// `valid_until`, потому что до `PREKEY-ROTATION` S2 пре-ключ никогда не
+    /// протухал структурно. Явная ошибка вместо тихой записи мёртвого ключа —
+    /// и есть деградация «протух ⇒ за свежим в announce» из `ONBOARD-1`.
+    #[test]
+    fn intro_card_with_expired_prekey_is_rejected_and_writes_nothing() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let p = peer();
+        let card = p.card("Аня");
+
+        let now_ms = (dead_since() as i64 + 1) * 1000;
+        let err = bind_verified_intro_card(&card, &store, now_ms)
+            .expect_err("визитка с мёртвым пре-ключом не должна приниматься");
+        assert!(
+            matches!(err, IntroCardError::Expired { valid_until, .. } if valid_until == p.spk.valid_until),
+            "ожидался Expired с валидным полем valid_until, получено: {err}"
+        );
+        assert!(
+            store.known_dest_get(p.dest.hash).unwrap().is_none(),
+            "отвергнутая по протуханию визитка не должна попасть в store"
+        );
+    }
+
+    /// Граница: `now == dead_since` эпоха ещё жива (страж не должен отвергать
+    /// живой ключ — регрессия, которую уже один раз откатили для
+    /// `ONBOARD-1-NFC`, см. `PREKEY-ROTATION` в CONTINUITY.md).
+    #[test]
+    fn intro_card_with_prekey_still_in_grace_is_accepted() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let p = peer();
+        let card = p.card("Аня");
+
+        let now_ms = dead_since() as i64 * 1000;
+        let bound = bind_verified_intro_card(&card, &store, now_ms)
+            .expect("на границе grace-окна пре-ключ ещё живой");
+        assert_eq!(bound.dest_hash, p.dest.hash);
+        assert!(store.known_dest_get(p.dest.hash).unwrap().is_some());
     }
 }

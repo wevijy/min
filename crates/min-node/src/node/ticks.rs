@@ -1391,7 +1391,14 @@ pub(super) async fn on_group_pending<T: Transport>(
             ))
         })
         .collect();
-    for retry in retries {
+    // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: тот же класс залпа, что и F6 S2
+    // add-burst (`node.rs::dispatch_group_meta_fields`) — один пакет ВСЕМ
+    // outstanding-адресатам тика разом, без паузы между ними. Тот же
+    // `GROUP_BURST_FANOUT_PACING` между итерациями.
+    for (i, retry) in retries.into_iter().enumerate() {
+        if i > 0 {
+            tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
+        }
         let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
             state.path_table.destinations().find_map(|(d, entry)| {
                 (entry.public_identity.sign_pub_bytes().as_slice() == retry.target_cred.as_slice())
