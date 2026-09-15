@@ -377,7 +377,14 @@ pub(super) async fn on_held_announce_release<T: Transport>(
         destination = %hex::encode(announce.destination_hash),
         "ANNOUNCE-HOLD: releasing held announce"
     );
-    if config.transport.mode != TransportMode::Off {
+    // `TRANSPORT-BATTERY-AWARE`: same combined gate as the main receive loop
+    // (`node::node_loop`) — see its comment for the rationale.
+    if crate::power::should_relay(
+        config.transport.mode,
+        &state.power_state,
+        Duration::from_secs(config.power.stale_after_mins * 60),
+        clock.now(),
+    ) {
         let packet = IncomingPacket::Announce(announce.clone());
         relay_packet(transport, events_tx, from, &packet, clock.now(), state).await;
     }

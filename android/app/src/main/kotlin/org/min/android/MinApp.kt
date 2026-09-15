@@ -334,6 +334,24 @@ class MinApp : Application() {
     }
 
     /**
+     * `TRANSPORT-BATTERY-AWARE`: протолкнуть свежее чтение `BatteryManager` +
+     * `ConnectivityManager` в живой узел (gentle-relay: релеим чужой трафик
+     * только при `(charging ∨ battery > 50%) ∧ Wi-Fi`). Нет отдельного prefs-
+     * тогла — источник значения [org.min.android.service.PowerStateReader],
+     * периодический push — [org.min.android.service.MinService]. Молчание в
+     * канале — то, что делает чтение устаревшим (fail-closed по стороне
+     * Rust'а, `config.power.stale_after_mins`), поэтому у этого пуша нет
+     * варианта «неизвестно»: он несёт только свежие чтения.
+     */
+    fun setPowerStateAsync(charging: Boolean, batteryPercent: Int, onWifi: Boolean) {
+        val api = _nodeApi ?: return
+        sec9Scope.launch {
+            runCatching { api.setPowerState(charging, batteryPercent.toUByte(), onWifi) }
+                .onFailure { Timber.w(it, "setPowerState failed") }
+        }
+    }
+
+    /**
      * MSGR-DELIVERY: тоггл «Отметки о прочтении». Default ON — паритет с
      * Telegram/WhatsApp (решение 2026-07-25; прежний design-brief
      * предполагал OFF, решение его заменяет). OFF ⇒ мы не отправляем

@@ -3484,6 +3484,10 @@ struct NodeLoopState {
     pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
     background_delivery: bool,
     background_resend: bool,
+    /// `TRANSPORT-BATTERY-AWARE`: gentle-relay power state. Mutated only by
+    /// `NodeCommand::SetPowerState` (mirror `background_delivery`), read
+    /// only by the relay gate (`power::should_relay`).
+    power_state: crate::power::PowerState,
     profile_status: String,
     announce_app_data: Vec<u8>,
     delivery_kick: bool,
@@ -3574,6 +3578,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // повторы ждут возвращения в приложение. Отдельный тумблер (решение
     // 2026-07-25), дефолт ON; мутируется `NodeCommand::SetBackgroundResend`.
     let background_resend = true;
+
+    // `TRANSPORT-BATTERY-AWARE`: gentle-relay power state, loop-local (mirror
+    // `background_delivery`). `config.power.platform` is a platform fact set
+    // by the caller (`min-ffi::finalize_start` forces `HasBattery` for
+    // Android; every other caller, including `min-cli`, defaults to
+    // `NoBattery`), not something read from `config.toml`. Starts with no
+    // reading (`PowerState::new`) — a fresh `HasBattery` boot fail-closes
+    // until the first `NodeCommand::SetPowerState` push lands; `NoBattery`
+    // is unaffected either way (see `power` module doc).
+    let power_state = crate::power::PowerState::new(config.power.platform, clock.now());
 
     // MSGR-PROFILE: self-профиль (display-name + status) в announce app_data.
     // `identity_name` фиксируется на старте; `profile_status` — loop-local,
@@ -4107,6 +4121,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         pending_secure_send,
         background_delivery,
         background_resend,
+        power_state,
         profile_status,
         announce_app_data,
         delivery_kick,
@@ -4374,7 +4389,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             continue;
                         }
                     }
-                    if config.transport.mode != TransportMode::Off {
+                    // `TRANSPORT-BATTERY-AWARE`: `TransportMode::Off` still
+                    // wins outright; `On` additionally defers to the gentle-
+                    // relay power gate (no-op for `Platform::NoBattery`).
+                    if crate::power::should_relay(
+                        config.transport.mode,
+                        &state.power_state,
+                        Duration::from_secs(config.power.stale_after_mins * 60),
+                        clock.now(),
+                    ) {
                         relay_packet(
                             &transport,
                             &events_tx,

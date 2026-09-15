@@ -672,6 +672,20 @@ pub enum NodeCommand {
     /// статус. НЕ в `handle_command`. Источник истины — Android `ProfileStore`;
     /// push после старта узла + при редактировании статуса.
     SetProfileStatus { status: String },
+    /// `TRANSPORT-BATTERY-AWARE`: push a fresh Android battery + connectivity
+    /// reading into the gentle-relay gate (`min_node::power::PowerState`).
+    /// Source: `BatteryManager` + `ConnectivityManager`. Android re-pushes
+    /// periodically (see the FFI/Kotlin call site) — a silent channel is what
+    /// makes the reading go stale, per `min_node::power`'s fail-closed
+    /// design; this command carries no "unknown" variant, only fresh
+    /// readings. Intercepted in `node_loop` (mirror `SetBackgroundDelivery`):
+    /// mutates loop-local `state.power_state`.
+    SetPowerState {
+        charging: bool,
+        /// 0..=100.
+        battery_percent: u8,
+        on_wifi: bool,
+    },
     /// A-S4c2: явно инициировать PQXDH→MLS handshake к пиру. Отдельная
     /// команда, а не единственный вход: тело 1-1 поднимает сессию само
     /// (PQ-BODY-1 P1b), здесь — ручной/служебный триггер.

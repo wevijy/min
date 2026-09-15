@@ -96,6 +96,29 @@ pub(super) async fn on_command<T: Transport>(
         );
         return;
     }
+    // `TRANSPORT-BATTERY-AWARE`: mirror `SetBackgroundDelivery` — loop-local
+    // (mutated only here, read only by the relay gate at the receive path
+    // and in `recv_announce::on_held_announce_release`).
+    if let NodeCommand::SetPowerState {
+        charging,
+        battery_percent,
+        on_wifi,
+    } = command
+    {
+        state.power_state.update(
+            crate::power::BatteryReading {
+                charging,
+                battery_percent,
+                on_wifi,
+            },
+            clock.now(),
+        );
+        info!(
+            charging,
+            battery_percent, on_wifi, "TRANSPORT-BATTERY-AWARE: power state pushed"
+        );
+        return;
+    }
     // `PKT-F10d` G1: «забери мою почту». Перехват здесь,
     // а не в `handle_command`, — тому нужны ещё две
     // loop-local вещи (`config.propagation` и карта
@@ -789,6 +812,12 @@ pub(super) async fn handle_command<T: Transport>(
                 false,
                 "SetBackgroundResend должен перехватываться в node_loop"
             );
+        }
+        NodeCommand::SetPowerState { .. } => {
+            // `TRANSPORT-BATTERY-AWARE`: also intercepted in node_loop
+            // (mirror SetBackgroundDelivery) — arm exists only for
+            // exhaustiveness.
+            debug_assert!(false, "SetPowerState должен перехватываться в node_loop");
         }
         NodeCommand::ResendOutbox { .. } => {
             // MSGR-DELIVERY: перехватывается в node_loop (нужен owned Store).
@@ -3305,6 +3334,10 @@ mod role_change_fanout_retry_tests {
             pending_secure_send: HashMap::new(),
             background_delivery: false,
             background_resend: false,
+            power_state: crate::power::PowerState::new(
+                crate::power::Platform::NoBattery,
+                std::time::Instant::now(),
+            ),
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
