@@ -359,6 +359,7 @@ pub fn start_auto_interface(
         own_addrs,
         Arc::clone(&live_peers),
         ifac.clone(),
+        crate::ifac::IfacVerifyBudget::default(),
         data_tx,
         Arc::clone(&data_drops),
     ));

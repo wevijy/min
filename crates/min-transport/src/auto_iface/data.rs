@@ -9,13 +9,14 @@ use std::io;
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
 use tracing::{trace, warn};
 
-use crate::ifac::{apply_inbound, IfacContext};
+use crate::ifac::{apply_inbound, IfacContext, IfacVerifyBudget};
 use crate::tcp_client::{try_parse_packet, IncomingPacket};
 
 /// PQ-hybrid announce (S8c: 2016B identity ‖ ML-DSA-65 sig) даёт data-пакеты
@@ -47,6 +48,9 @@ pub enum DataDrop {
     /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`: источник по форме сосед, но в
     /// таблице пиров его нет либо он пришёл с другого интерфейса.
     UnknownSource,
+    /// `IFAC-AMPLIFIER`: интерфейс исчерпал [`crate::ifac::IfacVerifyBudget`]
+    /// за окно — кадр погашен ДО HKDF+Ed25519, без решения о токене.
+    IfacBudgetExhausted,
 }
 
 /// Учёт молчаливых дропов data-плеча.
@@ -63,10 +67,12 @@ pub struct DataDropCounts {
     unparseable: AtomicU64,
     foreign_source: AtomicU64,
     unknown_source: AtomicU64,
+    ifac_budget_exhausted: AtomicU64,
     ifac_mismatch_spoken: AtomicU64,
     unparseable_spoken: AtomicU64,
     foreign_source_spoken: AtomicU64,
     unknown_source_spoken: AtomicU64,
+    ifac_budget_exhausted_spoken: AtomicU64,
 }
 
 impl DataDropCounts {
@@ -87,6 +93,10 @@ impl DataDropCounts {
             DataDrop::Unparseable => (&self.unparseable, &self.unparseable_spoken),
             DataDrop::ForeignSource => (&self.foreign_source, &self.foreign_source_spoken),
             DataDrop::UnknownSource => (&self.unknown_source, &self.unknown_source_spoken),
+            DataDrop::IfacBudgetExhausted => (
+                &self.ifac_budget_exhausted,
+                &self.ifac_budget_exhausted_spoken,
+            ),
         };
         if seen.fetch_add(1, Ordering::Relaxed) != 0 {
             return None;
@@ -143,6 +153,14 @@ impl DataDropCounts {
                  preauth-фрагмента, кадр уезжает наверх фрагментом и считается \
                  не здесь. Дальше в сеть такой кадр не уходит"
             }
+            (DataDrop::IfacBudgetExhausted, _) => {
+                "auto_iface: интерфейс исчерпал бюджет непроверенных IFAC-кадров за окно \
+                 (`IFAC_VERIFY_BUDGET_CAPACITY`/`IFAC_VERIFY_BUDGET_WINDOW`) — кадр погашен \
+                 ДО дорогой проверки (HKDF+Ed25519), без решения о токене. Это защита от \
+                 CPU-амплификации (`IFAC-AMPLIFIER`): на активном честном сегменте бюджет \
+                 рассчитан не срабатывать; постоянное срабатывание — сигнал о флуде на этом \
+                 интерфейсе, а не о повреждённом трафике соседа"
+            }
         })
     }
 
@@ -153,6 +171,7 @@ impl DataDropCounts {
             DataDrop::Unparseable => self.unparseable.load(Ordering::Relaxed),
             DataDrop::ForeignSource => self.foreign_source.load(Ordering::Relaxed),
             DataDrop::UnknownSource => self.unknown_source.load(Ordering::Relaxed),
+            DataDrop::IfacBudgetExhausted => self.ifac_budget_exhausted.load(Ordering::Relaxed),
         }
     }
 
@@ -164,6 +183,9 @@ impl DataDropCounts {
             DataDrop::Unparseable => self.unparseable_spoken.load(Ordering::Relaxed),
             DataDrop::ForeignSource => self.foreign_source_spoken.load(Ordering::Relaxed),
             DataDrop::UnknownSource => self.unknown_source_spoken.load(Ordering::Relaxed),
+            DataDrop::IfacBudgetExhausted => {
+                self.ifac_budget_exhausted_spoken.load(Ordering::Relaxed)
+            }
         }
     }
 }
@@ -252,11 +274,23 @@ pub(crate) fn source_verdict(
 /// `ifac` (`IFACE-AUTO-LIMITS` п.1): `None` — байты как есть, wire-поведение
 /// не меняется; `Some` — кадр без валидного токена сегмента отбрасывается
 /// молча, как в reference (`Transport.py:1390-1420`).
+///
+/// `IFAC-AMPLIFIER`: когда `ifac` настроен, вход в дорогую проверку
+/// (`apply_inbound` с `Some`, HKDF+Ed25519) ограничен `ifac_budget` — одним на
+/// интерфейс, живёт в стеке этого цикла, никуда не расшаривается. Бюджет,
+/// как и `drops`, конструирует вызывающий (production — `IfacVerifyBudget::
+/// default()`, тесты — тесные ёмкости: настоящий UDP не гарантирует доставку
+/// при частоте выше той, что успевает вычитывать приёмник, и тысяча кадров в
+/// проверке большой ёмкости теряла их уже на уровне сокета, до всякого
+/// бюджета). Бюджет заряжается ТОЛЬКО на кадрах, реально попадающих в дорогой
+/// путь: дешёвый гейт по источнику (`source_verdict`) стоит раньше и его не
+/// трогает.
 pub(crate) async fn recv_loop(
     sock: Arc<UdpSocket>,
     own_addrs: Vec<watch::Receiver<Ipv6Addr>>,
     live_peers: super::LivePeers,
     ifac: Option<IfacContext>,
+    mut ifac_budget: IfacVerifyBudget,
     tx: mpsc::Sender<(Ipv6Addr, u32, IncomingPacket)>,
     drops: Arc<DataDropCounts>,
 ) {
@@ -301,6 +335,19 @@ pub(crate) async fn recv_loop(
                 warn!(%sender, scope_id, len = n, "{diag}");
             }
             trace!(%sender, scope_id, len = n, ?kind, "data: источник отвергнут гейтом");
+            continue;
+        }
+
+        // `IFAC-AMPLIFIER`: бюджет — последний дешёвый гейт перед HKDF+Ed25519.
+        // Не токен ещё не проверен (это и оплачивает дорогой путь ниже), а
+        // ПРАВО войти в дорогой путь вообще — источник уже прошёл link-locality
+        // и таблицу пиров, но ей можно вложить чужой сегмент так же дёшево,
+        // как свой (`IFAC-AMPLIFIER`, CONTINUITY.md).
+        if ifac_configured && !ifac_budget.try_consume(Instant::now()) {
+            if let Some(diag) = drops.diagnose(DataDrop::IfacBudgetExhausted, ifac_configured) {
+                warn!(%sender, scope_id, len = n, "{diag}");
+            }
+            trace!(%sender, scope_id, len = n, "data: бюджет IFAC-верификации исчерпан");
             continue;
         }
 
@@ -505,6 +552,7 @@ mod tests {
             vec![addr_rx],
             peers,
             rx_ifac,
+            IfacVerifyBudget::default(),
             packets_tx,
             Arc::new(DataDropCounts::default()),
         ));
@@ -1002,6 +1050,7 @@ mod tests {
             vec![addr_rx],
             loopback_peers(),
             rx_ifac,
+            IfacVerifyBudget::default(),
             packets_tx,
             Arc::clone(&drops),
         ));
@@ -1084,6 +1133,83 @@ mod tests {
             theirs_only.count(DataDrop::IfacMismatch),
             0,
             "без своего контекста токен не проверяется вовсе"
+        );
+    }
+
+    /// `IFAC-AMPLIFIER`: `CAPACITY + K` кадров ОДНОГО честного (своего)
+    /// сегмента дают ровно `CAPACITY` доставленных и `K` погашенных бюджетом
+    /// — не разбором токена (токен у всех кадров сходится, `IfacMismatch`
+    /// остаётся 0). Различает «бюджет работает» от «кадры теряются по
+    /// какой-то другой причине» именно этот счётчик, а не факт недостачи.
+    ///
+    /// Ёмкость здесь — тестовая (5), не продакшн `IFAC_VERIFY_BUDGET_CAPACITY`
+    /// (1000): настоящий UDP не гарантирует доставку при отправке быстрее,
+    /// чем приёмник вычитывает сокет, и на тысяче кадров подряд по loopback
+    /// часть терялась уже на уровне ядра, до всякого бюджета, — тот же класс
+    /// хрупкости, которого остальные руки этого файла избегают, держа `FRAMES`
+    /// в единицах-десятках.
+    #[tokio::test]
+    async fn ifac_budget_caps_admission_into_the_expensive_path_then_recovers() {
+        const CAPACITY: u32 = 5;
+        const OVER_BUDGET: u32 = 3;
+
+        let ours = seg("alpha");
+        let framed = wrapped_announce(Some(&ours));
+
+        let sender = build_data_socket(0).expect("bind sender");
+        let listener = Arc::new(build_data_socket(0).expect("bind listener"));
+        let listener_port = listener.local_addr().unwrap().port();
+
+        let (_addr_tx, addr_rx) = watch::channel("fe80::dead".parse::<Ipv6Addr>().unwrap());
+        let (packets_tx, mut packets_rx) = mpsc::channel(CAPACITY as usize + OVER_BUDGET as usize);
+        let drops = Arc::new(DataDropCounts::default());
+        let task = tokio::spawn(recv_loop(
+            listener,
+            vec![addr_rx],
+            loopback_peers(),
+            Some(ours),
+            IfacVerifyBudget::new(CAPACITY, Duration::from_secs(60)),
+            packets_tx,
+            Arc::clone(&drops),
+        ));
+
+        let loopback = "::1".parse::<Ipv6Addr>().unwrap();
+        for _ in 0..(CAPACITY + OVER_BUDGET) {
+            send_to(&sender, loopback, 0, listener_port, &framed)
+                .await
+                .expect("send");
+        }
+
+        // Справка об исполнении: ждём, пока цикл реально досчитает до ёмкости
+        // бюджета, а не спим наугад — иначе «не досчитал» и «бюджет не
+        // сработал» были бы одним и тем же наблюдением.
+        let mut delivered = 0u32;
+        while delivered < CAPACITY {
+            match tokio::time::timeout(Duration::from_secs(5), packets_rx.recv()).await {
+                Ok(Some(_)) => delivered += 1,
+                _ => break,
+            }
+        }
+        task.abort();
+
+        assert_eq!(
+            delivered, CAPACITY,
+            "ровно ёмкость бюджета обязана дойти наверх"
+        );
+        assert_eq!(
+            drops.count(DataDrop::IfacBudgetExhausted),
+            u64::from(OVER_BUDGET),
+            "остаток за ёмкостью обязан быть погашен бюджетом, а не потерян молча"
+        );
+        assert_eq!(
+            drops.spoken(DataDrop::IfacBudgetExhausted),
+            1,
+            "предупредить обязано один раз, а не на каждый погашенный кадр"
+        );
+        assert_eq!(
+            drops.count(DataDrop::IfacMismatch),
+            0,
+            "это отказ по бюджету, не по токену — токен у всех кадров сходится"
         );
     }
 }

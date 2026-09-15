@@ -18,6 +18,7 @@ use min_crypto::hkdf_kdf;
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use min_identity::full_hash;
 use min_identity::PrivateIdentity;
@@ -364,5 +365,133 @@ pub fn apply_inbound(ctx: Option<&IfacContext>, frame: Vec<u8>) -> Option<Vec<u8
     match ctx {
         Some(c) => unwrap_inbound_with(&frame, &c.ident, &c.key, c.size),
         None => Some(frame),
+    }
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// `IFAC-AMPLIFIER`: per-interface budget on unverified-frame `apply_inbound`
+// admission, checked BEFORE the HKDF+Ed25519 cost, not instead of the
+// existing cheap guards.
+// ───────────────────────────────────────────────────────────────────────────
+
+/// How many unverified frames one IFAC-configured interface may run through
+/// the expensive path ([`apply_inbound`] with `Some(ctx)`) per
+/// [`IFAC_VERIFY_BUDGET_WINDOW`].
+///
+/// **Sized from a measurement, not a guess** (`crates/min-transport/tests/
+/// ifac_cost_probe.rs`, `--release`, current `IFAC_MAX_FRAME_LEN` ceiling):
+/// worst-case verify cost is ~57.1 µs/frame at the 8160 B ceiling (median of
+/// 20 000 calls), giving an uncapped attacker up to ~17 500 forced
+/// verifies/s/core — ~1 050 000 in one `IFAC_VERIFY_BUDGET_WINDOW`. At 1000
+/// this budget bounds that to **≤ 57 ms of CPU per window** (≈0.1% of one
+/// core), a >1000× cut, regardless of how fast the attacker floods.
+///
+/// **Headroom for honest traffic**, so the same budget does not cost real
+/// messages: `min_resource::consts::WINDOW_MAX_FAST` (75) bounds one ARQ
+/// transfer's in-flight chunks, so 1000 comfortably covers several
+/// concurrent transfers on a busy segment plus announce/path-request/data
+/// background — all of which sit at a few frames/s even under the project's
+/// own crowd-stress scenes (`min-node/src/announce_rate.rs:122,153`: ~1.1–1.8
+/// rx/s/node). No existing test sends more than 4 legitimate IFAC frames
+/// through one interface inside a window, so this never engages honest
+/// traffic in the test suite either.
+pub const IFAC_VERIFY_BUDGET_CAPACITY: u32 = 1000;
+
+/// Window for [`IFAC_VERIFY_BUDGET_CAPACITY`] — same fixed-window shape and
+/// duration as `min_node::announce_rate::AnnounceVerifyBudget`, the accepted
+/// precedent for a node/interface-wide budget in front of an expensive
+/// pre-authentication verify.
+pub const IFAC_VERIFY_BUDGET_WINDOW: Duration = Duration::from_secs(60);
+
+/// Fixed-window counter gating admission into the expensive IFAC-verify path.
+///
+/// Same shape as `min_node::announce_rate::AnnounceVerifyBudget` (duplicated
+/// rather than shared: `min-transport` does not and should not depend on
+/// `min-node` — the dependency runs the other way). Owned by the caller (one
+/// instance per interface, e.g. `auto_iface::data::recv_loop`'s local state);
+/// not exported as shared/`Arc` state because nothing outside that loop reads
+/// it.
+pub struct IfacVerifyBudget {
+    capacity: u32,
+    window: Duration,
+    count: u32,
+    window_start: Option<Instant>,
+}
+
+impl IfacVerifyBudget {
+    pub fn new(capacity: u32, window: Duration) -> Self {
+        Self {
+            capacity,
+            window,
+            count: 0,
+            window_start: None,
+        }
+    }
+
+    /// `true` and charges the budget if the current window still has room;
+    /// `false` and leaves the budget untouched otherwise. Call ONLY when
+    /// about to run the expensive path (`ctx.is_some()`): charging on a
+    /// cheap-guard rejection would spend real budget on work that never
+    /// reaches HKDF/sign.
+    pub fn try_consume(&mut self, now: Instant) -> bool {
+        match self.window_start {
+            Some(start) if now.saturating_duration_since(start) <= self.window => {}
+            _ => {
+                self.window_start = Some(now);
+                self.count = 0;
+            }
+        }
+        if self.count >= self.capacity {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
+
+impl Default for IfacVerifyBudget {
+    /// Production default: [`IFAC_VERIFY_BUDGET_CAPACITY`] /
+    /// [`IFAC_VERIFY_BUDGET_WINDOW`].
+    fn default() -> Self {
+        Self::new(IFAC_VERIFY_BUDGET_CAPACITY, IFAC_VERIFY_BUDGET_WINDOW)
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn allows_up_to_capacity_then_refuses() {
+        let mut b = IfacVerifyBudget::new(2, Duration::from_secs(60));
+        let t0 = Instant::now();
+        assert!(b.try_consume(t0));
+        assert!(b.try_consume(t0));
+        assert!(!b.try_consume(t0), "третий заявленный сверх ёмкости");
+    }
+
+    #[test]
+    fn resets_after_the_window() {
+        let mut b = IfacVerifyBudget::new(1, Duration::from_secs(60));
+        let t0 = Instant::now();
+        assert!(b.try_consume(t0));
+        assert!(!b.try_consume(t0));
+        assert!(
+            b.try_consume(t0 + Duration::from_secs(61)),
+            "окно истекло — счётчик обязан сброситься"
+        );
+    }
+
+    #[test]
+    fn production_default_matches_the_measured_constants() {
+        let mut b = IfacVerifyBudget::default();
+        let t0 = Instant::now();
+        for i in 0..IFAC_VERIFY_BUDGET_CAPACITY {
+            assert!(b.try_consume(t0), "допуск {i} обязан пройти под ёмкостью");
+        }
+        assert!(
+            !b.try_consume(t0),
+            "допуск сверх IFAC_VERIFY_BUDGET_CAPACITY обязан быть отказан"
+        );
     }
 }
