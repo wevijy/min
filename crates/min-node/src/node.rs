@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use zeroize::Zeroizing;
 
-use crate::announce_rate::{AnnounceRateLimiter, IncomingPerSourceLimiter};
+use crate::announce_rate::{AnnounceRateLimiter, AnnounceVerifyBudget, IncomingPerSourceLimiter};
 use crate::clock::Clock;
 use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SECS};
 use crate::events::{NodeCommand, NodeEvent, SendStatus};
@@ -3466,6 +3466,7 @@ struct NodeLoopState {
     relay: RelayState<TransportAddr>,
     announce_limiter: AnnounceRateLimiter,
     announce_per_source_rl: IncomingPerSourceLimiter,
+    announce_verify_budget: AnnounceVerifyBudget,
     held_announces: crate::announce_hold::HeldAnnounces,
     path_answer_rl: IncomingPerSourceLimiter,
     resource_budget: crate::resource_budget::GlobalRxBudget,
@@ -3691,6 +3692,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // иначе flood амплифицируется через verify-CPU и broadcast-IO.
     // Дефолты: 10/60s per source, до 4096 tracked sources (LRU-evict).
     let announce_per_source_rl = IncomingPerSourceLimiter::new();
+    // `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`, verify-budget remnant:
+    // node-wide axis alongside the per-source gate above — see
+    // `AnnounceVerifyBudget`'s doc for why the per-neighbor axis alone does
+    // not bound total admitted-path `verify()` work.
+    let announce_verify_budget = AnnounceVerifyBudget::new(
+        crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+        crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+    );
     // `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET`: у ответа на `PathRequest`
     // теперь СВОЁ ведро, отдельное от бюджета собственных визиток.
     //
@@ -4065,6 +4074,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         relay,
         announce_limiter,
         announce_per_source_rl,
+        announce_verify_budget,
         held_announces: crate::announce_hold::HeldAnnounces::default(),
         path_answer_rl,
         resource_budget,
@@ -4326,6 +4336,22 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             clock.now(),
                         ) {
                             tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
+                            if let Some(sink) = &events_tx {
+                                sink.note_announce_rx_rate_limited();
+                            }
+                            recv_announce::hold_refused_announce(a, from, &mut state);
+                            continue;
+                        }
+                        // `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`,
+                        // verify-budget remnant: the per-source gate above
+                        // has no node-wide axis, so an attacker presenting N
+                        // distinct transport addresses gets N ×
+                        // `PER_NEIGHBOR_ANNOUNCE_CAPACITY` worth of verify()
+                        // admitted. This checks a SECOND, keyless axis in
+                        // addition to (not instead of) the gate above; a
+                        // refusal here is held exactly the same way.
+                        if !state.announce_verify_budget.try_consume(clock.now()) {
+                            tracing::trace!(?from, "ANNOUNCE-VERIFY-BUDGET: node-wide budget spent");
                             if let Some(sink) = &events_tx {
                                 sink.note_announce_rx_rate_limited();
                             }

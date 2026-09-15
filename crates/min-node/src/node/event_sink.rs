@@ -184,7 +184,10 @@ impl EventSink {
         self.metrics.announce_rx.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// P0: ЧУЖОЙ announce погашен SEC-10 per-source лимитером до verify.
+    /// P0: ЧУЖОЙ announce погашен до verify — SEC-10 per-source лимитером
+    /// либо (с `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING` verify-budget)
+    /// узловым `AnnounceVerifyBudget`. Обе причины ведут в один и тот же
+    /// hold, поэтому и счётчик один: разбор по причине — в trace-логе.
     pub fn note_announce_rx_rate_limited(&self) {
         self.metrics
             .announce_rx_rate_limited
