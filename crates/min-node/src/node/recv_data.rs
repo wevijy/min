@@ -505,153 +505,21 @@ pub(super) async fn on_ratchet_data<T: Transport>(
                  вне снимка — посылка снимка протухла"
             );
         }
-        // ANNOUNCE-A4 (сторона отвечающего):
-        // BUNDLE_REQUEST назвал адрес инициатора —
-        // это первый момент, когда мы знаем, КТО с
-        // нами говорит. Личность непроверена ⇒
-        // отвечать нечем: подпись её сообщений мы
-        // сверить не сможем (`lxmf_source_hash`
-        // выводится из полной identity), и тело
-        // резал бы SEC-5. Снимаем pending, тянем
-        // бандл; повтор запроса (SIM-FIND-6, ~1 с)
-        // застанет нас готовыми.
-        if let Some(peer) = state.ratchet_registry.dest_for_link(&link_id) {
-            if let PqReadiness::NeedsBundle(core) =
-                pq_readiness(&peer, &state.path_table, &state.store)
-            {
-                if state.ratchet_registry.drop_pending_responder(&peer) {
-                    info!(
-                        peer = %hex::encode(peer),
-                        "A4: handshake от непроверенной личности — сперва её PQ-бандл"
-                    );
-                    // Пир жив и только что писал —
-                    // Link не должен протухнуть из-за
-                    // того, что мы отложили ответ.
-                    state.link_registry.note_inbound(&link_id, clock.now());
-                    // Нам ПИШУТ. Нужна только
-                    // личность — сверить
-                    // подпись; его офлайн
-                    // пре-ключ здесь не
-                    // участвует.
-                    let noted = note_prekey_intent(&state.store, peer, PullIntent::ToVerify);
-                    initiate_bundle_pull(
-                        peer,
-                        core,
-                        PqBundleWant::Verify,
-                        noted,
-                        transport,
-                        &mut state.bundle_pulls,
-                        events_tx,
-                    )
-                    .await;
-                    return;
-                }
-            }
+        // ANNOUNCE-A4 (сторона отвечающего) /
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): общий
+        // гейт с `on_resource_data`'s
+        // handshake-веткой — см.
+        // `announce_a4_gate`.
+        if announce_a4_gate(link_id, clock, transport, events_tx, state).await {
+            return;
         }
         match res {
             Ok(actions) => {
                 state.link_registry.note_inbound(&link_id, clock.now());
-                // MSGR-DELIVERY: подтверждения,
-                // накопленные за разбор пачки
-                // (peer_dest, msg_hash). Шлём ПОСЛЕ
-                // цикла — encrypt_app требует
-                // owned state.store/registry, а внутри
-                // они заняты обходом actions.
-                let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> =
-                    Vec::new();
-                for a in actions {
-                    match a {
-                        RatchetAction::SendOnLink {
-                            link_id: lid,
-                            wrapper_flags,
-                            plain,
-                        } => {
-                            let wrapped =
-                                wrap_for_ratchet(&plain, &lid, my_dir, wrapper_flags, &dk);
-                            let pkt =
-                                DataPacket::new_for_link(lid, wrapped, min_packet::CONTEXT_RATCHET);
-                            transport.broadcast(pkt.to_bytes()).await;
-                        }
-                        RatchetAction::Established { dest_hash, role } => {
-                            // MSGR-DELIVERY (SIM-FIND-8):
-                            // сессия с пиром установлена
-                            // ЗАНОВО ⇒ сохранённые кадры
-                            // сделаны прежним ratchet'ом и
-                            // принадлежат прошлой эпохе MLS —
-                            // получатель их отвергнет
-                            // («Wrong Epoch»). Сбрасываем,
-                            // чтобы delivery-тик перешифровал
-                            // из строки текущей сессией.
-                            if let Err(e) = state.store.outbox_clear_retry_frames(dest_hash) {
-                                warn!(error = %e,
-                                                                    "MSGR-DELIVERY: сброс кадров после establish не удался");
-                            }
-                            // PKT-F19: строки этого пира
-                            // снова отправляемы — снять
-                            // backoff и дожать ближайшим
-                            // flush-тиком.
-                            redrive_after_session_up(&state.store, dest_hash, clock.unix_ms_i64());
-                            state.delivery_kick = true;
-                            emit(
-                                events_tx,
-                                NodeEvent::SecureSessionEstablished { dest_hash, role },
-                            );
-                        }
-                        RatchetAction::Failed { dest_hash, reason } => {
-                            emit(
-                                events_tx,
-                                NodeEvent::SecureSessionFailed { dest_hash, reason },
-                            );
-                        }
-                        RatchetAction::DecryptedApp {
-                            dest_hash: peer_dest,
-                            plaintext,
-                        } => {
-                            // `PKT-F12-mtu-policy`: общий хвост
-                            // с Resource-плечом. `rhash` = None:
-                            // это single-packet, прогресс-бара
-                            // приёма у него нет.
-                            ingest_secure_app_body(
-                                clock,
-                                &plaintext,
-                                peer_dest,
-                                None,
-                                me,
-                                transport,
-                                events_tx,
-                                &mut pending_acks,
-                                state,
-                            )
-                            .await;
-                        }
-                        RatchetAction::DesyncDetected {
-                            dest_hash,
-                            peer_credential_pk,
-                            own_epoch,
-                            peer_epoch,
-                        } => emit_session_desync(
-                            events_tx,
-                            dest_hash,
-                            peer_credential_pk,
-                            own_epoch,
-                            peer_epoch,
-                        ),
-                    }
-                }
-                if !pending_acks.is_empty() {
-                    let (st, reg) = send_delivery_acks(
-                        pending_acks,
-                        clock,
-                        me,
-                        std::mem::take(&mut state.store),
-                        std::mem::take(&mut state.ratchet_registry),
-                        &state.link_registry,
-                        transport,
-                    )
-                    .await;
-                    state.store = st;
-                    state.ratchet_registry = reg;
-                }
+                apply_ratchet_actions(
+                    actions, my_dir, &dk, None, clock, me, transport, events_tx, state,
+                )
+                .await;
             }
             Err(e) => {
                 warn!(error = %e,

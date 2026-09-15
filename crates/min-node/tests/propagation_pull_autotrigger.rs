@@ -65,10 +65,19 @@ struct Scene {
     c_db: std::path::PathBuf,
     b_db: std::path::PathBuf,
     bob_dest: [u8; min_identity::ADDRESS_LEN],
+    node_dest: [u8; min_identity::ADDRESS_LEN],
     contents: Vec<Vec<u8>>,
 }
 
-async fn spawn_scene(tag: &str, b_configures_node_dest: bool, b_remembers_node: bool) -> Scene {
+/// `c_announce_interval_secs` is the node's announce period; `b_start_delay`
+/// is how long the client waits after spawning the node before it connects.
+async fn spawn_scene(
+    tag: &str,
+    b_configures_node_dest: bool,
+    b_remembers_node: bool,
+    c_announce_interval_secs: u64,
+    b_start_delay: Duration,
+) -> Scene {
     let bob = PrivateIdentity::generate();
     let alice = PrivateIdentity::generate();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
@@ -125,7 +134,7 @@ async fn spawn_scene(tag: &str, b_configures_node_dest: bool, b_remembers_node: 
         .unwrap();
     }
     let mut c_config = Config::default();
-    c_config.announce.self_interval_secs = 1;
+    c_config.announce.self_interval_secs = c_announce_interval_secs;
     c_config.propagation.enabled = true;
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
@@ -203,6 +212,7 @@ async fn spawn_scene(tag: &str, b_configures_node_dest: bool, b_remembers_node: 
         // NodeCommand — иначе это не автотриггер, а тот же ручной путь.
         commands: None,
     };
+    tokio::time::sleep(b_start_delay).await;
     let b_client = connect_persistent(&c_addr, None)
         .await
         .expect("bob connect to C");
@@ -218,6 +228,7 @@ async fn spawn_scene(tag: &str, b_configures_node_dest: bool, b_remembers_node: 
         c_db,
         b_db,
         bob_dest,
+        node_dest: c_prop.hash,
         contents,
     }
 }
@@ -226,7 +237,7 @@ async fn spawn_scene(tag: &str, b_configures_node_dest: bool, b_remembers_node: 
 /// подняться сам, немедленно после того, как B впервые услышал визитку C.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
-    let mut scene = spawn_scene("auto", true, false).await;
+    let mut scene = spawn_scene("auto", true, false, 1, Duration::ZERO).await;
 
     let wait_announce = async {
         loop {
@@ -333,7 +344,7 @@ async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
 /// но матч в новом коде не проходит ⇒ синк не должен подняться никогда.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_without_matching_node_dest_never_auto_pulls() {
-    let mut scene = spawn_scene("neg", false, false).await;
+    let mut scene = spawn_scene("neg", false, false, 1, Duration::ZERO).await;
 
     // Подтверждаем, что B ДЕЙСТВИТЕЛЬНО слышит визитку C — иначе «не
     // сработало» ничего не доказывает (могло не сработать по другой причине).
@@ -415,12 +426,14 @@ async fn client_without_matching_node_dest_never_auto_pulls() {
 /// After a restart the path to the node comes from disk (`warm_up_path_table`),
 /// so it is already in the table when the node's first announce of the session
 /// arrives. A trigger that only asked "was there no entry before this announce"
-/// would never fire here, and no other start-of-session trigger exists — the
-/// client would stop pulling its mail after its first restart. The path counts
-/// as appearing when it is first heard live, not when it is loaded from disk.
+/// would never fire here — the client would stop pulling its mail after its
+/// first restart. The path counts as appearing when it is first heard live, not
+/// when it is loaded from disk. The start-of-session path request
+/// (`PKT-F10d-G1-AUTOSYNC`) does not change that: it only makes the node's
+/// announce come sooner, and that announce is still what starts the sync.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_that_remembers_the_node_from_disk_still_pulls_on_its_first_announce() {
-    let mut scene = spawn_scene("warm", true, true).await;
+    let mut scene = spawn_scene("warm", true, true, 1, Duration::ZERO).await;
 
     let mut announces_before_sync = 0usize;
     let mut offered: Option<(u32, u32)> = None;
@@ -468,4 +481,157 @@ async fn client_that_remembers_the_node_from_disk_still_pulls_on_its_first_annou
     let _ = tokio::time::timeout(Duration::from_secs(5), scene.jb).await;
     std::fs::remove_dir_all(scene.c_db.parent().unwrap()).ok();
     std::fs::remove_dir_all(scene.b_db.parent().unwrap()).ok();
+}
+
+/// `PKT-F10d-G1-AUTOSYNC`: a node announce period that never fits in a test
+/// window — the node is up, but silent.
+const SILENT_NODE_INTERVAL_SECS: u64 = 3600;
+
+/// The node's first announce goes out as its loop starts. The client connects
+/// this much later, so that announce reaches nobody.
+const AFTER_THE_NODES_FIRST_ANNOUNCE: Duration = Duration::from_secs(3);
+
+/// How long a start sync may take. Before the start trigger none came within
+/// 30 s (probe, see the tests below).
+const START_SYNC_DEADLINE: Duration = Duration::from_secs(10);
+
+/// What the client did in one observation window.
+#[derive(Debug, Default)]
+struct ClientSyncs {
+    /// Sync Links started (`PropagationSyncStatus::Linking`).
+    linking: usize,
+    offered: Option<(u32, u32)>,
+    received: usize,
+    /// Announces of the node's propagation destination the client accepted.
+    node_announces: usize,
+}
+
+/// Watch B's events for `window`, or until `stop_after_bodies` bodies arrived.
+async fn watch_client_syncs(
+    scene: &mut Scene,
+    window: Duration,
+    stop_after_bodies: Option<usize>,
+) -> ClientSyncs {
+    let mut seen = ClientSyncs::default();
+    let node_dest = scene.node_dest;
+    let watch = async {
+        loop {
+            match scene.evb_rx.recv().await {
+                Some(NodeEvent::AnnounceReceived {
+                    destination_hash, ..
+                }) if destination_hash == node_dest => seen.node_announces += 1,
+                Some(NodeEvent::PropagationSyncState { status }) => match status {
+                    PropagationSyncStatus::Linking => seen.linking += 1,
+                    PropagationSyncStatus::Offered { available, wanted } => {
+                        seen.offered = Some((available, wanted))
+                    }
+                    PropagationSyncStatus::Failed { reason } => panic!("sync failed: {reason}"),
+                    PropagationSyncStatus::NoNode { reason } => {
+                        panic!("sync found no node: {reason}")
+                    }
+                    PropagationSyncStatus::Requested => {}
+                },
+                Some(NodeEvent::LxmfReceived { .. }) => {
+                    seen.received += 1;
+                    if stop_after_bodies == Some(seen.received) {
+                        break;
+                    }
+                }
+                Some(_) => continue,
+                None => panic!("B events closed"),
+            }
+        }
+    };
+    let _ = tokio::time::timeout(window, watch).await;
+    seen
+}
+
+async fn teardown(scene: Scene) {
+    scene.cancel_c.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), scene.jc).await;
+    scene.cancel_b.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), scene.jb).await;
+    std::fs::remove_dir_all(scene.c_db.parent().unwrap()).ok();
+    std::fs::remove_dir_all(scene.b_db.parent().unwrap()).ok();
+}
+
+/// `PKT-F10d-G1-AUTOSYNC`, start leg: the client restarts knowing the node from
+/// disk, and the node is up but does not announce while we watch.
+///
+/// Before the start trigger nothing synced here. Probe on `b5fb87fd`
+/// (2026-09-14), 30 s window: 3 of 3 runs with the path seeded on disk and 3 of
+/// 3 after a real restart ended with no sync event and the mail still on the
+/// node, while a manual sync at 30 s pulled both envelopes. The client waited
+/// for the node's next periodic announce, 240 s by default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restarted_client_pulls_its_mail_at_start_while_the_node_is_silent() {
+    let mut scene = spawn_scene(
+        "start-disk",
+        true,
+        true,
+        SILENT_NODE_INTERVAL_SECS,
+        AFTER_THE_NODES_FIRST_ANNOUNCE,
+    )
+    .await;
+    let bodies = scene.contents.len();
+    let seen = watch_client_syncs(&mut scene, START_SYNC_DEADLINE, Some(bodies)).await;
+    assert_eq!(
+        (seen.linking, seen.offered, seen.received),
+        (1, Some((2, 2)), 2),
+        "one sync at start must pull both envelopes: {seen:?}"
+    );
+    teardown(scene).await;
+}
+
+/// `PKT-F10d-G1-AUTOSYNC`, start leg without a remembered path: the client has
+/// the node configured but has never heard it, and the node does not announce
+/// while we watch. Before the start trigger: 3 of 3 probe runs with no sync in
+/// 30 s, and a manual sync then answered `NoNode`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_without_a_path_to_the_node_finds_it_and_pulls_at_start() {
+    let mut scene = spawn_scene(
+        "start-nopath",
+        true,
+        false,
+        SILENT_NODE_INTERVAL_SECS,
+        AFTER_THE_NODES_FIRST_ANNOUNCE,
+    )
+    .await;
+    let bodies = scene.contents.len();
+    let seen = watch_client_syncs(&mut scene, START_SYNC_DEADLINE, Some(bodies)).await;
+    assert_eq!(
+        (seen.linking, seen.offered, seen.received),
+        (1, Some((2, 2)), 2),
+        "one sync at start must pull both envelopes: {seen:?}"
+    );
+    teardown(scene).await;
+}
+
+/// `PKT-F10d-G1-AUTOSYNC`: the start sync and the node's next announces are one
+/// event, not several. The client restarts with the path on disk while the
+/// node announces every `NODE_INTERVAL_SECS`; it must hear several of those
+/// announces and still sync exactly once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn start_sync_is_not_repeated_by_the_nodes_next_announces() {
+    const NODE_INTERVAL_SECS: u64 = 4;
+    const WINDOW: Duration = Duration::from_secs(12);
+    let mut scene = spawn_scene(
+        "start-once",
+        true,
+        true,
+        NODE_INTERVAL_SECS,
+        AFTER_THE_NODES_FIRST_ANNOUNCE,
+    )
+    .await;
+    let seen = watch_client_syncs(&mut scene, WINDOW, None).await;
+    assert!(
+        seen.node_announces >= 3,
+        "the client must keep hearing the node for the count to mean anything: {seen:?}"
+    );
+    assert_eq!(
+        (seen.linking, seen.offered, seen.received),
+        (1, Some((2, 2)), 2),
+        "exactly one sync for one start: {seen:?}"
+    );
+    teardown(scene).await;
 }

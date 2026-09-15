@@ -110,6 +110,10 @@ mod queue1_blocked_send_drops {
                 std::time::Duration::from_secs(60),
             ),
             announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+            ),
             held_announces: Default::default(),
             path_answer_rl: super::IncomingPerSourceLimiter::new(),
             resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
@@ -133,6 +137,7 @@ mod queue1_blocked_send_drops {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         }
     }
 
@@ -663,6 +668,10 @@ mod node_helper_tests {
                 std::time::Duration::from_secs(60),
             ),
             announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+            ),
             held_announces: Default::default(),
             path_answer_rl: super::IncomingPerSourceLimiter::new(),
             resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
@@ -686,6 +695,7 @@ mod node_helper_tests {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         }
     }
 
@@ -3929,6 +3939,10 @@ mod delivery_tick_establish_tests {
                 std::time::Duration::from_secs(60),
             ),
             announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+            ),
             held_announces: Default::default(),
             path_answer_rl: super::IncomingPerSourceLimiter::new(),
             resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
@@ -3952,6 +3966,7 @@ mod delivery_tick_establish_tests {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         }
     }
 
@@ -4261,6 +4276,10 @@ mod prekey_rotation_tick_tests {
                 std::time::Duration::from_secs(60),
             ),
             announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+            ),
             held_announces: Default::default(),
             path_answer_rl: super::IncomingPerSourceLimiter::new(),
             resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
@@ -4284,6 +4303,7 @@ mod prekey_rotation_tick_tests {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         }
     }
 
@@ -4548,6 +4568,10 @@ mod queue_rebuild_refuses_multi_file {
                 std::time::Duration::from_secs(60),
             ),
             announce_per_source_rl: IncomingPerSourceLimiter::new(),
+            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+            ),
             held_announces: Default::default(),
             path_answer_rl: IncomingPerSourceLimiter::new(),
             resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
@@ -4571,6 +4595,7 @@ mod queue_rebuild_refuses_multi_file {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         }
     }
 

@@ -178,6 +178,19 @@ pub const PER_SOURCE_MAX_SOURCES: usize = 4096;
 /// не должен раздуть карту). LRU-evict по `window_start`, как per-source.
 pub const MAX_TRACKED_ORIGINATORS: usize = 4096;
 
+/// `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`, verify-budget remnant: node-
+/// wide cap on admitted-path `verify()` calls per window. Four times
+/// [`PER_NEIGHBOR_ANNOUNCE_CAPACITY`] — enough headroom for several
+/// simultaneously busy real neighbours (each individually far under its own
+/// 128/min cap on every measured scene, per that constant's own doc) while
+/// still bounding a Sybil attacker's TOTAL admitted-path verify cost no
+/// matter how many distinct addresses they present. Not re-derived from a
+/// fresh sim run: `cargo test --workspace` (`capacity_gate`,
+/// `relay_storm_gate`, `announce_hold_sim`) is the regression check — their
+/// pinned floors are on delivery ratios, not this number, and it only matters
+/// here if one of them goes red.
+pub const ANNOUNCE_VERIFY_BUDGET_CAPACITY: u32 = 4 * PER_NEIGHBOR_ANNOUNCE_CAPACITY;
+
 #[derive(Debug, Clone, Copy)]
 struct SourceBucket {
     /// Сколько announces принято в текущем окне.
@@ -396,6 +409,68 @@ impl IncomingPerSourceLimiter {
     #[cfg(test)]
     pub fn tracked_originators(&self) -> usize {
         self.originators.len()
+    }
+}
+
+/// `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`, verify-budget remnant:
+/// [`IncomingPerSourceLimiter::allow`] only bounds the per-neighbour axis
+/// (keyed on `TransportAddr`) and the per-originator axis (keyed on a
+/// pre-verify claim, and only ever tightening, never widening, the total).
+/// Neither axis has a node-wide ceiling, so an attacker presenting N distinct
+/// transport addresses — Sybil TCP connections, or spoofed UDP source tuples
+/// on `auto_iface`, the same lever `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-
+/// ADDR` used against the originator axis — gets N × `PER_NEIGHBOR_ANNOUNCE_
+/// CAPACITY` worth of Ed25519+ML-DSA-65 `verify()` admitted, unbounded in N
+/// (`tests::without_a_global_budget_the_neighbor_axis_alone_scales_with_
+/// address_count`).
+///
+/// This budget adds a third axis, keyed on nothing (one counter for the whole
+/// node), checked in ADDITION to the per-source gate, not instead of it. An
+/// announce that clears the per-source gate but finds this budget spent is
+/// held exactly like a per-source refusal
+/// (`crate::announce_hold::HeldAnnounces`): refused work still gets a later
+/// chance, it is just not free to `verify()` on demand.
+///
+/// Charged at admission (`try_consume`), not after `verify()`: unlike the
+/// originator axis — whose key is an unauthenticated claim until verified —
+/// the resource this bounds is the `verify()` CPU work itself, spent the
+/// moment we decide to call it regardless of whether the signature turns out
+/// valid.
+pub struct AnnounceVerifyBudget {
+    capacity: u32,
+    window: Duration,
+    count: u32,
+    window_start: Option<Instant>,
+}
+
+impl AnnounceVerifyBudget {
+    pub fn new(capacity: u32, window: Duration) -> Self {
+        Self {
+            capacity,
+            window,
+            count: 0,
+            window_start: None,
+        }
+    }
+
+    /// `true` and charges the budget if the current window still has room;
+    /// `false` and leaves the budget untouched otherwise. Fixed window, reset
+    /// on the first call after it elapses — same semantics as
+    /// [`bucket_under_cap`], without the `HashMap` indirection a keyless,
+    /// node-wide counter does not need.
+    pub fn try_consume(&mut self, now: Instant) -> bool {
+        match self.window_start {
+            Some(start) if now.saturating_duration_since(start) <= self.window => {}
+            _ => {
+                self.window_start = Some(now);
+                self.count = 0;
+            }
+        }
+        if self.count >= self.capacity {
+            return false;
+        }
+        self.count += 1;
+        true
     }
 }
 
@@ -848,5 +923,77 @@ mod tests {
                 "percent={percent}: визитка обязана быть зарезана нулевым потолком"
             );
         }
+    }
+
+    // ─── ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING: AnnounceVerifyBudget ────
+
+    /// Control: WITHOUT a node-wide budget, the per-neighbour axis alone lets
+    /// admitted verify work scale linearly with how many distinct transport
+    /// addresses the attacker presents — each address gets its own,
+    /// independent `PER_NEIGHBOR_ANNOUNCE_CAPACITY`.
+    #[test]
+    fn without_a_global_budget_the_neighbor_axis_alone_scales_with_address_count() {
+        let mut l = neighbor_limiter(
+            PER_NEIGHBOR_ANNOUNCE_CAPACITY,
+            PER_SOURCE_ANNOUNCE_WINDOW,
+            4096,
+        );
+        let t0 = Instant::now();
+        let addresses: u8 = 8;
+        let mut admitted = 0u32;
+        for addr in 0..addresses {
+            for author in 0..PER_NEIGHBOR_ANNOUNCE_CAPACITY {
+                if l.allow(ip(addr), dst((author % 250) as u8), t0) {
+                    admitted += 1;
+                }
+            }
+        }
+        assert_eq!(
+            admitted,
+            u32::from(addresses) * PER_NEIGHBOR_ANNOUNCE_CAPACITY,
+            "8 адресов дают ровно 8x потолок одного — по этой оси суммарный расход не ограничен"
+        );
+    }
+
+    /// Treatment: WITH the global budget consulted alongside the per-source
+    /// gate, the same 8-address flood (1024 admits without a ceiling) is
+    /// capped at [`ANNOUNCE_VERIFY_BUDGET_CAPACITY`] regardless of how the
+    /// traffic is spread across addresses.
+    #[test]
+    fn a_global_verify_budget_caps_admits_across_however_many_neighbor_addresses() {
+        let mut l = neighbor_limiter(
+            PER_NEIGHBOR_ANNOUNCE_CAPACITY,
+            PER_SOURCE_ANNOUNCE_WINDOW,
+            4096,
+        );
+        let mut budget =
+            AnnounceVerifyBudget::new(ANNOUNCE_VERIFY_BUDGET_CAPACITY, PER_SOURCE_ANNOUNCE_WINDOW);
+        let t0 = Instant::now();
+        let addresses: u8 = 8; // 8 × 128 = 1024, well above the 512 budget ceiling
+        let mut admitted = 0u32;
+        for addr in 0..addresses {
+            for author in 0..PER_NEIGHBOR_ANNOUNCE_CAPACITY {
+                if l.allow(ip(addr), dst((author % 250) as u8), t0) && budget.try_consume(t0) {
+                    admitted += 1;
+                }
+            }
+        }
+        assert_eq!(
+            admitted, ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+            "8 адресов (без потолка дали бы 1024) всё равно упираются в узловой потолок"
+        );
+    }
+
+    #[test]
+    fn verify_budget_resets_after_the_window() {
+        let mut budget = AnnounceVerifyBudget::new(2, Duration::from_secs(60));
+        let t0 = Instant::now();
+        assert!(budget.try_consume(t0));
+        assert!(budget.try_consume(t0));
+        assert!(!budget.try_consume(t0), "потолок исчерпан внутри окна");
+        assert!(
+            budget.try_consume(t0 + Duration::from_secs(61)),
+            "окно истекло — счётчик сброшен"
+        );
     }
 }

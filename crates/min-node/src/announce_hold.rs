@@ -12,16 +12,52 @@
 //! Reference: RNS 1.2.5 `Interface.hold_announce` / `process_held_announces`
 //! (`Interface.py:228-257`): at most [`MAX_HELD_ANNOUNCES`] entries keyed by
 //! destination, one release per [`HELD_ANNOUNCE_RELEASE_INTERVAL`], lowest hop
-//! count first.
+//! count first, gated on RNS's own interface burst detector
+//! (`Interface.py:145-165`) reading quiet.
 //!
-//! Two deliberate differences from RNS:
-//! * RNS validates the signature before holding (`Transport.py:1677-1692`), so
-//!   a newer copy may replace the held one. Here the hold sits before verify —
-//!   bounding verify work is the limiter's purpose — and the destination
-//!   address is only the sender's claim. The FIRST held copy is kept: replacing
-//!   it would let a forgery evict a genuine announce already waiting.
-//! * RNS releases only while its burst detector is quiet. There is no detector
-//!   here: the limiter is the admission, the hold only paces what it refused.
+//! Deliberate differences from RNS, all forced by holding BEFORE verify (RNS
+//! validates the signature first, `Transport.py:1677-1692`, so a newer copy
+//! may safely replace a held one there):
+//! * **Keep-first, not keep-last.** Here the destination address is only the
+//!   sender's unverified claim, so a "newer" copy for an already-held
+//!   destination may be a forgery; replacing would let it evict a genuine
+//!   announce already waiting. The first copy is kept and the rest dropped.
+//! * **Evict-oldest, not drop, when full for a NEW destination.** RNS drops a
+//!   new distinct destination once [`MAX_HELD_ANNOUNCES`] is occupied
+//!   (`Interface.py:228-232` has no `else`: same policy this module shipped
+//!   with first). Remnant measured after that landing: a flood of 1000
+//!   distinct forged destinations saturates the 256-entry hold in well under
+//!   a minute, and every genuine destination announced after that point was
+//!   dropped outright — 0 of 10 acquisitions. The hold now evicts the OLDEST
+//!   entry to admit a new distinct destination instead of rejecting the
+//!   newcomer: a late genuine arrival always gets a slot, at the cost of a
+//!   bounded dwell time before it must win a release.
+//! * **Release order is arrival order, not hop count.** `hops` is read off
+//!   the packet before `verify()`, so — like the destination address — it is
+//!   an unauthenticated claim, and a forger can always claim `hops = 0` to
+//!   win a hops-first race against any genuine announce. Remnant measured
+//!   with hops-first release: under a sustained flood of hops=0 forgeries, a
+//!   genuine announce's acquisition moved out to 438 s into a 180 s flood /
+//!   863 s into a 600 s flood — hops-first release handed the attacker a
+//!   standing priority ticket. Release here no longer reads `hops` at all;
+//!   [`HeldEntry::seq`] (arrival order) is the sole key.
+//! * **No burst detector.** RNS pauses release while its interface's own
+//!   Hz-threshold reads "bursting". Ported as-is, that threshold (3 Hz for
+//!   interfaces under 2 h old, RNS `IC_BURST_FREQ_NEW`) reads "bursting"
+//!   6–99.98% of node-time on Min's own simulated scenes: relay amplification
+//!   through one hub neighbour alone legitimately approaches it (see
+//!   [`crate::announce_rate::PER_NEIGHBOR_ANNOUNCE_CAPACITY`]'s doc). Gating
+//!   release on queue occupancy instead would be worse, not better: it stays
+//!   closed for the FULL duration of any sustained flood — exactly when the
+//!   two fixes above need release to keep running — proven directly in
+//!   [`tests::gating_release_on_high_occupancy_would_starve_release_during_a_sustained_flood`].
+//!   The resource RNS's detector protects — bounding how much extra
+//!   `verify()` work a paced release adds on top of an already-loaded
+//!   admission path — is instead bounded directly and node-wide by
+//!   [`crate::announce_rate::AnnounceVerifyBudget`] on the admission side;
+//!   this hold's own release stays capped at one every
+//!   [`HELD_ANNOUNCE_RELEASE_INTERVAL`] regardless of load, a fixed ≤0.2
+//!   verify/s that a budget sized for the admitted path swamps.
 //!
 //! Pure logic, no sockets and no tokio: the node loop polls
 //! [`HeldAnnounces::release`] every [`HELD_ANNOUNCE_POLL_INTERVAL`].
@@ -50,18 +86,20 @@ pub const HELD_ANNOUNCE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// What [`HeldAnnounces::hold`] did with an announce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldOutcome {
-    /// Held until a later release.
+    /// Held until a later release; a free slot was available.
     Held,
     /// A copy for the same destination is already held; the new one is dropped.
     AlreadyHeld,
-    /// The hold already has [`MAX_HELD_ANNOUNCES`] entries; the new one is dropped.
-    Full,
+    /// The hold already had [`MAX_HELD_ANNOUNCES`] entries for OTHER
+    /// destinations; the oldest one was evicted to admit this one.
+    HeldByEviction,
 }
 
 struct HeldEntry {
     announce: AnnouncePacket,
     from: TransportAddr,
-    /// Arrival order: the tie-break among equal hop counts.
+    /// Arrival order: the sole release-priority key (module doc — `hops` is
+    /// an unauthenticated pre-verify claim and is not used for ordering).
     seq: u64,
 }
 
@@ -75,14 +113,25 @@ pub struct HeldAnnounces {
 
 impl HeldAnnounces {
     /// Holds `announce` received from `from`, unless its destination is
-    /// already held (the first copy is kept) or the hold is full.
+    /// already held (the first copy is kept). If the hold is full for OTHER
+    /// destinations, evicts the oldest one to make room (module doc,
+    /// "evict-oldest, not drop") rather than dropping this new arrival.
     pub fn hold(&mut self, announce: AnnouncePacket, from: TransportAddr) -> HoldOutcome {
         if self.entries.contains_key(&announce.destination_hash) {
             return HoldOutcome::AlreadyHeld;
         }
-        if self.entries.len() >= MAX_HELD_ANNOUNCES {
-            return HoldOutcome::Full;
-        }
+        let outcome = if self.entries.len() >= MAX_HELD_ANNOUNCES {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.seq)
+                .map(|(destination, _)| *destination)
+                .expect("len >= MAX_HELD_ANNOUNCES > 0, so at least one entry exists");
+            self.entries.remove(&oldest);
+            HoldOutcome::HeldByEviction
+        } else {
+            HoldOutcome::Held
+        };
         let seq = self.next_seq;
         self.next_seq += 1;
         self.entries.insert(
@@ -93,12 +142,12 @@ impl HeldAnnounces {
                 seq,
             },
         );
-        HoldOutcome::Held
+        outcome
     }
 
     /// Takes the next announce out of the hold, at most once per
-    /// [`HELD_ANNOUNCE_RELEASE_INTERVAL`]: lowest hop count first, earliest held
-    /// among equals.
+    /// [`HELD_ANNOUNCE_RELEASE_INTERVAL`]: earliest held first (module doc,
+    /// "release order is arrival order, not hop count").
     ///
     /// The entry leaves the hold here, before the caller verifies it, so an
     /// announce that fails verify frees its destination for a later copy.
@@ -111,7 +160,7 @@ impl HeldAnnounces {
         let destination = self
             .entries
             .iter()
-            .min_by_key(|(_, entry)| (entry.announce.hops, entry.seq))
+            .min_by_key(|(_, entry)| entry.seq)
             .map(|(destination, _)| *destination)?;
         let entry = self.entries.remove(&destination)?;
         self.last_release = Some(now);
@@ -183,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hold_stops_at_max_held_announces() {
+    fn the_hold_holds_up_to_max_held_announces_without_eviction() {
         let base = genuine_announce(0);
         let mut hold = HeldAnnounces::default();
         for destination in 0..MAX_HELD_ANNOUNCES as u64 {
@@ -193,21 +242,65 @@ mod tests {
                 "destination {destination}"
             );
         }
-        assert_eq!(
-            hold.hold(claiming(&base, u64::MAX, 1), neighbour(1)),
-            HoldOutcome::Full
-        );
         assert_eq!(hold.entries.len(), MAX_HELD_ANNOUNCES);
     }
 
+    /// `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`, remnant 1: RNS shares the
+    /// drop-on-full policy verbatim (`Interface.py:228-232`, no `else`) — a
+    /// flood of `MAX_HELD_ANNOUNCES` distinct forged destinations permanently
+    /// blocked a genuine one arriving after (measured on 1000 addresses: 0 of
+    /// 10 acquisitions, queue full well under a minute in). The hold now
+    /// evicts the oldest entry instead of rejecting the newcomer.
     #[test]
-    fn release_takes_the_lowest_hop_count_first_and_the_earliest_held_among_equals() {
+    fn a_hold_at_capacity_evicts_the_oldest_entry_instead_of_dropping_the_new_one() {
+        let base = genuine_announce(0);
+        let mut hold = HeldAnnounces::default();
+        for destination in 0..MAX_HELD_ANNOUNCES as u64 {
+            assert_eq!(
+                hold.hold(claiming(&base, destination, 1), neighbour(1)),
+                HoldOutcome::Held,
+                "destination {destination}"
+            );
+        }
+        // The hold is full; a late, distinct destination now evicts the
+        // OLDEST entry (destination 0) instead of being dropped itself.
+        assert_eq!(
+            hold.hold(claiming(&base, u64::MAX, 1), neighbour(1)),
+            HoldOutcome::HeldByEviction
+        );
+        assert_eq!(
+            hold.entries.len(),
+            MAX_HELD_ANNOUNCES,
+            "capacity is still respected"
+        );
+        assert!(
+            !hold
+                .entries
+                .contains_key(&claiming(&base, 0, 1).destination_hash),
+            "the oldest entry (destination 0) was evicted to make room"
+        );
+        assert!(
+            hold.entries
+                .contains_key(&claiming(&base, u64::MAX, 1).destination_hash),
+            "the late arrival got a slot"
+        );
+    }
+
+    /// `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`, remnant 2: `hops` is read
+    /// before `verify()`, so it is an unauthenticated claim — a forger can
+    /// always claim `hops = 0` to win a hops-first release race against a
+    /// genuine announce carrying any real hop count. Measured with the old
+    /// hops-first release: a sustained hops=0 forgery flood pushed a genuine
+    /// arrival's acquisition out to 438 s into a 180 s flood / 863 s into a
+    /// 600 s flood. Release order here reads arrival order only.
+    #[test]
+    fn release_takes_arrival_order_regardless_of_claimed_hops() {
         let base = genuine_announce(0);
         let mut hold = HeldAnnounces::default();
         let t0 = Instant::now();
-        hold.hold(claiming(&base, 1, 3), neighbour(1));
-        hold.hold(claiming(&base, 2, 1), neighbour(1));
-        hold.hold(claiming(&base, 3, 1), neighbour(1));
+        hold.hold(claiming(&base, 1, 9), neighbour(1)); // held first, high hops
+        hold.hold(claiming(&base, 2, 0), neighbour(1)); // held second, forged hops=0
+        hold.hold(claiming(&base, 3, 0), neighbour(1)); // held third, forged hops=0
 
         let order: Vec<u64> = (0..3u32)
             .map(|k| {
@@ -217,7 +310,70 @@ mod tests {
                 claimed_destination(&announce)
             })
             .collect();
-        assert_eq!(order, [2, 3, 1]);
+        assert_eq!(
+            order,
+            [1, 2, 3],
+            "arrival order wins even though destinations 2 and 3 claim the lowest possible hops"
+        );
+    }
+
+    /// `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`, remnant 3 (scope
+    /// decision): why release is not additionally gated on queue occupancy
+    /// (a topology-agnostic stand-in for RNS's Hz-threshold burst detector,
+    /// `Interface.py:145-165`, `should_ingress_limit` / `process_held_
+    /// announces`'s `ia_freq < threshold` condition). A gate that only opens
+    /// below some occupancy threshold stays CLOSED for the entire duration of
+    /// a sustained flood, because eviction (previous fix) keeps occupancy
+    /// pinned at capacity throughout — exactly when the arrival-order fix
+    /// above needs release to keep running so a genuine entry gets its turn.
+    #[test]
+    fn gating_release_on_high_occupancy_would_starve_release_during_a_sustained_flood() {
+        fn saturated_hold() -> HeldAnnounces {
+            let base = genuine_announce(0);
+            let mut hold = HeldAnnounces::default();
+            for destination in 0..MAX_HELD_ANNOUNCES as u64 {
+                hold.hold(claiming(&base, destination, 0), neighbour(1));
+            }
+            hold
+        }
+
+        let base = genuine_announce(0);
+        let mut gated = saturated_hold();
+        let mut ungated = saturated_hold();
+        let t0 = Instant::now();
+        let occupancy_threshold = MAX_HELD_ANNOUNCES / 2; // 50%: generous vs. RNS's own gate
+        let mut occupancy_gated_releases = 0u32;
+        let mut ungated_releases = 0u32;
+
+        for tick in 0..10u32 {
+            let now = t0 + HELD_ANNOUNCE_RELEASE_INTERVAL * tick;
+            // Sustained flood: one more distinct forged destination arrives
+            // every tick, keeping occupancy pinned at capacity via eviction.
+            let forgery_destination = 10_000 + u64::from(tick);
+            gated.hold(claiming(&base, forgery_destination, 0), neighbour(1));
+            ungated.hold(claiming(&base, forgery_destination, 0), neighbour(1));
+
+            if gated.entries.len() < occupancy_threshold && gated.release(now).is_some() {
+                occupancy_gated_releases += 1;
+            }
+            if ungated.release(now).is_some() {
+                ungated_releases += 1;
+            }
+        }
+
+        assert_eq!(
+            gated.entries.len(),
+            MAX_HELD_ANNOUNCES,
+            "the flood kept the queue pinned full throughout"
+        );
+        assert_eq!(
+            occupancy_gated_releases, 0,
+            "an occupancy-gated release never opens while the flood keeps the queue full"
+        );
+        assert!(
+            ungated_releases > 0,
+            "control: release keeps happening on schedule without the gate"
+        );
     }
 
     #[test]

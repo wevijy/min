@@ -153,19 +153,20 @@ pub(super) async fn on_link_proof<T: Transport>(
                                     // S4: этот путь —
                                     // on_link_established_as_initiator
                                     // ⇒ наша роль = Initiator.
-                                    let wrapped = wrap_for_ratchet(
-                                        &plain,
-                                        &lid,
+                                    // `RELAY-DOES-NOT-CHECK-MTU` (R):
+                                    // BUNDLE_REQUEST не влезает в один
+                                    // кадр — send_ratchet_stage сам
+                                    // решает сырой/Resource.
+                                    send_ratchet_stage(
+                                        transport,
+                                        &mut state.resource_links,
+                                        lid,
                                         min_crypto::LINK_DIR_INITIATOR,
                                         wrapper_flags,
+                                        &plain,
                                         &dk,
-                                    );
-                                    let pkt = DataPacket::new_for_link(
-                                        lid,
-                                        wrapped,
-                                        min_packet::CONTEXT_RATCHET,
-                                    );
-                                    transport.broadcast(pkt.to_bytes()).await;
+                                    )
+                                    .await;
                                 }
                             }
                             info!(

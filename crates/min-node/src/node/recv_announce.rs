@@ -5,6 +5,41 @@
 
 use super::*;
 
+/// `TransportEvent::PeerConnected`: the start leg of propagation auto-sync
+/// (`PKT-F10d-G1-AUTOSYNC`). The first time a peer is connected after start,
+/// ask for a path to our propagation node.
+///
+/// Nothing is synced here. The node, or a neighbour that knows its path,
+/// answers with the node's announce, and [`on_announce`] turns that announce
+/// into the sync: it accepts exactly the paths a fresh start has, none at all
+/// or one loaded from disk. The announce trigger thus stays the only automatic
+/// caller of `begin_propagation_sync`, so the start and the node's next
+/// announce cannot both sync. Before this a restarted client whose node was
+/// silent waited for the node's next periodic announce, 240 s by default.
+///
+/// Once per start, not once per peer: a new neighbour is not a new path to the
+/// node, and asking on every connect would broadcast our choice of node each
+/// time. If this one request goes unanswered, the node's own announce still
+/// starts the sync when it comes.
+pub(super) async fn request_node_path_at_start<T: Transport>(
+    config: &Config,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    if state.node_path_requested {
+        return;
+    }
+    let Some(node_dest) = config.propagation.node_dest() else {
+        return;
+    };
+    state.node_path_requested = true;
+    tracing::info!(
+        node = %hex::encode(node_dest),
+        "PKT-F10d G1: start — path request to the propagation node"
+    );
+    broadcast_path_request(node_dest, transport).await;
+}
+
 /// `IncomingPacket::Announce`: records the path, resumes the sends and secure sessions that waited
 /// for it, re-drives the delivery queue, and starts propagation sync when the announce opens the
 /// path to our propagation node.

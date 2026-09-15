@@ -971,6 +971,18 @@ impl ResourceLinkContext {
             || self.incoming_count() > 0
     }
 
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): есть ли исходящая передача (любого
+    /// рода — tracked/delivery/untracked, всё живёт в `state.outgoing`) прямо
+    /// сейчас на этом Link'е. В отличие от [`Self::has_pending_transfers`]
+    /// (который untracked-передачи не видит — `outgoing_ids`/
+    /// `outgoing_delivery` их не заводят), нужна именно она: гейт
+    /// backoff-ретрансмита handshake-стадии в `ticks.rs` — как только
+    /// Resource-ADV ушёл, дыры лечит его собственный ARQ, а слепой повтор
+    /// плодил бы конкурентные передачи того же груза.
+    pub fn has_outgoing(&self) -> bool {
+        !self.state.outgoing.is_empty()
+    }
+
     /// `PKT-F10d-G1-SYNC-CAP`: `transient_id` конвертов, которые прямо сейчас
     /// летят по этому Link'у.
     ///
