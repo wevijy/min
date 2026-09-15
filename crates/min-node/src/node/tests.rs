@@ -4287,6 +4287,7 @@ mod prekey_rotation_tick_tests {
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,
+            node_path_requested: false,
         }
     }
 
