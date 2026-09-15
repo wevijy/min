@@ -269,6 +269,16 @@ class MinService : Service() {
         // MSGR-PROFILE: re-push self-статуса активной identity после (ре)старта
         // узла (иначе announce нёс бы пустой статус до ручного edit).
         MinApp.from(this).pushProfileStatusAsync()
+        // `TRANSPORT-BATTERY-AWARE`: та же причина, что у соседних re-push'ей —
+        // (ре)старт узла обнуляет loop-local `power_state` (fail-closed, no
+        // reading), а [pushPowerStateLoop] дошёл бы до него только со
+        // следующим тиком (до [POWER_PUSH_INTERVAL_MS]). Без этой строки
+        // каждый переключатель транспорта открывал бы окно ложного
+        // fail-closed на чужой трафик.
+        runCatching { PowerStateReader.read(this) }
+            .onFailure { Timber.w(it, "PowerStateReader.read failed (transport switch)") }
+            .getOrNull()
+            ?.let { MinApp.from(this).setPowerStateAsync(it.charging, it.batteryPercent, it.onWifi) }
     }
 
     override fun onCreate() {
@@ -283,6 +293,32 @@ class MinService : Service() {
         )
         scope.launch { superviseEvents() }
         scope.launch { observeForegroundClear() }
+        scope.launch { pushPowerStateLoop() }
+    }
+
+    /**
+     * `TRANSPORT-BATTERY-AWARE`: periodic push of a fresh
+     * [PowerStateReader] reading into the node (gentle-relay gate). Runs for
+     * the FGS's whole lifetime, independent of [applyTransport] — the node
+     * fail-closes on a stale/missing reading regardless of which transport
+     * is active, so this loop must not stop when relay is off. First push is
+     * immediate (no fail-closed window on process start beyond node-start
+     * time); interval — see [POWER_PUSH_INTERVAL_MS].
+     */
+    private suspend fun pushPowerStateLoop() {
+        while (scope.isActive) {
+            val reading = runCatching { PowerStateReader.read(this) }
+                .onFailure { Timber.w(it, "PowerStateReader.read failed") }
+                .getOrNull()
+            if (reading != null) {
+                MinApp.from(this).setPowerStateAsync(
+                    reading.charging,
+                    reading.batteryPercent,
+                    reading.onWifi,
+                )
+            }
+            delay(POWER_PUSH_INTERVAL_MS)
+        }
     }
 
     /**
@@ -725,6 +761,12 @@ class MinService : Service() {
         // пока подписчика нет. Совпадает с extraBufferCapacity живого потока —
         // второго порога заводить не за что.
         internal const val EVENT_BACKLOG_CAPACITY = 256
+
+        // `TRANSPORT-BATTERY-AWARE`: период re-push'а PowerState. Инженерный
+        // дефолт (не замер) — комфортный запас под
+        // `min_node::config::DEFAULT_POWER_STALE_AFTER_MINS` (5 минут) на
+        // Rust-стороне; имя константы совпадает с комментарием там.
+        internal const val POWER_PUSH_INTERVAL_MS = 2 * 60_000L
     }
 }
 
