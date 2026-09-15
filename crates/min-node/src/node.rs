@@ -1254,7 +1254,13 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         );
                     }
                     burst_targets.extend(existing_targets.iter().cloned());
-                    for (dest_hash, member_pub) in &burst_targets {
+                    // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: растянуть залп во
+                    // времени вместо одного синхронного broadcast всем
+                    // адресатам разом — см. `GROUP_BURST_FANOUT_PACING`.
+                    for (i, (dest_hash, member_pub)) in burst_targets.iter().enumerate() {
+                        if i > 0 {
+                            tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
+                        }
                         let signed_lxmf = min_lxmf::build_mls_add_burst(
                             me,
                             *dest_hash,
@@ -1290,7 +1296,13 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     // add_member уже продвинул, поэтому Commit старым членам
                     // всё равно уходит — иначе owner уедет от всех сразу, а не
                     // только от новичка. Залпа тут нет: сортировать нечего.
-                    for (dest_hash, member_pub) in &existing_targets {
+                    // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: тот же класс залпа
+                    // (один пакет всем существующим членам разом), тот же
+                    // пейсинг между адресатами.
+                    for (i, (dest_hash, member_pub)) in existing_targets.iter().enumerate() {
+                        if i > 0 {
+                            tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
+                        }
                         let signed_lxmf =
                             min_lxmf::build_mls_commit(me, *dest_hash, now_f64, &out.commit_bytes);
                         send_opportunistic(
@@ -10071,6 +10083,22 @@ const GROUP_META_FRAG_SEND_RETRIES: usize = 8;
 /// снять кадры с очереди. Ноль (`yield_now`) недостаточен — очередь снимает
 /// не планировщик, а завершившаяся запись в сокет.
 const GROUP_META_FRAG_SEND_BACKOFF: Duration = Duration::from_millis(2);
+
+/// `GROUP-BURST-OVERFLOWS-RADIO-QUEUE`: пауза МЕЖДУ АДРЕСАТАМИ одного залпа
+/// добавления и одного тика S3-повтора. Оба места раньше слали свой пакет
+/// (Welcome+Commit, у больших групп — 19-23 фрагмента) всем адресатам
+/// синхронным циклом `for ... { send_opportunistic(...).await }` без единой
+/// реальной паузы между итерациями: `yield_now` внутри нарезки одного
+/// сообщения не двигает время, а очередь передатчика (32 кадра у BLE)
+/// снимается по мере хода эфирного времени. Итог — очередь одного узла
+/// получала фрагменты сразу нескольких адресатов в один и тот же виртуальный
+/// момент и резала хвост.
+///
+/// Величина — не подгон под число: тот же порядок, что и
+/// [`GROUP_META_FRAG_SEND_BACKOFF`] (снятое отдельно время слива одного
+/// кадра), но кратно больше, потому что здесь нужно освободить место не под
+/// один повторяемый кадр, а под хвост следующего адресата.
+const GROUP_BURST_FANOUT_PACING: Duration = Duration::from_millis(20);
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: годится ли уже подписанный
 /// `min:`-wire под опаковую нарезку.
