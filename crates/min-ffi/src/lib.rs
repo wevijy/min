@@ -1950,12 +1950,19 @@ pub enum NodeEvent {
     /// GROUP-ROLES S7: snapshot-ответ на [`NodeApi::request_group_roles`].
     /// `members` — авторитетные роли запрошенных членов из persisted
     /// RoleTable; `open` — openness группы (Member вправе инвайтить ⇔ open).
-    /// UI гидрирует per-member бейджи и считает affordances. Unknown group
-    /// ⇒ пустой `members` + `open=false`. Live-дельты — `GroupRoleChanged`.
+    /// `my_invite_role` (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5) — наша
+    /// собственная invite-авторизованная роль ПРЯМО СЕЙЧАС (wire-байт,
+    /// 0=Owner/1=Admin/2=Member): admin по записи без своего сертификата
+    /// читается здесь как Member, потому что узел ему и откажет
+    /// (`InviteCertMissing`). UI гидрирует per-member бейджи и считает
+    /// affordances (`GroupPerms.canInvite`) по нему, а не по `members[self]`.
+    /// Unknown group ⇒ пустой `members` + `open=false` + `my_invite_role=2`.
+    /// Live-дельты — `GroupRoleChanged`.
     GroupRolesSnapshot {
         group_id_hex: String,
         members: Vec<GroupMemberRole>,
         open: bool,
+        my_invite_role: u8,
     },
     /// GROUP-FS F10 S1: ack после `block_group_member`. UI добавляет
     /// `member_dest_hash_hex` в локальный blocklist (incremental cache).
@@ -2361,6 +2368,7 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             group_id,
             members,
             open,
+            my_invite_role,
         } => NodeEvent::GroupRolesSnapshot {
             group_id_hex: hex::encode(&group_id),
             members: members
@@ -2371,6 +2379,7 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
                 })
                 .collect(),
             open,
+            my_invite_role,
         },
         CoreEvent::GroupMemberBlocked {
             group_id,

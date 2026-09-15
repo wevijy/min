@@ -441,6 +441,12 @@ pub enum NodeEvent {
         group_id: Vec<u8>,
         members: Vec<([u8; ADDRESS_LEN], u8)>,
         open: bool,
+        /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: our own invite-
+        /// authorized role right now (wire byte, [`GroupRegistry::own_invite_role`]).
+        /// An admin by record whose certificate has not landed yet reads as
+        /// `Member` — UI greys the invite affordance instead of offering one
+        /// the node will refuse.
+        my_invite_role: u8,
     },
     /// GROUP-FS F10 S1: ack-эмит после успешного `BlockGroupMember`.
     /// UI добавляет dest_hash в local blocklist. После рестарта приложения
