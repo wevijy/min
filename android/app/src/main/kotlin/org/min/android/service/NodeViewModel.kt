@@ -318,6 +318,16 @@ data class NodeUiState(
      */
     val groupOpen: Map<String, Boolean> = emptyMap(),
     /**
+     * `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: group-id-hex → наша
+     * собственная invite-авторизованная роль прямо сейчас
+     * (`GroupRolesSnapshot.myInviteRole`) — admin по записи без своего
+     * сертификата читается здесь как `Member`, потому что узел ему и
+     * откажет (`InviteCertMissing`). [GroupPerms.canInvite] читает это, а
+     * не [groupMemberRoles] своей записи, иначе кнопка предлагала бы
+     * заведомо отклоняемое приглашение. Default `Member` до загрузки.
+     */
+    val groupMyInviteRole: Map<String, GroupRole> = emptyMap(),
+    /**
      * A-S1-S4b: активный prompt о рассинхронизации MLS-сессии (из
      * `NodeEvent.SessionDesyncDetected`). UI показывает глобальный диалог
      * «Сессия рассинхронизирована — сбросить?»; по Reset зовётся
@@ -1935,6 +1945,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     st.copy(
                         groupMemberRoles = st.groupMemberRoles + (gid to roleMap),
                         groupOpen = st.groupOpen + (gid to ev.open),
+                        groupMyInviteRole = st.groupMyInviteRole +
+                            (gid to GroupRole.fromU8(ev.myInviteRole)),
                     )
                 }
                 val me = myDestHashHex?.lowercase()

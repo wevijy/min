@@ -42,10 +42,18 @@ object GroupPerms {
 
     /**
      * Вправе ли [self] приглашать в группу с данной [open]-политикой.
-     * Owner/Admin — всегда; Member — только в open-группе (closed ⇒ ✗).
+     * Owner — всегда; Admin — только если [hasCertificate]:
+     * `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2 авторизует Add/Welcome
+     * owner-подписанным сертификатом в MLS-листе admin'а, а не локальной
+     * записью роли — admin, повышенный, но ещё без своего сертификата
+     * (например ждущий owner-подтверждения по U2), сегодня получил бы
+     * отказ Rust'а (`InviteCertMissing`) молча, если бы кнопка была
+     * показана. Member — только в open-группе (closed ⇒ ✗), сертификат
+     * членам не нужен.
      */
-    fun canInvite(self: GroupRole, open: Boolean): Boolean = when (self) {
-        GroupRole.Owner, GroupRole.Admin -> true
+    fun canInvite(self: GroupRole, open: Boolean, hasCertificate: Boolean): Boolean = when (self) {
+        GroupRole.Owner -> true
+        GroupRole.Admin -> hasCertificate
         GroupRole.Member -> open
     }
 }
