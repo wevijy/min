@@ -3620,6 +3620,21 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let propagation_throttle =
         crate::propagation::PropagationThrottle::from_config(&config.propagation);
 
+    // `PROP-PEER-SYNC-ABSENT` слой 2 остаток: сводим конфигурированный список
+    // соседей с собственным propagation-адресом узла один раз на старте (тот
+    // же паттерн, что и `propagation_gate`/`propagation_throttle` выше).
+    // Слой 3 (сам синк между propagation-нодами) не начат — `peer_table`
+    // сегодня не читается дальше лога; это осознанная отсрочка потребителя
+    // (см. CONTINUITY.md), а не забытое подключение.
+    let peer_table = crate::prop_peer::PeerTable::from_config(
+        &config.propagation.peer_hashes(),
+        my_propagation_dest.as_ref().map(|d| &d.hash),
+    );
+    tracing::info!(
+        peer_count = peer_table.len(),
+        "propagation: peer table loaded"
+    );
+
     let deadline =
         (seconds > 0).then(|| tokio::time::Instant::now() + Duration::from_secs(seconds));
 
