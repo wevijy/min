@@ -5082,6 +5082,42 @@ impl NodeApi {
         Ok(())
     }
 
+    /// `TRANSPORT-BATTERY-AWARE`: push a fresh `BatteryManager` +
+    /// `ConnectivityManager` reading into the gentle-relay gate
+    /// (`min_node::power::PowerState`). Fire-and-forget by the same pattern
+    /// as [`Self::set_background_delivery`]: `node_loop` intercepts
+    /// `SetPowerState` and mutates loop-local state directly.
+    ///
+    /// Android is the source of truth and re-pushes periodically — a silent
+    /// channel is what makes the reading go stale (`config.power
+    /// .stale_after_mins`, fail-closed while stale or before the first push).
+    /// `NotRunning` = best-effort (the node fail-closes until the next push
+    /// lands, which is correct for "we don't know").
+    pub async fn set_power_state(
+        &self,
+        charging: bool,
+        battery_percent: u8,
+        on_wifi: bool,
+    ) -> Result<(), FfiError> {
+        let guard = self.state.lock().await;
+        if let Some(state) = guard.as_ref() {
+            state
+                .commands_tx
+                .try_send(CoreCommand::SetPowerState {
+                    charging,
+                    battery_percent,
+                    on_wifi,
+                })
+                .map_err(|e| match e {
+                    mpsc::error::TrySendError::Full(_) => {
+                        FfiError::Transport("command buffer full".to_string())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+                })?;
+        }
+        Ok(())
+    }
+
     /// Kotlin: BLE-пир подключён, GATT-MTU согласован. `peer_id` —
     /// ровно [`ADDRESS_LEN`] байт identity-hash (D2; Kotlin читает
     /// Identity-char или
@@ -5147,10 +5183,18 @@ impl NodeApi {
         me: PrivateIdentity,
         my_lxmf_dest: Destination,
         store: min_store::Store,
-        config: min_node::config::Config,
+        mut config: min_node::config::Config,
         transport: MultiTransport,
         ble_port: Option<BleRadioPort>,
     ) -> Result<(), FfiError> {
+        // `TRANSPORT-BATTERY-AWARE`: `config.power.platform` is `#[serde(skip)]`
+        // — a platform fact, not something `config.toml` can state — and every
+        // `start_*` FFI method funnels through here, so this is the single
+        // point that forces it. Every Android device this binary runs on has
+        // a battery; a Linux/CLI caller (`min-cli`, `min-sim`, tests) never
+        // reaches this function and keeps `PowerConfig::default()`'s
+        // `Platform::NoBattery`.
+        config.power.platform = min_node::power::Platform::HasBattery;
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
