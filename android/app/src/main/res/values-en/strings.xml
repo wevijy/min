@@ -193,6 +193,11 @@
     <string name="net_prop_invalid">Need 32 hex chars (0–9, a–f)</string>
     <string name="net_prop_saved">Saved</string>
 
+    <!-- `PROP-ACK-MVP`: discoverable propagation-node list. -->
+    <string name="net_propagation_label">Mail-storage nodes</string>
+    <string name="net_propagation_empty">No node heard yet</string>
+    <string name="net_propagation_disabled_badge">not accepting mail right now</string>
+
     <!-- foreground service -->
     <string name="svc_notif_title">Min is running</string>
     <string name="svc_notif_idle">Waiting for connection</string>

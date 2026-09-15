@@ -28,6 +28,8 @@ import org.min.android.MinApp
 import org.min.android.pickWifiInterface
 import org.min.android.PendingCreateName
 import org.min.android.PrefSealer
+import org.min.android.PropagationNodeInfo
+import org.min.android.PropagationNodeStore
 import org.min.android.SealingContactPrefs
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
@@ -351,6 +353,14 @@ data class NodeUiState(
     val rosterInviteSends: Map<String, String> = emptyMap(),
     /** Outcome of the last invite we sent, shown on its roster screen; `null` = none. */
     val rosterInviteNotice: RosterInviteNotice? = null,
+    /**
+     * `PROP-ACK-MVP`: propagation nodes heard via announce
+     * (`NodeEvent.PropagationNodeAnnounced`), hydrated at VM init from
+     * [PropagationNodeStore] so the list is not empty right after a restart.
+     * UI builds a discoverable list from this — no auto-selection of the
+     * first entry.
+     */
+    val propagationNodes: List<PropagationNodeInfo> = emptyList(),
 )
 
 /**
@@ -406,6 +416,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val nearbyMap = linkedMapOf<String, NearbyPeer>()
     private val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
     private val chatMap = linkedMapOf<String, ChatPreview>()
+    // `PROP-ACK-MVP`: in-memory mirror of `propagationNodeStore`, hydrated at
+    // VM init and updated on each `PropagationNodeAnnounced`.
+    private val propagationNodes = linkedMapOf<String, PropagationNodeInfo>()
     // MSGR-TYPING: per-peer absolute deadline для скрытия индикатора.
     // Если поступает новый TypingReceived — продлеваем; scheduled lambda
     // снимает peer из typingPeers только если deadline не сдвинулся.
@@ -435,6 +448,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * пересекается ни с `contact.*`, ни с `group.*`.
      */
     private val chatPinStore = ChatPinStore(sealedPrefs())
+
+    /**
+     * `PROP-ACK-MVP`: device-local index of propagation nodes heard via
+     * announce. Namespace `pn.*` — не пересекается с `contact.*`/`group.*`.
+     */
+    private val propagationNodeStore = PropagationNodeStore(sealedPrefs())
 
     /**
      * SEC-1c: общий backing device-local меток — тот же prefs-файл, что у
@@ -498,6 +517,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val identityAtInit = getApplication<MinApp>().activeIdentity != null
         loadHistory()
         refreshGroups()
+        hydratePropagationNodes()
         loadGroupHistory()
         loadMyDestHash()
         restorePendingCreateNames()
@@ -765,6 +785,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         _state.update { it.copy(groups = list) }
+    }
+
+    /**
+     * `PROP-ACK-MVP`: hydrate the in-memory propagation-node map from the
+     * persisted [propagationNodeStore] at VM init, so the list is not empty
+     * before the first live announce of this session.
+     */
+    private fun hydratePropagationNodes() {
+        propagationNodeStore.known().forEach { propagationNodes[it.destinationHashHex] = it }
+        _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
     }
 
     // F11-S3 getters/setters для GroupsScreen / CreateGroupDialog (S4).
@@ -1996,6 +2026,24 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         ),
                     )
                 }
+            }
+            is NodeEvent.PropagationNodeAnnounced -> {
+                val info = PropagationNodeInfo(
+                    destinationHashHex = ev.destinationHashHex,
+                    name = ev.name,
+                    stampCost = ev.stampCost.toInt(),
+                    enabled = ev.enabled,
+                    lastSeenMs = System.currentTimeMillis(),
+                )
+                propagationNodeStore.record(
+                    info.destinationHashHex,
+                    info.name,
+                    info.stampCost,
+                    info.enabled,
+                    info.lastSeenMs,
+                )
+                propagationNodes[info.destinationHashHex] = info
+                _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
             }
             else -> {}
         }
