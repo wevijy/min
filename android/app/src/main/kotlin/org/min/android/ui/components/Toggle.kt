@@ -15,11 +15,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import org.min.android.ui.theme.minColors
 
-/** Переключатель Min.html Toggle: 44×26 pill, knob 20 белый, primary/surface2. */
+/**
+ * Переключатель: 44×26 pill, primary/surface2 track.
+ *
+ * UI-TELEGRAM-POLISH-V1: knob перекрашен под прототип (`.toggle::after`) —
+ * accent-ink на включённом треке, muted на выключенном; было «всегда белый».
+ */
 @Composable
 fun Toggle(
     on: Boolean,
@@ -30,6 +34,8 @@ fun Toggle(
     val knobX by animateDpAsState(if (on) 21.dp else 3.dp, label = "knob")
     val bg =
         if (on) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.surface2
+    val knobColor =
+        if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.minColors.text2
     Box(
         modifier = modifier
             .size(44.dp, 26.dp)
@@ -51,7 +57,7 @@ fun Toggle(
                 .offset(x = knobX, y = 3.dp)
                 .size(20.dp)
                 .clip(CircleShape)
-                .background(Color.White),
+                .background(knobColor),
         )
     }
 }

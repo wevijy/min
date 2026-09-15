@@ -1,8 +1,8 @@
 package org.min.android.ui.rosters
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +53,7 @@ import org.min.android.service.ChannelPost
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.FfiRosterRole
 import uniffi.min_ffi.RosterMemberInfo
 
@@ -340,21 +341,22 @@ fun RosterViewScreen(
     }
 }
 
+// UI-TELEGRAM-POLISH-V1: канал-пост в прототипе (`.msg--post`) — нейтральная
+// полноширинная карточка (surface-фон, rule-бордер) БЕЗ two-tone
+// mine/them-выравнивания: авторство несёт только строка attribution ниже.
 @Composable
 private fun PostBubble(post: ChannelPost, mine: Boolean) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
-        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
         Column(
             modifier = Modifier
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(
-                    if (mine) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                    else MaterialTheme.colorScheme.surface,
-                )
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.minColors.border, RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             // G-S1 attribution: «Bob:» если post пришёл через owner-relay.
