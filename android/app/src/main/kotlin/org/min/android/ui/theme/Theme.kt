@@ -25,6 +25,12 @@ data class MinColors(
     val text3: Color,
     val bubbleMe: Color,
     val bubbleThem: Color,
+    // UI-TELEGRAM-POLISH-V1: «покой»/идле-тон (прототип --idle) — канал
+    // (в отличие от группы) в ленте чатов, спокойные статус-тона.
+    val idle: Color,
+    // «Чернила» текста на mine-пузыре (прототип --bubble-me-ink):
+    // на тёмном bubbleMe отдельный тёплый оттенок, а не onSurface.
+    val bubbleMeInk: Color,
 )
 
 private val LightMinColors = MinColors(
@@ -37,6 +43,8 @@ private val LightMinColors = MinColors(
     text3 = PalALightText3,
     bubbleMe = PalALightBubbleMe,
     bubbleThem = PalALightBubbleThem,
+    idle = PalALightIdle,
+    bubbleMeInk = PalALightBubbleMeInk,
 )
 
 private val DarkMinColors = MinColors(
@@ -49,6 +57,8 @@ private val DarkMinColors = MinColors(
     text3 = PalADarkText3,
     bubbleMe = PalADarkBubbleMe,
     bubbleThem = PalADarkBubbleThem,
+    idle = PalADarkIdle,
+    bubbleMeInk = PalADarkBubbleMeInk,
 )
 
 val LocalMinColors = staticCompositionLocalOf { LightMinColors }
@@ -75,6 +85,12 @@ fun chatWallpaperColor(index: Int, fallback: Color): Color {
 private val LightColors = lightColorScheme(
     primary = PalALightPrimary,
     onPrimary = PalALightPrimaryFg,
+    // UI-TELEGRAM-POLISH-V1: без этого M3 берёт свой baseline-фиолетовый для
+    // primaryContainer/onPrimaryContainer (например, FloatingActionButton без
+    // явного containerColor) — прототип красит FAB акцентом (`.fab { background:
+    // var(--accent) }`), поэтому контейнер = сам primary, не отдельный тон.
+    primaryContainer = PalALightPrimary,
+    onPrimaryContainer = PalALightPrimaryFg,
     background = PalALightBg,
     onBackground = PalALightText,
     surface = PalALightSurface,
@@ -89,6 +105,10 @@ private val LightColors = lightColorScheme(
 private val DarkColors = darkColorScheme(
     primary = PalADarkPrimary,
     onPrimary = PalADarkPrimaryFg,
+    // See LightColors: keeps FAB (chat list "+", Nearby "my QR") on the
+    // prototype's accent instead of M3's baseline purple default.
+    primaryContainer = PalADarkPrimary,
+    onPrimaryContainer = PalADarkPrimaryFg,
     background = PalADarkBg,
     onBackground = PalADarkText,
     surface = PalADarkSurface,
@@ -120,7 +140,7 @@ fun MinTheme(
     val accents = if (useDarkTheme) AccentChoicesDark else AccentChoicesLight
     val colorScheme = accents.getOrNull(accentIndex)
         ?.takeIf { accentIndex != 0 }
-        ?.let { base.copy(primary = it) }
+        ?.let { base.copy(primary = it, primaryContainer = it) }
         ?: base
     // Мемоизируем scaled-Typography по scale: иначе non-default размер (S/L)
     // аллоцировал бы новый Typography на каждый root-recompose (смена темы/

@@ -292,7 +292,11 @@ fun Bubble(
                     if (displayed.isNotBlank()) {
                         Text(
                             text = displayed,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (mine) {
+                                MaterialTheme.minColors.bubbleMeInk
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                         )
                     }

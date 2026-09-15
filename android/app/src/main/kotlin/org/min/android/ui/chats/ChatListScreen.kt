@@ -529,6 +529,10 @@ private fun FeedRow(
     onTogglePin: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    // UI-TELEGRAM-POLISH-V1: прототип тонирует тайл канала «покоем» (idle,
+    // teal) в отличие от группы (accent) — avatar(…, {tile:'megaphone',
+    // idle:true}) vs avatar(…, {tile:'users'}) в app.js.
+    val tone = if (item is FeedItem.Channel) MaterialTheme.minColors.idle else MaterialTheme.colorScheme.primary
     Box {
         Row(
             modifier = Modifier
@@ -546,13 +550,13 @@ private fun FeedRow(
                 modifier = Modifier
                     .size(46.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                    .background(tone.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = tone,
                     modifier = Modifier.size(24.dp),
                 )
             }

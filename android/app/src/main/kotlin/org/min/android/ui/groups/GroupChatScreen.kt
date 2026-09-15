@@ -50,6 +50,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.theme.minColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -738,8 +739,8 @@ private fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?) {
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
                 .background(
-                    if (msg.mine) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant,
+                    if (msg.mine) MaterialTheme.minColors.bubbleMe
+                    else MaterialTheme.minColors.bubbleThem,
                 )
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
@@ -752,13 +753,13 @@ private fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?) {
             }
             Text(
                 msg.text,
-                color = if (msg.mine) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (msg.mine) MaterialTheme.minColors.bubbleMeInk
+                        else MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
                 time,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.align(Alignment.End),
             )
