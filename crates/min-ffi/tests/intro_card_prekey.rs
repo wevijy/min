@@ -20,12 +20,23 @@ fn temp_dir(tag: &str) -> PathBuf {
     p
 }
 
+/// Real wall-clock "now" in ms — `intro_card_export` issues the slot against
+/// the real clock too, so importing must stay within it. `ONBOARD-1`: a fixed
+/// future literal here used to work by accident and now trips the SPK's
+/// grace-window check (`IntroCardError::Expired`) once real time caught up to
+/// it — this test is about which key the card carries, not about expiry.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
 /// Bind `card` into a fresh store and return the prekey it yields.
 fn prekey_of(card: &[u8]) -> min_store::known_dest::PeerPrekey {
     let store = Store::open_in_memory().unwrap();
     let bound =
-        min_node::pq_bundle_session::bind_verified_intro_card(card, &store, 1_800_000_000_000)
-            .unwrap();
+        min_node::pq_bundle_session::bind_verified_intro_card(card, &store, now_ms()).unwrap();
     store
         .known_dest_prekey(bound.dest_hash)
         .unwrap()
