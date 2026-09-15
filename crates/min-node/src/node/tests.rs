@@ -3531,14 +3531,14 @@ mod outbox_replay_resource_tests {
 
     /// Run startup replay over `store`; return the broadcast frames and the
     /// `Failed` reasons emitted.
-    async fn replay(store: &mut min_store::Store) -> (Vec<Vec<u8>>, Vec<String>) {
+    async fn replay(store: min_store::Store) -> (min_store::Store, Vec<Vec<u8>>, Vec<String>) {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let transport = CaptureTransport {
             sent: Arc::clone(&sent),
         };
         let (etx, mut erx) = mpsc::channel::<NodeEvent>(16);
         let sink = Some(EventSink::test(etx));
-        replay_outbox_at_startup(Clock::real(), store, &transport, &sink).await;
+        let store = replay_outbox_at_startup(Clock::real(), store, &transport, &sink).await;
         let mut failed = Vec::new();
         while let Ok(ev) = erx.try_recv() {
             if let NodeEvent::SendReceipt {
@@ -3550,7 +3550,7 @@ mod outbox_replay_resource_tests {
             }
         }
         let frames = sent.lock().unwrap().clone();
-        (frames, failed)
+        (store, frames, failed)
     }
 
     /// Собрать реальную resource-строку: payload = сырой подписанный LXMF
@@ -3577,7 +3577,7 @@ mod outbox_replay_resource_tests {
         let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
             .unwrap()
             .hash;
-        let mut store = min_store::Store::open_in_memory().unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
         let lxmf_wire = raw_lxmf_row(&me, dest);
         assert_eq!(
             &lxmf_wire[..ADDRESS_LEN],
@@ -3593,7 +3593,7 @@ mod outbox_replay_resource_tests {
         let (etx, mut erx) = mpsc::channel::<NodeEvent>(16);
         let sink = Some(EventSink::test(etx));
 
-        replay_outbox_at_startup(Clock::real(), &mut store, &transport, &sink).await;
+        let store = replay_outbox_at_startup(Clock::real(), store, &transport, &sink).await;
 
         assert!(
             sent.lock().unwrap().is_empty(),
@@ -3644,7 +3644,7 @@ mod outbox_replay_resource_tests {
             min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX,
             "envelope начинается с 0xC0-префикса"
         );
-        let mut store = min_store::Store::open_in_memory().unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
         in_flight_row(&store, dest, &envelope, PayloadKind::PropagationEnvelope);
 
         let sent = Arc::new(Mutex::new(Vec::new()));
@@ -3654,7 +3654,7 @@ mod outbox_replay_resource_tests {
         let (etx, mut erx) = mpsc::channel::<NodeEvent>(16);
         let sink = Some(EventSink::test(etx));
 
-        replay_outbox_at_startup(Clock::real(), &mut store, &transport, &sink).await;
+        let store = replay_outbox_at_startup(Clock::real(), store, &transport, &sink).await;
 
         assert!(
             sent.lock().unwrap().is_empty(),
@@ -3697,7 +3697,7 @@ mod outbox_replay_resource_tests {
             None,
         )
         .unwrap();
-        let mut store = min_store::Store::open_in_memory().unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
         let outbox_id = store.outbox_insert(dest, &wire, 1_000).unwrap();
         assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
 
@@ -3708,7 +3708,7 @@ mod outbox_replay_resource_tests {
         let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
         let sink = Some(EventSink::test(etx));
 
-        replay_outbox_at_startup(Clock::real(), &mut store, &transport, &sink).await;
+        let _store = replay_outbox_at_startup(Clock::real(), store, &transport, &sink).await;
 
         assert_eq!(
             sent.lock().unwrap().len(),
@@ -3736,10 +3736,10 @@ mod outbox_replay_resource_tests {
             "сцена: DataPacket начинается с dest_hash"
         );
         assert!(min_packet::compute_packet_hash(&wire).is_some());
-        let mut store = min_store::Store::open_in_memory().unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
         in_flight_row(&store, dest, &wire, PayloadKind::DataPacket);
 
-        let (frames, failed) = replay(&mut store).await;
+        let (_store, frames, failed) = replay(store).await;
 
         assert_eq!(failed, Vec::<String>::new(), "DataPacket-строку убили");
         assert_eq!(frames, vec![wire], "DataPacket-строка не replay'нулась");
@@ -3774,10 +3774,10 @@ mod outbox_replay_resource_tests {
         assert!(min_crypto::propagation::parse_envelope_outer(&envelope).is_err());
         assert_ne!(&envelope[..ADDRESS_LEN], &dest[..]);
         assert!(min_packet::compute_packet_hash(&envelope).is_some());
-        let mut store = min_store::Store::open_in_memory().unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
         in_flight_row(&store, dest, &envelope, PayloadKind::PropagationEnvelope);
 
-        let (frames, failed) = replay(&mut store).await;
+        let (store, frames, failed) = replay(store).await;
 
         assert!(
             frames.is_empty(),

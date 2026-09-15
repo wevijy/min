@@ -4064,7 +4064,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // resurrect_in_flight + list_pending + emit Queued + process_outbox_row
     // на каждой строке. Запускается synchronously до главного `select!` —
     // первый `outbox_tick` подхватит хвост, если > 256 строк.
-    replay_outbox_at_startup(clock, &mut store, &transport, &events_tx).await;
+    // PROD-POLISH: store уходит и возвращается владением (round-trip через
+    // spawn_blocking внутри), см. функцию ниже.
+    store = replay_outbox_at_startup(clock, store, &transport, &events_tx).await;
 
     // MSGR-EPHEMERAL (E1b-node): on-open sweep — сообщения, истёкшие пока
     // узел был выключен, удаляются сразу при старте (не висят до первого
@@ -9332,14 +9334,35 @@ async fn process_outbox_row<T: Transport>(
 /// `select!`. Resurrect всех `in_flight` → `pending`, потом list первые
 /// 256 pending+due строк и processing каждой. Эмитит `Queued` per row,
 /// чтобы Kotlin-сторона увидела рестарт-замысел через `recv_event`.
+///
+/// PROD-POLISH: `outbox_resurrect_in_flight` + `outbox_list_pending` —
+/// синхронный SQLite, который раньше выполнялся прямо на executor'е
+/// безусловно на каждом старте узла (даже при пустом outbox). Уходят в
+/// spawn_blocking тем же owned-Store-move паттерном (OPT-2-followup), что
+/// boot warm-up и purge вокруг этого вызова в `node_loop` — отсюда `Store`
+/// берётся и возвращается владением, а не по `&mut`. Остаток функции
+/// (`outbox_set_send_id` на редких schema-v1 строках, `process_outbox_row`)
+/// НЕ тронут: он безусловно чередуется с `.await` на `transport.broadcast`
+/// внутри `send_lxmf_now` — тот же код, что и живой send-путь, и обёртка
+/// в spawn_blocking по каждой итерации добавила бы накладные расходы там,
+/// где сейчас нет ни одного гарантированного блокирующего вызова на пустом
+/// outbox.
 async fn replay_outbox_at_startup<T: Transport>(
     clock: Clock,
-    store: &mut min_store::Store,
+    store: min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-) {
+) -> min_store::Store {
     let now_ms = clock.unix_ms_i64();
-    let resurrected = match store.outbox_resurrect_in_flight(now_ms) {
+    let (mut store, resurrect_res, list_res) = tokio::task::spawn_blocking(move || {
+        let resurrect_res = store.outbox_resurrect_in_flight(now_ms);
+        let list_res = store.outbox_list_pending(now_ms, 256);
+        (store, resurrect_res, list_res)
+    })
+    .await
+    .expect("outbox replay spawn_blocking panicked");
+
+    let resurrected = match resurrect_res {
         Ok(n) => n,
         Err(e) => {
             warn!(error = %e, "outbox_resurrect_in_flight failed");
@@ -9353,15 +9376,15 @@ async fn replay_outbox_at_startup<T: Transport>(
         );
     }
 
-    let entries = match store.outbox_list_pending(now_ms, 256) {
+    let entries = match list_res {
         Ok(e) => e,
         Err(e) => {
             warn!(error = %e, "outbox_list_pending failed on startup");
-            return;
+            return store;
         }
     };
     if entries.is_empty() {
-        return;
+        return store;
     }
     info!(
         count = entries.len(),
@@ -9385,8 +9408,9 @@ async fn replay_outbox_at_startup<T: Transport>(
                 status: SendStatus::Queued,
             },
         );
-        process_outbox_row(clock, entry, send_id, store, transport, events_tx).await;
+        process_outbox_row(clock, entry, send_id, &mut store, transport, events_tx).await;
     }
+    store
 }
 
 /// `AWAITING-TRANSPORT-DRAIN-CAP-64`: разобрать очередь `SEND-WITHOUT-
