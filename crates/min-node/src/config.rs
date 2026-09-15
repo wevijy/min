@@ -99,6 +99,14 @@ pub const DEFAULT_PATHFINDER_RETRIES: u32 = 1;
 /// его деривация), здесь только зеркалится, чтобы не появилось второго числа.
 pub const DEFAULT_RESOURCE_PROOF_KNOCKS: u32 = min_resource::consts::MAX_PROOF_KNOCKS;
 
+/// `TRANSPORT-BATTERY-AWARE`: default `[power] stale_after_mins`. Android's
+/// push loop re-sends a reading every 1-2 minutes (see the FFI/Kotlin call
+/// sites); this stays comfortably above that cadence so a couple of missed
+/// pushes under scheduling jitter don't flip relay off, while a genuinely
+/// backgrounded/killed app still goes stale within a few minutes rather than
+/// relaying on a day-old reading.
+pub const DEFAULT_POWER_STALE_AFTER_MINS: u64 = 5;
+
 /// Top-level config. Все секции опциональные.
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
@@ -125,6 +133,8 @@ pub struct Config {
     pub ble: BleConfig,
     #[serde(default)]
     pub auto_iface: AutoIfaceConfig,
+    #[serde(default)]
+    pub power: PowerConfig,
 }
 
 /// Секция `[auto_iface]` — параметры Wi-Fi-плеча (multicast peer discovery).
@@ -197,6 +207,35 @@ pub enum TransportMode {
 #[serde(deny_unknown_fields, default)]
 pub struct TransportConfig {
     pub mode: TransportMode,
+}
+
+/// `TRANSPORT-BATTERY-AWARE`: gentle-relay power config. Independent of
+/// `TransportMode` (`TRANSPORT-AUTO-NO-BATTERY-GATE` kept `"auto"` a bare
+/// alias of `"on"` — no battery condition lives in the mode enum); this is
+/// the second, orthogonal gate `node::power::should_relay` ANDs with it.
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields, default)]
+pub struct PowerConfig {
+    /// Platform fact, not a user preference — see [`crate::power::Platform`].
+    /// `#[serde(skip)]`: no `config.toml` key sets this (`deny_unknown_fields`
+    /// rejects an attempted `platform = "..."` as unknown); the binary
+    /// embedding this crate sets it (`min-ffi::finalize_start` forces
+    /// `HasBattery` on every Android node start).
+    #[serde(skip)]
+    pub platform: crate::power::Platform,
+    /// How long a pushed `NodeCommand::SetPowerState` reading stays valid
+    /// before it is stale ⇒ unknown ⇒ fail-closed. Only matters for
+    /// `Platform::HasBattery` — `NoBattery` is never gated.
+    pub stale_after_mins: u64,
+}
+
+impl Default for PowerConfig {
+    fn default() -> Self {
+        Self {
+            platform: crate::power::Platform::NoBattery,
+            stale_after_mins: DEFAULT_POWER_STALE_AFTER_MINS,
+        }
+    }
 }
 
 /// `PKT-F1`: политика починки одноразового `RESOURCE_PRF`.
@@ -1386,6 +1425,33 @@ mod tests {
         let msg = err.to_string();
         assert!(
             msg.contains("always") || msg.to_lowercase().contains("unknown"),
+            "unhelpful error: {msg}"
+        );
+    }
+
+    #[test]
+    fn power_config_default_is_no_battery_and_five_minutes() {
+        let cfg = Config::default();
+        assert_eq!(cfg.power.platform, crate::power::Platform::NoBattery);
+        assert_eq!(cfg.power.stale_after_mins, DEFAULT_POWER_STALE_AFTER_MINS);
+    }
+
+    #[test]
+    fn power_stale_after_mins_parses() {
+        let cfg: Config = toml::from_str(r#"power.stale_after_mins = 10"#).unwrap();
+        assert_eq!(cfg.power.stale_after_mins, 10);
+        assert_eq!(cfg.power.platform, crate::power::Platform::NoBattery);
+    }
+
+    /// `platform` is `#[serde(skip)]` — a `config.toml` cannot claim a
+    /// battery source that isn't there. `deny_unknown_fields` rejects the
+    /// attempt outright rather than silently ignoring it.
+    #[test]
+    fn power_platform_is_not_settable_from_toml() {
+        let err = toml::from_str::<Config>(r#"power.platform = "has_battery""#).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.to_lowercase().contains("unknown") || msg.contains("platform"),
             "unhelpful error: {msg}"
         );
     }
