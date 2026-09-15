@@ -2,9 +2,9 @@
 # Build min-ffi cdylib for Android targets via cargo-ndk.
 #
 # Usage:
-#   scripts/build-android.sh [debug|release] [arm64|x86_64|all]
+#   scripts/build-android.sh [debug|release] [arm64|x86_64|all] [output-dir]
 #
-# Output: android/min-core/src/main/jniLibs/<abi>/libmin_ffi.so
+# Output: <output-dir, default android/min-core/src/main/jniLibs>/<abi>/libmin_ffi.so
 #
 # Requires:
 #   - cargo-ndk (cargo install cargo-ndk)
@@ -37,7 +37,7 @@ if [ -z "${ANDROID_NDK_HOME:-}" ]; then
 fi
 echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
 
-JNI_OUT="$WORKSPACE_ROOT/android/min-core/src/main/jniLibs"
+JNI_OUT="${3:-$WORKSPACE_ROOT/android/min-core/src/main/jniLibs}"
 mkdir -p "$JNI_OUT"
 
 # abi-name : rust-triple
