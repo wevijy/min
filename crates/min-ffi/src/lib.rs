@@ -5163,6 +5163,34 @@ impl NodeApi {
     }
 }
 
+/// `TRANSPORT-BATTERY-AWARE`: force `Platform::HasBattery` — every device
+/// this `.so` actually ships to (arm64-v8a / x86_64 Android) has a battery.
+/// Split by `target_os`, not by "which caller", the same way as
+/// [`init_android_tracing`]: this same source also builds as a native host
+/// binary for `cargo test -p min-ffi`, and its integration tests (e.g.
+/// `tests/offline_queue.rs`) reach [`NodeApi::finalize_start`] directly via
+/// `start_listen`/`start_client` — a `cfg`-free assignment there forced
+/// `HasBattery` on those host test nodes too, with no test ever calling
+/// [`NodeApi::set_power_state`], which fail-closed `power::should_relay` at
+/// every receive-arm call site (`min-node`'s `node.rs`, `recv_announce.rs`)
+/// and broke `queued_message_is_delivered_after_the_transport_comes_back`.
+/// A Linux/CLI/test caller keeps `PowerConfig::default()`'s
+/// `Platform::NoBattery`.
+#[cfg(target_os = "android")]
+fn force_android_battery_platform(
+    mut config: min_node::config::Config,
+) -> min_node::config::Config {
+    config.power.platform = min_node::power::Platform::HasBattery;
+    config
+}
+
+/// On not-android (host tests / `min-cli`) — no-op: keeps `PowerConfig::
+/// default()`'s `Platform::NoBattery`.
+#[cfg(not(target_os = "android"))]
+fn force_android_battery_platform(config: min_node::config::Config) -> min_node::config::Config {
+    config
+}
+
 impl NodeApi {
     /// The common tail of every `start_*` method: builds the cancel token, the
     /// three channels and the `NodeContext`, publishes the receiver ends (and,
@@ -5183,18 +5211,15 @@ impl NodeApi {
         me: PrivateIdentity,
         my_lxmf_dest: Destination,
         store: min_store::Store,
-        mut config: min_node::config::Config,
+        config: min_node::config::Config,
         transport: MultiTransport,
         ble_port: Option<BleRadioPort>,
     ) -> Result<(), FfiError> {
-        // `TRANSPORT-BATTERY-AWARE`: `config.power.platform` is `#[serde(skip)]`
-        // — a platform fact, not something `config.toml` can state — and every
-        // `start_*` FFI method funnels through here, so this is the single
-        // point that forces it. Every Android device this binary runs on has
-        // a battery; a Linux/CLI caller (`min-cli`, `min-sim`, tests) never
-        // reaches this function and keeps `PowerConfig::default()`'s
-        // `Platform::NoBattery`.
-        config.power.platform = min_node::power::Platform::HasBattery;
+        // `config.power.platform` is `#[serde(skip)]` — a platform fact, not
+        // something `config.toml` can state — and every `start_*` FFI method
+        // funnels through here, so this is the single point that forces it;
+        // see [`force_android_battery_platform`] for why it is `cfg`-split.
+        let config = force_android_battery_platform(config);
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
