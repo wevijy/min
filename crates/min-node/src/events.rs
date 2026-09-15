@@ -441,6 +441,12 @@ pub enum NodeEvent {
         group_id: Vec<u8>,
         members: Vec<([u8; ADDRESS_LEN], u8)>,
         open: bool,
+        /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: our own invite-
+        /// authorized role right now (wire byte, [`GroupRegistry::own_invite_role`]).
+        /// An admin by record whose certificate has not landed yet reads as
+        /// `Member` — UI greys the invite affordance instead of offering one
+        /// the node will refuse.
+        my_invite_role: u8,
     },
     /// GROUP-FS F10 S1: ack-эмит после успешного `BlockGroupMember`.
     /// UI добавляет dest_hash в local blocklist. После рестарта приложения
@@ -666,6 +672,20 @@ pub enum NodeCommand {
     /// статус. НЕ в `handle_command`. Источник истины — Android `ProfileStore`;
     /// push после старта узла + при редактировании статуса.
     SetProfileStatus { status: String },
+    /// `TRANSPORT-BATTERY-AWARE`: push a fresh Android battery + connectivity
+    /// reading into the gentle-relay gate (`min_node::power::PowerState`).
+    /// Source: `BatteryManager` + `ConnectivityManager`. Android re-pushes
+    /// periodically (see the FFI/Kotlin call site) — a silent channel is what
+    /// makes the reading go stale, per `min_node::power`'s fail-closed
+    /// design; this command carries no "unknown" variant, only fresh
+    /// readings. Intercepted in `node_loop` (mirror `SetBackgroundDelivery`):
+    /// mutates loop-local `state.power_state`.
+    SetPowerState {
+        charging: bool,
+        /// 0..=100.
+        battery_percent: u8,
+        on_wifi: bool,
+    },
     /// A-S4c2: явно инициировать PQXDH→MLS handshake к пиру. Отдельная
     /// команда, а не единственный вход: тело 1-1 поднимает сессию само
     /// (PQ-BODY-1 P1b), здесь — ручной/служебный триггер.

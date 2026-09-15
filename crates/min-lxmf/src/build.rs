@@ -531,6 +531,12 @@ pub fn build_mls_welcome(
 /// внутри welcome_bytes. `fields[0xFD]={"min:mls_welcome_relay": [target,
 /// welcome]}`. Title/content пустые. Cap [`MAX_WELCOME_BYTES`] на
 /// welcome (target длина гарантирована типом).
+///
+/// WELCOME-RELAY-BUILDERS-ORPHANED: 0 продакшн-вызовов (решение автора
+/// 2026-09-15, вариант а) — используется только для синтеза тестового
+/// конверта `min:mls_welcome_relay`, которым проверяется логика получателя.
+/// `test-utils` даёт доступ `crates/min-node/tests/*` вне `cfg(test)` этого крейта.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn build_mls_welcome_relay(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],

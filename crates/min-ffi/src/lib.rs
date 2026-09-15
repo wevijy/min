@@ -46,13 +46,14 @@ use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
     SendStatus as CoreSendStatus,
 };
+use min_node::pathfinder::resolve_via_path_request_with_retries;
 use min_node::{node_loop, EventSink, Metrics, NodeContext};
 use min_packet::ProofKind as CoreProofKind;
 use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
 use min_store::roster_invite;
 use min_transport::{
-    start_ble_transport, BleInbound, BleRadioPort, Iface, MultiTransport, TransportAddr,
-    MAX_BLE_MTU, MIN_BLE_MTU,
+    start_ble_transport, BleInbound, BleRadioPort, Iface, MultiTransport, TcpAnnounceClient,
+    TransportAddr, MAX_BLE_MTU, MIN_BLE_MTU,
 };
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
@@ -87,6 +88,15 @@ const EVENTS_BUFFER: usize = 256;
 /// Канал команд FFI → node_loop. `send_lxmf` использует `try_send` —
 /// при переполнении возвращает `FfiError::Transport`, caller дольжен retry.
 const COMMANDS_BUFFER: usize = 64;
+
+/// NET-RENDEZVOUS item 3: per-attempt timeout for the `expect_id_hex` probe
+/// in [`NodeApi::start_combined`]. Shorter than min-cli's `--id-timeout`
+/// default (15s, `min-cli/src/main.rs`): that default covers path resolution
+/// over a multi-hop relay mesh, while this leg dials the node the link named
+/// directly (one hop), so a real path-response is expected within
+/// milliseconds — 5s comfortably covers mobile-network jitter. Not exposed
+/// to Kotlin: nothing in the UI needs to tune it.
+const NODE_ID_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// SEC-13: считать (или создать на лету при first-install) per-install
 /// salt из `<config_dir>/.identity_salt`. Salt не секрет — защищает только
@@ -1950,12 +1960,19 @@ pub enum NodeEvent {
     /// GROUP-ROLES S7: snapshot-ответ на [`NodeApi::request_group_roles`].
     /// `members` — авторитетные роли запрошенных членов из persisted
     /// RoleTable; `open` — openness группы (Member вправе инвайтить ⇔ open).
-    /// UI гидрирует per-member бейджи и считает affordances. Unknown group
-    /// ⇒ пустой `members` + `open=false`. Live-дельты — `GroupRoleChanged`.
+    /// `my_invite_role` (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5) — наша
+    /// собственная invite-авторизованная роль ПРЯМО СЕЙЧАС (wire-байт,
+    /// 0=Owner/1=Admin/2=Member): admin по записи без своего сертификата
+    /// читается здесь как Member, потому что узел ему и откажет
+    /// (`InviteCertMissing`). UI гидрирует per-member бейджи и считает
+    /// affordances (`GroupPerms.canInvite`) по нему, а не по `members[self]`.
+    /// Unknown group ⇒ пустой `members` + `open=false` + `my_invite_role=2`.
+    /// Live-дельты — `GroupRoleChanged`.
     GroupRolesSnapshot {
         group_id_hex: String,
         members: Vec<GroupMemberRole>,
         open: bool,
+        my_invite_role: u8,
     },
     /// GROUP-FS F10 S1: ack после `block_group_member`. UI добавляет
     /// `member_dest_hash_hex` в локальный blocklist (incremental cache).
@@ -2361,6 +2378,7 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             group_id,
             members,
             open,
+            my_invite_role,
         } => NodeEvent::GroupRolesSnapshot {
             group_id_hex: hex::encode(&group_id),
             members: members
@@ -2371,6 +2389,7 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
                 })
                 .collect(),
             open,
+            my_invite_role,
         },
         CoreEvent::GroupMemberBlocked {
             group_id,
@@ -3910,12 +3929,33 @@ impl NodeApi {
     /// ветку Kotlin не зовёт FFI вовсе). Возврат `ble://<hex>` (ADDRESS_LEN байт):
     /// Kotlin `spawnBleRadio` использует его лишь когда `ble`.
     ///
+    /// NET-RENDEZVOUS item 3: `expect_id_hex` — `id=` из ссылки `min://node?…`
+    /// (Kotlin `NodeUri.id`), если она была дана. Fail-closed, тот же
+    /// механизм, что `min-cli run --expect-id`
+    /// (`resolve_via_path_request_with_retries`, [`min_node::pathfinder`]):
+    /// путь-ответ приходит announce'ом с уже проверенной внутри подписью, так
+    /// что подменивший IP MITM без приватного ключа адрес не подделает.
+    ///
+    /// Точка зацепа: `Iface::Client` заворачивает [`TcpClientHandle`] (соединение с
+    /// фоновым handler-task'ом внутри), а не `TcpAnnounceClient` — тем
+    /// `resolve_via_path_request_with_retries` управлять не может (нужен
+    /// `&mut TcpAnnounceClient` с прямым `send`/`recv`). Поэтому проверка идёт
+    /// ОТДЕЛЬНЫМ короткоживущим `TcpAnnounceClient`-пробником ДО
+    /// `connect_persistent`: не подтвердились за [`NODE_ID_VERIFY_TIMEOUT`] —
+    /// пробник закрывается, `connect_persistent` не зовётся вовсе, и ошибка
+    /// возвращается раньше [`Self::finalize_start`] — тем же путём, что уже
+    /// используют fallible-половины TCP/Wi-Fi (см. выше): полузапущенного
+    /// `node_loop` не остаётся.
+    ///
     /// [`start_client`]: NodeApi::start_client
     /// [`start_ble`]: NodeApi::start_ble
+    /// [`TcpClientHandle`]: min_transport::tcp_client::TcpClientHandle
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_combined(
         &self,
         identity: String,
         tcp_peer: Option<String>,
+        expect_id_hex: Option<String>,
         wifi: bool,
         ble: bool,
         device: Option<String>,
@@ -3945,10 +3985,43 @@ impl NodeApi {
             let ifac = config
                 .resolve_ifac()
                 .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
+
+            // NET-RENDEZVOUS item 3: см. doc-комментарий метода — короткоживущий
+            // TcpAnnounceClient-пробник ДО connect_persistent, а не поверх
+            // Iface::Client (resolve_via_path_request_with_retries не может
+            // управлять TcpClientHandle напрямую). Не подтвердились — ошибка
+            // здесь же, connect_persistent не зовётся, node_loop не стартует.
+            if let Some(hex_id) = expect_id_hex.as_deref() {
+                let expect = parse_dest_hash(hex_id)?;
+                let mut probe = TcpAnnounceClient::connect(peer, ifac.clone())
+                    .await
+                    .map_err(|e| FfiError::Transport(format!("connect {peer}: {e}")))?;
+                let verified = resolve_via_path_request_with_retries(
+                    &mut probe,
+                    expect,
+                    NODE_ID_VERIFY_TIMEOUT,
+                )
+                .await;
+                probe.close().await.ok();
+                verified.map_err(|e| {
+                    FfiError::Transport(format!(
+                        "узел не подтверждён: dest_hash {} из ссылки не ответил за \
+                         {NODE_ID_VERIFY_TIMEOUT:?}: {e}",
+                        hex::encode(expect)
+                    ))
+                })?;
+            }
+
             let client = min_transport::tcp_client::connect_persistent(peer, ifac)
                 .await
                 .map_err(|e| FfiError::Transport(e.to_string()))?;
             ifaces.push(Iface::Client(client));
+        } else if expect_id_hex.is_some() {
+            // Проверять "того, к кому подключились МЫ" имеет смысл только на
+            // TCP-плече (зеркало `requires = "server"` у min-cli `--expect-id`).
+            return Err(FfiError::InvalidArgument(
+                "start_combined: expect_id_hex требует tcp_peer".into(),
+            ));
         }
 
         if wifi {
@@ -5073,6 +5146,42 @@ impl NodeApi {
         Ok(())
     }
 
+    /// `TRANSPORT-BATTERY-AWARE`: push a fresh `BatteryManager` +
+    /// `ConnectivityManager` reading into the gentle-relay gate
+    /// (`min_node::power::PowerState`). Fire-and-forget by the same pattern
+    /// as [`Self::set_background_delivery`]: `node_loop` intercepts
+    /// `SetPowerState` and mutates loop-local state directly.
+    ///
+    /// Android is the source of truth and re-pushes periodically — a silent
+    /// channel is what makes the reading go stale (`config.power
+    /// .stale_after_mins`, fail-closed while stale or before the first push).
+    /// `NotRunning` = best-effort (the node fail-closes until the next push
+    /// lands, which is correct for "we don't know").
+    pub async fn set_power_state(
+        &self,
+        charging: bool,
+        battery_percent: u8,
+        on_wifi: bool,
+    ) -> Result<(), FfiError> {
+        let guard = self.state.lock().await;
+        if let Some(state) = guard.as_ref() {
+            state
+                .commands_tx
+                .try_send(CoreCommand::SetPowerState {
+                    charging,
+                    battery_percent,
+                    on_wifi,
+                })
+                .map_err(|e| match e {
+                    mpsc::error::TrySendError::Full(_) => {
+                        FfiError::Transport("command buffer full".to_string())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+                })?;
+        }
+        Ok(())
+    }
+
     /// Kotlin: BLE-пир подключён, GATT-MTU согласован. `peer_id` —
     /// ровно [`ADDRESS_LEN`] байт identity-hash (D2; Kotlin читает
     /// Identity-char или
@@ -5118,6 +5227,34 @@ impl NodeApi {
     }
 }
 
+/// `TRANSPORT-BATTERY-AWARE`: force `Platform::HasBattery` — every device
+/// this `.so` actually ships to (arm64-v8a / x86_64 Android) has a battery.
+/// Split by `target_os`, not by "which caller", the same way as
+/// [`init_android_tracing`]: this same source also builds as a native host
+/// binary for `cargo test -p min-ffi`, and its integration tests (e.g.
+/// `tests/offline_queue.rs`) reach [`NodeApi::finalize_start`] directly via
+/// `start_listen`/`start_client` — a `cfg`-free assignment there forced
+/// `HasBattery` on those host test nodes too, with no test ever calling
+/// [`NodeApi::set_power_state`], which fail-closed `power::should_relay` at
+/// every receive-arm call site (`min-node`'s `node.rs`, `recv_announce.rs`)
+/// and broke `queued_message_is_delivered_after_the_transport_comes_back`.
+/// A Linux/CLI/test caller keeps `PowerConfig::default()`'s
+/// `Platform::NoBattery`.
+#[cfg(target_os = "android")]
+fn force_android_battery_platform(
+    mut config: min_node::config::Config,
+) -> min_node::config::Config {
+    config.power.platform = min_node::power::Platform::HasBattery;
+    config
+}
+
+/// On not-android (host tests / `min-cli`) — no-op: keeps `PowerConfig::
+/// default()`'s `Platform::NoBattery`.
+#[cfg(not(target_os = "android"))]
+fn force_android_battery_platform(config: min_node::config::Config) -> min_node::config::Config {
+    config
+}
+
 impl NodeApi {
     /// The common tail of every `start_*` method: builds the cancel token, the
     /// three channels and the `NodeContext`, publishes the receiver ends (and,
@@ -5142,6 +5279,11 @@ impl NodeApi {
         transport: MultiTransport,
         ble_port: Option<BleRadioPort>,
     ) -> Result<(), FfiError> {
+        // `config.power.platform` is `#[serde(skip)]` — a platform fact, not
+        // something `config.toml` can state — and every `start_*` FFI method
+        // funnels through here, so this is the single point that forces it;
+        // see [`force_android_battery_platform`] for why it is `cfg`-split.
+        let config = force_android_battery_platform(config);
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();

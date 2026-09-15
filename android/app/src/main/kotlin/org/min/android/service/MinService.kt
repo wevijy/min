@@ -63,6 +63,14 @@ class MinService : Service() {
     // пропадали, а подписчика нет всё время, пока Activity в onStop.
     private val eventFanout = EventFanout<NodeEvent>(EVENT_BACKLOG_CAPACITY)
     private val events = eventFanout.flow
+
+    // NET-RENDEZVOUS item 3: fail-closed отказ start_combined (например
+    // "узел не подтверждён") ловится ДО того, как у узла появляется
+    // NodeEvent-канал (тот заводится внутри finalize_start, которого при
+    // такой ошибке не достигаем) — отдельный fan-out строк, та же парковка
+    // на случай отсутствия подписчика, что у eventFanout.
+    private val transportErrorFanout = EventFanout<String>(TRANSPORT_ERROR_BACKLOG_CAPACITY)
+    private val transportErrors = transportErrorFanout.flow
     private val peers = mutableSetOf<String>()
     private val missed = MissedTracker()
 
@@ -229,6 +237,7 @@ class MinService : Service() {
         ble: Boolean,
         device: String?,
         tcpPeer: String?,
+        expectIdHex: String? = null,
     ) = transportMutex.withLock {
         // 1. bare-stop текущего (любого) режима. NotRunning = уже стоит → ок.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
@@ -252,7 +261,8 @@ class MinService : Service() {
         }
         val effectiveWifi = wifi && device != null
         if (tcpPeer != null || effectiveWifi || ble) {
-            val result = nodeApi.startCombined(identity, tcpPeer, effectiveWifi, ble, device, ASPECT)
+            val result =
+                nodeApi.startCombined(identity, tcpPeer, expectIdHex, effectiveWifi, ble, device, ASPECT)
             // Возврат "ble://<hex>" нужен только BLE-стороне (advertise).
             if (ble) spawnBleRadio(result)
             if (effectiveWifi) acquireMulticast()
@@ -269,6 +279,44 @@ class MinService : Service() {
         // MSGR-PROFILE: re-push self-статуса активной identity после (ре)старта
         // узла (иначе announce нёс бы пустой статус до ручного edit).
         MinApp.from(this).pushProfileStatusAsync()
+        // `TRANSPORT-BATTERY-AWARE`: та же причина, что у соседних re-push'ей —
+        // (ре)старт узла обнуляет loop-local `power_state` (fail-closed, no
+        // reading), а [pushPowerStateLoop] дошёл бы до него только со
+        // следующим тиком (до [POWER_PUSH_INTERVAL_MS]). Без этой строки
+        // каждый переключатель транспорта открывал бы окно ложного
+        // fail-closed на чужой трафик.
+        runCatching { PowerStateReader.read(this) }
+            .onFailure { Timber.w(it, "PowerStateReader.read failed (transport switch)") }
+            .getOrNull()
+            ?.let { MinApp.from(this).setPowerStateAsync(it.charging, it.batteryPercent, it.onWifi) }
+    }
+
+    /**
+     * NET-RENDEZVOUS item 3: обёртка над [applyTransport] для обоих
+     * launch-сайтов (`ACTION_SET_TRANSPORT` и actionless-реаплай) — при
+     * исключении публикует его текст в [transportErrorFanout] (UI-видимая
+     * причина, например "узел не подтверждён: dest_hash … не ответил за …"
+     * из `start_combined`), затем перебрасывает исключение дальше —
+     * `launchFfi`/`reapplyTransport`'ов `try/finally` работают как раньше.
+     * `CancellationException` не перехватываем: это отмена coroutine
+     * (shutdown/scope.cancel), а не отказ применения транспорта.
+     */
+    private suspend fun applyTransportReportingFailure(
+        identity: String,
+        wifi: Boolean,
+        ble: Boolean,
+        device: String?,
+        tcpPeer: String?,
+        expectIdHex: String?,
+    ) {
+        try {
+            applyTransport(identity, wifi, ble, device, tcpPeer, expectIdHex)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            transportErrorFanout.emit(e.message ?: "подключение к узлу не удалось")
+            throw e
+        }
     }
 
     override fun onCreate() {
@@ -283,6 +331,32 @@ class MinService : Service() {
         )
         scope.launch { superviseEvents() }
         scope.launch { observeForegroundClear() }
+        scope.launch { pushPowerStateLoop() }
+    }
+
+    /**
+     * `TRANSPORT-BATTERY-AWARE`: periodic push of a fresh
+     * [PowerStateReader] reading into the node (gentle-relay gate). Runs for
+     * the FGS's whole lifetime, independent of [applyTransport] — the node
+     * fail-closes on a stale/missing reading regardless of which transport
+     * is active, so this loop must not stop when relay is off. First push is
+     * immediate (no fail-closed window on process start beyond node-start
+     * time); interval — see [POWER_PUSH_INTERVAL_MS].
+     */
+    private suspend fun pushPowerStateLoop() {
+        while (scope.isActive) {
+            val reading = runCatching { PowerStateReader.read(this) }
+                .onFailure { Timber.w(it, "PowerStateReader.read failed") }
+                .getOrNull()
+            if (reading != null) {
+                MinApp.from(this).setPowerStateAsync(
+                    reading.charging,
+                    reading.batteryPercent,
+                    reading.onWifi,
+                )
+            }
+            delay(POWER_PUSH_INTERVAL_MS)
+        }
     }
 
     /**
@@ -442,6 +516,9 @@ class MinService : Service() {
                 // исходящий TCP-клиент — третий взаимоисключающий режим
                 // (один node_loop). Различаем интенты по наличию tcpPeer.
                 val tcpPeer = intent.getStringExtra(EXTRA_TCP_PEER)?.takeIf { it.isNotBlank() }
+                // NET-RENDEZVOUS item 3: id= из ссылки min://node?…, если она
+                // была дана — fail-closed сверка на TCP-плече (start_combined).
+                val expectIdHex = intent.getStringExtra(EXTRA_TCP_EXPECT_ID)?.takeIf { it.isNotBlank() }
                 val wifi = intent.getBooleanExtra(EXTRA_WIFI, false)
                 val ble = intent.getBooleanExtra(EXTRA_BLE, false)
                 val device = intent.getStringExtra(EXTRA_DEVICE)
@@ -451,15 +528,21 @@ class MinService : Service() {
                 // start_combined): VM шлёт полную комбинацию каждый раз, сервис —
                 // stateless-зеркало. tcpOn = есть ли peer; lastNodeAddress только
                 // при наличии peer (disconnect TCP не затирает адрес узла в списке).
+                // lastNodeExpectIdHex пишется ВМЕСТЕ с lastNodeAddress (не только
+                // когда expectIdHex != null) — иначе смена узла БЕЗ id унаследовала
+                // бы id ПРЕЖНЕГО подключения.
                 MinApp.from(this).let { app ->
                     app.wifiOn = wifi
                     app.bleOn = ble
                     app.tcpOn = tcpPeer != null
-                    if (tcpPeer != null) app.lastNodeAddress = tcpPeer
+                    if (tcpPeer != null) {
+                        app.lastNodeAddress = tcpPeer
+                        app.lastNodeExpectIdHex = expectIdHex
+                    }
                 }
                 if (identity != null) {
                     scope.launchFfi("setTransport") {
-                        applyTransport(identity, wifi, ble, device, tcpPeer)
+                        applyTransportReportingFailure(identity, wifi, ble, device, tcpPeer, expectIdHex)
                     }
                 }
             }
@@ -490,6 +573,10 @@ class MinService : Service() {
                 // ANDROID-TCP-CLIENT (additive): пере-армируем ВЕСЬ персистнутый
                 // набор разом (TCP + wifi + ble в одном node_loop), не выбирая один.
                 val tcpPeer = if (app.tcpOn) app.lastNodeAddress?.takeIf { it.isNotBlank() } else null
+                // NET-RENDEZVOUS item 3: тот же id, с которым TCP был поднят —
+                // реаплай после рестарта сервиса обязан пройти ту же fail-closed
+                // проверку, а не тихо подключиться без неё.
+                val expectIdHex = tcpPeer?.let { app.lastNodeExpectIdHex }
                 if ((wifi || ble || tcpPeer != null) && identity != null && !transportArmed) {
                     transportArmed = true
                     val device = if (wifi) pickWifiInterface() else null
@@ -500,7 +587,7 @@ class MinService : Service() {
                     // поднимает остальные; пустой набор туда не дойдёт (гард выше).
                     scope.launchFfi("reapplyTransport") {
                         try {
-                            applyTransport(identity, wifi, ble, device, tcpPeer)
+                            applyTransportReportingFailure(identity, wifi, ble, device, tcpPeer, expectIdHex)
                         } finally {
                             transportArmed = false
                         }
@@ -511,7 +598,7 @@ class MinService : Service() {
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, this)
+    override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, transportErrors, this)
 
     override fun onDestroy() {
         // onDestroy на main-thread с ANR-бюджетом ~5s. Best-effort graceful stop
@@ -717,6 +804,11 @@ class MinService : Service() {
         // с wifi/ble). Отдельно от EXTRA_DEVICE (имя Wi-Fi-интерфейса).
         const val EXTRA_TCP_PEER = "tcp_peer"
 
+        // NET-RENDEZVOUS item 3: `id=` из ссылки `min://node?…` для того же
+        // tcp_peer — fail-closed сверка узла (`start_combined`). Отсутствует,
+        // если ссылка была без `id`, либо адрес — legacy `host:port`.
+        const val EXTRA_TCP_EXPECT_ID = "tcp_expect_id"
+
         // MSGR-NOTIFY N2: single-sender deep-link → конкретный чат.
         const val EXTRA_OPEN_CHAT_HASH = "open_chat_hash"
         const val EXTRA_OPEN_CHAT_NAME = "open_chat_name"
@@ -725,6 +817,16 @@ class MinService : Service() {
         // пока подписчика нет. Совпадает с extraBufferCapacity живого потока —
         // второго порога заводить не за что.
         internal const val EVENT_BACKLOG_CAPACITY = 256
+
+        // NET-RENDEZVOUS item 3: тот же класс парковки, что EVENT_BACKLOG_CAPACITY,
+        // но на порядки реже — один connect = максимум один отказ; 8 с запасом.
+        internal const val TRANSPORT_ERROR_BACKLOG_CAPACITY = 8
+
+        // `TRANSPORT-BATTERY-AWARE`: период re-push'а PowerState. Инженерный
+        // дефолт (не замер) — комфортный запас под
+        // `min_node::config::DEFAULT_POWER_STALE_AFTER_MINS` (5 минут) на
+        // Rust-стороне; имя константы совпадает с комментарием там.
+        internal const val POWER_PUSH_INTERVAL_MS = 2 * 60_000L
     }
 }
 

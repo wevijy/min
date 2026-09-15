@@ -48,7 +48,9 @@ min-store = { path = "../min-store" }
 min-packet = { path = "../min-packet" }
 min-crypto = { path = "../min-crypto" }
 min-resource = { path = "../min-resource" }
-min-lxmf = { path = "../min-lxmf" }
+# WELCOME-RELAY-BUILDERS-ORPHANED: `build_mls_welcome_relay` is test-only in
+# min-lxmf (feature-gated) — its 13 call sites here need `test-utils`.
+min-lxmf = { path = "../min-lxmf", features = ["test-utils"] }
 min-path = { path = "../min-path" }
 serde_json = "1"
 tracing = { workspace = true }

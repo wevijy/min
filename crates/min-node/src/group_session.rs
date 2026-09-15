@@ -4019,6 +4019,18 @@ impl GroupRegistry {
         self.groups.get(group_id).map(|e| e.openness)
     }
 
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: the role our own invite is
+    /// authorized with right now — `Owner` for the binding's key, the
+    /// certified role for our own certificate, `Member` otherwise. An admin
+    /// by local record whose certificate has not landed yet reads as
+    /// `Member` here, same as [`Self::register_pending_invite`]'s gate
+    /// (`InviteCertMissing`). Unknown group ⇒ `None`. Read-only, for UI
+    /// affordances — [`Self::role_of`] is the LWW record, this is what the
+    /// wire will actually accept from us.
+    pub fn own_invite_role(&self, group_id: &[u8]) -> Option<Role> {
+        Some(self.groups.get(group_id)?.own_invite_role())
+    }
+
     /// M2: the owner's node signs an Admin certificate for `subject_dest`,
     /// a current admin by its role record. The caller delivers the bytes to
     /// the subject, who stores them with [`Self::accept_role_cert`].

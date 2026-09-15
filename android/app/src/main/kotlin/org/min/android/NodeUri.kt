@@ -223,3 +223,14 @@ fun nodeDisplayName(stored: String): String {
  */
 fun nodeEndpointOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.endpoint() else stored
+
+/**
+ * NET-RENDEZVOUS item 3: `id` для fail-closed проверки узла из той же
+ * сохранённой строки, что [nodeEndpointOf]. Отдельная функция, а не
+ * расширение сигнатуры [nodeEndpointOf], — та уже покрыта тестами и её
+ * caller'у (список узлов, где `id` не нужен) не за что платить лишним полем.
+ * `null` — в ссылке не было `id`, либо строка — legacy `host:port` (там
+ * `id` не бывает вовсе).
+ */
+fun nodeExpectIdOf(stored: String): String? =
+    if (stored.startsWith("min://")) NodeUri.parse(stored)?.id else null

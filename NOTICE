@@ -22,10 +22,12 @@ Third-party dependencies
 
 The Rust dependency tree is permissive throughout. No crate imposes GPL or
 AGPL terms on this project: every package is available under MIT, Apache-2.0,
-BSD, ISC, CC0, Zlib, Unicode-3.0, MPL-2.0, or the bzip2 licence. (One
-transitive UEFI-target crate, r-efi, offers LGPL-2.1 as an alternative among
-MIT and Apache-2.0; the permissive option is taken, and the crate is not built
-for any platform this project targets.)
+BSD, CC0, Zlib, Unicode-3.0, MPL-2.0, or the bzip2 licence. (One transitive
+UEFI-target crate, r-efi, offers LGPL-2.1 as an alternative among MIT and
+Apache-2.0; the permissive option is taken, and the crate is not built for
+any platform this project targets. Verified against the full 345-package
+Cargo.lock graph on 2026-09-15 via `cargo license`; no ISC-licensed crate is
+currently in the tree, unlike an earlier revision of this paragraph.)
 
 Two dependencies where the crate's own licence does not describe what is
 actually shipped, because they vendor C source that is statically linked into
@@ -75,7 +77,518 @@ Direct dependencies and their licenses:
 MPL-2.0 is file-level copyleft and is compatible with Apache-2.0
 distribution: modifications made to MPL-licensed files must be published
 under MPL-2.0, while this project's own source remains Apache-2.0. No
-MPL-licensed source is modified in this repository.
+MPL-licensed source is modified in this repository. The full transitive set
+is 14 crates -- the uniffi family (uniffi, uniffi_bindgen, uniffi_build,
+uniffi_core, uniffi_internal_macros, uniffi_macros, uniffi_meta,
+uniffi_pipeline, uniffi_udl) plus hpke-rs and its crypto backends (hpke-rs,
+hpke-rs-crypto, hpke-rs-libcrux, hpke-rs-rust-crypto, pulled in transitively
+via openmls) and option-ext -- see the full inventory below.
+
+--------------------------------------------------------------------------
+Full Rust dependency inventory (from Cargo.lock, 2026-09-15)
+--------------------------------------------------------------------------
+
+Cargo.lock resolves 345 packages: 14 are this project's own workspace crates
+(min-identity, min-packet, min-crypto, min-lxmf, min-path, min-transport,
+min-store, min-channel, min-resource, min-ratchet, min-node, min-cli,
+min-ffi, min-sim), leaving 331 third-party crates (305 distinct crate names;
+some resolve to more than one version). Source: `cargo license` (installed
+as a standalone dev tool via `cargo install --locked cargo-license`; it is
+not a workspace dependency and does not appear in any Cargo.toml). Every
+license string below is copied verbatim from the crate's own Cargo.toml
+`license` field as read by `cargo metadata`. No GPL or AGPL term appears
+anywhere in the resolved graph; the narrative summary above (MIT,
+Apache-2.0, BSD, ISC, CC0, Zlib, Unicode-3.0, MPL-2.0, bzip2-1.0.6, and the
+r-efi/LGPL-as-alternative case) covers the full set -- see the MPL-2.0 note
+above for the file-level-copyleft crates, and the vendored-C note at the top
+of this section for zstd-sys and libsqlite3-sys.
+
+  aead 0.5.2 -- Apache-2.0 OR MIT
+  aes 0.8.4 -- Apache-2.0 OR MIT
+  aes-gcm 0.10.3 -- Apache-2.0 OR MIT
+  ahash 0.8.12 -- Apache-2.0 OR MIT
+  aho-corasick 1.1.4 -- MIT OR Unlicense
+  anstream 1.0.0 -- Apache-2.0 OR MIT
+  anstyle 1.0.14 -- Apache-2.0 OR MIT
+  anstyle-parse 1.0.0 -- Apache-2.0 OR MIT
+  anstyle-query 1.1.5 -- Apache-2.0 OR MIT
+  anstyle-wincon 3.0.11 -- Apache-2.0 OR MIT
+  anyhow 1.0.104 -- Apache-2.0 OR MIT
+  argon2 0.5.3 -- Apache-2.0 OR MIT
+  arrayvec 0.7.6 -- Apache-2.0 OR MIT
+  askama 0.14.0 -- Apache-2.0 OR MIT
+  askama_derive 0.14.0 -- Apache-2.0 OR MIT
+  askama_parser 0.14.0 -- Apache-2.0 OR MIT
+  async-compat 0.2.5 -- Apache-2.0 OR MIT
+  autocfg 1.5.0 -- Apache-2.0 OR MIT
+  base16ct 0.2.0 -- Apache-2.0 OR MIT
+  base64ct 1.8.3 -- Apache-2.0 OR MIT
+  basic-toml 0.1.10 -- Apache-2.0 OR MIT
+  bip39 2.2.2 -- CC0-1.0
+  bitcoin_hashes 0.14.1 -- CC0-1.0
+  bitflags 2.11.1 -- Apache-2.0 OR MIT
+  blake2 0.10.6 -- Apache-2.0 OR MIT
+  block-buffer 0.10.4, 0.12.0 -- Apache-2.0 OR MIT
+  block-padding 0.3.3 -- Apache-2.0 OR MIT
+  bumpalo 3.20.3 -- Apache-2.0 OR MIT
+  bytes 1.11.1 -- MIT
+  bzip2 0.6.1 -- Apache-2.0 OR MIT
+  camino 1.2.2 -- Apache-2.0 OR MIT
+  cargo-platform 0.1.9 -- Apache-2.0 OR MIT
+  cargo_metadata 0.19.2 -- MIT
+  cbc 0.1.2 -- Apache-2.0 OR MIT
+  cc 1.2.62 -- Apache-2.0 OR MIT
+  cfg-if 1.0.4 -- Apache-2.0 OR MIT
+  chacha20 0.9.1 -- Apache-2.0 OR MIT
+  chacha20poly1305 0.10.1 -- Apache-2.0 OR MIT
+  cipher 0.4.4 -- Apache-2.0 OR MIT
+  clap 4.6.1 -- Apache-2.0 OR MIT
+  clap_builder 4.6.0 -- Apache-2.0 OR MIT
+  clap_derive 4.6.1 -- Apache-2.0 OR MIT
+  clap_lex 1.1.0 -- Apache-2.0 OR MIT
+  cmov 0.5.3 -- Apache-2.0 OR MIT
+  colorchoice 1.0.5 -- Apache-2.0 OR MIT
+  const-oid 0.10.2, 0.9.6 -- Apache-2.0 OR MIT
+  core-models 0.0.5 -- Apache-2.0
+  cpufeatures 0.2.17, 0.3.0 -- Apache-2.0 OR MIT
+  crossbeam-deque 0.8.6 -- Apache-2.0 OR MIT
+  crossbeam-epoch 0.9.20 -- Apache-2.0 OR MIT
+  crossbeam-utils 0.8.21 -- Apache-2.0 OR MIT
+  crypto-bigint 0.5.5 -- Apache-2.0 OR MIT
+  crypto-common 0.1.7, 0.2.2 -- Apache-2.0 OR MIT
+  ctr 0.9.2 -- Apache-2.0 OR MIT
+  ctutils 0.4.2 -- Apache-2.0 OR MIT
+  curve25519-dalek 4.1.3 -- BSD-3-Clause
+  curve25519-dalek-derive 0.1.1 -- Apache-2.0 OR MIT
+  der 0.7.10, 0.8.0 -- Apache-2.0 OR MIT
+  digest 0.10.7, 0.11.3 -- Apache-2.0 OR MIT
+  dirs 5.0.1 -- Apache-2.0 OR MIT
+  dirs-sys 0.4.1 -- Apache-2.0 OR MIT
+  ecdsa 0.16.9 -- Apache-2.0 OR MIT
+  ed25519 2.2.3 -- Apache-2.0 OR MIT
+  ed25519-dalek 2.2.0 -- BSD-3-Clause
+  either 1.16.0 -- Apache-2.0 OR MIT
+  elliptic-curve 0.13.8 -- Apache-2.0 OR MIT
+  equivalent 1.0.2 -- Apache-2.0 OR MIT
+  errno 0.3.14 -- Apache-2.0 OR MIT
+  fallible-iterator 0.3.0 -- Apache-2.0 OR MIT
+  fallible-streaming-iterator 0.1.9 -- Apache-2.0 OR MIT
+  fastrand 2.4.1 -- Apache-2.0 OR MIT
+  ff 0.13.1 -- Apache-2.0 OR MIT
+  fiat-crypto 0.2.9 -- Apache-2.0 OR BSD-1-Clause OR MIT
+  find-msvc-tools 0.1.9 -- Apache-2.0 OR MIT
+  foldhash 0.1.5 -- Zlib
+  fs-err 2.11.0 -- Apache-2.0 OR MIT
+  futures-core 0.3.32 -- Apache-2.0 OR MIT
+  futures-io 0.3.32 -- Apache-2.0 OR MIT
+  futures-sink 0.3.32 -- Apache-2.0 OR MIT
+  futures-task 0.3.32 -- Apache-2.0 OR MIT
+  futures-util 0.3.32 -- Apache-2.0 OR MIT
+  generic-array 0.14.7 -- MIT
+  getrandom 0.2.17, 0.3.4, 0.4.2 -- Apache-2.0 OR MIT
+  ghash 0.5.1 -- Apache-2.0 OR MIT
+  glob 0.3.3 -- Apache-2.0 OR MIT
+  goblin 0.8.2 -- MIT
+  group 0.13.0 -- Apache-2.0 OR MIT
+  hashbrown 0.14.5, 0.15.5, 0.17.1 -- Apache-2.0 OR MIT
+  hashlink 0.9.1 -- Apache-2.0 OR MIT
+  hax-lib 0.3.6 -- Apache-2.0
+  hax-lib-macros 0.3.6 -- Apache-2.0
+  hax-lib-macros-types 0.3.6 -- Apache-2.0
+  heck 0.5.0 -- Apache-2.0 OR MIT
+  hex 0.4.3 -- Apache-2.0 OR MIT
+  hex-conservative 0.2.2 -- CC0-1.0
+  hkdf 0.12.4 -- Apache-2.0 OR MIT
+  hmac 0.12.1 -- Apache-2.0 OR MIT
+  hpke-rs 0.6.1 -- MPL-2.0
+  hpke-rs-crypto 0.6.1 -- MPL-2.0
+  hpke-rs-libcrux 0.6.1 -- MPL-2.0
+  hpke-rs-rust-crypto 0.6.1 -- MPL-2.0
+  hybrid-array 0.4.12 -- Apache-2.0 OR MIT
+  id-arena 2.3.0 -- Apache-2.0 OR MIT
+  if-addrs 0.15.0 -- BSD-3-Clause OR MIT
+  indexmap 2.14.0 -- Apache-2.0 OR MIT
+  inout 0.1.4 -- Apache-2.0 OR MIT
+  is_terminal_polyfill 1.70.2 -- Apache-2.0 OR MIT
+  itoa 1.0.18 -- Apache-2.0 OR MIT
+  jni-sys 0.3.1, 0.4.1 -- Apache-2.0 OR MIT
+  jni-sys-macros 0.4.1 -- Apache-2.0 OR MIT
+  jobserver 0.1.34 -- Apache-2.0 OR MIT
+  js-sys 0.3.99 -- Apache-2.0 OR MIT
+  k256 0.13.4 -- Apache-2.0 OR MIT
+  keccak 0.2.0 -- Apache-2.0 OR MIT
+  kem 0.3.0 -- Apache-2.0 OR MIT
+  lazy_static 1.5.0 -- Apache-2.0 OR MIT
+  leb128fmt 0.1.0 -- Apache-2.0 OR MIT
+  libbz2-rs-sys 0.2.5 -- bzip2-1.0.6
+  libc 0.2.186 -- Apache-2.0 OR MIT
+  libcrux-aead 0.0.7 -- Apache-2.0
+  libcrux-aesgcm 0.0.7 -- Apache-2.0
+  libcrux-chacha20poly1305 0.0.7 -- Apache-2.0
+  libcrux-curve25519 0.0.6 -- Apache-2.0
+  libcrux-ecdh 0.0.6 -- Apache-2.0
+  libcrux-hacl-rs 0.0.4 -- Apache-2.0
+  libcrux-hkdf 0.0.6 -- Apache-2.0
+  libcrux-hmac 0.0.6 -- Apache-2.0
+  libcrux-intrinsics 0.0.6 -- Apache-2.0
+  libcrux-kem 0.0.7 -- Apache-2.0
+  libcrux-macros 0.0.3 -- Apache-2.0
+  libcrux-ml-kem 0.0.8 -- Apache-2.0
+  libcrux-p256 0.0.6 -- Apache-2.0
+  libcrux-platform 0.0.3 -- Apache-2.0
+  libcrux-poly1305 0.0.5 -- Apache-2.0
+  libcrux-secrets 0.0.5 -- Apache-2.0
+  libcrux-sha2 0.0.6 -- Apache-2.0
+  libcrux-sha3 0.0.8 -- Apache-2.0
+  libcrux-traits 0.0.6 -- Apache-2.0
+  libredox 0.1.16 -- MIT
+  libsqlite3-sys 0.28.0 -- MIT
+  linux-raw-sys 0.12.1 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  log 0.4.29 -- Apache-2.0 OR MIT
+  matchers 0.2.0 -- MIT
+  memchr 2.8.0 -- MIT OR Unlicense
+  minimal-lexical 0.2.1 -- Apache-2.0 OR MIT
+  mio 1.2.0 -- MIT
+  ml-dsa 0.1.1 -- Apache-2.0 OR MIT
+  ml-kem 0.3.2 -- Apache-2.0 OR MIT
+  module-lattice 0.2.3 -- Apache-2.0 OR MIT
+  ndk-sys 0.5.0+25.2.9519653 -- Apache-2.0 OR MIT
+  nom 7.1.3 -- MIT
+  nu-ansi-term 0.50.3 -- MIT
+  num-bigint 0.4.6 -- Apache-2.0 OR MIT
+  num-integer 0.1.46 -- Apache-2.0 OR MIT
+  num-traits 0.2.19 -- Apache-2.0 OR MIT
+  once_cell 1.21.4 -- Apache-2.0 OR MIT
+  once_cell_polyfill 1.70.2 -- Apache-2.0 OR MIT
+  opaque-debug 0.3.1 -- Apache-2.0 OR MIT
+  openmls 0.8.1 -- MIT
+  openmls_basic_credential 0.5.0 -- MIT
+  openmls_memory_storage 0.5.0 -- MIT
+  openmls_rust_crypto 0.5.1 -- MIT
+  openmls_traits 0.5.0 -- MIT
+  option-ext 0.2.0 -- MPL-2.0
+  p256 0.13.2 -- Apache-2.0 OR MIT
+  p384 0.13.1 -- Apache-2.0 OR MIT
+  paranoid-android 0.2.2 -- MIT
+  password-hash 0.5.0 -- Apache-2.0 OR MIT
+  pastey 0.2.3 -- Apache-2.0 OR MIT
+  pem-rfc7468 0.7.0 -- Apache-2.0 OR MIT
+  percent-encoding 2.3.2 -- Apache-2.0 OR MIT
+  pin-project-lite 0.2.17 -- Apache-2.0 OR MIT
+  pkcs8 0.10.2, 0.11.0 -- Apache-2.0 OR MIT
+  pkg-config 0.3.33 -- Apache-2.0 OR MIT
+  plain 0.2.3 -- Apache-2.0 OR MIT
+  poly1305 0.8.0 -- Apache-2.0 OR MIT
+  polyval 0.6.2 -- Apache-2.0 OR MIT
+  ppv-lite86 0.2.21 -- Apache-2.0 OR MIT
+  prettyplease 0.2.37 -- Apache-2.0 OR MIT
+  primeorder 0.13.6 -- Apache-2.0 OR MIT
+  proc-macro-error-attr2 2.0.0 -- Apache-2.0 OR MIT
+  proc-macro-error2 2.0.1 -- Apache-2.0 OR MIT
+  proc-macro2 1.0.106 -- Apache-2.0 OR MIT
+  quote 1.0.45 -- Apache-2.0 OR MIT
+  r-efi 5.3.0, 6.0.0 -- Apache-2.0 OR LGPL-2.1-or-later OR MIT
+  rand 0.10.1, 0.8.6, 0.9.4 -- Apache-2.0 OR MIT
+  rand_chacha 0.10.0, 0.3.1, 0.9.0 -- Apache-2.0 OR MIT
+  rand_core 0.10.1, 0.6.4, 0.9.5 -- Apache-2.0 OR MIT
+  rayon 1.12.0 -- Apache-2.0 OR MIT
+  rayon-core 1.13.0 -- Apache-2.0 OR MIT
+  redox_users 0.4.6 -- MIT
+  regex-automata 0.4.14 -- Apache-2.0 OR MIT
+  regex-syntax 0.8.10 -- Apache-2.0 OR MIT
+  rfc6979 0.4.0 -- Apache-2.0 OR MIT
+  rmp 0.8.15 -- MIT
+  rusqlite 0.31.0 -- MIT
+  rustc-hash 2.1.2 -- Apache-2.0 OR MIT
+  rustc_version 0.4.1 -- Apache-2.0 OR MIT
+  rustix 1.1.4 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  rustversion 1.0.22 -- Apache-2.0 OR MIT
+  scroll 0.12.0 -- MIT
+  scroll_derive 0.12.1 -- MIT
+  sec1 0.7.3 -- Apache-2.0 OR MIT
+  semver 1.0.28 -- Apache-2.0 OR MIT
+  serde 1.0.228 -- Apache-2.0 OR MIT
+  serde_bytes 0.11.19 -- Apache-2.0 OR MIT
+  serde_core 1.0.228 -- Apache-2.0 OR MIT
+  serde_derive 1.0.228 -- Apache-2.0 OR MIT
+  serde_json 1.0.149 -- Apache-2.0 OR MIT
+  serde_spanned 1.1.1 -- Apache-2.0 OR MIT
+  sha2 0.10.9 -- Apache-2.0 OR MIT
+  sha3 0.11.0 -- Apache-2.0 OR MIT
+  shake 0.1.0 -- Apache-2.0 OR MIT
+  sharded-slab 0.1.7 -- MIT
+  shlex 1.3.0 -- Apache-2.0 OR MIT
+  signal-hook-registry 1.4.8 -- Apache-2.0 OR MIT
+  signature 2.2.0, 3.0.0 -- Apache-2.0 OR MIT
+  siphasher 1.0.3 -- Apache-2.0 OR MIT
+  slab 0.4.12 -- MIT
+  smallvec 1.15.1 -- Apache-2.0 OR MIT
+  smawk 0.3.2 -- MIT
+  socket2 0.6.3 -- Apache-2.0 OR MIT
+  spki 0.7.3, 0.8.0 -- Apache-2.0 OR MIT
+  sponge-cursor 0.1.0 -- Apache-2.0 OR MIT
+  static_assertions 1.1.0 -- Apache-2.0 OR MIT
+  strsim 0.11.1 -- MIT
+  subtle 2.6.1 -- BSD-3-Clause
+  syn 2.0.117 -- Apache-2.0 OR MIT
+  tempfile 3.27.0 -- Apache-2.0 OR MIT
+  textwrap 0.16.2 -- MIT
+  thiserror 1.0.69, 2.0.18 -- Apache-2.0 OR MIT
+  thiserror-impl 1.0.69, 2.0.18 -- Apache-2.0 OR MIT
+  thread_local 1.1.9 -- Apache-2.0 OR MIT
+  tinyvec 1.11.0 -- Apache-2.0 OR MIT OR Zlib
+  tinyvec_macros 0.1.1 -- Apache-2.0 OR MIT OR Zlib
+  tls_codec 0.4.2 -- Apache-2.0 OR MIT
+  tls_codec_derive 0.4.2 -- Apache-2.0 OR MIT
+  tokio 1.52.3 -- MIT
+  tokio-macros 2.7.0 -- MIT
+  tokio-util 0.7.18 -- MIT
+  toml 0.9.12+spec-1.1.0 -- Apache-2.0 OR MIT
+  toml_datetime 0.7.5+spec-1.1.0 -- Apache-2.0 OR MIT
+  toml_parser 1.1.2+spec-1.1.0 -- Apache-2.0 OR MIT
+  toml_writer 1.1.1+spec-1.1.0 -- Apache-2.0 OR MIT
+  tracing 0.1.44 -- MIT
+  tracing-attributes 0.1.31 -- MIT
+  tracing-core 0.1.36 -- MIT
+  tracing-log 0.2.0 -- MIT
+  tracing-subscriber 0.3.23 -- MIT
+  typenum 1.20.0 -- Apache-2.0 OR MIT
+  unicode-ident 1.0.24 -- (Apache-2.0 OR MIT) AND Unicode-3.0
+  unicode-normalization 0.1.25 -- Apache-2.0 OR MIT
+  unicode-xid 0.2.6 -- Apache-2.0 OR MIT
+  uniffi 0.31.1 -- MPL-2.0
+  uniffi_bindgen 0.31.1 -- MPL-2.0
+  uniffi_build 0.31.1 -- MPL-2.0
+  uniffi_core 0.31.1 -- MPL-2.0
+  uniffi_internal_macros 0.31.1 -- MPL-2.0
+  uniffi_macros 0.31.1 -- MPL-2.0
+  uniffi_meta 0.31.1 -- MPL-2.0
+  uniffi_pipeline 0.31.1 -- MPL-2.0
+  uniffi_udl 0.31.1 -- MPL-2.0
+  universal-hash 0.5.1 -- Apache-2.0 OR MIT
+  utf8parse 0.2.2 -- Apache-2.0 OR MIT
+  uuid 1.23.1 -- Apache-2.0 OR MIT
+  valuable 0.1.1 -- MIT
+  vcpkg 0.2.15 -- Apache-2.0 OR MIT
+  version_check 0.9.5 -- Apache-2.0 OR MIT
+  wasi 0.11.1+wasi-snapshot-preview1 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  wasip2 1.0.3+wasi-0.2.9 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  wasip3 0.4.0+wasi-0.3.0-rc-2026-01-06 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  wasm-bindgen 0.2.122 -- Apache-2.0 OR MIT
+  wasm-bindgen-macro 0.2.122 -- Apache-2.0 OR MIT
+  wasm-bindgen-macro-support 0.2.122 -- Apache-2.0 OR MIT
+  wasm-bindgen-shared 0.2.122 -- Apache-2.0 OR MIT
+  wasm-encoder 0.244.0 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  wasm-metadata 0.244.0 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  wasmparser 0.244.0 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  weedle2 5.0.0 -- MIT
+  windows-link 0.2.1 -- Apache-2.0 OR MIT
+  windows-sys 0.48.0, 0.61.2 -- Apache-2.0 OR MIT
+  windows-targets 0.48.5 -- Apache-2.0 OR MIT
+  windows_aarch64_gnullvm 0.48.5 -- Apache-2.0 OR MIT
+  windows_aarch64_msvc 0.48.5 -- Apache-2.0 OR MIT
+  windows_i686_gnu 0.48.5 -- Apache-2.0 OR MIT
+  windows_i686_msvc 0.48.5 -- Apache-2.0 OR MIT
+  windows_x86_64_gnu 0.48.5 -- Apache-2.0 OR MIT
+  windows_x86_64_gnullvm 0.48.5 -- Apache-2.0 OR MIT
+  windows_x86_64_msvc 0.48.5 -- Apache-2.0 OR MIT
+  winnow 0.7.15, 1.0.2 -- MIT
+  wit-bindgen 0.51.0, 0.57.1 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  wit-bindgen-core 0.51.0 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  wit-bindgen-rust 0.51.0 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  wit-bindgen-rust-macro 0.51.0 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  wit-component 0.244.0 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  wit-parser 0.244.0 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
+  x25519-dalek 2.0.1 -- BSD-3-Clause
+  zerocopy 0.8.48 -- Apache-2.0 OR BSD-2-Clause OR MIT
+  zerocopy-derive 0.8.48 -- Apache-2.0 OR BSD-2-Clause OR MIT
+  zeroize 1.8.2 -- Apache-2.0 OR MIT
+  zeroize_derive 1.4.3 -- Apache-2.0 OR MIT
+  zmij 1.0.21 -- MIT
+  zstd 0.13.3 -- MIT
+  zstd-safe 7.2.4 -- Apache-2.0 OR MIT
+  zstd-sys 2.0.16+zstd.1.5.7 -- Apache-2.0 OR MIT
+
+--------------------------------------------------------------------------
+Android / Gradle dependency inventory (from gradle.lockfile, 2026-09-15)
+--------------------------------------------------------------------------
+
+android/build.gradle.kts turns on Gradle dependency locking
+(`lockAllConfigurations()` / `LockMode.STRICT`) across all configurations of
+both Android modules; the resolved graph is checked into
+android/app/gradle.lockfile and android/min-core/gradle.lockfile. Combined,
+they resolve to 135 unique Maven coordinates (min-core's 24 locked
+coordinates are a full subset of app's 135; app alone accounts for all 135).
+17 direct Gradle dependencies are declared across the two build.gradle.kts
+files; the rest is the transitive graph. No build.gradle file was modified
+to produce this inventory -- license data was read directly from each
+artifact's Maven POM (own POM if it declares a <licenses> block, else its
+nearest parent POM, e.g. zxing-parent, guava-parent, hamcrest-parent),
+fetched from Google's Maven repo (dl.google.com/android/maven2) and Maven
+Central (repo1.maven.org/maven2), which is where Gradle itself resolves
+these coordinates from (see android/settings.gradle.kts).
+
+Shipped in the app (present on debugRuntimeClasspath/debugCompileClasspath; 106 coordinates):
+  androidx.activity:activity-compose:1.9.2 -- The Apache Software License, Version 2.0
+  androidx.activity:activity-ktx:1.9.2 -- The Apache Software License, Version 2.0
+  androidx.activity:activity:1.9.2 -- The Apache Software License, Version 2.0
+  androidx.annotation:annotation-experimental:1.4.1 -- The Apache Software License, Version 2.0
+  androidx.annotation:annotation-jvm:1.8.1 -- The Apache Software License, Version 2.0
+  androidx.annotation:annotation:1.8.1 -- The Apache Software License, Version 2.0
+  androidx.appcompat:appcompat-resources:1.2.0 -- The Apache Software License, Version 2.0
+  androidx.appcompat:appcompat:1.2.0 -- The Apache Software License, Version 2.0
+  androidx.arch.core:core-common:2.2.0 -- The Apache Software License, Version 2.0
+  androidx.arch.core:core-runtime:2.2.0 -- The Apache Software License, Version 2.0
+  androidx.autofill:autofill:1.0.0 -- The Apache Software License, Version 2.0
+  androidx.biometric:biometric:1.1.0 -- The Apache Software License, Version 2.0
+  androidx.collection:collection-jvm:1.4.2 -- The Apache Software License, Version 2.0
+  androidx.collection:collection-ktx:1.4.2 -- The Apache Software License, Version 2.0
+  androidx.collection:collection:1.4.2 -- The Apache Software License, Version 2.0
+  androidx.compose.animation:animation-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.animation:animation-core-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.animation:animation-core:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.animation:animation:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.foundation:foundation-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.foundation:foundation-layout-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.foundation:foundation-layout:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.foundation:foundation:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.material3:material3-android:1.3.0 -- The Apache Software License, Version 2.0
+  androidx.compose.material3:material3:1.3.0 -- The Apache Software License, Version 2.0
+  androidx.compose.material:material-icons-core-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.material:material-icons-core:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.material:material-ripple-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.material:material-ripple:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.runtime:runtime-android:1.7.1 -- The Apache Software License, Version 2.0
+  androidx.compose.runtime:runtime-saveable-android:1.7.1 -- The Apache Software License, Version 2.0
+  androidx.compose.runtime:runtime-saveable:1.7.1 -- The Apache Software License, Version 2.0
+  androidx.compose.runtime:runtime:1.7.1 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-geometry-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-geometry:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-graphics-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-graphics:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-text-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-text:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-unit-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-unit:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-util-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-util:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose:compose-bom:2024.09.00 -- The Apache Software License, Version 2.0
+  androidx.concurrent:concurrent-futures:1.1.0 -- The Apache Software License, Version 2.0
+  androidx.core:core-ktx:1.13.1 -- The Apache Software License, Version 2.0
+  androidx.core:core:1.13.1 -- The Apache Software License, Version 2.0
+  androidx.cursoradapter:cursoradapter:1.0.0 -- The Apache Software License, Version 2.0
+  androidx.customview:customview-poolingcontainer:1.0.0 -- The Apache Software License, Version 2.0
+  androidx.customview:customview:1.0.0 -- The Apache Software License, Version 2.0
+  androidx.drawerlayout:drawerlayout:1.0.0 -- The Apache Software License, Version 2.0
+  androidx.emoji2:emoji2:1.3.0 -- The Apache Software License, Version 2.0
+  androidx.fragment:fragment:1.8.4 -- The Apache Software License, Version 2.0
+  androidx.graphics:graphics-path:1.0.1 -- The Apache Software License, Version 2.0
+  androidx.interpolator:interpolator:1.0.0 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-common-java8:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-common-jvm:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-common:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-livedata-core-ktx:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-livedata-core:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-livedata:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-process:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-runtime-android:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-runtime-compose-android:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-runtime-compose:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-runtime-ktx-android:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-runtime-ktx:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-runtime:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-viewmodel-android:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-viewmodel-compose-android:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-viewmodel-savedstate:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-viewmodel:2.8.6 -- The Apache Software License, Version 2.0
+  androidx.loader:loader:1.0.0 -- The Apache Software License, Version 2.0
+  androidx.navigation:navigation-common-ktx:2.8.0 -- The Apache Software License, Version 2.0
+  androidx.navigation:navigation-common:2.8.0 -- The Apache Software License, Version 2.0
+  androidx.navigation:navigation-compose:2.8.0 -- The Apache Software License, Version 2.0
+  androidx.navigation:navigation-runtime-ktx:2.8.0 -- The Apache Software License, Version 2.0
+  androidx.navigation:navigation-runtime:2.8.0 -- The Apache Software License, Version 2.0
+  androidx.profileinstaller:profileinstaller:1.3.1 -- The Apache Software License, Version 2.0
+  androidx.savedstate:savedstate-ktx:1.2.1 -- The Apache Software License, Version 2.0
+  androidx.savedstate:savedstate:1.2.1 -- The Apache Software License, Version 2.0
+  androidx.startup:startup-runtime:1.1.1 -- The Apache Software License, Version 2.0
+  androidx.tracing:tracing:1.0.0 -- The Apache Software License, Version 2.0
+  androidx.vectordrawable:vectordrawable-animated:1.1.0 -- The Apache Software License, Version 2.0
+  androidx.vectordrawable:vectordrawable:1.1.0 -- The Apache Software License, Version 2.0
+  androidx.versionedparcelable:versionedparcelable:1.1.1 -- The Apache Software License, Version 2.0
+  androidx.viewpager:viewpager:1.0.0 -- The Apache Software License, Version 2.0
+  com.google.guava:listenablefuture:1.0 -- The Apache Software License, Version 2.0
+  com.google.zxing:core:3.5.3 -- The Apache Software License, Version 2.0
+  com.jakewharton.timber:timber:5.0.1 -- The Apache Software License, Version 2.0
+  com.journeyapps:zxing-android-embedded:4.3.0 -- The Apache License, Version 2.0
+  net.java.dev.jna:jna:5.14.0 -- LGPL-2.1-or-later OR Apache-2.0 (dual-licensed; Apache-2.0 option taken, see note below)
+  org.jetbrains.kotlin:kotlin-stdlib-common:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-stdlib:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-bom:1.8.1 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.1 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-serialization-bom:1.6.3 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.6.3 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-serialization-core:1.6.3 -- The Apache Software License, Version 2.0
+  org.jetbrains:annotations:23.0.0 -- The Apache Software License, Version 2.0
+
+Build-tooling only -- Kotlin/AGP compiler and lint classpath, not packaged into the APK (17 coordinates):
+  org.jetbrains.intellij.deps:trove4j:1.0.20200330 -- GNU LESSER GENERAL PUBLIC LICENSE 2.1
+  org.jetbrains.kotlin:kotlin-build-common:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-build-tools-api:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-build-tools-impl:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-compiler-embeddable:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-compiler-runner:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-daemon-client:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-daemon-embeddable:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-reflect:1.6.10 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-script-runtime:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-scripting-common:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-scripting-compiler-embeddable:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-scripting-compiler-impl-embeddable:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-scripting-jvm:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.6.4 -- The Apache Software License, Version 2.0
+  org.jetbrains:annotations:13.0 -- The Apache Software License, Version 2.0
+
+Test-only -- androidTest/unitTest classpath, not packaged into a release APK (12 coordinates):
+  androidx.collection:collection-jvm:1.4.0 -- The Apache Software License, Version 2.0
+  androidx.collection:collection:1.4.0 -- The Apache Software License, Version 2.0
+  androidx.concurrent:concurrent-futures-ktx:1.1.0 -- The Apache Software License, Version 2.0
+  androidx.test.ext:junit:1.2.1 -- The Apache Software License, Version 2.0
+  androidx.test.services:storage:1.5.0 -- The Apache Software License, Version 2.0
+  androidx.test:core:1.6.1 -- The Apache Software License, Version 2.0
+  androidx.test:monitor:1.7.2 -- The Apache Software License, Version 2.0
+  androidx.test:runner:1.6.2 -- The Apache Software License, Version 2.0
+  junit:junit:4.13.2 -- Eclipse Public License 1.0
+  org.hamcrest:hamcrest-core:1.3 -- New BSD License
+  org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm:1.8.1 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1 -- The Apache Software License, Version 2.0
+
+Notes on non-Apache entries:
+
+  net.java.dev.jna:jna is dual-licensed by upstream under "LGPL, version 2.1
+  or later, or the Apache License, version 2.0 -- you can freely decide which
+  license you want to apply" (JNA POM). This project takes the Apache-2.0
+  option, consistent with the r-efi precedent above; no LGPL term applies to
+  it or to anything linked against it. It is present on the app's
+  runtime classpath as a transitive dependency; no direct JNI usage of it was
+  found in android/app or android/min-core source.
+
+  org.jetbrains.intellij.deps:trove4j is GNU LGPL-2.1, with no permissive
+  alternative offered. It reaches the build only via the Kotlin compiler's own
+  classpath (kotlinCompilerClasspath / kotlinBuildToolsApiClasspath) -- it runs
+  on the build machine and is not packaged into the APK, so Apache-2.0 section
+  4 attribution for the distributed work does not require it. Listed here for
+  completeness only; no action needed.
+
+  junit:junit is Eclipse Public License 1.0, and org.hamcrest:hamcrest-core is
+  a 3-clause BSD license. Both are androidTest/unitTest-only and are not
+  packaged into a release APK.
 
 --------------------------------------------------------------------------
 Explicitly not used
@@ -83,7 +596,10 @@ Explicitly not used
 
 No crate published by BeechatNetworkSystemsLtd (reticulum, Reticulum-rs,
 kaonic-*, rns-vpn-rs, rns-tun-rs, kaonic-android) is a dependency of this
-project, directly or transitively.
+project, directly or transitively. Checked 2026-09-15 against the full
+transitive graph above: all 345 Cargo.lock package names/repository URLs and
+all 135 Android/Gradle coordinate groupIds were grepped for
+reticulum/kaonic/rns-vpn/rns-tun/beechat -- no match in either tree.
 
 This is a positioning decision, not a licensing one: those crates are
 permissively licensed and could legally be used. The vendor's products are

@@ -96,6 +96,29 @@ pub(super) async fn on_command<T: Transport>(
         );
         return;
     }
+    // `TRANSPORT-BATTERY-AWARE`: mirror `SetBackgroundDelivery` — loop-local
+    // (mutated only here, read only by the relay gate at the receive path
+    // and in `recv_announce::on_held_announce_release`).
+    if let NodeCommand::SetPowerState {
+        charging,
+        battery_percent,
+        on_wifi,
+    } = command
+    {
+        state.power_state.update(
+            crate::power::BatteryReading {
+                charging,
+                battery_percent,
+                on_wifi,
+            },
+            clock.now(),
+        );
+        info!(
+            charging,
+            battery_percent, on_wifi, "TRANSPORT-BATTERY-AWARE: power state pushed"
+        );
+        return;
+    }
     // `PKT-F10d` G1: «забери мою почту». Перехват здесь,
     // а не в `handle_command`, — тому нужны ещё две
     // loop-local вещи (`config.propagation` и карта
@@ -789,6 +812,12 @@ pub(super) async fn handle_command<T: Transport>(
                 false,
                 "SetBackgroundResend должен перехватываться в node_loop"
             );
+        }
+        NodeCommand::SetPowerState { .. } => {
+            // `TRANSPORT-BATTERY-AWARE`: also intercepted in node_loop
+            // (mirror SetBackgroundDelivery) — arm exists only for
+            // exhaustiveness.
+            debug_assert!(false, "SetPowerState должен перехватываться в node_loop");
         }
         NodeCommand::ResendOutbox { .. } => {
             // MSGR-DELIVERY: перехватывается в node_loop (нужен owned Store).
@@ -2607,13 +2636,15 @@ pub(super) async fn handle_command<T: Transport>(
             // group ⇒ role_of=None для всех ⇒ пустой `members`. `openness_of`
             // даёт invite-policy Member (Open ⇒ можно). Command→event (без
             // oneshot: NodeCommand=Clone). Live-дельты — отдельным GroupRoleChanged.
-            let (members, open) = group_roles_snapshot(&state.group_registry, &group_id, &dests);
+            let (members, open, my_invite_role) =
+                group_roles_snapshot(&state.group_registry, &group_id, &dests);
             emit(
                 events_tx,
                 NodeEvent::GroupRolesSnapshot {
                     group_id,
                     members,
                     open,
+                    my_invite_role,
                 },
             );
         }
@@ -2891,7 +2922,7 @@ fn group_roles_snapshot(
     group_registry: &crate::group_session::GroupRegistry,
     group_id: &[u8],
     dests: &[[u8; ADDRESS_LEN]],
-) -> (Vec<([u8; ADDRESS_LEN], u8)>, bool) {
+) -> (Vec<([u8; ADDRESS_LEN], u8)>, bool, u8) {
     // `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: объединение присланного
     // списка с тем, что узел знает сам. Прежде фильтр шёл ТОЛЬКО по
     // присланному, то есть ответ был отражением той же уехавшей копии, и
@@ -2911,7 +2942,11 @@ fn group_roles_snapshot(
         .openness_of(group_id)
         .map(|o| matches!(o, crate::roles::Openness::Open))
         .unwrap_or(false);
-    (members, open)
+    let my_invite_role = group_registry
+        .own_invite_role(group_id)
+        .map(|r| r.to_u8())
+        .unwrap_or(crate::roles::Role::Member.to_u8());
+    (members, open, my_invite_role)
 }
 
 /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: события-гидрация для одной группы.
@@ -2940,6 +2975,7 @@ fn group_blocklist_events(
 mod roster_snapshot_tests {
     use super::*;
     use crate::group_session::GroupRegistry;
+    use crate::roles::Role;
     use min_identity::PrivateIdentity;
 
     fn lxmf_dest(who: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
@@ -2989,13 +3025,86 @@ mod roster_snapshot_tests {
 
         // Зеркало UI после фона: помнит только себя.
         let drifted_mirror = [alice_dest];
-        let (members, _open) = group_roles_snapshot(&alice_reg, &gid, &drifted_mirror);
+        let (members, _open, _my_invite_role) =
+            group_roles_snapshot(&alice_reg, &gid, &drifted_mirror);
         assert_eq!(
             members.len(),
             3,
             "снимок вернул {} из 3: пересинхронизироваться не у кого",
             members.len(),
         );
+    }
+
+    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: `my_invite_role` is the
+    /// owner for the binding's own node, `Member` for an admin by record
+    /// whose certificate has not landed yet (so the UI does not offer an
+    /// invite the node will refuse — `InviteCertMissing`), and the certified
+    /// role once it has.
+    #[test]
+    fn my_invite_role_reflects_the_certificate_not_just_the_role_record() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let alice_dest = lxmf_dest(&alice);
+        let bob_dest = lxmf_dest(&bob);
+
+        let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+        let mut bob_store = min_store::Store::open_in_memory().expect("bob store");
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .expect("create_group");
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice_dest, 1_000)
+            .expect("bob kp_req");
+        let add_bob = alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .expect("add bob")
+            .expect("bob's pending invite");
+        bob_reg
+            .handle_welcome(&bob, &add_bob.welcome_bytes, None, &mut bob_store)
+            .expect("bob join");
+
+        let (_, _, owner_role) = group_roles_snapshot(&alice_reg, &gid, &[]);
+        assert_eq!(
+            owner_role,
+            Role::Owner.to_u8(),
+            "the binding's own node reads as Owner regardless of role_table",
+        );
+
+        // Alice promotes Bob in both role tables, but his certificate has
+        // not arrived yet: the wire would refuse his invite.
+        for (reg, store) in [
+            (&mut alice_reg, &mut alice_store),
+            (&mut bob_reg, &mut bob_store),
+        ] {
+            reg.apply_role_change(
+                &gid,
+                &alice_dest,
+                &alice_dest,
+                &bob_dest,
+                Role::Admin.to_u8(),
+                2_000.0,
+                store,
+            )
+            .expect("owner promotes bob");
+        }
+        let (_, _, uncertified) = group_roles_snapshot(&bob_reg, &gid, &[]);
+        assert_eq!(
+            uncertified,
+            Role::Member.to_u8(),
+            "an admin by record without his certificate reads as Member here",
+        );
+
+        let cert = alice_reg
+            .issue_role_cert(&gid, bob_dest)
+            .expect("owner certifies bob");
+        bob_reg
+            .accept_role_cert(&bob, &gid, &cert, &mut bob_store)
+            .expect("bob accepts his certificate");
+        let (_, _, certified) = group_roles_snapshot(&bob_reg, &gid, &[]);
+        assert_eq!(certified, Role::Admin.to_u8());
     }
 }
 
@@ -3225,6 +3334,10 @@ mod role_change_fanout_retry_tests {
             pending_secure_send: HashMap::new(),
             background_delivery: false,
             background_resend: false,
+            power_state: crate::power::PowerState::new(
+                crate::power::Platform::NoBattery,
+                std::time::Instant::now(),
+            ),
             profile_status: String::new(),
             announce_app_data: Vec::new(),
             delivery_kick: false,

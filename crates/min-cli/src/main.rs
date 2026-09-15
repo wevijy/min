@@ -136,6 +136,44 @@ enum Command {
         /// Сколько секунд работать. 0 = бесконечно (до Ctrl-C или закрытия peer).
         #[arg(long, default_value_t = 0)]
         seconds: u64,
+        /// NET-RENDEZVOUS §3.8.4 п.6: dest-hash узла (`id=` из ссылки
+        /// `min://node?…`), если она была дана. Заявлен только вместе с
+        /// `--server` (клиентский режим — сверять "того, кто ответил" имеет
+        /// смысл только на стороне, которая подключается). После коннекта
+        /// запрашивается path к этому хешу тем же механизмом, что уже решает
+        /// `send --to` без `--to-pub` (`resolve_via_path_request_with_retries`):
+        /// ответ проверен подписью, так что подменивший IP MITM без приватного
+        /// ключа его не подделает. Не дождались за `--id-timeout` — узел
+        /// не подтверждён, `run` завершается ошибкой (fail-closed), а не
+        /// продолжает молча без проверки.
+        // `conflicts_with_all` рядом с `requires`, не вместо: сам по себе
+        // `requires = "server"` не отклоняет `--expect-id --listen …` без
+        // `--server` (проверено репродукцией на clap 4.6 — `requires` не
+        // срабатывает, когда рядом уже занят конфликтующий с `server` слот),
+        // а `--listen`/`--auto` с ожиданием id от ответившего не имеют
+        // смысла в принципе (сверяем того, к кому подключились МЫ).
+        #[arg(long, requires = "server", conflicts_with_all = ["listen", "auto"])]
+        expect_id: Option<String>,
+        /// Таймаут ожидания подтверждения `--expect-id` (path-response).
+        #[arg(long, default_value_t = 15)]
+        id_timeout: u64,
+    },
+    /// NET-RENDEZVOUS item 1: печатает ссылку `min://node?h=&p=&id=&n=` (§3.8)
+    /// на текущий узел — для раздачи желающим подключиться.
+    NodeLink {
+        /// Имя persistent identity (`~/.config/min/<name>.identity`).
+        #[arg(long)]
+        identity: String,
+        /// Публичный host, по которому узел слушает: IPv4, IPv6 или DNS-имя.
+        #[arg(long)]
+        host: String,
+        /// Порт. Обязателен — дефолта нет (§3.8.2 п.1): общий дефолт сам
+        /// стал бы сигнатурой, по которой Min можно было бы блокировать.
+        #[arg(long)]
+        port: u16,
+        /// Метка `n=` — подпись того, кто даёт ссылку, НЕ имя узла (§3.8.4 п.7).
+        #[arg(long)]
+        label: Option<String>,
     },
     /// Установить Link с responder'ом: LINKREQUEST → LRPROOF → verify подписи + derive session key.
     /// Шаг 3b. Использует прямое TCP-подключение (без rnsd).
@@ -231,8 +269,22 @@ async fn main() -> Result<()> {
             device,
             aspect,
             seconds,
+            expect_id,
+            id_timeout,
         } => match (server, listen, auto) {
-            (Some(s), None, false) => run_client(identity, s, aspect, seconds, &cfg).await,
+            (Some(s), None, false) => {
+                let expect_id = parse_expect_id(expect_id)?;
+                run_client(
+                    identity,
+                    s,
+                    aspect,
+                    seconds,
+                    &cfg,
+                    expect_id,
+                    Duration::from_secs(id_timeout),
+                )
+                .await
+            }
             (None, Some(l), false) => run_server(identity, l, aspect, seconds, cfg.clone()).await,
             (None, None, true) => run_auto(identity, device, aspect, seconds, cfg.clone()).await,
             (None, None, false) => Err(anyhow::anyhow!(
@@ -256,6 +308,12 @@ async fn main() -> Result<()> {
             timeout,
         } => link_initiator(identity, server, to, to_pub, timeout).await,
         Command::PropagationStats { identity } => propagation_stats_cmd(identity, &cfg),
+        Command::NodeLink {
+            identity,
+            host,
+            port,
+            label,
+        } => node_link(identity, host, port, label, &cfg),
     }
 }
 
@@ -337,6 +395,118 @@ fn identity_show(name: Option<String>, app: String, aspect: Vec<String>) -> Resu
     println!("destination_hash : {}", dest.hex_hash());
     println!("display_name     : {}", dest.display_name);
     Ok(())
+}
+
+/// NET-RENDEZVOUS item 1: печатает `min://node?h=&p=&id=&n=` (§3.8.1) для
+/// текущего узла.
+///
+/// `k`/`w`/`s` (SPKI-pin и профиль TLS-обёртки) в ссылку не идут: TLS-камуфляж
+/// не реализован ни в одном крейте workspace (0 хитов на
+/// `rustls`/`native-tls`/`rcgen`/`tokio-rustls` — проверено по `Cargo.lock` и
+/// `crates/` на момент записи). Печатать несуществующий pin значило бы
+/// молчаливо соврать в ссылке; §3.8.1 пример 1 (`h=&p=`, без `k=`) — ровно
+/// этот случай, "открытый TCP" наравне с TLS-вариантом.
+///
+/// `id` включается только при `propagation.enabled`: по формату (§3.8.1)
+/// поле означает "dest-hash узла для propagation", а без этой роли узлу
+/// нечего в нём сообщать.
+fn node_link(
+    identity_name: String,
+    host: String,
+    port: u16,
+    label: Option<String>,
+    cfg: &Config,
+) -> Result<()> {
+    if port == 0 {
+        anyhow::bail!("--port обязателен и должен быть в диапазоне 1..65535 (§3.8.2 п.1)");
+    }
+    if host.trim().is_empty() {
+        anyhow::bail!("--host не может быть пустым");
+    }
+
+    let path = identity_path(&identity_name)?;
+    let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
+    let pub_id = me.public();
+
+    let id_hex = if cfg.propagation.enabled {
+        let dest = Destination::single_input(&pub_id, "lxmf", &["propagation"])?;
+        Some(dest.hex_hash())
+    } else {
+        None
+    };
+
+    println!(
+        "{}",
+        format_node_link(&host, port, id_hex.as_deref(), label.as_deref())
+    );
+
+    // §3.8.8: без transport=on узел path другим не отдаёт — та же настройка,
+    // на которой стенд А молча ничего не доставлял.
+    if cfg.transport.mode != min_node::config::TransportMode::On {
+        eprintln!(
+            "warning: transport.mode != \"on\" — узел не отдаёт path другим \
+             участникам, ссылка как rendezvous бесполезна (§3.8.8)"
+        );
+    }
+    if !cfg.propagation.enabled {
+        eprintln!(
+            "note: propagation.enabled = false — `id` в ссылку не включён \
+             (роль почтового узла выключена, §3.8.1)"
+        );
+    }
+    Ok(())
+}
+
+/// Собирает `min://node?h=&p=&id=&n=` (§3.8.1) из уже готовых частей — чистая
+/// функция, отделённая от [`node_link`] ради unit-тестов без identity/FS.
+fn format_node_link(host: &str, port: u16, id_hex: Option<&str>, label: Option<&str>) -> String {
+    let mut uri = format!("min://node?h={}&p={port}", encode_query_value(host));
+    if let Some(id) = id_hex {
+        uri.push_str("&id=");
+        uri.push_str(id);
+    }
+    if let Some(n) = label.filter(|n| !n.is_empty()) {
+        uri.push_str("&n=");
+        uri.push_str(&encode_query_value(n));
+    }
+    uri
+}
+
+/// Percent-encode значения query-параметра ссылки `min://node?…`. Симметрично
+/// `URLDecoder.decode(_, "UTF-8")` на приёмнике (`NodeUri.kt`): тот трактует
+/// литеральный `+` как пробел, поэтому `+` экранируется наравне с прочими
+/// небезопасными байтами — не только зарезервированные символы RFC 3986.
+fn encode_query_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// `--expect-id` (NET-RENDEZVOUS item 2) → `[u8; ADDRESS_LEN]`. Та же ширина,
+/// что у `id=` в `NodeUri.kt` (`AddressWidth.HEX_CHARS`, не литерал — иначе
+/// проверка соврала бы зелёным после следующего расширения адреса).
+fn parse_expect_id(raw: Option<String>) -> Result<Option<[u8; ADDRESS_LEN]>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let bytes = hex::decode(&raw).context("--expect-id не hex")?;
+    if bytes.len() != ADDRESS_LEN {
+        anyhow::bail!(
+            "--expect-id должен быть {ADDRESS_LEN} байт ({} hex chars), получено {}",
+            ADDRESS_LEN * 2,
+            bytes.len()
+        );
+    }
+    let mut arr = [0u8; ADDRESS_LEN];
+    arr.copy_from_slice(&bytes);
+    Ok(Some(arr))
 }
 
 async fn announce(
@@ -447,12 +617,15 @@ async fn listen(server: String, seconds: u64) -> Result<()> {
 }
 
 /// Длинноживущий процесс в режиме TCP-клиента (наш узел connect'ится к серверу).
+#[allow(clippy::too_many_arguments)]
 async fn run_client(
     identity_name: String,
     server: String,
     aspect: String,
     seconds: u64,
     cfg: &Config,
+    expect_id: Option<[u8; ADDRESS_LEN]>,
+    id_timeout: Duration,
 ) -> Result<()> {
     let self_announce_interval = Duration::from_secs(cfg.announce.self_interval_secs);
     let path = identity_path(&identity_name)?;
@@ -485,6 +658,33 @@ async fn run_client(
         lxmf_destination = %my_lxmf_dest.hex_hash(),
         "started run loop"
     );
+
+    // NET-RENDEZVOUS item 2 (§3.8.4 п.6): `id` из ссылки задан — сверяем, что
+    // на проводе действительно тот узел. Тот же механизм, что уже резолвит
+    // `send --to` без `--to-pub` (`resolve_via_path_request_with_retries`):
+    // path-response приходит announce'ом, чья подпись уже проверена внутри
+    // `handle_incoming_announce`, так что подделать конкретный `id`, не имея
+    // его приватного ключа, MITM-узел не может. Не дождались за
+    // `id_timeout` — трактуем как "узел не подтверждён" и рвём соединение
+    // (fail-closed), а не продолжаем молча без защиты.
+    if let Some(expect) = expect_id {
+        match resolve_via_path_request_with_retries(&mut client, expect, id_timeout).await {
+            Ok(responder) => {
+                info!(
+                    id = %hex::encode(expect),
+                    identity = %responder.hex_hash(),
+                    "NET-RENDEZVOUS: узел подтверждён — id из ссылки совпал с ответившим"
+                );
+            }
+            Err(e) => {
+                client.close().await.ok();
+                anyhow::bail!(
+                    "узел не подтверждён: dest_hash {} из ссылки не ответил за {id_timeout:?}: {e}",
+                    hex::encode(expect)
+                );
+            }
+        }
+    }
 
     let mut path_table = PathTable::new();
     // Replay-кэш живёт НАД циклом: пере-создание на каждой итерации обнулило
@@ -1201,5 +1401,95 @@ mod tests {
         };
         let report = format_propagation_stats(false, 0, &stats);
         assert!(report.contains("очередь пуста"), "{report}");
+    }
+
+    // NET-RENDEZVOUS item 1: `min-cli node-link`.
+
+    /// Минимальная ссылка — без `id` (propagation выключен) и без `n`
+    /// (метка не задана): §3.8.1 пример 1, "открытый TCP".
+    #[test]
+    fn node_link_minimal_has_no_id_or_label() {
+        let uri = format_node_link("203.0.113.7", 443, None, None);
+        assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
+    }
+
+    /// `id` идёт сразу после `p`, до `n` — тот же порядок, что в §3.8.1.
+    #[test]
+    fn node_link_includes_id_when_given() {
+        let id = "a".repeat(min_identity::ADDRESS_LEN * 2);
+        let uri = format_node_link("203.0.113.7", 443, Some(&id), None);
+        assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&id={id}"));
+    }
+
+    /// Пустая метка — то же самое, что метки нет (`NodeUri.kt` тоже читает
+    /// отсутствие `n=` как `label = ""`, симметрия не должна нарушаться
+    /// лишним `&n=` без содержимого).
+    #[test]
+    fn node_link_omits_empty_label() {
+        let uri = format_node_link("203.0.113.7", 443, None, Some(""));
+        assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
+    }
+
+    /// Не-ASCII метка (кириллица, план §3.8.1 пример "Коля") — percent-encoded
+    /// UTF-8 байты, симметрично `URLDecoder.decode(_, "UTF-8")` на приёмнике.
+    #[test]
+    fn node_link_percent_encodes_non_ascii_label() {
+        let uri = format_node_link("203.0.113.7", 443, None, Some("Коля"));
+        assert_eq!(
+            uri,
+            "min://node?h=203.0.113.7&p=443&n=%D0%9A%D0%BE%D0%BB%D1%8F"
+        );
+    }
+
+    /// IPv6-хост в `%5B…%5D` (§3.8.1: "IPv6 в ссылке в `%5B…%5D`") —
+    /// `encode_query_value` не знает о хостах отдельно, но `[`/`:`/`]` не
+    /// входят в unreserved-набор и потому кодируются сами по себе.
+    #[test]
+    fn node_link_encodes_ipv6_brackets() {
+        let uri = format_node_link("[2001:db8::1]", 4242, None, None);
+        assert_eq!(uri, "min://node?h=%5B2001%3Adb8%3A%3A1%5D&p=4242");
+    }
+
+    /// `+` — единственный "безопасный по RFC 3986, но опасный для
+    /// `URLDecoder`" символ: тот декодирует его как пробел
+    /// (`application/x-www-form-urlencoded`), поэтому буквальный `+` в метке
+    /// обязан уйти в `%2B`, а не остаться как есть.
+    #[test]
+    fn encode_query_value_escapes_plus() {
+        assert_eq!(encode_query_value("a+b"), "a%2Bb");
+    }
+
+    /// unreserved-набор (буквы/цифры/`-_.~`) проходит без изменений.
+    #[test]
+    fn encode_query_value_passes_unreserved_through() {
+        assert_eq!(encode_query_value("abc-XYZ_09.~"), "abc-XYZ_09.~");
+    }
+
+    // NET-RENDEZVOUS item 2: `--expect-id`.
+
+    #[test]
+    fn parse_expect_id_none_is_none() {
+        assert!(parse_expect_id(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn parse_expect_id_accepts_address_width_hex() {
+        let hex_id = "ab".repeat(min_identity::ADDRESS_LEN);
+        let parsed = parse_expect_id(Some(hex_id)).unwrap().unwrap();
+        assert_eq!(parsed, [0xABu8; min_identity::ADDRESS_LEN]);
+    }
+
+    /// Не `ADDRESS_LEN` (24 Б = 48 hex) — константа алгоритма адреса, не
+    /// литерал 48: ловится тем же приёмом, что уже используют
+    /// `ContactUriTest`/`NodeUriTest` на Kotlin-стороне.
+    #[test]
+    fn parse_expect_id_rejects_wrong_width() {
+        assert!(parse_expect_id(Some("ab".repeat(min_identity::ADDRESS_LEN - 1))).is_err());
+        assert!(parse_expect_id(Some("ab".repeat(min_identity::ADDRESS_LEN + 1))).is_err());
+    }
+
+    #[test]
+    fn parse_expect_id_rejects_non_hex() {
+        assert!(parse_expect_id(Some("zz".repeat(min_identity::ADDRESS_LEN))).is_err());
     }
 }

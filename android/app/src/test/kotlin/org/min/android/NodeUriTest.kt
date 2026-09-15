@@ -273,4 +273,32 @@ class NodeUriTest {
         // означает испорченные prefs — подключаться наугад нельзя.
         assertNull(nodeEndpointOf("min://node?h=203.0.113.7"))
     }
+
+    // ── NET-RENDEZVOUS item 3: id вместе с endpoint (nodeExpectIdOf) ──────
+
+    @Test
+    fun expect_id_extracted_alongside_endpoint() {
+        val link = "min://node?h=203.0.113.7&p=443&id=$id"
+        assertEquals("203.0.113.7:443", nodeEndpointOf(link))
+        assertEquals(id, nodeExpectIdOf(link))
+    }
+
+    @Test
+    fun expect_id_absent_when_link_has_no_id() {
+        assertNull(nodeExpectIdOf("min://node?h=203.0.113.7&p=443"))
+    }
+
+    @Test
+    fun expect_id_absent_for_legacy_host_port() {
+        // Legacy `host:port` не несёт `id` вовсе — не путать с «ссылка
+        // сломана»: это не min://, значит и парсить как ссылку не пытаемся.
+        assertNull(nodeExpectIdOf("203.0.113.7:4242"))
+    }
+
+    @Test
+    fun expect_id_null_for_broken_link() {
+        // Та же битая ссылка, что в broken_link_yields_no_endpoint — id
+        // не должен отдаться отдельно от эндпоинта.
+        assertNull(nodeExpectIdOf("min://node?h=203.0.113.7"))
+    }
 }

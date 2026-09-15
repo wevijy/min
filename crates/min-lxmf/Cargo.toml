@@ -7,6 +7,11 @@ license.workspace = true
 publish.workspace = true
 authors.workspace = true
 
+[features]
+# WELCOME-RELAY-BUILDERS-ORPHANED: test-only builder, exposed to other
+# crates' tests without being part of the production API.
+test-utils = []
+
 [dependencies]
 min-identity = { path = "../min-identity" }
 rmp = { workspace = true }

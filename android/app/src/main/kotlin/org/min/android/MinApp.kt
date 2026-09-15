@@ -223,6 +223,18 @@ class MinApp : Application() {
         set(value) = prefs.edit().putString(KEY_LAST_ADDR, value).apply()
 
     /**
+     * NET-RENDEZVOUS item 3: `id` из ссылки `min://node?…`, с которым сейчас
+     * связан [lastNodeAddress] — переживает рестарт сервиса (START_STICKY
+     * null-intent реаплай, тоггл Wi-Fi/BLE) тем же путём, что [lastNodeAddress]:
+     * оба пишутся и читаются ВМЕСТЕ ([MinService] ACTION_SET_TRANSPORT), иначе
+     * при подключении к другому узлу без `id` здесь остался бы id ПРЕЖНЕГО —
+     * fail-closed проверка ушла бы не на тот адрес.
+     */
+    var lastNodeExpectIdHex: String?
+        get() = prefs.getString(KEY_LAST_NODE_EXPECT_ID, null)
+        set(value) = prefs.edit().putString(KEY_LAST_NODE_EXPECT_ID, value).apply()
+
+    /**
      * Hex destination-hash propagation-ноды (Шаг 4.5 Phase 5). Публичный
      * адрес (не секрет) → plain prefs как [lastNodeAddress]. Сеттер сразу
      * перезаписывает `<filesDir>/config.toml` (`[propagation] node_dest_hex`)
@@ -330,6 +342,24 @@ class MinApp : Application() {
         sec9Scope.launch {
             runCatching { api.setBackgroundResend(enabled) }
                 .onFailure { Timber.w(it, "setBackgroundResend failed") }
+        }
+    }
+
+    /**
+     * `TRANSPORT-BATTERY-AWARE`: протолкнуть свежее чтение `BatteryManager` +
+     * `ConnectivityManager` в живой узел (gentle-relay: релеим чужой трафик
+     * только при `(charging ∨ battery > 50%) ∧ Wi-Fi`). Нет отдельного prefs-
+     * тогла — источник значения [org.min.android.service.PowerStateReader],
+     * периодический push — [org.min.android.service.MinService]. Молчание в
+     * канале — то, что делает чтение устаревшим (fail-closed по стороне
+     * Rust'а, `config.power.stale_after_mins`), поэтому у этого пуша нет
+     * варианта «неизвестно»: он несёт только свежие чтения.
+     */
+    fun setPowerStateAsync(charging: Boolean, batteryPercent: Int, onWifi: Boolean) {
+        val api = _nodeApi ?: return
+        sec9Scope.launch {
+            runCatching { api.setPowerState(charging, batteryPercent.toUByte(), onWifi) }
+                .onFailure { Timber.w(it, "setPowerState failed") }
         }
     }
 
@@ -474,6 +504,7 @@ class MinApp : Application() {
         const val KEY_ONBOARDED = "onboarded"
         const val KEY_ACTIVE_ID = "active_identity"
         const val KEY_LAST_ADDR = "last_node_address"
+        const val KEY_LAST_NODE_EXPECT_ID = "last_node_expect_id_hex" // NET-RENDEZVOUS item 3
         const val KEY_PROP_NODE = "propagation_node_hex"
         const val KEY_ASK_NOSS = "ask_no_screenshot" // SCRSEC-2 A (default ON)
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)

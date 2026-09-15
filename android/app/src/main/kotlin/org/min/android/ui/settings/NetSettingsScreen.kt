@@ -43,6 +43,7 @@ import org.min.android.NodeUri
 import org.min.android.R
 import org.min.android.nodeDisplayName
 import org.min.android.nodeEndpointOf
+import org.min.android.nodeExpectIdOf
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
@@ -128,11 +129,13 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                                 nodeVm.disconnect()
                             } else {
                                 // Транспорт ждёт `host:port`; ссылку
-                                // разворачиваем здесь.
+                                // разворачиваем здесь. NET-RENDEZVOUS item 3:
+                                // `id` из той же ссылки едет вместе с ep —
+                                // fail-closed проверка узла на TCP-плече.
                                 val ep = nodeEndpointOf(addr)
                                 if (ep != null) {
                                     app.lastNodeAddress = ep
-                                    nodeVm.connect(ep)
+                                    nodeVm.connect(ep, nodeExpectIdOf(addr))
                                 }
                             }
                         },

@@ -91,10 +91,15 @@ fun GroupChatScreen(
     // Member (см. GroupReducer) — соответствующие пункты прячем.
     // GROUP-ROLES S7: своя роль авторитетна (GroupRolesSnapshot синкает её в
     // GroupStore). canInvite учитывает openness: Member вправе инвайтить лишь
-    // в open-группе. Rust enforce'ит повторно.
+    // в open-группе. `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: admin'у
+    // сверх роли нужен свой owner-сертификат в MLS-листе (`groupMyInviteRole`,
+    // `GroupRolesSnapshot.myInviteRole`) — без него Rust откажет
+    // `InviteCertMissing`. Rust enforce'ит повторно в любом случае.
     val role = remember(gid, state.groups, state.groupMemberRoles) { nodeVm.groupRole(gid) }
     val groupIsOpen = state.groupOpen[gid] ?: false
-    val canInvite = org.min.android.GroupPerms.canInvite(role, groupIsOpen)
+    val hasInviteCertificate =
+        (state.groupMyInviteRole[gid] ?: org.min.android.GroupRole.Member) != org.min.android.GroupRole.Member
+    val canInvite = org.min.android.GroupPerms.canInvite(role, groupIsOpen, hasInviteCertificate)
     // F8 S4: после GroupLeft event NodeViewModel выкидывает gid из
     // state.groups — это сигнал navigate-back. Защита от false-positive
     // на initial composition (state.groups ещё пуст / gid не успел
