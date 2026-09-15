@@ -234,7 +234,8 @@ mod tests {
     #[test]
     fn minutes_relay_active_per_day_by_scenario() {
         const MINUTES_PER_DAY: u64 = 24 * 60;
-        const PUSH_INTERVAL_MINS: u64 = 1;
+        // Mirrors the Android push cadence (`MinService.POWER_PUSH_INTERVAL_MS`).
+        const PUSH_INTERVAL_MINS: u64 = 2;
         const STALE_AFTER_MINS: u64 = 5;
         let stale_after = Duration::from_secs(STALE_AFTER_MINS * 60);
         let epoch = Instant::now();
