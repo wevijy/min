@@ -17,13 +17,18 @@ object GroupPerms {
     /**
      * Роли, в которые [self] вправе перевести [target] (пусто ⇒ не показывать
      * меню смены роли). Текущая роль target из списка исключена.
-     * - Owner: любая роль (Owner/Admin/Member).
+     * - Owner: Admin/Member. `GROUP-OWNERSHIP-CONTINUITY` U-CO4: не Owner —
+     *   `GroupRole` не различает криптографического владельца от со-владельца
+     *   (оба читаются `GroupRole.Owner`), а дарить Owner вправе только
+     *   первый; без такого сигнала на FFI-границе UI фейл-close'ится, не
+     *   предлагая действие, которое Rust всё равно отклонит
+     *   (`OwnerGrantRequiresBindingOwner`/`CoOwnerCapReached`).
      * - Admin: только Member → Admin (target<Admin, не до Owner).
      * - Member: ничего.
      */
     fun allowedRoleTargets(self: GroupRole, target: GroupRole): List<GroupRole> = when (self) {
         GroupRole.Owner ->
-            listOf(GroupRole.Owner, GroupRole.Admin, GroupRole.Member).filter { it != target }
+            listOf(GroupRole.Admin, GroupRole.Member).filter { it != target }
         GroupRole.Admin ->
             if (target == GroupRole.Member) listOf(GroupRole.Admin) else emptyList()
         GroupRole.Member -> emptyList()
