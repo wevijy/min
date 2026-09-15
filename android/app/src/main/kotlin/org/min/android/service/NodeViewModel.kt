@@ -538,6 +538,18 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 binder.events.collect { ev -> reduce(ev) }
             }
         }
+        // NET-RENDEZVOUS item 3: отдельная coroutine — `binder.events.collect`
+        // выше не возвращается, пока жив текущий binder, вторую подписку в ту
+        // же coroutine было бы не пристроить. `MinService` не может провести
+        // fail-closed отказ `start_combined` через `NodeEvent` (канал событий
+        // создаётся, только когда узел УЖЕ стартовал — а тут он как раз не
+        // стартовал), поэтому у него отдельный канал ошибок транспорта.
+        viewModelScope.launch {
+            AppContainer.binder.collectLatest { binder ->
+                if (binder == null) return@collectLatest
+                binder.transportError.collect { msg -> _state.update { it.copy(error = msg) } }
+            }
+        }
     }
 
     /**
@@ -2721,11 +2733,18 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * с wifi/ble, переживает рестарт). Liveness/ошибка — через events/лог
      * (mirror тогглов); optimistic-state ставим сразу.
      */
-    fun connect(peerAddr: String) {
+    fun connect(peerAddr: String, expectIdHex: String? = null) {
         // ANDROID-TCP-CLIENT (additive): TCP подключается ПОВЕРХ текущих
         // wifi/ble (один node_loop через start_combined) — не гасит mesh.
+        // NET-RENDEZVOUS item 3: expectIdHex — id= из ссылки min://node?…,
+        // если она была дана; fail-closed сверка идёт на Rust-стороне.
         val s = _state.value
-        applyTransportIntent(wifi = s.wifiOn, ble = s.bleOn, tcpPeer = peerAddr)
+        applyTransportIntent(
+            wifi = s.wifiOn,
+            ble = s.bleOn,
+            tcpPeer = peerAddr,
+            expectIdHex = expectIdHex,
+        )
     }
 
     /**
@@ -2735,8 +2754,18 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * node_loop). `device` (имя Wi-Fi-интерфейса) деривим на IO (NetworkInterface
      * — потенциально блокирующий syscall, иначе ANR). Optimistic-state ставим
      * сразу; liveness/ошибка прилетит через events/лог.
+     *
+     * NET-RENDEZVOUS item 3: `expectIdHex` едет вместе с `tcpPeer` — оба
+     * персистятся и читаются в [MinService] ВМЕСТЕ ([MinApp.lastNodeExpectIdHex]
+     * рядом с [MinApp.lastNodeAddress]), иначе смена узла без `id` унаследовала
+     * бы `id` прежнего.
      */
-    private fun applyTransportIntent(wifi: Boolean, ble: Boolean, tcpPeer: String?) {
+    private fun applyTransportIntent(
+        wifi: Boolean,
+        ble: Boolean,
+        tcpPeer: String?,
+        expectIdHex: String? = null,
+    ) {
         val app = getApplication<MinApp>()
         val identity = app.activeIdentity
         if (AppContainer.binder.value == null || identity == null) {
@@ -2757,7 +2786,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     .putExtra(MinService.EXTRA_WIFI, wifi)
                     .putExtra(MinService.EXTRA_BLE, ble)
                     .putExtra(MinService.EXTRA_DEVICE, device)
-                    .apply { if (tcpPeer != null) putExtra(MinService.EXTRA_TCP_PEER, tcpPeer) },
+                    .apply {
+                        if (tcpPeer != null) putExtra(MinService.EXTRA_TCP_PEER, tcpPeer)
+                        if (expectIdHex != null) {
+                            putExtra(MinService.EXTRA_TCP_EXPECT_ID, expectIdHex)
+                        }
+                    },
             )
             _state.update {
                 it.copy(
@@ -2794,7 +2828,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             null
         }
-        applyTransportIntent(wifi = wifi, ble = ble, tcpPeer = tcpPeer)
+        // NET-RENDEZVOUS item 3: тот же id, с которым TCP был поднят —
+        // персистентный тоггл Wi-Fi/BLE не должен молча ронять fail-closed
+        // проверку узла на следующем рестарте node_loop.
+        val expectIdHex = tcpPeer?.let { app.lastNodeExpectIdHex }
+        applyTransportIntent(wifi = wifi, ble = ble, tcpPeer = tcpPeer, expectIdHex = expectIdHex)
     }
 
     fun disconnect() {
