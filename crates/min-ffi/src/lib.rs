@@ -46,13 +46,14 @@ use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
     SendStatus as CoreSendStatus,
 };
+use min_node::pathfinder::resolve_via_path_request_with_retries;
 use min_node::{node_loop, EventSink, Metrics, NodeContext};
 use min_packet::ProofKind as CoreProofKind;
 use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
 use min_store::roster_invite;
 use min_transport::{
-    start_ble_transport, BleInbound, BleRadioPort, Iface, MultiTransport, TransportAddr,
-    MAX_BLE_MTU, MIN_BLE_MTU,
+    start_ble_transport, BleInbound, BleRadioPort, Iface, MultiTransport, TcpAnnounceClient,
+    TransportAddr, MAX_BLE_MTU, MIN_BLE_MTU,
 };
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
@@ -87,6 +88,15 @@ const EVENTS_BUFFER: usize = 256;
 /// Канал команд FFI → node_loop. `send_lxmf` использует `try_send` —
 /// при переполнении возвращает `FfiError::Transport`, caller дольжен retry.
 const COMMANDS_BUFFER: usize = 64;
+
+/// NET-RENDEZVOUS item 3: per-attempt timeout for the `expect_id_hex` probe
+/// in [`NodeApi::start_combined`]. Shorter than min-cli's `--id-timeout`
+/// default (15s, `min-cli/src/main.rs`): that default covers path resolution
+/// over a multi-hop relay mesh, while this leg dials the node the link named
+/// directly (one hop), so a real path-response is expected within
+/// milliseconds — 5s comfortably covers mobile-network jitter. Not exposed
+/// to Kotlin: nothing in the UI needs to tune it.
+const NODE_ID_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// SEC-13: считать (или создать на лету при first-install) per-install
 /// salt из `<config_dir>/.identity_salt`. Salt не секрет — защищает только
@@ -3919,12 +3929,33 @@ impl NodeApi {
     /// ветку Kotlin не зовёт FFI вовсе). Возврат `ble://<hex>` (ADDRESS_LEN байт):
     /// Kotlin `spawnBleRadio` использует его лишь когда `ble`.
     ///
+    /// NET-RENDEZVOUS item 3: `expect_id_hex` — `id=` из ссылки `min://node?…`
+    /// (Kotlin `NodeUri.id`), если она была дана. Fail-closed, тот же
+    /// механизм, что `min-cli run --expect-id`
+    /// (`resolve_via_path_request_with_retries`, [`min_node::pathfinder`]):
+    /// путь-ответ приходит announce'ом с уже проверенной внутри подписью, так
+    /// что подменивший IP MITM без приватного ключа адрес не подделает.
+    ///
+    /// Точка зацепа: `Iface::Client` заворачивает [`TcpClientHandle`] (соединение с
+    /// фоновым handler-task'ом внутри), а не `TcpAnnounceClient` — тем
+    /// `resolve_via_path_request_with_retries` управлять не может (нужен
+    /// `&mut TcpAnnounceClient` с прямым `send`/`recv`). Поэтому проверка идёт
+    /// ОТДЕЛЬНЫМ короткоживущим `TcpAnnounceClient`-пробником ДО
+    /// `connect_persistent`: не подтвердились за [`NODE_ID_VERIFY_TIMEOUT`] —
+    /// пробник закрывается, `connect_persistent` не зовётся вовсе, и ошибка
+    /// возвращается раньше [`Self::finalize_start`] — тем же путём, что уже
+    /// используют fallible-половины TCP/Wi-Fi (см. выше): полузапущенного
+    /// `node_loop` не остаётся.
+    ///
     /// [`start_client`]: NodeApi::start_client
     /// [`start_ble`]: NodeApi::start_ble
+    /// [`TcpClientHandle`]: min_transport::tcp_client::TcpClientHandle
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_combined(
         &self,
         identity: String,
         tcp_peer: Option<String>,
+        expect_id_hex: Option<String>,
         wifi: bool,
         ble: bool,
         device: Option<String>,
@@ -3954,10 +3985,43 @@ impl NodeApi {
             let ifac = config
                 .resolve_ifac()
                 .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
+
+            // NET-RENDEZVOUS item 3: см. doc-комментарий метода — короткоживущий
+            // TcpAnnounceClient-пробник ДО connect_persistent, а не поверх
+            // Iface::Client (resolve_via_path_request_with_retries не может
+            // управлять TcpClientHandle напрямую). Не подтвердились — ошибка
+            // здесь же, connect_persistent не зовётся, node_loop не стартует.
+            if let Some(hex_id) = expect_id_hex.as_deref() {
+                let expect = parse_dest_hash(hex_id)?;
+                let mut probe = TcpAnnounceClient::connect(peer, ifac.clone())
+                    .await
+                    .map_err(|e| FfiError::Transport(format!("connect {peer}: {e}")))?;
+                let verified = resolve_via_path_request_with_retries(
+                    &mut probe,
+                    expect,
+                    NODE_ID_VERIFY_TIMEOUT,
+                )
+                .await;
+                probe.close().await.ok();
+                verified.map_err(|e| {
+                    FfiError::Transport(format!(
+                        "узел не подтверждён: dest_hash {} из ссылки не ответил за \
+                         {NODE_ID_VERIFY_TIMEOUT:?}: {e}",
+                        hex::encode(expect)
+                    ))
+                })?;
+            }
+
             let client = min_transport::tcp_client::connect_persistent(peer, ifac)
                 .await
                 .map_err(|e| FfiError::Transport(e.to_string()))?;
             ifaces.push(Iface::Client(client));
+        } else if expect_id_hex.is_some() {
+            // Проверять "того, к кому подключились МЫ" имеет смысл только на
+            // TCP-плече (зеркало `requires = "server"` у min-cli `--expect-id`).
+            return Err(FfiError::InvalidArgument(
+                "start_combined: expect_id_hex требует tcp_peer".into(),
+            ));
         }
 
         if wifi {

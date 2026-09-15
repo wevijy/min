@@ -212,6 +212,7 @@ fn start_auto_blocked_when_listen_is_running() {
             .start_combined(
                 "alice".to_string(),
                 None,
+                None,
                 true,
                 false,
                 Some("lo".to_string()),
