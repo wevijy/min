@@ -46,3 +46,10 @@ __pycache__/
 # Исходники внешних исследований — лежат локально, в историю не идут
 # (решение decided 2026-08-22).
 docs/dnetwork-research/
+
+# Агентная конфигурация: под версией только то, что описывает проект.
+# Локальные оверрайды, журналы и резервные копии — нет.
+.claude/settings.local.json
+.claude/.cc-writes/
+.claude/scheduled_tasks.lock
+.claude/*.bak-*
