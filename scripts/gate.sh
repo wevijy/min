@@ -4,7 +4,7 @@
 #
 #   scripts/gate.sh fmt      formatting only            (seconds)
 #   scripts/gate.sh mods     every `mod X;` has a tracked file  (instant)
-#   scripts/gate.sh tasks    task files agree with the ledger    (instant)
+#   scripts/gate.sh tasks    task files are consistent           (instant)
 #   scripts/gate.sh secrets  gitleaks over the staged diff      (~0.1s)
 #   scripts/gate.sh history  gitleaks over the whole history    (~30s)
 #   scripts/gate.sh fast     fmt + mods + tasks + secrets — compiles nothing, ~1.9s
@@ -142,11 +142,17 @@ rust_test()   { step "cargo test"          cargo test --manifest-path "$MANIFEST
 # `git add`ed builds fine locally and breaks every fresh clone.
 rust_mods()   { step "check-mods"           python3 "$TREE/scripts/check-mods.py"; }
 
-# Task status lives in one file per task under `tasks/`, not as prose in the
-# ledger. This is the instrument that replaces the manual name-set `comm` pass
-# the ledger needed; it is a no-op (green) in a tree that has not migrated yet,
-# so it can be wired in before the migration lands.
-tasks_check() { step "check-tasks"          python3 "$TREE/scripts/check-tasks.py" "$TREE"; }
+# Task status lives in one file per task. The task files and their checker are
+# internal process and stay out of the public snapshot (.gitattributes), so a
+# tree without task files skips the step and says so. A tree WITH task files and
+# no checker still fails: python3 cannot open the script.
+tasks_check() {
+  if [ ! -d "$TREE/tasks" ]; then
+    echo "── skip: check-tasks (no task files in this tree)"
+    return 0
+  fi
+  step "check-tasks"          python3 "$TREE/scripts/check-tasks.py" "$TREE"
+}
 
 # A missing gitleaks is a hard failure, not a skip. A scanner that quietly
 # does not run reads as "clean" in exactly the situation it exists for; the
