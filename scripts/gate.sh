@@ -4,9 +4,10 @@
 #
 #   scripts/gate.sh fmt      formatting only            (seconds)
 #   scripts/gate.sh mods     every `mod X;` has a tracked file  (instant)
+#   scripts/gate.sh tasks    task files agree with the ledger    (instant)
 #   scripts/gate.sh secrets  gitleaks over the staged diff      (~0.1s)
 #   scripts/gate.sh history  gitleaks over the whole history    (~30s)
-#   scripts/gate.sh fast     fmt + mods + secrets — compiles nothing, ~1.9s
+#   scripts/gate.sh fast     fmt + mods + tasks + secrets — compiles nothing, ~1.9s
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo test --workspace
 #   scripts/gate.sh rust     all of the above, in that order   (default)
@@ -141,6 +142,12 @@ rust_test()   { step "cargo test"          cargo test --manifest-path "$MANIFEST
 # `git add`ed builds fine locally and breaks every fresh clone.
 rust_mods()   { step "check-mods"           python3 "$TREE/scripts/check-mods.py"; }
 
+# Task status lives in one file per task under `tasks/`, not as prose in the
+# ledger. This is the instrument that replaces the manual name-set `comm` pass
+# the ledger needed; it is a no-op (green) in a tree that has not migrated yet,
+# so it can be wired in before the migration lands.
+tasks_check() { step "check-tasks"          python3 "$TREE/scripts/check-tasks.py" "$TREE"; }
+
 # A missing gitleaks is a hard failure, not a skip. A scanner that quietly
 # does not run reads as "clean" in exactly the situation it exists for; the
 # cost of that lie is a committed credential. Install it, or --no-verify.
@@ -222,20 +229,21 @@ android_gate() {
 case "$MODE" in
   fmt)     rust_fmt ;;
   mods)    rust_mods ;;
+  tasks)   tasks_check ;;
   secrets) secrets_staged ;;
   history) secrets_history ;;
-  fast)    rust_fmt_staged && rust_mods && secrets_staged ;;
+  fast)    rust_fmt_staged && rust_mods && tasks_check && secrets_staged ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
-  rust)    rust_fmt && rust_mods && secrets_staged && rust_clippy && rust_test ;;
+  rust)    rust_fmt && rust_mods && tasks_check && secrets_staged && rust_clippy && rust_test ;;
   android) android_gate ;;
   deny)    cargo_deny ;;
   maven)    maven_cve ;;
   coverage) sim_coverage ;;
   metrics)  metrics_asserted ;;
   supply)  cargo_deny && maven_cve ;;
-  all)     rust_fmt && rust_mods && secrets_staged && rust_clippy && rust_test && android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|mods|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all}" >&2; exit 2 ;;
+  all)     rust_fmt && rust_mods && tasks_check && secrets_staged && rust_clippy && rust_test && android_gate ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|tasks|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all}" >&2; exit 2 ;;
 esac
 RC=$?
 
