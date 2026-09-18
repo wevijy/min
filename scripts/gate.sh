@@ -5,6 +5,7 @@
 #   scripts/gate.sh fmt      formatting only            (seconds)
 #   scripts/gate.sh mods     every `mod X;` has a tracked file  (instant)
 #   scripts/gate.sh tasks    task files are consistent           (instant)
+#   scripts/gate.sh temp     sweep test debris out of the temp dir (instant)
 #   scripts/gate.sh secrets  gitleaks over the staged diff      (~0.1s)
 #   scripts/gate.sh history  gitleaks over the whole history    (~30s)
 #   scripts/gate.sh fast     fmt + mods + tasks + secrets — compiles nothing, ~1.9s
@@ -154,6 +155,19 @@ tasks_check() {
   step "check-tasks"          python3 "$TREE/scripts/check-tasks.py" "$TREE"
 }
 
+# Test runs leave their SQLite databases behind: the fleet builds paths out of
+# `std::env::temp_dir()` by hand, 57 call sites with no `TempDir` among them, so
+# nothing reclaims them. Measured 2026-09-18: one `gate.sh rust` left 150
+# entries and 37 MB. On this machine /tmp is a 16 GB tmpfs — the same RAM the
+# guard at the top of this file protects the target directory from.
+#
+# It runs FIRST, not last, so that it also cleans up after a run that died
+# before reaching the end; and it only ever removes entries whose pid is dead
+# AND which nothing has touched recently, so a session running its own tests
+# alongside keeps its databases. Never a hard failure: a sweep that could not
+# free space is not a reason to refuse to build.
+temp_sweep() { step "clean-temp" python3 "$TREE/scripts/clean-temp.py" || true; }
+
 # A missing gitleaks is a hard failure, not a skip. A scanner that quietly
 # does not run reads as "clean" in exactly the situation it exists for; the
 # cost of that lie is a committed credential. Install it, or --no-verify.
@@ -236,20 +250,21 @@ case "$MODE" in
   fmt)     rust_fmt ;;
   mods)    rust_mods ;;
   tasks)   tasks_check ;;
+  temp)    temp_sweep ;;
   secrets) secrets_staged ;;
   history) secrets_history ;;
   fast)    rust_fmt_staged && rust_mods && tasks_check && secrets_staged ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
-  rust)    rust_fmt && rust_mods && tasks_check && secrets_staged && rust_clippy && rust_test ;;
+  rust)    temp_sweep; rust_fmt && rust_mods && tasks_check && secrets_staged && rust_clippy && rust_test ;;
   android) android_gate ;;
   deny)    cargo_deny ;;
   maven)    maven_cve ;;
   coverage) sim_coverage ;;
   metrics)  metrics_asserted ;;
   supply)  cargo_deny && maven_cve ;;
-  all)     rust_fmt && rust_mods && tasks_check && secrets_staged && rust_clippy && rust_test && android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|mods|tasks|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all}" >&2; exit 2 ;;
+  all)     temp_sweep; rust_fmt && rust_mods && tasks_check && secrets_staged && rust_clippy && rust_test && android_gate ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|tasks|temp|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all}" >&2; exit 2 ;;
 esac
 RC=$?
 
