@@ -258,9 +258,20 @@ pub fn group_meta_messages(
             continue;
         }
         slot.1.insert(frag.index, frag.chunk.clone());
-        if slot.1.len() == slot.0 as usize {
+        // Последняя часть нарезки из трёх и более — паритет, а не данные.
+        // Правило берётся у продукта, а не пересчитывается здесь: копии уже
+        // расходились. Потерянную часть этот сборщик по паритету НЕ чинит —
+        // намеренно, иначе потеря в тесте перестала бы краснеть.
+        let n_data = min_node::group_session::data_parts(slot.0);
+        if (0..n_data).all(|i| slot.1.contains_key(&(i as u8))) {
             let (_, chunks) = bufs.remove(&key).expect("только что вставлен");
-            out.push(chunks.into_values().flatten().collect());
+            out.push(
+                chunks
+                    .into_iter()
+                    .filter(|(index, _)| (*index as usize) < n_data)
+                    .flat_map(|(_, chunk)| chunk)
+                    .collect(),
+            );
         }
     }
     out

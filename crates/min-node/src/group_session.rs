@@ -2345,6 +2345,33 @@ struct FragBuf {
 /// у которого хватает пути, повторит нарезку на следующем tick'е ретрая.
 const MAX_FRAG_BUFS: usize = 64;
 
+/// `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: несёт ли нарезка паритетную часть.
+///
+/// Отправитель добавляет паритет, только когда частей данных две и больше,
+/// поэтому `total == 2` он не производит НИКОГДА: одна часть даёт `total = 1`,
+/// две — `total = 3`. Значит двойка может прийти только от отправителя без
+/// паритета, и читать её надо по-старому, иначе половина чужого сообщения
+/// молча уехала бы в «избыточность». Пин — тест
+/// `a_total_of_two_is_read_as_two_data_chunks`.
+fn has_parity(total: u8) -> bool {
+    total >= 3
+}
+
+/// Сколько частей нарезки — данные (то есть идут в собранный wire).
+///
+/// Публична ради ОДНОЙ копии правила: у интеграционных тестов свой сборщик
+/// нарезки (`tests/common/mod.rs::group_meta_messages`), и 2026-09-18, когда
+/// появился паритет, он разошёлся с этим — склеивал паритет в данные, и
+/// `group_control_apply_ack` краснел на `BadSignature`. Пересчитывать правило
+/// у себя тестам нельзя.
+pub fn data_parts(total: u8) -> usize {
+    if has_parity(total) {
+        total as usize - 1
+    } else {
+        total as usize
+    }
+}
+
 /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: TTL незавершённой нарезки. Mirror
 /// [`BUFFER_TTL_MS`]/[`WELCOME_DEDUP_TTL_MS`] — тот же codebase-стандарт
 /// «5 минут» для короткоживущего сборочного состояния, тем же прибором
@@ -2424,16 +2451,65 @@ impl GroupRegistry {
             return None;
         }
         buf.chunks[frag.index as usize] = Some(frag.chunk.clone());
-        if !buf.chunks.iter().all(Option::is_some) {
+
+        // `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: последняя часть — паритет, а не
+        // данные, и в выход она не идёт. Собрать можно в двух случаях: все
+        // данные на месте, либо ровно одна часть стёрта и паритет есть.
+        let n_data = data_parts(buf.total);
+        let parity_index = buf.total as usize - 1;
+        let mut missing = (0..n_data).filter(|i| buf.chunks[*i].is_none());
+        let first_missing = missing.next();
+        let more_than_one_missing = missing.next().is_some();
+        let repairable = first_missing.is_some()
+            && !more_than_one_missing
+            && has_parity(buf.total)
+            && buf.chunks[parity_index].is_some();
+        if first_missing.is_some() && !repairable {
             return None;
         }
-        let buf = self
+
+        let mut buf = self
             .frag_bufs
             .remove(&key)
             .expect("только что вставлен/обновлён");
+
+        if let Some(gap) = first_missing {
+            let mut recovered = buf.chunks[parity_index]
+                .as_ref()
+                .expect("repairable проверил наличие")
+                .clone();
+            // Ширина XOR'а — длина паритета: отправитель считает его по
+            // чанкам, добитым нулями до полной ширины части.
+            for (i, chunk) in buf.chunks.iter().enumerate().take(n_data) {
+                if i == gap {
+                    continue;
+                }
+                let chunk = chunk.as_ref().expect("стёрта ровно одна часть");
+                if chunk.len() > recovered.len() {
+                    // Часть длиннее паритета — нарезка не та, за которую себя
+                    // выдаёт. Молча отдавать мусор нельзя.
+                    return None;
+                }
+                for (o, b) in recovered.iter_mut().zip(chunk.iter()) {
+                    *o ^= *b;
+                }
+            }
+            if gap + 1 == n_data {
+                // Последняя часть короче остальных, и её истинную длину
+                // приёмник по паритету не узнаёт — только по хвостовым нулям
+                // добивки. Догадка безопасна: собранную нарезку дальше
+                // проверяет подпись (`node.rs`, `min_lxmf::verify`), поэтому
+                // промах деградирует в «сообщение потеряно», а не в порчу.
+                while recovered.last() == Some(&0) {
+                    recovered.pop();
+                }
+            }
+            buf.chunks[gap] = Some(recovered);
+        }
+
         let mut out = Vec::new();
-        for chunk in buf.chunks {
-            out.extend_from_slice(&chunk.expect("all Some проверено выше"));
+        for chunk in buf.chunks.into_iter().take(n_data) {
+            out.extend_from_slice(&chunk.expect("все данные на месте или восстановлены"));
         }
         Some(out)
     }
@@ -6035,6 +6111,133 @@ mod tests {
         // 64 протухших дропнуты gc'ом внутри record_fragment; новый буфер
         // собрался и тут же удалился (one-shot) — карта снова пуста.
         assert_eq!(reg.frag_bufs_count(), 0);
+    }
+
+    /// Хелпер для тестов паритета: один фрагмент нарезки.
+    fn frag(index: u8, total: u8, chunk: &[u8]) -> min_lxmf::GroupMetaFragRef {
+        min_lxmf::GroupMetaFragRef {
+            blob_id: [0x5Au8; min_lxmf::GROUP_META_FRAG_ID_LEN],
+            index,
+            total,
+            chunk: chunk.to_vec(),
+        }
+    }
+
+    /// XOR чанков, добитых нулями до `width` — то же, что считает отправитель.
+    fn parity_of(chunks: &[&[u8]], width: usize) -> Vec<u8> {
+        let mut out = vec![0u8; width];
+        for c in chunks {
+            for (o, b) in out.iter_mut().zip(c.iter()) {
+                *o ^= *b;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn parity_recovers_a_lost_middle_chunk() {
+        let mut reg = GroupRegistry::new();
+        let source = [7u8; ADDRESS_LEN];
+        let (a, b, c) = (&b"AAAA"[..], &b"BBBB"[..], &b"CC"[..]);
+        let par = parity_of(&[a, b, c], 4);
+        // total = 3 данных + 1 паритет. Средний чанк в эфире потерян.
+        assert_eq!(reg.record_fragment(source, &frag(0, 4, a), 1_000), None);
+        assert_eq!(reg.record_fragment(source, &frag(2, 4, c), 1_000), None);
+        let out = reg.record_fragment(source, &frag(3, 4, &par), 1_000);
+        assert_eq!(
+            out,
+            Some(b"AAAABBBBCC".to_vec()),
+            "паритет обязан восстановить одну стёртую часть",
+        );
+        assert_eq!(reg.frag_bufs_count(), 0, "буфер one-shot");
+    }
+
+    #[test]
+    fn parity_recovers_a_lost_last_chunk_by_trimming_zero_padding() {
+        // Последний чанк короче остальных, и его истинную длину приёмник
+        // знает только по хвостовым нулям. Неверная догадка не портит
+        // сообщение: собранную нарезку дальше проверяет подпись.
+        let mut reg = GroupRegistry::new();
+        let source = [7u8; ADDRESS_LEN];
+        let (a, b, c) = (&b"AAAA"[..], &b"BBBB"[..], &b"CC"[..]);
+        let par = parity_of(&[a, b, c], 4);
+        assert_eq!(reg.record_fragment(source, &frag(0, 4, a), 1_000), None);
+        assert_eq!(reg.record_fragment(source, &frag(1, 4, b), 1_000), None);
+        let out = reg.record_fragment(source, &frag(3, 4, &par), 1_000);
+        assert_eq!(out, Some(b"AAAABBBBCC".to_vec()));
+    }
+
+    #[test]
+    fn parity_is_never_concatenated_into_the_output() {
+        let mut reg = GroupRegistry::new();
+        let source = [7u8; ADDRESS_LEN];
+        let (a, b) = (&b"AAAA"[..], &b"BB"[..]);
+        // Обе части данных на месте — паритет не нужен и не ждётся: нарезка
+        // из `total = 3` собирается ДВУМЯ фрагментами, а не тремя.
+        assert_eq!(reg.record_fragment(source, &frag(0, 3, a), 1_000), None);
+        let out = reg.record_fragment(source, &frag(1, 3, b), 1_000);
+        assert_eq!(
+            out,
+            Some(b"AAAABB".to_vec()),
+            "паритет — избыточность, а не данные; в выход он не попадает",
+        );
+        assert_eq!(reg.frag_bufs_count(), 0, "буфер закрыт без паритета");
+    }
+
+    #[test]
+    fn parity_repairs_as_soon_as_it_can_not_only_at_the_end() {
+        // Порядок прихода произволен: если стёртая часть одна, а паритет уже
+        // пришёл, чинить надо немедленно — ждать «все total» нечего, эта
+        // часть не придёт уже никогда.
+        let mut reg = GroupRegistry::new();
+        let source = [7u8; ADDRESS_LEN];
+        let (a, b) = (&b"AAAA"[..], &b"BB"[..]);
+        let par = parity_of(&[a, b], 4);
+        assert_eq!(reg.record_fragment(source, &frag(0, 3, a), 1_000), None);
+        let out = reg.record_fragment(source, &frag(2, 3, &par), 1_000);
+        assert_eq!(out, Some(b"AAAABB".to_vec()));
+    }
+
+    #[test]
+    fn two_lost_data_chunks_stay_unreassembled() {
+        // Паритет чинит ровно одну стёртую часть. Две — это уже работа
+        // запроса недостающих, и молча отдавать мусор здесь нельзя.
+        let mut reg = GroupRegistry::new();
+        let source = [7u8; ADDRESS_LEN];
+        let (a, b, c) = (&b"AAAA"[..], &b"BBBB"[..], &b"CC"[..]);
+        let par = parity_of(&[a, b, c], 4);
+        assert_eq!(reg.record_fragment(source, &frag(0, 4, a), 1_000), None);
+        assert_eq!(
+            reg.record_fragment(source, &frag(3, 4, &par), 1_000),
+            None,
+            "двух стёртых паритет не покрывает",
+        );
+        assert_eq!(reg.frag_bufs_count(), 1, "буфер жив, ждёт остальных");
+    }
+
+    #[test]
+    fn a_total_of_two_is_read_as_two_data_chunks() {
+        // Отправитель шлёт паритет только при двух и более частях, поэтому
+        // `total == 2` он не производит НИКОГДА: одна часть даёт total = 1,
+        // две дают total = 3. Значит total == 2 может прийти только от
+        // отправителя без паритета, и читать его надо по-старому — иначе
+        // половина чужого сообщения молча уехала бы в «избыточность».
+        let mut reg = GroupRegistry::new();
+        let source = [7u8; ADDRESS_LEN];
+        assert_eq!(
+            reg.record_fragment(source, &frag(0, 2, b"AAAA"), 1_000),
+            None
+        );
+        let out = reg.record_fragment(source, &frag(1, 2, b"BB"), 1_000);
+        assert_eq!(out, Some(b"AAAABB".to_vec()));
+    }
+
+    #[test]
+    fn a_single_chunk_message_carries_no_parity() {
+        let mut reg = GroupRegistry::new();
+        let source = [7u8; ADDRESS_LEN];
+        let out = reg.record_fragment(source, &frag(0, 1, b"whole"), 1_000);
+        assert_eq!(out, Some(b"whole".to_vec()));
     }
 
     #[test]

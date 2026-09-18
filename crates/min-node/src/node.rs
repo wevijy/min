@@ -10327,7 +10327,24 @@ async fn send_group_meta_segmented<T: Transport>(
     if !is_segmentable_group_meta(&parsed) {
         return None;
     }
-    let total = signed_lxmf.len().div_ceil(GROUP_META_FRAG_CHUNK_BYTES);
+    let data_chunks: Vec<&[u8]> = signed_lxmf.chunks(GROUP_META_FRAG_CHUNK_BYTES).collect();
+    let n_data = data_chunks.len();
+    // `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: одна избыточная часть — XOR всех
+    // частей данных, добитых нулями до полной ширины. Стоит 1/n эфира и
+    // спасает нарезку от ЛЮБОЙ одной потерянной части, а потеря одной части
+    // сегодня хоронит сообщение целиком (см. warn ниже). При одной части
+    // паритет вырождается в её дубль — не шлём: цена ×2 при нулевой пользе
+    // против потери единственной части.
+    let parity = (n_data >= 2).then(|| {
+        let mut acc = vec![0u8; GROUP_META_FRAG_CHUNK_BYTES];
+        for chunk in &data_chunks {
+            for (o, b) in acc.iter_mut().zip(chunk.iter()) {
+                *o ^= *b;
+            }
+        }
+        acc
+    });
+    let total = n_data + usize::from(parity.is_some());
     if total == 0 || total > MAX_GROUP_META_FRAG_PARTS {
         // Явный отказ, а не молчаливое обрезание: 255 частей — это 53 040 Б
         // исходного wire, и сообщение крупнее означает, что где-то выше
@@ -10351,7 +10368,12 @@ async fn send_group_meta_segmented<T: Transport>(
     let mut lost = 0usize;
     let mut retries = 0usize;
     let dropped_before = transport.dropped_frames();
-    for (index, chunk) in signed_lxmf.chunks(GROUP_META_FRAG_CHUNK_BYTES).enumerate() {
+    let to_send = data_chunks
+        .iter()
+        .copied()
+        .chain(parity.as_deref())
+        .enumerate();
+    for (index, chunk) in to_send {
         let frag = min_lxmf::build_group_meta_frag(
             me,
             dest_hash,

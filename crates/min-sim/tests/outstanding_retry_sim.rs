@@ -99,6 +99,14 @@ fn retry_min_ms() -> u64 {
     u64::try_from(OUTSTANDING_RETRY_MIN_MS).expect("retry interval is positive")
 }
 
+/// Сколько частей одной нарезки стереть, чтобы сообщение действительно
+/// ПОТЕРЯЛОСЬ. С 2026-09-18 групповая мета несёт паритет, и одну стёртую часть
+/// приёмник восстанавливает сам — сцене про повтор тогда нечего доказывать
+/// (так три сцены этого файла и покраснели: «another path recovered it»).
+/// Две части паритет не закрывает. Сцены, чья мета помещается в один пакет,
+/// паритета не несут и по-прежнему теряют сообщение одним кадром.
+const LOST_FRAGMENTS: usize = 2;
+
 fn scene_toml(nodes: u32) -> String {
     let pairs: Vec<String> = (0..nodes)
         .flat_map(|a| {
@@ -374,12 +382,19 @@ fn lost_welcome_is_delivered_by_the_retry() {
             .await;
         // `kp_resp` left at +L, the burst leaves at +2L.
         scene.pump_until(ACT_AT_MS + LINK_LATENCY_MS * 3 / 2).await;
-        scene.run.net.drop_first_pkt_with_ctx(PktCtx::Lxmf);
+        scene
+            .run
+            .net
+            .drop_pkts_to_with_ctx(NodeId(member), PktCtx::Lxmf, LOST_FRAGMENTS);
         scene.pump_until(ACT_AT_MS + 4 * LINK_LATENCY_MS).await;
         let burst_at = scene
             .first_at(OWNER, |ev| matches!(ev, NodeEvent::GroupMemberAdded { .. }))
             .expect("owner processed kp_resp and sent the Welcome");
-        assert_eq!(scene.lost(), 1, "the hook dropped exactly one frame");
+        assert_eq!(
+            scene.lost(),
+            LOST_FRAGMENTS as u64,
+            "the hook erased exactly the fragments parity cannot repair"
+        );
 
         scene.pump_until(burst_at + retry_min_ms() - 1).await;
         let before_retry = scene.joined_at(member);
@@ -387,6 +402,50 @@ fn lost_welcome_is_delivered_by_the_retry() {
             .pump_until(burst_at + retry_min_ms() + RETRY_TICK_PERIOD_MS + DELIVERY_SLACK_MS)
             .await;
         assert_recovered_by_retry("Welcome", burst_at, before_retry, scene.joined_at(member));
+    });
+}
+
+/// Parity, 2026-09-18: ONE erased fragment of a segmented Welcome is rebuilt
+/// from the parity fragment, so the newcomer joins on the first send and the
+/// retry never has to fire. Both halves are asserted, because either alone
+/// proves nothing: `lost == 1` says a fragment really was erased, and joining
+/// before the retry could fire says the message arrived anyway — together only
+/// parity explains them. Before parity this exact scene joined at
+/// `first send + OUTSTANDING_RETRY_MIN_MS`, on the retry.
+#[test]
+fn one_lost_fragment_is_repaired_by_parity_without_a_retry() {
+    block_on_paused(async {
+        let member = 1;
+        let mut scene = Scene::spawn(2);
+        scene.pump_until(ACT_AT_MS).await;
+        let initial_members = vec![scene.dest(member)];
+        scene
+            .command(
+                OWNER,
+                NodeCommand::CreateGroup {
+                    name: "parity".into(),
+                    initial_members,
+                },
+            )
+            .await;
+        scene.pump_until(ACT_AT_MS + LINK_LATENCY_MS * 3 / 2).await;
+        scene
+            .run
+            .net
+            .drop_pkts_to_with_ctx(NodeId(member), PktCtx::Lxmf, 1);
+        scene.pump_until(ACT_AT_MS + 4 * LINK_LATENCY_MS).await;
+        let burst_at = scene
+            .first_at(OWNER, |ev| matches!(ev, NodeEvent::GroupMemberAdded { .. }))
+            .expect("owner processed kp_resp and sent the Welcome");
+        assert_eq!(scene.lost(), 1, "the hook erased exactly one fragment");
+
+        scene.pump_until(burst_at + retry_min_ms() - 1).await;
+        let joined = scene.joined_at(member);
+        assert!(
+            joined.is_some_and(|at| at < burst_at + retry_min_ms()),
+            "one erased fragment must be repaired by parity on the first send \
+             (burst at {burst_at} ms), not wait for the retry; joined at {joined:?}"
+        );
     });
 }
 
@@ -400,9 +459,12 @@ fn lost_commit_is_applied_after_the_retry() {
         let group_id = scene.form_group_and_ack(&[remaining, removed]).await;
         let lost_before = scene.lost();
 
-        // Owner's broadcast reaches peers in connect order (1, then 2), so the
-        // first Lxmf delivery after arming is the commit's first fragment to 1.
-        scene.run.net.drop_first_pkt_with_ctx(PktCtx::Lxmf);
+        // Scoped to the remaining member: the owner's fragments are broadcast,
+        // so an unscoped count would spend itself on one fragment to both peers.
+        scene
+            .run
+            .net
+            .drop_pkts_to_with_ctx(NodeId(remaining), PktCtx::Lxmf, LOST_FRAGMENTS);
         let member_dest_hash = scene.dest(removed);
         scene
             .command(
@@ -426,8 +488,8 @@ fn lost_commit_is_applied_after_the_retry() {
             .expect("owner removed the member and fanned out the commit");
         assert_eq!(
             scene.lost() - lost_before,
-            1,
-            "the hook dropped exactly one frame"
+            LOST_FRAGMENTS as u64,
+            "the hook erased exactly the fragments parity cannot repair"
         );
         let applied = |ev: &NodeEvent| matches!(ev, NodeEvent::GroupCommitApplied { new_epoch, .. } if *new_epoch == epoch);
 
@@ -624,15 +686,23 @@ fn lost_first_welcome_among_two_newcomers_is_delivered_by_the_retry() {
         scene
             .create_with_staggered_invites(&[lost_newcomer, other_newcomer])
             .await;
-        // Both `kp_resp`s left by +L+stagger; epoch 1's burst leaves at +2L and
-        // is the first Lxmf frame after arming, its first copy to node 1.
+        // Both `kp_resp`s left by +L+stagger; epoch 1's burst leaves at +2L.
+        // The drop is scoped to the first newcomer, so the other one's burst
+        // cannot absorb it.
         scene.pump_until(ACT_AT_MS + LINK_LATENCY_MS * 3 / 2).await;
-        scene.run.net.drop_first_pkt_with_ctx(PktCtx::Lxmf);
+        scene
+            .run
+            .net
+            .drop_pkts_to_with_ctx(NodeId(lost_newcomer), PktCtx::Lxmf, LOST_FRAGMENTS);
         scene.pump_until(ACT_AT_MS + 4 * LINK_LATENCY_MS).await;
         let burst_at = scene
             .added_at(lost_newcomer, 1)
             .expect("precondition: owner sent epoch 1's add-burst to the first newcomer");
-        assert_eq!(scene.lost(), 1, "the hook dropped exactly one frame");
+        assert_eq!(
+            scene.lost(),
+            LOST_FRAGMENTS as u64,
+            "the hook erased exactly the fragments parity cannot repair"
+        );
         assert!(
             scene.joined_at(other_newcomer).is_some(),
             "precondition: the other newcomer's burst was not the dropped one"
