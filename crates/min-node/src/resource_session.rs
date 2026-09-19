@@ -245,14 +245,39 @@ impl ResourceLinkState {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<(Vec<u8>, OutPacket), String> {
-        let token = self.token()?;
         // P2 (roadmap §4.3): условное bz2 по RNS-семантике (жмём только
         // если выгодно). Byte-compatible — приёмник уже декомпрессит по
         // флагу `c`; hash считается над сырым `data` на обеих сторонах.
         let (stream, compressed) = min_resource::compress::auto_compress(data);
+        self.start_send_stream(data, &stream, compressed, prefix_random, resource_random)
+    }
+
+    /// `LINK-PQ-UPGRADE` (§3.2 item 3, revision 4): send `data` as it is, with
+    /// the compression bit clear. The upgrade messages M1–M3 go this way: the
+    /// receiving gate admits only an advertisement whose `t` is the formula of
+    /// an uncompressed stream, and `auto_compress` wins on some of them (a lone
+    /// ML-DSA signature compressed in 42 of 300 of the refuter's runs).
+    pub fn start_send_uncompressed(
+        &mut self,
+        data: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+    ) -> Result<(Vec<u8>, OutPacket), String> {
+        self.start_send_stream(data, data, false, prefix_random, resource_random)
+    }
+
+    fn start_send_stream(
+        &mut self,
+        data: &[u8],
+        stream: &[u8],
+        compressed: bool,
+        prefix_random: &[u8],
+        resource_random: &[u8],
+    ) -> Result<(Vec<u8>, OutPacket), String> {
+        let token = self.token()?;
         let (mut sender, adv) = ResourceSender::new(
-            data,    // original (для resource_hash — над сырым)
-            &stream, // payload_stream: bz2 либо raw
+            data,   // original (для resource_hash — над сырым)
+            stream, // payload_stream: bz2 либо raw
             compressed,
             prefix_random,
             resource_random,
@@ -553,6 +578,11 @@ impl ResourceLinkState {
         self.incoming.len()
     }
 
+    /// Whether the receiver of `hash` is alive.
+    fn has_incoming(&self, hash: &[u8]) -> bool {
+        self.incoming.contains_key(hash)
+    }
+
     /// `RES-INCOMING-UNCAPPED`: сколько байт суммарно ОБЪЯВЛЕНО живыми
     /// входящими Resource'ами.
     ///
@@ -743,6 +773,20 @@ pub struct ResourceRouteOutcome {
     /// ждёт, «бюджет узла исчерпан» означает нагрузку или нападение — лечатся
     /// разным. Ставится в узловой обёртке, не в sans-io `route`.
     pub refused_global: u64,
+    /// `LINK-PQ-UPGRADE`: the packet opened under this context's key. Its
+    /// absence on an upgraded Link is `link_pq_unopened_after_switch`.
+    pub opened: bool,
+    /// `LINK-PQ-UPGRADE` (§3.6 I2): Resource packets the upgrade quarantine
+    /// dropped — not the expected advertisement, a second one, a packet of
+    /// another transfer, or an assembled payload of the wrong length.
+    pub quarantine_drops: u64,
+    /// `LINK-PQ-UPGRADE`: the admitted upgrade transfer assembled to its exact
+    /// length. Never reported as `completed_lxmf`.
+    pub upgrade_message: Option<Vec<u8>>,
+    /// `LINK-PQ-UPGRADE` (§6.2): the admitted upgrade transfer's receiver is
+    /// gone without a payload (corrupt assembly or the sender's cancel):
+    /// `Failed{resource_rx}`.
+    pub upgrade_rx_failed: bool,
 }
 
 /// R4b-integ production-обёртка над proven [`ResourceLinkState`]:
@@ -766,6 +810,49 @@ pub struct ResourceLinkContext {
     /// Отложенные старты под [`serialize_outgoing_measurement`] — ждут,
     /// пока `state.outgoing` опустеет. Дренаж — в [`Self::tick`].
     outgoing_pending: VecDeque<PendingOutgoing>,
+    /// `LINK-PQ-UPGRADE`: set while the Link upgrades (§3.6 I2); `None` on
+    /// every other Link, where the context behaves as before.
+    upgrade_gate: Option<UpgradeGate>,
+}
+
+/// `LINK-PQ-UPGRADE` §3.2 item 3 and §3.6 I2: the Resource half of the
+/// quarantine. While a Link upgrades it carries exactly one upgrade transfer
+/// in each direction, and every Resource packet has to belong to one of them.
+#[derive(Debug, Default)]
+struct UpgradeGate {
+    /// Lengths an advertisement may have in the current state; empty means
+    /// no advertisement is expected (I in `AwaitAck`).
+    expected: Vec<usize>,
+    /// The advertisement admitted in the current state. Its presence is "the
+    /// first ADV in this state was seen".
+    incoming: Option<GatedIncoming>,
+    /// The upgrade messages this side sent on this Link, by resource hash.
+    /// All of them, not only the current one: a late proof or request for
+    /// M1 after M3 has left is still an upgrade transfer's packet.
+    outgoing: Vec<Vec<u8>>,
+}
+
+#[derive(Debug)]
+struct GatedIncoming {
+    hash: Vec<u8>,
+    /// The length the gate matched; the assembled payload must have it.
+    len: usize,
+    /// The router accepted the advertisement: a receiver exists (or existed).
+    receiving: bool,
+    /// Assembled, or its reception already reported as failed.
+    done: bool,
+}
+
+/// Resource hash a non-part Resource packet refers to, if it has one.
+fn referenced_hash(context: u8, plain: &[u8]) -> Option<Vec<u8>> {
+    match context {
+        RESOURCE_REQ_CONTEXT => unpack_resource_req(plain).ok().map(|req| req.hash),
+        RESOURCE_HMU_CONTEXT => unpack_resource_hmu(plain).ok().map(|(hash, _, _)| hash),
+        RESOURCE_PRF_CONTEXT | RESOURCE_ICL_CONTEXT | RESOURCE_RCL_CONTEXT => {
+            plain.get(..RESOURCE_HASH_LEN).map(<[u8]>::to_vec)
+        }
+        _ => None,
+    }
 }
 
 /// `RES-OUTGOING-NOT-SERIALIZED` измерение (temporary, process-wide
@@ -835,6 +922,133 @@ impl ResourceLinkContext {
             link_id,
             role,
             outgoing_pending: VecDeque::new(),
+            upgrade_gate: None,
+        }
+    }
+
+    /// `LINK-PQ-UPGRADE`: enter an upgrade state that expects an advertisement
+    /// of one of `expected_lens` (empty: none). The admitted advertisement of
+    /// the previous state is forgotten, so "first ADV" restarts; the
+    /// outgoing upgrade transfers are kept.
+    pub fn set_upgrade_gate(&mut self, expected_lens: Vec<usize>) {
+        let gate = self.upgrade_gate.get_or_insert_with(UpgradeGate::default);
+        gate.expected = expected_lens;
+        gate.incoming = None;
+    }
+
+    /// `LINK-PQ-UPGRADE` (§3.2 item 3): send an upgrade message uncompressed
+    /// ([`ResourceLinkState::start_send_uncompressed`]) and record it as an
+    /// outgoing upgrade transfer. Never deferred by
+    /// [`serialize_outgoing_measurement`]: nothing else is in flight on an
+    /// upgrading Link, and a deferred upgrade message would only burn its
+    /// deadline.
+    pub fn start_send_upgrade(
+        &mut self,
+        data: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+    ) -> Result<OutPacket, String> {
+        let (rhash, (ctx, adv_plain)) =
+            self.state
+                .start_send_uncompressed(data, prefix_random, resource_random)?;
+        if let Some(gate) = self.upgrade_gate.as_mut() {
+            gate.outgoing.push(rhash);
+        }
+        Ok((ctx, self.outer_seal(&adv_plain)))
+    }
+
+    /// The quarantine verdict on an opened Resource packet (§3.6 I2): `true`
+    /// lets it reach the router. Parts pass: a part names no transfer, and one
+    /// that belongs to none is a no-op in the router.
+    fn upgrade_gate_admits(&mut self, context: u8, plain: &[u8]) -> bool {
+        let Some(gate) = self.upgrade_gate.as_mut() else {
+            return true;
+        };
+        match context {
+            RESOURCE_CONTEXT => true,
+            RESOURCE_ADV_CONTEXT => {
+                let Ok(adv) = ResourceAdvertisement::unpack(plain) else {
+                    return false;
+                };
+                if let Some(admitted) = &gate.incoming {
+                    // A readvertisement of the admitted transfer is the same
+                    // transfer; any other advertisement is a second one.
+                    return admitted.hash == adv.h && !admitted.done;
+                }
+                let shape = min_ratchet::link_upgrade::AdvShape {
+                    t: adv.t,
+                    d: adv.d,
+                    n: adv.n,
+                    i: adv.i,
+                    l: adv.l,
+                    f: adv.f,
+                    has_request_id: adv.q.is_some(),
+                };
+                match min_ratchet::link_upgrade::adv_gate(&shape, &gate.expected) {
+                    Ok(len) => {
+                        gate.incoming = Some(GatedIncoming {
+                            hash: adv.h,
+                            len,
+                            receiving: false,
+                            done: false,
+                        });
+                        true
+                    }
+                    Err(reject) => {
+                        tracing::debug!(
+                            link_id = %hex::encode(self.link_id),
+                            %reject,
+                            "LINK-PQ-UPGRADE: advertisement is not the expected upgrade message"
+                        );
+                        false
+                    }
+                }
+            }
+            RESOURCE_REQ_CONTEXT | RESOURCE_PRF_CONTEXT | RESOURCE_RCL_CONTEXT => {
+                referenced_hash(context, plain).is_some_and(|h| gate.outgoing.contains(&h))
+            }
+            RESOURCE_HMU_CONTEXT | RESOURCE_ICL_CONTEXT => {
+                let hash = referenced_hash(context, plain);
+                hash.is_some() && hash.as_deref() == gate.incoming.as_ref().map(|i| &i.hash[..])
+            }
+            _ => false,
+        }
+    }
+
+    /// Follow the admitted upgrade transfer's receiver after the router or the
+    /// tick ran. `true` once, when a receiver that existed is gone without an
+    /// assembled payload: `Failed{resource_rx}` (§6.2).
+    fn upgrade_rx_lost(&mut self) -> bool {
+        let Some(admitted) = self
+            .upgrade_gate
+            .as_mut()
+            .and_then(|g| g.incoming.as_mut())
+            .filter(|i| !i.done)
+        else {
+            return false;
+        };
+        if self.state.has_incoming(&admitted.hash) {
+            admitted.receiving = true;
+            return false;
+        }
+        if admitted.receiving {
+            admitted.done = true;
+            return true;
+        }
+        false
+    }
+
+    /// The node's global budget refused an advertisement the gate had just
+    /// admitted: nothing was allocated, so a readvertisement may try again.
+    fn upgrade_gate_unadmit(&mut self, hash: &[u8]) {
+        if let Some(gate) = self.upgrade_gate.as_mut() {
+            if gate
+                .incoming
+                .as_ref()
+                .is_some_and(|i| i.hash == hash && !i.receiving)
+            {
+                gate.incoming = None;
+            }
         }
     }
 
@@ -1074,6 +1288,14 @@ impl ResourceLinkContext {
         let Ok(plain) = self.outer_open(encrypted_token) else {
             return out;
         };
+        out.opened = true;
+        // `LINK-PQ-UPGRADE` §3.6 I2: before the budget and before the router —
+        // a refused advertisement must not allocate, a foreign packet must
+        // not reach a transfer.
+        if !self.upgrade_gate_admits(context, &plain) {
+            out.quarantine_drops += 1;
+            return out;
+        }
         // Глобальный допуск — только на responder-линках (непрошеные; тот же
         // аргумент, что у `MAX_RESPONDER_LINKS`) и только для ADV, ПЕРЕД
         // `route`. Отказ говорится вслух `RESOURCE_RCL`'ом — тем же путём, что
@@ -1084,6 +1306,7 @@ impl ResourceLinkContext {
             if let Ok(adv) = ResourceAdvertisement::unpack(&plain) {
                 budget.refill(now);
                 if !budget.can_admit(adv.t as usize) {
+                    self.upgrade_gate_unadmit(&adv.h);
                     out.refused_global += 1;
                     out.sends
                         .push((min_packet::RESOURCE_RCL_CONTEXT, self.outer_seal(&adv.h)));
@@ -1099,9 +1322,32 @@ impl ResourceLinkContext {
             out.sends.push((ctx, self.outer_seal(&pl)));
         }
         if let Some((rh, data)) = r.completed {
-            out.completed_rhash_hex = Some(hex::encode(&rh));
-            out.completed_lxmf = Some(data);
+            match self.upgrade_gate.as_mut() {
+                None => {
+                    out.completed_rhash_hex = Some(hex::encode(&rh));
+                    out.completed_lxmf = Some(data);
+                }
+                // An upgrading Link delivers only the admitted upgrade
+                // message, and only at its exact length (§3.2 item 3).
+                Some(gate) => match gate.incoming.as_mut().filter(|i| i.hash == rh) {
+                    Some(admitted) => {
+                        admitted.done = true;
+                        match min_ratchet::link_upgrade::check_assembled_len(
+                            data.len(),
+                            admitted.len,
+                        ) {
+                            Ok(()) => out.upgrade_message = Some(data),
+                            Err(reject) => {
+                                tracing::debug!(%reject, "LINK-PQ-UPGRADE: assembled upgrade message dropped");
+                                out.quarantine_drops += 1;
+                            }
+                        }
+                    }
+                    None => out.quarantine_drops += 1,
+                },
+            }
         }
+        out.upgrade_rx_failed = self.upgrade_rx_lost();
         if let Some(rh) = r.delivered {
             // Один proof → один rhash: это либо tracked-outbox send, либо
             // delivery send (карты не пересекаются). Проверяем обе.
@@ -1130,7 +1376,8 @@ impl ResourceLinkContext {
         // (это insertion-property отправителя); ключ = hex(rhash) сам по
         // себе. UI создаёт placeholder при первом ResourceReceiveProgress,
         // удаляет при LxmfReceived (когда payload собрался и распарсился).
-        if let Some((rh, p)) = r.incoming_progress {
+        // An upgrade message is not user content: no receive progress for it.
+        if let Some((rh, p)) = r.incoming_progress.filter(|_| self.upgrade_gate.is_none()) {
             out.incoming_progress = Some((hex::encode(&rh), p));
         }
         out.proof_echo = r.proof_echo;
@@ -1206,6 +1453,7 @@ impl ResourceLinkContext {
         let mut out = ResourceContextTick::default();
         // S4: внешний Link-слой → XChaCha20-Poly1305 seal (REQ/cancel пакеты).
         let r = self.state.tick(now);
+        out.upgrade_rx_failed = self.upgrade_rx_lost();
         for (ctx, pl) in r.sends {
             out.sends.push((ctx, self.outer_seal(&pl)));
         }
@@ -1294,6 +1542,9 @@ pub struct ResourceContextTick {
     pub gave_up: u64,
     /// `PKT-F20`: повторы ADV (см. [`ResourceTick::readvertised`]).
     pub readvertised: u64,
+    /// `LINK-PQ-UPGRADE` (§6.2): the admitted upgrade transfer's receiver gave
+    /// up this tick: `Failed{resource_rx}`.
+    pub upgrade_rx_failed: bool,
 }
 
 #[cfg(test)]
