@@ -562,6 +562,8 @@ pub struct Metrics {
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_failed_budget_peer: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_link_closed: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_responder_key_inline: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_peer_unknown: AtomicU64,
@@ -738,6 +740,7 @@ impl Metrics {
                 .load(Ordering::Relaxed),
             link_pq_failed_budget_anon: self.link_pq_failed_budget_anon.load(Ordering::Relaxed),
             link_pq_failed_budget_peer: self.link_pq_failed_budget_peer.load(Ordering::Relaxed),
+            link_pq_failed_link_closed: self.link_pq_failed_link_closed.load(Ordering::Relaxed),
             link_pq_responder_key_inline: self.link_pq_responder_key_inline.load(Ordering::Relaxed),
             link_pq_peer_unknown: self.link_pq_peer_unknown.load(Ordering::Relaxed),
             link_pq_claim_unverifiable: self.link_pq_claim_unverifiable.load(Ordering::Relaxed),
@@ -920,6 +923,7 @@ pub struct MetricsSnapshot {
     pub link_pq_failed_degenerate_x25519: u64,
     pub link_pq_failed_budget_anon: u64,
     pub link_pq_failed_budget_peer: u64,
+    pub link_pq_failed_link_closed: u64,
     pub link_pq_responder_key_inline: u64,
     pub link_pq_peer_unknown: u64,
     pub link_pq_claim_unverifiable: u64,

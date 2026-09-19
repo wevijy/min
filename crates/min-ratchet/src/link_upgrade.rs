@@ -1210,6 +1210,11 @@ impl InitiatorAwaitDone {
     pub fn pending_base(&self) -> &[u8; SESSION_KEY_LEN_AES256] {
         &self.base
     }
+
+    /// R as M2 proved it: I1.7 saves a part A from M2 as a binding before M4.
+    pub fn peer(&self) -> &VerifiedPeer {
+        &self.peer
+    }
 }
 
 impl std::fmt::Debug for InitiatorAwaitDone {

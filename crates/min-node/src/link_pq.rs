@@ -1,9 +1,21 @@
 //! `LINK-PQ-UPGRADE`: the node's side of the post-quantum upgrade inside an
 //! established Link (`plans/link-pq-upgrade.md`). The protocol itself — codec,
 //! transcript, checks — is `min_ratchet::link_upgrade`; this module holds what
-//! the node adds around it: outcomes and their counters.
+//! the node adds around it: outcomes and their counters, and the engine state
+//! — stage crypto, pending requests, budgets — that the node glue
+//! (`node/pq_upgrade.rs`) drives.
 
-use min_ratchet::link_upgrade::UpgradeError;
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
+use std::time::{Duration, Instant};
+
+use min_identity::{Destination, ADDRESS_LEN};
+use min_ratchet::link_upgrade::{
+    ClaimVerdict, InitiatorAwaitDone, InitiatorAwaitResp, ResponderAwaitFin, ResponderKey,
+    UpgradeError, VersionSet, LINK_PQ_ANON_BUDGET_PER_WINDOW, LINK_PQ_ANON_BUDGET_WINDOW,
+    LINK_PQ_PEER_BUDGET_PER_WINDOW, LINK_PQ_PEER_BUDGET_WINDOW, LINK_PQ_UPGRADE_DEADLINE,
+};
+use min_transport::TransportAddr;
 
 /// Why an upgrade failed (§3.5, §6.2). One variant per `link_pq_failed_*`
 /// counter of §9, plus [`Self::PeerUnknown`]: I has no key of the responder
@@ -32,6 +44,10 @@ pub enum LinkPqFailure {
     BudgetAnon,
     /// R: the budget of the claimed peer is spent.
     BudgetPeer,
+    /// The Link died under the upgrade — the peer's `LINKCLOSE`, the
+    /// watchdog, or an eviction. §6.2 names no counter for it; without one
+    /// I would learn of R's refusal only at its own deadline.
+    LinkClosed,
     /// I: no key of the responder at all; no Link was attempted.
     PeerUnknown,
 }
@@ -92,4 +108,426 @@ pub enum LinkPqCounter {
     StaleDuplicate,
     /// `ANNOUNCE` or `ACK` with another `m1_len` where it decides nothing.
     M1LenConflict,
+}
+
+// ─────────────────────────────── the engine ──────────────────────────────────
+
+/// Which destination I acts for on an upgraded Link (§8). Both legs go to
+/// R's `lxmf.propagation`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqLeg {
+    /// From I's own `lxmf.propagation`, with a peer claim (§6.4).
+    Peer,
+    /// From I's `lxmf.delivery`, without a claim.
+    Client,
+}
+
+/// The `[link_pq]` config as the engine reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkPqSettings {
+    /// `accepted_versions` at R, `supported_versions` at I. Empty turns the
+    /// upgrade off.
+    pub accepted: VersionSet,
+    /// A verified claim spends the peer's own budget (§6.4).
+    pub separate_peer_budget: bool,
+}
+
+impl LinkPqSettings {
+    pub fn from_config(config: &crate::config::LinkPqConfig) -> Self {
+        Self {
+            accepted: config.versions(),
+            separate_peer_budget: config.separate_peer_budget,
+        }
+    }
+}
+
+/// A sliding-window count per key: at most `per_window` takes in any
+/// `window`. The anonymous budget is kept per previous hop and the peer
+/// budget per claimed address (§6.4), so one flooder spends only its own.
+#[derive(Debug)]
+pub struct SlidingBudget<K> {
+    per_window: u32,
+    window: Duration,
+    spent: HashMap<K, VecDeque<Instant>>,
+}
+
+/// Keys kept before the idle ones are swept. A key costs at most
+/// `per_window` instants and lives one window after its last take.
+const BUDGET_SWEEP_AT: usize = 1024;
+
+impl<K: Hash + Eq + Clone> SlidingBudget<K> {
+    pub fn new(per_window: u32, window: Duration) -> Self {
+        Self {
+            per_window,
+            window,
+            spent: HashMap::new(),
+        }
+    }
+
+    /// Take one unit for `key` at `now`; `false` when its window is full.
+    pub fn try_take(&mut self, key: &K, now: Instant) -> bool {
+        let window = self.window;
+        if self.spent.len() >= BUDGET_SWEEP_AT {
+            self.spent.retain(|_, taken| {
+                taken
+                    .back()
+                    .is_some_and(|t| now.saturating_duration_since(*t) < window)
+            });
+        }
+        let taken = self.spent.entry(key.clone()).or_default();
+        while taken
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= window)
+        {
+            taken.pop_front();
+        }
+        if taken.len() >= self.per_window as usize {
+            return false;
+        }
+        taken.push_back(now);
+        true
+    }
+}
+
+/// Which budget an M1 spends (§6.4, revision 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Budget {
+    /// No claim, an unverifiable one or a bad one: the previous hop's.
+    Anon,
+    /// A claim the proved identity of this address signed.
+    Peer([u8; ADDRESS_LEN]),
+}
+
+/// R1.2: the budget a claim leads to. `Unverifiable` and `Bad` both stay
+/// anonymous — from outside they look the same (revision 6).
+pub fn budget_of(
+    claim: Option<(ClaimVerdict, [u8; ADDRESS_LEN])>,
+    separate_peer_budget: bool,
+) -> Budget {
+    match claim {
+        Some((ClaimVerdict::Verified, addr)) if separate_peer_budget => Budget::Peer(addr),
+        _ => Budget::Anon,
+    }
+}
+
+/// What §3.2 item 2 reads about a Link when an `ANNOUNCE` arrives.
+#[derive(Clone, Copy, Debug)]
+pub struct AdmissionFacts {
+    pub responder: bool,
+    /// The Link's destination is on the upgrade list: in the first slice the
+    /// node's own `lxmf.propagation`.
+    pub upgrade_destination: bool,
+    /// `accepted_versions` is not empty.
+    pub enabled: bool,
+    /// The session was built by the classical handshake, so `TB` exists.
+    pub has_tb: bool,
+    pub classical: bool,
+    pub carried_payload: bool,
+    /// `verified_identity` is set (a `LINKIDENTIFY` was bound).
+    pub identified: bool,
+    pub resources_in_flight: bool,
+    pub m1_len: u16,
+}
+
+/// Why an `ANNOUNCE` was not admitted; for the log — the counter is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotAdmitted {
+    NotResponder,
+    NotUpgradeDestination,
+    Disabled,
+    NoTb,
+    NotClassical,
+    CarriedPayload,
+    Identified,
+    ResourcesInFlight,
+    BadM1Len,
+}
+
+/// §3.2 item 2: every condition holds, or the first one that fails.
+pub fn admission(f: &AdmissionFacts) -> Result<(), NotAdmitted> {
+    let checks = [
+        (f.responder, NotAdmitted::NotResponder),
+        (f.upgrade_destination, NotAdmitted::NotUpgradeDestination),
+        (f.enabled, NotAdmitted::Disabled),
+        (f.has_tb, NotAdmitted::NoTb),
+        (f.classical, NotAdmitted::NotClassical),
+        (!f.carried_payload, NotAdmitted::CarriedPayload),
+        (!f.identified, NotAdmitted::Identified),
+        (!f.resources_in_flight, NotAdmitted::ResourcesInFlight),
+        (
+            min_ratchet::link_upgrade::is_m1_len(f.m1_len),
+            NotAdmitted::BadM1Len,
+        ),
+    ];
+    match checks.into_iter().find(|(ok, _)| !ok) {
+        Some((_, why)) => Err(why),
+        None => Ok(()),
+    }
+}
+
+/// `max(2·rtt, floor)`: the resend period of `ANNOUNCE` and M4 (§6.2).
+pub fn resend_period(rtt: Option<f64>, floor: Duration) -> Duration {
+    let twice = rtt
+        .filter(|r| r.is_finite() && *r >= 0.0)
+        .map(|r| Duration::from_secs_f64(2.0 * r))
+        .unwrap_or_default();
+    twice.max(floor)
+}
+
+/// The crypto state of one upgrade stage. The session's `LinkSecurity`
+/// names the stage for the rest of the node; this holds what only the
+/// upgrade reads.
+pub enum Stage {
+    /// I: `ANNOUNCE` out, M1 built and held until the `ACK`.
+    AwaitAck {
+        resp: InitiatorAwaitResp,
+        last_announce: Instant,
+    },
+    /// I: M1 out.
+    AwaitResp { resp: InitiatorAwaitResp },
+    /// I: M3 out, `base'` pending.
+    AwaitDone { done: InitiatorAwaitDone },
+    /// R: `ANNOUNCE` admitted.
+    AwaitInit,
+    /// R: M2 out.
+    AwaitFin { fin: ResponderAwaitFin },
+    /// R after the switch: M4 is resent until I's first packet under
+    /// `base'` (§6.2).
+    Done {
+        version: u8,
+        resends_left: u32,
+        last_sent: Instant,
+    },
+}
+
+/// One Link's upgrade in the node's map, keyed by `link_id`.
+pub struct Flight {
+    /// I: the first `ANNOUNCE`; R: the admission. The deadline runs from it.
+    pub started: Instant,
+    /// `m1_len` fixed on this Link by the first `ANNOUNCE`.
+    pub m1_len: u16,
+    /// I: the destination upgraded to; its failure event names it. `None`
+    /// at R.
+    pub dest: Option<[u8; ADDRESS_LEN]>,
+    /// I: R's key was core-only, so M2 carries R's part A.
+    pub needs_bundle: bool,
+    /// R: the previous hop whose anonymous budget M1 spends.
+    pub neighbour: Option<TransportAddr>,
+    pub stage: Stage,
+}
+
+impl Flight {
+    /// The upgrade already switched the Link; only M4 resends are left.
+    pub fn is_done(&self) -> bool {
+        matches!(self.stage, Stage::Done { .. })
+    }
+
+    /// The failure a deadline decides at `now`, if it has run out (§6.2).
+    pub fn expired(&self, now: Instant) -> Option<LinkPqFailure> {
+        if self.is_done() || now.saturating_duration_since(self.started) < LINK_PQ_UPGRADE_DEADLINE
+        {
+            return None;
+        }
+        Some(match self.stage {
+            Stage::AwaitAck { .. } => LinkPqFailure::AnnounceUnacked,
+            _ => LinkPqFailure::Timeout,
+        })
+    }
+}
+
+/// I: a `LinkRequest` sent for an upgrade, waiting for its `LinkProof`.
+pub struct PendingPqLink {
+    pub link: crate::link_initiator::PendingLink,
+    pub key: ResponderKey,
+    /// The destination I acts for (§8).
+    pub my_dest: Destination,
+    pub claim: bool,
+    pub sent_at: Instant,
+    /// No `LinkProof` within it ⇒ `failed_timeout`.
+    pub lp_wait: Duration,
+}
+
+/// The node's upgrade state that does not live in a `LinkSession`: the
+/// initiator's pending requests, each Link's stage crypto, and R's budgets.
+/// `forget_link_satellites` clears a Link's flight (§5.3 item 6).
+pub struct LinkPqEngine {
+    pub settings: LinkPqSettings,
+    pub pending: HashMap<[u8; 16], PendingPqLink>,
+    pub flights: HashMap<[u8; 16], Flight>,
+    anon: SlidingBudget<Option<TransportAddr>>,
+    peer: SlidingBudget<[u8; ADDRESS_LEN]>,
+}
+
+impl LinkPqEngine {
+    pub fn new(settings: LinkPqSettings) -> Self {
+        Self {
+            settings,
+            pending: HashMap::new(),
+            flights: HashMap::new(),
+            anon: SlidingBudget::new(LINK_PQ_ANON_BUDGET_PER_WINDOW, LINK_PQ_ANON_BUDGET_WINDOW),
+            peer: SlidingBudget::new(LINK_PQ_PEER_BUDGET_PER_WINDOW, LINK_PQ_PEER_BUDGET_WINDOW),
+        }
+    }
+
+    /// Whether this node upgrades at all: `accepted_versions` is not empty.
+    pub fn enabled(&self) -> bool {
+        self.settings.accepted != VersionSet::EMPTY
+    }
+
+    /// Spend one M1 of `budget`; `neighbour` keys the anonymous one.
+    pub fn take_budget(
+        &mut self,
+        budget: Budget,
+        neighbour: Option<TransportAddr>,
+        now: Instant,
+    ) -> bool {
+        match budget {
+            Budget::Anon => self.anon.try_take(&neighbour, now),
+            Budget::Peer(addr) => self.peer.try_take(&addr, now),
+        }
+    }
+}
+
+impl Default for LinkPqEngine {
+    /// The engine of the default `[link_pq]` config.
+    fn default() -> Self {
+        Self::new(LinkPqSettings::from_config(
+            &crate::config::LinkPqConfig::default(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv6Addr;
+
+    fn hop(last: u16) -> Option<TransportAddr> {
+        Some(TransportAddr::Udp {
+            addr: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, last),
+            scope_id: 1,
+        })
+    }
+
+    fn engine() -> LinkPqEngine {
+        LinkPqEngine::new(LinkPqSettings {
+            accepted: min_ratchet::link_upgrade::LINK_PQ_KNOWN_VERSIONS,
+            separate_peer_budget: true,
+        })
+    }
+
+    fn admissible() -> AdmissionFacts {
+        AdmissionFacts {
+            responder: true,
+            upgrade_destination: true,
+            enabled: true,
+            has_tb: true,
+            classical: true,
+            carried_payload: false,
+            identified: false,
+            resources_in_flight: false,
+            m1_len: min_ratchet::link_upgrade::M1_LEN as u16,
+        }
+    }
+
+    /// §3.2 item 2, one condition at a time; the control admits.
+    #[test]
+    fn admission_needs_every_condition() {
+        assert_eq!(admission(&admissible()), Ok(()));
+        let with_claim = AdmissionFacts {
+            m1_len: min_ratchet::link_upgrade::M1_WITH_CLAIM_LEN as u16,
+            ..admissible()
+        };
+        assert_eq!(admission(&with_claim), Ok(()));
+        let cases: [(fn(&mut AdmissionFacts), NotAdmitted); 9] = [
+            (|f| f.responder = false, NotAdmitted::NotResponder),
+            (
+                |f| f.upgrade_destination = false,
+                NotAdmitted::NotUpgradeDestination,
+            ),
+            (|f| f.enabled = false, NotAdmitted::Disabled),
+            (|f| f.has_tb = false, NotAdmitted::NoTb),
+            (|f| f.classical = false, NotAdmitted::NotClassical),
+            (|f| f.carried_payload = true, NotAdmitted::CarriedPayload),
+            (|f| f.identified = true, NotAdmitted::Identified),
+            // Counterfactual 2 of the notes: without this condition an
+            // ANNOUNCE is admitted over a transfer in flight.
+            (
+                |f| f.resources_in_flight = true,
+                NotAdmitted::ResourcesInFlight,
+            ),
+            (|f| f.m1_len = 1605, NotAdmitted::BadM1Len),
+        ];
+        for (spoil, why) in cases {
+            let mut f = admissible();
+            spoil(&mut f);
+            assert_eq!(admission(&f), Err(why));
+        }
+    }
+
+    /// §6.4 and decision Q1: the anonymous budget is per previous hop.
+    /// A flooding neighbour spends its own window; another hop still gets
+    /// all of its own. Counterfactual 6 (one node-wide budget) turns the
+    /// second hop's first take red.
+    #[test]
+    fn anonymous_budget_is_kept_per_neighbour() {
+        let mut engine = engine();
+        let now = Instant::now();
+        for _ in 0..LINK_PQ_ANON_BUDGET_PER_WINDOW {
+            assert!(engine.take_budget(Budget::Anon, hop(1), now));
+        }
+        assert!(!engine.take_budget(Budget::Anon, hop(1), now));
+        for _ in 0..LINK_PQ_ANON_BUDGET_PER_WINDOW {
+            assert!(engine.take_budget(Budget::Anon, hop(2), now));
+        }
+        // The window slides: a full window later hop 1 has its budget back.
+        let later = now + LINK_PQ_ANON_BUDGET_WINDOW;
+        assert!(engine.take_budget(Budget::Anon, hop(1), later));
+    }
+
+    /// The peer budget is its own axis: a spent anonymous window of the same
+    /// hop does not touch it.
+    #[test]
+    fn peer_budget_is_separate_from_the_anonymous_one() {
+        let mut engine = engine();
+        let now = Instant::now();
+        while engine.take_budget(Budget::Anon, hop(1), now) {}
+        let p = [0x50; ADDRESS_LEN];
+        for _ in 0..LINK_PQ_PEER_BUDGET_PER_WINDOW {
+            assert!(engine.take_budget(Budget::Peer(p), hop(1), now));
+        }
+        assert!(!engine.take_budget(Budget::Peer(p), hop(1), now));
+        assert!(engine.take_budget(Budget::Peer([0x51; ADDRESS_LEN]), hop(1), now));
+    }
+
+    /// Revision 6: a bad claim is anonymous, like an unverifiable one; only a
+    /// verified claim reaches the peer budget, and only when it is kept
+    /// separately.
+    #[test]
+    fn only_a_verified_claim_spends_the_peer_budget() {
+        let p = [0x50; ADDRESS_LEN];
+        assert_eq!(budget_of(None, true), Budget::Anon);
+        assert_eq!(
+            budget_of(Some((ClaimVerdict::Unverifiable, p)), true),
+            Budget::Anon
+        );
+        assert_eq!(budget_of(Some((ClaimVerdict::Bad, p)), true), Budget::Anon);
+        assert_eq!(
+            budget_of(Some((ClaimVerdict::Verified, p)), true),
+            Budget::Peer(p)
+        );
+        assert_eq!(
+            budget_of(Some((ClaimVerdict::Verified, p)), false),
+            Budget::Anon
+        );
+    }
+
+    #[test]
+    fn resend_period_is_twice_the_rtt_with_a_floor() {
+        let floor = Duration::from_secs(1);
+        assert_eq!(resend_period(None, floor), floor);
+        assert_eq!(resend_period(Some(0.1), floor), floor);
+        assert_eq!(resend_period(Some(2.0), floor), Duration::from_secs(4));
+        assert_eq!(resend_period(Some(f64::NAN), floor), floor);
+    }
 }

@@ -163,6 +163,12 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
             stale += 1;
             continue;
         }
+        // `LINK-PQ-UPGRADE` §6.4 item 6: a peer identity kept after M3 without
+        // any path. Seeding it would invent a direct neighbour; the identity is
+        // still read from disk by `bound_identity`.
+        if kd.hops == crate::pq_bundle_session::NO_PATH_HOPS {
+            continue;
+        }
         // ANNOUNCE-A2: identity_pub персистится в двух видах — hybrid (2016B,
         // S8c bound: hash() = адрес) и core-only (64B, PQ-бандл ещё не
         // получен). Второй вид тоже поднимаем: путь к пиру не должен зависеть

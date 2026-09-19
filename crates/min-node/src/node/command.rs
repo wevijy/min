@@ -68,11 +68,29 @@ pub(super) async fn on_command<T: Transport>(
     identity_name: &str,
     me: &Arc<PrivateIdentity>,
     my_lxmf_dest: &Destination,
+    my_propagation_dest: &Option<Destination>,
     pathfinder_cfg: &PathfinderConfig,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // `LINK-PQ-UPGRADE`: the initiator's entry (§9 boundary). It needs the
+    // node's propagation destination and the upgrade engine, which
+    // `handle_command` does not see.
+    if let NodeCommand::OpenPqLink { dest_hash, leg } = command {
+        super::pq_upgrade::open_pq_link(
+            dest_hash,
+            leg,
+            clock,
+            my_lxmf_dest,
+            my_propagation_dest,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+        return;
+    }
     // FT-net4 bug-2/7 (M3): тоггл живёт как loop-local
     // (мутируется только здесь, читается на receive-path) —
     // перехватываем до dispatch, не протягивая &mut через
@@ -2671,6 +2689,12 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::SyncPropagation => {
             warn!("SyncPropagation дошла до handle_command — перехват в node_loop потерян");
         }
+        // `LINK-PQ-UPGRADE`: intercepted in `on_command` (it needs the
+        // propagation destination and the upgrade engine); reaching here means
+        // that intercept was lost.
+        NodeCommand::OpenPqLink { .. } => {
+            warn!("OpenPqLink reached handle_command — the on_command intercept is lost");
+        }
     }
 }
 
@@ -3342,6 +3366,7 @@ mod role_change_fanout_retry_tests {
             announce_app_data: Vec::new(),
             delivery_kick: false,
             node_path_requested: false,
+            link_pq: Default::default(),
         };
 
         handle_command(

@@ -28,6 +28,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         &state.pending_delivery_links,
         &state.pending_sync_links,
         &state.bundle_pulls,
+        &state.link_pq.pending,
     ) {
         if let Some(sink) = events_tx.as_ref() {
             sink.note_link_proof_verify_rejected();
@@ -35,6 +36,11 @@ pub(super) async fn on_link_proof<T: Transport>(
         tracing::debug!(?from,
                                     link_id = %hex::encode(lp.link_id),
                                     "LP не сошёлся с pending-записью — игнор, запись сохранена");
+    // `LINK-PQ-UPGRADE`: a Link opened to be upgraded; it is in quarantine
+    // from its LP (§3.6 I2).
+    } else if let Some(pending) = state.link_pq.pending.remove(&lp.link_id) {
+        super::pq_upgrade::on_link_proof(pending, &lp, clock, me, transport, events_tx, state)
+            .await;
     // A-S4c2: ratchet-Link LP — отдельная map от
     // state.pending_links (post-LP-action разный).
     } else if let Some(prl) = state.pending_ratchet_links.remove(&lp.link_id) {

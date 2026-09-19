@@ -758,6 +758,16 @@ pub enum NodeCommand {
         responder_pub64: [u8; 64],
         responder_mldsa_pub: Option<Box<[u8; min_identity::ML_DSA_65_PUB_LEN]>>,
     },
+    /// `LINK-PQ-UPGRADE` §9: raise a classical Link to the `lxmf.propagation`
+    /// destination `dest_hash` and upgrade it in place. The outcome is
+    /// `LinkPqUpgraded` (with `LinkEstablished`) or `LinkPqUpgradeFailed`;
+    /// what the Link then carries is the caller's (commit 3). `leg` names the
+    /// destination this node acts for, and with it whether M1 carries a peer
+    /// claim.
+    OpenPqLink {
+        dest_hash: [u8; ADDRESS_LEN],
+        leg: crate::link_pq::PqLeg,
+    },
     /// ANNOUNCE-A3b: подтянуть PQ-бандл пира — поднять классический Link к
     /// `dest_hash`, запросить бандл и, если он сойдётся с адресом, привязать
     /// PQ-ключи к записи о пире (`min_node::pq_bundle_session`).

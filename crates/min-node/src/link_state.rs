@@ -490,6 +490,43 @@ impl LinkRegistry {
         self.sessions.get(link_id).map(|s| &s.pq.security)
     }
 
+    /// `LINK-PQ-UPGRADE` §3.6: the Link is in quarantine at `stage`. Refused on
+    /// an upgraded Link (I1: one upgrade per Link); `false` also for an
+    /// unknown one.
+    pub fn set_upgrading(&mut self, link_id: &[u8; 16], stage: UpgradeStage) -> bool {
+        let Some(s) = self.sessions.get_mut(link_id) else {
+            return false;
+        };
+        if matches!(s.pq.security, LinkSecurity::Upgraded(_)) {
+            return false;
+        }
+        s.pq.security = LinkSecurity::Upgrading(stage);
+        true
+    }
+
+    /// `LINK-PQ-UPGRADE` §5.3 item 2, the registry's half of the switch: the
+    /// key becomes `base'`, `verified_identity` the PQ-proved core (§5.4),
+    /// and the state `Upgraded`. The old key is zeroized as its `Zeroizing`
+    /// is dropped. `false` if the Link is gone or not upgrading.
+    pub fn upgrade(
+        &mut self,
+        link_id: &[u8; 16],
+        base: &[u8; 64],
+        peer: min_ratchet::link_upgrade::VerifiedPeer,
+    ) -> bool {
+        let Some(s) = self.sessions.get_mut(link_id) else {
+            return false;
+        };
+        if !matches!(s.pq.security, LinkSecurity::Upgrading(_)) {
+            return false;
+        }
+        s.derived_key = Zeroizing::new(*base);
+        s.verified_identity = Some(peer.identity.to_bytes());
+        s.pq.classic_peer_core = false;
+        s.pq.security = LinkSecurity::Upgraded(Box::new(peer));
+        true
+    }
+
     /// `LINK-PQ-UPGRADE` §3.2 item 2: payload arrived on this Link.
     pub fn note_payload(&mut self, link_id: &[u8; 16]) {
         if let Some(s) = self.sessions.get_mut(link_id) {

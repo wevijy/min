@@ -497,6 +497,7 @@ impl EventSink {
             C::Failed(F::DegenerateX25519) => &m.link_pq_failed_degenerate_x25519,
             C::Failed(F::BudgetAnon) => &m.link_pq_failed_budget_anon,
             C::Failed(F::BudgetPeer) => &m.link_pq_failed_budget_peer,
+            C::Failed(F::LinkClosed) => &m.link_pq_failed_link_closed,
             C::Failed(F::PeerUnknown) => &m.link_pq_peer_unknown,
             C::ResponderKeyInline => &m.link_pq_responder_key_inline,
             C::ClaimUnverifiable => &m.link_pq_claim_unverifiable,

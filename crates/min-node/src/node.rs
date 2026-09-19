@@ -54,6 +54,7 @@ mod event_sink;
 mod metrics;
 #[cfg(test)]
 mod pn_card_guard;
+mod pq_upgrade;
 mod recv;
 mod recv_announce;
 mod recv_data;
@@ -3428,10 +3429,14 @@ fn lp_matches_pending_handshake(
     pending_delivery_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
     pending_sync_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink>,
     bundle_pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    pending_pq_links: &HashMap<[u8; min_packet::LINK_ID_LEN], crate::link_pq::PendingPqLink>,
 ) -> bool {
     let verifies = |pending: &crate::link_initiator::PendingLink| {
         crate::link_initiator::complete_initiated_link(pending, lp).is_some()
     };
+    if let Some(pq) = pending_pq_links.get(&lp.link_id) {
+        return verifies(&pq.link);
+    }
     if let Some(prl) = pending_ratchet_links.get(&lp.link_id) {
         return verifies(&prl.pending);
     }
@@ -3508,6 +3513,8 @@ struct NodeLoopState {
     /// The start-of-session path request to our propagation node was sent
     /// (`recv_announce::request_node_path_at_start`).
     node_path_requested: bool,
+    /// `LINK-PQ-UPGRADE`: pending requests, stage crypto and R's budgets.
+    link_pq: crate::link_pq::LinkPqEngine,
 }
 
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
@@ -4142,6 +4149,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         announce_app_data,
         delivery_kick,
         node_path_requested: false,
+        link_pq: crate::link_pq::LinkPqEngine::new(crate::link_pq::LinkPqSettings::from_config(
+            &config.link_pq,
+        )),
     };
 
     drain_awaiting_transport_at_startup(
@@ -4204,6 +4214,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     &identity_name,
                     &me,
                     &my_lxmf_dest,
+                    &my_propagation_dest,
                     &pathfinder_cfg,
                     &transport,
                     &events_tx,
@@ -4444,9 +4455,24 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         IncomingPacket::Data(data) => {
                             tracing::debug!(?from, "data from peer");
                             if let Some(link_id) = data.target.as_link().copied() {
+                                // `LINK-PQ-UPGRADE`: the quarantine and the
+                                // upgrade's own `0x13` come before every
+                                // other dispatch (§3.6 I2).
+                                if pq_upgrade::intercept(
+                                    &data,
+                                    link_id,
+                                    clock,
+                                    &transport,
+                                    &events_tx,
+                                    &my_propagation_dest,
+                                    &mut state,
+                                )
+                                .await
+                                {
+                                    // Consumed by the upgrade.
                                 // A-S4c2: RATCHET-контекст peek ДО Resource
                                 // (новый dedicated 0x10 — не пересекается).
-                                if is_ratchet_context(data.context) {
+                                } else if is_ratchet_context(data.context) {
                                     on_ratchet_data(
                                         data, link_id, clock, &me, &transport, &events_tx,
                                         &mut state,
@@ -4461,6 +4487,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         clock,
                                         &config,
                                         &me,
+                                        &my_propagation_dest,
+                                        &peer_table,
                                         &legacy_offline_dk,
                                         &own_prekeys,
                                         &propagation_gate,
@@ -4670,11 +4698,25 @@ fn forget_link_satellites(
     sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
     tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
     ratchet_registry: &mut RatchetRegistry,
+    link_pq: &mut crate::link_pq::LinkPqEngine,
     store: &min_store::Store,
     events_tx: &Option<EventSink>,
     reason: &str,
 ) {
     bundle_served.retain(|(l, _)| l != link_id);
+    // `LINK-PQ-UPGRADE` §5.3 item 6: the stage crypto of an upgrade lives in
+    // the engine's map, a satellite like the others. A Link that dies
+    // mid-upgrade fails it; after the switch only M4 resends were left.
+    if let Some(flight) = link_pq.flights.remove(link_id) {
+        if !flight.is_done() {
+            pq_upgrade::report_failure(
+                events_tx,
+                flight.dest,
+                Some(*link_id),
+                crate::link_pq::LinkPqFailure::LinkClosed,
+            );
+        }
+    }
     // `PKT-F10b-UPLOAD-REJECT-SILENT`: привязка «на этом Link'е летит заливка»
     // — пятый спутник того же класса. По мёртвому Link'у отказ уже не придёт,
     // а собственного срока жизни у карты нет. Заведена волной E отдельно от
@@ -8296,9 +8338,14 @@ async fn send_sync_request<T: Transport>(
 /// получит [`SyncStatus::NotFound`] и должен сначала анонсироваться. Обратной
 /// достижимости это не требует — визитка идёт от клиента наружу, в ту же
 /// сторону, что и его Link.
+///
+/// `LINK-PQ-UPGRADE` §5.4: on an upgraded Link `verified_peer_address` is the
+/// address the upgrade proved, and the mailbox is checked against it rather
+/// than against a visiting card.
 fn authorize_sync_dest(
     claimed: [u8; ADDRESS_LEN],
     verified_identity: Option<[u8; 64]>,
+    verified_peer_address: Option<[u8; ADDRESS_LEN]>,
     path_table: &PathTable,
     store: &min_store::Store,
     gate: &crate::propagation::PropagationGate,
@@ -8312,6 +8359,13 @@ fn authorize_sync_dest(
     // отдельная причина от «этот адрес не ваш», лечится списком, не анонсом.
     if !gate.admits_sync(verified_identity) {
         return SyncStatus::NoAccess;
+    }
+    if let Some(proved) = verified_peer_address {
+        return if claimed == proved {
+            SyncStatus::Ok
+        } else {
+            SyncStatus::NoAccess
+        };
     }
     let known: Option<[u8; 64]> = path_table
         .get(&claimed)
@@ -8373,6 +8427,7 @@ async fn serve_sync_request<T: Transport>(
     // Личность нужна раньше разбора: неразбираемый payload — тоже отказ, и
     // счётчик обязан увидеть его наравне с остальными.
     let vi = link_registry.verified_identity(&link_id);
+    let peer_address = link_registry.verified_peer(&link_id).map(|p| p.address);
 
     let respond = |resp: SyncResponse| {
         crate::link_state::build_response_packet(link_id, &dk, dir, request_id, Some(resp.encode()))
@@ -8407,7 +8462,7 @@ async fn serve_sync_request<T: Transport>(
         return;
     }
 
-    let auth = authorize_sync_dest(parsed.dest_hash, vi, path_table, store, gate);
+    let auth = authorize_sync_dest(parsed.dest_hash, vi, peer_address, path_table, store, gate);
     if auth != SyncStatus::Ok {
         warn!(
             link_id = %hex::encode(link_id),

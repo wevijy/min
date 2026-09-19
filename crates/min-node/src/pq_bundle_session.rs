@@ -602,6 +602,62 @@ pub fn bind_verified_part_a(
     Ok(bound)
 }
 
+/// `hops` of a `known_destinations` row that carries an identity and no path.
+/// Warm start (`handlers::warm_up_path_table`) seeds no route from such a row;
+/// a peer's announce rewrites the path fields as it does for any row.
+pub const NO_PATH_HOPS: u8 = u8::MAX;
+
+/// `LINK-PQ-UPGRADE` §6.4 item 6: after M3, keep the hybrid identity the
+/// upgrade proved for `dest`, the address M3 recomputed and the claim named.
+///
+/// Modelled on [`bind_verified_part_a`], with two differences the design names:
+/// - the identity proves its own address, so there is no check against a
+///   stored core — that check would refuse exactly the first contact;
+/// - with neither a row nor a RAM entry the row is written with
+///   [`NO_PATH_HOPS`], so that no false direct-neighbour path is seeded from
+///   it (revision 5).
+///
+/// `next_hop`, `hops` and the prekey carry over from the row or the RAM entry
+/// (`INSERT OR REPLACE` would erase them); `last_seen_ms` is now. A RAM entry
+/// gets the same identity, replacing a forged core-only one.
+pub fn bind_proved_identity(
+    dest: [u8; ADDRESS_LEN],
+    identity: &PublicIdentity,
+    path_table: &mut PathTable,
+    store: &min_store::Store,
+    now_ms: i64,
+) -> Result<(), BundleBindError> {
+    let row = store
+        .known_dest_get(dest)
+        .map_err(|e| BundleBindError::Store(e.to_string()))?;
+    let path_entry = path_table.get(&dest).cloned();
+    let (next_hop, hops) = match (&row, &path_entry) {
+        (Some(r), _) => (r.next_hop, r.hops),
+        (None, Some(e)) => (e.transport_id, e.hops),
+        (None, None) => (None, NO_PATH_HOPS),
+    };
+    store
+        .known_dest_upsert(&min_store::known_dest::KnownDest {
+            dest_hash: dest,
+            identity_pub: identity.stored_bytes(),
+            next_hop,
+            hops,
+            last_seen_ms: now_ms,
+            prekey: row.as_ref().and_then(|r| r.prekey.clone()),
+        })
+        .map_err(|e| BundleBindError::Store(e.to_string()))?;
+    if let Some(entry) = path_entry {
+        path_table.seed(
+            dest,
+            PathEntry {
+                public_identity: identity.clone(),
+                ..entry
+            },
+        );
+    }
+    Ok(())
+}
+
 /// Проверить часть Б и положить офлайновый пре-ключ.
 ///
 /// Требует уже привязанной личности (часть А): подпись коммитит к ML-DSA-ключу,

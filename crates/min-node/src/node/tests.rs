@@ -142,6 +142,7 @@ mod queue1_blocked_send_drops {
             announce_app_data: Vec::new(),
             delivery_kick: false,
             node_path_requested: false,
+            link_pq: Default::default(),
         }
     }
 
@@ -704,6 +705,7 @@ mod node_helper_tests {
             announce_app_data: Vec::new(),
             delivery_kick: false,
             node_path_requested: false,
+            link_pq: Default::default(),
         }
     }
 
@@ -2185,7 +2187,7 @@ mod node_helper_tests {
 
         // (1) Не назвался — отказ раньше всех прочих проверок.
         assert_eq!(
-            authorize_sync_dest(bob_dest, None, &path_table, &store, &open),
+            authorize_sync_dest(bob_dest, None, None, &path_table, &store, &open),
             SyncStatus::NoIdentity
         );
         // (2) Назвался, но связки «адрес ↔ ключи» узел не знает: визитки не
@@ -2194,6 +2196,7 @@ mod node_helper_tests {
             authorize_sync_dest(
                 bob_dest,
                 Some(bob.public_bytes()),
+                None,
                 &path_table,
                 &store,
                 &open
@@ -2217,6 +2220,7 @@ mod node_helper_tests {
             authorize_sync_dest(
                 bob_dest,
                 Some(bob.public_bytes()),
+                None,
                 &path_table,
                 &store,
                 &open
@@ -2228,6 +2232,7 @@ mod node_helper_tests {
             authorize_sync_dest(
                 bob_dest,
                 Some(stranger.public_bytes()),
+                None,
                 &path_table,
                 &store,
                 &open
@@ -2254,6 +2259,7 @@ mod node_helper_tests {
             authorize_sync_dest(
                 bob_dest,
                 Some(bob.public_bytes()),
+                None,
                 &path_table,
                 &store,
                 &private
@@ -2266,12 +2272,88 @@ mod node_helper_tests {
             authorize_sync_dest(
                 bob_dest,
                 Some(stranger.public_bytes()),
+                None,
                 &path_table,
                 &store,
                 &private
             ),
             SyncStatus::NoAccess,
             "приватная нода не пускает того, кого нет в allowed_uploaders"
+        );
+    }
+
+    /// `LINK-PQ-UPGRADE` §5.4: on an upgraded Link the mailbox is the address
+    /// the upgrade proved. The node needs no visiting card for it, and a
+    /// card cannot widen it: another address is refused even when its card's
+    /// core is the proved one. The admission list still applies first.
+    #[test]
+    fn upgraded_link_takes_only_the_proved_mailbox() {
+        use super::authorize_sync_dest;
+        use crate::config::{PropagationAdmission, PropagationConfig};
+        use crate::propagation::PropagationGate;
+        use crate::propagation_sync::SyncStatus;
+        use min_identity::{Destination, PrivateIdentity, PublicIdentity};
+        use min_path::PathTable;
+        use min_store::known_dest::KnownDest;
+
+        let bob = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let other_dest = Destination::single_input(&bob.public(), "lxmf", &["other"])
+            .unwrap()
+            .hash;
+        let path_table = PathTable::new();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let open = PropagationGate::from_config(&PropagationConfig::default());
+        let core = Some(bob.public_bytes());
+
+        // No card at all: the proved address is enough.
+        assert_eq!(
+            authorize_sync_dest(bob_dest, core, Some(bob_dest), &path_table, &store, &open),
+            SyncStatus::Ok
+        );
+        // A card for another address with the same core: still refused — the
+        // Link proved `bob_dest`, not whatever a card binds to the core.
+        store
+            .known_dest_upsert(&KnownDest {
+                dest_hash: other_dest,
+                identity_pub: bob.public().to_bytes().to_vec(),
+                next_hop: None,
+                hops: 1,
+                last_seen_ms: 1_000,
+                prekey: None,
+            })
+            .unwrap();
+        assert_eq!(
+            authorize_sync_dest(other_dest, core, Some(bob_dest), &path_table, &store, &open),
+            SyncStatus::NoAccess
+        );
+        // Control: the same card on a classical Link is accepted.
+        assert_eq!(
+            authorize_sync_dest(other_dest, core, None, &path_table, &store, &open),
+            SyncStatus::Ok
+        );
+        // The admission list is checked before the proved address.
+        let private = PropagationGate::from_config(&PropagationConfig {
+            admission: PropagationAdmission::AllowList,
+            allowed_uploaders: vec![hex::encode(
+                PublicIdentity::from_bytes(&PrivateIdentity::generate().public_bytes())
+                    .unwrap()
+                    .hash(),
+            )],
+            ..PropagationConfig::default()
+        });
+        assert_eq!(
+            authorize_sync_dest(
+                bob_dest,
+                core,
+                Some(bob_dest),
+                &path_table,
+                &store,
+                &private
+            ),
+            SyncStatus::NoAccess
         );
     }
 
@@ -4034,6 +4116,7 @@ mod delivery_tick_establish_tests {
             announce_app_data: Vec::new(),
             delivery_kick: false,
             node_path_requested: false,
+            link_pq: Default::default(),
         }
     }
 
@@ -4375,6 +4458,7 @@ mod prekey_rotation_tick_tests {
             announce_app_data: Vec::new(),
             delivery_kick: false,
             node_path_requested: false,
+            link_pq: Default::default(),
         }
     }
 
@@ -4671,6 +4755,7 @@ mod queue_rebuild_refuses_multi_file {
             announce_app_data: Vec::new(),
             delivery_kick: false,
             node_path_requested: false,
+            link_pq: Default::default(),
         }
     }
 

@@ -86,6 +86,7 @@ pub(super) async fn on_link_data<T: Transport>(
             &mut state.sync_links,
             &mut state.tracked_uploads,
             &mut state.ratchet_registry,
+            &mut state.link_pq,
             &state.store,
             events_tx,
             "peer LINKCLOSE",
