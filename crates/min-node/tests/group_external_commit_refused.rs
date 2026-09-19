@@ -74,6 +74,7 @@ fn apply(member: &mut Node, commit: &[u8], sender: &Node) -> Option<HandleCommit
             commit,
             &sender.dest,
             &sender.id.public().hash(),
+            &sender.id.public().sign_pub_bytes(),
             &mut member.store,
         )
         .expect("apply_commit_for_group does not fail")

@@ -39,7 +39,7 @@
 //!
 //! Run: `cargo test -p min-node --test group_role_cert`.
 
-use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
 use min_node::group_session::{
     GroupRegistry, GroupRegistryError, HandleCommitOut, HandleKpRespOut, RoleChangeReject,
     MAX_LWW_TABLE_ENTRIES,
@@ -93,6 +93,8 @@ impl Node {
 struct Actor {
     dest: [u8; ADDRESS_LEN],
     identity: [u8; ADDRESS_LEN],
+    /// The announce-verified Ed25519 key the sender signs the packet with.
+    sign_pub: [u8; ED25519_PUB_LEN],
 }
 
 impl Node {
@@ -100,6 +102,7 @@ impl Node {
         Actor {
             dest: self.dest,
             identity: self.id.public().hash(),
+            sign_pub: self.id.public().sign_pub_bytes(),
         }
     }
 }
@@ -170,6 +173,7 @@ fn apply(member: &mut Node, commit: &[u8], actor: Actor) -> Option<HandleCommitO
             commit,
             &actor.dest,
             &actor.identity,
+            &actor.sign_pub,
             &mut member.store,
         )
         .expect("apply_commit_for_group does not fail")

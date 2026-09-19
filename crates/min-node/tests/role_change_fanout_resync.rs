@@ -31,7 +31,7 @@
 //!
 //! Прогон: `cargo test -p min-node --test role_change_fanout_resync`.
 
-use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
 use min_node::group_session::GroupRegistry;
 use min_node::roles::Role;
 
@@ -60,6 +60,7 @@ struct Scene {
     alice_dest: [u8; ADDRESS_LEN],
     bob_dest: [u8; ADDRESS_LEN],
     bob_identity: [u8; ADDRESS_LEN],
+    bob_sign_pub: [u8; ED25519_PUB_LEN],
     gid: Vec<u8>,
     alice_reg: GroupRegistry,
     alice_store: min_store::Store,
@@ -105,6 +106,7 @@ fn owner_adds(
             &out.commit_bytes,
             &alice_dest,
             &alice.public().hash(),
+            &alice.public().sign_pub_bytes(),
             store,
         )
         .expect("member applies the owner's add")
@@ -229,6 +231,7 @@ fn build_scene() -> Scene {
             &remove_dave.commit_bytes,
             &bob_dest,
             &bob.public().hash(),
+            &bob.public().sign_pub_bytes(),
             &mut alice_store,
         )
         .expect("alice applies")
@@ -243,6 +246,7 @@ fn build_scene() -> Scene {
         alice,
         alice_dest,
         bob_identity: bob.public().hash(),
+        bob_sign_pub: bob.public().sign_pub_bytes(),
         bob_dest,
         gid,
         alice_reg,
@@ -299,6 +303,7 @@ fn a_member_who_missed_the_promotion_catches_up_once_the_role_arrives() {
             &s.bob_commit,
             &s.bob_dest,
             &s.bob_identity,
+            &s.bob_sign_pub,
             &mut s.carol_store,
         )
         .expect("вызов не падает — отказ тихий");
@@ -351,6 +356,7 @@ fn a_member_who_missed_the_promotion_catches_up_once_the_role_arrives() {
             &owner_commit,
             &s.alice_dest,
             &s.alice.public().hash(),
+            &s.alice.public().sign_pub_bytes(),
             &mut s.carol_store,
         )
         .expect("вызов не падает");
@@ -396,6 +402,7 @@ fn deferral_alone_does_not_authorize_the_unknown_admin() {
             &s.bob_commit,
             &s.bob_dest,
             &s.bob_identity,
+            &s.bob_sign_pub,
             &mut s.carol_store,
         )
         .expect("вызов не падает");
@@ -413,6 +420,7 @@ fn deferral_alone_does_not_authorize_the_unknown_admin() {
             &owner_commit,
             &s.alice_dest,
             &s.alice.public().hash(),
+            &s.alice.public().sign_pub_bytes(),
             &mut s.carol_store,
         )
         .expect("вызов не падает");
@@ -462,6 +470,7 @@ fn a_late_role_no_longer_authorizes_an_uncertified_add() {
                 commit,
                 &s.bob_dest,
                 &s.bob_identity,
+                &s.bob_sign_pub,
                 &mut s.carol_store,
             )
             .expect("the call does not fail");
@@ -487,6 +496,7 @@ fn a_late_role_no_longer_authorizes_an_uncertified_add() {
             &forced_add,
             &s.bob_dest,
             &s.bob_identity,
+            &s.bob_sign_pub,
             &mut s.carol_store,
         )
         .expect("the call does not fail");

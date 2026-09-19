@@ -166,6 +166,7 @@ fn replayed_welcome_does_not_roll_the_group_back() {
             &out.commit_bytes,
             &alice_dest,
             &alice_dest,
+            &alice.public().sign_pub_bytes(),
             &mut bob_store,
         )
         .expect("Боб применяет commit");

@@ -78,6 +78,7 @@ fn the_certificate_tells_a_legitimate_admin_from_a_forging_member() {
             &add_carol.commit_bytes,
             &alice_dest,
             &alice.public().hash(),
+            &alice.public().sign_pub_bytes(),
             &mut bob_store,
         )
         .expect("bob applies add-carol")
@@ -143,6 +144,7 @@ fn the_certificate_tells_a_legitimate_admin_from_a_forging_member() {
             &add_dave.commit_bytes,
             &bob_dest,
             &bob.public().hash(),
+            &bob.public().sign_pub_bytes(),
             &mut carol_store,
         )
         .expect("the call does not fail");
@@ -164,6 +166,7 @@ fn the_certificate_tells_a_legitimate_admin_from_a_forging_member() {
             &forged.commit,
             &carol_dest,
             &carol.public().hash(),
+            &carol.public().sign_pub_bytes(),
             &mut bob_store,
         )
         .expect("the call does not fail");

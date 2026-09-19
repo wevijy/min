@@ -689,6 +689,7 @@ async fn owner_pin_does_not_drift_after_creator_removal() {
             &out_c.commit_bytes,
             &alice_dest,
             &alice_dest,
+            &alice.id.public().sign_pub_bytes(),
             &mut bob.store,
         )
         .unwrap()
