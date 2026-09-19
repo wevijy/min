@@ -246,14 +246,23 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
         Err(e) => warn!(error = %e, "proof_gc failed"),
     }
     if config.propagation.enabled {
-        // LXMF MESSAGE_EXPIRY = 30 дней.
-        const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+        use crate::propagation::{PROP_TTL_MS, SEEN_TTL_MS};
+        // LXMF MESSAGE_EXPIRY = 30 дней. The expired ids go to the seen
+        // table inside the same call (`PROP-SEEN-TABLE`).
         match state.store.propagation_gc(now, PROP_TTL_MS) {
             Ok(n) if n > 0 => {
                 tracing::debug!(removed = n, "propagation_queue GC")
             }
             Ok(_) => {}
             Err(e) => warn!(error = %e, "propagation_gc failed"),
+        }
+        // `PROP-SEEN-TABLE`: the seen table's own GC, same tick.
+        match state.store.propagation_seen_gc(now, SEEN_TTL_MS) {
+            Ok(n) if n > 0 => {
+                tracing::debug!(removed = n, "propagation_seen GC")
+            }
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "propagation_seen_gc failed"),
         }
         // `PROP-NODE-STATS-ABSENT`: у оператора ноды не было ни
         // одного способа ответить «сколько лежит». Снимок идёт тем

@@ -663,6 +663,24 @@ impl PropagationThrottle {
     }
 }
 
+/// Lifetime of a queued envelope, counted from local receipt: LXMF
+/// `MESSAGE_EXPIRY`, 30 days. The TTL-GC of the queue uses it.
+pub const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// `PROP-SEEN-TABLE`: how long the node remembers an envelope that left its
+/// queue (delivered or expired). 60 days, `2 × PROP_TTL_MS` — decision
+/// 2026-09-19 (F5 of `plans/prop-peer-sync.md`).
+///
+/// Why not shorter than twice the queue TTL: a queue row's age counts from
+/// LOCAL receipt and restarts on every hop (the envelope carries no creation
+/// time), so a copy can circulate longer than one queue lifetime, and a seen
+/// window shorter than that lets an old copy come back as new mail (risk R6).
+pub const SEEN_TTL_MS: i64 = 2 * PROP_TTL_MS;
+const _: () = assert!(
+    SEEN_TTL_MS >= 2 * PROP_TTL_MS,
+    "the seen table must outlive two queue lifetimes (plans/prop-peer-sync.md R6)"
+);
+
 /// C-S2 SEC-3: сохранить propagation envelope в очередь opaque (без decrypt'а).
 /// `tid` детерминирован = первые 16B SHA-256(envelope) → дубликаты
 /// (captured-replay) дедупятся на propagation-уровне.
@@ -723,6 +741,23 @@ pub fn ingest_propagation_envelope(
         // Спросить не смогли — не выдаём догадку за факт: идём общим путём,
         // где ту же строку поймает `INSERT OR IGNORE`.
         Err(e) => tracing::warn!(error = %e, "propagation_contains до оплаты сорвался"),
+    }
+    // `PROP-SEEN-TABLE`: the same envelope that already left the queue by the
+    // end of its life (delivered, or expired) is an echo, not new mail — the
+    // live queue alone forgot it the moment the row was deleted. Same place
+    // as the queue check: before the stamp, for the same reason.
+    //
+    // A failed lookup is NOT waved through: unlike the queue there is no
+    // `INSERT OR IGNORE` behind it to catch the repeat, and storing a
+    // delivered envelope again delivers it twice. Silence (`NodeFault`) reads
+    // as "retry" to the uploader.
+    match store.propagation_seen_contains(&tid) {
+        Ok(true) => return IngestOutcome::Duplicate,
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "propagation_seen_contains failed before the stamp");
+            return IngestOutcome::NodeFault;
+        }
     }
 
     // Оплата требуется, только если оператор не впустил этого загружающего.

@@ -3334,6 +3334,59 @@ mod node_helper_tests {
             "свой ACK строку не закрыл — тест проверяет мёртвый путь"
         );
     }
+
+    /// `PROP-SEEN-TABLE`: the GC tick wires both ends of the seen table's
+    /// life — the queue TTL-GC records the expired id, and the seen table's
+    /// own GC forgets ids older than `SEEN_TTL_MS`. The tick reads time from
+    /// `clock`, so the scene is placed relative to a virtual clock.
+    #[tokio::test(start_paused = true)]
+    async fn proof_gc_tick_records_expired_ids_and_forgets_old_seen_ones() {
+        use crate::propagation::{PROP_TTL_MS, SEEN_TTL_MS};
+        const NOW: i64 = 1_800_000_000_000;
+        let clock = Clock::virtual_paused(NOW as u64);
+        assert_eq!(clock.unix_ms_i64(), NOW, "scene: the tick reads this time");
+
+        let mut state = sync_scene_state([0x11; ADDRESS_LEN]);
+        let dest = [0xD1; ADDRESS_LEN];
+        let expired = [0x01u8; 16];
+        let fresh = [0x02u8; 16];
+        let old_seen = [0x03u8; 16];
+        let young_seen = [0x04u8; 16];
+        let store = &state.store;
+        store
+            .propagation_store(&expired, &dest, b"e", NOW - PROP_TTL_MS - 1, None)
+            .unwrap();
+        store
+            .propagation_store(&fresh, &dest, b"f", NOW - 1, None)
+            .unwrap();
+        for (tid, seen_at) in [
+            (old_seen, NOW - SEEN_TTL_MS - 1),
+            (young_seen, NOW - SEEN_TTL_MS + 1),
+        ] {
+            store
+                .propagation_store(&tid, &dest, b"s", NOW - 1, None)
+                .unwrap();
+            assert!(store.propagation_delete(&tid, seen_at).unwrap());
+        }
+
+        let mut config = crate::config::Config::default();
+        config.propagation.enabled = true;
+        super::on_proof_gc(clock, &config, &mut state);
+
+        let store = &state.store;
+        assert!(!store.propagation_contains(&expired).unwrap());
+        assert!(
+            store.propagation_seen_contains(&expired).unwrap(),
+            "the queue TTL-GC recorded the expired id"
+        );
+        assert!(store.propagation_contains(&fresh).unwrap());
+        assert!(!store.propagation_seen_contains(&fresh).unwrap());
+        assert!(
+            !store.propagation_seen_contains(&old_seen).unwrap(),
+            "the seen GC forgot the id older than SEEN_TTL_MS"
+        );
+        assert!(store.propagation_seen_contains(&young_seen).unwrap());
+    }
 }
 
 /// PROD-FFI-DROP-PATHS #2: reliable receipts-полоса `EventSink` не теряет

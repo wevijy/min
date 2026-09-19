@@ -308,12 +308,46 @@ impl Store {
     /// Удалить запись по `transient_id` (ack после подтверждённой доставки
     /// получателем — Explore D `have_transient_ids`). Возвращает `true`, если
     /// строка реально удалена.
-    pub fn propagation_delete(&self, transient_id: &[u8]) -> Result<bool> {
-        let n = self.conn.execute(
+    ///
+    /// `PROP-SEEN-TABLE`: the deleted id is recorded in `propagation_seen` at
+    /// `seen_at_ms` in the same transaction, so the same envelope uploaded
+    /// again is recognised ([`Self::propagation_seen_contains`]). Only a row
+    /// that was actually in the queue is recorded.
+    pub fn propagation_delete(&self, transient_id: &[u8], seen_at_ms: i64) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO propagation_seen (transient_id, seen_at_ms) \
+             SELECT transient_id, ?2 FROM propagation_queue WHERE transient_id = ?1",
+            rusqlite::params![transient_id, seen_at_ms],
+        )?;
+        let n = tx.execute(
             "DELETE FROM propagation_queue WHERE transient_id = ?1",
             [transient_id],
         )?;
+        tx.commit()?;
         Ok(n > 0)
+    }
+
+    /// `PROP-SEEN-TABLE`: has this envelope left the queue by the end of its
+    /// life (delivered or expired) within the seen TTL. The live queue is a
+    /// separate question ([`Self::propagation_contains`]); the ingest asks
+    /// both.
+    pub fn propagation_seen_contains(&self, transient_id: &[u8]) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM propagation_seen WHERE transient_id = ?1)",
+            [transient_id],
+            |r| r.get::<_, i64>(0),
+        )? == 1)
+    }
+
+    /// `PROP-SEEN-TABLE`: forget seen ids older than `ttl_ms` relative to
+    /// `now_ms`. Returns the number removed.
+    pub fn propagation_seen_gc(&self, now_ms: i64, ttl_ms: i64) -> Result<usize> {
+        let cutoff = now_ms.saturating_sub(ttl_ms);
+        Ok(self.conn.execute(
+            "DELETE FROM propagation_seen WHERE seen_at_ms < ?1",
+            [cutoff],
+        )?)
     }
 
     /// Лежит ли конверт в очереди. Нужен там, где вставка и вытеснение идут
@@ -330,12 +364,22 @@ impl Store {
 
     /// TTL-eviction: удалить записи старше `ttl_ms` относительно `now_ms`
     /// (LXMF `MESSAGE_EXPIRY` = 30 дней). Возвращает число удалённых.
+    ///
+    /// `PROP-SEEN-TABLE`: the expired ids are recorded in `propagation_seen`
+    /// at `now_ms` first, in the same transaction as the delete.
     pub fn propagation_gc(&self, now_ms: i64, ttl_ms: i64) -> Result<usize> {
         let cutoff = now_ms.saturating_sub(ttl_ms);
-        let n = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO propagation_seen (transient_id, seen_at_ms) \
+             SELECT transient_id, ?2 FROM propagation_queue WHERE received_at_ms < ?1",
+            rusqlite::params![cutoff, now_ms],
+        )?;
+        let n = tx.execute(
             "DELETE FROM propagation_queue WHERE received_at_ms < ?1",
             [cutoff],
         )?;
+        tx.commit()?;
         Ok(n)
     }
 
@@ -814,10 +858,10 @@ mod tests {
     fn delete_acks_one_and_reports_presence() {
         let s = Store::open_in_memory().unwrap();
         s.propagation_store(&tid(1), D1, b"x", 1000, None).unwrap();
-        assert!(s.propagation_delete(&tid(1)).unwrap());
+        assert!(s.propagation_delete(&tid(1), 2000).unwrap());
         assert!(s.propagation_list_for_dest(D1).unwrap().is_empty());
         // Повторный delete — нечего удалять.
-        assert!(!s.propagation_delete(&tid(1)).unwrap());
+        assert!(!s.propagation_delete(&tid(1), 3000).unwrap());
     }
 
     /// SEC-14: payload sealed at-rest при наличии DEK. Проверяем что
@@ -1043,5 +1087,177 @@ mod tests {
                 oldest_received_at_ms: Some(3_000),
             }
         );
+    }
+
+    /// `seen_at_ms` of one seen row, read by SQL: the API answers only
+    /// "is it there", and these tests also check WHEN it was recorded.
+    fn seen_at(s: &Store, transient_id: &[u8]) -> Option<i64> {
+        use rusqlite::OptionalExtension;
+        s.conn
+            .query_row(
+                "SELECT seen_at_ms FROM propagation_seen WHERE transient_id = ?1",
+                [transient_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    fn temp_db_path(tag: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "min-store-{tag}-{}-{}.db",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        p
+    }
+
+    /// `PROP-SEEN-TABLE` risk R5: the table stores the id and a time, and
+    /// nothing that says who sent it, to whom, or from which peer.
+    #[test]
+    fn seen_table_has_exactly_two_columns() {
+        let s = Store::open_in_memory().unwrap();
+        let columns: Vec<String> = {
+            let mut stmt = s
+                .conn
+                .prepare("SELECT name FROM pragma_table_info('propagation_seen') ORDER BY cid")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        assert_eq!(
+            columns,
+            vec!["transient_id".to_string(), "seen_at_ms".to_string()],
+            "a new column here is provenance on disk — see risk R5 of the plan"
+        );
+    }
+
+    #[test]
+    fn delete_records_the_deleted_id_as_seen() {
+        let s = Store::open_in_memory().unwrap();
+        s.propagation_store(&tid16(1), D1, b"x", 1000, None)
+            .unwrap();
+        assert!(!s.propagation_seen_contains(&tid16(1)).unwrap());
+
+        assert!(s.propagation_delete(&tid16(1), 5_000).unwrap());
+        assert!(s.propagation_seen_contains(&tid16(1)).unwrap());
+        assert_eq!(seen_at(&s, &tid16(1)), Some(5_000));
+
+        // An id the queue never held is not recorded: seen means "left THIS
+        // queue", not "someone mentioned it".
+        assert!(!s.propagation_delete(&tid16(2), 6_000).unwrap());
+        assert!(!s.propagation_seen_contains(&tid16(2)).unwrap());
+    }
+
+    #[test]
+    fn gc_records_expired_ids_as_seen_and_leaves_fresh_ones_alone() {
+        let s = Store::open_in_memory().unwrap();
+        let now = 100_000_000i64;
+        let ttl = 1_000_000i64;
+        s.propagation_store(&tid16(1), D1, b"old", now - ttl - 1, None)
+            .unwrap();
+        s.propagation_store(&tid16(2), D1, b"fresh", now - 1, None)
+            .unwrap();
+
+        assert_eq!(s.propagation_gc(now, ttl).unwrap(), 1);
+        assert!(s.propagation_seen_contains(&tid16(1)).unwrap());
+        assert_eq!(
+            seen_at(&s, &tid16(1)),
+            Some(now),
+            "seen time is the moment the row left, not when it arrived"
+        );
+        assert!(
+            !s.propagation_seen_contains(&tid16(2)).unwrap(),
+            "a row still in the queue is not seen"
+        );
+    }
+
+    /// The deviation from LXMF: the caps push a row out without recording it.
+    #[test]
+    fn eviction_records_nothing() {
+        let s = Store::open_in_memory().unwrap();
+        s.propagation_store(&tid16(1), D1, &[0u8; 100], 1000, None)
+            .unwrap();
+        assert_eq!(s.propagation_evict_to_fit(2000, 1, 0).unwrap(), 1);
+        assert!(!s.propagation_contains(&tid16(1)).unwrap());
+        assert!(!s.propagation_seen_contains(&tid16(1)).unwrap());
+    }
+
+    #[test]
+    fn seen_gc_forgets_older_than_ttl_and_keeps_younger() {
+        let s = Store::open_in_memory().unwrap();
+        let now = 100_000_000i64;
+        let ttl = 1_000_000i64;
+        for (byte, seen_at_ms) in [(1u8, now - ttl - 1), (2, now - ttl), (3, now - 1)] {
+            s.propagation_store(&tid16(byte), D1, b"x", 1000, None)
+                .unwrap();
+            assert!(s.propagation_delete(&tid16(byte), seen_at_ms).unwrap());
+        }
+
+        assert_eq!(s.propagation_seen_gc(now, ttl).unwrap(), 1);
+        assert!(!s.propagation_seen_contains(&tid16(1)).unwrap());
+        assert!(
+            s.propagation_seen_contains(&tid16(2)).unwrap(),
+            "exactly TTL old is kept, same boundary as the queue GC"
+        );
+        assert!(s.propagation_seen_contains(&tid16(3)).unwrap());
+    }
+
+    /// The reason for a durable table (decision 2026-09-08): an in-memory
+    /// set would forget everything on restart.
+    #[test]
+    fn seen_survives_reopening_the_database() {
+        let path = temp_db_path("prop-seen-reopen");
+        {
+            let s = Store::open(&path, None).unwrap();
+            s.propagation_store(&tid16(1), D1, b"x", 1000, None)
+                .unwrap();
+            assert!(s.propagation_delete(&tid16(1), 2000).unwrap());
+        }
+        let s = Store::open(&path, None).unwrap();
+        assert!(s.propagation_seen_contains(&tid16(1)).unwrap());
+        assert_eq!(seen_at(&s, &tid16(1)), Some(2000));
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Upgrade from v31: queued rows survive, the seen table starts empty.
+    #[test]
+    fn migration_0032_keeps_the_queue_and_starts_seen_empty() {
+        let path = temp_db_path("prop0032");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
+            for &(version, sql) in crate::MIGRATIONS.iter().filter(|(v, _)| *v <= 31) {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    [version],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO propagation_queue \
+                 (transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value) \
+                 VALUES (?1, ?2, ?3, 1000, 3, NULL)",
+                rusqlite::params![tid16(1), D1, b"old"],
+            )
+            .unwrap();
+        }
+
+        let s = Store::open(&path, None).unwrap();
+        let list = s.propagation_list_for_dest(D1).unwrap();
+        assert_eq!(list.len(), 1, "the queued row survived the upgrade");
+        assert_eq!(list[0].payload, b"old");
+        let seen_rows: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM propagation_seen", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seen_rows, 0);
+        drop(s);
+        let _ = std::fs::remove_file(&path);
     }
 }
