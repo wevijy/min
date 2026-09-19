@@ -33,8 +33,8 @@ use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};
 use crate::pathfinder::random_tag;
 use crate::pq_bundle_session::{
     bind_verified_part_a, bind_verified_part_b, build_own_part_a, is_pq_bundle_part_a_payload,
-    is_pq_bundle_part_b_payload, pq_readiness, seal_split_request, BundleBindError, BundlePull,
-    BundlePullPhase, PqReadiness, PullIntent,
+    is_pq_bundle_part_b_payload, pq_readiness, seal_split_request, serves_prekey, BundleBindError,
+    BundlePull, BundlePullPhase, PqReadiness, PullIntent,
 };
 use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
@@ -4475,6 +4475,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         &config,
                                         &me,
                                         &my_lxmf_dest,
+                                        &my_propagation_dest,
                                         &mut own_prekeys,
                                         &propagation_gate,
                                         &transport,

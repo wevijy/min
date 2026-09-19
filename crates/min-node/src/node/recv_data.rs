@@ -14,6 +14,7 @@ pub(super) async fn on_link_data<T: Transport>(
     config: &Config,
     me: &Arc<PrivateIdentity>,
     my_lxmf_dest: &Destination,
+    my_propagation_dest: &Option<Destination>,
     own_prekeys: &mut min_ratchet::prekey_rotation::OfflinePrekeyStore,
     propagation_gate: &crate::propagation::PropagationGate,
     transport: &T,
@@ -71,34 +72,43 @@ pub(super) async fn on_link_data<T: Transport>(
             "peer LINKCLOSE",
         );
     }
-    // ANNOUNCE-A3b: у нас просят PQ-бандл.
-    // Отвечаем только за СВОЙ delivery-адрес
-    // и только один раз на Link (повтор чинит
-    // ARQ Resource'а, а не второй запрос).
+    // ANNOUNCE-A3b: we are asked for a PQ bundle, answered only for OUR OWN
+    // addresses and once per Link (a repeat is healed by the Resource's ARQ,
+    // not by a second request). `PROP-PEER-KEY-FROM-BUNDLE`: the delivery
+    // address answers both parts, the propagation address part A only.
     if let Some((link_id, wanted, want)) = ld_outcome.pq_bundle_request {
         if let Some(sink) = events_tx.as_ref() {
             sink.note_pq_bundle_request_rx();
         }
-        if wanted != my_lxmf_dest.hash {
+        let own_dest = crate::pq_bundle_session::own_bundle_dest(
+            &wanted,
+            want,
+            my_lxmf_dest,
+            my_propagation_dest.as_ref(),
+        );
+        if own_dest.is_none() {
             tracing::debug!(
                 wanted = %hex::encode(wanted),
-                "A3b: запрошен бандл чужого адреса, игнор"
+                ?want,
+                "A3b: bundle of a foreign address, or part B of our propagation address — ignored"
             );
         } else if !state.bundle_served.insert((link_id, want.to_wire())) {
             tracing::debug!(
                 link_id = %hex::encode(link_id),
                 "A3b: бандл на этом Link'е уже отдан, дубль игнорируем"
             );
-        } else if let Some(rctx) = state.resource_links.get_mut(&link_id) {
+        } else if let (Some(own_dest), Some(rctx)) =
+            (own_dest, state.resource_links.get_mut(&link_id))
+        {
             // S4: какую часть отдать, говорит
             // запрос. Часть А идёт при первом
             // контакте, часть Б — фоновым
             // запросом, пока Link ещё жив.
             let wire = match want {
-                PqBundleWant::Verify => build_own_part_a(me, my_lxmf_dest),
+                PqBundleWant::Verify => build_own_part_a(me, own_dest),
                 PqBundleWant::Prekey => crate::pq_bundle_session::serve_own_part_b(
                     me,
-                    my_lxmf_dest,
+                    own_dest,
                     own_prekeys,
                     &state.store,
                     clock.unix_ms() / 1000,
