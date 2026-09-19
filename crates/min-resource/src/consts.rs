@@ -210,6 +210,26 @@ pub const MAX_RETRIES: u32 = 16;
 /// `MAX_ADV_RETRIES`.
 pub const MAX_ADV_RETRIES: u32 = 4;
 
+/// `RESOURCE-RESERVE-UNBOUNDED`: how many times the sender serves ONE part
+/// again after its first send, i.e. at most `1 + MAX_PART_RESENDS` serves of a
+/// part over the life of a `ResourceSender`. A REQ asking past the cap gets
+/// nothing for that part; the rest of the REQ is served as before.
+///
+/// Derived, not chosen. An honest receiver asks again for a missing part only
+/// from its `tick`, once per silence window, and gives up after
+/// [`MAX_RETRIES`] silent windows in a row. Within one streak it therefore asks
+/// for a part at most `1 + MAX_RETRIES` times, and a part lost on every one of
+/// those serves has already spent a whole receiver fuse. A lower cap would cut
+/// inside that streak (a part delivered on the last retry would be refused); a
+/// higher one only buys a replaying peer more egress.
+///
+/// Why a count and not the time fuse: the sender's [`MAX_RETRIES`] counts
+/// silence WINDOWS, so a Link key holder replaying one REQ inside a window was
+/// served on every replay — measured before the cap: 1 080 full serves of a
+/// 17-part REQ, 7.6 MB for 7 KB asked, before the fuse fired. The count bounds
+/// part egress to `1 + MAX_PART_RESENDS` times the resource, whatever the time.
+pub const MAX_PART_RESENDS: u32 = MAX_RETRIES;
+
 /// `PKT-F1`: сколько раз отправитель в `AWAITING_PROOF` «стучит» повтором
 /// последнего part'а, если proof не пришёл.
 ///
