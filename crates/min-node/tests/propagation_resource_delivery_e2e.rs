@@ -160,6 +160,12 @@ async fn propagation_delivery_resource_deletes_on_proof() {
         "delete-on-proof: конверт удалён после Resource-proof получателя (осталось {})",
         q.len()
     );
+    // `PROP-SEEN-TABLE`: the live delete-on-proof site records the id as seen,
+    // so the same envelope coming back later is a duplicate, not new mail.
+    assert!(
+        store_c.propagation_seen_contains(&tid).unwrap(),
+        "delete-on-proof did not record the delivered id in propagation_seen"
+    );
 
     std::fs::remove_dir_all(c_db.parent().unwrap()).ok();
     std::fs::remove_dir_all(b_db.parent().unwrap()).ok();

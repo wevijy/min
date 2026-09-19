@@ -216,7 +216,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 31;
+pub const LATEST_SCHEMA_VERSION: i64 = 33;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -453,6 +453,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         31,
         include_str!("migrations/0031_known_dest_signed_prekey.sql"),
+    ),
+    (32, include_str!("migrations/0032_propagation_seen.sql")),
+    (
+        33,
+        include_str!("migrations/0033_propagation_peer_cursor.sql"),
     ),
 ];
 

@@ -993,7 +993,8 @@ pub(super) async fn on_resource_data<T: Transport>(
     // хранимую запись (не раньше). Отдельный
     // канал от `delivered` (нет outbox-строки).
     if let Some(tid) = r.delivered_delivery {
-        match state.store.propagation_delete(&tid) {
+        // `PROP-SEEN-TABLE`: the delete also records the id as seen.
+        match state.store.propagation_delete(&tid, clock.unix_ms_i64()) {
             Ok(removed) => info!(
                 tid = %hex::encode(&tid),
                 removed,
