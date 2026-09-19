@@ -7,6 +7,12 @@ license.workspace = true
 publish.workspace = true
 authors.workspace = true
 
+[features]
+# TASK-122: test-only instruments of a modified client (GroupInfo export,
+# external commit), exposed to other crates' tests without being part of the
+# production API. Min itself builds neither.
+test-utils = []
+
 [dependencies]
 # A-S4a: identity-binding — Ed25519 signer для MLS BasicCredential берётся из
 # существующего min-identity (тот же ключ, что использует LXMF/sign).

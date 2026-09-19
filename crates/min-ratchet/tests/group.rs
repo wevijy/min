@@ -229,6 +229,8 @@ fn commit_auth_info_removed_others_excludes_committer() {
         committer_signature_key: vec![],
         touches_gce: false,
         committer_cert: None,
+        sender_is_member: true,
+        proposals_on_allow_list: true,
     };
     let others: Vec<&[u8]> = info.removed_others().collect();
     assert_eq!(
@@ -520,6 +522,8 @@ fn commit_auth_info_removed_others_excludes_self_removed_only() {
         committer_signature_key: vec![],
         touches_gce: false,
         committer_cert: None,
+        sender_is_member: true,
+        proposals_on_allow_list: true,
     };
     let others: Vec<&[u8]> = info.removed_others().collect();
     assert_eq!(

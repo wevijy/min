@@ -36,6 +36,14 @@ const TEST_ONLY: &[(&str, &str)] = &[
         "open_group_message",
         "пара к seal_group_message, тот же случай",
     ),
+    (
+        "export_group_info_for_test",
+        "TASK-122: models a modified client; Min exports no GroupInfo",
+    ),
+    (
+        "join_by_external_commit_for_test",
+        "TASK-122: models an outsider's external commit; Min builds none",
+    ),
 ];
 
 fn repo_root() -> PathBuf {

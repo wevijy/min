@@ -869,6 +869,14 @@ fn authorize_commit(
     ctx: GroupCtx,
     target_role: impl Fn(&[u8]) -> Role,
 ) -> bool {
+    // TASK-122: an external commit joins its own signer without an Add
+    // proposal, so the Invite check below never sees it, and openmls accepts
+    // one whatever the wire-format policy says. Min builds no external commit
+    // and sends a group no proposal outside Add, Remove and GCE, so either is
+    // refused before any role is read.
+    if !info.sender_is_member || !info.proposals_on_allow_list {
+        return false;
+    }
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner binding lives in the
     // GroupContext extensions, and nothing this node sends ever changes
     // them. A commit that does would rename the owner, so no role may land
@@ -7365,6 +7373,8 @@ mod tests {
             committer_signature_key: vec![1; 32],
             touches_gce,
             committer_cert: None,
+            sender_is_member: true,
+            proposals_on_allow_list: true,
         };
         let any_target = |_: &[u8]| Role::Member;
         let roles = [Role::Owner, Role::Admin, Role::Member];
@@ -7384,6 +7394,59 @@ mod tests {
         assert!(
             allowed_gce.is_empty(),
             "a GroupContextExtensions commit is authorized for {allowed_gce:?}",
+        );
+    }
+
+    /// TASK-122: an external commit, and a commit carrying a proposal outside
+    /// {Add, Remove, GCE} or sent by a non-member, are refused whatever the
+    /// role. The summary has no Add, no Remove and no GCE, so the Invite and
+    /// Kick checks cannot be what refuses it.
+    #[test]
+    fn external_or_off_list_commit_is_unauthorized_for_every_role() {
+        let ctx = GroupCtx {
+            openness: Openness::Closed,
+            kind: GroupKind::Group,
+        };
+        let commit =
+            |sender_is_member: bool, proposals_on_allow_list: bool| min_ratchet::CommitAuthInfo {
+                committer: vec![1; 32],
+                added: Vec::new(),
+                removed: Vec::new(),
+                self_removed: Vec::new(),
+                committer_signature_key: vec![1; 32],
+                touches_gce: false,
+                committer_cert: None,
+                sender_is_member,
+                proposals_on_allow_list,
+            };
+        let any_target = |_: &[u8]| Role::Member;
+        let roles = [Role::Owner, Role::Admin, Role::Member];
+        let allowed = |info: &min_ratchet::CommitAuthInfo| -> Vec<Role> {
+            roles
+                .into_iter()
+                .filter(|role| authorize_commit(info, *role, *role, ctx, any_target))
+                .collect()
+        };
+
+        let control = allowed(&commit(true, true));
+        assert_eq!(
+            control.len(),
+            roles.len(),
+            "control: a member's commit on the allow-list is authorized for {control:?}",
+        );
+        let external = allowed(&commit(false, true));
+        assert!(
+            external.is_empty(),
+            "an external commit is authorized for {} of {} roles: {external:?}",
+            external.len(),
+            roles.len(),
+        );
+        let off_list = allowed(&commit(true, false));
+        assert!(
+            off_list.is_empty(),
+            "an off-list proposal is authorized for {} of {} roles: {off_list:?}",
+            off_list.len(),
+            roles.len(),
         );
     }
 
