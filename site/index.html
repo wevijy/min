@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Min — мессенджер без сети</title>
-<meta name="description" content="Min — мессенджер поверх Reticulum: Bluetooth LE, локальная Wi-Fi и TCP вместо оператора и сервера. Постквантовое шифрование включено всегда.">
+<meta name="description" content="Min — мессенджер поверх Reticulum: Bluetooth LE, локальная Wi-Fi и TCP вместо оператора и сервера. Личные сообщения защищены постквантовым гибридом.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -19,7 +19,7 @@
 <meta property="og:site_name" content="Min">
 <meta property="og:locale" content="ru_RU">
 <meta property="og:title" content="Min — мессенджер без сети">
-<meta property="og:description" content="Мессенджер поверх Reticulum: Bluetooth LE, локальная Wi-Fi и TCP вместо оператора и сервера. Постквантовое шифрование включено всегда.">
+<meta property="og:description" content="Мессенджер поверх Reticulum: Bluetooth LE, локальная Wi-Fi и TCP вместо оператора и сервера. Личные сообщения защищены постквантовым гибридом.">
 <meta property="og:image" content="og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -841,6 +841,10 @@ footer{
 
         <p class="prose" data-en="<strong>Hybrid means both halves have to fall</strong> before traffic opens. Neither one weakens the other, so moving to the new primitives costs nothing in classical strength.">
           <strong>Гибрид означает, что для вскрытия должны пасть обе половины.</strong> Ни одна не ослабляет другую, поэтому переход на новые примитивы не стоит ничего в классической стойкости.
+        </p>
+
+        <p class="prose" data-en="<strong>Coverage is not complete yet.</strong> Today the hybrid protects the contents of 1:1 messages and offline envelopes. The connections underneath still start with a classical handshake, so who talks to whom, when and how much is not yet post-quantum protected; moving them onto the hybrid is in progress.">
+          <strong>Покрытие пока не полное.</strong> Сегодня гибрид защищает содержимое личных сообщений и офлайн-конверты. Соединения под ними пока начинаются с классического рукопожатия, поэтому кто с кем, когда и сколько общается, постквантово ещё не защищено; перевод их на гибрид идёт.
         </p>
 
         <div class="spec">

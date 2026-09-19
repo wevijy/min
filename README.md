@@ -54,12 +54,18 @@ android/                       Kotlin + Jetpack Compose app
 ```
 
 **Cryptography.** The post-quantum hybrid is the baseline here, not an
-option and not a future plan. The wire runs an XChaCha20-Poly1305 AEAD suite
-with hybrid key agreement (X25519 ∧ ML-KEM-1024) and hybrid signatures
-(Ed25519 ∧ ML-DSA-65): a session recorded today does not become readable
-later because someone eventually builds a quantum computer. Hybrid means both
-halves must fall for the traffic to open, so adopting the new primitives costs
-nothing in classical strength. Forward secrecy for 1:1 and group chats comes
+option: an XChaCha20-Poly1305 AEAD suite with hybrid key agreement
+(X25519 ∧ ML-KEM-1024) and hybrid signatures (Ed25519 ∧ ML-DSA-65). Hybrid
+means both halves must fall for the traffic to open, so adopting the new
+primitives costs nothing in classical strength. **Coverage is not complete
+yet.** Today the hybrid protects the contents of 1:1 messages (PQXDH feeding
+the MLS key schedule) and offline envelopes: recorded now, they do not become
+readable later because someone builds a quantum computer. The links
+underneath still run a classical handshake, so what they carry around the
+contents — who connects to whom, when, how much — is not yet post-quantum
+protected, and their live authentication is classical. Moving them onto the
+hybrid is in progress (`PKT-F4`; the current limits are listed in
+`SECURITY.md`). Forward secrecy for 1:1 and group chats comes
 from MLS via `openmls`. The classic RNS 1.2.5 suite (AES-256-CBC +
 HMAC-SHA256) is kept only for interoperability with existing Reticulum
 networks. Details and the deliberate deviations from the reference:

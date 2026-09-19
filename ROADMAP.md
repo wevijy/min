@@ -233,7 +233,9 @@ These do not move without an explicit decision, recorded with a date.
 - **Wire changes are not done without golden vectors.**
 - **The post-quantum hybrid is the cryptographic baseline**, not an option and
   not a roadmap item: X25519 ∧ ML-KEM-1024 for key agreement, Ed25519 ∧
-  ML-DSA-65 for signatures, under an XChaCha20-Poly1305 AEAD suite. An earlier
+  ML-DSA-65 for signatures, under an XChaCha20-Poly1305 AEAD suite. Coverage
+  is not complete yet: message contents and offline envelopes are on the
+  hybrid, the links underneath are not (`PKT-F4`, v0.2). An earlier
   red line forbade PQ primitives on the wire; it was flipped by an explicit
   decision on 2026-06-22, trading RNS interoperability for resistance —
   recorded rather than drifted into. Proposals to drop back to a
