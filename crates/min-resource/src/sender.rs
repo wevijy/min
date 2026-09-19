@@ -22,9 +22,9 @@
 //! (python `:457-460` регенерит random_hash; здесь driver-retry).
 
 use crate::consts::{
-    retry_extra_wait, MAX_ADV_RETRIES, MAX_EFFICIENT_SIZE, MAX_PART_RESENDS, MAX_PROOF_KNOCKS,
-    MAX_RETRIES, PART_RTX_TIMEOUT, STATUS_ADVERTISED, STATUS_AWAITING_PROOF, STATUS_COMPLETE,
-    STATUS_FAILED,
+    retry_extra_wait, MAX_ADV_RETRIES, MAX_EFFICIENT_SIZE, MAX_HMU_RESENDS, MAX_PART_RESENDS,
+    MAX_PROOF_KNOCKS, MAX_RETRIES, PART_RTX_TIMEOUT, STATUS_ADVERTISED, STATUS_AWAITING_PROOF,
+    STATUS_COMPLETE, STATUS_FAILED,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{pack_resource_hmu, ResourceAdvertisement, ResourceReq};
@@ -100,8 +100,9 @@ pub enum TxTick {
 pub struct RequestActions {
     /// Part'ы к отправке (`context=RESOURCE`), по порядку запроса.
     pub parts: Vec<Vec<u8>>,
-    /// `RESOURCE_HMU` payload, если получателю нужна продолженная
-    /// карта (`hash[32]+umsgpack([segment,hashmap])`).
+    /// `RESOURCE_HMU` payload when the receiver needs the continued map
+    /// (`hash[32]+umsgpack([segment,hashmap])`) and the segment is still under
+    /// its cap [`MAX_HMU_RESENDS`].
     pub hmu: Option<Vec<u8>>,
     /// Все part'ы отправлены → перешли в `AWAITING_PROOF`.
     pub awaiting_proof: bool,
@@ -117,6 +118,14 @@ pub struct ResourceSender {
     parts: Vec<SenderPart>,
     sent_parts: usize,
     receiver_min_consecutive_height: usize,
+    /// `RESOURCE-HMU-RESERVE-UNBOUNDED`: the highest
+    /// `receiver_min_consecutive_height` ever set. The height itself moves
+    /// both ways, as in python-rns; the fuse counts only a rise above this
+    /// mark as progress, never a return to ground already covered.
+    height_high_water: usize,
+    /// `RESOURCE-HMU-RESERVE-UNBOUNDED`: HMU serves per hashmap segment,
+    /// capped by `1 + MAX_HMU_RESENDS`.
+    hmu_serves: Vec<u32>,
     status: u8,
     /// Дедлайн следующего `tick`-чека (с, абсолют `now`). `None` до
     /// первого `tick`.
@@ -245,6 +254,8 @@ impl ResourceSender {
                 parts,
                 sent_parts: 0,
                 receiver_min_consecutive_height: 0,
+                height_high_water: 0,
+                hmu_serves: vec![0; total_parts.div_ceil(HASHMAP_MAX_LEN)],
                 status: STATUS_ADVERTISED,
                 tick_deadline: None,
                 tick_retries: 0,
@@ -304,7 +315,8 @@ impl ResourceSender {
     ///    росте, — то есть повтором одного и того же REQ отменялся
     ///    предохранитель [`MAX_RETRIES`], и передача жила в эфире весь
     ///    горизонт наблюдения. Прогресс теперь = ДВИЖЕНИЕ состояния: новый
-    ///    отданный part либо сдвиг `receiver_min_consecutive_height`.
+    ///    отданный part либо подъём `receiver_min_consecutive_height` выше
+    ///    прежнего максимума (см. `RESOURCE-HMU-RESERVE-UNBOUNDED` ниже).
     ///    Повторный REQ по-прежнему обслуживается (это штатный путь
     ///    восстановления потери), но часы отказа он больше не переводит.
     ///
@@ -313,6 +325,16 @@ impl ResourceSender {
     /// TIME (silence windows), not in number: inside one window every replay
     /// was served in full. The count is what bounds egress; its value is the
     /// honest receiver's own retry fuse (derivation at the constant).
+    ///
+    /// `RESOURCE-HMU-RESERVE-UNBOUNDED` closes the same two holes for HMU,
+    /// and needs both halves, because each closes only one:
+    /// - TIME: `last_map_hash` moves the height both ways (python-rns
+    ///   `Resource.py:1038`, kept), and ANY move counted as progress, so
+    ///   alternating two values kept the fuse disarmed indefinitely. Progress
+    ///   is now a rise above the height's high-water mark; honest heights only
+    ///   rise, so honest progress is unchanged.
+    /// - NUMBER: every such REQ got an HMU. Each segment is now served at most
+    ///   `1 + MAX_HMU_RESENDS` times (derivation at the constant).
     pub fn on_request(&mut self, req: &ResourceReq) -> RequestActions {
         let mut actions = RequestActions::default();
         if self.status == STATUS_COMPLETE {
@@ -320,7 +342,6 @@ impl ResourceSender {
         }
         self.status = crate::consts::STATUS_TRANSFERRING;
         let sent_before = self.sent_parts;
-        let height_before = self.receiver_min_consecutive_height;
 
         // requested map_hashes (`:1004-1006`), не больше окна приёмника.
         let req_mh: Vec<[u8; MAPHASH_LEN]> = req
@@ -369,10 +390,19 @@ impl ResourceSender {
 
                 if part_index % HASHMAP_MAX_LEN == 0 {
                     let segment = part_index / HASHMAP_MAX_LEN;
-                    let hstart = segment * HASHMAP_MAX_LEN;
-                    let hend = ((segment + 1) * HASHMAP_MAX_LEN).min(self.parts.len());
-                    let slice = &self.hashmap[hstart * MAPHASH_LEN..hend * MAPHASH_LEN];
-                    actions.hmu = Some(pack_resource_hmu(&self.hash, segment as u64, slice));
+                    // A segment past the map has nothing to update (an honest
+                    // receiver never asks for one), and a segment past its cap
+                    // gets no HMU.
+                    if let Some(serves) = self.hmu_serves.get_mut(segment) {
+                        if *serves <= MAX_HMU_RESENDS {
+                            *serves += 1;
+                            let hstart = segment * HASHMAP_MAX_LEN;
+                            let hend = ((segment + 1) * HASHMAP_MAX_LEN).min(self.parts.len());
+                            let slice = &self.hashmap[hstart * MAPHASH_LEN..hend * MAPHASH_LEN];
+                            actions.hmu =
+                                Some(pack_resource_hmu(&self.hash, segment as u64, slice));
+                        }
+                    }
                 }
                 // part_index % HASHMAP_MAX_LEN != 0 → python: sequencing
                 // error → cancel. Здесь: не шлём HMU (драйвер увидит
@@ -384,8 +414,13 @@ impl ResourceSender {
             self.status = STATUS_AWAITING_PROOF;
             actions.awaiting_proof = true;
         }
-        // Маркер прогресса для tick-watchdog — только если состояние сдвинулось.
-        if self.sent_parts > sent_before || self.receiver_min_consecutive_height != height_before {
+        // Progress marker for the tick watchdog — only when the state moved on:
+        // a new part, or a height above any reached before.
+        let height_rose = self.receiver_min_consecutive_height > self.height_high_water;
+        if height_rose {
+            self.height_high_water = self.receiver_min_consecutive_height;
+        }
+        if self.sent_parts > sent_before || height_rose {
             self.progress_marker += 1;
         }
         actions

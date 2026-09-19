@@ -230,6 +230,25 @@ pub const MAX_ADV_RETRIES: u32 = 4;
 /// part egress to `1 + MAX_PART_RESENDS` times the resource, whatever the time.
 pub const MAX_PART_RESENDS: u32 = MAX_RETRIES;
 
+/// `RESOURCE-HMU-RESERVE-UNBOUNDED`: how many times the sender serves the HMU
+/// of ONE hashmap segment again after its first serve, i.e. at most
+/// `1 + MAX_HMU_RESENDS` HMUs of a segment over the life of a
+/// `ResourceSender`. A REQ asking past the cap gets no HMU; its parts are
+/// served as before.
+///
+/// Derived like [`MAX_PART_RESENDS`], from the honest receiver: it asks for
+/// the continuation of a segment once from `request_next`, which then blocks
+/// every further REQ on `waiting_for_hmu`, and again only from its `tick`,
+/// once per silence window, giving up after [`MAX_RETRIES`] silent windows in
+/// a row — at most `1 + MAX_RETRIES` asks within one streak. python-rns asks
+/// the same way (`Resource.py:936`, `:625`); its sender has no count at all.
+///
+/// Why a count and not the time fuse: the fuse counts silence WINDOWS, so
+/// the replay rate alone set the HMU count within its horizon. Measured
+/// before the cap (`tests/hmu_resend_cap.rs`, tree `f4e0349c`): 60 REQs per
+/// window alternating two `last_map_hash` values drew 6 000 HMUs, 1 998 000 B.
+pub const MAX_HMU_RESENDS: u32 = MAX_RETRIES;
+
 /// `PKT-F1`: сколько раз отправитель в `AWAITING_PROOF` «стучит» повтором
 /// последнего part'а, если proof не пришёл.
 ///
