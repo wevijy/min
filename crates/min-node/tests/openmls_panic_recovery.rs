@@ -9,7 +9,7 @@
 //! `Err`/`Ok(None)` вместо panic'а на crafted ciphertext, и сессия
 //! остаётся usable для следующего валидного сообщения.
 
-use min_identity::ADDRESS_LEN;
+use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
 use min_node::group_session::GroupRegistry;
 use min_ratchet::{Identity, Session};
 
@@ -91,6 +91,7 @@ fn registry_apply_commit_recovers_from_openmls_panic() {
             &[0u8; 4],
             &[0u8; ADDRESS_LEN],
             &[0u8; ADDRESS_LEN],
+            &[0u8; ED25519_PUB_LEN],
             &mut store,
         )
     }));

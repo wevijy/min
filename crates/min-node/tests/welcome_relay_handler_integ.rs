@@ -157,6 +157,7 @@ fn make_fixture_inner(bob_applies_commit: bool) -> Fixture {
                 &out_c.commit_bytes,
                 &alice_owner,
                 &alice_owner,
+                &alice.public().sign_pub_bytes(),
                 &mut bob_store,
             )
             .unwrap()

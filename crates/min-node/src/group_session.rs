@@ -29,7 +29,7 @@
 //! Commit fan-out существующим членам — НЕ F4 (в 2-node first-invite
 //! «существующих» нет). Это F6 (multi-recipient distribution).
 
-use min_identity::ADDRESS_LEN;
+use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use min_identity::PrivateIdentity;
@@ -454,6 +454,7 @@ struct DeferredCommit {
     commit_bytes: Vec<u8>,
     actor_dest: [u8; ADDRESS_LEN],
     actor_identity: [u8; ADDRESS_LEN],
+    actor_sign_pub: [u8; ED25519_PUB_LEN],
 }
 
 /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: исход одной попытки применить commit.
@@ -862,13 +863,25 @@ fn merge_cert_record(
 /// certificate, because the newcomer can read nothing else and must reach
 /// the same verdict (`INVITE-AUTHORITY-ONE-PREDICATE`). A Remove is checked
 /// against `kick_role`, the local role record.
+///
+/// TASK-121: `binding_owner_key` is the signature key the owner binding
+/// names (`None` outside an owned group); nobody but its holder removes her.
 fn authorize_commit(
     info: &min_ratchet::CommitAuthInfo,
     invite_role: Role,
     kick_role: Role,
     ctx: GroupCtx,
     target_role: impl Fn(&[u8]) -> Role,
+    binding_owner_key: Option<&[u8]>,
 ) -> bool {
+    // TASK-122: an external commit joins its own signer without an Add
+    // proposal, so the Invite check below never sees it, and openmls accepts
+    // one whatever the wire-format policy says. Min builds no external commit
+    // and sends a group no proposal outside Add, Remove and GCE, so either is
+    // refused before any role is read.
+    if !info.sender_is_member || !info.proposals_on_allow_list {
+        return false;
+    }
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner binding lives in the
     // GroupContext extensions, and nothing this node sends ever changes
     // them. A commit that does would rename the owner, so no role may land
@@ -878,6 +891,15 @@ fn authorize_commit(
     }
     // Add ⇒ актору нужен Invite (учитывает Openness через ctx).
     if info.has_add() && !can(invite_role, Action::Invite, None, ctx) {
+        return false;
+    }
+    // TASK-121: `can` ranks a co-owner as `Owner` and lets `Owner` kick
+    // `Owner`, so a co-owner's Remove of the binding owner passed the Kick
+    // check below at every receiver; the sender-side `MemberIsOwner` is one
+    // skipped call for a modified client. The owner's own leave is not in
+    // `removed_others` (her own proposal, or she commits it), so it stays.
+    // Credentials are signature keys in an owned group (design R6).
+    if binding_owner_key.is_some_and(|owner| info.removed_others().any(|cred| cred == owner)) {
         return false;
     }
     // Remove чужого ⇒ Kick с иерархией против роли цели.
@@ -3642,23 +3664,41 @@ impl GroupRegistry {
     /// истинно, то есть Admin выкидывал Owner'а из его же группы, и владелец
     /// сам себе это применял. Свою роль берём у себя (`me` → `effective_role`),
     /// а не из карты чужих.
+    ///
+    /// TASK-121: `actor_sign_pub` is the LXMF sender's announce-verified
+    /// Ed25519 key. A commit lands only when its MLS committer signed with
+    /// that key, so the role read for the actor is the committer's own.
     pub fn apply_commit_for_group(
         &mut self,
         me: &PrivateIdentity,
         commit_bytes: &[u8],
         actor_dest: &[u8; ADDRESS_LEN],
         actor_identity: &[u8; ADDRESS_LEN],
+        actor_sign_pub: &[u8; ED25519_PUB_LEN],
         store: &mut min_store::Store,
     ) -> Result<Option<HandleCommitOut>, GroupRegistryError> {
-        let (group_id, applied_now) =
-            match self.apply_commit_once(me, commit_bytes, actor_dest, actor_identity, store)? {
-                CommitStep::Dropped => return Ok(None),
-                CommitStep::Applied(out) => (out.group_id.clone(), Some(out)),
-                CommitStep::Deferred(group_id) => {
-                    self.defer_commit(&group_id, commit_bytes, actor_dest, actor_identity);
-                    (group_id, None)
-                }
-            };
+        let step = self.apply_commit_once(
+            me,
+            commit_bytes,
+            actor_dest,
+            actor_identity,
+            actor_sign_pub,
+            store,
+        )?;
+        let (group_id, applied_now) = match step {
+            CommitStep::Dropped => return Ok(None),
+            CommitStep::Applied(out) => (out.group_id.clone(), Some(out)),
+            CommitStep::Deferred(group_id) => {
+                self.defer_commit(
+                    &group_id,
+                    commit_bytes,
+                    actor_dest,
+                    actor_identity,
+                    actor_sign_pub,
+                );
+                (group_id, None)
+            }
+        };
         // `ROLE-CHANGE-FANOUT-NO-RESYNC`: любое движение — применённый commit
         // ЛИБО новая отложенная запись — повод перепрогнать очередь. Второе
         // не лишнее: недостающее знание (роль актора) могло доехать между
@@ -3678,6 +3718,7 @@ impl GroupRegistry {
         commit_bytes: &[u8],
         actor_dest: &[u8; ADDRESS_LEN],
         actor_identity: &[u8; ADDRESS_LEN],
+        actor_sign_pub: &[u8; ED25519_PUB_LEN],
         store: &mut min_store::Store,
     ) -> Result<CommitStep, GroupRegistryError> {
         let group_id = match min_ratchet::peek_group_id(commit_bytes) {
@@ -3743,6 +3784,16 @@ impl GroupRegistry {
         let owner_sign_pub = entry.session.owner_binding().map(|b| b.sign_pub);
         let mut committer_cert: Option<RoleCert> = None;
         let gate = |info: &min_ratchet::CommitAuthInfo| {
+            // TASK-121: the role read above is the LXMF sender's, so the
+            // commit must be his own. Otherwise whoever forwards a commit
+            // lends it his role — a co-owner delivering a plain member's kick
+            // landed it. No honest path forwards another node's commit: each
+            // `min:mls_commit` is sent by its committer, and a deferred
+            // commit keeps its sender. An external commit has no member
+            // signature key and never matches.
+            if info.committer_signature_key.as_slice() != actor_sign_pub.as_slice() {
+                return false;
+            }
             committer_cert = info.committer_cert;
             let invite_role = if owner_sign_pub
                 .is_some_and(|key| key.as_slice() == info.committer_signature_key.as_slice())
@@ -3757,7 +3808,14 @@ impl GroupRegistry {
                     None => Role::Member,
                 }
             };
-            authorize_commit(info, invite_role, actor_role, ctx, target_role)
+            authorize_commit(
+                info,
+                invite_role,
+                actor_role,
+                ctx,
+                target_role,
+                owner_sign_pub.as_ref().map(|key| key.as_slice()),
+            )
         };
 
         // `ROLE-CHANGE-FANOUT-NO-RESYNC`: снимок ДО обработки. Докблок
@@ -3848,6 +3906,7 @@ impl GroupRegistry {
         commit_bytes: &[u8],
         actor_dest: &[u8; ADDRESS_LEN],
         actor_identity: &[u8; ADDRESS_LEN],
+        actor_sign_pub: &[u8; ED25519_PUB_LEN],
     ) {
         let queue = self.deferred_commits.entry(group_id.to_vec()).or_default();
         if queue.iter().any(|d| d.commit_bytes == commit_bytes) {
@@ -3860,6 +3919,7 @@ impl GroupRegistry {
             commit_bytes: commit_bytes.to_vec(),
             actor_dest: *actor_dest,
             actor_identity: *actor_identity,
+            actor_sign_pub: *actor_sign_pub,
         });
     }
 
@@ -3887,6 +3947,7 @@ impl GroupRegistry {
                     &deferred.commit_bytes,
                     &deferred.actor_dest,
                     &deferred.actor_identity,
+                    &deferred.actor_sign_pub,
                     store,
                 ) {
                     Ok(CommitStep::Applied(out)) => {
@@ -7365,13 +7426,15 @@ mod tests {
             committer_signature_key: vec![1; 32],
             touches_gce,
             committer_cert: None,
+            sender_is_member: true,
+            proposals_on_allow_list: true,
         };
         let any_target = |_: &[u8]| Role::Member;
         let roles = [Role::Owner, Role::Admin, Role::Member];
 
         let refused_plain: Vec<Role> = roles
             .into_iter()
-            .filter(|role| !authorize_commit(&commit(false), *role, *role, ctx, any_target))
+            .filter(|role| !authorize_commit(&commit(false), *role, *role, ctx, any_target, None))
             .collect();
         assert!(
             refused_plain.is_empty(),
@@ -7379,11 +7442,64 @@ mod tests {
         );
         let allowed_gce: Vec<Role> = roles
             .into_iter()
-            .filter(|role| authorize_commit(&commit(true), *role, *role, ctx, any_target))
+            .filter(|role| authorize_commit(&commit(true), *role, *role, ctx, any_target, None))
             .collect();
         assert!(
             allowed_gce.is_empty(),
             "a GroupContextExtensions commit is authorized for {allowed_gce:?}",
+        );
+    }
+
+    /// TASK-122: an external commit, and a commit carrying a proposal outside
+    /// {Add, Remove, GCE} or sent by a non-member, are refused whatever the
+    /// role. The summary has no Add, no Remove and no GCE, so the Invite and
+    /// Kick checks cannot be what refuses it.
+    #[test]
+    fn external_or_off_list_commit_is_unauthorized_for_every_role() {
+        let ctx = GroupCtx {
+            openness: Openness::Closed,
+            kind: GroupKind::Group,
+        };
+        let commit =
+            |sender_is_member: bool, proposals_on_allow_list: bool| min_ratchet::CommitAuthInfo {
+                committer: vec![1; 32],
+                added: Vec::new(),
+                removed: Vec::new(),
+                self_removed: Vec::new(),
+                committer_signature_key: vec![1; 32],
+                touches_gce: false,
+                committer_cert: None,
+                sender_is_member,
+                proposals_on_allow_list,
+            };
+        let any_target = |_: &[u8]| Role::Member;
+        let roles = [Role::Owner, Role::Admin, Role::Member];
+        let allowed = |info: &min_ratchet::CommitAuthInfo| -> Vec<Role> {
+            roles
+                .into_iter()
+                .filter(|role| authorize_commit(info, *role, *role, ctx, any_target, None))
+                .collect()
+        };
+
+        let control = allowed(&commit(true, true));
+        assert_eq!(
+            control.len(),
+            roles.len(),
+            "control: a member's commit on the allow-list is authorized for {control:?}",
+        );
+        let external = allowed(&commit(false, true));
+        assert!(
+            external.is_empty(),
+            "an external commit is authorized for {} of {} roles: {external:?}",
+            external.len(),
+            roles.len(),
+        );
+        let off_list = allowed(&commit(true, false));
+        assert!(
+            off_list.is_empty(),
+            "an off-list proposal is authorized for {} of {} roles: {off_list:?}",
+            off_list.len(),
+            roles.len(),
         );
     }
 

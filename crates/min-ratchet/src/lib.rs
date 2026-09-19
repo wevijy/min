@@ -198,6 +198,17 @@ pub struct CommitAuthInfo {
     /// the committer's current leaf otherwise. `None` without a certificate
     /// and outside an owned group.
     pub committer_cert: Option<role_cert::RoleCert>,
+    /// TASK-122: the commit's signer is a member (`Sender::Member`). `false`
+    /// is an external commit (`Sender::NewMemberCommit`): its signer joins
+    /// through his own ExternalInit and UpdatePath, with no Add proposal for
+    /// an Invite check to read. Min builds no external commit.
+    pub sender_is_member: bool,
+    /// TASK-122: every proposal the commit carries is an Add, a Remove or a
+    /// GroupContextExtensions proposal, and a member sent each one. An honest
+    /// Min node sends a group nothing else; openmls leaves some of the rest
+    /// to the application (`ProposalQueue::filter_proposals`: a Custom
+    /// proposal is "checked by the application instead").
+    pub proposals_on_allow_list: bool,
 }
 
 impl CommitAuthInfo {
@@ -1165,6 +1176,15 @@ impl Session {
                 let touches_gce = staged
                     .queued_proposals()
                     .any(|p| matches!(p.proposal(), Proposal::GroupContextExtensions(_)));
+                let proposals_on_allow_list = staged.queued_proposals().all(|p| {
+                    matches!(p.sender(), Sender::Member(_))
+                        && matches!(
+                            p.proposal(),
+                            Proposal::Add(_)
+                                | Proposal::Remove(_)
+                                | Proposal::GroupContextExtensions(_)
+                        )
+                });
                 // Add-цели: credential каждого добавляемого key-package.
                 let added: Vec<Vec<u8>> = staged
                     .add_proposals()
@@ -1202,6 +1222,8 @@ impl Session {
                     committer_signature_key,
                     touches_gce,
                     committer_cert,
+                    sender_is_member: sender_index.is_some(),
+                    proposals_on_allow_list,
                 };
                 if !authorize(&info) {
                     // Отказ ДО merge ⇒ группа не мутирована.
@@ -1635,4 +1657,69 @@ pub fn peek_epoch(ciphertext: &[u8]) -> Result<u64, RatchetError> {
         }
     };
     Ok(protocol_message.epoch().as_u64())
+}
+
+/// TASK-122 test instruments: a modified client. Min exports no GroupInfo
+/// and builds no external commit; these model a member who does export one
+/// and an outsider who joins from it. Behind `test-utils`, like `min-lxmf`'s
+/// test-only builders, and listed in `min-node`'s
+/// `tests/test_only_api_stays_test_only.rs`.
+#[cfg(any(test, feature = "test-utils"))]
+impl Session {
+    /// A GroupInfo with the ratchet tree and `external_pub`.
+    pub fn export_group_info_for_test(&self) -> Result<Vec<u8>, RatchetError> {
+        let out = self
+            .group
+            .export_group_info(self.identity.provider.crypto(), &self.identity.signer, true)
+            .map_err(lib_err)?;
+        serialize_out(&out)
+    }
+
+    /// Joins by an external commit (`Sender::NewMemberCommit`) built from
+    /// `group_info_bytes`; returns the joiner's session and the commit bytes
+    /// the existing members receive.
+    pub fn join_by_external_commit_for_test(
+        identity: Identity,
+        group_info_bytes: &[u8],
+    ) -> Result<(Self, Vec<u8>), RatchetError> {
+        let msg_in = MlsMessageIn::tls_deserialize_exact(group_info_bytes).map_err(codec_err)?;
+        let verifiable = match msg_in.extract() {
+            MlsMessageBodyIn::GroupInfo(gi) => gi,
+            _ => {
+                return Err(RatchetError::UnexpectedBody {
+                    expected: "GroupInfo",
+                })
+            }
+        };
+        let join_cfg = MlsGroupJoinConfig::builder()
+            .use_ratchet_tree_extension(true)
+            .build();
+        let (group, bundle) = MlsGroup::external_commit_builder()
+            .with_config(join_cfg)
+            .build_group(
+                &identity.provider,
+                verifiable,
+                identity.credential_with_key.clone(),
+            )
+            .map_err(lib_err)?
+            .leaf_node_parameters(
+                LeafNodeParameters::builder()
+                    .with_credential_with_key(identity.credential_with_key.clone())
+                    .with_capabilities(owner_binding::leaf_capabilities())
+                    .build(),
+            )
+            .load_psks(identity.provider.storage())
+            .map_err(lib_err)?
+            .build(
+                identity.provider.rand(),
+                identity.provider.crypto(),
+                &identity.signer,
+                |_| true,
+            )
+            .map_err(lib_err)?
+            .finalize(&identity.provider)
+            .map_err(lib_err)?;
+        let commit = serialize_out(bundle.commit())?;
+        Ok((Self { identity, group }, commit))
+    }
 }

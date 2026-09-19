@@ -114,6 +114,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
             &out_carol.commit_bytes,
             &alice_owner,
             &alice_owner,
+            &alice.public().sign_pub_bytes(),
             &mut bob_store,
         )
         .expect("apply_commit")
@@ -190,6 +191,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
             &out_c.commit_bytes,
             &alice_owner,
             &alice_owner,
+            &alice.public().sign_pub_bytes(),
             &mut bob_store,
         )
         .unwrap()

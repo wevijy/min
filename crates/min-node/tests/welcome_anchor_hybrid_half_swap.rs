@@ -251,6 +251,10 @@ async fn build_scene() -> Scene {
     min_lxmf::verify(&parsed, &alice.public(), &burst).expect("verify burst");
     let mut bob_path = PathTable::new();
     seed_path(&mut bob_path, &carol.public(), carol_dest);
+    // A verified LXMF implies the sender's path entry (`handlers.rs` verifies
+    // against it), and the commit gate binds the committer to that entry's
+    // key (TASK-121).
+    seed_path(&mut bob_path, &alice.public(), alice_dest);
     let (transport, frames) = MockTransport::new();
     let (events_tx, _events_rx) = mpsc::channel(64);
     let bob_epoch_before = bob_reg.session_mut(&gid).unwrap().current_epoch();
@@ -338,6 +342,10 @@ async fn deliver_to_carol(s: &mut Scene, wire: &[u8], sender: &PublicIdentity) {
     let parsed = min_lxmf::parse(wire).expect("parse");
     min_lxmf::verify(&parsed, sender, wire).expect("verify sender signature");
     let outcome = LxmfOutcome::from_parsed(parsed, true);
+    // `verified = true` above stands for the sender's path entry, which the
+    // commit gate reads the committer's key from (TASK-121).
+    let mut carol_path = PathTable::new();
+    seed_path(&mut carol_path, sender, lxmf_dest(sender));
     let (transport, _frames) = MockTransport::new();
     let (events_tx, _events_rx) = mpsc::channel(64);
     let handled = handle_incoming_group_meta(
@@ -346,7 +354,7 @@ async fn deliver_to_carol(s: &mut Scene, wire: &[u8], sender: &PublicIdentity) {
         &mut s.carol_store,
         &s.carol,
         &transport,
-        &PathTable::new(),
+        &carol_path,
         &mut s.carol_reg,
         &outcome,
         &mut Default::default(),

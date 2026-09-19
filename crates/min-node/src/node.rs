@@ -1434,13 +1434,29 @@ async fn dispatch_group_meta_fields<T: Transport>(
     if let Some(commit_bytes) = lxmf.mls_commit.as_deref().filter(|_| !burst_targets_me) {
         // HUNT-C2: actor = LXMF-отправитель commit'а. `owner_dest_hash` пишется
         // из `source_hash` welcome'а ⇒ owner-commit'ы напрямую пройдут owner-pin.
-        match group_registry.apply_commit_for_group(
-            me,
-            commit_bytes,
-            &lxmf.source_hash,
-            &lxmf.source_hash,
-            store,
-        ) {
+        //
+        // TASK-121: the gate also binds the MLS committer to the sender's
+        // announce-verified key. `verified` (SEC-5) needs this very path
+        // entry, so a commit that got here has one; without it nothing binds
+        // the committer, and the commit is dropped.
+        let applied = match source_resolved.as_ref() {
+            Some((_, sender_pub)) => group_registry.apply_commit_for_group(
+                me,
+                commit_bytes,
+                &lxmf.source_hash,
+                &lxmf.source_hash,
+                &sender_pub.sign_pub_bytes(),
+                store,
+            ),
+            None => {
+                tracing::debug!(
+                    source = %hex::encode(lxmf.source_hash),
+                    "TASK-121: commit sender has no path entry — committer unbound, drop",
+                );
+                Ok(None)
+            }
+        };
+        match applied {
             Ok(Some(out)) => {
                 emit(
                     tx,

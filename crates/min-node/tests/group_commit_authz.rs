@@ -84,6 +84,7 @@ fn setup() -> Fx {
             &out_carol.commit_bytes,
             &alice_dest,
             &alice_dest,
+            &alice.public().sign_pub_bytes(),
             &mut bob_store,
         )
         .unwrap()
@@ -134,6 +135,7 @@ fn member_forged_remove_commit_rejected() {
             &evil_commit,
             &carol_dest,
             &carol_dest,
+            &fx.carol.public().sign_pub_bytes(),
             &mut fx.bob_store,
         )
         .expect("apply не должен ошибаться — тихий authz-drop");
@@ -174,6 +176,7 @@ fn member_forged_add_commit_rejected() {
             &arts.commit,
             &carol_dest,
             &carol_dest,
+            &fx.carol.public().sign_pub_bytes(),
             &mut fx.bob_store,
         )
         .expect("apply не должен ошибаться — тихий authz-drop");
@@ -207,6 +210,7 @@ fn owner_remove_commit_applied() {
             &ro.commit_bytes,
             &alice_dest,
             &alice_dest,
+            &fx.alice.public().sign_pub_bytes(),
             &mut fx.bob_store,
         )
         .expect("apply ok")
@@ -290,6 +294,7 @@ fn admin_remove_of_owner_rejected_on_owners_own_node() {
             &evil_commit,
             &bob_dest,
             &bob_dest,
+            &fx.bob.public().sign_pub_bytes(),
             &mut fx.alice_store,
         )
         .expect("apply не должен ошибаться — тихий authz-drop");
@@ -348,6 +353,7 @@ fn admin_remove_of_member_applied_on_owner_node() {
             &commit,
             &bob_dest,
             &bob_dest,
+            &fx.bob.public().sign_pub_bytes(),
             &mut fx.alice_store,
         )
         .expect("apply ok")

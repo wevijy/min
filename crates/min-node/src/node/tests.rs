@@ -5709,6 +5709,7 @@ mod role_cert_delivery {
                 &add_carol.commit_bytes,
                 &alice_dest,
                 &alice_identity,
+                &alice.id.public().sign_pub_bytes(),
                 &mut bob.store,
             )
             .expect("apply_commit_for_group")
