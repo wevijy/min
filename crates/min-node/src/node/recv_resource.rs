@@ -561,6 +561,9 @@ pub(super) async fn on_resource_data<T: Transport>(
                     outcome = ?ingest,
                     "P2-A: propagation envelope via Resource ingested (opaque)"
                 );
+                if let Some(sink) = events_tx.as_ref() {
+                    sink.note_propagation_ingest(ingest);
+                }
                 // `PROP-NO-ADMISSION-NO-THROTTLE`: отказ
                 // кормит счётчик троттла (по доказанной
                 // личности; аноним — no-op).

@@ -243,6 +243,10 @@ pub(super) async fn on_link_data<T: Transport>(
     if let Some((link_id, verdict)) = ld_outcome.upload_verdict_out {
         send_upload_verdict(&state.link_registry, transport, link_id, verdict).await;
     }
+    // `PROP-PEER-SYNC-INSTRUMENT`: вход приёма «link-пакет».
+    if let (Some(ingest), Some(sink)) = (ld_outcome.propagation_ingest, events_tx.as_ref()) {
+        sink.note_propagation_ingest(ingest);
+    }
     // Клиентская половина: нода назвала исход
     // нашей заливки — принята либо отвергнута.
     if let Some((link_id, verdict)) = ld_outcome.upload_verdict_in {
@@ -288,6 +292,10 @@ pub(super) async fn on_nonlink_data<T: Transport>(
         if let Some(sink) = &events_tx {
             sink.note_data_dropped_not_our_dest();
         }
+    }
+    // `PROP-PEER-SYNC-INSTRUMENT`: вход приёма «одиночный пакет».
+    if let (Some(ingest), Some(sink)) = (outcome.propagation_ingest, events_tx.as_ref()) {
+        sink.note_propagation_ingest(ingest);
     }
     for p in outcome.proofs {
         if let Err(e) = transport.send_to(from, p).await {

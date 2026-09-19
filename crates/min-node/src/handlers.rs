@@ -621,6 +621,7 @@ pub fn handle_incoming_data(
             gate.anonymous(),
             &mut gate.stamp_work(),
         );
+        out.propagation_ingest = Some(outcome);
         // `PKT-F10b-UPLOAD-REJECT-SILENT`: proof — ПОСЛЕ решения, а не до него.
         // Здесь он стоял первой строкой ветки, и заливающий получал
         // подтверждение приёма на конверт, который нода тут же выбрасывала:
@@ -1211,6 +1212,11 @@ pub struct LinkDataOutcome {
     ///
     /// Оба поля раньше несли только отказ, потому что успех был молчаливым.
     pub upload_verdict_in: Option<([u8; 16], crate::propagation::UploadVerdict)>,
+    /// `PROP-PEER-SYNC-INSTRUMENT` (**нода**): link-пакет нёс конверт, и
+    /// нода его разобрала — исход приёма для счётчиков. Отдельно от
+    /// [`Self::upload_verdict_out`]: вердикт склеивает `Stored` и `Duplicate`
+    /// в один `Accepted`, а прибору нужны оба.
+    pub propagation_ingest: Option<crate::propagation::IngestOutcome>,
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
@@ -1431,14 +1437,15 @@ pub fn handle_incoming_link_data(
                     // Кто заливает — знает только реестр сессий: `LINKIDENTIFY`
                     // по этому же Link'у мог назвать ключ загружающего.
                     let policy = gate.for_uploader(registry.verified_identity(&link_id));
-                    outcome.upload_verdict_out = handle_propagation_data(
+                    let (ingest, verdict) = handle_propagation_data(
                         &plain,
                         store,
                         now_ms,
                         policy,
                         &mut gate.stamp_work(),
-                    )
-                    .map(|verdict| (link_id, verdict));
+                    );
+                    outcome.propagation_ingest = ingest;
+                    outcome.upload_verdict_out = verdict.map(|verdict| (link_id, verdict));
                 }
                 _ => {
                     // SEC-7: plaintext payload не в release-логи (≥INFO).
@@ -1536,20 +1543,25 @@ pub fn handle_incoming_link_data(
 /// «этот загружающий уже впущен оператором», потому что знает его только
 /// вызывающий: имя доказывается `LINKIDENTIFY` по тому же Link'у.
 ///
-/// Возвращает исход, который надо назвать заливающему. Пакет строит `node_loop`
-/// — у него transport и роль сессии, а у этой функции нет ни того, ни другого.
-/// `None` = отвечать нечего (не наша заливка либо сбой хранилища, который
-/// клиент обязан прочитать как «повтори», а не как исход).
+/// Возвращает `(исход приёма, что назвать заливающему)`. Пакет строит
+/// `node_loop` — у него transport и роль сессии, а у этой функции нет ни того,
+/// ни другого. Вердикт `None` = отвечать нечего (не наша заливка либо сбой
+/// хранилища, который клиент обязан прочитать как «повтори», а не как исход).
+/// Исход `None` = до `ingest_propagation_envelope` дело не дошло
+/// (`PROP-PEER-SYNC-INSTRUMENT`: считаются только разобранные конверты).
 fn handle_propagation_data(
     plain: &[u8],
     store: Option<&min_store::Store>,
     now_ms: i64,
     policy: crate::propagation::IngestPolicy,
     work: &mut crate::propagation::StampWorkBudget,
-) -> Option<crate::propagation::UploadVerdict> {
+) -> (
+    Option<crate::propagation::IngestOutcome>,
+    Option<crate::propagation::UploadVerdict>,
+) {
     let Some(store) = store else {
         warn!("propagation link-data без store — drop");
-        return None;
+        return (None, None);
     };
     let prefix_match = matches!(
         plain.first(),
@@ -1559,20 +1571,23 @@ fn handle_propagation_data(
         let outcome =
             crate::propagation::ingest_propagation_envelope(store, plain, now_ms, policy, work);
         tracing::debug!(?outcome, "Link-propagation envelope ingested (opaque)");
-        outcome.verdict()
+        (Some(outcome), outcome.verdict())
     } else if prefix_match {
         warn!("Link-propagation: 0xC0 не разобрался как конверт (legacy batch / сожжённый ver) — drop");
         // Байты пришли по Link'у, значит отвечать ЕСТЬ куда: это заливка,
         // просто негодная. Молчание здесь было бы тем же дефектом, что и на
         // неоплаченном конверте.
-        Some(crate::propagation::UploadVerdict::Rejected(
-            crate::propagation::UploadReject::InvalidData,
-        ))
+        (
+            None,
+            Some(crate::propagation::UploadVerdict::Rejected(
+                crate::propagation::UploadReject::InvalidData,
+            )),
+        )
     } else {
         warn!("Link-propagation: неизвестный dispatch-префикс, drop");
         // А это уже не заливка вовсе — отвечать «твой конверт негоден» на
         // чужой протокол значило бы утверждать про байты то, чего мы не знаем.
-        None
+        (None, None)
     }
 }
 

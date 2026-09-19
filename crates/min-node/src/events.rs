@@ -1125,6 +1125,10 @@ pub struct DataOutcome {
     /// НЕ покрывает ранний выход «пакет адресован линку» — тот не гейт, а
     /// разделение приёмников (`handle_incoming_link_data`).
     pub not_our_destination: bool,
+    /// `PROP-PEER-SYNC-INSTRUMENT`: одиночный пакет нёс конверт, и нода его
+    /// разобрала — исход приёма. Флаг наружу по той же причине, что у
+    /// [`Self::not_our_destination`]: `EventSink` обработчику не виден.
+    pub propagation_ingest: Option<crate::propagation::IngestOutcome>,
 }
 
 #[derive(Debug, Clone)]

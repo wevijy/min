@@ -405,6 +405,36 @@ pub struct Metrics {
     /// карты `pending_delivery_links` — единственному месту, где «отправлен и
     /// ещё не подтверждён» существует явно.
     pub prop_delivery_links_inflight_max: AtomicU64,
+    /// `PROP-PEER-SYNC-INSTRUMENT`: конверт лёг в очередь ноды — исход
+    /// `IngestOutcome::Stored` на ЛЮБОМ из трёх входов приёма (Resource по
+    /// Link'у, одиночный пакет, link-пакет). Все три зовут один
+    /// [`EventSink::note_propagation_ingest`], поэтому разложение ниже одно на
+    /// все входы, а не по копии на каждый.
+    ///
+    /// Прибор слоя 3 (`PROP-PEER-SYNC-ABSENT`): по решению F9 (2026-09-19) пир
+    /// заливает соседу тем же плечом, что клиент, поэтому «B принял тело от A»
+    /// видно здесь, а отдельного пирового счётчика приёма нет. До этой правки
+    /// исход приёма уходил только в `tracing`.
+    ///
+    /// ⚠️ Четыре поля этой группы НЕ исчерпывают исходы: `QueueFull`,
+    /// `InvalidData`, `Throttled` и `NodeFault` не считаются. Сумма группы —
+    /// нижняя граница числа приёмов, а не их счёт.
+    pub prop_ingest_stored: AtomicU64,
+    /// См. [`Self::prop_ingest_stored`]: исход `Duplicate` — конверт уже лежал
+    /// в очереди. Для заливающего исход тот же, что `Stored`; для прибора —
+    /// нет: пир, повторно заливший уже принятое, виден только здесь.
+    pub prop_ingest_duplicate: AtomicU64,
+    /// F2 (решение 2026-09-19): отказ `InvalidStamp` — конверт не оплачен по
+    /// цене ЭТОЙ ноды. Тело пира проверяется по цене приёмника, как у клиента,
+    /// поэтому почта, оплаченная по цене соседа, здесь может не пройти.
+    ///
+    /// Пировым отказ делает сцена, а не счётчик: нода не знает, что загружающий
+    /// — её пир. В сценах `prop_peer_*` у B единственный загружающий — A.
+    pub prop_ingest_refused_stamp: AtomicU64,
+    /// F2: отказ `NotAdmitted` — приватная нода (`AllowList`) не пускает
+    /// загружающего. Отдельно от [`Self::prop_ingest_refused_stamp`]: «не
+    /// заплатил» лечится ценой, «не пущен» — списком оператора.
+    pub prop_ingest_refused_admission: AtomicU64,
     /// `DELIVERY-REDRIVE-POLICY`: строки очереди, снятые с backoff'а announce'ом
     /// пира и УЖЕ провалившие хотя бы один дедлайн ACK'а (`attempts > 1`).
     /// Их подтягивают обе руки политики — это цена, общая для любой из них.
@@ -588,6 +618,12 @@ impl Metrics {
                 .load(Ordering::Relaxed),
             prop_delivery_inflight_max: self.prop_delivery_inflight_max.load(Ordering::Relaxed),
             prop_delivery_deferred_max: self.prop_delivery_deferred_max.load(Ordering::Relaxed),
+            prop_ingest_stored: self.prop_ingest_stored.load(Ordering::Relaxed),
+            prop_ingest_duplicate: self.prop_ingest_duplicate.load(Ordering::Relaxed),
+            prop_ingest_refused_stamp: self.prop_ingest_refused_stamp.load(Ordering::Relaxed),
+            prop_ingest_refused_admission: self
+                .prop_ingest_refused_admission
+                .load(Ordering::Relaxed),
             ratchet_hs_exhausted: self.ratchet_hs_exhausted.load(Ordering::Relaxed),
             delivery_redrive_backoff: self.delivery_redrive_backoff.load(Ordering::Relaxed),
             delivery_redrive_ack_window: self.delivery_redrive_ack_window.load(Ordering::Relaxed),
@@ -707,6 +743,15 @@ pub struct MetricsSnapshot {
     pub prop_delivery_inflight_max: u64,
     /// См. [`Self::prop_delivery_inflight_max`].
     pub prop_delivery_deferred_max: u64,
+    /// `PROP-PEER-SYNC-INSTRUMENT` — исходы приёма конверта на ноде (см.
+    /// одноимённые поля [`Metrics`]; разложение не исчерпывающее).
+    pub prop_ingest_stored: u64,
+    /// См. [`Self::prop_ingest_stored`].
+    pub prop_ingest_duplicate: u64,
+    /// См. [`Self::prop_ingest_stored`].
+    pub prop_ingest_refused_stamp: u64,
+    /// См. [`Self::prop_ingest_stored`].
+    pub prop_ingest_refused_admission: u64,
     /// `COLD-START-STALL-UNDER-LOSS` (см. одноимённое поле [`Metrics`]).
     pub ratchet_hs_exhausted: u64,
     /// `DELIVERY-REDRIVE-POLICY` (см. одноимённые поля [`Metrics`]).

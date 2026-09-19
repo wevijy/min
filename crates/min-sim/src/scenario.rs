@@ -269,14 +269,56 @@ pub enum ScheduledAction {
 /// `my_propagation_dest = None`, а `propagation.node_dest_hex` не задавал
 /// никто — то есть офлайн-плечо (заливка на ноду, доставка с ноды,
 /// delete-on-proof) не было представлено в сцене ни разу.
-#[derive(Debug, Clone)]
+///
+/// `PROP-PEER-SYNC-INSTRUMENT`: нод может быть несколько, у каждой свои клиенты
+/// и пиры. Прежняя форма (одна нода, без пиров) — частный случай
+/// [`PropagationRoles::single`], и старые сцены загружаются в него.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropagationRoles {
-    /// Узел, работающий propagation-нодой: получает
-    /// `my_propagation_dest = lxmf.propagation` и `config.propagation.enabled`.
+    /// Ноды-хранилища сцены в порядке файла. Порядок значим: рука
+    /// `peering = "one_sided"` оставляет пиров только ПЕРВОЙ.
+    pub nodes: Vec<PropagationNodeRole>,
+}
+
+/// Одна propagation-нода сцены.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropagationNodeRole {
+    /// Узел получает `my_propagation_dest = lxmf.propagation` и
+    /// `config.propagation.enabled`.
     pub node: NodeId,
     /// Узлы-клиенты: им в конфиг прописывается `propagation.node_dest_hex`
     /// ноды (адрес известен только харнесу — identity генерируются на месте).
     pub clients: Vec<NodeId>,
+    /// Соседние ноды, с которыми нода синхронизирует очередь: харнес пишет их
+    /// адреса `lxmf.propagation` в `config.propagation.peers`. Рычаг `peering`
+    /// уже применён загрузчиком — здесь лежит то, что получит узел.
+    pub peers: Vec<NodeId>,
+}
+
+impl PropagationRoles {
+    /// Одна нода без пиров — вся форма сцены до `PROP-PEER-SYNC-INSTRUMENT`.
+    pub fn single(node: NodeId, clients: Vec<NodeId>) -> Self {
+        Self {
+            nodes: vec![PropagationNodeRole {
+                node,
+                clients,
+                peers: Vec::new(),
+            }],
+        }
+    }
+
+    /// Роль узла `id`, если он нода-хранилище.
+    pub fn role_of(&self, id: NodeId) -> Option<&PropagationNodeRole> {
+        self.nodes.iter().find(|r| r.node == id)
+    }
+
+    /// Нода, клиентом которой назначен `client`.
+    pub fn node_serving(&self, client: NodeId) -> Option<NodeId> {
+        self.nodes
+            .iter()
+            .find(|r| r.clients.contains(&client))
+            .map(|r| r.node)
+    }
 }
 
 /// PKT-F9b: направленное знакомство «узел `who` знает узел `peer`» — запись
@@ -325,6 +367,16 @@ pub enum ScenarioError {
     PropagationOutOfRange { node: NodeId, nodes: u32 },
     #[error("propagation: узел {node:?} одновременно нода и её клиент")]
     PropagationNodeIsItsOwnClient { node: NodeId },
+    #[error("propagation: в сцене нет ни одной ноды")]
+    PropagationNoNodes,
+    #[error("propagation: узел {node:?} объявлен нодой дважды")]
+    PropagationDuplicateNode { node: NodeId },
+    #[error("propagation: клиент {client:?} назначен двум нодам — node_dest_hex у узла один")]
+    PropagationClientOfTwoNodes { client: NodeId },
+    #[error("propagation: пир {peer:?} ноды {node:?} сам не нода")]
+    PropagationPeerIsNotANode { node: NodeId, peer: NodeId },
+    #[error("propagation: нода {node:?} — свой собственный пир")]
+    PropagationNodeIsItsOwnPeer { node: NodeId },
     #[error("known_peers ссылается на узел {node:?} вне диапазона 0..{nodes}")]
     KnownPeerOutOfRange { node: NodeId, nodes: u32 },
     #[error("known_peers: узел {node:?} «знакомится» сам с собой")]
@@ -530,14 +582,48 @@ impl Scenario {
                 }
                 Ok(())
             };
-            check(roles.node)?;
-            for c in &roles.clients {
-                check(*c)?;
-                // Узел не может заливать сам себе: `drive_pending_path` и
-                // secure-flush такой node_dest отфильтровывают (анти-цикл), то
-                // есть сцена молча измеряла бы не то, что описана.
-                if *c == roles.node {
-                    return Err(ScenarioError::PropagationNodeIsItsOwnClient { node: *c });
+            if roles.nodes.is_empty() {
+                return Err(ScenarioError::PropagationNoNodes);
+            }
+            let mut seen_nodes: Vec<NodeId> = Vec::new();
+            let mut seen_clients: Vec<NodeId> = Vec::new();
+            for role in &roles.nodes {
+                check(role.node)?;
+                if seen_nodes.contains(&role.node) {
+                    return Err(ScenarioError::PropagationDuplicateNode { node: role.node });
+                }
+                seen_nodes.push(role.node);
+                for c in &role.clients {
+                    check(*c)?;
+                    // Узел не может заливать сам себе: `drive_pending_path` и
+                    // secure-flush такой node_dest отфильтровывают (анти-цикл),
+                    // то есть сцена молча измеряла бы не то, что описана.
+                    if *c == role.node {
+                        return Err(ScenarioError::PropagationNodeIsItsOwnClient { node: *c });
+                    }
+                    // У узла одна `node_dest_hex`: второй ноде клиент молча
+                    // достался бы или не достался — в зависимости от порядка.
+                    if seen_clients.contains(c) {
+                        return Err(ScenarioError::PropagationClientOfTwoNodes { client: *c });
+                    }
+                    seen_clients.push(*c);
+                }
+            }
+            for role in &roles.nodes {
+                for p in &role.peers {
+                    check(*p)?;
+                    if *p == role.node {
+                        return Err(ScenarioError::PropagationNodeIsItsOwnPeer { node: role.node });
+                    }
+                    // Адрес пира — `lxmf.propagation`, а он есть только у ноды:
+                    // пир-не-нода дал бы пустую строку конфига и руку, которая
+                    // ничего не исполняет.
+                    if roles.role_of(*p).is_none() {
+                        return Err(ScenarioError::PropagationPeerIsNotANode {
+                            node: role.node,
+                            peer: *p,
+                        });
+                    }
                 }
             }
         }

@@ -94,6 +94,7 @@ fn propagation_node_without_configured_client_delivers_nothing() {
             .propagation
             .as_mut()
             .expect("сцена с нодой")
+            .nodes[0]
             .clients
             .clear();
     });
@@ -129,7 +130,8 @@ fn without_prior_acquaintance_offline_envelope_cannot_be_sealed() {
 fn propagation_dest_is_wired_only_into_the_node() {
     let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
     let roles = loaded.scenario.propagation.clone().expect("сцена с нодой");
-    assert_eq!(roles.node, NodeId(1));
+    assert_eq!(roles.nodes.len(), 1);
+    assert_eq!(roles.nodes[0].node, NodeId(1));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -145,7 +147,7 @@ fn propagation_dest_is_wired_only_into_the_node() {
         for handle in &run.nodes {
             assert_eq!(
                 handle.propagation_dest_hash.is_some(),
-                handle.id == roles.node,
+                handle.id == roles.nodes[0].node,
                 "propagation-dest у узла {:?} не соответствует роли",
                 handle.id
             );

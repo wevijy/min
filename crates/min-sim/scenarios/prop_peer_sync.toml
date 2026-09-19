@@ -1,0 +1,80 @@
+# `PROP-PEER-SYNC-ABSENT`, слой 3 — сцена приёмки синка между нодами-
+# хранилищами (`plans/prop-peer-sync.md` §3.3, прибор — `PROP-PEER-SYNC-
+# INSTRUMENT`).
+#
+# Сцена: S(0) — A(1) — B(2) — R(3), линия. A и B — propagation-ноды и пиры
+# друг друга; S — клиент A, R — клиент B. Relay'ев нет (`node_config.relay`
+# пуст), поэтому announce R до A и S не доходит, а announce S — до B и R:
+# транспортного пути S↔R не существует НИ В ОДИН момент прогона, и A не может
+# пушнуть R по его announce. Единственный мост S→R — пировый хоп A→B. На том же
+# свойстве держится контрфакт `propagation_offline.toml`.
+#
+# Ход (виртуальное время): t≈5 с S шлёт РОВНО одно сообщение R (period_ms >
+# duration_ms); сессия к R не встаёт (пути нет); t≈35 с истекает
+# `SECURE_SEND_ESTABLISH_TTL` → S запечатывает офлайн-конверт и заливает его на
+# A (Link+Resource). Дальше — только слой 3: A толкает конверт B тем же плечом
+# заливки (решение F9, 2026-09-19), B отдаёт его R по announce R либо по
+# авто-синку R.
+#
+# ⚠️ Отклонение от плана §3.3: там `workload.kind = "none"` и действие `send`.
+# Но при `workload = none` харнес e2e-отчёта не строит вовсе (`harness.rs`,
+# ветка `Workload::None` — `e2e = None`), и `e2e.delivered` в кампании не
+# появился бы. Поэтому одна отправка сделана так же, как в
+# `propagation_offline.toml`: `uniform` с периодом длиннее окна.
+#
+# Руки — рычаги `--set` на этом же файле:
+#   основная      — как есть (`peering = "mutual"`);
+#   контрфакт     — `--set propagation.peering=off`: пиров нет ни у кого;
+#   односторонняя — `--set propagation.peering=one_sided`: A знает B, B не
+#                   знает A. При пуше (F9) B принимает заливку A как клиентскую,
+#                   если штамп проходит цену B (F2): в симуляторе цена
+#                   принудительно 0 у всех (`harness.rs`, `PKT-F10b`);
+#   с потерями    — `--set link.loss_p=0.05`.
+# Пиры через транзитный узел — отдельная сцена `prop_peer_sync_transit.toml`
+# (топология рычагом-скаляром не меняется).
+#
+# Пред-регистрация и базовый прогон до слоя 3 —
+# `docs/prereg_prop_peer_sync_baseline_2026-09-19.txt`.
+schema_version = 1
+name = "prop_peer_sync"
+seed = 1
+nodes = 4
+duration_ms = 300000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+# Рычаг руки «с потерями»; ноль записан явно, чтобы рука читалась из файла.
+loss_p = 0.0
+
+[workload]
+kind = "uniform"
+# Успеть услышать визитки нод (интервал 2 с) до отправки.
+warmup_ms = 5000
+# Больше окна ⇒ отправка ровно одна, в начале окна (t≈5 с).
+period_ms = 310000
+payload_bytes = 128
+pairs = "fixed"
+fixed = [[0, 3]]
+
+[propagation]
+enabled = true
+peering = "mutual"
+
+[[propagation.nodes]]
+node = 1
+clients = [0]
+peers = [2]
+
+[[propagation.nodes]]
+node = 2
+clients = [3]
+peers = [1]
+
+[node_config]
+# relay намеренно пуст: A и B — ноды-хранилища, а не транспортные relay.
+self_announce_interval_secs = 2
+# Пре-ключ адресата у S и SEC-5 у R — ровно как в `propagation_offline.toml`.
+known_peers = [[0, 3], [3, 0]]

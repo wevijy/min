@@ -292,6 +292,34 @@ impl EventSink {
             .fetch_max(n, Ordering::Relaxed);
     }
 
+    /// `PROP-PEER-SYNC-INSTRUMENT`: исход одного приёма конверта на ноде.
+    ///
+    /// Один метод на все три входа приёма (Resource, одиночный пакет,
+    /// link-пакет) по той же причине, что у [`Self::note_offline_decline`]:
+    /// разложение, собранное на каждом входе отдельно, разъехалось бы на
+    /// первой новой причине. Исходы без своего поля не считаются — см.
+    /// [`Metrics::prop_ingest_stored`].
+    pub(crate) fn note_propagation_ingest(&self, outcome: crate::propagation::IngestOutcome) {
+        use crate::propagation::{IngestOutcome, UploadReject};
+        let field = match outcome {
+            IngestOutcome::Stored => &self.metrics.prop_ingest_stored,
+            IngestOutcome::Duplicate => &self.metrics.prop_ingest_duplicate,
+            IngestOutcome::Rejected(UploadReject::InvalidStamp) => {
+                &self.metrics.prop_ingest_refused_stamp
+            }
+            IngestOutcome::Rejected(UploadReject::NotAdmitted) => {
+                &self.metrics.prop_ingest_refused_admission
+            }
+            // Перечислены поимённо, а не `_`: новая причина отказа обязана
+            // получить решение «считать ли её», и спросит о нём компилятор.
+            IngestOutcome::Rejected(
+                UploadReject::InvalidData | UploadReject::QueueFull | UploadReject::Throttled,
+            )
+            | IngestOutcome::NodeFault => return,
+        };
+        field.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn note_pq_bundle_pull_bound(&self) {
         self.metrics
             .pq_bundle_pull_bound
