@@ -123,6 +123,14 @@ pub struct ResourceSender {
     /// both ways, as in python-rns; the fuse counts only a rise above this
     /// mark as progress, never a return to ground already covered.
     height_high_water: usize,
+    /// `RESOURCE-SENDER-FUSE-KILLS-HONEST-UNDER-LOSS`: the highest index of
+    /// the lowest part a REQ has asked for. An honest receiver asks from its
+    /// first missing slot (`request_inner`), so this floor rises exactly when
+    /// the receiver has stored the part below it — progress the sender cannot
+    /// see otherwise, because the part that closed the gap was a re-serve.
+    /// A high-water mark, like [`Self::height_high_water`], so a peer can
+    /// raise it at most once per part.
+    floor_high_water: usize,
     /// `RESOURCE-HMU-RESERVE-UNBOUNDED`: HMU serves per hashmap segment,
     /// capped by `1 + MAX_HMU_RESENDS`.
     hmu_serves: Vec<u32>,
@@ -255,6 +263,7 @@ impl ResourceSender {
                 sent_parts: 0,
                 receiver_min_consecutive_height: 0,
                 height_high_water: 0,
+                floor_high_water: 0,
                 hmu_serves: vec![0; total_parts.div_ceil(HASHMAP_MAX_LEN)],
                 status: STATUS_ADVERTISED,
                 tick_deadline: None,
@@ -335,6 +344,18 @@ impl ResourceSender {
     ///   rise, so honest progress is unchanged.
     /// - NUMBER: every such REQ got an HMU. Each segment is now served at most
     ///   `1 + MAX_HMU_RESENDS` times (derivation at the constant).
+    ///
+    /// `RESOURCE-SENDER-FUSE-KILLS-HONEST-UNDER-LOSS` adds a third kind of
+    /// progress: a rise of the REQ's floor (its lowest requested part) above
+    /// its high-water mark. Under loss the receiver closes a gap with a
+    /// re-served part — progress for it, silence for the sender — and the
+    /// next REQ starts one slot higher; that rise is the only trace of it the
+    /// sender gets. python-rns needs no such signal: it re-arms on every REQ
+    /// (`Resource.py:992`), which is exactly the replay hole closed above. A
+    /// high-water mark keeps the replay protection: a peer raises the floor
+    /// at most once per part, so the lifetime it can buy stays O(parts)
+    /// windows, the class the "new part" and "height" signals already have,
+    /// and egress stays bounded by the caps.
     pub fn on_request(&mut self, req: &ResourceReq) -> RequestActions {
         let mut actions = RequestActions::default();
         if self.status == STATUS_COMPLETE {
@@ -357,6 +378,11 @@ impl ResourceSender {
 
         let search_start = self.receiver_min_consecutive_height;
         let search_end = (search_start + COLLISION_GUARD_SIZE).min(self.parts.len());
+        let floor = (search_start..search_end).find(|&i| req_mh.contains(&self.parts[i].map_hash));
+        let floor_rose = floor.is_some_and(|f| f > self.floor_high_water);
+        if let Some(f) = floor.filter(|_| floor_rose) {
+            self.floor_high_water = f;
+        }
         for idx in search_start..search_end {
             let part = &mut self.parts[idx];
             if req_mh.contains(&part.map_hash) {
@@ -415,12 +441,13 @@ impl ResourceSender {
             actions.awaiting_proof = true;
         }
         // Progress marker for the tick watchdog — only when the state moved on:
-        // a new part, or a height above any reached before.
+        // a new part, a height above any reached before, or a request floor
+        // above any reached before (the receiver stored a re-served part).
         let height_rose = self.receiver_min_consecutive_height > self.height_high_water;
         if height_rose {
             self.height_high_water = self.receiver_min_consecutive_height;
         }
-        if self.sent_parts > sent_before || height_rose {
+        if self.sent_parts > sent_before || height_rose || floor_rose {
             self.progress_marker += 1;
         }
         actions
