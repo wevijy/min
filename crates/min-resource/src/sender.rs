@@ -22,8 +22,9 @@
 //! (python `:457-460` регенерит random_hash; здесь driver-retry).
 
 use crate::consts::{
-    retry_extra_wait, MAX_ADV_RETRIES, MAX_EFFICIENT_SIZE, MAX_PROOF_KNOCKS, MAX_RETRIES,
-    PART_RTX_TIMEOUT, STATUS_ADVERTISED, STATUS_AWAITING_PROOF, STATUS_COMPLETE, STATUS_FAILED,
+    retry_extra_wait, MAX_ADV_RETRIES, MAX_EFFICIENT_SIZE, MAX_PART_RESENDS, MAX_PROOF_KNOCKS,
+    MAX_RETRIES, PART_RTX_TIMEOUT, STATUS_ADVERTISED, STATUS_AWAITING_PROOF, STATUS_COMPLETE,
+    STATUS_FAILED,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{pack_resource_hmu, ResourceAdvertisement, ResourceReq};
@@ -57,6 +58,9 @@ struct SenderPart {
     data: Vec<u8>,
     map_hash: [u8; MAPHASH_LEN],
     sent: bool,
+    /// Serves after the first one (`RESOURCE-RESERVE-UNBOUNDED`), capped by
+    /// [`MAX_PART_RESENDS`].
+    resends: u32,
 }
 
 /// Исход `tick(now)` отправителя (driver-петля retry/timeout).
@@ -208,6 +212,7 @@ impl ResourceSender {
                 data: chunk,
                 map_hash: mh,
                 sent: false,
+                resends: 0,
             });
         }
 
@@ -302,6 +307,12 @@ impl ResourceSender {
     ///    отданный part либо сдвиг `receiver_min_consecutive_height`.
     ///    Повторный REQ по-прежнему обслуживается (это штатный путь
     ///    восстановления потери), но часы отказа он больше не переводит.
+    ///
+    /// `RESOURCE-RESERVE-UNBOUNDED` adds the third one: **a per-part count of
+    /// re-serves**, capped by [`MAX_PART_RESENDS`]. Point 2 bounds replays in
+    /// TIME (silence windows), not in number: inside one window every replay
+    /// was served in full. The count is what bounds egress; its value is the
+    /// honest receiver's own retry fuse (derivation at the constant).
     pub fn on_request(&mut self, req: &ResourceReq) -> RequestActions {
         let mut actions = RequestActions::default();
         if self.status == STATUS_COMPLETE {
@@ -326,13 +337,18 @@ impl ResourceSender {
         let search_start = self.receiver_min_consecutive_height;
         let search_end = (search_start + COLLISION_GUARD_SIZE).min(self.parts.len());
         for idx in search_start..search_end {
-            let mh = self.parts[idx].map_hash;
-            if req_mh.contains(&mh) {
-                if !self.parts[idx].sent {
-                    self.parts[idx].sent = true;
+            let part = &mut self.parts[idx];
+            if req_mh.contains(&part.map_hash) {
+                if !part.sent {
+                    part.sent = true;
                     self.sent_parts += 1;
+                } else if part.resends < MAX_PART_RESENDS {
+                    part.resends += 1;
+                } else {
+                    // Past its cap: this part only; the rest of the REQ is served.
+                    continue;
                 }
-                actions.parts.push(self.parts[idx].data.clone());
+                actions.parts.push(part.data.clone());
             }
         }
 
