@@ -445,6 +445,25 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
     // двух рук: с `handshake_fail_fast=false` счётчик обязан остаться нулём,
     // и без него «сессия не поднялась» в обеих руках выглядит одинаково.
     put("node.ratchet_hs_exhausted", sum(|s| s.ratchet_hs_exhausted));
+    // `PROP-PEER-SYNC-INSTRUMENT`: исходы приёма конверта на нодах сцены.
+    // Сумма по узлам читается однозначно, пока сцена устроена так, что каждый
+    // приём делает известная роль: в `prop_peer_*` A принимает от S, B — от A.
+    // Отказы по штампу и допуску (решение F2) у B — это тела пира: другого
+    // загружающего у B в этих сценах нет. Для разбора одного прогона —
+    // `node_metrics[i]` в `summary.json`.
+    put("node.prop_ingest_stored", sum(|s| s.prop_ingest_stored));
+    put(
+        "node.prop_ingest_duplicate",
+        sum(|s| s.prop_ingest_duplicate),
+    );
+    put(
+        "node.prop_ingest_refused_stamp",
+        sum(|s| s.prop_ingest_refused_stamp),
+    );
+    put(
+        "node.prop_ingest_refused_admission",
+        sum(|s| s.prop_ingest_refused_admission),
+    );
 
     // Средняя степень узла: для геометрических сценариев это и есть
     // плотность толпы — без неё точки развёртки по площади нечитаемы.

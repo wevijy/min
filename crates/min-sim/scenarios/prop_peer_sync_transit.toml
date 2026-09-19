@@ -1,0 +1,62 @@
+# `PROP-PEER-SYNC-ABSENT`, слой 3 — рука «пиры через транзитный узел»
+# (решение автора 2026-09-19, §6.0 плана `plans/prop-peer-sync.md`; в §3 её не
+# было).
+#
+# Сцена: S(0) — A(1) — T(2) — B(3) — R(4), линия. A и B — пиры, но НЕ соседи:
+# между ними T, и T — единственный relay сцены. Что это меняет против
+# `prop_peer_sync.toml`:
+# - путь A к B есть только из визитки B, ретранслированной T (решение F1(б):
+#   запроса пути к пиру нет), и он двухшаговый;
+# - Link A→B идёт через чужой узел, то есть рука исполняет пировый хоп поверх
+#   транспорта, а не по прямому ребру.
+#
+# Почему обхода нет и здесь. T ретранслирует только то, что слышит: визитки и
+# announce'ы A и B. Announce S слышит один A, announce R — один B, а A и B не
+# relay. Значит путь S↔R не складывается ни в один момент, и мост S→R —
+# по-прежнему только пировый хоп. Это утверждение сцены, и его проверяет
+# контрфакт `--set propagation.peering=off` (0 доставок), а наличие у A пути к
+# визитке B через T — тест `prop_peer_sim.rs`.
+#
+# Руки — те же рычаги, что у `prop_peer_sync.toml` (`propagation.peering`,
+# `link.loss_p`). Пред-регистрация —
+# `docs/prereg_prop_peer_sync_baseline_2026-09-19.txt`.
+schema_version = 1
+name = "prop_peer_sync_transit"
+seed = 1
+nodes = 5
+duration_ms = 300000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+loss_p = 0.0
+
+[workload]
+kind = "uniform"
+warmup_ms = 5000
+period_ms = 310000
+payload_bytes = 128
+pairs = "fixed"
+fixed = [[0, 4]]
+
+[propagation]
+enabled = true
+peering = "mutual"
+
+[[propagation.nodes]]
+node = 1
+clients = [0]
+peers = [3]
+
+[[propagation.nodes]]
+node = 3
+clients = [4]
+peers = [1]
+
+[node_config]
+# T — транзит между пирами. Больше relay'ев нет.
+relay = [2]
+self_announce_interval_secs = 2
+known_peers = [[0, 4], [4, 0]]

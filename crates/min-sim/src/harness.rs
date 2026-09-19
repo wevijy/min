@@ -68,8 +68,8 @@ pub struct SimNodeHandle {
     pub id: NodeId,
     /// LXMF delivery dest-hash узла (адресат для `SendLxmf`).
     pub dest_hash: [u8; ADDRESS_LEN],
-    /// PKT-F9b: `lxmf.propagation` dest-hash — только у узла, назначенного
-    /// propagation-нодой сценарием. `None` у всех остальных.
+    /// PKT-F9b: `lxmf.propagation` dest-hash — только у узлов, назначенных
+    /// propagation-нодами сценарием. `None` у всех остальных.
     pub propagation_dest_hash: Option<[u8; ADDRESS_LEN]>,
     pub cmd_tx: mpsc::Sender<NodeCommand>,
     pub cancel: CancellationToken,
@@ -126,30 +126,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     // PKT-F9b: identity генерируются ДО спавна — адрес propagation-ноды нужен
     // в конфиге её клиентов, а адресная книга «прежних знакомств» — в store
     // до старта узла (`warm_up_path_table` читает его на boot'е).
-    let mut secrets: Vec<PrivateIdentity> = Vec::with_capacity(ifaces.len());
-    let mut cards: Vec<NodeCard> = Vec::with_capacity(ifaces.len());
-    for i in 0..ifaces.len() {
-        let me = PrivateIdentity::generate();
-        let lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &[DELIVERY_ASPECT])
-            .map_err(|e| anyhow::anyhow!("lxmf destination node {i}: {e:?}"))?;
-        let propagation_dest = match &scenario.propagation {
-            Some(roles) if roles.node == NodeId(i as u32) => Some(
-                Destination::single_input(&me.public(), LXMF_APP, &[PROPAGATION_ASPECT])
-                    .map_err(|e| anyhow::anyhow!("propagation destination node {i}: {e:?}"))?,
-            ),
-            _ => None,
-        };
-        let (_dk, mlkem_ek) =
-            min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
-        cards.push(NodeCard {
-            identity_hybrid: me.public_hybrid_bytes(),
-            x25519_pub: me.public().encryption_pub_bytes(),
-            mlkem_ek,
-            lxmf_dest,
-            propagation_dest,
-        });
-        secrets.push(me);
-    }
+    let (secrets, cards) = make_cards(&scenario, ifaces.len())?;
 
     let mut nodes = Vec::with_capacity(ifaces.len());
     for (i, (iface, me)) in ifaces.into_iter().zip(secrets).enumerate() {
@@ -226,6 +203,44 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     })
 }
 
+/// Сгенерировать identity и «визитки» `n` узлов сцены. `lxmf.propagation`
+/// выдаётся каждой ноде-роли сценария и только им.
+fn make_cards(
+    scenario: &Scenario,
+    n: usize,
+) -> anyhow::Result<(Vec<PrivateIdentity>, Vec<NodeCard>)> {
+    let mut secrets: Vec<PrivateIdentity> = Vec::with_capacity(n);
+    let mut cards: Vec<NodeCard> = Vec::with_capacity(n);
+    for i in 0..n {
+        let me = PrivateIdentity::generate();
+        let lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &[DELIVERY_ASPECT])
+            .map_err(|e| anyhow::anyhow!("lxmf destination node {i}: {e:?}"))?;
+        let is_node = scenario
+            .propagation
+            .as_ref()
+            .is_some_and(|roles| roles.role_of(NodeId(i as u32)).is_some());
+        let propagation_dest = if is_node {
+            Some(
+                Destination::single_input(&me.public(), LXMF_APP, &[PROPAGATION_ASPECT])
+                    .map_err(|e| anyhow::anyhow!("propagation destination node {i}: {e:?}"))?,
+            )
+        } else {
+            None
+        };
+        let (_dk, mlkem_ek) =
+            min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
+        cards.push(NodeCard {
+            identity_hybrid: me.public_hybrid_bytes(),
+            x25519_pub: me.public().encryption_pub_bytes(),
+            mlkem_ek,
+            lxmf_dest,
+            propagation_dest,
+        });
+        secrets.push(me);
+    }
+    Ok((secrets, cards))
+}
+
 /// PKT-F9b: публичная «визитка» узла, известная харнесу ДО спавна. Нужна,
 /// потому что и адрес propagation-ноды (в конфиг клиентов), и запись адресной
 /// книги о пире (в его store) — это данные ЧУЖОГО узла, а identity генерируются
@@ -247,8 +262,12 @@ struct NodeCard {
 /// PKT-F9b: доописать конфиг узла propagation-ролями сценария.
 ///
 /// Харнес политику не навязывает (см. [`SpawnArgs::config_fn`]) — но адреса
-/// destination'ов знает только он, поэтому именно эти два поля дописываются
-/// здесь: `enabled` у ноды и `node_dest_hex` у её клиентов.
+/// destination'ов знает только он, поэтому именно эти поля дописываются
+/// здесь: `enabled` и `peers` у ноды, `node_dest_hex` у её клиентов.
+///
+/// `PROP-PEER-SYNC-INSTRUMENT`: `peers` — hex адресов `lxmf.propagation`
+/// соседних нод, тот же формат, что пишет оператор (`config.rs`,
+/// `PropagationConfig::peers`). Рычаг `peering` уже применён загрузчиком.
 ///
 /// **`PKT-F10b`: стоимость PoW в симуляторе принудительно `0`.** Штамп —
 /// работа процессора в РЕАЛЬНОМ времени, а сцена живёт по виртуальным часам:
@@ -265,13 +284,20 @@ fn propagation_wired_config(
     let Some(roles) = &scenario.propagation else {
         return config;
     };
-    if roles.node == id {
+    let pn_hex = |node: NodeId| {
+        cards[node.0 as usize]
+            .propagation_dest
+            .as_ref()
+            .map(|d| hex::encode(d.hash))
+    };
+    if let Some(role) = roles.role_of(id) {
         config.propagation.enabled = true;
+        // `Scenario::validate` гарантирует, что каждый пир — нода-роль, то
+        // есть адрес у него есть; `filter_map` здесь ничего не теряет.
+        config.propagation.peers = role.peers.iter().filter_map(|p| pn_hex(*p)).collect();
     }
-    if roles.clients.contains(&id) {
-        if let Some(node_dest) = cards[roles.node.0 as usize].propagation_dest.as_ref() {
-            config.propagation.node_dest_hex = Some(hex::encode(node_dest.hash));
-        }
+    if let Some(node) = roles.node_serving(id) {
+        config.propagation.node_dest_hex = pn_hex(node);
     }
     config
 }
@@ -857,5 +883,64 @@ mod tests {
         let payload = marker_payload("wl-123456", 4);
         assert_eq!(payload, b"wl-123456".to_vec());
         assert_eq!(parse_marker(&payload), Some("wl-123456"));
+    }
+
+    /// `PROP-PEER-SYNC-INSTRUMENT` (б): у каждой ноды сцены пиров в
+    /// `config.propagation.peers` лежит hex адреса `lxmf.propagation` соседа,
+    /// у клиентов — `node_dest_hex` своей ноды, а рычаг `peering` доезжает до
+    /// узлов. Адреса знает только харнес, поэтому и проверка здесь.
+    #[test]
+    fn peer_nodes_get_each_others_propagation_address() {
+        use crate::scenario_file::{load_scenario_value, set_toml_path};
+
+        let text = include_str!("../scenarios/prop_peer_sync.toml");
+        let load = |arm: &str| {
+            let mut value: toml::Value = toml::from_str(text).unwrap();
+            set_toml_path(&mut value, "propagation.peering", arm).unwrap();
+            load_scenario_value(value).unwrap().scenario
+        };
+        let mutual = load("mutual");
+        let (_secrets, cards) = make_cards(&mutual, mutual.nodes as usize).unwrap();
+        let pn = |i: usize| {
+            hex::encode(
+                cards[i]
+                    .propagation_dest
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("узел {i} — не нода"))
+                    .hash,
+            )
+        };
+        let cfg = |scenario: &Scenario, i: u32| {
+            propagation_wired_config(scenario, NodeId(i), Config::default(), &cards).propagation
+        };
+
+        assert_eq!(cfg(&mutual, 1).peers, vec![pn(2)], "A держит адрес B");
+        assert_eq!(cfg(&mutual, 2).peers, vec![pn(1)], "B держит адрес A");
+        // Адрес пира — именно хранилище, а не delivery-адрес того же узла.
+        assert_ne!(pn(2), hex::encode(cards[2].lxmf_dest.hash));
+        for (i, enabled, node_dest) in [
+            (0, false, Some(pn(1))),
+            (1, true, None),
+            (2, true, None),
+            (3, false, Some(pn(2))),
+        ] {
+            let c = cfg(&mutual, i);
+            assert_eq!(c.enabled, enabled, "узел {i}: enabled");
+            assert_eq!(c.node_dest_hex, node_dest, "узел {i}: node_dest_hex");
+            if !enabled {
+                assert!(c.peers.is_empty(), "узел {i} не нода, а пиры есть");
+            }
+        }
+
+        let one_sided = load("one_sided");
+        assert_eq!(cfg(&one_sided, 1).peers, vec![pn(2)]);
+        assert!(
+            cfg(&one_sided, 2).peers.is_empty(),
+            "one_sided: B не знает A"
+        );
+        let off = load("off");
+        assert!(cfg(&off, 1).peers.is_empty() && cfg(&off, 2).peers.is_empty());
+        // Контрфакт «пиров нет» не выключает сами ноды: заливка S→A остаётся.
+        assert!(cfg(&off, 1).enabled && cfg(&off, 2).enabled);
     }
 }

@@ -50,6 +50,21 @@
 //! node = 1                 # NodeId ноды (my_propagation_dest + enabled)
 //! clients = [0]            # кому прописать propagation.node_dest_hex
 //! ```
+//!
+//! Несколько нод с пирами (`PROP-PEER-SYNC-INSTRUMENT`) — вместо `node` /
+//! `clients` список ролей; одна нода без пиров остаётся сахаром выше:
+//! ```toml
+//! [propagation]
+//! peering = "mutual"       # mutual (дефолт) | one_sided | off — рычаг рук
+//! [[propagation.nodes]]
+//! node = 1
+//! clients = [0]
+//! peers = [2]              # в config.propagation.peers — адрес lxmf.propagation узла 2
+//! [[propagation.nodes]]
+//! node = 2
+//! clients = [3]
+//! peers = [1]
+//! ```
 
 use serde::Deserialize;
 
@@ -58,9 +73,9 @@ use crate::link::{LinkModel, LossModel, MtuPolicy};
 use crate::medium::MediumModel;
 use crate::net::NodeId;
 use crate::scenario::{
-    KnownPeer, LinkOverride, PairSelection, PropagationRoles, RateScaling, Scenario, ScenarioError,
-    ScheduledAction, ScheduledEvent, Topology, Workload, DEFAULT_CLOCK_STEP_MS,
-    DEFAULT_DELIVERY_IS_METRIC,
+    KnownPeer, LinkOverride, PairSelection, PropagationNodeRole, PropagationRoles, RateScaling,
+    Scenario, ScenarioError, ScheduledAction, ScheduledEvent, Topology, Workload,
+    DEFAULT_CLOCK_STEP_MS, DEFAULT_DELIVERY_IS_METRIC,
 };
 /// Версия схемы ВХОДНОГО файла сценария (`schema_version` в TOML).
 ///
@@ -186,14 +201,147 @@ struct ScenarioFileRepr {
 /// `my_propagation_dest`, ни `node_dest_hex` у клиентов). Отдельный булев флаг,
 /// а не «убрать секцию», ровно чтобы рычаг переключался `--set
 /// propagation.enabled=false` и обе руки читались из одного файла.
+///
+/// `PROP-PEER-SYNC-INSTRUMENT`: нод может быть несколько (`[[propagation.nodes]]`),
+/// а `node` / `clients` остаются сахаром одной ноды без пиров — старые сцены
+/// загружаются в тот же [`PropagationRoles`], что и до правки. Формы
+/// взаимоисключающие.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PropagationRepr {
     #[serde(default = "default_true")]
     enabled: bool,
+    node: Option<u32>,
+    #[serde(default)]
+    clients: Vec<u32>,
+    #[serde(default)]
+    nodes: Vec<PropagationNodeRepr>,
+    /// Рычаг рук сцены пиров (см. [`Peering`]). Строка, а не правка списков:
+    /// `--set` умеет только скаляры.
+    peering: Option<String>,
+}
+
+/// Одна нода в `[[propagation.nodes]]`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PropagationNodeRepr {
     node: u32,
     #[serde(default)]
     clients: Vec<u32>,
+    #[serde(default)]
+    peers: Vec<u32>,
+}
+
+/// `PROP-PEER-SYNC-INSTRUMENT`: какие списки пиров из файла получат узлы.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Peering {
+    /// Как записано в файле; каждая пара обязана быть взаимной — иначе имя
+    /// руки врало бы о том, что она исполняет.
+    Mutual,
+    /// Пиры остаются только у ПЕРВОЙ ноды файла: A знает B, B не знает A.
+    OneSided,
+    /// Ни у одной ноды пиров нет — контрфакт «слоя 3 в сцене нет».
+    Off,
+}
+
+impl Peering {
+    fn parse(raw: Option<&str>) -> Result<Self, ScenarioFileError> {
+        match raw.unwrap_or("mutual") {
+            "mutual" => Ok(Self::Mutual),
+            "one_sided" => Ok(Self::OneSided),
+            "off" => Ok(Self::Off),
+            other => Err(ScenarioFileError::UnknownKind(format!(
+                "propagation.peering: {other} (mutual|one_sided|off)"
+            ))),
+        }
+    }
+}
+
+impl PropagationRepr {
+    /// Роли сцены с применённым рычагом `peering`. `None` — рука
+    /// `enabled = false`: нод в сцене нет вовсе.
+    fn resolve(&self) -> Result<Option<PropagationRoles>, ScenarioFileError> {
+        // Рычаг разбирается и на выключенной роли: опечатка в `--set` не
+        // должна становиться тихой рукой.
+        let peering = Peering::parse(self.peering.as_deref())?;
+        if !self.enabled {
+            return Ok(None);
+        }
+        let ids = |list: &[u32]| list.iter().map(|n| NodeId(*n)).collect::<Vec<_>>();
+        let mut roles = match (self.node, self.nodes.is_empty()) {
+            (Some(node), true) => PropagationRoles::single(NodeId(node), ids(&self.clients)),
+            (None, false) if self.clients.is_empty() => PropagationRoles {
+                nodes: self
+                    .nodes
+                    .iter()
+                    .map(|r| PropagationNodeRole {
+                        node: NodeId(r.node),
+                        clients: ids(&r.clients),
+                        peers: ids(&r.peers),
+                    })
+                    .collect(),
+            },
+            (None, false) => {
+                return Err(ScenarioFileError::Invalid(
+                    "[propagation] clients рядом с [[propagation.nodes]]: клиенты \
+                     задаются внутри роли своей ноды"
+                        .into(),
+                ))
+            }
+            (Some(_), false) => {
+                return Err(ScenarioFileError::Invalid(
+                    "[propagation]: node и [[propagation.nodes]] взаимоисключающие".into(),
+                ))
+            }
+            (None, true) => {
+                return Err(ScenarioFileError::Invalid(
+                    "[propagation] требует node либо [[propagation.nodes]]".into(),
+                ))
+            }
+        };
+        match peering {
+            Peering::Mutual => {
+                for role in &roles.nodes {
+                    for p in &role.peers {
+                        // Пир-не-нода — ошибка валидации сценария, а не формы
+                        // руки; её назовёт `Scenario::validate`.
+                        let Some(back) = roles.role_of(*p) else {
+                            continue;
+                        };
+                        if !back.peers.contains(&role.node) {
+                            return Err(ScenarioFileError::Invalid(format!(
+                                "peering = \"mutual\", но нода {} не держит {} в peers — \
+                                 это рука one_sided, назовите её явно",
+                                p.0, role.node.0
+                            )));
+                        }
+                    }
+                }
+            }
+            Peering::OneSided => {
+                let (first, rest) = roles
+                    .nodes
+                    .split_first_mut()
+                    .expect("форма выше даёт хотя бы одну ноду");
+                if first.peers.is_empty() {
+                    return Err(ScenarioFileError::Invalid(
+                        "peering = \"one_sided\" при пустых peers у первой ноды: рука \
+                         совпала бы с off"
+                            .into(),
+                    ));
+                }
+                for role in rest {
+                    role.peers.clear();
+                }
+            }
+            Peering::Off => {
+                for role in &mut roles.nodes {
+                    role.peers.clear();
+                }
+            }
+        }
+        Ok(Some(roles))
+    }
 }
 
 fn default_true() -> bool {
@@ -828,12 +976,10 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         })
         .collect::<Result<Vec<_>, ScenarioFileError>>()?;
 
-    let propagation = repr.propagation.as_ref().and_then(|p| {
-        p.enabled.then(|| PropagationRoles {
-            node: NodeId(p.node),
-            clients: p.clients.iter().map(|c| NodeId(*c)).collect(),
-        })
-    });
+    let propagation = match &repr.propagation {
+        Some(p) => p.resolve()?,
+        None => None,
+    };
     let known_peers: Vec<KnownPeer> = repr
         .node_config
         .known_peers
@@ -1224,8 +1370,7 @@ known_peers = [[0, 2], [2, 0]]
     fn propagation_section_parses_roles_and_known_peers() {
         let loaded = load_scenario_str(PROP3).unwrap();
         let roles = loaded.scenario.propagation.expect("секция задана");
-        assert_eq!(roles.node, NodeId(1));
-        assert_eq!(roles.clients, vec![NodeId(0)]);
+        assert_eq!(roles, PropagationRoles::single(NodeId(1), vec![NodeId(0)]));
         assert_eq!(
             loaded.scenario.known_peers,
             vec![
@@ -1316,6 +1461,182 @@ known_peers = [[0, 2], [2, 0]]
         assert!(matches!(
             load_scenario_str(&self_meet),
             Err(ScenarioFileError::Scenario(ScenarioError::SelfLoop { .. }))
+        ));
+    }
+
+    /// `PROP-PEER-SYNC-INSTRUMENT`: две ноды-пира, у каждой свой клиент.
+    const PEERS4: &str = r#"
+schema_version = 1
+name = "peers4"
+seed = 1
+nodes = 4
+duration_ms = 1000
+
+[topology]
+kind = "line"
+
+[propagation]
+[[propagation.nodes]]
+node = 1
+clients = [0]
+peers = [2]
+[[propagation.nodes]]
+node = 2
+clients = [3]
+peers = [1]
+"#;
+
+    fn role(node: u32, clients: &[u32], peers: &[u32]) -> PropagationNodeRole {
+        PropagationNodeRole {
+            node: NodeId(node),
+            clients: clients.iter().map(|c| NodeId(*c)).collect(),
+            peers: peers.iter().map(|p| NodeId(*p)).collect(),
+        }
+    }
+
+    fn roles_with(peering: Option<&str>) -> Result<Option<PropagationRoles>, ScenarioFileError> {
+        let mut value: toml::Value = toml::from_str(PEERS4).unwrap();
+        if let Some(arm) = peering {
+            set_toml_path(&mut value, "propagation.peering", arm).unwrap();
+        }
+        load_scenario_value(value).map(|l| l.scenario.propagation)
+    }
+
+    /// Секция с двумя нодами разбирается, и дефолт рычага — списки как в файле.
+    #[test]
+    fn two_propagation_nodes_parse_with_their_peers() {
+        let roles = roles_with(None).unwrap().expect("секция задана");
+        assert_eq!(roles.nodes, vec![role(1, &[0], &[2]), role(2, &[3], &[1])]);
+        assert_eq!(roles.node_serving(NodeId(3)), Some(NodeId(2)));
+        assert_eq!(roles.role_of(NodeId(0)), None, "клиент — не нода");
+    }
+
+    /// Три руки одного файла: рычаг меняет ТОЛЬКО списки пиров. Проверяется
+    /// каждая рука целиком, а не одна ячейка: `one_sided`, случайно чистящий
+    /// и первую ноду, совпал бы с `off`.
+    #[test]
+    fn peering_lever_sets_the_peers_of_each_node() {
+        let arms = [
+            ("mutual", vec![role(1, &[0], &[2]), role(2, &[3], &[1])]),
+            ("one_sided", vec![role(1, &[0], &[2]), role(2, &[3], &[])]),
+            ("off", vec![role(1, &[0], &[]), role(2, &[3], &[])]),
+        ];
+        for (arm, want) in arms {
+            let roles = roles_with(Some(arm)).unwrap().expect("секция задана");
+            assert_eq!(roles.nodes, want, "рука peering = {arm}");
+        }
+        // Опечатка в рычаге — ошибка, а не тихая рука по умолчанию; ловится
+        // и на выключенной роли.
+        assert!(matches!(
+            roles_with(Some("both")),
+            Err(ScenarioFileError::UnknownKind(_))
+        ));
+        let mut value: toml::Value = toml::from_str(PEERS4).unwrap();
+        set_toml_path(&mut value, "propagation.enabled", "false").unwrap();
+        set_toml_path(&mut value, "propagation.peering", "offf").unwrap();
+        assert!(matches!(
+            load_scenario_value(value),
+            Err(ScenarioFileError::UnknownKind(_))
+        ));
+    }
+
+    /// Старые сцены с одной нодой грузятся в прежнюю форму, и та же сцена,
+    /// переписанная новой формой, даёт равный `Scenario::propagation`.
+    #[test]
+    fn single_node_scenes_load_into_the_same_roles() {
+        let single = PropagationRoles::single(NodeId(1), vec![NodeId(0)]);
+        for (name, text) in [
+            (
+                "propagation_offline",
+                include_str!("../scenarios/propagation_offline.toml"),
+            ),
+            (
+                "prop_fanout_concurrency",
+                include_str!("../scenarios/prop_fanout_concurrency.toml"),
+            ),
+        ] {
+            let loaded = load_scenario_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(
+                loaded.scenario.propagation.as_ref(),
+                Some(&single),
+                "{name}"
+            );
+        }
+        let rewritten = PROP3.replace(
+            "[propagation]\nnode = 1\nclients = [0]",
+            "[propagation]\n[[propagation.nodes]]\nnode = 1\nclients = [0]",
+        );
+        assert_ne!(rewritten, PROP3, "подстановка не сработала");
+        let loaded = load_scenario_str(&rewritten).unwrap();
+        assert_eq!(loaded.scenario.propagation, Some(single));
+    }
+
+    /// Ошибки формы и валидации ролей. Каждая подстановка сначала проверяется
+    /// на то, что она сработала: иначе «ошибка» могла бы прийти от исходного
+    /// файла, а не от подставленного дефекта.
+    #[test]
+    fn propagation_peer_roles_are_validated() {
+        let bad = |from: &str, to: &str| {
+            let text = PEERS4.replacen(from, to, 1);
+            assert_ne!(text, PEERS4, "подстановка {to:?} не сработала");
+            load_scenario_str(&text)
+        };
+        // Пир-клиент: узел 3 — клиент B, не нода. Обратная ссылка B→A снята,
+        // иначе раньше сработала бы проверка взаимности `mutual`.
+        let peer_is_client = PEERS4.replacen("peers = [2]", "peers = [3]", 1).replacen(
+            "peers = [1]",
+            "peers = []",
+            1,
+        );
+        assert!(matches!(
+            load_scenario_str(&peer_is_client),
+            Err(ScenarioFileError::Scenario(
+                ScenarioError::PropagationPeerIsNotANode { .. }
+            ))
+        ));
+        assert!(matches!(
+            bad("peers = [2]", "peers = [1, 2]"),
+            Err(ScenarioFileError::Scenario(
+                ScenarioError::PropagationNodeIsItsOwnPeer { .. }
+            ))
+        ));
+        assert!(matches!(
+            bad("clients = [3]", "clients = [0]"),
+            Err(ScenarioFileError::Scenario(
+                ScenarioError::PropagationClientOfTwoNodes { .. }
+            ))
+        ));
+        assert!(matches!(
+            bad(
+                "node = 2\nclients = [3]\npeers = [1]",
+                "node = 1\nclients = [3]\npeers = [2]"
+            ),
+            Err(ScenarioFileError::Scenario(
+                ScenarioError::PropagationDuplicateNode { .. }
+            ))
+        ));
+        // «mutual» при одностороннем списке — ложное имя руки.
+        assert!(matches!(
+            bad("clients = [3]\npeers = [1]", "clients = [3]"),
+            Err(ScenarioFileError::Invalid(msg)) if msg.contains("one_sided")
+        ));
+        // Обе формы разом — неоднозначно.
+        assert!(matches!(
+            bad("[propagation]\n", "[propagation]\nnode = 1\n"),
+            Err(ScenarioFileError::Invalid(_))
+        ));
+        // one_sided без пиров у первой ноды совпал бы с off.
+        let mut value: toml::Value =
+            toml::from_str(&PEERS4.replacen("peers = [2]", "peers = []", 1).replacen(
+                "peers = [1]",
+                "peers = []",
+                1,
+            ))
+            .unwrap();
+        set_toml_path(&mut value, "propagation.peering", "one_sided").unwrap();
+        assert!(matches!(
+            load_scenario_value(value),
+            Err(ScenarioFileError::Invalid(_))
         ));
     }
 

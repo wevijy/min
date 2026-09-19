@@ -52,6 +52,8 @@ use min_ratchet::pq_bundle::PqBundleWant;
 mod command;
 mod event_sink;
 mod metrics;
+#[cfg(test)]
+mod pn_card_guard;
 mod recv;
 mod recv_announce;
 mod recv_data;
