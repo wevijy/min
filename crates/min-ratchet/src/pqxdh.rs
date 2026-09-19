@@ -499,6 +499,38 @@ fn hkdf_combine(
     out
 }
 
+// Test hooks after the production code: `test_only_api_stays_test_only.rs`
+// reads a file only up to its first `#[cfg(test)]`.
+
+/// Test hook for `link_upgrade` U13: the two halves the initiator derives from
+/// a response, so a test can replay the combiner with one half replaced.
+#[cfg(test)]
+pub(crate) fn initiator_halves_for_test(
+    eph: &InitiatorEphemeral,
+    response: &ResponderResponse,
+) -> ([u8; 32], [u8; 32]) {
+    let ct: MlkemCt =
+        <Array<u8, <MlKem1024 as Kem>::CiphertextSize>>::try_from(&response.mlkem_ct[..])
+            .expect("ct is MLKEM1024_CT_LEN by type");
+    let mlkem_ss = eph.mlkem_dk.decapsulate(&ct);
+    let x_ss = eph
+        .x25519_priv
+        .diffie_hellman(&X25519Pub::from(response.x25519_pub));
+    let mut mlkem = [0u8; 32];
+    mlkem.copy_from_slice(mlkem_ss.as_slice());
+    (*x_ss.as_bytes(), mlkem)
+}
+
+/// Test hook for `link_upgrade` U13: the PQXDH combiner under [`PQXDH_INFO`].
+#[cfg(test)]
+pub(crate) fn combine_for_test(
+    x_ss: &[u8; 32],
+    mlkem_ss: &[u8; 32],
+    context: &[u8],
+) -> Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]> {
+    hkdf_combine(x_ss, mlkem_ss, context, PQXDH_INFO)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
