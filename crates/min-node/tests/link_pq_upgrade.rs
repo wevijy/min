@@ -2448,3 +2448,778 @@ async fn n12_lxmf_starting_with_the_magic_is_delivered() {
 async fn n12_control_lxmf_starting_with_zero_is_delivered() {
     n12_scene(0x00).await;
 }
+
+/// A responder that holds P's proved identity and has P in its peer table.
+fn responder_knowing(p: &Client) -> Node {
+    let p_prop = p.propagation.hash;
+    let p_row = bound_row(p_prop, &p.me);
+    responder_node(
+        &[p_prop],
+        |_| {},
+        move |store| {
+            store.known_dest_upsert(&p_row).unwrap();
+        },
+    )
+}
+
+/// Fire a prepared attempt with the M1 it built.
+async fn fire_own(attempt: &mut Attempt, node: &Node, frames: &mut Frames) -> Answer {
+    let m1 = attempt.resp.m1().to_vec();
+    fire(attempt, node, frames, &m1).await
+}
+
+/// N14: the peer's budget is its own. The neighbour's anonymous quota is
+/// spent, a peer with a verifiable claim still upgrades, and the next
+/// anonymous attempt is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n14_peer_budget_is_not_the_anonymous_one() {
+    let p = Client::new();
+    let anon = Client::new();
+    let mut r = responder_knowing(&p);
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut flood = Vec::new();
+    for _ in 0..quota {
+        flood.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    }
+    let mut peer = prepare_attempt(&r, &mut frames, &p, true, addr(0x21)).await;
+    let mut extra = prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await;
+    let started = Instant::now();
+    for attempt in flood.iter_mut() {
+        assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
+    }
+    let peer_answer = fire_own(&mut peer, &r, &mut frames).await;
+    let extra_answer = fire_own(&mut extra, &r, &mut frames).await;
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    assert_eq!(peer_answer, Answer::Responded, "the peer got its own quota");
+    assert_eq!(extra_answer, Answer::Closed);
+    finish(peer, &r, &mut frames, &p)
+        .await
+        .expect("the peer upgrades");
+    let (_, who) = r.upgraded().await;
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(who, p.propagation.hash);
+    assert_eq!(m.link_pq_failed_budget_peer, 0);
+    assert_eq!(m.link_pq_failed_budget_anon, 1);
+    assert_eq!((m.link_pq_claim_unverifiable, m.link_pq_claim_bad), (0, 0));
+    r.stop();
+}
+
+/// N14 control: one shared budget (`separate_peer_budget = false`) spends
+/// the peer's upgrade on the anonymous quota, and it is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n14_control_shared_budget_refuses_the_peer() {
+    let p = Client::new();
+    let anon = Client::new();
+    let p_prop = p.propagation.hash;
+    let p_row = bound_row(p_prop, &p.me);
+    let mut r = responder_node(
+        &[p_prop],
+        |config| config.link_pq.separate_peer_budget = false,
+        move |store| {
+            store.known_dest_upsert(&p_row).unwrap();
+        },
+    );
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut flood = Vec::new();
+    for _ in 0..quota {
+        flood.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    }
+    let mut peer = prepare_attempt(&r, &mut frames, &p, true, addr(0x21)).await;
+    let started = Instant::now();
+    for attempt in flood.iter_mut() {
+        assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
+    }
+    let peer_answer = fire_own(&mut peer, &r, &mut frames).await;
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    assert_eq!(peer_answer, Answer::Closed);
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_failed_budget_anon, 1);
+    assert_eq!(m.link_pq_failed_budget_peer, 0);
+    r.stop();
+}
+
+/// N15: a claim to P's address signed by someone else, against a proved P.
+/// It is `claim_bad`, it is answered all the same (revision 6: the refusal
+/// waits for M3), and it pays the anonymous budget — the eighth attempt of
+/// the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n15_forged_claim_is_bad_and_pays_the_anonymous_budget() {
+    let p = Client::new();
+    let x = Client::new();
+    let anon = Client::new();
+    let mut r = responder_knowing(&p);
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut flood = Vec::new();
+    for _ in 0..quota - 1 {
+        flood.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    }
+    let mut forged = prepare_attempt(&r, &mut frames, &x, true, addr(0x21)).await;
+    let mut extra = prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await;
+    let mut m1 = forged.resp.m1().to_vec();
+    m1[lu::M1_LEN..lu::M1_LEN + ADDRESS_LEN].copy_from_slice(&p.propagation.hash);
+    let started = Instant::now();
+    for attempt in flood.iter_mut() {
+        assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
+    }
+    let forged_answer = fire(&mut forged, &r, &mut frames, &m1).await;
+    let extra_answer = fire_own(&mut extra, &r, &mut frames).await;
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    assert_eq!(forged_answer, Answer::Responded, "M2 came, the Link lives");
+    assert_eq!(extra_answer, Answer::Closed, "the window is spent");
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_claim_bad, 1);
+    assert_eq!(m.link_pq_claim_unverifiable, 0);
+    assert_eq!(m.link_pq_failed_budget_anon, 1);
+    assert_eq!(m.link_pq_failed_budget_peer, 0);
+    r.stop();
+}
+
+/// N15 control: P's own claim is verified, pays the peer budget, and the
+/// whole anonymous quota still fits after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n15_control_true_claim_pays_the_peer_budget() {
+    let p = Client::new();
+    let anon = Client::new();
+    let mut r = responder_knowing(&p);
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut peer = prepare_attempt(&r, &mut frames, &p, true, addr(0x21)).await;
+    let mut flood = Vec::new();
+    for _ in 0..quota {
+        flood.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    }
+    let started = Instant::now();
+    assert_eq!(
+        fire_own(&mut peer, &r, &mut frames).await,
+        Answer::Responded
+    );
+    for attempt in flood.iter_mut() {
+        assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
+    }
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!((m.link_pq_claim_bad, m.link_pq_claim_unverifiable), (0, 0));
+    assert_eq!(m.link_pq_failed_budget_anon, 0);
+    assert_eq!(m.link_pq_failed_budget_peer, 0);
+    r.stop();
+}
+
+/// N26 (c): an `ANNOUNCE` of another `m1_len` in `AwaitInit`, from the
+/// holder of `base_classic`. One counter moves, and no second `ACK` goes
+/// out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n26c_announce_of_another_m1_len_is_a_conflict() {
+    let p = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    let (resp, ack) = link
+        .i_announce(
+            &r,
+            &mut frames,
+            &p.me,
+            &p.delivery,
+            false,
+            bound_key(&r),
+            WAIT,
+        )
+        .await;
+    assert_eq!(ack, Some(resp.m1_len()));
+    link.send(&r, CTX, &lu::encode_announce(resp.m1_len() + 2))
+        .await;
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_m1_len_conflict, 1);
+    assert_eq!(m.link_pq_stale_duplicate, 0);
+    assert_eq!(m.link_pq_announce_not_admitted, 0);
+    assert_eq!(m.link_pq_quarantine_drops, 0);
+    let link_id = link.link_id;
+    let acks = frames.seen(|frame| match try_parse_packet(frame) {
+        Some(IncomingPacket::Data(data))
+            if data.target.as_link() == Some(&link_id)
+                && data.context == CTX
+                && data.encrypted_token.len() == sealed_len(lu::ANNOUNCE_ACK_LEN) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(acks.is_empty(), "the conflicting ANNOUNCE was answered");
+    r.stop();
+}
+
+/// The next hop of the row N21 forges: the upgrade must not lose it.
+const N21_NEXT_HOP: [u8; ADDRESS_LEN] = [0x77; ADDRESS_LEN];
+
+/// A row that names an identity without proving it (core keys only).
+fn core_only_row(dest: [u8; ADDRESS_LEN], who: &PrivateIdentity, hops: u8) -> KnownDest {
+    KnownDest {
+        dest_hash: dest,
+        identity_pub: who.public_bytes().to_vec(),
+        next_hop: Some(N21_NEXT_HOP),
+        hops,
+        last_seen_ms: min_store::now_ms(),
+        prekey: None,
+    }
+}
+
+/// R's config for the N21 scenes: P is a peer.
+fn peer_config(p_prop: [u8; ADDRESS_LEN]) -> Config {
+    let mut config = Config::default();
+    config.propagation.enabled = true;
+    config.propagation.peers = vec![hex::encode(p_prop)];
+    config
+}
+
+/// P upgrades to `r` and R reports it; the counters are R's afterwards.
+async fn upgrade_as_peer(r: &mut Node, frames: &mut Frames, p: &Client) {
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(r, frames, dest, addr(0x21)).await;
+    let key = bound_key(r);
+    link.i_upgrade(r, frames, &p.me, &p.propagation, true, key)
+        .await
+        .expect("the upgrade finishes");
+    let (_, who) = r.upgraded().await;
+    assert_eq!(who, p.propagation.hash, "R proved P's address");
+    r.barrier().await;
+}
+
+/// N21: R holds a forged core-only row on P's address. The claim cannot be
+/// verified against it, the upgrade goes through all the same, and what M3
+/// proved replaces the row — keeping the path the row carried. A second
+/// Link of P is then verifiable, which is where a read from the wrong place
+/// would show.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n21_forged_core_row_is_replaced_by_what_m3_proved() {
+    let p = Client::new();
+    let stranger = PrivateIdentity::generate();
+    let db = common::tmp_db("r");
+    let store = Store::open(&db, None).expect("a store of its own file");
+    store
+        .known_dest_upsert(&core_only_row(p.propagation.hash, &stranger, 3))
+        .unwrap();
+    let mut r = Node::start_with_store(
+        "r",
+        PrivateIdentity::generate(),
+        peer_config(p.propagation.hash),
+        true,
+        store,
+    );
+    let mut frames = Frames::of(&mut r);
+    upgrade_as_peer(&mut r, &mut frames, &p).await;
+    let first = r.snapshot();
+    assert_eq!(first.link_pq_claim_unverifiable, 1);
+    assert_eq!(first.link_pq_claim_bad, 0);
+
+    upgrade_as_peer(&mut r, &mut frames, &p).await;
+    let second = r.snapshot();
+    assert_eq!(
+        second.link_pq_claim_unverifiable, 1,
+        "the second claim was verifiable"
+    );
+    assert_eq!(second.link_pq_claim_bad, 0);
+    assert_eq!(second.link_pq_upgrade_ok, 2);
+
+    r.shutdown().await;
+    let store = Store::open(&db, None).expect("the same file");
+    let row = store
+        .known_dest_get(p.propagation.hash)
+        .unwrap()
+        .expect("P's row");
+    assert_eq!(
+        row.identity_pub,
+        p.me.public_hybrid_bytes(),
+        "the row carries what M3 proved"
+    );
+    assert_eq!(row.next_hop, Some(N21_NEXT_HOP), "the path is kept");
+    assert_eq!(row.hops, 3);
+    common::discard_scene_dirs(&[db]);
+}
+
+/// The path-table probe: `ResolveContact` asks the network for a path
+/// exactly when the table has none. The second command is the marker that
+/// the first was handled — commands are served in order.
+async fn asks_for_a_path(node: &mut Node, frames: &mut Frames, dest: [u8; ADDRESS_LEN]) -> usize {
+    node.commands
+        .send(NodeCommand::ResolveContact { dest_hash: dest })
+        .await
+        .expect("the node is alive");
+    node.commands
+        .send(NodeCommand::OpenPqLink {
+            dest_hash: [0xAB; ADDRESS_LEN],
+            leg: PqLeg::Client,
+        })
+        .await
+        .expect("the node is alive");
+    let (reason, _) = node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::PeerUnknown, "the marker command ran");
+    frames
+        .seen(|frame| match try_parse_packet(frame) {
+            Some(IncomingPacket::PathRequest(request)) if request.target_hash == dest => Some(()),
+            _ => None,
+        })
+        .len()
+}
+
+/// N21, the revision-5 variant: R holds nothing at all for P. After M3 the
+/// identity is kept with no path, so a warm start reads the identity from
+/// disk and still invents no route to P.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n21_variant_peer_without_a_row_is_kept_pathless() {
+    let p = Client::new();
+    let db = common::tmp_db("r");
+    let store = Store::open(&db, None).expect("a store of its own file");
+    let r_id = PrivateIdentity::generate();
+    let r_bytes = r_id.private_bytes();
+    let mut r = Node::start_with_store("r", r_id, peer_config(p.propagation.hash), true, store);
+    let mut frames = Frames::of(&mut r);
+    upgrade_as_peer(&mut r, &mut frames, &p).await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_claim_unverifiable, 1, "nothing to verify against");
+    assert_eq!(m.link_pq_claim_bad, 0);
+    r.shutdown().await;
+
+    let store = Store::open(&db, None).expect("the same file");
+    let row = store
+        .known_dest_get(p.propagation.hash)
+        .unwrap()
+        .expect("P's identity kept");
+    assert_eq!(row.identity_pub, p.me.public_hybrid_bytes());
+    assert_eq!(
+        row.hops,
+        min_node::pq_bundle_session::NO_PATH_HOPS,
+        "the row says it carries no path"
+    );
+    assert_eq!(row.next_hop, None);
+
+    let mut warm = Node::start_with_store(
+        "r",
+        PrivateIdentity::from_private_bytes(&r_bytes),
+        peer_config(p.propagation.hash),
+        true,
+        store,
+    );
+    let mut warm_frames = Frames::of(&mut warm);
+    assert_eq!(
+        asks_for_a_path(&mut warm, &mut warm_frames, p.propagation.hash).await,
+        1,
+        "the warm start seeded a path to P"
+    );
+    upgrade_as_peer(&mut warm, &mut warm_frames, &p).await;
+    let m = warm.snapshot();
+    assert_eq!(
+        m.link_pq_claim_unverifiable, 0,
+        "the identity was read from disk"
+    );
+    assert_eq!(m.link_pq_claim_bad, 0);
+    warm.stop();
+    common::discard_scene_dirs(&[db]);
+}
+
+/// N21 control of the probe: a row with a real path is seeded by the warm
+/// start, and nothing is asked of the network.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n21_control_row_with_a_path_is_warmed_up() {
+    let p = Client::new();
+    let db = common::tmp_db("r");
+    let store = Store::open(&db, None).expect("a store of its own file");
+    let mut row = bound_row(p.propagation.hash, &p.me);
+    row.next_hop = Some(N21_NEXT_HOP);
+    row.hops = 2;
+    store.known_dest_upsert(&row).unwrap();
+    let mut r = Node::start_with_store(
+        "r",
+        PrivateIdentity::generate(),
+        peer_config(p.propagation.hash),
+        true,
+        store,
+    );
+    let mut frames = Frames::of(&mut r);
+    assert_eq!(
+        asks_for_a_path(&mut r, &mut frames, p.propagation.hash).await,
+        0,
+        "the path was in the table"
+    );
+    r.stop();
+    common::discard_scene_dirs(&[db]);
+}
+
+// ───────────────────────────── scripted R arms ──────────────────────────────
+
+/// σ_R: Ed25519 and ML-DSA-65 over the same message, at the end of M2.
+const HYBRID_SIG_LEN: usize = 64 + min_identity::ML_DSA_65_SIG_LEN;
+
+/// A node told to upgrade to a responder the test plays.
+struct NodeAsI {
+    node: Node,
+    frames: Frames,
+    me: PrivateIdentity,
+    lxmf: Destination,
+    propagation: Destination,
+}
+
+/// `bound` — the node holds R's proved identity; otherwise only R's core
+/// keys, and M1 will ask for part A (§4.1).
+fn node_as_i(bound: bool) -> NodeAsI {
+    let me = PrivateIdentity::generate();
+    let lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+    let propagation = Destination::single_input(&me.public(), "lxmf", &["propagation"]).unwrap();
+    let row = if bound {
+        bound_row(propagation.hash, &me)
+    } else {
+        KnownDest {
+            dest_hash: propagation.hash,
+            identity_pub: me.public_bytes().to_vec(),
+            next_hop: None,
+            hops: 1,
+            last_seen_ms: min_store::now_ms(),
+            prekey: None,
+        }
+    };
+    let mut node = Node::start("i", PrivateIdentity::generate(), Config::default(), true, {
+        let row = row.clone();
+        move |store| {
+            store.known_dest_upsert(&row).unwrap();
+        }
+    });
+    let frames = Frames::of(&mut node);
+    NodeAsI {
+        node,
+        frames,
+        me,
+        lxmf,
+        propagation,
+    }
+}
+
+impl NodeAsI {
+    async fn open(&self) {
+        self.node
+            .commands
+            .send(NodeCommand::OpenPqLink {
+                dest_hash: self.propagation.hash,
+                leg: PqLeg::Client,
+            })
+            .await
+            .expect("the node is alive");
+    }
+
+    /// Answer the node's LR and take its `ANNOUNCE`.
+    async fn accept(&mut self) -> (ScriptedLink, u16) {
+        let link = ScriptedLink::respond(
+            &self.node,
+            &mut self.frames,
+            &self.me,
+            &self.lxmf,
+            &self.propagation,
+            addr(0x31),
+        )
+        .await;
+        let data = link
+            .next_of(&mut self.frames, WAIT, CTX)
+            .await
+            .expect("an ANNOUNCE");
+        let plain = link
+            .open_with(&link.key.clone(), &data)
+            .expect("it opens under base_classic");
+        let m1_len = lu::parse_announce(&plain).expect("an ANNOUNCE");
+        (link, m1_len)
+    }
+
+    /// `ACK` out, M1 in.
+    async fn take_m1(&mut self, link: &mut ScriptedLink, echo: u16, m1_len: u16) -> Vec<u8> {
+        link.send(&self.node, CTX, &lu::encode_announce_ack(echo))
+            .await;
+        link.rctx.set_upgrade_gate(vec![usize::from(m1_len)]);
+        loop {
+            match link.pump(&self.node, &mut self.frames, WAIT, &[]).await {
+                Got::Message(m1) => return m1,
+                Got::Packet(data) if data.context == CONTEXT_LINKCLOSE => {
+                    panic!("the Link closed before M1")
+                }
+                Got::Packet(_) | Got::Resource(..) => continue,
+                Got::Nothing => panic!("no M1"),
+            }
+        }
+    }
+
+    /// M2 out, M3 in. The Link's own traffic — `LRRTT`, keepalives — is not
+    /// an answer to M2.
+    async fn exchange_m2(&mut self, link: &mut ScriptedLink, m2: &[u8], m3_len: usize) -> Got {
+        link.rctx.set_upgrade_gate(vec![m3_len]);
+        link.send_message(&self.node, m2).await;
+        loop {
+            match link.pump(&self.node, &mut self.frames, WAIT, &[]).await {
+                Got::Resource(..) => continue,
+                Got::Packet(data)
+                    if matches!(
+                        data.context,
+                        min_packet::LRRTT_CONTEXT | min_packet::CONTEXT_KEEPALIVE
+                    ) =>
+                {
+                    continue
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// The switch and M4 under `base'`.
+    async fn finish_m3(&mut self, link: &mut ScriptedLink, fin: lu::ResponderAwaitFin, m3: &[u8]) {
+        let base = *link.base.clone();
+        let (outcome, m4) = lu::responder_on_m3(fin, m3, &base).expect("M3 verifies");
+        link.switch(&outcome.base);
+        link.send(&self.node, CTX, &m4).await;
+    }
+}
+
+/// R's answer to M1, ready to be mangled.
+fn respond_to(
+    link: &ScriptedLink,
+    m1: &[u8],
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+) -> (lu::ResponderAwaitFin, Vec<u8>) {
+    let parsed = lu::parse_m1(m1).expect("M1 parses");
+    lu::responder_respond(&link.tb, &parsed, lu::LINK_PQ_KNOWN_VERSIONS, me, my_dest)
+        .expect("M2 builds")
+}
+
+/// N2: one byte of σ_R.ed flipped. I refuses M2 and closes the Link before
+/// M3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n2_corrupt_responder_signature_closes_the_link() {
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, mut m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let ed_at = m2.len() - HYBRID_SIG_LEN;
+    m2[ed_at] ^= 0x01;
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    assert!(
+        matches!(&got, Got::Packet(data) if data.context == CONTEXT_LINKCLOSE),
+        "the Link closed before M3: {got:?}"
+    );
+    let (reason, link_id) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::BadResponderSig);
+    assert!(link_id.is_some());
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_failed_bad_responder_sig, 1);
+    peer.node.stop();
+}
+
+/// N3: σ_R.mldsa by a stranger's key over the true transcript, the Ed25519
+/// half intact. Both halves have to verify, so this is refused too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n3_foreign_mldsa_half_is_refused() {
+    use sha2::{Digest, Sha256};
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, mut m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let stranger = PrivateIdentity::generate();
+    let unsigned = m2.len() - HYBRID_SIG_LEN;
+    let mut t1 = Vec::new();
+    t1.extend_from_slice(lu::LABEL);
+    t1.extend_from_slice(link.tb.as_bytes());
+    t1.extend_from_slice(&m1);
+    let context = lu::link_upgrade_context(
+        &link.link_id,
+        min_crypto::suite::SUITE_TAG_XCHACHA_PQ_HYBRID,
+        &t1,
+    );
+    let th2 = Sha256::digest([context.as_slice(), &m2[..unsigned]].concat());
+    let mut signed = [0u8; lu::SIGNED_MESSAGE_LEN];
+    signed[..lu::SIGNED_LABEL_LEN].copy_from_slice(lu::LABEL_RESPONDER);
+    signed[lu::SIGNED_LABEL_LEN..].copy_from_slice(&th2);
+    m2[unsigned + 64..].copy_from_slice(&stranger.mldsa_sign(&signed));
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    assert!(
+        matches!(&got, Got::Packet(data) if data.context == CONTEXT_LINKCLOSE),
+        "the Link closed before M3: {got:?}"
+    );
+    let (reason, _) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::BadResponderSig);
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_failed_bad_responder_sig, 1);
+    peer.node.stop();
+}
+
+/// N2 and N3 control: an honest responder upgrades the node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n2_control_honest_responder_upgrades() {
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    let Got::Message(m3) = got else {
+        panic!("no M3: {got:?}")
+    };
+    peer.finish_m3(&mut link, fin, &m3).await;
+    let (_, who) = peer.node.upgraded().await;
+    assert_eq!(who, peer.propagation.hash, "I proved R's address");
+    peer.node.barrier().await;
+    let m = peer.node.snapshot();
+    assert_eq!(m.link_pq_upgrade_ok, 1);
+    assert_eq!(m.link_pq_failed_bad_responder_sig, 0);
+    peer.node.stop();
+}
+
+/// N16 (b): the responder's part A proves another address. The unverified
+/// card is forgotten — a second attempt has no key of R at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n16b_foreign_part_a_forgets_the_unverified_card() {
+    let mut peer = node_as_i(false);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    assert!(
+        lu::parse_m1(&m1).expect("M1 parses").wants_part_a(),
+        "a core-only card asks for part A"
+    );
+    let (fin, mut m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let stranger = PrivateIdentity::generate();
+    let stranger_dest =
+        Destination::single_input(&stranger.public(), "lxmf", &["propagation"]).unwrap();
+    let part_a = min_ratchet::pq_bundle::PqBundlePartA::build(&stranger, &stranger_dest).to_bytes();
+    let at = m2.len() - HYBRID_SIG_LEN - min_ratchet::pq_bundle::PQ_BUNDLE_PART_A_WIRE_LEN;
+    m2[at..at + min_ratchet::pq_bundle::PQ_BUNDLE_PART_A_WIRE_LEN].copy_from_slice(&part_a);
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    assert!(
+        matches!(&got, Got::Packet(data) if data.context == CONTEXT_LINKCLOSE),
+        "the Link closed before M3: {got:?}"
+    );
+    let (reason, _) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::ResponderAddrMismatch);
+    peer.node.barrier().await;
+    let m = peer.node.snapshot();
+    assert_eq!(m.link_pq_responder_key_inline, 1);
+    assert_eq!(m.link_pq_failed_responder_addr_mismatch, 1);
+
+    peer.open().await;
+    let (reason, link_id) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::PeerUnknown, "the card was forgotten");
+    assert_eq!(link_id, None);
+    peer.node.stop();
+}
+
+/// N16 (b) control: a true part A binds the card, and the next attempt asks
+/// for no part A because the address is proved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n16b_control_true_part_a_binds_the_card() {
+    let mut peer = node_as_i(false);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    let Got::Message(m3) = got else {
+        panic!("no M3: {got:?}")
+    };
+    peer.finish_m3(&mut link, fin, &m3).await;
+    peer.node.upgraded().await;
+
+    peer.open().await;
+    let (mut second, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut second, m1_len, m1_len).await;
+    assert!(
+        !lu::parse_m1(&m1).expect("M1 parses").wants_part_a(),
+        "the card is proved now"
+    );
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_responder_key_inline, 1);
+    peer.node.stop();
+}
+
+/// N17: R refuses the transfer that carried M3 and sends M4 anyway. The
+/// sender's own failure is not the upgrade's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n17_refused_m3_transfer_still_upgrades() {
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    link.drop_prf = true;
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    let Got::Message(m3) = got else {
+        panic!("no M3: {got:?}")
+    };
+    link.refuse_withheld(&peer.node).await;
+    peer.finish_m3(&mut link, fin, &m3).await;
+    let (_, who) = peer.node.upgraded().await;
+    assert_eq!(who, peer.propagation.hash);
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_upgrade_ok, 1);
+    peer.node.stop();
+}
+
+/// N26 (d): an `ACK` echoing another `m1_len`. I fails at once, before M1
+/// is advertised.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n26d_ack_with_a_foreign_echo_fails_at_once() {
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (link, m1_len) = peer.accept().await;
+    link.send(&peer.node, CTX, &lu::encode_announce_ack(m1_len + 2))
+        .await;
+    let (reason, link_id) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::AckMismatch);
+    assert!(link_id.is_some());
+    peer.node.barrier().await;
+    let m = peer.node.snapshot();
+    assert_eq!(m.link_pq_failed_ack_mismatch, 1);
+    assert_eq!(m.link_pq_announce_not_admitted, 0);
+    assert_eq!(m.link_pq_quarantine_drops, 0);
+    let link_id = link.link_id;
+    let advs = peer.frames.seen(|frame| match try_parse_packet(frame) {
+        Some(IncomingPacket::Data(data))
+            if data.target.as_link() == Some(&link_id) && data.context == RESOURCE_ADV_CONTEXT =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(advs.is_empty(), "M1 was advertised after a bad ACK");
+    peer.node.stop();
+}
