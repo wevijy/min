@@ -44,6 +44,7 @@ fn session(verified_identity: Option<[u8; 64]>) -> LinkSession {
         rtt: None,
         responder_lp_wire: None,
         source: None,
+        pq: Default::default(),
     }
 }
 

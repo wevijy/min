@@ -55,6 +55,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                     rtt: None,
                     responder_lp_wire: None,
                     source: None,
+                    pq: Default::default(),
                 });
                 // `PKT-F6b`: RTT меряем от ПОСЛЕДНЕГО
                 // ушедшего LR, а не от `created_at`:
@@ -224,6 +225,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                     rtt: None,
                     responder_lp_wire: None,
                     source: None,
+                    pq: Default::default(),
                 });
                 // `PKT-F6b`: у Resource-Link'а
                 // LR-ретрансмита нет, поэтому
@@ -387,6 +389,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                     rtt: None,
                     responder_lp_wire: None,
                     source: None,
+                    pq: Default::default(),
                 });
                 // `PKT-F6b`: delivery-Link ноды —
                 // ретрансмита LR нет, начало
@@ -480,6 +483,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                     rtt: None,
                     responder_lp_wire: None,
                     source: None,
+                    pq: Default::default(),
                 });
                 note_and_send_link_rtt(
                     transport,
@@ -624,6 +628,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                             rtt: None,
                             responder_lp_wire: None,
                             source: None,
+                            pq: Default::default(),
                         });
                         // `PKT-F6b`: у подтяжки бандла LR
                         // ре-шлётся по announce пира (A5),

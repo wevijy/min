@@ -231,6 +231,26 @@ pub fn bound_identity(
     bound_of(&from_ram, &from_disk)
 }
 
+/// Rule E of `LINK-PQ-UPGRADE` (§5.4): the cores this node holds for `dest`.
+/// The proved identity's core when there is one; otherwise every core-only
+/// core, RAM and disk. An extra core only withholds a stamp exception, so an
+/// error here goes to the safe side.
+pub fn peer_cores(
+    dest: &[u8; ADDRESS_LEN],
+    path_table: &PathTable,
+    store: Option<&min_store::Store>,
+) -> Vec<[u8; 64]> {
+    let (from_ram, from_disk) = lookup_identity(dest, path_table, store);
+    if let Some(id) = bound_of(&from_ram, &from_disk) {
+        return vec![id.to_bytes()];
+    }
+    [from_ram, from_disk]
+        .into_iter()
+        .flatten()
+        .map(|id| id.to_bytes())
+        .collect()
+}
+
 /// Оба места, где живёт identity пира: in-RAM `PathTable` и строка
 /// `known_destinations`. Одна деривация на двух потребителей — иначе правило
 /// «проверено где угодно = проверено» существовало бы двумя копиями.

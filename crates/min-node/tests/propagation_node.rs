@@ -70,6 +70,7 @@ fn session(kind: LinkTargetKind) -> LinkSession {
         rtt: None,
         responder_lp_wire: None,
         source: None,
+        pq: Default::default(),
     }
 }
 

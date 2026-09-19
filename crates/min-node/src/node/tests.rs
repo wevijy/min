@@ -2363,6 +2363,7 @@ mod node_helper_tests {
             rtt: None,
             responder_lp_wire: None,
             source: None,
+            pq: Default::default(),
         });
 
         let gate = PropagationGate::from_config(&PropagationConfig::default());
@@ -2470,6 +2471,7 @@ mod node_helper_tests {
             rtt: None,
             responder_lp_wire: None,
             source: None,
+            pq: Default::default(),
         });
         assert!(
             evicted.is_none(),
@@ -5005,6 +5007,7 @@ mod group_meta_resource_push {
             rtt: Some(0.05),
             responder_lp_wire: None,
             source: None,
+            pq: Default::default(),
         });
         assert!(evicted.is_none(), "первая сессия никого не вытесняет");
         reg

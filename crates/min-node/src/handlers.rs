@@ -1161,6 +1161,10 @@ pub struct LinkDataOutcome {
     /// (signature над `link_id ‖ pubkey64` валидна). pubkey64 = X25519_pub(32)
     /// ‖ Ed25519_pub(32) — mirror RNS `Identity.get_public_key()`.
     pub identified: Option<([u8; 16], [u8; 64])>,
+    /// Rule E of `LINK-PQ-UPGRADE` (§5.4): an upload on this Link was denied
+    /// the `allow_unstamped` exception because its classically bound core is a
+    /// configured peer's. Counted as `link_identify_peer_core_classic`.
+    pub peer_core_classic_withheld: bool,
     /// RNS-2: responder получил keepalive-probe (`0xFF`) — caller должен
     /// отправить echo-reply (`build_keepalive_reply_packet`) обратно
     /// initiator'у. Mirror `Link.py:1149-1153`.
@@ -1273,6 +1277,19 @@ pub fn handle_incoming_link_data(
 
     let now = clock.now();
     let mut outcome = LinkDataOutcome::default();
+
+    // `LINK-PQ-UPGRADE` §3.2 item 2: anything but Link control and the
+    // upgrade's own context is payload, and an `ANNOUNCE` is not admitted
+    // after it.
+    if !matches!(
+        data.context,
+        min_packet::CONTEXT_KEEPALIVE
+            | min_packet::CONTEXT_LINKCLOSE
+            | min_packet::LRRTT_CONTEXT
+            | min_ratchet::link_upgrade::CONTEXT_LINK_PQ_UPGRADE
+    ) {
+        registry.note_payload(&link_id);
+    }
 
     match data.context {
         min_packet::CONTEXT_KEEPALIVE => {
@@ -1404,13 +1421,20 @@ pub fn handle_incoming_link_data(
             registry.note_inbound(&link_id, now);
             match min_packet::identify::IdentifyProof::unpack(&plain) {
                 Ok(proof) => match proof.verify(&link_id) {
-                    Ok(()) => {
-                        registry.note_identified(&link_id, proof.pubkey64);
+                    // `LINK-PQ-UPGRADE` §5.4: the event follows the binding,
+                    // and an upgrading or upgraded Link refuses it.
+                    Ok(()) if registry.note_identified(&link_id, proof.pubkey64) => {
                         info!(
                             link_id = %hex::encode(link_id),
                             "Link IDENTIFY accepted (peer pubkey64 bound to session)"
                         );
                         outcome.identified = Some((link_id, proof.pubkey64));
+                    }
+                    Ok(()) => {
+                        tracing::debug!(
+                            link_id = %hex::encode(link_id),
+                            "Link IDENTIFY not bound: the Link is upgrading or upgraded"
+                        );
                     }
                     Err(e) => {
                         warn!(
@@ -1436,7 +1460,11 @@ pub fn handle_incoming_link_data(
                 Some(link_state::LinkTargetKind::Propagation) => {
                     // Кто заливает — знает только реестр сессий: `LINKIDENTIFY`
                     // по этому же Link'у мог назвать ключ загружающего.
-                    let policy = gate.for_uploader(registry.verified_identity(&link_id));
+                    let (policy, withheld) = gate.for_link_uploader(
+                        registry.verified_identity(&link_id),
+                        registry.classic_peer_core(&link_id),
+                    );
+                    outcome.peer_core_classic_withheld = withheld;
                     let (ingest, verdict) = handle_propagation_data(
                         &plain,
                         store,
@@ -1700,6 +1728,17 @@ pub async fn handle_incoming_link_request<T: Transport>(
         rtt: None,
         responder_lp_wire: Some(lp_wire.clone()),
         source: Some(from),
+        // `LINK-PQ-UPGRADE` §3.3: what an upgrade of this Link binds.
+        pq: link_state::LinkPq {
+            tb: Some(min_ratchet::link_upgrade::Tb::new(
+                &link_id,
+                &lr.destination_hash,
+                &lr.initiator_x25519_pub,
+                &lr.initiator_ed25519_pub,
+                &my_x25519_pub,
+            )),
+            ..Default::default()
+        },
     });
 
     // `LINK-COUNT-UNCAPPED`: срабатывание капа — это ОДНА строка на КАЖДЫЙ
@@ -3136,6 +3175,7 @@ mod link_context_tests {
             rtt: None,
             responder_lp_wire: None,
             source: None,
+            pq: Default::default(),
         }
     }
 

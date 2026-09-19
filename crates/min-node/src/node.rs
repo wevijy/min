@@ -4480,6 +4480,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         &my_propagation_dest,
                                         &mut own_prekeys,
                                         &propagation_gate,
+                                        &peer_table,
                                         &transport,
                                         &events_tx,
                                         &mut state,

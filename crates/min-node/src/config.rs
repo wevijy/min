@@ -135,6 +135,53 @@ pub struct Config {
     pub auto_iface: AutoIfaceConfig,
     #[serde(default)]
     pub power: PowerConfig,
+    #[serde(default)]
+    pub link_pq: LinkPqConfig,
+}
+
+/// Секция `[link_pq]` — `LINK-PQ-UPGRADE` (`plans/link-pq-upgrade.md`).
+///
+/// In the first slice the upgrade runs on the node's own `lxmf.propagation`
+/// destination only; this section tunes it, it does not choose where it runs.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields, default)]
+pub struct LinkPqConfig {
+    /// Versions of the upgrade this node takes as R and offers as I
+    /// (`accepted_versions`, at I also `supported_versions`, §3.8). Empty
+    /// turns the upgrade off: R admits no `ANNOUNCE`, I fails with
+    /// `no_common_version` before any Link. Versions outside `1..=8` are
+    /// ignored with a warning.
+    pub accepted_versions: Vec<u8>,
+    /// §6.4: a verified peer claim spends the claimed peer's own budget, not
+    /// the anonymous one. `false` puts every M1 on the anonymous budget of its
+    /// previous hop (the control arm of N14).
+    pub separate_peer_budget: bool,
+}
+
+impl Default for LinkPqConfig {
+    fn default() -> Self {
+        Self {
+            accepted_versions: vec![min_ratchet::link_upgrade::LINK_PQ_UPGRADE_V1],
+            separate_peer_budget: true,
+        }
+    }
+}
+
+impl LinkPqConfig {
+    /// [`Self::accepted_versions`] as the bitmask the protocol carries.
+    pub fn versions(&self) -> min_ratchet::link_upgrade::VersionSet {
+        use min_ratchet::link_upgrade::{VersionSet, LINK_PQ_MAX_VERSION};
+        self.accepted_versions
+            .iter()
+            .fold(VersionSet::EMPTY, |set, &version| {
+                if (1..=LINK_PQ_MAX_VERSION).contains(&version) {
+                    set.with(version)
+                } else {
+                    tracing::warn!(version, "link_pq.accepted_versions: out of range, ignored");
+                    set
+                }
+            })
+    }
 }
 
 /// Секция `[auto_iface]` — параметры Wi-Fi-плеча (multicast peer discovery).
@@ -1153,6 +1200,29 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LINK-PQ-UPGRADE`: v1 and separate budgets by default; an empty list
+    /// is "off"; a version the bitmask cannot carry is dropped, not a panic.
+    #[test]
+    fn link_pq_section_defaults_and_bounds() {
+        use min_ratchet::link_upgrade::{VersionSet, LINK_PQ_UPGRADE_V1};
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(
+            cfg.link_pq.versions(),
+            VersionSet::EMPTY.with(LINK_PQ_UPGRADE_V1)
+        );
+        assert!(cfg.link_pq.separate_peer_budget);
+
+        let off: Config = toml::from_str("[link_pq]\naccepted_versions = []").unwrap();
+        assert_eq!(off.link_pq.versions(), VersionSet::EMPTY);
+
+        let odd: Config = toml::from_str(
+            "[link_pq]\naccepted_versions = [0, 2, 9]\nseparate_peer_budget = false",
+        )
+        .unwrap();
+        assert_eq!(odd.link_pq.versions(), VersionSet::EMPTY.with(2));
+        assert!(!odd.link_pq.separate_peer_budget);
+    }
 
     #[test]
     fn empty_string_yields_defaults() {

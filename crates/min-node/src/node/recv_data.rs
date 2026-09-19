@@ -17,6 +17,7 @@ pub(super) async fn on_link_data<T: Transport>(
     my_propagation_dest: &Option<Destination>,
     own_prekeys: &mut min_ratchet::prekey_rotation::OfflinePrekeyStore,
     propagation_gate: &crate::propagation::PropagationGate,
+    peer_table: &crate::prop_peer::PeerTable,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -38,7 +39,25 @@ pub(super) async fn on_link_data<T: Transport>(
         }
     }
     if let Some((link_id, pubkey64)) = ld_outcome.identified {
+        // `LINK-PQ-UPGRADE` rule E (§5.4): decided once, when the core is
+        // bound. The next packet of this Link is routed after this line.
+        let is_peer_core = peer_table.iter().any(|peer| {
+            crate::pq_bundle_session::peer_cores(
+                peer.dest_hash(),
+                &state.path_table,
+                Some(&state.store),
+            )
+            .contains(&pubkey64)
+        });
+        if is_peer_core {
+            state.link_registry.note_classic_peer_core(&link_id);
+        }
         emit(events_tx, NodeEvent::LinkIdentified { link_id, pubkey64 });
+    }
+    if ld_outcome.peer_core_classic_withheld {
+        if let Some(sink) = events_tx.as_ref() {
+            sink.note_link_pq(crate::link_pq::LinkPqCounter::IdentifyPeerCoreClassic);
+        }
     }
     // A-S4c2-link-reuse lifetime-sync:
     // peer закрыл Link (LINKCLOSE) —

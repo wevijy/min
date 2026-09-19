@@ -49,6 +49,7 @@ fn session() -> LinkSession {
         rtt: None,
         responder_lp_wire: None,
         source: None,
+        pq: Default::default(),
     }
 }
 

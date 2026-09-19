@@ -90,6 +90,11 @@ pub(super) async fn on_resource_data<T: Transport>(
         }
     }
     state.link_registry.note_inbound(&link_id, clock.now());
+    // `LINK-PQ-UPGRADE` §3.2 item 2: a Resource packet the Link key opened is
+    // payload of this Link.
+    if r.opened {
+        state.link_registry.note_payload(&link_id);
+    }
     // SIM-FIND-13-S3: по этой подтяжке приехали
     // байты (ADV либо part) ⇒ передача жива, и
     // тишину отсчитываем заново. Именно здесь, а
@@ -549,7 +554,14 @@ pub(super) async fn on_resource_data<T: Transport>(
                 )
                 .await;
             } else {
-                let policy = propagation_gate.for_uploader(vi);
+                // `LINK-PQ-UPGRADE` rule E (§5.4).
+                let (policy, withheld) = propagation_gate
+                    .for_link_uploader(vi, state.link_registry.classic_peer_core(&link_id));
+                if withheld {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_link_pq(crate::link_pq::LinkPqCounter::IdentifyPeerCoreClassic);
+                    }
+                }
                 let ingest = crate::propagation::ingest_propagation_envelope(
                     &state.store,
                     &raw,

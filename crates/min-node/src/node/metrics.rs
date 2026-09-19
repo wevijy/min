@@ -523,6 +523,66 @@ pub struct Metrics {
     pub relay_duplicate_path_request: AtomicU64,
     /// См. [`Self::relay_duplicate_announce`].
     pub relay_duplicate_link_request: AtomicU64,
+    /// `LINK-PQ-UPGRADE` (`plans/link-pq-upgrade.md` §9): one reason per
+    /// counter, each named after its reason. The mapping from outcomes lives
+    /// in one place, `crate::link_pq::LinkPqCounter`.
+    pub link_pq_upgrade_started: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_upgrade_ok: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_announce_not_admitted: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_announce_resent: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_announce_unacked: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_ack_mismatch: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_timeout: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_resource_rx: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_codec: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_no_common_version: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_claim_mismatch: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_bad_responder_sig: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_responder_addr_mismatch: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_bad_initiator_sig: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_aead: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_degenerate_x25519: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_budget_anon: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_budget_peer: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_responder_key_inline: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_peer_unknown: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_claim_unverifiable: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_claim_bad: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_quarantine_drops: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_unopened_after_switch: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_identify_peer_core_classic: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_stale_duplicate: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_m1_len_conflict: AtomicU64,
+    /// `LINK-PQ-UPGRADE` §10: a pre-auth PQ `LinkRequest` to one of our
+    /// destinations was reassembled and not answered — the responder side of
+    /// the pre-auth handshake is disabled.
+    pub pq_link_responder_disabled: AtomicU64,
 }
 
 impl Metrics {
@@ -644,6 +704,54 @@ impl Metrics {
             relay_duplicate_data: self.relay_duplicate_data.load(Ordering::Relaxed),
             relay_duplicate_path_request: self.relay_duplicate_path_request.load(Ordering::Relaxed),
             relay_duplicate_link_request: self.relay_duplicate_link_request.load(Ordering::Relaxed),
+            link_pq_upgrade_started: self.link_pq_upgrade_started.load(Ordering::Relaxed),
+            link_pq_upgrade_ok: self.link_pq_upgrade_ok.load(Ordering::Relaxed),
+            link_pq_announce_not_admitted: self
+                .link_pq_announce_not_admitted
+                .load(Ordering::Relaxed),
+            link_pq_announce_resent: self.link_pq_announce_resent.load(Ordering::Relaxed),
+            link_pq_failed_announce_unacked: self
+                .link_pq_failed_announce_unacked
+                .load(Ordering::Relaxed),
+            link_pq_failed_ack_mismatch: self.link_pq_failed_ack_mismatch.load(Ordering::Relaxed),
+            link_pq_failed_timeout: self.link_pq_failed_timeout.load(Ordering::Relaxed),
+            link_pq_failed_resource_rx: self.link_pq_failed_resource_rx.load(Ordering::Relaxed),
+            link_pq_failed_codec: self.link_pq_failed_codec.load(Ordering::Relaxed),
+            link_pq_failed_no_common_version: self
+                .link_pq_failed_no_common_version
+                .load(Ordering::Relaxed),
+            link_pq_failed_claim_mismatch: self
+                .link_pq_failed_claim_mismatch
+                .load(Ordering::Relaxed),
+            link_pq_failed_bad_responder_sig: self
+                .link_pq_failed_bad_responder_sig
+                .load(Ordering::Relaxed),
+            link_pq_failed_responder_addr_mismatch: self
+                .link_pq_failed_responder_addr_mismatch
+                .load(Ordering::Relaxed),
+            link_pq_failed_bad_initiator_sig: self
+                .link_pq_failed_bad_initiator_sig
+                .load(Ordering::Relaxed),
+            link_pq_failed_aead: self.link_pq_failed_aead.load(Ordering::Relaxed),
+            link_pq_failed_degenerate_x25519: self
+                .link_pq_failed_degenerate_x25519
+                .load(Ordering::Relaxed),
+            link_pq_failed_budget_anon: self.link_pq_failed_budget_anon.load(Ordering::Relaxed),
+            link_pq_failed_budget_peer: self.link_pq_failed_budget_peer.load(Ordering::Relaxed),
+            link_pq_responder_key_inline: self.link_pq_responder_key_inline.load(Ordering::Relaxed),
+            link_pq_peer_unknown: self.link_pq_peer_unknown.load(Ordering::Relaxed),
+            link_pq_claim_unverifiable: self.link_pq_claim_unverifiable.load(Ordering::Relaxed),
+            link_pq_claim_bad: self.link_pq_claim_bad.load(Ordering::Relaxed),
+            link_pq_quarantine_drops: self.link_pq_quarantine_drops.load(Ordering::Relaxed),
+            link_pq_unopened_after_switch: self
+                .link_pq_unopened_after_switch
+                .load(Ordering::Relaxed),
+            link_identify_peer_core_classic: self
+                .link_identify_peer_core_classic
+                .load(Ordering::Relaxed),
+            link_pq_stale_duplicate: self.link_pq_stale_duplicate.load(Ordering::Relaxed),
+            link_pq_m1_len_conflict: self.link_pq_m1_len_conflict.load(Ordering::Relaxed),
+            pq_link_responder_disabled: self.pq_link_responder_disabled.load(Ordering::Relaxed),
         }
     }
 }
@@ -793,6 +901,36 @@ pub struct MetricsSnapshot {
     pub relay_duplicate_path_request: u64,
     /// См. [`Self::relay_duplicate_announce`].
     pub relay_duplicate_link_request: u64,
+    /// `LINK-PQ-UPGRADE` (see the fields of the same name in [`Metrics`]).
+    pub link_pq_upgrade_started: u64,
+    pub link_pq_upgrade_ok: u64,
+    pub link_pq_announce_not_admitted: u64,
+    pub link_pq_announce_resent: u64,
+    pub link_pq_failed_announce_unacked: u64,
+    pub link_pq_failed_ack_mismatch: u64,
+    pub link_pq_failed_timeout: u64,
+    pub link_pq_failed_resource_rx: u64,
+    pub link_pq_failed_codec: u64,
+    pub link_pq_failed_no_common_version: u64,
+    pub link_pq_failed_claim_mismatch: u64,
+    pub link_pq_failed_bad_responder_sig: u64,
+    pub link_pq_failed_responder_addr_mismatch: u64,
+    pub link_pq_failed_bad_initiator_sig: u64,
+    pub link_pq_failed_aead: u64,
+    pub link_pq_failed_degenerate_x25519: u64,
+    pub link_pq_failed_budget_anon: u64,
+    pub link_pq_failed_budget_peer: u64,
+    pub link_pq_responder_key_inline: u64,
+    pub link_pq_peer_unknown: u64,
+    pub link_pq_claim_unverifiable: u64,
+    pub link_pq_claim_bad: u64,
+    pub link_pq_quarantine_drops: u64,
+    pub link_pq_unopened_after_switch: u64,
+    pub link_identify_peer_core_classic: u64,
+    pub link_pq_stale_duplicate: u64,
+    pub link_pq_m1_len_conflict: u64,
+    /// `LINK-PQ-UPGRADE` §10 (see [`Metrics`]).
+    pub pq_link_responder_disabled: u64,
 }
 
 /// `METRICS-MIRROR-HAS-NO-GATE`: компилятор держит ОДНУ сторону зеркала.
