@@ -33,6 +33,9 @@
 //!   (a co-owner cannot mint a second one — `role_table` marks both `Owner`,
 //!   so the plain rank check alone does not catch it), and the U-CO1 cap
 //!   (at most two co-owners, reassignment allowed).
+//! - `GROUP-DELEGATED-CERT-DANGLES-AFTER-CO-OWNER-KICK`: after the owner
+//!   kicks a co-owner who delegated, an owner-invited newcomer is refused
+//!   (open fork, ignored arm below).
 //!
 //! Run: `cargo test -p min-node --test group_role_cert`.
 
@@ -931,6 +934,100 @@ fn a_co_owner_keeps_the_group_running_after_the_owner_goes_dark() {
         eve.reg.group_owner_dest_hash(&gid),
         Some(alice.dest),
         "the binding owner is still alice — bob remains a co-owner, not a replacement root",
+    );
+}
+
+/// `GROUP-DELEGATED-CERT-DANGLES-AFTER-CO-OWNER-KICK`: Bob, a co-owner,
+/// delegates Dave an Admin certificate; Dave places it by inviting Eve, and
+/// Carol merges it into her role table from that Add. Then Alice kicks Bob
+/// and invites Frank. The old member and the newcomer must agree on Dave.
+///
+/// Measured red on this branch before the agreement is ever compared:
+/// Frank's `handle_welcome` fails (`InvalidRoleCert` from the tree scan),
+/// while Carol, Dave and Eve have applied Alice's Add. Which way they should
+/// agree — Dave kept (owner re-issue), Dave demoted or removed with Bob — is
+/// the open decision (`plans/group-ownership-cert.md` §4, U-CO5).
+#[test]
+#[ignore = "open fork: a certificate delegated by a kicked co-owner refuses every later join"]
+fn old_and_new_members_agree_on_a_delegated_admin_after_the_co_owner_kick() {
+    let Scene {
+        mut alice,
+        mut bob,
+        mut carol,
+        gid,
+    } = scene();
+    let owner = alice.actor();
+    let bob_dest = bob.dest;
+    for node in [&mut alice, &mut bob] {
+        change_role(node, &gid, owner, bob_dest, Role::Owner, PROMOTION_TS);
+    }
+    let owner_cert = alice
+        .reg
+        .issue_owner_cert(&gid, bob_dest)
+        .expect("the binding owner mints a co-owner certificate");
+    assert!(bob
+        .reg
+        .accept_role_cert(&bob.id, &gid, &owner_cert, &mut bob.store)
+        .expect("bob accepts his co-owner certificate"));
+
+    let mut dave = Node::new();
+    let dave_dest = dave.dest;
+    let add_dave = invite(&mut bob, &mut dave, &gid);
+    for member in [&mut alice, &mut carol] {
+        apply(member, &add_dave.commit_bytes, bob.actor()).expect("members apply bob's add");
+    }
+    join(&mut dave, &add_dave);
+
+    let co_owner = bob.actor();
+    for node in [&mut bob, &mut dave] {
+        change_role(node, &gid, co_owner, dave_dest, Role::Admin, DEMOTION_TS);
+    }
+    let delegated_cert = bob
+        .reg
+        .issue_role_cert(&gid, dave_dest)
+        .expect("a co-owner delegates an admin certificate");
+    assert!(dave
+        .reg
+        .accept_role_cert(&dave.id, &gid, &delegated_cert, &mut dave.store)
+        .expect("dave accepts his delegated certificate"));
+    let mut eve = Node::new();
+    let add_eve = invite(&mut dave, &mut eve, &gid);
+    for member in [&mut alice, &mut bob, &mut carol] {
+        apply(member, &add_eve.commit_bytes, dave.actor()).expect("members apply dave's add");
+    }
+    join(&mut eve, &add_eve);
+    assert_eq!(
+        carol.reg.role_of(&gid, &dave_dest),
+        Some(Role::Admin),
+        "control: carol merged dave's delegated certificate from his add",
+    );
+
+    let kick = alice
+        .reg
+        .remove_member(&alice.id, &gid, bob_dest, &mut alice.store)
+        .expect("the owner kicks the co-owner");
+    for member in [&mut carol, &mut dave, &mut eve] {
+        apply(member, &kick.commit_bytes, owner).expect("members apply the kick");
+    }
+
+    let mut frank = Node::new();
+    let add_frank = invite(&mut alice, &mut frank, &gid);
+    for member in [&mut carol, &mut dave, &mut eve] {
+        apply(member, &add_frank.commit_bytes, owner).expect("members apply the owner's add");
+    }
+    let joined =
+        frank
+            .reg
+            .handle_welcome(&frank.id, &add_frank.welcome_bytes, None, &mut frank.store);
+    assert!(
+        joined.is_ok(),
+        "a newcomer invited by the owner was refused after the co-owner kick: {:?}",
+        joined.err(),
+    );
+    assert_eq!(
+        frank.reg.role_of(&gid, &dave_dest),
+        carol.reg.role_of(&gid, &dave_dest),
+        "the old member and the newcomer disagree on the delegated admin",
     );
 }
 
