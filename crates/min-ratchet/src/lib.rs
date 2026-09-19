@@ -25,6 +25,7 @@
 //! - НЕТ `min-node`-интеграции, НЕТ `ml-kem` (PQXDH = A-S2).
 
 pub mod handshake;
+pub mod link_upgrade;
 pub mod offline_envelope;
 pub mod owner_binding;
 pub mod pq_bundle;
