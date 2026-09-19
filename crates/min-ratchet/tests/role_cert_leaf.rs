@@ -264,6 +264,118 @@ fn presenting_someone_elses_owner_certificate_does_not_grant_delegation() {
     );
 }
 
+/// `GROUP-DELEGATED-CERT-DANGLES-AFTER-CO-OWNER-KICK` scene, after the kick.
+struct CoOwnerKicked {
+    alice: Session,
+    rob: Session,
+    delegated: Option<RoleCert>,
+}
+
+/// Bob holds an owner-issued co-owner certificate and places it in his leaf
+/// by adding Rob. With `delegate`, Bob then delegates Rob an Admin
+/// certificate, which Rob places in his own leaf by adding Eve. Alice, the
+/// owner, applies everything, then kicks Bob; Rob applies the kick.
+fn co_owner_kicked(delegate: bool) -> CoOwnerKicked {
+    let mut alice = owned_group();
+    let (bob_private, mut bob) = join_production(&mut alice);
+    let bob_key = key(&bob_private);
+    let bob_owner_cert = alice
+        .sign_role_cert(&bob_key, BOB_DEST, CertRole::Owner, 10.0)
+        .expect("owner grants co-ownership");
+    let rob_private = PrivateIdentity::generate();
+    let rob_id = identity(&rob_private);
+    let add_rob = bob
+        .add_member_with_role_cert(&rob_id.keypackage().expect("kp"), &bob_owner_cert)
+        .expect("the co-owner places his certificate by adding rob");
+    alice
+        .apply_commit(&add_rob.commit)
+        .expect("owner applies the co-owner's add");
+    let (mut rob, _) = Session::join_owned_group(rob_id, &add_rob.welcome).expect("rob joins");
+    let delegated = if delegate {
+        let delegated = bob
+            .sign_delegated_role_cert(
+                &bob_owner_cert,
+                &key(&rob_private),
+                ROB_DEST,
+                20.0,
+                ROLE_CERT_NO_EXPIRY,
+            )
+            .expect("the co-owner delegates an admin certificate");
+        let eve = identity(&PrivateIdentity::generate());
+        let add_eve = rob
+            .add_member_with_role_cert(&eve.keypackage().expect("kp"), &delegated)
+            .expect("rob places the delegated certificate by adding eve");
+        alice
+            .apply_commit(&add_eve.commit)
+            .expect("owner applies the delegate's add");
+        Some(delegated)
+    } else {
+        None
+    };
+    let kick = alice
+        .remove_member_by_identity(&bob_key)
+        .expect("the owner kicks the co-owner");
+    rob.apply_commit(&kick).expect("rob applies the kick");
+    CoOwnerKicked {
+        alice,
+        rob,
+        delegated,
+    }
+}
+
+/// The owner adds a newcomer after the kick, Rob applies the Add, and the
+/// newcomer joins; returns the certificates the newcomer's join read.
+fn newcomer_after_kick(scene: &mut CoOwnerKicked) -> Result<Vec<LeafRoleCert>, RatchetError> {
+    let frank = identity(&PrivateIdentity::generate());
+    let add = scene
+        .alice
+        .add_member(&frank.keypackage().expect("kp"))
+        .expect("the owner adds a newcomer");
+    scene
+        .rob
+        .apply_commit(&add.commit)
+        .expect("rob applies the owner's add");
+    Session::join_owned_group(frank, &add.welcome).map(|(_, provenance)| provenance.leaf_certs)
+}
+
+/// Control for the arm below: a kicked co-owner's own certificate leaves
+/// the tree with his leaf, so a kick by itself keeps the group open.
+#[test]
+fn kicking_a_co_owner_who_delegated_nothing_leaves_joins_open() {
+    let mut scene = co_owner_kicked(false);
+    let leaf_certs = newcomer_after_kick(&mut scene).expect("a newcomer joins after the kick");
+    assert!(
+        leaf_certs.is_empty(),
+        "the co-owner's certificate left with his leaf: {leaf_certs:?}"
+    );
+}
+
+/// `GROUP-DELEGATED-CERT-DANGLES-AFTER-CO-OWNER-KICK`: the kick takes the
+/// co-owner's key out of pass A, and the certificate he delegated stays in
+/// Rob's leaf. A newcomer the owner invites afterwards must still join, and
+/// the dangling certificate must grant him nothing.
+///
+/// Measured red on this branch: the join fails whole with
+/// `InvalidRoleCert` — `tree_role_certs` is fail-closed per leaf, so one
+/// unverifiable certificate anywhere in the tree refuses every Welcome, and
+/// the owner's Add has already moved the members' epoch by then. The
+/// control above differs only in the delegation and joins. Closing it needs
+/// a decision on the delegated certificate's fate after the kick (skip it in
+/// the tree scan, remove the delegate with the co-owner, gate the kick on a
+/// re-issue, ...), which `plans/group-ownership-cert.md` §4/U-CO5 leaves open.
+#[test]
+#[ignore = "open fork: a certificate delegated by a kicked co-owner refuses every later join"]
+fn a_newcomer_joins_after_the_owner_kicks_a_co_owner_who_delegated() {
+    let mut scene = co_owner_kicked(true);
+    let delegated = scene.delegated.expect("the scene delegates");
+    let leaf_certs = newcomer_after_kick(&mut scene)
+        .unwrap_or_else(|e| panic!("a newcomer invited by the owner was refused: {e:?}"));
+    assert!(
+        !leaf_certs.iter().any(|leaf| leaf.cert == delegated),
+        "a certificate delegated by a kicked co-owner granted the newcomer a role"
+    );
+}
+
 #[test]
 fn a_welcome_from_the_owner_carries_no_certificate_until_one_is_placed() {
     // Control for the test above: certificates exist in the tree only once
