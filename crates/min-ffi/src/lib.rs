@@ -7466,4 +7466,492 @@ mod start_drop_orphan_tests {
              (one loop read {control_tasks})"
         );
     }
+
+    /// `TCP-ACCEPT-LOOP-OUTLIVES-STOP`: `stop()` must release the listening
+    /// port, so the next start on the same address binds. No connection comes
+    /// in: the accept loop used to learn that its server was gone only from
+    /// the next inbound connection. The first start returning the bound
+    /// address is the control that the port was taken at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_listener_restarts_on_the_same_port() {
+        const RESTARTS: usize = 5;
+        let stand = stand();
+        let api = &*stand.api;
+        let addr = tokio::time::timeout(START_LIMIT, start(api))
+            .await
+            .expect("first start timed out")
+            .expect("first start");
+        for cycle in 1..=RESTARTS {
+            api.stop().await.expect("stop");
+            let restarted = tokio::time::timeout(
+                START_LIMIT,
+                api.start_listen("alice".into(), addr.clone(), "delivery".into()),
+            )
+            .await
+            .expect("restart timed out");
+            println!("ARM restart cycle={cycle} addr={addr} result={restarted:?}");
+            if let Err(e) = restarted {
+                panic!("restart {cycle} on {addr} after stop() failed: {e:?}");
+            }
+        }
+        api.stop().await.expect("final stop");
+    }
+
+    // `FFI-START-EARLY-AWAIT-ORPHANS`: a start dropped at an await BEFORE
+    // `finalize_start` (`prepare_node`, `serve`, `connect_persistent`), or at
+    // one of its locks once the transport exists, must not leave transport
+    // tasks behind either. `serve` and `connect_persistent` spawn those tasks
+    // on the caller's runtime, not on the `NodeApi` one, so these arms bring
+    // their own caller runtime and read its alive-task count next to the two
+    // counters above, plus the listening port or the peer's socket.
+
+    use std::future::Future;
+    use std::net::SocketAddr;
+    use std::task::Poll;
+    use tokio::io::AsyncReadExt;
+
+    /// How long a start must stay pending to count as stalled at an await.
+    const STALL: Duration = Duration::from_millis(200);
+    const SENTINEL: &str = "sentinel: prepare_node has not returned";
+
+    /// The caller's runtime. Its single blocking thread runs blocking jobs in
+    /// FIFO order, which lets a [`Blocker`] hold a start at a chosen
+    /// `spawn_blocking` await.
+    fn caller_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .expect("caller runtime")
+    }
+
+    /// Alive tasks on the caller's runtime: `serve`'s accept loop and a TCP
+    /// client's handler live there. Blocking jobs are not counted.
+    fn transport_tasks() -> usize {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|probe| probe.local_addr())
+            .expect("free port")
+            .port()
+    }
+
+    /// `true` while a listener holds any of `addrs`: our own bind fails with
+    /// `AddrInUse`.
+    fn bound(addrs: &[SocketAddr]) -> bool {
+        addrs
+            .iter()
+            .any(|addr| match std::net::TcpListener::bind(addr) {
+                Ok(_probe) => false,
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => true,
+                Err(e) => panic!("the port probe on {addr} failed for another reason: {e}"),
+            })
+    }
+
+    /// Sockets whose SYN to `port` is still unanswered (`/proc/net/tcp`
+    /// state `02`, SYN_SENT).
+    fn syn_sent_to(port: u16) -> usize {
+        let table = std::fs::read_to_string("/proc/net/tcp").expect("/proc/net/tcp");
+        let remote = format!(":{port:04X}");
+        table
+            .lines()
+            .skip(1)
+            .filter(|line| {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                cols.len() > 3 && cols[2].ends_with(&remote) && cols[3] == "02"
+            })
+            .count()
+    }
+
+    /// `prepare_node` overwrites the config fallback when it returns into the
+    /// start (with `None`: the stand has no `config.toml`), so a planted
+    /// sentinel tells whether it has returned.
+    fn plant_sentinel(api: &NodeApi) {
+        *api.config_fallback.lock().expect("config_fallback") = Some(ConfigFallback {
+            kind: SENTINEL.into(),
+            detail: String::new(),
+            path: String::new(),
+        });
+    }
+
+    #[derive(Debug)]
+    struct Reading {
+        state_held: bool,
+        prepared: bool,
+        contexts: usize,
+        loop_tasks: usize,
+        transport_tasks: usize,
+        bound: bool,
+    }
+
+    fn reading(api: &NodeApi, addrs: &[SocketAddr]) -> Reading {
+        Reading {
+            state_held: api.state.try_lock().is_err(),
+            prepared: api.config_fallback().is_none_or(|f| f.kind != SENTINEL),
+            contexts: contexts(api),
+            loop_tasks: loop_tasks(api),
+            transport_tasks: transport_tasks(),
+            bound: bound(addrs),
+        }
+    }
+
+    /// Time until nothing of a start is left: no context, no loop, no
+    /// transport task, none of `addrs` bound. `None` after `limit`.
+    async fn wait_clean(api: &NodeApi, addrs: &[SocketAddr], limit: Duration) -> Option<Duration> {
+        let started = Instant::now();
+        loop {
+            if contexts(api) == 1 && loop_tasks(api) == 0 && transport_tasks() == 0 && !bound(addrs)
+            {
+                return Some(started.elapsed());
+            }
+            if started.elapsed() >= limit {
+                return None;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Poll `pending` until `reached()` holds; it must not complete first.
+    async fn drive_until<F>(pending: &mut F, what: &str, mut reached: impl FnMut() -> bool)
+    where
+        F: Future + Unpin,
+        F::Output: std::fmt::Debug,
+    {
+        let deadline = Instant::now() + START_LIMIT;
+        while !reached() {
+            tokio::select! {
+                biased;
+                result = &mut *pending => panic!("the start returned before {what}: {result:?}"),
+                () = tokio::time::sleep(POLL) => {}
+            }
+            assert!(Instant::now() < deadline, "the start never reached {what}");
+        }
+    }
+
+    async fn poll_once<F: Future + Unpin>(pending: &mut F) -> Poll<F::Output> {
+        std::future::poll_fn(|cx| Poll::Ready(std::pin::Pin::new(&mut *pending).poll(cx))).await
+    }
+
+    /// A completed start on `addr` after the dropped one, stopped again.
+    async fn restart_listen(api: &NodeApi, addr: SocketAddr) -> Result<String, FfiError> {
+        let restarted = tokio::time::timeout(
+            START_LIMIT,
+            api.start_listen("alice".into(), addr.to_string(), "delivery".into()),
+        )
+        .await
+        .expect("restart timed out");
+        if restarted.is_ok() {
+            api.stop().await.expect("stop after restart");
+        }
+        restarted
+    }
+
+    /// Holds the caller runtime's only blocking thread until released.
+    struct Blocker {
+        started: tokio::sync::oneshot::Receiver<()>,
+        release: std::sync::mpsc::Sender<()>,
+        done: tokio::task::JoinHandle<()>,
+    }
+
+    impl Blocker {
+        /// Queued behind every blocking job queued so far.
+        fn queued() -> Self {
+            let (started_tx, started) = tokio::sync::oneshot::channel();
+            let (release, release_rx) = std::sync::mpsc::channel::<()>();
+            let done = tokio::task::spawn_blocking(move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            });
+            Self {
+                started,
+                release,
+                done,
+            }
+        }
+
+        /// Once it runs, every job queued before it has finished and every
+        /// job queued after it waits.
+        async fn wait_started(mut self) -> Self {
+            (&mut self.started).await.expect("blocker started");
+            self
+        }
+
+        async fn holding() -> Self {
+            Self::queued().wait_started().await
+        }
+
+        async fn release(self) {
+            let Self { release, done, .. } = self;
+            drop(release);
+            done.await.expect("blocker");
+        }
+    }
+
+    /// Returns once every blocking job queued so far has run.
+    async fn drain_blocking() {
+        Blocker::holding().await.release().await;
+    }
+
+    /// Dropped at `prepare_node`: its job is queued behind a blocker, so the
+    /// start holds the state guard and waits there. Nothing of the transport
+    /// exists yet; the queued job still runs after the drop.
+    #[test]
+    fn a_start_dropped_at_prepare_node_leaves_no_transport() {
+        caller_runtime().block_on(async {
+            let stand = stand();
+            let api = &*stand.api;
+            let addr = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            plant_sentinel(api);
+            let held = Blocker::holding().await;
+            let mut pending =
+                Box::pin(api.start_listen("alice".into(), addr.to_string(), "delivery".into()));
+            let stalled = tokio::time::timeout(STALL, &mut pending).await.is_err();
+            let at = reading(api, &[addr]);
+            assert!(
+                stalled
+                    && at.state_held
+                    && !at.prepared
+                    && at.contexts == 1
+                    && at.loop_tasks == 0
+                    && !at.bound,
+                "the start is not held at prepare_node: stalled={stalled} {at:?}"
+            );
+
+            drop(pending);
+            held.release().await;
+            drain_blocking().await;
+            let clean = wait_clean(api, &[addr], ORPHAN_WINDOW).await;
+            let after = reading(api, &[addr]);
+            let restart = restart_listen(api, addr).await;
+            println!(
+                "ARM prepare_node at={at:?} clean_after={clean:?} after={after:?} \
+                 restart={restart:?}"
+            );
+            assert!(
+                clean.is_some(),
+                "a start dropped at prepare_node left something behind: {after:?}"
+            );
+            assert!(
+                restart.is_ok(),
+                "the next start on {addr} failed: {restart:?}"
+            );
+        });
+    }
+
+    /// Dropped at `serve`: the address is a name, so `serve` resolves it on
+    /// the blocking pool, and that lookup is queued behind a blocker that
+    /// itself ran only after `prepare_node`'s job.
+    #[test]
+    fn a_start_dropped_at_serve_leaves_no_listener() {
+        caller_runtime().block_on(async {
+            let stand = stand();
+            let api = &*stand.api;
+            let port = free_port();
+            let name = format!("localhost:{port}");
+            let addrs: Vec<SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(&name)
+                .expect("resolve localhost")
+                .collect();
+            plant_sentinel(api);
+            let first = Blocker::holding().await;
+            let mut pending =
+                Box::pin(api.start_listen("alice".into(), name.clone(), "delivery".into()));
+            // One poll: past the state lock, `prepare_node`'s job queued
+            // behind `first`.
+            assert!(
+                poll_once(&mut pending).await.is_pending(),
+                "the start returned while the blocking thread was held"
+            );
+            let second = Blocker::queued();
+            first.release().await;
+            // `second` runs after `prepare_node`'s job and holds the thread
+            // for `serve`'s lookup.
+            let second = second.wait_started().await;
+            let stalled = tokio::time::timeout(STALL, &mut pending).await.is_err();
+            let at = reading(api, &addrs);
+            assert!(
+                stalled
+                    && at.state_held
+                    && at.prepared
+                    && at.contexts == 1
+                    && at.loop_tasks == 0
+                    && !at.bound,
+                "the start is not held at serve: stalled={stalled} {at:?}"
+            );
+
+            drop(pending);
+            second.release().await;
+            drain_blocking().await;
+            let clean = wait_clean(api, &addrs, ORPHAN_WINDOW).await;
+            let after = reading(api, &addrs);
+            let restart = restart_listen(api, SocketAddr::from(([127, 0, 0, 1], port))).await;
+            println!(
+                "ARM serve addrs={addrs:?} at={at:?} clean_after={clean:?} after={after:?} \
+                 restart={restart:?}"
+            );
+            assert!(
+                clean.is_some(),
+                "a start dropped at serve left something behind: {after:?}"
+            );
+            assert!(
+                restart.is_ok(),
+                "the next start on {name} failed: {restart:?}"
+            );
+        });
+    }
+
+    /// Dropped at `connect_persistent`: the peer listens with backlog 0 and a
+    /// filler connection it never accepts, so the kernel drops our SYN and the
+    /// connect waits with a socket in SYN_SENT.
+    #[test]
+    fn a_start_dropped_at_connect_leaves_no_client_task() {
+        caller_runtime().block_on(async {
+            let stand = stand();
+            let api = &*stand.api;
+            let socket = tokio::net::TcpSocket::new_v4().expect("peer socket");
+            socket
+                .bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .expect("peer bind");
+            let peer = socket.listen(0).expect("peer listen");
+            let peer_addr = peer.local_addr().expect("peer addr");
+            let _filler = std::net::TcpStream::connect(peer_addr).expect("filler connect");
+            plant_sentinel(api);
+            let mut pending = Box::pin(api.start_client(
+                "alice".into(),
+                peer_addr.to_string(),
+                "delivery".into(),
+            ));
+            drive_until(&mut pending, "a SYN to the peer", || {
+                syn_sent_to(peer_addr.port()) > 0
+            })
+            .await;
+            let stalled = tokio::time::timeout(STALL, &mut pending).await.is_err();
+            let at = reading(api, &[]);
+            let syn_at = syn_sent_to(peer_addr.port());
+            assert!(
+                stalled
+                    && at.state_held
+                    && at.prepared
+                    && at.contexts == 1
+                    && at.loop_tasks == 0
+                    && syn_at == 1,
+                "the start is not held at connect_persistent: stalled={stalled} \
+                 syn_sent={syn_at} {at:?}"
+            );
+
+            drop(pending);
+            let clean = wait_clean(api, &[], ORPHAN_WINDOW).await;
+            let syn_after = syn_sent_to(peer_addr.port());
+            let after = reading(api, &[]);
+            println!(
+                "ARM connect at={at:?} syn_sent_at={syn_at} clean_after={clean:?} \
+                 syn_sent_after={syn_after} after={after:?}"
+            );
+            assert!(
+                clean.is_some() && syn_after == 0,
+                "a start dropped at connect_persistent left something behind: \
+                 syn_sent={syn_after} {after:?}"
+            );
+        });
+    }
+
+    /// Dropped at a receiver lock in `finalize_start`, after `serve` bound
+    /// the port: the `ServerHandle` goes with the future, and the accept loop
+    /// `serve` spawned must go with it.
+    #[test]
+    fn a_start_dropped_after_serve_leaves_no_listener() {
+        caller_runtime().block_on(async {
+            let stand = stand();
+            let api = &*stand.api;
+            let addr = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            let held = api.events_rx.lock().await;
+            let mut pending =
+                Box::pin(api.start_listen("alice".into(), addr.to_string(), "delivery".into()));
+            drive_until(&mut pending, "its NodeContext", || contexts(api) == 2).await;
+            let at = reading(api, &[addr]);
+            assert!(
+                at.state_held
+                    && at.contexts == 2
+                    && at.loop_tasks == 0
+                    && at.bound
+                    && at.transport_tasks == 1,
+                "instrument void or not at the lock: a start past serve must hold the \
+                 state guard, one NodeContext, the port and one accept task: {at:?}"
+            );
+
+            drop(pending);
+            drop(held);
+            let clean = wait_clean(api, &[addr], ORPHAN_WINDOW).await;
+            let after = reading(api, &[addr]);
+            let restart = restart_listen(api, addr).await;
+            println!(
+                "ARM after_serve at={at:?} clean_after={clean:?} after={after:?} \
+                 restart={restart:?}"
+            );
+            assert!(
+                clean.is_some(),
+                "a start dropped after serve left its listener behind: {after:?}"
+            );
+            assert!(
+                restart.is_ok(),
+                "the next start on {addr} failed: {restart:?}"
+            );
+        });
+    }
+
+    /// Dropped at a receiver lock in `finalize_start`, after
+    /// `connect_persistent` connected: the client's handler must end and
+    /// close the connection, which the peer reads as EOF.
+    #[test]
+    fn a_start_dropped_after_connect_leaves_no_client_task() {
+        caller_runtime().block_on(async {
+            let stand = stand();
+            let api = &*stand.api;
+            let peer = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("peer bind");
+            let peer_addr = peer.local_addr().expect("peer addr");
+            let held = api.events_rx.lock().await;
+            let mut pending = Box::pin(api.start_client(
+                "alice".into(),
+                peer_addr.to_string(),
+                "delivery".into(),
+            ));
+            drive_until(&mut pending, "its NodeContext", || contexts(api) == 2).await;
+            let (mut peer_side, _) = tokio::time::timeout(START_LIMIT, peer.accept())
+                .await
+                .expect("peer accept timed out")
+                .expect("peer accept");
+            let at = reading(api, &[]);
+            // Control: while the handler lives, the silent connection stays open.
+            let mut byte = [0u8; 1];
+            let live_read = tokio::time::timeout(STALL, peer_side.read(&mut byte)).await;
+            assert!(
+                at.state_held
+                    && at.contexts == 2
+                    && at.loop_tasks == 0
+                    && at.transport_tasks == 1
+                    && live_read.is_err(),
+                "instrument void or not at the lock: {at:?} live_read={live_read:?}"
+            );
+
+            drop(pending);
+            drop(held);
+            let read = tokio::time::timeout(ORPHAN_WINDOW, peer_side.read(&mut byte)).await;
+            let clean = wait_clean(api, &[], ORPHAN_WINDOW).await;
+            let after = reading(api, &[]);
+            println!(
+                "ARM after_connect at={at:?} peer_read={read:?} clean_after={clean:?} \
+                 after={after:?}"
+            );
+            assert!(
+                matches!(read, Ok(Ok(0))) && clean.is_some(),
+                "a start dropped after connect_persistent left its client behind: \
+                 peer_read={read:?} {after:?}"
+            );
+        });
+    }
 }

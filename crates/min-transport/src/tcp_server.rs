@@ -348,7 +348,19 @@ async fn accept_loop(
     ifac: Option<IfacContext>,
 ) {
     loop {
-        let (stream, peer_addr) = match listener.accept().await {
+        // `TCP-ACCEPT-LOOP-OUTLIVES-STOP`: the event receiver lives in the
+        // `ServerHandle`, so its closing is the handle being dropped (a
+        // node's `stop()`). Without this arm the loop learned about it only
+        // from the next inbound connection: the listener stayed bound and a
+        // restart on the same port failed with `AddrInUse`.
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            () = events_tx.closed() => {
+                debug!("server handle dropped — accept loop ends");
+                return;
+            }
+        };
+        let (stream, peer_addr) = match accepted {
             Ok(p) => p,
             Err(e) => {
                 warn!(error = %e, "TCP accept error, продолжаем");
@@ -500,6 +512,12 @@ async fn handle_peer(
                     None => return Ok(()), // sender side dropped (peer removed from map)
                 }
             }
+
+            // `TCP-ACCEPT-LOOP-OUTLIVES-STOP`: the `ServerHandle` is gone. The
+            // peer map keeps `out_tx` alive, so the branch above never sees
+            // `None`, and a peer that only listened stayed connected to a
+            // stopped server until `PEER_IDLE_TIMEOUT`.
+            () = events_tx.closed() => return Ok(()),
 
             // Простой в обе стороны. Без этой ветви соединение держалось
             // сколько угодно: замер дал 3000 висящих после 7.5 с молчания,
