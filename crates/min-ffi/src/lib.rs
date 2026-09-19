@@ -7420,4 +7420,34 @@ mod start_drop_orphan_tests {
              (one loop read {control_tasks})"
         );
     }
+
+    /// `TCP-ACCEPT-LOOP-OUTLIVES-STOP`: `stop()` must release the listening
+    /// port, so the next start on the same address binds. No connection comes
+    /// in: the accept loop used to learn that its server was gone only from
+    /// the next inbound connection. The first start returning the bound
+    /// address is the control that the port was taken at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_listener_restarts_on_the_same_port() {
+        const RESTARTS: usize = 5;
+        let stand = stand();
+        let api = &*stand.api;
+        let addr = tokio::time::timeout(START_LIMIT, start(api))
+            .await
+            .expect("first start timed out")
+            .expect("first start");
+        for cycle in 1..=RESTARTS {
+            api.stop().await.expect("stop");
+            let restarted = tokio::time::timeout(
+                START_LIMIT,
+                api.start_listen("alice".into(), addr.clone(), "delivery".into()),
+            )
+            .await
+            .expect("restart timed out");
+            println!("ARM restart cycle={cycle} addr={addr} result={restarted:?}");
+            if let Err(e) = restarted {
+                panic!("restart {cycle} on {addr} after stop() failed: {e:?}");
+            }
+        }
+        api.stop().await.expect("final stop");
+    }
 }
