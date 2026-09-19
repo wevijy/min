@@ -11,13 +11,15 @@
 
 use min_crypto::link::{seal_link, LINK_DIR_INITIATOR, LINK_DIR_RESPONDER};
 use min_crypto::Token;
+use min_node::prop_peer;
 use min_node::resource_session::ResourceLinkState;
 use min_packet::mtu::HEADER_MINSIZE_LINK;
-use min_packet::resource::{decompose_adv_flags, ResourceAdvertisement, RANDOM_HASH_SIZE};
+use min_packet::resource::{compose_adv_flags, ResourceAdvertisement, RANDOM_HASH_SIZE};
 use min_ratchet::link_upgrade::{
     adv_gate, encode_announce, encode_announce_ack, encode_m4, upgrade_parts, upgrade_stream_len,
     AdvReject, AdvShape, LINK_PQ_UPGRADE_V1, M1_LEN, M1_WITH_CLAIM_LEN, M2_V1_LEN,
-    M2_V1_WITH_PART_A_LEN, M3_V1_LEN, RESOURCE_RANDOM_PREFIX_LEN, RESOURCE_SDU,
+    M2_V1_WITH_PART_A_LEN, M3_V1_LEN, PROPAGATION_APP_NAME, PROPAGATION_ASPECT,
+    RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY, RESOURCE_RANDOM_PREFIX_LEN, RESOURCE_SDU,
 };
 use min_resource::consts::SDU;
 use min_resource::sender::ResourceSender;
@@ -47,9 +49,9 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
-/// What the upgrade send path will do: one segment, no compression, the Link
-/// Token. Returns the advertisement as the receiver unpacks it.
-fn upgrade_adv(payload: &[u8]) -> ResourceAdvertisement {
+/// A Resource advertisement as the receiver unpacks it: one segment, no
+/// compression, the Link Token, and `request_id` as given.
+fn adv_with(payload: &[u8], request_id: Option<Vec<u8>>) -> ResourceAdvertisement {
     let token = Token::from_derived_key_256(&LINK_KEY);
     let (_, adv) = ResourceSender::new(
         payload,
@@ -58,29 +60,28 @@ fn upgrade_adv(payload: &[u8]) -> ResourceAdvertisement {
         &PREFIX_RANDOM,
         &RESOURCE_RANDOM,
         SDU,
-        None,
+        request_id,
         |p| token.encrypt(p),
     )
     .expect("an upgrade message fits one segment");
     ResourceAdvertisement::unpack(&adv.pack(0)).expect("own ADV unpacks")
 }
 
-/// The fields the gate reads, as the node will fill them.
+/// What the upgrade send path will do.
+fn upgrade_adv(payload: &[u8]) -> ResourceAdvertisement {
+    adv_with(payload, None)
+}
+
+/// The fields the gate reads, as the node will fill them: the raw flag byte.
 fn shape(adv: &ResourceAdvertisement) -> AdvShape {
-    let (encrypted, compressed, split, is_request, is_response, has_metadata) =
-        decompose_adv_flags(adv.f);
     AdvShape {
         t: adv.t,
         d: adv.d,
         n: adv.n,
         i: adv.i,
         l: adv.l,
-        encrypted,
-        compressed,
-        split,
-        is_request,
-        is_response,
-        has_metadata,
+        f: adv.f,
+        has_request_id: adv.q.is_some(),
     }
 }
 
@@ -88,6 +89,13 @@ fn shape(adv: &ResourceAdvertisement) -> AdvShape {
 fn u19_mirrored_geometry_equals_its_owners() {
     assert_eq!(RESOURCE_SDU, SDU);
     assert_eq!(RESOURCE_RANDOM_PREFIX_LEN, RANDOM_HASH_SIZE);
+    assert_eq!(
+        compose_adv_flags(true, false, false, false, false, false),
+        RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY
+    );
+    // The name a claimed address is recomputed with (S1).
+    assert_eq!(PROPAGATION_APP_NAME, prop_peer::LXMF_APP_NAME);
+    assert_eq!(PROPAGATION_ASPECT, prop_peer::PROPAGATION_ASPECT);
 }
 
 #[test]
@@ -115,7 +123,29 @@ fn u19_mutated_real_advertisements_are_refused() {
             (
                 "compressed",
                 AdvShape {
-                    compressed: true,
+                    f: compose_adv_flags(true, true, false, false, false, false),
+                    ..ok
+                },
+            ),
+            // N8: bits no decomposition names, and a request id.
+            (
+                "flag bit 6",
+                AdvShape {
+                    f: ok.f | 1 << 6,
+                    ..ok
+                },
+            ),
+            (
+                "flag bit 7",
+                AdvShape {
+                    f: ok.f | 1 << 7,
+                    ..ok
+                },
+            ),
+            (
+                "request id",
+                AdvShape {
+                    has_request_id: true,
                     ..ok
                 },
             ),
@@ -135,7 +165,7 @@ fn u19_compressible_payload_goes_uncompressed_and_passes() {
     let zeros = vec![0u8; M1_LEN];
     let adv = upgrade_adv(&zeros);
     let upgrade = shape(&adv);
-    assert!(!upgrade.compressed);
+    assert_eq!(upgrade.f, RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY);
     assert_eq!(upgrade.t, upgrade_stream_len(M1_LEN) as u64);
     assert_eq!(adv_gate(&upgrade, &[M1_LEN]), Ok(M1_LEN));
 
@@ -146,13 +176,34 @@ fn u19_compressible_payload_goes_uncompressed_and_passes() {
         .start_send(&zeros, &PREFIX_RANDOM, &RESOURCE_RANDOM)
         .expect("start_send");
     let compressed = shape(&ResourceAdvertisement::unpack(&adv_payload).expect("ADV"));
-    assert!(compressed.compressed, "start_send compresses zeros");
+    let compressed_flags = compose_adv_flags(true, true, false, false, false, false);
+    assert_eq!(
+        compressed.f, compressed_flags,
+        "start_send compresses zeros"
+    );
     assert_eq!(compressed.d, M1_LEN as u64);
     assert_ne!(compressed.t, upgrade.t);
     assert_eq!(
         adv_gate(&compressed, &[M1_LEN]),
-        Err(AdvReject::Flags { compressed: true })
+        Err(AdvReject::Flags {
+            f: compressed_flags
+        })
     );
+}
+
+#[test]
+fn u19_real_advertisement_with_a_request_id_is_refused() {
+    // N8: a request's response ADV carries `q` and the same flag byte as an
+    // upgrade message; only `q` tells them apart.
+    let payload = noise(M1_LEN, 7);
+    let with_q = adv_with(&payload, Some(vec![0x33; 16]));
+    let plain = upgrade_adv(&payload);
+    assert_eq!(with_q.f, plain.f, "the flags do not show the request id");
+    assert_eq!(
+        adv_gate(&shape(&with_q), &[M1_LEN]),
+        Err(AdvReject::RequestId)
+    );
+    assert_eq!(adv_gate(&shape(&plain), &[M1_LEN]), Ok(M1_LEN));
 }
 
 #[test]

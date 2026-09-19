@@ -1,5 +1,5 @@
 //! `LINK-PQ-UPGRADE`: the post-quantum upgrade of an established Link
-//! (`plans/link-pq-upgrade.md`, revision 4).
+//! (`plans/link-pq-upgrade.md`, revision 6; commit 1 of the four in §9).
 //!
 //! Sans-io: the codec with parsing by version, the channel binding `TB`,
 //! [`link_upgrade_context`], the key schedule, the checks of design §3.5 and
@@ -38,8 +38,11 @@
 //! ```
 //!
 //! Two classes of refusal (§3.5): a message that is not recognised is not a
-//! failure — the node drops it (the ADV gate, [`AdvReject`]); a recognised
+//! failure — the node drops it (the ADV gate, [`AdvReject`]; a `0x13` packet
+//! that is not the expected message, [`DoneStep::NotM4`]); a recognised
 //! message that fails a check is an [`UpgradeError`], and the Link closes.
+//! A peer claim is neither: a bad one looks like an unverifiable one from
+//! outside (revision 6, [`ClaimVerdict`]).
 
 use std::time::Duration;
 
@@ -233,6 +236,20 @@ pub const RESOURCE_TOKEN_BLOCK_LEN: usize = 16;
 pub const RESOURCE_TOKEN_HMAC_LEN: usize = 32;
 /// `min_resource::consts::SDU` = `min_packet::mtu::LINK_MDU`.
 pub const RESOURCE_SDU: usize = 414;
+/// `min_packet::resource::compose_adv_flags(true, false, false, false, false,
+/// false)`: the only flag byte an upgrade advertisement may carry.
+pub const RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY: u8 = 1 << 0;
+
+// ─────────────────────────────── peer-claim names ─────────────────────────────
+//
+// Mirrors of `min_node::prop_peer::{LXMF_APP_NAME, PROPAGATION_ASPECT}`: the
+// name a claimed address is recomputed with (§6.4). Pinned against the owners
+// in `crates/min-node/tests/link_upgrade_adv_gate.rs`.
+
+/// App name of a propagation node's destination.
+pub const PROPAGATION_APP_NAME: &str = "lxmf";
+/// Aspect of a propagation node's destination.
+pub const PROPAGATION_ASPECT: &str = "propagation";
 
 // ────────────────────────────────── errors ────────────────────────────────────
 
@@ -273,8 +290,11 @@ pub enum UpgradeError {
     Codec(#[from] CodecError),
     #[error("link upgrade: no common version")]
     NoCommonVersion,
-    #[error("link upgrade: the peer claim does not verify against the proved identity")]
-    BadClaim,
+    /// Caller error, never a wire outcome: the local destination passed in is
+    /// not `me`'s, or at R not the Link's `dest_R`, or I's `me` changed
+    /// between M1 and M2.
+    #[error("link upgrade: the local destination is not this identity's or this Link's")]
+    WrongLocalDestination,
     #[error("link upgrade: the initiator's address is not the claimed peer address")]
     ClaimMismatch,
     #[error("link upgrade: σ_R does not verify")]
@@ -322,6 +342,11 @@ impl VersionSet {
         self.0
     }
 
+    /// Versions in both sets.
+    pub const fn intersect(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
     /// This set plus `version` (`1..=`[`LINK_PQ_MAX_VERSION`]).
     pub const fn with(self, version: u8) -> Self {
         assert!(version >= 1 && version <= LINK_PQ_MAX_VERSION);
@@ -348,7 +373,7 @@ impl VersionSet {
 /// R: `max(supported_versions ∩ accepted_versions)`, restricted to versions
 /// this codec can build (§3.5 R1.3). Empty ⇒ `no_common_version`.
 pub fn select_version(offered: VersionSet, accepted: VersionSet) -> Result<u8, UpgradeError> {
-    let speakable = VersionSet::from_bits(accepted.bits() & LINK_PQ_KNOWN_VERSIONS.bits());
+    let speakable = accepted.intersect(LINK_PQ_KNOWN_VERSIONS);
     offered
         .highest_common(speakable)
         .ok_or(UpgradeError::NoCommonVersion)
@@ -726,15 +751,21 @@ pub fn encode_m4(version: u8) -> Vec<u8> {
     encode_header(version, MSG_UPG_DONE).to_vec()
 }
 
-/// I2: M4 carries the version of M2 and nothing else.
+/// I2: M4 carries the version of M2 and nothing else. Length, magic and type
+/// come first, so that only an M4-shaped plaintext reaches the version check:
+/// anything else is not an M4 ([`DoneStep::NotM4`]).
 fn parse_m4(plain: &[u8], version: u8) -> Result<(), CodecError> {
     const WHAT: &str = "M4";
+    let expected = m4_len(version).ok_or(CodecError::UnexpectedVersion {
+        what: WHAT,
+        got: version,
+    })?;
+    exact_len(plain, WHAT, expected)?;
     let got = read_header(plain, WHAT, MSG_UPG_DONE)?;
     if got != version {
         return Err(CodecError::UnexpectedVersion { what: WHAT, got });
     }
-    let expected = m4_len(version).ok_or(CodecError::UnexpectedVersion { what: WHAT, got })?;
-    exact_len(plain, WHAT, expected)
+    Ok(())
 }
 
 // ───────────────────────────────────── M1 ─────────────────────────────────────
@@ -748,11 +779,18 @@ pub struct PeerClaim {
     pub signature: [u8; ED25519_SIG_LEN],
 }
 
-/// What R learns from a claim before any PQ work (§6.4).
+/// What R learns from a claim before any PQ work (§6.4). Only `Verified`
+/// changes what R does; `Unverifiable` and `Bad` look the same from outside
+/// (revision 6) and differ only in their counters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimVerdict {
-    /// No proved identity for `claim_addr`: anonymous budget, not a failure.
+    /// No proved identity of `claim_addr`: `link_pq_claim_unverifiable`,
+    /// anonymous budget.
     Unverifiable,
+    /// The proved identity of `claim_addr` did not sign it:
+    /// `link_pq_claim_bad`, anonymous budget, not a failure — failing here
+    /// would tell anyone with a Link whether R has proved that address.
+    Bad,
     /// Signed by the proved identity of `claim_addr`: that peer's budget.
     Verified,
 }
@@ -854,23 +892,36 @@ pub fn parse_m1(bytes: &[u8]) -> Result<ParsedM1, CodecError> {
 }
 
 /// R1.2: the claim is checked only against `proved` — the identity R holds
-/// whose recomputed `lxmf.propagation` address is `claim.addr`, read where
-/// §6.4 item 6 writes it. The lookup is the caller's; an identity from a
-/// visiting card is not proved (§6.4 item 1). No such identity ⇒
-/// [`ClaimVerdict::Unverifiable`], not a failure.
+/// for `claim.addr`, read where §6.4 item 6 writes it. The lookup is the
+/// caller's; an identity from a visiting card is not proved (§6.4 item 1).
+/// The address is recomputed here as well: an identity that is not PQ-bound,
+/// or whose `lxmf.propagation` address is not `claim.addr`, proves nothing
+/// about it ⇒ [`ClaimVerdict::Unverifiable`].
 pub fn verify_peer_claim(
     tb: &Tb,
     claim: &PeerClaim,
     proved: Option<&PublicIdentity>,
-) -> Result<ClaimVerdict, UpgradeError> {
-    let Some(identity) = proved.filter(|id| id.is_pq_bound()) else {
-        return Ok(ClaimVerdict::Unverifiable);
+) -> ClaimVerdict {
+    let Some(identity) = proved.filter(|id| propagation_address(id) == Some(claim.addr)) else {
+        return ClaimVerdict::Unverifiable;
     };
     let msg = signed_message(LABEL_PEER_CLAIM, &sha256(&[tb.as_bytes()]));
     if !identity.verify(&msg, &claim.signature) {
-        return Err(UpgradeError::BadClaim);
+        return ClaimVerdict::Bad;
     }
-    Ok(ClaimVerdict::Verified)
+    ClaimVerdict::Verified
+}
+
+/// The `lxmf.propagation` address of a PQ-bound identity, as
+/// `min_node::prop_peer::propagation_dest_of` computes it; `None` for a
+/// core-only identity, whose hash is not an address.
+fn propagation_address(identity: &PublicIdentity) -> Option<[u8; ADDRESS_LEN]> {
+    if !identity.is_pq_bound() {
+        return None;
+    }
+    Destination::single_input(identity, PROPAGATION_APP_NAME, &[PROPAGATION_ASPECT])
+        .ok()
+        .map(|dest| dest.hash)
 }
 
 // ───────────────────────────────────── M2 ─────────────────────────────────────
@@ -1105,6 +1156,10 @@ pub struct InitiatorAwaitResp {
     ctx: [u8; LINK_UPGRADE_CONTEXT_LEN],
     supported: VersionSet,
     responder: ResponderKey,
+    /// The destination I acts for: its `name_hash` goes into I's part A, its
+    /// address binds `me` at M2 to the identity of M1.
+    my_name_hash: [u8; NAME_HASH_LEN],
+    my_address: [u8; ADDRESS_LEN],
 }
 
 impl InitiatorAwaitResp {
@@ -1166,18 +1221,49 @@ impl std::fmt::Debug for InitiatorAwaitDone {
     }
 }
 
-/// I0/I1: build M1. `supported` is I's `supported_versions` (its config);
-/// `claim_addr` is set only on the peer leg and signs a claim with `me`.
+/// I0/I1: build M1, after the checks that need nothing from R.
+///
+/// - `supported` is I's `supported_versions` (its config); M1 offers only the
+///   versions this codec can parse, symmetric to R1.3. None ⇒
+///   `NoCommonVersion`, nothing is sent.
+/// - A [`ResponderKey::Bound`] key must recompute to `dest_R` of `tb` (I1.4,
+///   checked before M1 rather than at M2) ⇒ `ResponderAddrMismatch`.
+/// - `my_dest` is the destination I acts for on this leg (§3.3); its
+///   `name_hash` goes into I's part A. It must be `me`'s ⇒
+///   `WrongLocalDestination`. On the peer leg (`claim`) it must be `me`'s
+///   `lxmf.propagation` — the only address R can verify a claim to — and the
+///   claim is to that recomputed address, so the claim and M3 cannot
+///   disagree (R2.3).
 pub fn initiator_start(
     tb: Tb,
     supported: VersionSet,
     responder: ResponderKey,
     me: &PrivateIdentity,
-    claim_addr: Option<[u8; ADDRESS_LEN]>,
-) -> InitiatorAwaitResp {
+    my_dest: &Destination,
+    claim: bool,
+) -> Result<InitiatorAwaitResp, UpgradeError> {
+    let supported = supported.intersect(LINK_PQ_KNOWN_VERSIONS);
+    if supported == VersionSet::EMPTY {
+        return Err(UpgradeError::NoCommonVersion);
+    }
+    if let ResponderKey::Bound {
+        identity,
+        name_hash,
+    } = &responder
+    {
+        let recomputed = compute_destination_hash_from_name_hash(name_hash, &identity.hash());
+        if !identity.is_pq_bound() || recomputed != tb.dest_r() {
+            return Err(UpgradeError::ResponderAddrMismatch);
+        }
+    }
+    let my_address = compute_destination_hash_from_name_hash(&my_dest.name_hash, &me.hash());
+    let claimable = !claim || propagation_address(&me.public()) == Some(my_address);
+    if my_address != my_dest.hash || !claimable {
+        return Err(UpgradeError::WrongLocalDestination);
+    }
     let (eph, bundle) = pqxdh::initiator_start();
-    let claim = claim_addr.map(|addr| PeerClaim {
-        addr,
+    let claim = claim.then(|| PeerClaim {
+        addr: my_address,
         signature: sign_peer_claim(me, &tb),
     });
     let mut flags = 0;
@@ -1189,24 +1275,25 @@ pub fn initiator_start(
     }
     let m1 = encode_m1(flags, supported, &bundle, claim.as_ref());
     let ctx = upgrade_context(&tb, &m1);
-    InitiatorAwaitResp {
+    Ok(InitiatorAwaitResp {
         tb,
         eph,
         m1,
         ctx,
         supported,
         responder,
-    }
+        my_name_hash: my_dest.name_hash,
+        my_address,
+    })
 }
 
-/// I1: check M2 and build M3. `my_dest` is the destination I acts for on this
-/// leg (§3.3): its `name_hash` goes into I's part A, so on the peer leg it is
-/// `lxmf.propagation` and must equal the claimed address.
+/// I1: check M2 and build M3. `me` must be the identity [`initiator_start`]
+/// was given ⇒ otherwise `WrongLocalDestination`, before any work; I's part A
+/// carries the `name_hash` of its `my_dest`.
 pub fn initiator_on_m2(
     state: InitiatorAwaitResp,
     m2: &[u8],
     me: &PrivateIdentity,
-    my_dest: &Destination,
     base_classic: &[u8; SESSION_KEY_LEN_AES256],
 ) -> Result<(InitiatorAwaitDone, Vec<u8>), UpgradeError> {
     let InitiatorAwaitResp {
@@ -1215,23 +1302,20 @@ pub fn initiator_on_m2(
         ctx,
         supported,
         responder,
+        my_name_hash,
+        my_address,
         ..
     } = state;
+    if compute_destination_hash_from_name_hash(&my_name_hash, &me.hash()) != my_address {
+        return Err(UpgradeError::WrongLocalDestination);
+    }
     let parsed = parse_m2(m2, supported, responder.wants_part_a())?;
 
-    // I1.4: the identity σ_R is checked against recomputes to dest_R.
+    // I1.4: the identity σ_R is checked against recomputes to dest_R. A Bound
+    // key was recomputed by `initiator_start`.
     let dest_r = tb.dest_r();
     let responder_identity = match &responder {
-        ResponderKey::Bound {
-            identity,
-            name_hash,
-        } => {
-            let recomputed = compute_destination_hash_from_name_hash(name_hash, &identity.hash());
-            if !identity.is_pq_bound() || recomputed != dest_r {
-                return Err(UpgradeError::ResponderAddrMismatch);
-            }
-            identity.clone()
-        }
+        ResponderKey::Bound { identity, .. } => identity.clone(),
         ResponderKey::NeedsBundle { core } => parsed
             .part_a
             .as_ref()
@@ -1250,7 +1334,11 @@ pub fn initiator_on_m2(
     let hyb = pqxdh::initiator_finish(eph, &parsed.response, &ctx).map_err(from_pqxdh)?;
     let k_hs = derive_k_hs(&hyb, &th2);
     let core_i = me.public_bytes();
-    let part_a_i = PqBundlePartA::build(me, my_dest).to_bytes();
+    let part_a_i = PqBundlePartA {
+        mldsa_public: me.mldsa_public_bytes(),
+        name_hash: my_name_hash,
+    }
+    .to_bytes();
     let flags3 = 0;
     let th3 = th3_of(&th2, &parsed.sig, flags3, &core_i, &part_a_i);
     let sig_i = sign_initiator(me, &th3);
@@ -1272,17 +1360,33 @@ pub fn initiator_on_m2(
     ))
 }
 
-/// I2: M4, already opened under [`InitiatorAwaitDone::pending_base`], carries
-/// the version of M2. Then the Link switches to `base'`.
+/// What a `0x13` packet opened under `base'` was to I in `AwaitDone`.
+#[derive(Debug)]
+pub enum DoneStep {
+    /// M4 of the selected version: the Link switches to `base'`.
+    Upgraded(UpgradeOutcome),
+    /// Not an M4 — wrong length, magic or type. Context is outside the AAD, so
+    /// a packet whose context was rewritten to `0x13` on the path lands here:
+    /// dropped, not fatal (§3.2 item 5). The state is handed back.
+    NotM4(InitiatorAwaitDone),
+}
+
+/// I2: a `0x13` packet, already opened under
+/// [`InitiatorAwaitDone::pending_base`]. An M4 carrying the version of M2
+/// finishes the upgrade; an M4 of another version is `Failed`; anything else
+/// is [`DoneStep::NotM4`].
 pub fn initiator_on_m4(
     state: InitiatorAwaitDone,
     m4_plain: &[u8],
-) -> Result<UpgradeOutcome, UpgradeError> {
-    parse_m4(m4_plain, state.version)?;
-    Ok(UpgradeOutcome {
-        base: state.base,
-        peer: state.peer,
-    })
+) -> Result<DoneStep, UpgradeError> {
+    match parse_m4(m4_plain, state.version) {
+        Ok(()) => Ok(DoneStep::Upgraded(UpgradeOutcome {
+            base: state.base,
+            peer: state.peer,
+        })),
+        Err(err @ CodecError::UnexpectedVersion { .. }) => Err(err.into()),
+        Err(_) => Ok(DoneStep::NotM4(state)),
+    }
 }
 
 // ───────────────────────────────── responder ──────────────────────────────────
@@ -1308,6 +1412,11 @@ impl ResponderAwaitFin {
     pub fn expected_m3_len(&self) -> usize {
         m3_len(self.version).expect("the selected version is a known one")
     }
+
+    /// The address M1 claimed, if it made a claim; M3 must prove it (R2.3).
+    pub fn claim_addr(&self) -> Option<[u8; ADDRESS_LEN]> {
+        self.claim_addr
+    }
 }
 
 impl std::fmt::Debug for ResponderAwaitFin {
@@ -1321,7 +1430,8 @@ impl std::fmt::Debug for ResponderAwaitFin {
 
 /// R1.3–R1.5, after the claim and the budget: select the version, run PQXDH,
 /// attach part A if asked, sign TH2 with both keys. `my_dest` is the
-/// destination the LR named (`dest_R` of `tb`).
+/// destination the LR named: `me`'s, with the address `dest_R` of `tb` ⇒
+/// otherwise `WrongLocalDestination`, before any work.
 pub fn responder_respond(
     tb: &Tb,
     m1: &ParsedM1,
@@ -1329,6 +1439,9 @@ pub fn responder_respond(
     me: &PrivateIdentity,
     my_dest: &Destination,
 ) -> Result<(ResponderAwaitFin, Vec<u8>), UpgradeError> {
+    if compute_destination_hash_from_name_hash(&my_dest.name_hash, &me.hash()) != tb.dest_r() {
+        return Err(UpgradeError::WrongLocalDestination);
+    }
     let version = select_version(m1.supported, accepted)?;
     let ctx = upgrade_context(tb, &m1.raw);
     let (hyb, response) = pqxdh::responder_complete(&m1.bundle, &ctx).map_err(from_pqxdh)?;
@@ -1410,8 +1523,9 @@ pub fn responder_on_m3(
 // ─────────────────────────────────── ADV gate ─────────────────────────────────
 
 /// The fields of a Resource advertisement the gate reads (§3.2 item 3). The
-/// node fills it from `min_packet::resource::ResourceAdvertisement`, flags
-/// through `decompose_adv_flags`.
+/// node fills it from `min_packet::resource::ResourceAdvertisement` as is:
+/// the raw flag byte, not its decomposition, so that bits no decomposition
+/// names are seen too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdvShape {
     /// Transfer size: length of the encrypted stream.
@@ -1424,26 +1538,20 @@ pub struct AdvShape {
     pub i: u64,
     /// Total segments.
     pub l: u64,
-    /// Flag `e`.
-    pub encrypted: bool,
-    /// Flag `c`.
-    pub compressed: bool,
-    /// Flag `s`.
-    pub split: bool,
-    /// Flag `u`.
-    pub is_request: bool,
-    /// Flag `p`.
-    pub is_response: bool,
-    /// Flag `x`.
-    pub has_metadata: bool,
+    /// The flag byte `f`.
+    pub f: u8,
+    /// Whether `q` (the request id) is present.
+    pub has_request_id: bool,
 }
 
 /// An advertisement that is not an upgrade message: dropped, counted in
 /// `link_pq_quarantine_drops`, the upgrade waits for its deadline (§3.2 item 3).
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AdvReject {
-    #[error("upgrade ADV: flags other than `encrypted` (compressed {compressed})")]
-    Flags { compressed: bool },
+    #[error("upgrade ADV: flags {f:#04x}, expected exactly `encrypted`")]
+    Flags { f: u8 },
+    #[error("upgrade ADV: carries a request id")]
+    RequestId,
     #[error("upgrade ADV: segment {i} of {l}")]
     Segmented { i: u64, l: u64 },
     #[error("upgrade ADV: d = {got} is none of the expected lengths")]
@@ -1471,21 +1579,17 @@ pub fn upgrade_parts(stream_len: usize) -> usize {
 }
 
 /// The ADV gate: accept only an advertisement of exactly one of
-/// `expected_lens`, encrypted, not compressed, one segment, with `t` and `n`
-/// of that length. Returns the length it matched; the assembled payload must
-/// then be exactly that long ([`check_assembled_len`]). "First ADV in this
-/// state" is the node's.
+/// `expected_lens`, with the flag byte exactly
+/// [`RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY`], no request id, one segment, and `t`
+/// and `n` of that length. Returns the length it matched; the assembled
+/// payload must then be exactly that long ([`check_assembled_len`]). "First
+/// ADV in this state" is the node's.
 pub fn adv_gate(adv: &AdvShape, expected_lens: &[usize]) -> Result<usize, AdvReject> {
-    let only_encrypted = adv.encrypted
-        && !adv.compressed
-        && !adv.split
-        && !adv.is_request
-        && !adv.is_response
-        && !adv.has_metadata;
-    if !only_encrypted {
-        return Err(AdvReject::Flags {
-            compressed: adv.compressed,
-        });
+    if adv.f != RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY {
+        return Err(AdvReject::Flags { f: adv.f });
+    }
+    if adv.has_request_id {
+        return Err(AdvReject::RequestId);
     }
     if adv.i != 1 || adv.l != 1 {
         return Err(AdvReject::Segmented { i: adv.i, l: adv.l });
@@ -1614,18 +1718,36 @@ mod tests {
             }
         }
 
-        fn start_with(&self, supported: VersionSet, key: Key, claim: bool) -> InitiatorAwaitResp {
+        fn start_with(
+            &self,
+            supported: VersionSet,
+            key: Key,
+            claim: bool,
+        ) -> Result<InitiatorAwaitResp, UpgradeError> {
             initiator_start(
                 self.tb.clone(),
                 supported,
                 self.responder_key(key),
                 &self.i.id,
-                claim.then_some(self.i.propagation.hash),
+                self.i_dest(claim),
+                claim,
             )
         }
 
         fn start(&self, key: Key, claim: bool) -> InitiatorAwaitResp {
             self.start_with(LINK_PQ_KNOWN_VERSIONS, key, claim)
+                .expect("an honest start")
+        }
+
+        /// I whose M1 offers `offered` as is. `initiator_start` offers only
+        /// known versions; the arms that need an unknown one offered (another
+        /// implementation's I) set the byte here and rebind the transcript.
+        fn start_offering(&self, offered: VersionSet) -> InitiatorAwaitResp {
+            let mut st = self.start(Key::Bound, false);
+            st.m1[M1_VERSIONS_AT] = offered.bits();
+            st.supported = offered;
+            st.ctx = upgrade_context(&st.tb, &st.m1);
+            st
         }
 
         fn respond_on(&self, tb: &Tb, m1: &ParsedM1) -> (ResponderAwaitFin, Vec<u8>) {
@@ -1643,9 +1765,8 @@ mod tests {
             &self,
             st: InitiatorAwaitResp,
             m2: &[u8],
-            claim: bool,
         ) -> Result<(InitiatorAwaitDone, Vec<u8>), UpgradeError> {
-            initiator_on_m2(st, m2, &self.i.id, self.i_dest(claim), &BASE_CLASSIC)
+            initiator_on_m2(st, m2, &self.i.id, &BASE_CLASSIC)
         }
 
         fn core_i(&self) -> [u8; CORE_PUBLIC_LEN] {
@@ -1682,7 +1803,7 @@ mod tests {
     fn up_to_m3(s: &Scene, key: Key, claim: bool) -> UpToM3 {
         let up = up_to_m2(s, key, claim);
         let m1 = up.m1.raw.clone();
-        let (i_done, m3) = s.on_m2(up.st, &up.m2, claim).expect("an honest M2 passes");
+        let (i_done, m3) = s.on_m2(up.st, &up.m2).expect("an honest M2 passes");
         UpToM3 {
             m1,
             m2: up.m2,
@@ -1695,8 +1816,14 @@ mod tests {
     fn finish(run: UpToM3) -> (UpgradeOutcome, UpgradeOutcome) {
         let (r_out, m4) =
             responder_on_m3(run.r_fin, &run.m3, &BASE_CLASSIC).expect("an honest M3 passes");
-        let i_out = initiator_on_m4(run.i_done, &m4).expect("an honest M4 passes");
-        (i_out, r_out)
+        (on_m4(run.i_done, &m4), r_out)
+    }
+
+    fn on_m4(i_done: InitiatorAwaitDone, m4: &[u8]) -> UpgradeOutcome {
+        match initiator_on_m4(i_done, m4) {
+            Ok(DoneStep::Upgraded(out)) => out,
+            other => panic!("an honest M4 upgrades: {other:?}"),
+        }
     }
 
     /// R1.4–R1.5 as a malicious or broken responder would run them: any
@@ -1862,12 +1989,12 @@ mod tests {
             no_tamper,
             |th2| sign_responder(&s.r.id, th2),
         );
-        let (i_done, _) = s.on_m2(up.st, &m2, false).expect("forged-honest M2");
+        let (i_done, _) = s.on_m2(up.st, &m2).expect("forged-honest M2");
         let m3 = forge_m3(&r_fin, 0, &s.core_i(), &s.part_a_i(), |th3| {
             sign_initiator(&s.i.id, th3)
         });
         let (r_out, m4) = responder_on_m3(r_fin, &m3, &BASE_CLASSIC).expect("forged-honest M3");
-        let i_out = initiator_on_m4(i_done, &m4).expect("M4");
+        let i_out = on_m4(i_done, &m4);
         assert_eq!(*i_out.base, *r_out.base);
     }
 
@@ -1881,7 +2008,7 @@ mod tests {
         let last = m2.len() - 1;
         m2[last] ^= 0x01;
         assert_eq!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::BadResponderSig
         );
     }
@@ -1894,7 +2021,7 @@ mod tests {
         let ed_at = m2.len() - HYBRID_SIG_LEN;
         m2[ed_at] ^= 0x01;
         assert_eq!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::BadResponderSig
         );
     }
@@ -1915,7 +2042,7 @@ mod tests {
             |th2| hybrid_sig_by(&s.r.id, &attacker.id, LABEL_RESPONDER, th2),
         );
         assert_eq!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::BadResponderSig
         );
     }
@@ -1943,27 +2070,95 @@ mod tests {
             |th2| hybrid_sig_by(&s.r.id, &attacker.id, LABEL_RESPONDER, th2),
         );
         assert_eq!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::ResponderAddrMismatch
         );
 
-        // Bound: a key that does not recompute to dest_R (§4.1).
-        let st = initiator_start(
-            s.tb.clone(),
-            LINK_PQ_KNOWN_VERSIONS,
-            ResponderKey::Bound {
-                identity: attacker.id.public(),
-                name_hash: s.r.propagation.name_hash,
-            },
-            &s.i.id,
-            None,
-        );
-        let m1 = parse_m1(st.m1()).expect("M1");
-        let (_, m2) = s.respond_on(&s.tb, &m1);
+        // Bound: `initiator_start_checks_what_needs_nothing_from_r`.
+    }
+
+    #[test]
+    fn initiator_start_checks_what_needs_nothing_from_r() {
+        // N4: I1.4 for a Bound key and the claimed address, before M1 is sent.
+        let s = scene();
+        let attacker = party(0x51);
+        let start = |responder: ResponderKey, my_dest: &Destination, claim: bool| {
+            initiator_start(
+                s.tb.clone(),
+                LINK_PQ_KNOWN_VERSIONS,
+                responder,
+                &s.i.id,
+                my_dest,
+                claim,
+            )
+            .err()
+        };
+        let bound =
+            |identity: PublicIdentity, name_hash: [u8; NAME_HASH_LEN]| ResponderKey::Bound {
+                identity,
+                name_hash,
+            };
+        let core_r = PublicIdentity::from_bytes(&s.r.id.public_bytes()).expect("core");
+        let mismatch = Some(UpgradeError::ResponderAddrMismatch);
+        let wrong_dest = Some(UpgradeError::WrongLocalDestination);
+        let name_r = s.r.propagation.name_hash;
+        for (arm, key) in [
+            ("foreign identity", bound(attacker.id.public(), name_r)),
+            ("core-only identity", bound(core_r, name_r)),
+            (
+                "R's other name",
+                bound(s.r.id.public(), s.r.delivery.name_hash),
+            ),
+        ] {
+            assert_eq!(start(key, &s.i.delivery, false), mismatch, "{arm}");
+        }
+        let r_key = || s.responder_key(Key::Bound);
+        assert_eq!(start(r_key(), &attacker.delivery, false), wrong_dest);
+        assert_eq!(start(r_key(), &attacker.propagation, true), wrong_dest);
         assert_eq!(
-            s.on_m2(st, &m2, false).unwrap_err(),
-            UpgradeError::ResponderAddrMismatch
+            start(r_key(), &s.i.delivery, true),
+            wrong_dest,
+            "a claim is to I's own lxmf.propagation address"
         );
+
+        // Controls: the honest starts, and the claim carries I's address.
+        assert_eq!(start(r_key(), &s.i.delivery, false), None);
+        assert_eq!(
+            start(s.responder_key(Key::NeedsBundle), &s.i.delivery, false),
+            None
+        );
+        let st = s.start(Key::Bound, true);
+        let m1 = parse_m1(st.m1()).expect("M1");
+        assert_eq!(m1.claim().map(|c| c.addr), Some(s.i.propagation.hash));
+
+        // `me` at M2 is the identity of M1.
+        let up = up_to_m2(&s, Key::Bound, false);
+        assert_eq!(
+            initiator_on_m2(up.st, &up.m2, &attacker.id, &BASE_CLASSIC).unwrap_err(),
+            UpgradeError::WrongLocalDestination
+        );
+    }
+
+    #[test]
+    fn initiator_offers_only_versions_it_can_parse() {
+        // S2, symmetric to R1.3: unknown versions never reach the wire.
+        let s = scene();
+        let v1 = VersionSet::EMPTY.with(LINK_PQ_UPGRADE_V1);
+        for offered in [v1, v1.with(V2), VersionSet::from_bits(0xFF)] {
+            let st = s
+                .start_with(offered, Key::Bound, false)
+                .expect("v1 is known");
+            assert_eq!(st.m1()[M1_VERSIONS_AT], v1.bits(), "{offered:?}");
+            assert_eq!(parse_m1(st.m1()).expect("M1").supported(), v1);
+            assert_eq!(st.expected_m2_lens(), vec![M2_V1_LEN]);
+        }
+        for offered in [VersionSet::EMPTY.with(V2), VersionSet::EMPTY] {
+            assert_eq!(
+                s.start_with(offered, Key::Bound, false).err(),
+                Some(UpgradeError::NoCommonVersion),
+                "{offered:?}"
+            );
+        }
     }
 
     #[test]
@@ -2025,7 +2220,7 @@ mod tests {
             |th2| hybrid_sig_by(&s.r.id, &s.r.id, LABEL_INITIATOR, th2),
         );
         assert_eq!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::BadResponderSig,
             "σ made with the initiator label is not a σ_R"
         );
@@ -2054,7 +2249,7 @@ mod tests {
         let up_a = up_to_m2(&s, Key::Bound, false);
         let up_b = up_to_m2(&s, Key::Bound, false);
         assert_eq!(
-            s.on_m2(up_a.st, &up_b.m2, false).unwrap_err(),
+            s.on_m2(up_a.st, &up_b.m2).unwrap_err(),
             UpgradeError::BadResponderSig
         );
     }
@@ -2099,9 +2294,15 @@ mod tests {
             assert_ne!(r_tb, s.tb, "{field}: the arm changes TB");
             let st = s.start(Key::Bound, false);
             let m1 = parse_m1(st.m1()).expect("M1");
-            let (_, m2) = s.respond_on(&r_tb, &m1);
+            // R serves the destination its own view of the LR names.
+            let r_dest = [&s.r.propagation, &s.r.delivery]
+                .into_iter()
+                .find(|d| d.hash == r_tb.dest_r())
+                .expect("R's destination");
+            let (_, m2) = responder_respond(&r_tb, &m1, LINK_PQ_KNOWN_VERSIONS, &s.r.id, r_dest)
+                .expect("R answers its own view");
             assert_eq!(
-                s.on_m2(st, &m2, false).unwrap_err(),
+                s.on_m2(st, &m2).unwrap_err(),
                 UpgradeError::BadResponderSig,
                 "{field}"
             );
@@ -2231,7 +2432,7 @@ mod tests {
             |th2| sign_responder(&s.r.id, th2),
         );
         assert_eq!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::Codec(CodecError::UnknownCriticalFlags {
                 what: "M2",
                 bits: UNKNOWN_CRITICAL_BIT
@@ -2262,17 +2463,14 @@ mod tests {
         st.ctx = upgrade_context(&st.tb, &st.m1);
         let m1 = parse_m1(st.m1()).expect("an ignorable bit parses");
         let (r_fin, m2) = s.respond_on(&s.tb, &m1);
-        let (i_done, m3) = s.on_m2(st, &m2, false).expect("M2");
+        let (i_done, m3) = s.on_m2(st, &m2).expect("M2");
         let (_, m4) = responder_on_m3(r_fin, &m3, &BASE_CLASSIC).expect("M3");
-        initiator_on_m4(i_done, &m4).expect("M4");
+        on_m4(i_done, &m4);
         // …and the bit is in T1: set on the way, σ_R no longer matches.
         let st = s.start(Key::Bound, false);
         let m1 = with_byte(st.m1(), M1_FLAGS_AT, IGNORABLE_BIT);
         let (_, m2) = s.respond_on(&s.tb, &parse_m1(&m1).expect("parses"));
-        assert_eq!(
-            s.on_m2(st, &m2, false).unwrap_err(),
-            UpgradeError::BadResponderSig
-        );
+        assert_eq!(s.on_m2(st, &m2).unwrap_err(), UpgradeError::BadResponderSig);
 
         // M2: R sets bit 4 and signs it; I accepts. Set on the way: σ_R fails.
         let up = up_to_m2(&s, Key::Bound, false);
@@ -2285,13 +2483,13 @@ mod tests {
             no_tamper,
             |th2| sign_responder(&s.r.id, th2),
         );
-        let (i_done, m3) = s.on_m2(up.st, &m2, false).expect("an ignorable bit parses");
+        let (i_done, m3) = s.on_m2(up.st, &m2).expect("an ignorable bit parses");
         let (_, m4) = responder_on_m3(r_fin, &m3, &BASE_CLASSIC).expect("M3");
-        initiator_on_m4(i_done, &m4).expect("M4");
+        on_m4(i_done, &m4);
         let up = up_to_m2(&s, Key::Bound, false);
         let m2 = with_byte(&up.m2, M2_FLAGS_AT, IGNORABLE_BIT);
         assert_eq!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::BadResponderSig
         );
 
@@ -2324,6 +2522,38 @@ mod tests {
             responder_on_m3(run.r_fin, &m3, &BASE_CLASSIC).unwrap_err(),
             UpgradeError::BadInitiatorSig
         );
+    }
+
+    #[test]
+    fn a_0x13_packet_that_is_not_m4_is_dropped_and_the_state_kept() {
+        // N3, §3.2 item 5: context is outside the AAD, so any plaintext under
+        // base' may arrive on a rewritten 0x13. Not an M4 ⇒ dropped, not fatal.
+        let s = scene();
+        let run = up_to_m3(&s, Key::Bound, false);
+        let (r_out, m4) = responder_on_m3(run.r_fin, &run.m3, &BASE_CLASSIC).expect("M3");
+        let lxmf_like = [0x42u8; 120];
+        let mut i_done = run.i_done;
+        for foreign in [
+            &[LINK_PQ_UPGRADE_MAGIC][..],
+            &[][..],
+            &lxmf_like[..],
+            shorter(&m4),
+            &longer(&m4),
+            &with_byte(&m4, 0, 0x00),
+            &with_byte(&m4, HEADER_TYPE_AT, MSG_ANNOUNCE_ACK),
+            &encode_announce_ack(1606),
+            // An M4 header of another version at another length: the length
+            // is checked first, so this is not an M4 rather than a wrong one.
+            &[LINK_PQ_UPGRADE_MAGIC, V2, MSG_UPG_DONE, 0x00][..],
+        ] {
+            i_done = match initiator_on_m4(i_done, foreign) {
+                Ok(DoneStep::NotM4(kept)) => kept,
+                other => panic!("{foreign:02x?}: {other:?}"),
+            };
+        }
+        // The kept state still finishes on the real M4.
+        let i_out = on_m4(i_done, &m4);
+        assert_eq!(*i_out.base, *r_out.base);
     }
 
     // ───────────────────────────── U11 ────────────────────────────
@@ -2359,7 +2589,7 @@ mod tests {
             |th2| sign_responder(&s.r.id, th2),
         );
         assert_eq!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::DegenerateX25519
         );
     }
@@ -2381,7 +2611,7 @@ mod tests {
             |th2| sign_responder(&s.r.id, th2),
         );
         let (_, m3) = s
-            .on_m2(up.st, &m2, false)
+            .on_m2(up.st, &m2)
             .expect("σ_R covers the corrupted ciphertext");
         assert_eq!(
             responder_on_m3(r_fin, &m3, &BASE_CLASSIC).unwrap_err(),
@@ -2488,6 +2718,25 @@ mod tests {
             &plain[65..2029],
             &PqBundlePartA::build(&s.i.id, &s.i.propagation).to_bytes()[..]
         );
+
+        // N6: the client leg, M1 without a claim and M2 without part A.
+        let client = up_to_m3(&s, Key::Bound, false);
+        let m1 = &client.m1;
+        assert_eq!(m1.len(), 1606);
+        assert_eq!(&m1[..5], &[0xC7, 0x01, 0x01, 0x00, 0x01]);
+        let m2 = &client.m2;
+        assert_eq!(m2.len(), 4978);
+        assert_eq!(&m2[..3], &[0xC7, 0x01, 0x02]);
+        assert_eq!(m2[3], 0x02, "PQXDH wire version of the response");
+        assert_eq!(m2[1604], 0x00, "no part A");
+        let th2 = sha256(&[&upgrade_context(&s.tb, m1)[..], &m2[..1605]]);
+        let sig_r = HybridSig::from_slice(&m2[1605..4978]);
+        assert!(verify_hybrid(
+            &s.r.id.public(),
+            LABEL_RESPONDER,
+            &th2,
+            &sig_r
+        ));
     }
 
     #[test]
@@ -2570,19 +2819,15 @@ mod tests {
         let offered = VersionSet::EMPTY.with(LINK_PQ_UPGRADE_V1).with(V2);
 
         // Control: the full set reaches R, R picks v1, I accepts.
-        let st = s.start_with(offered, Key::Bound, false);
+        let st = s.start_offering(offered);
         let (_, m2) = s.respond_on(&s.tb, &parse_m1(st.m1()).expect("M1"));
-        s.on_m2(st, &m2, false)
-            .expect("an honest v1 answer to {1, 2}");
+        s.on_m2(st, &m2).expect("an honest v1 answer to {1, 2}");
 
-        let st = s.start_with(offered, Key::Bound, false);
+        let st = s.start_offering(offered);
         let only_v1 = VersionSet::EMPTY.with(LINK_PQ_UPGRADE_V1).bits();
         let m1 = with_byte(st.m1(), M1_VERSIONS_AT, only_v1);
         let (_, m2) = s.respond_on(&s.tb, &parse_m1(&m1).expect("M1"));
-        assert_eq!(
-            s.on_m2(st, &m2, false).unwrap_err(),
-            UpgradeError::BadResponderSig
-        );
+        assert_eq!(s.on_m2(st, &m2).unwrap_err(), UpgradeError::BadResponderSig);
     }
 
     // ───────────────────────────── U17 ────────────────────────────
@@ -2591,13 +2836,13 @@ mod tests {
     fn u17_m2_version_outside_the_offered_set_is_refused() {
         // I offers only v2; R answers v1, correctly signed.
         let s = scene();
-        let st = s.start_with(VersionSet::EMPTY.with(V2), Key::Bound, false);
+        let st = s.start_offering(VersionSet::EMPTY.with(V2));
         let m1 = parse_m1(st.m1()).expect("M1");
         let (_, m2) = respond_forged(&s.tb, &m1, LINK_PQ_UPGRADE_V1, 0, None, no_tamper, |th2| {
             sign_responder(&s.r.id, th2)
         });
         assert_eq!(
-            s.on_m2(st, &m2, false).unwrap_err(),
+            s.on_m2(st, &m2).unwrap_err(),
             UpgradeError::Codec(CodecError::UnexpectedVersion {
                 what: "M2",
                 got: LINK_PQ_UPGRADE_V1
@@ -2610,22 +2855,22 @@ mod tests {
         let s = scene();
         let offered = VersionSet::EMPTY.with(LINK_PQ_UPGRADE_V1).with(V2);
         // A v1 body under a v2 header: offered, but no layout this codec knows.
-        let st = s.start_with(offered, Key::Bound, false);
+        let st = s.start_offering(offered);
         let (_, m2) = s.respond_on(&s.tb, &parse_m1(st.m1()).expect("M1"));
         let m2 = with_byte(&m2, HEADER_VER_AT, V2);
         assert_eq!(
-            s.on_m2(st, &m2, false).unwrap_err(),
+            s.on_m2(st, &m2).unwrap_err(),
             UpgradeError::Codec(CodecError::UnexpectedVersion {
                 what: "M2",
                 got: V2
             })
         );
         // The v1 header with the length of v1-with-part-A.
-        let st = s.start_with(offered, Key::Bound, false);
+        let st = s.start_offering(offered);
         let (_, m2) = s.respond_on(&s.tb, &parse_m1(st.m1()).expect("M1"));
         let long = [&m2[..], &[0u8; PQ_BUNDLE_PART_A_WIRE_LEN]].concat();
         assert!(matches!(
-            s.on_m2(st, &long, false).unwrap_err(),
+            s.on_m2(st, &long).unwrap_err(),
             UpgradeError::Codec(CodecError::BadLength { .. })
         ));
     }
@@ -2676,7 +2921,7 @@ mod tests {
 
         // R1.3 through the responder: I offers only v2, R accepts only v1.
         let s = scene();
-        let st = s.start_with(v2, Key::Bound, false);
+        let st = s.start_offering(v2);
         let m1 = parse_m1(st.m1()).expect("M1");
         let err = responder_respond(&s.tb, &m1, v1, &s.r.id, &s.r.propagation).unwrap_err();
         assert_eq!(err, UpgradeError::NoCommonVersion);
@@ -2701,7 +2946,7 @@ mod tests {
         let st = s.start(Key::Bound, true);
         let m1 = parse_m1(st.m1()).expect("M1");
         let honest = m1.claim().expect("claim").clone();
-        assert_eq!(verdict(&honest), Ok(ClaimVerdict::Verified));
+        assert_eq!(verdict(&honest), ClaimVerdict::Verified);
 
         let other_tb = Tb::new(
             &OTHER_LINK_ID,
@@ -2734,33 +2979,107 @@ mod tests {
             ),
         ];
         for (arm, claim) in arms {
-            assert_eq!(verdict(&claim), Err(UpgradeError::BadClaim), "{arm}");
+            assert_eq!(verdict(&claim), ClaimVerdict::Bad, "{arm}");
         }
 
-        // No proved identity for the address, or a core-only one: anonymous budget.
+        // No proved identity of the address: anonymous budget, whatever the
+        // caller passes. S1: an identity proves only its own lxmf.propagation
+        // address — refuter's p6, Q's identity on P's address, was `Verified`.
         let core_only = PublicIdentity::from_bytes(&s.i.id.public_bytes()).expect("core");
-        assert_eq!(
-            verify_peer_claim(&s.tb, &honest, None),
-            Ok(ClaimVerdict::Unverifiable)
-        );
-        assert_eq!(
-            verify_peer_claim(&s.tb, &honest, Some(&core_only)),
-            Ok(ClaimVerdict::Unverifiable)
-        );
+        let q_signs_for_i = PeerClaim {
+            addr: s.i.propagation.hash,
+            signature: sign_peer_claim(&q.id, &s.tb),
+        };
+        let i_claims_delivery = PeerClaim {
+            addr: s.i.delivery.hash,
+            signature: sign_peer_claim(&s.i.id, &s.tb),
+        };
+        let q_public = q.id.public();
+        let i_public = s.i.id.public();
+        let unverifiable = [
+            ("no identity", &honest, None),
+            ("core-only identity", &honest, Some(&core_only)),
+            (
+                "proven identity of a different address",
+                &q_signs_for_i,
+                Some(&q_public),
+            ),
+            (
+                "I's identity, not a propagation address",
+                &i_claims_delivery,
+                Some(&i_public),
+            ),
+        ];
+        for (arm, claim, proved) in unverifiable {
+            assert_eq!(
+                verify_peer_claim(&s.tb, claim, proved),
+                ClaimVerdict::Unverifiable,
+                "{arm}"
+            );
+        }
     }
 
     #[test]
     fn claimed_address_must_be_the_initiators_address_in_m3() {
         // R2.3: I claims its propagation address but proves its delivery one.
+        // `initiator_start` cannot build that (N4), so M3 is forged.
         let s = scene();
-        let st = s.start(Key::Bound, true);
-        let m1 = parse_m1(st.m1()).expect("M1");
-        let (r_fin, m2) = s.respond_on(&s.tb, &m1);
-        let (_, m3) = initiator_on_m2(st, &m2, &s.i.id, &s.i.delivery, &BASE_CLASSIC).expect("M2");
+        let up = up_to_m2(&s, Key::Bound, true);
+        assert_eq!(up.r_fin.claim_addr(), Some(s.i.propagation.hash));
+        let delivery_part_a = PqBundlePartA::build(&s.i.id, &s.i.delivery).to_bytes();
+        let m3 = forge_m3(&up.r_fin, 0, &s.core_i(), &delivery_part_a, |th3| {
+            sign_initiator(&s.i.id, th3)
+        });
         assert_eq!(
-            responder_on_m3(r_fin, &m3, &BASE_CLASSIC).unwrap_err(),
+            responder_on_m3(up.r_fin, &m3, &BASE_CLASSIC).unwrap_err(),
             UpgradeError::ClaimMismatch
         );
+        // Control: the same forge with the claimed address passes.
+        let up = up_to_m2(&s, Key::Bound, true);
+        let claimed_part_a = PqBundlePartA::build(&s.i.id, &s.i.propagation).to_bytes();
+        let m3 = forge_m3(&up.r_fin, 0, &s.core_i(), &claimed_part_a, |th3| {
+            sign_initiator(&s.i.id, th3)
+        });
+        responder_on_m3(up.r_fin, &m3, &BASE_CLASSIC).expect("the claimed address");
+    }
+
+    #[test]
+    fn responder_exposes_the_claimed_address() {
+        // N2: the claim stays readable in AwaitFin, not only inside R2.3.
+        let s = scene();
+        assert_eq!(
+            up_to_m2(&s, Key::NeedsBundle, true).r_fin.claim_addr(),
+            Some(s.i.propagation.hash)
+        );
+        assert_eq!(up_to_m2(&s, Key::Bound, false).r_fin.claim_addr(), None);
+    }
+
+    #[test]
+    fn responder_refuses_a_destination_that_is_not_the_links() {
+        // N1: `my_dest` is `me`'s and has the address dest_R of TB.
+        let s = scene();
+        let q = party(0x51);
+        let m1 = parse_m1(s.start(Key::Bound, false).m1()).expect("M1");
+        let respond = |me: &PrivateIdentity, my_dest: &Destination| {
+            responder_respond(&s.tb, &m1, LINK_PQ_KNOWN_VERSIONS, me, my_dest).err()
+        };
+        let wrong = Some(UpgradeError::WrongLocalDestination);
+        assert_eq!(
+            respond(&s.r.id, &s.r.delivery),
+            wrong,
+            "R's other destination"
+        );
+        assert_eq!(
+            respond(&q.id, &s.r.propagation),
+            wrong,
+            "a foreign identity"
+        );
+        assert_eq!(
+            respond(&q.id, &q.propagation),
+            wrong,
+            "a foreign destination"
+        );
+        assert_eq!(respond(&s.r.id, &s.r.propagation), None, "control");
     }
 
     #[test]
@@ -2779,7 +3098,7 @@ mod tests {
             |th2| sign_responder(&s.r.id, th2),
         );
         assert_eq!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::Codec(CodecError::FlagsMismatch {
                 got: M2_FLAG_PART_A_ATTACHED,
                 expected: 0
@@ -2797,7 +3116,7 @@ mod tests {
             |th2| sign_responder(&s.r.id, th2),
         );
         assert_eq!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::Codec(CodecError::FlagsMismatch {
                 got: 0,
                 expected: M2_FLAG_PART_A_ATTACHED
@@ -2815,7 +3134,7 @@ mod tests {
             |th2| sign_responder(&s.r.id, th2),
         );
         assert!(matches!(
-            s.on_m2(up.st, &m2, false).unwrap_err(),
+            s.on_m2(up.st, &m2).unwrap_err(),
             UpgradeError::Codec(CodecError::BadLength { .. })
         ));
     }
@@ -2839,7 +3158,7 @@ mod tests {
         let s = scene();
         let offered = VersionSet::EMPTY.with(LINK_PQ_UPGRADE_V1).with(V2);
         assert_eq!(
-            s.start_with(offered, Key::Bound, false).expected_m2_lens(),
+            s.start_offering(offered).expected_m2_lens(),
             vec![M2_V1_LEN]
         );
         assert_eq!(
@@ -2847,7 +3166,7 @@ mod tests {
             vec![M2_V1_WITH_PART_A_LEN]
         );
         assert!(s
-            .start_with(VersionSet::EMPTY.with(V2), Key::Bound, false)
+            .start_offering(VersionSet::EMPTY.with(V2))
             .expected_m2_lens()
             .is_empty());
         let up = up_to_m2(&s, Key::Bound, false);
@@ -2865,12 +3184,8 @@ mod tests {
             n: upgrade_parts(t) as u64,
             i: 1,
             l: 1,
-            encrypted: true,
-            compressed: false,
-            split: false,
-            is_request: false,
-            is_response: false,
-            has_metadata: false,
+            f: RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY,
+            has_request_id: false,
         }
     }
 
@@ -2904,44 +3219,34 @@ mod tests {
                     Err(AdvReject::Parts { .. })
                 ));
             }
-            let compressed = AdvShape {
-                compressed: true,
-                ..ok
-            };
-            assert_eq!(
-                adv_gate(&compressed, &[len]),
-                Err(AdvReject::Flags { compressed: true })
-            );
             for shape in [AdvShape { l: 2, ..ok }, AdvShape { i: 2, l: 2, ..ok }] {
                 assert!(matches!(
                     adv_gate(&shape, &[len]),
                     Err(AdvReject::Segmented { .. })
                 ));
             }
-            for shape in [
-                AdvShape {
-                    encrypted: false,
-                    ..ok
-                },
-                AdvShape { split: true, ..ok },
-                AdvShape {
-                    is_request: true,
-                    ..ok
-                },
-                AdvShape {
-                    is_response: true,
-                    ..ok
-                },
-                AdvShape {
-                    has_metadata: true,
-                    ..ok
-                },
-            ] {
-                assert!(matches!(
-                    adv_gate(&shape, &[len]),
-                    Err(AdvReject::Flags { .. })
-                ));
+            // e = bit 0, c 1, s 2, u 3, p 4, x 5; bits 6–7 are named by no
+            // decomposition. N8: the byte is compared whole.
+            let e = RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY;
+            for f in [
+                0x00,
+                e | 1 << 1,
+                e | 1 << 2,
+                e | 1 << 3,
+                e | 1 << 4,
+                e | 1 << 5,
+            ]
+            .into_iter()
+            .chain([e | 1 << 6, e | 1 << 7, 1 << 6])
+            {
+                let shape = AdvShape { f, ..ok };
+                assert_eq!(adv_gate(&shape, &[len]), Err(AdvReject::Flags { f }));
             }
+            let with_q = AdvShape {
+                has_request_id: true,
+                ..ok
+            };
+            assert_eq!(adv_gate(&with_q, &[len]), Err(AdvReject::RequestId));
             assert!(matches!(
                 adv_gate(&ok, &[len + 1]),
                 Err(AdvReject::DataLen { .. })

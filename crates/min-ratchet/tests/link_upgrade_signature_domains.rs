@@ -9,6 +9,11 @@
 //! call without an entry turns this red, and its author has to name the format
 //! and check it against that table; an entry without a call turns it red too.
 //!
+//! A call is found by the method name as a word followed by `(` — through `.`,
+//! `::` or bare — and pinned by `(file, name, enclosing fn)`, so a call that
+//! moves to another function, or a new one that replaces a removed one in the
+//! same file, is a mismatch too. `fn NAME(` definitions are not calls.
+//!
 //! "Production" is `crates/*/src` with comments and literals blanked, every
 //! item under `#[cfg(test)]` cut, and a module file declared under
 //! `#[cfg(test)]` skipped whole (with its own submodules).
@@ -26,19 +31,32 @@ use min_ratchet::link_upgrade::{
 /// A call that signs, or hands the signing key out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Call {
-    /// `.sign(`: Ed25519, through `PrivateIdentity::sign` or the dalek key.
-    Ed25519,
-    /// `.mldsa_sign(`: ML-DSA-65.
-    MlDsa,
-    /// `.sign_key_bytes(`: the Ed25519 seed leaves the identity (openmls signs
+    /// `sign(`: Ed25519, through `PrivateIdentity::sign`, the dalek key or
+    /// the `Signer` trait.
+    Sign,
+    /// `try_sign(`: the fallible `Signer` method, of either algorithm.
+    TrySign,
+    /// `sign_deterministic(`: the ML-DSA crate's signer.
+    SignDeterministic,
+    /// `sign_prehashed(`: Ed25519ph.
+    SignPrehashed,
+    /// `mldsa_sign(`: ML-DSA-65 of the identity.
+    MldsaSign,
+    /// `sign_key_bytes(`: the Ed25519 seed leaves the identity (openmls signs
     /// with it itself).
-    KeyExport,
+    SignKeyBytes,
+    /// `private_bytes(`: both private keys leave the identity.
+    PrivateBytes,
 }
 
-const CALLS: [(Call, &str); 3] = [
-    (Call::Ed25519, ".sign("),
-    (Call::MlDsa, ".mldsa_sign("),
-    (Call::KeyExport, ".sign_key_bytes("),
+const CALLS: [(Call, &str); 7] = [
+    (Call::Sign, "sign"),
+    (Call::TrySign, "try_sign"),
+    (Call::SignDeterministic, "sign_deterministic"),
+    (Call::SignPrehashed, "sign_prehashed"),
+    (Call::MldsaSign, "mldsa_sign"),
+    (Call::SignKeyBytes, "sign_key_bytes"),
+    (Call::PrivateBytes, "private_bytes"),
 ];
 
 /// One production call.
@@ -46,121 +64,252 @@ struct Site {
     /// Path under `crates/`.
     file: &'static str,
     call: Call,
+    /// The innermost `fn` around the call; empty outside any.
+    within: &'static str,
     /// Row of the format table (§3.3); `None`: not a format of the identity key.
     format: Option<u8>,
     what: &'static str,
 }
 
-const fn site(file: &'static str, call: Call, format: Option<u8>, what: &'static str) -> Site {
+const fn site(
+    file: &'static str,
+    call: Call,
+    within: &'static str,
+    format: Option<u8>,
+    what: &'static str,
+) -> Site {
     Site {
         file,
         call,
+        within,
         format,
         what,
     }
 }
 
-use Call::{Ed25519, KeyExport, MlDsa};
+use Call::{MldsaSign, PrivateBytes, Sign, SignDeterministic, SignKeyBytes};
 
 /// Rows 1–13 are the design's table (revision 4, frame `36657373`); 14–16 are
 /// this upgrade.
 const SITES: &[Site] = &[
-    site("min-node/src/handlers.rs", Ed25519, Some(1), "LP"),
+    site(
+        "min-node/src/handlers.rs",
+        Sign,
+        "handle_incoming_link_request",
+        Some(1),
+        "LP",
+    ),
     site(
         "min-node/src/link_state.rs",
-        Ed25519,
+        Sign,
+        "build_identify_packet",
         Some(2),
         "LINKIDENTIFY",
     ),
-    site("min-lxmf/src/wire.rs", Ed25519, Some(3), "LXMF"),
+    site(
+        "min-lxmf/src/wire.rs",
+        Sign,
+        "assemble_signed_wire",
+        Some(3),
+        "LXMF",
+    ),
     site(
         "min-crypto/src/group.rs",
-        Ed25519,
+        Sign,
+        "seal_channel_message",
         Some(4),
         "channel author",
     ),
-    site("min-crypto/src/group.rs", Ed25519, Some(5), "group message"),
-    site("min-packet/src/announce.rs", Ed25519, Some(6), "announce"),
+    site(
+        "min-crypto/src/group.rs",
+        Sign,
+        "seal_group_message",
+        Some(5),
+        "group message",
+    ),
+    site(
+        "min-packet/src/announce.rs",
+        Sign,
+        "build",
+        Some(6),
+        "announce",
+    ),
     site(
         "min-packet/src/proof.rs",
-        Ed25519,
+        Sign,
+        "build",
         Some(7),
         "delivery proof",
     ),
     site(
         "min-ratchet/src/pq_bundle.rs",
-        Ed25519,
+        Sign,
+        "build",
         Some(8),
         "bundle part B",
     ),
     site(
         "min-ratchet/src/pq_bundle.rs",
-        MlDsa,
+        MldsaSign,
+        "build",
         Some(8),
         "bundle part B",
     ),
-    site("min-node/src/pq_link.rs", Ed25519, Some(9), "pre-auth LP"),
-    site("min-node/src/pq_link.rs", MlDsa, Some(9), "pre-auth LP"),
+    site(
+        "min-node/src/pq_link.rs",
+        Sign,
+        "respond_pq_link",
+        Some(9),
+        "pre-auth LP",
+    ),
+    site(
+        "min-node/src/pq_link.rs",
+        MldsaSign,
+        "respond_pq_link",
+        Some(9),
+        "pre-auth LP",
+    ),
     site(
         "min-store/src/roster_invite.rs",
-        Ed25519,
+        Sign,
+        "sign_invite",
         Some(10),
         "roster invite",
     ),
-    site("min-ffi/src/lib.rs", Ed25519, Some(11), "BLE-auth"),
+    site(
+        "min-ffi/src/lib.rs",
+        Sign,
+        "identity_sign_ble_auth",
+        Some(11),
+        "BLE-auth",
+    ),
     site(
         "min-ratchet/src/lib.rs",
-        Ed25519,
+        Sign,
+        "sign_role_cert",
         Some(12),
         "role certificate (owner)",
     ),
     site(
         "min-ratchet/src/lib.rs",
-        Ed25519,
+        Sign,
+        "sign_delegated_role_cert",
         Some(12),
         "role certificate (delegated)",
     ),
     site(
         "min-ratchet/src/lib.rs",
-        KeyExport,
+        SignKeyBytes,
+        "from_min_identity",
         Some(13),
         "MLS: the key goes to openmls",
     ),
-    site("min-ratchet/src/link_upgrade.rs", Ed25519, Some(14), "σ_R"),
-    site("min-ratchet/src/link_upgrade.rs", MlDsa, Some(14), "σ_R"),
-    site("min-ratchet/src/link_upgrade.rs", Ed25519, Some(15), "σ_I"),
-    site("min-ratchet/src/link_upgrade.rs", MlDsa, Some(15), "σ_I"),
     site(
         "min-ratchet/src/link_upgrade.rs",
-        Ed25519,
+        Sign,
+        "sign_responder",
+        Some(14),
+        "σ_R",
+    ),
+    site(
+        "min-ratchet/src/link_upgrade.rs",
+        MldsaSign,
+        "sign_responder",
+        Some(14),
+        "σ_R",
+    ),
+    site(
+        "min-ratchet/src/link_upgrade.rs",
+        Sign,
+        "sign_initiator",
+        Some(15),
+        "σ_I",
+    ),
+    site(
+        "min-ratchet/src/link_upgrade.rs",
+        MldsaSign,
+        "sign_initiator",
+        Some(15),
+        "σ_I",
+    ),
+    site(
+        "min-ratchet/src/link_upgrade.rs",
+        Sign,
+        "sign_peer_claim",
         Some(16),
         "σ_claim",
     ),
     // Not formats of the identity key.
     site(
         "min-identity/src/lib.rs",
-        Ed25519,
+        Sign,
+        "sign",
         None,
         "the primitive `PrivateIdentity::sign`",
     ),
     site(
         "min-identity/src/lib.rs",
-        KeyExport,
+        SignDeterministic,
+        "mldsa_sign",
+        None,
+        "the primitive `PrivateIdentity::mldsa_sign`",
+    ),
+    site(
+        "min-identity/src/lib.rs",
+        SignKeyBytes,
+        "derive_seed32",
         None,
         "seed derivation, not a signature",
     ),
-    site("min-ffi/src/lib.rs", Ed25519, None, "ephemeral BLE key"),
+    site(
+        "min-ffi/src/lib.rs",
+        Sign,
+        "ble_ephemeral_sign",
+        None,
+        "a fresh ephemeral key signs, not the identity",
+    ),
     site(
         "min-transport/src/ifac.rs",
-        Ed25519,
+        Sign,
+        "wrap_outbound_with",
         None,
         "IFAC: the interface key signs",
     ),
     site(
         "min-transport/src/ifac.rs",
-        Ed25519,
+        Sign,
+        "unwrap_inbound_with",
         None,
         "IFAC: re-signed to verify",
+    ),
+    // `private_bytes()` writes the identity file; it signs nothing.
+    site(
+        "min-ffi/src/lib.rs",
+        PrivateBytes,
+        "backup_import_apply",
+        None,
+        "not a format: `at_rest::seal` of the restored identity file",
+    ),
+    site(
+        "min-ffi/src/lib.rs",
+        PrivateBytes,
+        "write_identity",
+        None,
+        "not a format: `at_rest::seal` of the identity file",
+    ),
+    site(
+        "min-ffi/src/lib.rs",
+        PrivateBytes,
+        "read_identity_with_dek",
+        None,
+        "not a format: `at_rest::seal` of a legacy plaintext identity file",
+    ),
+    site(
+        "min-identity/src/storage.rs",
+        PrivateBytes,
+        "save_identity",
+        None,
+        "not a format: the plaintext identity file, mode 0600",
     ),
 ];
 
@@ -356,14 +505,66 @@ fn production(src: &str) -> (Vec<u8>, Vec<String>) {
     (code, test_mods)
 }
 
-fn count_calls(code: &[u8]) -> BTreeMap<Call, Vec<usize>> {
-    let mut found: BTreeMap<Call, Vec<usize>> = BTreeMap::new();
-    for (call, needle) in CALLS {
+fn is_ident(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Whether `word` stands at `at` as a whole word.
+fn word_at(code: &[u8], at: usize, word: &[u8]) -> bool {
+    code[at..].starts_with(word)
+        && (at == 0 || !is_ident(code[at - 1]))
+        && code.get(at + word.len()).is_none_or(|b| !is_ident(*b))
+}
+
+fn skip_space(code: &[u8], mut i: usize) -> usize {
+    while code.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    i
+}
+
+/// `(start, end, name)` of every `fn NAME` item with its body.
+fn fn_spans(code: &[u8]) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = find(code, b"fn", from) {
+        from = at + 2;
+        if !word_at(code, at, b"fn") {
+            continue;
+        }
+        let name_at = skip_space(code, at + 2);
+        let name_len = code[name_at..].iter().take_while(|b| is_ident(**b)).count();
+        if name_at == at + 2 || name_len == 0 {
+            continue;
+        }
+        let name = String::from_utf8_lossy(&code[name_at..name_at + name_len]).into_owned();
+        out.push((at, item_end(code, at), name));
+    }
+    out
+}
+
+/// Calls in production code: `(call, innermost fn)` → lines.
+fn count_calls(code: &[u8]) -> BTreeMap<(Call, String), Vec<usize>> {
+    let spans = fn_spans(code);
+    let mut found: BTreeMap<(Call, String), Vec<usize>> = BTreeMap::new();
+    for (call, name) in CALLS {
         let mut from = 0;
-        while let Some(at) = find(code, needle.as_bytes(), from) {
+        while let Some(at) = find(code, name.as_bytes(), from) {
+            from = at + name.len();
+            let is_call = word_at(code, at, name.as_bytes())
+                && code.get(skip_space(code, at + name.len())) == Some(&b'(');
+            let before = code[..at].trim_ascii_end();
+            let is_definition = before.len() >= 2 && word_at(code, before.len() - 2, b"fn");
+            if !is_call || is_definition {
+                continue;
+            }
+            let within = spans
+                .iter()
+                .filter(|(start, end, _)| (*start..*end).contains(&at))
+                .max_by_key(|(start, _, _)| *start)
+                .map_or(String::new(), |(_, _, fn_name)| fn_name.clone());
             let line = 1 + code[..at].iter().filter(|b| **b == b'\n').count();
-            found.entry(call).or_default().push(line);
-            from = at + needle.len();
+            found.entry((call, within)).or_default().push(line);
         }
     }
     found
@@ -425,12 +626,14 @@ fn child_dir(file: &Path) -> PathBuf {
     }
 }
 
+type SiteKey = (String, Call, String);
+
 #[derive(Default)]
 struct Scan {
     files: usize,
     skipped: Vec<PathBuf>,
-    /// `(file under crates/, call)` → lines.
-    calls: BTreeMap<(String, Call), Vec<usize>>,
+    /// `(file under crates/, call, innermost fn)` → lines.
+    calls: BTreeMap<SiteKey, Vec<usize>>,
     /// `(file under crates/, name, value)`.
     consts: Vec<(String, String, u8)>,
 }
@@ -466,8 +669,8 @@ fn scan(crates: &Path) -> Scan {
             .expect("under crates/")
             .to_string_lossy()
             .into_owned();
-        for (call, lines) in count_calls(&code) {
-            out.calls.insert((rel.clone(), call), lines);
+        for ((call, within), lines) in count_calls(&code) {
+            out.calls.insert((rel.clone(), call, within), lines);
         }
         for (name, value) in u8_consts(&code) {
             out.consts.push((rel.clone(), name, value));
@@ -483,12 +686,12 @@ fn workspace_crates() -> PathBuf {
         .to_path_buf()
 }
 
-/// Differences between the scan and a pinned table, per file and call.
-fn mismatches(calls: &BTreeMap<(String, Call), Vec<usize>>, sites: &[Site]) -> Vec<String> {
-    let mut pinned: BTreeMap<(String, Call), Vec<&Site>> = BTreeMap::new();
+/// Differences between the scan and a pinned table, per file, call and fn.
+fn mismatches(calls: &BTreeMap<SiteKey, Vec<usize>>, sites: &[Site]) -> Vec<String> {
+    let mut pinned: BTreeMap<SiteKey, Vec<&Site>> = BTreeMap::new();
     for s in sites {
         pinned
-            .entry((s.file.to_string(), s.call))
+            .entry((s.file.to_string(), s.call, s.within.to_string()))
             .or_default()
             .push(s);
     }
@@ -497,9 +700,10 @@ fn mismatches(calls: &BTreeMap<(String, Call), Vec<usize>>, sites: &[Site]) -> V
         let expected = pinned.get(key).map_or(0, Vec::len);
         if lines.len() != expected {
             out.push(format!(
-                "{} {:?}: {} calls at lines {:?}, {} pinned",
+                "{} {:?} in fn {:?}: {} calls at lines {:?}, {} pinned",
                 key.0,
                 key.1,
+                key.2,
                 lines.len(),
                 lines,
                 expected
@@ -509,7 +713,10 @@ fn mismatches(calls: &BTreeMap<(String, Call), Vec<usize>>, sites: &[Site]) -> V
     for (key, entries) in &pinned {
         if !calls.contains_key(key) {
             let what: Vec<_> = entries.iter().map(|s| s.what).collect();
-            out.push(format!("{} {:?}: pinned {what:?}, no call", key.0, key.1));
+            out.push(format!(
+                "{} {:?} in fn {:?}: pinned {what:?}, no call",
+                key.0, key.1, key.2
+            ));
         }
     }
     out
@@ -539,7 +746,7 @@ fn u15_every_identity_signer_is_a_pinned_format() {
 fn u15_the_table_counts_16_ed25519_formats_and_4_mldsa_sites() {
     let mut ed25519: Vec<u8> = SITES
         .iter()
-        .filter(|s| s.call != MlDsa)
+        .filter(|s| s.call != MldsaSign)
         .filter_map(|s| s.format)
         .collect();
     ed25519.sort_unstable();
@@ -548,7 +755,7 @@ fn u15_the_table_counts_16_ed25519_formats_and_4_mldsa_sites() {
 
     let mldsa: Vec<u8> = SITES
         .iter()
-        .filter(|s| s.call == MlDsa)
+        .filter(|s| s.call == MldsaSign)
         .filter_map(|s| s.format)
         .collect();
     assert_eq!(mldsa.len(), IDENTITY_MLDSA_SITES);
@@ -556,7 +763,7 @@ fn u15_the_table_counts_16_ed25519_formats_and_4_mldsa_sites() {
         assert!(
             SITES
                 .iter()
-                .any(|s| s.call == Ed25519 && s.format == Some(format)),
+                .any(|s| s.call == Sign && s.format == Some(format)),
             "format {format}: ML-DSA is a half of a hybrid, the Ed25519 half is pinned too"
         );
     }
@@ -627,7 +834,7 @@ fn u15_control_removing_any_entry_turns_the_check_red() {
             .iter()
             .enumerate()
             .filter(|(j, _)| *j != i)
-            .map(|(_, s)| site(s.file, s.call, s.format, s.what))
+            .map(|(_, s)| site(s.file, s.call, s.within, s.format, s.what))
             .collect();
         let diff = mismatches(&found.calls, &table);
         assert!(
@@ -666,13 +873,26 @@ mod elsewhere;
 fn tail() { id.sign_key_bytes() }
 "##;
 
+/// `(call, fn)` → lines of the production calls in `src`.
+fn calls_in(src: &str) -> BTreeMap<(Call, String), Vec<usize>> {
+    count_calls(&production(src).0)
+}
+
+fn key(call: Call, within: &str) -> (Call, String) {
+    (call, within.to_string())
+}
+
 #[test]
 fn u15_control_the_scanner_counts_production_only() {
     let (code, test_mods) = production(SAMPLE);
-    let lines = |call| count_calls(&code).get(&call).cloned().unwrap_or_default();
-    assert_eq!(lines(Ed25519), [3]);
-    assert_eq!(lines(MlDsa), [14]);
-    assert_eq!(lines(KeyExport), [22]);
+    assert_eq!(
+        count_calls(&code),
+        BTreeMap::from([
+            (key(Sign, "production"), vec![3]),
+            (key(MldsaSign, "after_the_helper"), vec![14]),
+            (key(SignKeyBytes, "tail"), vec![22]),
+        ])
+    );
     assert_eq!(test_mods, ["elsewhere"]);
     assert_eq!(
         code.iter().filter(|b| **b == b'\n').count(),
@@ -706,6 +926,75 @@ fn u15_control_test_module_files_are_skipped() {
     }
     let found = scan(&root);
     let calls: Vec<_> = found.calls.keys().collect();
-    assert_eq!(calls, [&("fake/src/real.rs".to_string(), Ed25519)]);
+    assert_eq!(
+        calls,
+        [&("fake/src/real.rs".to_string(), Sign, "p".to_string())]
+    );
     assert_eq!(found.skipped.len(), 2, "{:?}", found.skipped);
+}
+
+/// Every name through `.`, `::` and bare, spaced; definitions; names that
+/// contain a needle; a call outside any fn; nested fns.
+const NEEDLES: &str = r#"
+impl Signer for K {
+    fn sign(&self, m: &[u8]) -> Sig { self.inner.sign (m) }
+    fn try_sign(&self, m: &[u8]) -> R { Signer::try_sign(&self.inner, m) }
+}
+fn primitives(k: &K, id: &Id) {
+    let _ = k.sign_deterministic(m, &[]);
+    let _ = k.sign_prehashed(d, None);
+    let _ = id.private_bytes();
+    let _ = id.mldsa_sign(m);
+    let _ = id.sign_key_bytes();
+    let _ = id.sign_pub_bytes();
+    let _ = design_sign(m);
+    let _ = id.sign;
+    fn nested(k: &K) { sign(k) }
+    let _ = SigningKey::sign(k, m);
+}
+static S: Sig = sign(&KEY);
+"#;
+
+#[test]
+fn u15_control_every_needle_is_a_call_and_a_definition_is_not() {
+    assert_eq!(
+        calls_in(NEEDLES),
+        BTreeMap::from([
+            (key(Sign, ""), vec![18]),
+            (key(Sign, "sign"), vec![3]),
+            (key(Sign, "nested"), vec![15]),
+            (key(Sign, "primitives"), vec![16]),
+            (key(Call::TrySign, "try_sign"), vec![4]),
+            (key(SignDeterministic, "primitives"), vec![7]),
+            (key(Call::SignPrehashed, "primitives"), vec![8]),
+            (key(PrivateBytes, "primitives"), vec![9]),
+            (key(MldsaSign, "primitives"), vec![10]),
+            (key(SignKeyBytes, "primitives"), vec![11]),
+        ])
+    );
+}
+
+#[test]
+fn u15_control_a_call_moved_within_a_file_turns_the_check_red() {
+    // The refuter's case: two `sign` calls in one file, one of them an
+    // identity format. A per-file count stays at 2 when the identity signer
+    // moves or a new one replaces it; the enclosing fn does not.
+    let pinned = [
+        site("fake.rs", Sign, "ephemeral", None, "ephemeral key"),
+        site("fake.rs", Sign, "identity", Some(11), "identity format"),
+    ];
+    let scan_of = |src: &str| {
+        calls_in(src)
+            .into_iter()
+            .map(|((call, within), lines)| (("fake.rs".to_string(), call, within), lines))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = "fn ephemeral() { e.sign(&m) }\nfn identity() { id.sign(&m) }\n";
+    assert_eq!(mismatches(&scan_of(before), &pinned), Vec::<String>::new());
+    for after in [
+        "fn ephemeral() { e.sign(&m) }\nfn elsewhere() { id.sign(&m) }\n",
+        "fn ephemeral() { e.sign(&m); id.sign(&m) }\nfn identity() {}\n",
+    ] {
+        assert!(!mismatches(&scan_of(after), &pinned).is_empty(), "{after}");
+    }
 }

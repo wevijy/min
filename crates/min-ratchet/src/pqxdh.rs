@@ -500,7 +500,7 @@ fn hkdf_combine(
 }
 
 // Test hooks after the production code: `test_only_api_stays_test_only.rs`
-// reads a file only up to its first `#[cfg(test)]`.
+// reads a file only up to its first test-gated item.
 
 /// Test hook for `link_upgrade` U13: the two halves the initiator derives from
 /// a response, so a test can replay the combiner with one half replaced.
