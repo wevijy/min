@@ -26,6 +26,7 @@ import org.min.android.nfc.MinNfc
 import org.min.android.nfc.NfcReadOutcome
 import org.min.android.nfc.NfcState
 import timber.log.Timber
+import uniffi.min_ffi.FfiException
 
 /** Какая роль включена сейчас. Роли асимметричны — как у QR. */
 enum class NfcRole { IDLE, SHOWING, READING }
@@ -49,6 +50,12 @@ sealed interface NfcNotice {
 
     /** Визитка приехала целиком, но не прошла проверку в Rust. */
     class Rejected(val message: String) : NfcNotice
+
+    /**
+     * ONBOARD-1: the card is genuine but its pre-key is past the grace window,
+     * so the peer has to hand over a fresh one — not the same as a broken card.
+     */
+    data object Expired : NfcNotice
 
     /** Не собралась своя визитка (нет identity / ошибка FFI). */
     class ExportFailed(val message: String) : NfcNotice
@@ -284,10 +291,12 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             },
             onFailure = { e ->
                 Timber.w(e, "nfc: визитка отвергнута")
-                _state.value = _state.value.copy(
-                    notice = NfcNotice.Rejected(e.message ?: "rejected"),
-                    progress = null,
-                )
+                val notice = if (e is FfiException.IntroCardExpired) {
+                    NfcNotice.Expired
+                } else {
+                    NfcNotice.Rejected(e.message ?: "rejected")
+                }
+                _state.value = _state.value.copy(notice = notice, progress = null)
             },
         )
     }

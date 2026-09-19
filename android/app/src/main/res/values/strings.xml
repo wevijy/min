@@ -566,6 +566,7 @@
     <string name="nfc_err_not_ours">Это не визитка Min.</string>
     <string name="nfc_err_interrupted">Касание прервалось. Приложите ещё раз и подержите.</string>
     <string name="nfc_err_rejected">Визитка не прошла проверку — ключи не сходятся с адресом.</string>
+    <string name="nfc_err_expired">Визитка устарела — ключ в ней уже сменился. Попросите у друга свежую.</string>
     <string name="nfc_err_export">Не удалось собрать визитку.</string>
     <!-- ONBOARD-1: ссылка-визитка — второй носитель того же материала. -->
     <string name="intro_link_title">Ссылка-визитка</string>

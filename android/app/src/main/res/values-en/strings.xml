@@ -564,6 +564,7 @@
     <string name="nfc_err_not_ours">That is not a Min card.</string>
     <string name="nfc_err_interrupted">The tap was interrupted. Tap again and hold.</string>
     <string name="nfc_err_rejected">The card failed verification — its keys do not match its address.</string>
+    <string name="nfc_err_expired">This card is out of date — its key has already been replaced. Ask your friend for a fresh one.</string>
     <string name="nfc_err_export">Could not build your card.</string>
     <!-- ONBOARD-1: the card link — a second carrier for the same material. -->
     <string name="intro_link_title">Card link</string>

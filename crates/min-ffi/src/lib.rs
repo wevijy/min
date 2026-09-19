@@ -217,6 +217,23 @@ pub enum FfiError {
     /// проходит. Kotlin-сторона трактует это как «нужен re-unlock».
     #[error("device DEK is locked")]
     DekLocked,
+    /// `ONBOARD-1`: the intro card's pre-key is past its grace window, so the
+    /// peer has already wiped that seed and nothing sealed to it would open.
+    /// Kept apart from `InvalidArgument` so the UI can ask for a fresh card
+    /// instead of calling this one broken.
+    #[error("intro card expired: {0}")]
+    IntroCardExpired(String),
+}
+
+/// `ONBOARD-1`: only an expired pre-key gets its own variant; every other
+/// rejection stays `InvalidArgument`, as before.
+fn intro_card_error_to_ffi(err: min_node::pq_bundle_session::IntroCardError) -> FfiError {
+    match err {
+        min_node::pq_bundle_session::IntroCardError::Expired { .. } => {
+            FfiError::IntroCardExpired(err.to_string())
+        }
+        other => FfiError::InvalidArgument(other.to_string()),
+    }
 }
 
 impl From<StorageError> for FfiError {
@@ -3075,7 +3092,7 @@ impl NodeApi {
         let store = self.open_store(&identity)?;
         let bound =
             min_node::pq_bundle_session::bind_verified_intro_card(&card, &store, current_time_ms())
-                .map_err(|e| FfiError::InvalidArgument(e.to_string()))?;
+                .map_err(intro_card_error_to_ffi)?;
         Ok(IntroCardPeer {
             dest_hash_hex: hex::encode(bound.dest_hash),
             display_name: bound.display_name,
@@ -6193,6 +6210,35 @@ mod backup_tests {
             backup_bundle_decode(&evil).unwrap_err(),
             FfiError::InvalidArgument(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod intro_card_error_tests {
+    //! `ONBOARD-1`: the UI tells an expired card apart from a broken one only
+    //! by the FFI variant, so the mapping is the whole contract.
+    use super::*;
+    use min_node::pq_bundle_session::IntroCardError;
+
+    #[test]
+    fn expired_intro_card_gets_its_own_variant() {
+        let err = intro_card_error_to_ffi(IntroCardError::Expired {
+            valid_until: 1,
+            grace: 2,
+            now: 10,
+        });
+        assert!(matches!(err, FfiError::IntroCardExpired(_)), "{err:?}");
+    }
+
+    #[test]
+    fn other_intro_card_rejections_stay_invalid_argument() {
+        for err in [
+            IntroCardError::Malformed("short".into()),
+            IntroCardError::Store("disk".into()),
+        ] {
+            let mapped = intro_card_error_to_ffi(err);
+            assert!(matches!(mapped, FfiError::InvalidArgument(_)), "{mapped:?}");
+        }
     }
 }
 
