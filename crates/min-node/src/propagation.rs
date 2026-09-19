@@ -739,7 +739,7 @@ pub fn ingest_propagation_envelope(
         Ok(true) => return IngestOutcome::Duplicate,
         Ok(false) => {}
         // Спросить не смогли — не выдаём догадку за факт: идём общим путём,
-        // где ту же строку поймает `INSERT OR IGNORE`.
+        // где ту же строку поймает `ON CONFLICT(transient_id) DO NOTHING`.
         Err(e) => tracing::warn!(error = %e, "propagation_contains до оплаты сорвался"),
     }
     // `PROP-SEEN-TABLE`: the same envelope that already left the queue by the
@@ -748,7 +748,7 @@ pub fn ingest_propagation_envelope(
     // as the queue check: before the stamp, for the same reason.
     //
     // A failed lookup is NOT waved through: unlike the queue there is no
-    // `INSERT OR IGNORE` behind it to catch the repeat, and storing a
+    // conflict clause behind it to catch the repeat, and storing a
     // delivered envelope again delivers it twice. Silence (`NodeFault`) reads
     // as "retry" to the uploader.
     match store.propagation_seen_contains(&tid) {

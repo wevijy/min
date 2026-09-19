@@ -2,13 +2,14 @@
 //!
 //! MVP-scope: client→single-node delivery + client-pull. Node-to-node peering
 //! (требует RNS Resource, gap-G6) отложено. Дедуп — по `transient_id`
-//! (`full_hash(lxmf_bytes)`, естественный PRIMARY KEY → `INSERT OR IGNORE`
-//! идемпотентен). TTL-eviction по `received_at_ms` (LXMF `MESSAGE_EXPIRY` 30д).
+//! (`full_hash(lxmf_bytes)`, естественный PRIMARY KEY → `ON CONFLICT
+//! (transient_id) DO NOTHING` идемпотентен). TTL-eviction по `received_at_ms` (LXMF `MESSAGE_EXPIRY` 30д).
 //!
 //! Жизненный цикл строки:
 //!   store (ingestion от клиента) → list_for_dest (pull получателем) →
 //!   delete (ack после подтверждённой доставки) | gc (истёк TTL).
 
+use min_identity::ADDRESS_LEN;
 use rusqlite::OptionalExtension;
 
 use crate::{Result, Store, StoreError};
@@ -127,10 +128,21 @@ impl Store {
         stamp_value: Option<i64>,
     ) -> Result<bool> {
         let sealed_payload = self.seal_propagation_payload(payload)?;
-        let n = self.conn.execute(
-            "INSERT OR IGNORE INTO propagation_queue \
-             (transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        // `PROP-PEER-CURSOR`: a new row takes the next number of the receipt
+        // counter, and the counter moves in the same transaction — a crash in
+        // between would hand the next row the same number.
+        //
+        // `ON CONFLICT(transient_id) DO NOTHING` rather than `INSERT OR
+        // IGNORE`: the latter also swallows a clash on the unique
+        // `ingest_seq`, and a broken counter would read as "duplicate
+        // envelope". Only a repeated `transient_id` is a legitimate no-op.
+        let tx = self.conn.unchecked_transaction()?;
+        let n = tx.execute(
+            "INSERT INTO propagation_queue \
+             (transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value, ingest_seq) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
+                     (SELECT last_seq + 1 FROM propagation_ingest_counter WHERE id = 1)) \
+             ON CONFLICT(transient_id) DO NOTHING",
             rusqlite::params![
                 transient_id,
                 dest_hash,
@@ -140,7 +152,74 @@ impl Store {
                 stamp_value,
             ],
         )?;
+        if n > 0 {
+            tx.execute(
+                "UPDATE propagation_ingest_counter SET last_seq = last_seq + 1 WHERE id = 1",
+                [],
+            )?;
+        }
+        tx.commit()?;
         Ok(n > 0)
+    }
+
+    /// `PROP-PEER-CURSOR`: queued rows received after `after_seq`, in receipt
+    /// order, as `(ingest_seq, transient_id)`; `limit = 0` = no limit.
+    ///
+    /// The sync to a peer reads the page after that peer's cursor
+    /// ([`Self::propagation_peer_cursor`]) and advances the cursor to the last
+    /// `ingest_seq` it has dealt with. Receipt order is the counter's, not the
+    /// wall clock's: a row stamped "in the past" still comes after the rows
+    /// received before it.
+    pub fn propagation_page_after(
+        &self,
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, Vec<u8>)>> {
+        // `0` ⇒ no limit: `LIMIT -1` is SQLite's form for "all".
+        let sql_limit: i64 = if limit == 0 {
+            -1
+        } else {
+            limit.try_into().unwrap_or(i64::MAX)
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT ingest_seq, transient_id FROM propagation_queue \
+             WHERE ingest_seq > ?1 ORDER BY ingest_seq ASC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![after_seq, sql_limit], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// `PROP-PEER-CURSOR`: the highest `ingest_seq` already dealt with for
+    /// `peer_dest`; `0` for a peer never synced, so every row is after it.
+    pub fn propagation_peer_cursor(&self, peer_dest: &[u8; ADDRESS_LEN]) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT through_seq FROM propagation_peer_cursor WHERE peer_dest = ?1",
+                [&peer_dest[..]],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// `PROP-PEER-CURSOR`: move the cursor of `peer_dest` to `through_seq`.
+    /// The cursor is a high-water mark and never moves backwards: a caller
+    /// finishing an older page late cannot rewind it.
+    pub fn propagation_peer_cursor_advance(
+        &self,
+        peer_dest: &[u8; ADDRESS_LEN],
+        through_seq: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO propagation_peer_cursor (peer_dest, through_seq) VALUES (?1, ?2) \
+             ON CONFLICT(peer_dest) DO UPDATE SET \
+             through_seq = MAX(through_seq, excluded.through_seq)",
+            rusqlite::params![&peer_dest[..], through_seq],
+        )?;
+        Ok(())
     }
 
     /// Все очередённые сообщения для получателя, FIFO по времени приёма
@@ -1257,6 +1336,184 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM propagation_seen", [], |r| r.get(0))
             .unwrap();
         assert_eq!(seen_rows, 0);
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    const PEER: [u8; min_identity::ADDRESS_LEN] = [0xE1; min_identity::ADDRESS_LEN];
+
+    fn rowid_of(s: &Store, transient_id: &[u8]) -> i64 {
+        s.conn
+            .query_row(
+                "SELECT rowid FROM propagation_queue WHERE transient_id = ?1",
+                [transient_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn page_ids(page: &[(i64, Vec<u8>)]) -> Vec<Vec<u8>> {
+        page.iter().map(|(_, t)| t.clone()).collect()
+    }
+
+    /// `PROP-PEER-CURSOR` (plan step 4, arm a): SQLite hands a new row the
+    /// rowid of a deleted maximum row, so a rowid cursor would never offer it.
+    /// The receipt sequence does not go back.
+    #[test]
+    fn a_row_inserted_after_the_maximum_is_deleted_is_after_the_cursor() {
+        let s = Store::open_in_memory().unwrap();
+        for byte in 1..=3u8 {
+            assert!(s
+                .propagation_store(&tid16(byte), D1, b"x", 1000 + byte as i64, None)
+                .unwrap());
+        }
+        let page = s.propagation_page_after(0, 0).unwrap();
+        assert_eq!(page_ids(&page), vec![tid16(1), tid16(2), tid16(3)]);
+        let through = page.last().unwrap().0;
+        s.propagation_peer_cursor_advance(&PEER, through).unwrap();
+
+        let max_rowid = rowid_of(&s, &tid16(3));
+        assert!(s.propagation_delete(&tid16(3), 2000).unwrap());
+        assert!(s
+            .propagation_store(&tid16(4), D1, b"y", 3000, None)
+            .unwrap());
+        assert_eq!(
+            rowid_of(&s, &tid16(4)),
+            max_rowid,
+            "control: SQLite reused the deleted maximum's rowid — a rowid \
+             cursor would skip this row"
+        );
+
+        let cursor = s.propagation_peer_cursor(&PEER).unwrap();
+        assert_eq!(cursor, through);
+        let after = s.propagation_page_after(cursor, 0).unwrap();
+        assert_eq!(page_ids(&after), vec![tid16(4)]);
+        assert!(after[0].0 > cursor);
+    }
+
+    /// Receipt order, not wall-clock order: a row stamped "in the past" (the
+    /// clock jumped back) still comes after the rows received before it.
+    #[test]
+    fn page_after_follows_receipt_order_and_honours_the_limit() {
+        let s = Store::open_in_memory().unwrap();
+        for (byte, received_at_ms) in [(1u8, 5000i64), (2, 3000), (3, 1000)] {
+            s.propagation_store(&tid16(byte), D1, b"x", received_at_ms, None)
+                .unwrap();
+        }
+        // A repeat of a queued id is not a new receipt.
+        assert!(!s
+            .propagation_store(&tid16(1), D1, b"x", 6000, None)
+            .unwrap());
+
+        let all = s.propagation_page_after(0, 0).unwrap();
+        assert_eq!(page_ids(&all), vec![tid16(1), tid16(2), tid16(3)]);
+        assert!(all.windows(2).all(|w| w[0].0 < w[1].0));
+
+        let head = s.propagation_page_after(0, 2).unwrap();
+        assert_eq!(page_ids(&head), vec![tid16(1), tid16(2)]);
+        let rest = s.propagation_page_after(head[1].0, 0).unwrap();
+        assert_eq!(page_ids(&rest), vec![tid16(3)]);
+    }
+
+    #[test]
+    fn cursor_starts_at_zero_and_never_moves_backwards() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.propagation_peer_cursor(&PEER).unwrap(), 0);
+        s.propagation_peer_cursor_advance(&PEER, 5).unwrap();
+        s.propagation_peer_cursor_advance(&PEER, 3).unwrap();
+        assert_eq!(s.propagation_peer_cursor(&PEER).unwrap(), 5);
+        s.propagation_peer_cursor_advance(&PEER, 9).unwrap();
+        assert_eq!(s.propagation_peer_cursor(&PEER).unwrap(), 9);
+        let other = [0xE2; min_identity::ADDRESS_LEN];
+        assert_eq!(
+            s.propagation_peer_cursor(&other).unwrap(),
+            0,
+            "cursors are per peer"
+        );
+    }
+
+    /// Plan step 4, arm b: the cursor and the counter are on disk.
+    #[test]
+    fn cursor_and_sequence_survive_reopening_the_database() {
+        let path = temp_db_path("prop-cursor-reopen");
+        let through = {
+            let s = Store::open(&path, None).unwrap();
+            s.propagation_store(&tid16(1), D1, b"x", 1000, None)
+                .unwrap();
+            let seq = s.propagation_page_after(0, 0).unwrap()[0].0;
+            s.propagation_peer_cursor_advance(&PEER, seq).unwrap();
+            // Delete the only row: after reopening, only the counter knows
+            // which numbers were already handed out.
+            assert!(s.propagation_delete(&tid16(1), 2000).unwrap());
+            seq
+        };
+        let s = Store::open(&path, None).unwrap();
+        assert_eq!(s.propagation_peer_cursor(&PEER).unwrap(), through);
+        s.propagation_store(&tid16(2), D1, b"y", 3000, None)
+            .unwrap();
+        let after = s.propagation_page_after(through, 0).unwrap();
+        assert_eq!(page_ids(&after), vec![tid16(2)]);
+        assert!(after[0].0 > through);
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Plan step 4, arm c: upgrade from v32 numbers the rows already queued,
+    /// uniquely and in rowid order, and new rows continue after them.
+    #[test]
+    fn migration_0033_backfills_unique_increasing_sequence_numbers() {
+        let path = temp_db_path("prop0033");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
+            for &(version, sql) in crate::MIGRATIONS.iter().filter(|(v, _)| *v <= 32) {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    [version],
+                )
+                .unwrap();
+            }
+            for byte in 1..=3u8 {
+                conn.execute(
+                    "INSERT INTO propagation_queue \
+                     (transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value) \
+                     VALUES (?1, ?2, ?3, ?4, 1, NULL)",
+                    rusqlite::params![tid16(byte), D1, b"x", 5000 - byte as i64],
+                )
+                .unwrap();
+            }
+            // A gap in the rowids, as a delivered row leaves behind.
+            conn.execute(
+                "DELETE FROM propagation_queue WHERE transient_id = ?1",
+                [tid16(2)],
+            )
+            .unwrap();
+        }
+
+        let s = Store::open(&path, None).unwrap();
+        let null_seq: i64 = s
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM propagation_queue WHERE ingest_seq IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(null_seq, 0, "every queued row got a number");
+        let all = s.propagation_page_after(0, 0).unwrap();
+        assert_eq!(page_ids(&all), vec![tid16(1), tid16(3)], "rowid order");
+        assert!(all[0].0 < all[1].0, "unique and increasing");
+
+        s.propagation_store(&tid16(4), D1, b"y", 1, None).unwrap();
+        let after = s.propagation_page_after(all[1].0, 0).unwrap();
+        assert_eq!(
+            page_ids(&after),
+            vec![tid16(4)],
+            "a new row continues after the backfilled numbers"
+        );
         drop(s);
         let _ = std::fs::remove_file(&path);
     }
