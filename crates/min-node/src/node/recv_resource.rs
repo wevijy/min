@@ -151,6 +151,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                 // от пира нужно.
                 state.bundle_pulls.remove(&link_id);
             }
+            // `Some(identity)` for part A: the keys it just proved.
             let bind_result = if is_part_a {
                 bind_verified_part_a(
                     &raw,
@@ -159,6 +160,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     &state.store,
                     clock.unix_ms_i64(),
                 )
+                .map(Some)
             } else {
                 bind_verified_part_b(
                     &raw,
@@ -167,9 +169,10 @@ pub(super) async fn on_resource_data<T: Transport>(
                     &state.store,
                     clock.unix_ms_i64(),
                 )
+                .map(|()| None)
             };
             match bind_result {
-                Ok(()) => {
+                Ok(proved_a) => {
                     if let Some(sink) = events_tx.as_ref() {
                         sink.note_pq_bundle_pull_bound();
                     }
@@ -239,7 +242,11 @@ pub(super) async fn on_resource_data<T: Transport>(
                     // `prekey_wanted_is_set`.
                     // Дефолт `false` не меняет
                     // поведение выше.
+                    // `PROP-PEER-KEY-FROM-BUNDLE`: a
+                    // propagation address has no part B
+                    // to give, whoever wants it.
                     let prekey_wanted = is_part_a
+                        && proved_a.as_ref().is_some_and(|id| serves_prekey(&peer, id))
                         && (config.ratchet.pq_bundle_eager_prekey
                             || state
                                 .store

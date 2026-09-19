@@ -328,6 +328,41 @@ pub fn build_own_part_a(me: &PrivateIdentity, my_dest: &Destination) -> Vec<u8> 
     PqBundlePartA::build(me, my_dest).to_bytes()
 }
 
+/// `PROP-PEER-KEY-FROM-BUNDLE`: which of this node's own destinations a bundle
+/// request names, if that destination answers the part asked for.
+///
+/// The delivery address answers both parts. The propagation address answers
+/// part A only (decision 2026-09-19, F7): part A is how a peer node or a
+/// client proves this node's key before talking to its store, and the part is
+/// built with the propagation destination's `name_hash`, so it verifies against
+/// that address and no other. Part B is not served there: offline envelopes are
+/// sealed to delivery addresses, so a prekey signed for the propagation address
+/// would have no consumer.
+///
+/// `None`: not our address, or part B asked of the propagation address — the
+/// request is ignored, as a request for a foreign address always was.
+pub fn own_bundle_dest<'a>(
+    wanted: &[u8; ADDRESS_LEN],
+    want: PqBundleWant,
+    delivery: &'a Destination,
+    propagation: Option<&'a Destination>,
+) -> Option<&'a Destination> {
+    if wanted == &delivery.hash {
+        return Some(delivery);
+    }
+    propagation.filter(|p| &p.hash == wanted && want == PqBundleWant::Verify)
+}
+
+/// `PROP-PEER-KEY-FROM-BUNDLE`, requesting side: does `peer` answer part B at
+/// all? Not when it is the propagation address of the identity it has just
+/// proved — [`own_bundle_dest`] answers part A only there. A part B request to
+/// it would go unanswered: the pull would repeat it, wait out
+/// [`PQ_BUNDLE_PULL_TTL`] and report `PqBundleFailed` after a bind that
+/// succeeded.
+pub fn serves_prekey(peer: &[u8; ADDRESS_LEN], proved: &PublicIdentity) -> bool {
+    crate::prop_peer::propagation_dest_of(proved).as_ref() != Some(peer)
+}
+
 /// Собрать часть Б О СЕБЕ. `freshness` даёт вызывающий — как и у монолита.
 ///
 /// `PREKEY-ROTATION` S2: part B carries the signed prekey `spk` (normally
@@ -486,13 +521,17 @@ fn stored_prekey(spk: &SignedPrekey) -> PeerPrekey {
 /// `ANNOUNCE-A2`: upsert перезаписывает строку целиком, и «привязали личность»
 /// не имеет права стереть уже полученный офлайновый пре-ключ — иначе часть Б,
 /// пришедшая раньше повторной части А, молча пропадала бы.
+///
+/// Returns the identity the part proved, so the caller decides what follows
+/// (part B or not, [`serves_prekey`]) by the keys just checked, not by a
+/// re-read of the row.
 pub fn bind_verified_part_a(
     raw: &[u8],
     peer: [u8; ADDRESS_LEN],
     path_table: &mut PathTable,
     store: &min_store::Store,
     now_ms: i64,
-) -> Result<(), BundleBindError> {
+) -> Result<PublicIdentity, BundleBindError> {
     let part_a = PqBundlePartA::from_bytes(raw).map_err(BundleBindError::Parse)?;
 
     let row = store
@@ -535,12 +574,12 @@ pub fn bind_verified_part_a(
         path_table.seed(
             peer,
             PathEntry {
-                public_identity: bound,
+                public_identity: bound.clone(),
                 ..entry
             },
         );
     }
-    Ok(())
+    Ok(bound)
 }
 
 /// Проверить часть Б и положить офлайновый пре-ключ.
@@ -1004,6 +1043,181 @@ mod tests {
             .expect_err("без core-ключей проверка невозможна");
         assert!(matches!(err, BundleBindError::UnknownPeer { .. }));
         assert!(store.known_dest_get(p.dest.hash).unwrap().is_none());
+    }
+
+    /// A propagation node's identity with both of its destinations, as
+    /// `node_loop` holds them: `(identity, delivery, propagation)`.
+    fn prop_node() -> (PrivateIdentity, Destination, Destination) {
+        let id = PrivateIdentity::generate();
+        let delivery = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let prop = Destination::single_input(&id.public(), "lxmf", &["propagation"]).unwrap();
+        (id, delivery, prop)
+    }
+
+    fn core_of(id: &PrivateIdentity) -> PublicIdentity {
+        PublicIdentity::from_bytes(&id.public().to_bytes()).unwrap()
+    }
+
+    /// Record `core` under `addr` the way a core-only announce leaves it: a
+    /// TOFU binding that only a bundle can confirm or refute.
+    fn seed_core_at(
+        store: &min_store::Store,
+        table: &mut PathTable,
+        addr: [u8; ADDRESS_LEN],
+        core: &PublicIdentity,
+    ) {
+        store
+            .known_dest_upsert(&KnownDest {
+                dest_hash: addr,
+                identity_pub: core.stored_bytes(),
+                next_hop: None,
+                hops: 1,
+                last_seen_ms: 1_000,
+                prekey: None,
+            })
+            .unwrap();
+        table.seed(
+            addr,
+            PathEntry {
+                public_identity: core.clone(),
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+    }
+
+    /// `PROP-PEER-KEY-FROM-BUNDLE`, serving side: the propagation address
+    /// answers part A and never part B; the delivery address keeps both.
+    #[test]
+    fn propagation_address_answers_part_a_only() {
+        let (_, delivery, prop) = prop_node();
+        let pick = |wanted: &[u8; ADDRESS_LEN], want| {
+            own_bundle_dest(wanted, want, &delivery, Some(&prop)).map(|d| d.hash)
+        };
+        assert_eq!(pick(&prop.hash, PqBundleWant::Verify), Some(prop.hash));
+        assert_eq!(
+            pick(&prop.hash, PqBundleWant::Prekey),
+            None,
+            "part B is never served for the propagation address"
+        );
+        assert_eq!(
+            pick(&delivery.hash, PqBundleWant::Verify),
+            Some(delivery.hash)
+        );
+        assert_eq!(
+            pick(&delivery.hash, PqBundleWant::Prekey),
+            Some(delivery.hash)
+        );
+    }
+
+    #[test]
+    fn foreign_address_and_a_node_without_propagation_answer_nothing() {
+        let (_, delivery, prop) = prop_node();
+        let (_, _, other_prop) = prop_node();
+        for want in [PqBundleWant::Verify, PqBundleWant::Prekey] {
+            assert!(own_bundle_dest(&other_prop.hash, want, &delivery, Some(&prop)).is_none());
+            assert!(
+                own_bundle_dest(&prop.hash, want, &delivery, None).is_none(),
+                "a node that is not a propagation node does not answer for that address"
+            );
+        }
+    }
+
+    /// Verifying side: part A served for the propagation address binds against
+    /// exactly that address, where a later peer session reads it. Part A of the
+    /// same node's delivery address does not: it carries the delivery
+    /// `name_hash`, so a server that built part A with the wrong name would be
+    /// refused here.
+    #[test]
+    fn propagation_part_a_binds_only_against_the_propagation_address() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let (bob, bob_delivery, bob_prop) = prop_node();
+        seed_core_at(&store, &mut table, bob_prop.hash, &core_of(&bob));
+
+        let err = bind_verified_part_a(
+            &build_own_part_a(&bob, &bob_delivery),
+            bob_prop.hash,
+            &mut table,
+            &store,
+            9_000,
+        )
+        .expect_err("part A of the delivery address must not bind to the propagation address");
+        assert!(
+            matches!(err, BundleBindError::Verify(PqBundleError::AddressMismatch)),
+            "got: {err}"
+        );
+        assert!(!store
+            .known_dest_get(bob_prop.hash)
+            .unwrap()
+            .unwrap()
+            .is_pq_bound());
+
+        let proved = bind_verified_part_a(
+            &build_own_part_a(&bob, &bob_prop),
+            bob_prop.hash,
+            &mut table,
+            &store,
+            9_000,
+        )
+        .expect("part A of the propagation address binds to it");
+        assert_eq!(proved.hash(), bob_prop.identity_hash);
+        let row = store.known_dest_get(bob_prop.hash).unwrap().unwrap();
+        assert!(row.is_pq_bound());
+        assert_eq!(row.prekey, None);
+        assert_eq!(
+            bound_identity(&bob_prop.hash, &table, Some(&store)).map(|id| id.hash()),
+            Some(bob_prop.identity_hash),
+            "the bound key is where the node reads a peer's proved identity"
+        );
+    }
+
+    /// F7's attack: Mallory announced Bob's propagation address with her own
+    /// core keys, and the TOFU slot is hers. Neither her own part A nor Bob's
+    /// genuine one (public bytes, replayable) binds under her core keys: the
+    /// address recomputes from the core keys AND the ML-DSA key together.
+    #[test]
+    fn hijacked_propagation_address_is_refuted_by_part_a() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let (bob, _, bob_prop) = prop_node();
+        let (mallory, _, mallory_prop) = prop_node();
+        seed_core_at(&store, &mut table, bob_prop.hash, &core_of(&mallory));
+
+        for (label, wire) in [
+            (
+                "Mallory's own part A",
+                build_own_part_a(&mallory, &mallory_prop),
+            ),
+            ("Bob's part A replayed", build_own_part_a(&bob, &bob_prop)),
+        ] {
+            let err = bind_verified_part_a(&wire, bob_prop.hash, &mut table, &store, 9_000)
+                .expect_err(label);
+            assert!(
+                matches!(err, BundleBindError::Verify(PqBundleError::AddressMismatch)),
+                "{label}: {err}"
+            );
+        }
+        assert!(!store
+            .known_dest_get(bob_prop.hash)
+            .unwrap()
+            .unwrap()
+            .is_pq_bound());
+    }
+
+    /// Requesting side: once part A of a propagation address is bound, part B
+    /// is not asked for — it would never be answered.
+    #[test]
+    fn part_b_is_not_asked_of_a_propagation_address() {
+        let (bob, bob_delivery, bob_prop) = prop_node();
+        assert!(!serves_prekey(&bob_prop.hash, &bob.public()));
+        assert!(
+            serves_prekey(&bob_delivery.hash, &bob.public()),
+            "the delivery address keeps its part B"
+        );
     }
 
     /// A4: пир, о котором известны только core-ключи, требует бандла — это и

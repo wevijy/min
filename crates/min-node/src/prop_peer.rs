@@ -38,7 +38,44 @@
 //!   в строке бэклога: направления «узел→узел» на проводе нет ни одного, а
 //!   второго слоя дедупа (`locally_processed_transient_ids`) нет вовсе.
 
-use min_identity::ADDRESS_LEN;
+use min_identity::{Destination, PublicIdentity, ADDRESS_LEN};
+
+/// App name of a propagation node's destination. With [`PROPAGATION_ASPECT`]
+/// it is the pair a node builds its own `my_propagation_dest` from, and the one
+/// the reference uses to recompute a peer's address from its identity
+/// (`LXMRouter.py:2098,2149`).
+pub const LXMF_APP_NAME: &str = "lxmf";
+
+/// Aspect of a propagation node's destination, see [`LXMF_APP_NAME`].
+pub const PROPAGATION_ASPECT: &str = "propagation";
+
+/// `PROP-PEER-KEY-FROM-BUNDLE`: the `lxmf.propagation` address of a proved
+/// identity.
+///
+/// `None` for a core-only identity: without the ML-DSA key its hash is not an
+/// address ([`PublicIdentity::hash`]), and an address recomputed from it would
+/// name nobody. Such an identity has to be proved by part A of its bundle
+/// first.
+pub fn propagation_dest_of(identity: &PublicIdentity) -> Option<[u8; ADDRESS_LEN]> {
+    if !identity.is_pq_bound() {
+        return None;
+    }
+    Destination::single_input(identity, LXMF_APP_NAME, &[PROPAGATION_ASPECT])
+        .ok()
+        .map(|d| d.hash)
+}
+
+/// What an incoming node is to this table, judged by the identity it proved
+/// (`PROP-PEER-KEY-FROM-BUNDLE`, side B).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerAdmission {
+    /// Its propagation address, recomputed from its keys, is on the list.
+    Peer([u8; ADDRESS_LEN]),
+    /// Proved, but its propagation address is not on the list.
+    NotListed([u8; ADDRESS_LEN]),
+    /// Core-only: there is no address to recompute until part A binds it.
+    Unproved,
+}
 
 /// Шаг разведения попыток после каждого подряд идущего отказа.
 ///
@@ -245,6 +282,26 @@ impl PeerTable {
         self.peers.iter().any(|p| p.dest_hash() == dest_hash)
     }
 
+    /// Side B of `PROP-PEER-KEY-FROM-BUNDLE`: admit an incoming node by the
+    /// identity it proved, as the reference does (`LXMRouter.py:2098,2149`) —
+    /// recompute its propagation address from its keys and look that up in
+    /// the list, never an address the node names itself.
+    ///
+    /// `presented` must be an identity the node has shown it holds (the peer
+    /// session's job); this only maps proved keys to the operator's list. A
+    /// core-only identity is [`PeerAdmission::Unproved`], even when its core
+    /// keys belong to a listed node.
+    pub fn admit(&self, presented: &PublicIdentity) -> PeerAdmission {
+        let Some(dest) = propagation_dest_of(presented) else {
+            return PeerAdmission::Unproved;
+        };
+        if self.contains(&dest) {
+            PeerAdmission::Peer(dest)
+        } else {
+            PeerAdmission::NotListed(dest)
+        }
+    }
+
     /// Соседи в порядке конфига.
     pub fn iter(&self) -> impl Iterator<Item = &PropPeer> {
         self.peers.iter()
@@ -386,5 +443,64 @@ mod tests {
         );
         assert!(!table.is_empty());
         assert!(PeerTable::default().is_empty());
+    }
+
+    fn core_only(id: &min_identity::PrivateIdentity) -> PublicIdentity {
+        PublicIdentity::from_bytes(&id.public().to_bytes()).expect("core keys parse")
+    }
+
+    /// `PROP-PEER-KEY-FROM-BUNDLE`, side B: the address is recomputed from the
+    /// proved keys with the app name and aspect a node builds its own
+    /// `my_propagation_dest` from, and only a listed one is a peer.
+    #[test]
+    fn admit_recomputes_the_propagation_address_from_proved_keys() {
+        let listed = min_identity::PrivateIdentity::generate();
+        let stranger = min_identity::PrivateIdentity::generate();
+        let listed_prop = Destination::single_input(&listed.public(), "lxmf", &["propagation"])
+            .expect("destination builds")
+            .hash;
+        let stranger_prop = Destination::single_input(&stranger.public(), "lxmf", &["propagation"])
+            .expect("destination builds")
+            .hash;
+        assert_eq!(propagation_dest_of(&listed.public()), Some(listed_prop));
+
+        let table = PeerTable::from_config(&[listed_prop], None);
+        assert_eq!(
+            table.admit(&listed.public()),
+            PeerAdmission::Peer(listed_prop)
+        );
+        assert_eq!(
+            table.admit(&stranger.public()),
+            PeerAdmission::NotListed(stranger_prop),
+            "a proved identity whose address is not on the list is not a peer"
+        );
+    }
+
+    /// Core keys alone recompute no address: a core-only identity is
+    /// `Unproved` even when those keys are a listed node's. The core-only
+    /// announce binding is TOFU, and admitting on it is what F7 rules out.
+    #[test]
+    fn admit_refuses_a_core_only_identity_of_a_listed_node() {
+        let listed = min_identity::PrivateIdentity::generate();
+        let listed_prop = propagation_dest_of(&listed.public()).expect("proved identity");
+        let table = PeerTable::from_config(&[listed_prop], None);
+
+        assert_eq!(propagation_dest_of(&core_only(&listed)), None);
+        assert_eq!(table.admit(&core_only(&listed)), PeerAdmission::Unproved);
+    }
+
+    /// The operator lists propagation addresses. A node's delivery address on
+    /// the list does not make it a peer: the aspect of the recomputation is
+    /// fixed, not taken from whatever the list happens to hold.
+    #[test]
+    fn admit_does_not_take_a_listed_delivery_address_for_a_peer() {
+        let node = min_identity::PrivateIdentity::generate();
+        let delivery = Destination::single_input(&node.public(), "lxmf", &["delivery"])
+            .expect("destination builds")
+            .hash;
+        let prop = propagation_dest_of(&node.public()).expect("proved identity");
+        let table = PeerTable::from_config(&[delivery], None);
+
+        assert_eq!(table.admit(&node.public()), PeerAdmission::NotListed(prop));
     }
 }
