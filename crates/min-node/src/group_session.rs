@@ -3949,54 +3949,88 @@ impl GroupRegistry {
         // неприменимым НАВСЕГДА — даже когда роль актора наконец доедет.
         // Цена — одна лишняя сериализация на commit; commit'ы редки.
         let pre_gate = entry.session.snapshot()?;
-        match entry.session.apply_commit_gated(commit_bytes, gate) {
-            Ok(()) => {}
-            Err(RatchetError::Unauthorized) => {
+        if let Err(why) = entry.session.apply_commit_gated(commit_bytes, gate) {
+            // TASK-127: the rollback belongs to EVERY refusal, not to the
+            // gate's alone. `apply_commit_gated` hands the bytes to
+            // `process_message` before it can decide anything, so by the time
+            // any of its errors is raised the epoch secret is already gone.
+            // Замер (`group_refusal_outside_the_gate`): commit, накрывающий
+            // proposal по ссылке, которого у узла ещё нет, отвергается
+            // `The proposal queue is missing a proposal for the commit`, и
+            // гейт при этом НЕ запускается вовсе — то есть отказ бывает и
+            // раньше гейта, не только позже. Под откатом те же байты ложатся,
+            // без отката не ложатся никогда.
+            //
+            // Счёт рассмотренного: у `RatchetError` 14 вариантов, 11 из них
+            // достижимы из `apply_commit_gated`, и 9 — на `process_message`
+            // или позже (`Library`, `MissingOwnerBinding`,
+            // `MalformedOwnerBinding`, `CredentialNotSignatureKey`,
+            // `MalformedRoleCert`, `InvalidRoleCert`,
+            // `ForbiddenLeafExtension`, `UnsupportedContent`,
+            // `Unauthorized`). Откатывался ровно один. Два оставшихся
+            // (`Codec`, `UnexpectedBody`) поднимаются до `process_message`,
+            // и для них откат — no-op, а не лишнее действие.
+            //
+            // Не удался откат ⇒ повторить байты нечем, честнее забыть.
+            let rolled_back = match Session::from_snapshot(&pre_gate) {
+                Ok(session) => {
+                    entry.session = session;
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        group = %hex::encode(&group_id),
+                        error = ?e,
+                        "ROLE-CHANGE-FANOUT-NO-RESYNC: откат сессии не удался — commit забыт",
+                    );
+                    false
+                }
+            };
+            if !matches!(why, RatchetError::Unauthorized) {
+                // TASK-127: отказ ВНЕ гейта. Таксономия §6.5 определена над
+                // причиной отказа гейта, а гейт здесь мог и не запускаться,
+                // поэтому очередь отложенных такой отказ не занимает: откат —
+                // это не «положить в очередь». Байты вернутся повторным
+                // fan-out'ом (`tick_outstanding`), и теперь им есть куда лечь.
                 tracing::warn!(
                     group = %hex::encode(&group_id),
                     actor = %hex::encode(actor_dest),
-                    refusal = ?refusal,
-                    "HUNT-C2: входящий commit отклонён — актор не вправе Add/Remove",
+                    error = ?why,
+                    rolled_back,
+                    "TASK-127: commit отвергнут вне гейта — сессия откачена",
                 );
-                // Откат обязателен на ОБОИХ исходах: `process_message` уже
-                // съел секрет эпохи ради forward secrecy, и без отката
-                // следующий — честный — commit той же эпохи лечь уже не
-                // сможет. Не удался откат ⇒ откладывать нечего, честнее
-                // забыть.
-                match Session::from_snapshot(&pre_gate) {
-                    Ok(rolled_back) => entry.session = rolled_back,
-                    Err(e) => {
-                        tracing::warn!(
-                            group = %hex::encode(&group_id),
-                            error = ?e,
-                            "ROLE-CHANGE-FANOUT-NO-RESYNC: откат сессии не удался — commit забыт",
-                        );
-                        return Ok(CommitStep::Dropped);
-                    }
-                }
-                // `ROLE-CHANGE-FANOUT-NO-RESYNC`: отказ по роли — это НЕ
-                // вердикт «форж», а вердикт «по нашему знанию актор не
-                // вправе». Знание приезжает отдельным пакетом
-                // (`min:role_change`) и может опоздать; выбросив байты здесь,
-                // мы теряли единственный экземпляр звена цепочки.
-                //
-                // TASK-125: а вот отказ, не прочитавший НИ ОДНОЙ записи
-                // ролей, переворачивать нечем — остальные входы правила
-                // (байты commit'а, дерево этой эпохи, owner binding, LXMF-
-                // отправитель рядом с байтами) в отложенной записи
-                // зафиксированы. Прежняя редакция откладывала и такие, а
-                // прежний комментарий рассматривал только обратный случай
-                // («форжу отложенность ничего не даёт») — очередь короткая и
-                // вытесняла из неё честное. Предикат — один, в
-                // [`CommitRefusal::pending_knowledge`]; `None` (отказ, не
-                // назвавший причины) fail-closed не откладывается.
-                return Ok(if refusal.is_some_and(CommitRefusal::pending_knowledge) {
-                    CommitStep::Deferred(group_id)
-                } else {
-                    CommitStep::Dropped
-                });
+                return Err(GroupRegistryError::Ratchet(why));
             }
-            Err(e) => return Err(GroupRegistryError::Ratchet(e)),
+            tracing::warn!(
+                group = %hex::encode(&group_id),
+                actor = %hex::encode(actor_dest),
+                refusal = ?refusal,
+                "HUNT-C2: входящий commit отклонён — актор не вправе Add/Remove",
+            );
+            if !rolled_back {
+                return Ok(CommitStep::Dropped);
+            }
+            // `ROLE-CHANGE-FANOUT-NO-RESYNC`: отказ по роли — это НЕ
+            // вердикт «форж», а вердикт «по нашему знанию актор не
+            // вправе». Знание приезжает отдельным пакетом
+            // (`min:role_change`) и может опоздать; выбросив байты здесь,
+            // мы теряли единственный экземпляр звена цепочки.
+            //
+            // TASK-125: а вот отказ, не прочитавший НИ ОДНОЙ записи
+            // ролей, переворачивать нечем — остальные входы правила
+            // (байты commit'а, дерево этой эпохи, owner binding, LXMF-
+            // отправитель рядом с байтами) в отложенной записи
+            // зафиксированы. Прежняя редакция откладывала и такие, а
+            // прежний комментарий рассматривал только обратный случай
+            // («форжу отложенность ничего не даёт») — очередь короткая и
+            // вытесняла из неё честное. Предикат — один, в
+            // [`CommitRefusal::pending_knowledge`]; `None` (отказ, не
+            // назвавший причины) fail-closed не откладывается.
+            return Ok(if refusal.is_some_and(CommitRefusal::pending_knowledge) {
+                CommitStep::Deferred(group_id)
+            } else {
+                CommitStep::Dropped
+            });
         }
         let new_epoch = entry.session.current_epoch();
         // M2: a certificate the commit carried is an owner-signed role record;
