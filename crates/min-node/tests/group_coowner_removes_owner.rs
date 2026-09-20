@@ -278,10 +278,16 @@ fn r1_a_co_owner_removes_the_binding_owner() {
     let alice_verdict = deliver(&mut s.alice, "alice", &gid, &commit, &s.bob);
     eprintln!("PROBE-121 [r1 owner herself] {alice_verdict:?}");
     assert_refused_everywhere("r1 co-owner removes the owner", &verdicts);
+    // TASK-125: the reading used to be `deferred == 1`. This refusal reads no
+    // role record — it compares the removed credential with the key the owner
+    // binding names, and the binding is fixed for the group (a commit that
+    // touches the GroupContext extensions is refused whoever signs it). So no
+    // role arriving later overturns it, and it takes no place in a queue whose
+    // eight slots hold links that are irreplaceable.
     assert!(
-        verdicts.iter().all(|v| v.deferred == 1),
-        "deferred at {} of {}: {verdicts:?}",
-        verdicts.iter().filter(|v| v.deferred == 1).count(),
+        verdicts.iter().all(|v| v.deferred == 0),
+        "a refusal nothing can overturn took a queue slot at {} of {}: {verdicts:?}",
+        verdicts.iter().filter(|v| v.deferred != 0).count(),
         verdicts.len()
     );
 }

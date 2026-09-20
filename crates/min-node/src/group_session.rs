@@ -457,6 +457,42 @@ struct DeferredCommit {
     actor_sign_pub: [u8; ED25519_PUB_LEN],
 }
 
+/// TASK-125: снимает ОДНУ запись с полной очереди отложенных — старейшую у
+/// того актора, чьих записей больше всех.
+///
+/// Прежний `pop_front` снимал старейшую по всей очереди, и тогда актор,
+/// заваливший её своими записями, выталкивал чужие. Отложенное звено при этом
+/// невосстановимо: `process_message` уже съел секрет эпохи, второго экземпляра
+/// байт нет ни у кого. Замер (`group_deferred_queue_eviction`): восемь
+/// отвергнутых гейтом commit'ов от одного удалённого участника стирали из
+/// очереди честную цепочку из трёх звеньев целиком, и жертва навсегда
+/// оставалась на своей эпохе.
+///
+/// Свойство правила: запись выбывает, только если её актор — самый
+/// многочисленный. Значит один актор своими записями чужих не трогает, а
+/// чтобы вытеснить одиночную запись, нужно [`DEFERRED_COMMITS_PER_GROUP_MAX`]
+/// РАЗНЫХ акторов. Для отказов гейта актор — непременно лист дерева (TASK-121
+/// связывает подпись коммиттера с LXMF-отправителем), так что «разных
+/// акторов» здесь ограничено составом группы.
+///
+/// Ничья по счёту разрешается возрастом: берётся первая подходящая запись от
+/// головы очереди, поэтому исход детерминирован и не зависит от обхода карты.
+fn evict_from_the_busiest_actor(queue: &mut VecDeque<DeferredCommit>) {
+    let mut per_actor: HashMap<[u8; ADDRESS_LEN], usize> = HashMap::new();
+    for deferred in queue.iter() {
+        *per_actor.entry(deferred.actor_dest).or_default() += 1;
+    }
+    let Some(busiest) = per_actor.values().copied().max() else {
+        return;
+    };
+    if let Some(pos) = queue
+        .iter()
+        .position(|d| per_actor.get(&d.actor_dest) == Some(&busiest))
+    {
+        queue.remove(pos);
+    }
+}
+
 /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: исход одной попытки применить commit.
 /// Отделён от `Option<HandleCommitOut>` тем, что различает «мусор/не наша
 /// группа» (`Dropped`, забыть) и «сейчас не ложится» (`Deferred`, отложить).
@@ -854,6 +890,29 @@ fn merge_cert_record(
     table.insert(subject, record);
 }
 
+/// TASK-125: why the gate refused, and therefore whether the refusal can be
+/// overturned by knowledge that has not arrived yet.
+///
+/// The queue of deferred commits exists for the refusals that late knowledge
+/// flips, and a slot in it is scarce — see [`DEFERRED_COMMITS_PER_GROUP_MAX`]
+/// and [`GroupRegistry::defer_commit`]. The separator is not "does this look
+/// forged": locally an unknown Admin and a plain member are the same node
+/// (`role_change_gate_indistinguishable`). It is **which inputs the refusing
+/// rule read**. A rule that read no role record at all reaches the same
+/// verdict whatever role records arrive later, because every other input —
+/// the commit bytes, the tree at that epoch, the owner binding, the LXMF
+/// sender stored beside the bytes — is fixed by the time the commit is
+/// deferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommitRefusal {
+    /// The refusing rule read a role record. The record can still change —
+    /// `min:role_change` travels in its own packet and the fan-out is
+    /// opportunistic — so the commit is worth keeping.
+    RoleMayArrive,
+    /// The refusing rule read no role record. No role change overturns it.
+    Final,
+}
+
 /// HUNT-C2: may the committer land this commit? Pure over the commit
 /// summary, so the rule is testable without an MLS scene. `target_role`
 /// names the role of a removed member by its credential.
@@ -866,6 +925,9 @@ fn merge_cert_record(
 ///
 /// TASK-121: `binding_owner_key` is the signature key the owner binding
 /// names (`None` outside an owned group); nobody but its holder removes her.
+///
+/// TASK-125: a refusal names itself, so the caller can tell a commit worth
+/// queueing from one that will be refused forever — see [`CommitRefusal`].
 fn authorize_commit(
     info: &min_ratchet::CommitAuthInfo,
     invite_role: Role,
@@ -873,25 +935,25 @@ fn authorize_commit(
     ctx: GroupCtx,
     target_role: impl Fn(&[u8]) -> Role,
     binding_owner_key: Option<&[u8]>,
-) -> bool {
+) -> Result<(), CommitRefusal> {
     // TASK-122: an external commit joins its own signer without an Add
     // proposal, so the Invite check below never sees it, and openmls accepts
     // one whatever the wire-format policy says. Min builds no external commit
     // and sends a group no proposal outside Add, Remove and GCE, so either is
     // refused before any role is read.
     if !info.sender_is_member || !info.proposals_on_allow_list {
-        return false;
+        return Err(CommitRefusal::Final);
     }
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner binding lives in the
     // GroupContext extensions, and nothing this node sends ever changes
     // them. A commit that does would rename the owner, so no role may land
     // one.
     if info.touches_gce {
-        return false;
+        return Err(CommitRefusal::Final);
     }
     // Add ⇒ актору нужен Invite (учитывает Openness через ctx).
     if info.has_add() && !can(invite_role, Action::Invite, None, ctx) {
-        return false;
+        return Err(CommitRefusal::RoleMayArrive);
     }
     // TASK-121: `can` ranks a co-owner as `Owner` and lets `Owner` kick
     // `Owner`, so a co-owner's Remove of the binding owner passed the Kick
@@ -900,17 +962,22 @@ fn authorize_commit(
     // `removed_others` (her own proposal, or she commits it), so it stays.
     // Credentials are signature keys in an owned group (design R6).
     if binding_owner_key.is_some_and(|owner| info.removed_others().any(|cred| cred == owner)) {
-        return false;
+        return Err(CommitRefusal::Final);
     }
     // Remove чужого ⇒ Kick с иерархией против роли цели.
-    info.removed_others().all(|removed_cred| {
+    let kick_allowed = info.removed_others().all(|removed_cred| {
         can(
             kick_role,
             Action::Kick,
             Some(target_role(removed_cred)),
             ctx,
         )
-    })
+    });
+    if kick_allowed {
+        Ok(())
+    } else {
+        Err(CommitRefusal::RoleMayArrive)
+    }
 }
 
 /// M2: the role a certificate `cert` confers against the local record of
@@ -3783,6 +3850,9 @@ impl GroupRegistry {
         // local role.
         let owner_sign_pub = entry.session.owner_binding().map(|b| b.sign_pub);
         let mut committer_cert: Option<RoleCert> = None;
+        // TASK-125: the gate closure owes `apply_commit_gated` a bool, so the
+        // reason travels out here, next to `committer_cert`.
+        let mut refusal: Option<CommitRefusal> = None;
         let gate = |info: &min_ratchet::CommitAuthInfo| {
             // TASK-121: the role read above is the LXMF sender's, so the
             // commit must be his own. Otherwise whoever forwards a commit
@@ -3791,7 +3861,11 @@ impl GroupRegistry {
             // `min:mls_commit` is sent by its committer, and a deferred
             // commit keeps its sender. An external commit has no member
             // signature key and never matches.
+            //
+            // TASK-125: the deferred entry keeps this very pair, so a repeat
+            // reads the same two keys — the mismatch is final.
             if info.committer_signature_key.as_slice() != actor_sign_pub.as_slice() {
+                refusal = Some(CommitRefusal::Final);
                 return false;
             }
             committer_cert = info.committer_cert;
@@ -3808,14 +3882,20 @@ impl GroupRegistry {
                     None => Role::Member,
                 }
             };
-            authorize_commit(
+            match authorize_commit(
                 info,
                 invite_role,
                 actor_role,
                 ctx,
                 target_role,
                 owner_sign_pub.as_ref().map(|key| key.as_slice()),
-            )
+            ) {
+                Ok(()) => true,
+                Err(why) => {
+                    refusal = Some(why);
+                    false
+                }
+            }
         };
 
         // `ROLE-CHANGE-FANOUT-NO-RESYNC`: снимок ДО обработки. Докблок
@@ -3830,22 +3910,21 @@ impl GroupRegistry {
         match entry.session.apply_commit_gated(commit_bytes, gate) {
             Ok(()) => {}
             Err(RatchetError::Unauthorized) => {
+                // TASK-125: `None` здесь означало бы отказ, не назвавший
+                // причины; такого пути нет (гейт возвращает `false` только
+                // через `refusal`), и fail-closed для него — `Final`.
+                let why = refusal.unwrap_or(CommitRefusal::Final);
                 tracing::warn!(
                     group = %hex::encode(&group_id),
                     actor = %hex::encode(actor_dest),
-                    "HUNT-C2: входящий commit отклонён — актор не вправе Add/Remove; \
-                     откладываем до прихода роли актора",
+                    refusal = ?why,
+                    "HUNT-C2: входящий commit отклонён — актор не вправе Add/Remove",
                 );
-                // `ROLE-CHANGE-FANOUT-NO-RESYNC`: отказ гейта — это НЕ вердикт
-                // «форж», а вердикт «по нашему знанию актор не вправе». Знание
-                // приезжает отдельным пакетом (`min:role_change`) и может
-                // опоздать; выбросив байты здесь, мы теряли единственный
-                // экземпляр звена цепочки. Форжу отложенность ничего не даёт:
-                // роль ему не доедет никогда, и запись просто вытеснится.
-                //
-                // Откат обязателен: без него отложенные байты — мусор (секрет
-                // эпохи уже съеден `process_message`). Не удался откат ⇒
-                // откладывать нечего, честнее забыть.
+                // Откат обязателен на ОБОИХ исходах: `process_message` уже
+                // съел секрет эпохи ради forward secrecy, и без отката
+                // следующий — честный — commit той же эпохи лечь уже не
+                // сможет. Не удался откат ⇒ откладывать нечего, честнее
+                // забыть.
                 match Session::from_snapshot(&pre_gate) {
                     Ok(rolled_back) => entry.session = rolled_back,
                     Err(e) => {
@@ -3857,7 +3936,24 @@ impl GroupRegistry {
                         return Ok(CommitStep::Dropped);
                     }
                 }
-                return Ok(CommitStep::Deferred(group_id));
+                // `ROLE-CHANGE-FANOUT-NO-RESYNC`: отказ по роли — это НЕ
+                // вердикт «форж», а вердикт «по нашему знанию актор не
+                // вправе». Знание приезжает отдельным пакетом
+                // (`min:role_change`) и может опоздать; выбросив байты здесь,
+                // мы теряли единственный экземпляр звена цепочки.
+                //
+                // TASK-125: а вот отказ, не прочитавший НИ ОДНОЙ записи
+                // ролей, переворачивать нечем — остальные входы правила
+                // (байты commit'а, дерево этой эпохи, owner binding, LXMF-
+                // отправитель рядом с байтами) в отложенной записи
+                // зафиксированы. Прежняя редакция откладывала и такие, а
+                // прежний комментарий рассматривал только обратный случай
+                // («форжу отложенность ничего не даёт») — очередь короткая и
+                // вытесняла из неё честное.
+                return Ok(match why {
+                    CommitRefusal::RoleMayArrive => CommitStep::Deferred(group_id),
+                    CommitRefusal::Final => CommitStep::Dropped,
+                });
             }
             Err(e) => return Err(GroupRegistryError::Ratchet(e)),
         }
@@ -3897,9 +3993,15 @@ impl GroupRegistry {
     }
 
     /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: положить commit в очередь отложенных.
-    /// Кап [`DEFERRED_COMMITS_PER_GROUP_MAX`] вытесняет старейшего (FIFO);
-    /// дубль тех же байт не занимает второго места (повтор fan-out'а — штатное
-    /// событие, см. `tick_outstanding`).
+    /// Кап [`DEFERRED_COMMITS_PER_GROUP_MAX`]; дубль тех же байт не занимает
+    /// второго места (повтор fan-out'а — штатное событие, см.
+    /// `tick_outstanding`).
+    ///
+    /// TASK-125: полная очередь вытесняет не старейшую запись, а
+    /// [`evict_from_the_busiest_actor`] — старейшую у самого многочисленного
+    /// актора. FIFO по всей очереди означал, что один актор своими записями
+    /// выталкивает чужие, а отложенное звено невосстановимо: секрет эпохи
+    /// съеден `process_message`, повторить его нечем.
     fn defer_commit(
         &mut self,
         group_id: &[u8],
@@ -3913,7 +4015,7 @@ impl GroupRegistry {
             return;
         }
         if queue.len() >= DEFERRED_COMMITS_PER_GROUP_MAX {
-            queue.pop_front();
+            evict_from_the_busiest_actor(queue);
         }
         queue.push_back(DeferredCommit {
             commit_bytes: commit_bytes.to_vec(),
@@ -7434,7 +7536,9 @@ mod tests {
 
         let refused_plain: Vec<Role> = roles
             .into_iter()
-            .filter(|role| !authorize_commit(&commit(false), *role, *role, ctx, any_target, None))
+            .filter(|role| {
+                authorize_commit(&commit(false), *role, *role, ctx, any_target, None).is_err()
+            })
             .collect();
         assert!(
             refused_plain.is_empty(),
@@ -7442,7 +7546,9 @@ mod tests {
         );
         let allowed_gce: Vec<Role> = roles
             .into_iter()
-            .filter(|role| authorize_commit(&commit(true), *role, *role, ctx, any_target, None))
+            .filter(|role| {
+                authorize_commit(&commit(true), *role, *role, ctx, any_target, None).is_ok()
+            })
             .collect();
         assert!(
             allowed_gce.is_empty(),
@@ -7477,7 +7583,7 @@ mod tests {
         let allowed = |info: &min_ratchet::CommitAuthInfo| -> Vec<Role> {
             roles
                 .into_iter()
-                .filter(|role| authorize_commit(info, *role, *role, ctx, any_target, None))
+                .filter(|role| authorize_commit(info, *role, *role, ctx, any_target, None).is_ok())
                 .collect()
         };
 
@@ -7500,6 +7606,129 @@ mod tests {
             "an off-list proposal is authorized for {} of {} roles: {off_list:?}",
             off_list.len(),
             roles.len(),
+        );
+    }
+
+    /// TASK-125: each refusal names whether a role arriving later could
+    /// overturn it. The separator is which inputs the refusing rule read: a
+    /// rule that read no role record is `Final`, and a `Final` refusal takes
+    /// no place in the deferred queue.
+    #[test]
+    fn a_refusal_that_read_no_role_record_is_final() {
+        let ctx = GroupCtx {
+            openness: Openness::Closed,
+            kind: GroupKind::Group,
+        };
+        let owner_key = vec![9u8; 32];
+        let base = |f: &dyn Fn(&mut min_ratchet::CommitAuthInfo)| {
+            let mut info = min_ratchet::CommitAuthInfo {
+                committer: vec![1; 32],
+                added: Vec::new(),
+                removed: Vec::new(),
+                self_removed: Vec::new(),
+                committer_signature_key: vec![1; 32],
+                touches_gce: false,
+                committer_cert: None,
+                sender_is_member: true,
+                proposals_on_allow_list: true,
+            };
+            f(&mut info);
+            info
+        };
+        let any_target = |_: &[u8]| Role::Member;
+
+        // Each rule that reads no role record, and what it reads instead.
+        let final_cases: [(&str, min_ratchet::CommitAuthInfo); 4] = [
+            ("external commit", base(&|i| i.sender_is_member = false)),
+            (
+                "off-list proposal",
+                base(&|i| i.proposals_on_allow_list = false),
+            ),
+            ("GroupContextExtensions", base(&|i| i.touches_gce = true)),
+            (
+                "removes the binding owner",
+                base(&|i| i.removed = vec![vec![9u8; 32]]),
+            ),
+        ];
+        for (name, info) in &final_cases {
+            assert_eq!(
+                authorize_commit(
+                    info,
+                    Role::Member,
+                    Role::Member,
+                    ctx,
+                    any_target,
+                    Some(owner_key.as_slice()),
+                ),
+                Err(CommitRefusal::Final),
+                "{name}: refused by a rule that reads no role record",
+            );
+        }
+
+        // The two rules that DO read a role record stay deferrable: this is
+        // the whole reason the queue exists.
+        let add = base(&|i| i.added = vec![vec![2u8; 32]]);
+        assert_eq!(
+            authorize_commit(&add, Role::Member, Role::Member, ctx, any_target, None),
+            Err(CommitRefusal::RoleMayArrive),
+            "an Add refused for want of Invite reads the committer's role",
+        );
+        let kick = base(&|i| i.removed = vec![vec![2u8; 32]]);
+        assert_eq!(
+            authorize_commit(&kick, Role::Member, Role::Member, ctx, any_target, None),
+            Err(CommitRefusal::RoleMayArrive),
+            "a Remove refused for want of Kick reads the committer's role",
+        );
+        // Control: the same Add and Remove from a role that may do them.
+        for (name, info) in [("add", &add), ("kick", &kick)] {
+            assert_eq!(
+                authorize_commit(info, Role::Owner, Role::Owner, ctx, any_target, None),
+                Ok(()),
+                "control: an owner's {name} is authorized",
+            );
+        }
+    }
+
+    /// TASK-125: a full queue gives up the oldest entry of the actor holding
+    /// the most, so one actor's flood cannot cost another his only link.
+    #[test]
+    fn eviction_takes_from_the_actor_holding_the_most() {
+        let entry = |actor: u8, seq: u8| DeferredCommit {
+            commit_bytes: vec![actor, seq],
+            actor_dest: [actor; ADDRESS_LEN],
+            actor_identity: [actor; ADDRESS_LEN],
+            actor_sign_pub: [actor; ED25519_PUB_LEN],
+        };
+        // Honest Alice (1) holds the oldest entry; Mallory (2) holds three.
+        let mut queue: VecDeque<DeferredCommit> =
+            [entry(1, 0), entry(2, 0), entry(2, 1), entry(2, 2)]
+                .into_iter()
+                .collect();
+        evict_from_the_busiest_actor(&mut queue);
+        assert_eq!(
+            queue
+                .iter()
+                .map(|d| d.commit_bytes.clone())
+                .collect::<Vec<_>>(),
+            vec![vec![1, 0], vec![2, 1], vec![2, 2]],
+            "the oldest entry overall survived; Mallory's oldest went",
+        );
+
+        // Counterpart: with every actor holding one, age decides — the queue
+        // still makes room rather than refusing the newcomer.
+        let mut tied: VecDeque<DeferredCommit> = [entry(1, 0), entry(2, 0), entry(3, 0)]
+            .into_iter()
+            .collect();
+        evict_from_the_busiest_actor(&mut tied);
+        assert_eq!(
+            tied.len(),
+            2,
+            "a tie still evicts exactly one entry, not zero and not two",
+        );
+        assert_eq!(
+            tied.front().map(|d| d.commit_bytes.clone()),
+            Some(vec![2, 0]),
+            "on a tie the oldest entry is the one that goes",
         );
     }
 
