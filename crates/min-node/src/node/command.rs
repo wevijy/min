@@ -78,9 +78,27 @@ pub(super) async fn on_command<T: Transport>(
     // node's propagation destination and the upgrade engine, which
     // `handle_command` does not see.
     if let NodeCommand::OpenPqLink { dest_hash, leg } = command {
-        super::pq_upgrade::open_pq_link(
+        // The outcome is the events; the boundary below is what reads it.
+        let _ = super::pq_upgrade::open_pq_link(
             dest_hash,
             leg,
+            clock,
+            my_lxmf_dest,
+            my_propagation_dest,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+        return;
+    }
+    // `PROP-PEER-PQ-CHANNEL`: the boundary to a peer, from outside the loop.
+    // Intercepted here for the same reason as `OpenPqLink` — it needs this
+    // node's `lxmf.propagation` and the upgrade engine.
+    if let NodeCommand::SendToPeer { dest_hash, body } = command {
+        super::peer_channel::send(
+            dest_hash,
+            body,
             clock,
             my_lxmf_dest,
             my_propagation_dest,
@@ -2695,6 +2713,11 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::OpenPqLink { .. } => {
             warn!("OpenPqLink reached handle_command — the on_command intercept is lost");
         }
+        // `PROP-PEER-PQ-CHANNEL`: intercepted in `on_command` for the same
+        // reason; reaching here means that intercept was lost.
+        NodeCommand::SendToPeer { .. } => {
+            warn!("SendToPeer reached handle_command — the on_command intercept is lost");
+        }
     }
 }
 
@@ -3367,6 +3390,7 @@ mod role_change_fanout_retry_tests {
             delivery_kick: false,
             node_path_requested: false,
             link_pq: Default::default(),
+            peer_channels: Default::default(),
         };
 
         handle_command(

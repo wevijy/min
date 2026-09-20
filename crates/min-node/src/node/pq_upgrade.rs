@@ -92,6 +92,10 @@ pub(super) fn report_failure(
 /// Checks that need no Link run first, so a refused attempt sends nothing:
 /// no common version (N24), no key of R (`peer_unknown`, §4.1), a PQ-bound
 /// key whose recomputed address is not `dest_hash` (N16a).
+///
+/// The outcome is returned as well as reported: `PROP-PEER-PQ-CHANNEL` is
+/// asked for a session and has to answer with a name, and the events go
+/// outside the loop.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn open_pq_link<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
@@ -102,8 +106,11 @@ pub(super) async fn open_pq_link<T: Transport>(
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
-) {
-    let refuse = |reason| report_failure(events_tx, Some(dest_hash), None, reason);
+) -> Result<[u8; 16], LinkPqFailure> {
+    let refuse = |reason| {
+        report_failure(events_tx, Some(dest_hash), None, reason);
+        reason
+    };
     if state
         .link_pq
         .settings
@@ -111,16 +118,14 @@ pub(super) async fn open_pq_link<T: Transport>(
         .intersect(lu::LINK_PQ_KNOWN_VERSIONS)
         == lu::VersionSet::EMPTY
     {
-        refuse(LinkPqFailure::NoCommonVersion);
-        return;
+        return Err(refuse(LinkPqFailure::NoCommonVersion));
     }
     let (my_dest, claim) = match leg {
         PqLeg::Peer => match my_propagation_dest {
             Some(dest) => (dest.clone(), true),
             None => {
                 error!("LINK-PQ-UPGRADE: the peer leg needs this node's lxmf.propagation");
-                refuse(LinkPqFailure::Codec);
-                return;
+                return Err(refuse(LinkPqFailure::Codec));
             }
         },
         PqLeg::Client => (my_lxmf_dest.clone(), false),
@@ -139,8 +144,7 @@ pub(super) async fn open_pq_link<T: Transport>(
                         name_hash: target.name_hash,
                     },
                     _ => {
-                        refuse(LinkPqFailure::ResponderAddrMismatch);
-                        return;
+                        return Err(refuse(LinkPqFailure::ResponderAddrMismatch));
                     }
                 }
             }
@@ -148,8 +152,7 @@ pub(super) async fn open_pq_link<T: Transport>(
                 lu::ResponderKey::NeedsBundle { core }
             }
             crate::pq_bundle_session::PqReadiness::Unknown => {
-                refuse(LinkPqFailure::PeerUnknown);
-                return;
+                return Err(refuse(LinkPqFailure::PeerUnknown));
             }
         };
     let core = match &key {
@@ -180,6 +183,7 @@ pub(super) async fn open_pq_link<T: Transport>(
         ?leg,
         "LINK-PQ-UPGRADE: Link requested"
     );
+    Ok(link_id)
 }
 
 /// I0 after a verified `LinkProof`: the session is in quarantine from here
@@ -703,6 +707,10 @@ async fn on_await_done<T: Transport>(
                     },
                 );
                 emit(events_tx, NodeEvent::LinkPqUpgraded { link_id, peer });
+                // `PROP-PEER-PQ-CHANNEL`: the deferred action of §5.3 item 1.
+                // It is the only payload of this Link before the caller's
+                // next move, and it goes under the key the switch installed.
+                super::peer_channel::on_upgraded(peer, link_id, transport, state).await;
             }
             Ok(lu::DoneStep::NotM4(done)) => {
                 flight.stage = Stage::AwaitDone { done };
@@ -1184,6 +1192,7 @@ async fn finish_failure<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     report_failure(events_tx, dest, Some(link_id), reason);
+    super::peer_channel::note_failure(state, dest, reason);
     if let Some(session) = state.link_registry.close(&link_id) {
         let dir = session.role.tx_dir();
         let keys = std::iter::once(&*session.derived_key).chain(pending_base.as_deref());
@@ -1301,6 +1310,11 @@ pub(super) async fn on_tick<T: Transport>(
                 events_tx,
                 Some(p.link.dest_hash),
                 None,
+                LinkPqFailure::Timeout,
+            );
+            super::peer_channel::note_failure(
+                state,
+                Some(p.link.dest_hash),
                 LinkPqFailure::Timeout,
             );
         }

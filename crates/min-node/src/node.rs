@@ -52,6 +52,7 @@ use min_ratchet::pq_bundle::PqBundleWant;
 mod command;
 mod event_sink;
 mod metrics;
+mod peer_channel;
 #[cfg(test)]
 mod pn_card_guard;
 mod pq_upgrade;
@@ -3531,6 +3532,9 @@ struct NodeLoopState {
     node_path_requested: bool,
     /// `LINK-PQ-UPGRADE`: pending requests, stage crypto and R's budgets.
     link_pq: crate::link_pq::LinkPqEngine,
+    /// `PROP-PEER-PQ-CHANNEL`: the boundary to the peers — which peer has a
+    /// session, and what is held for one that has not.
+    peer_channels: crate::peer_channel::PeerChannels,
 }
 
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
@@ -4168,6 +4172,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         link_pq: crate::link_pq::LinkPqEngine::new(crate::link_pq::LinkPqSettings::from_config(
             &config.link_pq,
         )),
+        peer_channels: Default::default(),
     };
 
     drain_awaiting_transport_at_startup(
