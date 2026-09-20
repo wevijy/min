@@ -1,0 +1,3226 @@
+//! `LINK-PQ-UPGRADE` commit 2: the node arms of `plans/link-pq-upgrade.md`
+//! §12. Every arm's outcome and control were written down before the code, in
+//! the notes of task 115; the numbering here is that table's.
+//!
+//! One harness, three levels:
+//! - **pair** — two `node_loop`s joined by a router that can drop, hold,
+//!   corrupt or reorder frames by class and ordinal;
+//! - **scripted I** — the test is the initiator against a real node: it builds
+//!   the classical Link with the public `link_initiator` and drives the upgrade
+//!   with `min_ratchet::link_upgrade`, so it holds `base_classic` and can
+//!   inject what an attacker with that key could;
+//! - **scripted R** — the same for the responder side.
+//!
+//! A node's wire is [`Wire`]: frames it sends come out of a channel, frames
+//! for it go in as parsed packets. Nothing here reaches into the node.
+
+use std::io;
+use std::net::Ipv6Addr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+use min_node::config::Config;
+use min_node::events::PropagationSyncStatus;
+use min_node::link_pq::{LinkPqFailure, PqLeg};
+use min_node::link_state::LinkRole;
+use min_node::resource_session::ResourceLinkContext;
+use min_node::{
+    node_loop, EventSink, Metrics, MetricsSnapshot, NodeCommand, NodeContext, NodeEvent,
+};
+use min_packet::{DataPacket, CONTEXT_LINKCLOSE, RESOURCE_ADV_CONTEXT};
+use min_ratchet::link_upgrade as lu;
+use min_store::known_dest::KnownDest;
+use min_store::Store;
+use min_transport::{try_parse_packet, IncomingPacket, Transport, TransportAddr, TransportEvent};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
+
+mod common;
+
+/// Stamp cost for these scenes: the work has to fit in milliseconds.
+const COST: u32 = 4;
+/// How long a scene waits for an outcome it expects.
+const WAIT: Duration = Duration::from_secs(20);
+/// A wait that outlasts the upgrade deadline (`LINK_PQ_UPGRADE_DEADLINE`,
+/// 30 s) plus the 1 s tick that notices it.
+const PAST_DEADLINE: Duration = Duration::from_secs(45);
+
+// ───────────────────────────────── the wire ─────────────────────────────────
+
+/// A node's transport: what it sends goes to `out`, what it receives comes
+/// from `rx`.
+struct Wire {
+    rx: mpsc::Receiver<TransportEvent>,
+    out: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+impl Transport for Wire {
+    async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+        let _ = self.out.send(bytes);
+        1
+    }
+    async fn broadcast_except(&self, _except: TransportAddr, bytes: Vec<u8>) -> usize {
+        let _ = self.out.send(bytes);
+        1
+    }
+    async fn send_to(&self, _addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        let _ = self.out.send(bytes);
+        Ok(())
+    }
+    async fn recv(&mut self) -> Option<TransportEvent> {
+        self.rx.recv().await
+    }
+}
+
+fn addr(last: u8) -> TransportAddr {
+    TransportAddr::Udp {
+        addr: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, last as u16),
+        scope_id: 1,
+    }
+}
+
+/// Who a node is: its identity's public half and its destinations.
+#[derive(Clone)]
+struct Ids {
+    pub64: [u8; 64],
+    public: min_identity::PublicIdentity,
+    lxmf: Destination,
+    propagation: Option<Destination>,
+}
+
+/// A running `node_loop` on a [`Wire`].
+struct Node {
+    ids: Ids,
+    inject: mpsc::Sender<TransportEvent>,
+    out: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
+    events: mpsc::Receiver<NodeEvent>,
+    metrics: Arc<Metrics>,
+    commands: mpsc::Sender<NodeCommand>,
+    cancel: CancellationToken,
+    loop_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Node {
+    /// Start a node. `propagation` gives it an `lxmf.propagation` destination
+    /// (the upgrade's destination in the first slice); `seed` writes its store
+    /// before the loop starts.
+    fn start(
+        name: &str,
+        me: PrivateIdentity,
+        config: Config,
+        propagation: bool,
+        seed: impl FnOnce(&Store),
+    ) -> Self {
+        let store = Store::open_in_memory().expect("in-memory store");
+        seed(&store);
+        Self::start_with_store(name, me, config, propagation, store)
+    }
+
+    /// The same, on a store the caller opened — a file-backed one outlives
+    /// the node and can be read after it stops.
+    fn start_with_store(
+        name: &str,
+        me: PrivateIdentity,
+        config: Config,
+        propagation: bool,
+        store: Store,
+    ) -> Self {
+        let lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let prop = propagation
+            .then(|| Destination::single_input(&me.public(), "lxmf", &["propagation"]).unwrap());
+        let ids = Ids {
+            pub64: me.public().to_bytes(),
+            public: me.public(),
+            lxmf: lxmf.clone(),
+            propagation: prop.clone(),
+        };
+        let metrics = Arc::new(Metrics::default());
+        let (events_tx, events) = mpsc::channel::<NodeEvent>(4096);
+        let (inject, rx) = mpsc::channel::<TransportEvent>(4096);
+        let (out_tx, out) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (commands, cmd_rx) = mpsc::channel::<NodeCommand>(64);
+        let cancel = CancellationToken::new();
+        let ctx = NodeContext {
+            clock: Default::default(),
+            identity_name: name.to_string(),
+            me,
+            my_lxmf_dest: lxmf,
+            my_propagation_dest: prop,
+            store,
+            seconds: 0,
+            config,
+            events_tx: Some(EventSink::test(events_tx).with_metrics(Arc::clone(&metrics))),
+            shutdown: Some(cancel.clone()),
+            commands: Some(cmd_rx),
+        };
+        let wire = Wire { rx, out: out_tx };
+        let loop_task = tokio::spawn(async move {
+            let _ = node_loop(wire, ctx).await;
+        });
+        Self {
+            ids,
+            inject,
+            out: Some(out),
+            events,
+            metrics,
+            commands,
+            cancel,
+            loop_task: Some(loop_task),
+        }
+    }
+
+    fn propagation_dest(&self) -> [u8; ADDRESS_LEN] {
+        self.ids
+            .propagation
+            .as_ref()
+            .expect("the node has lxmf.propagation")
+            .hash
+    }
+
+    fn snapshot(&self) -> MetricsSnapshot {
+        self.metrics.snapshot()
+    }
+
+    /// Hand the node one frame, as its transport would.
+    async fn feed(&self, from: TransportAddr, bytes: &[u8]) {
+        let packet = try_parse_packet(bytes).expect("a frame the node's parser takes");
+        self.inject
+            .send(TransportEvent::Packet {
+                from,
+                packet: Box::new(packet),
+            })
+            .await
+            .expect("node_loop alive");
+    }
+
+    /// The node has handled everything fed before this call: it handles
+    /// events one by one, so its answer to a marker comes after all of them.
+    async fn barrier(&mut self) {
+        let marker = addr(0xEE);
+        self.inject
+            .send(TransportEvent::PeerConnected(marker))
+            .await
+            .expect("node_loop alive");
+        let seen = tokio::time::timeout(WAIT, async {
+            while let Some(ev) = self.events.recv().await {
+                if matches!(ev, NodeEvent::PeerConnected { addr } if addr == marker) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert!(matches!(seen, Ok(true)), "barrier marker lost: {seen:?}");
+    }
+
+    /// Wait for an event matching `pick`, dropping the others.
+    async fn event<T>(&mut self, what: &str, pick: impl FnMut(&NodeEvent) -> Option<T>) -> T {
+        self.event_within(what, WAIT, pick).await
+    }
+
+    async fn event_within<T>(
+        &mut self,
+        what: &str,
+        within: Duration,
+        mut pick: impl FnMut(&NodeEvent) -> Option<T>,
+    ) -> T {
+        tokio::time::timeout(within, async {
+            loop {
+                let ev = self.events.recv().await.expect("node events closed");
+                if let Some(v) = pick(&ev) {
+                    return v;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {what} within {within:?}"))
+    }
+
+    /// Poll the counters until `done` holds.
+    async fn metrics_until(
+        &self,
+        what: &str,
+        within: Duration,
+        done: impl Fn(&MetricsSnapshot) -> bool,
+    ) -> MetricsSnapshot {
+        let started = Instant::now();
+        loop {
+            let m = self.snapshot();
+            if done(&m) {
+                return m;
+            }
+            assert!(started.elapsed() < within, "no {what} within {within:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// This node's own upgrade failed; its reason and Link.
+    async fn failed(&mut self, within: Duration) -> (LinkPqFailure, Option<[u8; 16]>) {
+        self.event_within("LinkPqUpgradeFailed", within, |ev| match ev {
+            NodeEvent::LinkPqUpgradeFailed {
+                reason, link_id, ..
+            } => Some((*reason, *link_id)),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Events the node has already emitted and nothing has taken.
+    fn drain_events(&mut self) -> Vec<NodeEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.events.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    /// The Link is upgraded; its id and the proved peer.
+    async fn upgraded(&mut self) -> ([u8; 16], [u8; ADDRESS_LEN]) {
+        self.event("LinkPqUpgraded", |ev| match ev {
+            NodeEvent::LinkPqUpgraded { link_id, peer } => Some((*link_id, *peer)),
+            _ => None,
+        })
+        .await
+    }
+
+    fn stop(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Stop the loop and wait for it to let go of the store.
+    async fn shutdown(&mut self) {
+        self.cancel.cancel();
+        if let Some(task) = self.loop_task.take() {
+            let _ = tokio::time::timeout(WAIT, task).await;
+        }
+    }
+}
+
+// ──────────────────────────── a scripted Link end ────────────────────────────
+
+/// The upgrade's Link context (§3.2).
+const CTX: u8 = lu::CONTEXT_LINK_PQ_UPGRADE;
+
+/// The time base of `ResourceLinkContext`, as the node's loop uses it.
+fn unix_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs_f64()
+}
+
+/// Four bytes that differ between transfers; a resource hash collides only
+/// on a repeat.
+fn nonce4() -> [u8; 4] {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed).to_be_bytes()
+}
+
+/// Frames a node sent, handed out as the test asks for them; what a wait
+/// does not take stays parked in order.
+struct Frames {
+    rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    parked: std::collections::VecDeque<Vec<u8>>,
+}
+
+impl Frames {
+    fn of(node: &mut Node) -> Self {
+        Self {
+            rx: node.out.take().expect("the node's wire is free"),
+            parked: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// The first frame, parked or new, that `pick` takes.
+    async fn take<T>(
+        &mut self,
+        within: Duration,
+        mut pick: impl FnMut(&[u8]) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(pos) = self.parked.iter().position(|f| pick(f).is_some()) {
+            let frame = self.parked.remove(pos).expect("just found");
+            return pick(&frame);
+        }
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            let frame = tokio::time::timeout_at(deadline, self.rx.recv())
+                .await
+                .ok()??;
+            if let Some(v) = pick(&frame) {
+                return Some(v);
+            }
+            self.parked.push_back(frame);
+        }
+    }
+
+    /// Everything the node has sent by now, into `parked`.
+    fn drain(&mut self) {
+        while let Ok(frame) = self.rx.try_recv() {
+            self.parked.push_back(frame);
+        }
+    }
+
+    /// What `pick` takes out of the frames seen so far.
+    fn seen<T>(&mut self, pick: impl FnMut(&[u8]) -> Option<T>) -> Vec<T> {
+        self.drain();
+        self.parked
+            .iter()
+            .map(|f| f.as_slice())
+            .filter_map(pick)
+            .collect()
+    }
+}
+
+/// What a pump of a Link stopped on.
+#[derive(Debug)]
+enum Got {
+    /// The peer's upgrade message, assembled by this end's context.
+    Message(Vec<u8>),
+    /// A Link packet outside the Resource contexts.
+    Packet(DataPacket),
+    /// A Resource packet of a watched context, and whether it opened.
+    Resource(u8, bool),
+    Nothing,
+}
+
+/// The test's end of a Link to a real node: the classical keys, a Resource
+/// context of its own, and (at I) the transcript binding of §3.3.
+struct ScriptedLink {
+    link_id: [u8; 16],
+    /// `base_classic`, whatever the Link switched to.
+    base: Zeroizing<[u8; 64]>,
+    /// The key this end seals with now: `base'` after the switch.
+    key: Zeroizing<[u8; 64]>,
+    role: LinkRole,
+    /// The node sees the test at this transport address.
+    me_at: TransportAddr,
+    tb: lu::Tb,
+    rctx: ResourceLinkContext,
+    /// Contexts the pump handled, and whether each opened: the order of the
+    /// switch is read here (N10).
+    handled: Vec<(u8, bool)>,
+    /// N17: withhold the proof of an assembled transfer, keeping its hash.
+    drop_prf: bool,
+    withheld_prf: Option<Vec<u8>>,
+}
+
+impl ScriptedLink {
+    /// As I: send an LR to `dest` of `node`, finish on its LP, and bind the
+    /// transcript the upgrade signs (§3.3).
+    async fn initiate(
+        node: &Node,
+        frames: &mut Frames,
+        dest: [u8; ADDRESS_LEN],
+        me_at: TransportAddr,
+    ) -> Self {
+        let built = min_node::link_initiator::build_direct_link_request(dest, node.ids.pub64);
+        node.feed(me_at, &built.lr.to_bytes()).await;
+        let link_id = built.pending.expected_link_id;
+        let (base, responder_x25519) = frames
+            .take(WAIT, |frame| match try_parse_packet(frame) {
+                Some(IncomingPacket::LinkProof(lp)) if lp.link_id == link_id => {
+                    min_node::link_initiator::complete_initiated_link(&built.pending, &lp)
+                        .map(|dk| (dk, lp.responder_x25519_pub))
+                }
+                _ => None,
+            })
+            .await
+            .expect("the node proves the Link");
+        let ephemeral = built.pending.ephemeral.public();
+        let mut lr_ed25519 = [0u8; 32];
+        lr_ed25519.copy_from_slice(&ephemeral.to_bytes()[32..]);
+        let tb = lu::Tb::new(
+            &link_id,
+            &dest,
+            &ephemeral.encryption_pub_bytes(),
+            &lr_ed25519,
+            &responder_x25519,
+        );
+        Self::new(link_id, base, LinkRole::Initiator, me_at, tb)
+    }
+
+    /// As R: answer the node's LR to `my_dest` from this end's own registry.
+    async fn respond(
+        node: &Node,
+        frames: &mut Frames,
+        me: &PrivateIdentity,
+        my_lxmf: &Destination,
+        my_dest: &Destination,
+        me_at: TransportAddr,
+    ) -> Self {
+        let dest_hash = my_dest.hash;
+        let lr = frames
+            .take(WAIT, |frame| match try_parse_packet(frame) {
+                Some(IncomingPacket::LinkRequest(lr)) if lr.destination_hash == dest_hash => {
+                    Some(lr)
+                }
+                _ => None,
+            })
+            .await
+            .expect("an LR to the responder's destination");
+        let (out, mut proofs) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (_inject, rx) = mpsc::channel::<TransportEvent>(1);
+        let capture = Wire { rx, out };
+        let mut registry = min_node::link_state::LinkRegistry::new();
+        let outcome = min_node::handlers::handle_incoming_link_request(
+            min_node::Clock::real(),
+            &lr,
+            me,
+            my_lxmf,
+            Some(my_dest),
+            &capture,
+            me_at,
+            &mut registry,
+        )
+        .await
+        .expect("the LR is ours");
+        let lp = proofs.try_recv().expect("the LP of our own answer");
+        node.feed(me_at, &lp).await;
+        let session = registry.get(&outcome.link_id).expect("our session");
+        let tb = session.pq.tb.clone().expect("TB is bound at the LR (§3.3)");
+        let base = *session.derived_key;
+        Self::new(outcome.link_id, base, LinkRole::Responder, me_at, tb)
+    }
+
+    fn new(
+        link_id: [u8; 16],
+        base: [u8; 64],
+        role: LinkRole,
+        me_at: TransportAddr,
+        tb: lu::Tb,
+    ) -> Self {
+        Self {
+            link_id,
+            base: Zeroizing::new(base),
+            key: Zeroizing::new(base),
+            role,
+            me_at,
+            tb,
+            rctx: ResourceLinkContext::new(base, link_id, role),
+            handled: Vec::new(),
+            drop_prf: false,
+            withheld_prf: None,
+        }
+    }
+
+    /// A Link packet from the test, sealed under `key`.
+    fn packet_under(&self, key: &[u8; 64], context: u8, plain: &[u8]) -> Vec<u8> {
+        let sealed = min_crypto::seal_link(key, &self.link_id, self.role.tx_dir(), 0, plain);
+        DataPacket::new_for_link(self.link_id, sealed, context).to_bytes()
+    }
+
+    fn packet(&self, context: u8, plain: &[u8]) -> Vec<u8> {
+        self.packet_under(&self.key.clone(), context, plain)
+    }
+
+    /// Sealed under the key this end uses now.
+    async fn send(&self, node: &Node, context: u8, plain: &[u8]) {
+        node.feed(self.me_at, &self.packet(context, plain)).await;
+    }
+
+    /// Sealed under `key` — `base_classic` after the switch, for instance.
+    async fn send_under(&self, node: &Node, key: &[u8; 64], context: u8, plain: &[u8]) {
+        node.feed(self.me_at, &self.packet_under(key, context, plain))
+            .await;
+    }
+
+    fn open_with(&self, key: &[u8; 64], data: &DataPacket) -> Option<Vec<u8>> {
+        min_crypto::open_link(
+            key,
+            &self.link_id,
+            self.role.rx_dir(),
+            &data.encrypted_token,
+        )
+        .ok()
+        .map(|(_, plain)| plain)
+    }
+
+    /// The next Link packet of this Link from the node.
+    async fn next(&self, frames: &mut Frames, within: Duration) -> Option<DataPacket> {
+        let link_id = self.link_id;
+        frames
+            .take(within, move |frame| match try_parse_packet(frame) {
+                Some(IncomingPacket::Data(data)) if data.target.as_link() == Some(&link_id) => {
+                    Some(data)
+                }
+                _ => None,
+            })
+            .await
+    }
+
+    /// The next Link packet of `context`, opened under the current key.
+    async fn expect(&self, frames: &mut Frames, context: u8) -> Vec<u8> {
+        let data = self
+            .next_of(frames, WAIT, context)
+            .await
+            .unwrap_or_else(|| panic!("no packet of context {context:#04x} from the node"));
+        self.open_with(&self.key.clone(), &data)
+            .expect("it opens under our key")
+    }
+
+    /// The next Link packet of `context`, leaving the others parked.
+    async fn next_of(
+        &self,
+        frames: &mut Frames,
+        within: Duration,
+        context: u8,
+    ) -> Option<DataPacket> {
+        let link_id = self.link_id;
+        frames
+            .take(within, move |frame| match try_parse_packet(frame) {
+                Some(IncomingPacket::Data(data))
+                    if data.target.as_link() == Some(&link_id) && data.context == context =>
+                {
+                    Some(data)
+                }
+                _ => None,
+            })
+            .await
+    }
+
+    /// Run this Link's Resource traffic until the peer's upgrade message
+    /// assembles, a packet outside the Resource contexts arrives, or one of
+    /// the `watch` contexts is handled.
+    async fn pump(
+        &mut self,
+        node: &Node,
+        frames: &mut Frames,
+        within: Duration,
+        watch: &[u8],
+    ) -> Got {
+        loop {
+            let Some(data) = self.next(frames, within).await else {
+                return Got::Nothing;
+            };
+            if !min_node::resource_session::is_resource_context(data.context) {
+                self.handled.push((data.context, false));
+                return Got::Packet(data);
+            }
+            let out = self
+                .rctx
+                .on_link_packet(data.context, &data.encrypted_token, unix_now());
+            self.handled.push((data.context, out.opened));
+            for (context, payload) in out.sends {
+                if self.drop_prf && context == min_packet::RESOURCE_PRF_CONTEXT {
+                    let key = self.key.clone();
+                    let plain =
+                        min_crypto::open_link(&key, &self.link_id, self.role.tx_dir(), &payload)
+                            .expect("our own proof opens")
+                            .1;
+                    self.withheld_prf = Some(plain[..min_packet::RESOURCE_HASH_LEN].to_vec());
+                    continue;
+                }
+                node.feed(
+                    self.me_at,
+                    &DataPacket::new_for_link(self.link_id, payload, context).to_bytes(),
+                )
+                .await;
+            }
+            if let Some(message) = out.upgrade_message {
+                return Got::Message(message);
+            }
+            if watch.contains(&data.context) {
+                return Got::Resource(data.context, out.opened);
+            }
+        }
+    }
+
+    /// An upgrade message out, uncompressed, as §3.2 item 3 wants it.
+    async fn send_message(&mut self, node: &Node, message: &[u8]) {
+        let (context, payload) = self
+            .rctx
+            .start_send_upgrade(message, &nonce4(), &nonce4())
+            .expect("the transfer starts");
+        node.feed(
+            self.me_at,
+            &DataPacket::new_for_link(self.link_id, payload, context).to_bytes(),
+        )
+        .await;
+    }
+
+    /// N17: refuse the transfer whose proof was withheld.
+    async fn refuse_withheld(&self, node: &Node) {
+        let hash = self.withheld_prf.clone().expect("a withheld proof");
+        self.send(node, min_packet::RESOURCE_RCL_CONTEXT, &hash)
+            .await;
+    }
+
+    /// §5.3: this end switches to `base'` — the key and a fresh context.
+    fn switch(&mut self, base: &[u8; 64]) {
+        self.key = Zeroizing::new(*base);
+        self.rctx = ResourceLinkContext::new(*base, self.link_id, self.role);
+    }
+
+    // ── the upgrade as I ──
+
+    /// I0: build M1 for `r_key` and announce it; the answer is the `ACK`'s
+    /// echo, if one came.
+    #[allow(clippy::too_many_arguments)]
+    async fn i_announce(
+        &mut self,
+        node: &Node,
+        frames: &mut Frames,
+        me: &PrivateIdentity,
+        my_dest: &Destination,
+        claim: bool,
+        r_key: lu::ResponderKey,
+        within: Duration,
+    ) -> (lu::InitiatorAwaitResp, Option<u16>) {
+        let resp = lu::initiator_start(
+            self.tb.clone(),
+            lu::LINK_PQ_KNOWN_VERSIONS,
+            r_key,
+            me,
+            my_dest,
+            claim,
+        )
+        .expect("M1 builds");
+        self.send(node, CTX, &lu::encode_announce(resp.m1_len()))
+            .await;
+        let ack = match self.next_of(frames, within, CTX).await {
+            Some(data) => self
+                .open_with(&self.key.clone(), &data)
+                .and_then(|plain| lu::parse_announce_ack(&plain).ok()),
+            None => None,
+        };
+        (resp, ack)
+    }
+
+    /// I1: M1 out. `m1` is `resp.m1()` unless an arm rewrites it.
+    async fn i_m1(&mut self, node: &Node, resp: &lu::InitiatorAwaitResp, m1: &[u8]) {
+        self.rctx.set_upgrade_gate(resp.expected_m2_lens());
+        self.send_message(node, m1).await;
+    }
+
+    /// I2: M3 out, M4 in; the Link switches. The `Err` names what came
+    /// instead.
+    async fn i_m3_m4(
+        &mut self,
+        node: &Node,
+        frames: &mut Frames,
+        done: lu::InitiatorAwaitDone,
+        m3: &[u8],
+    ) -> Result<(), String> {
+        let pending_base = *done.pending_base();
+        self.rctx.set_upgrade_gate(Vec::new());
+        self.send_message(node, m3).await;
+        loop {
+            match self.pump(node, frames, WAIT, &[]).await {
+                Got::Packet(data) if data.context == CTX => {
+                    let plain = self
+                        .open_with(&pending_base, &data)
+                        .ok_or("the 0x13 packet did not open under base'")?;
+                    match lu::initiator_on_m4(done, &plain) {
+                        Ok(lu::DoneStep::Upgraded(outcome)) => {
+                            self.switch(&outcome.base);
+                            return Ok(());
+                        }
+                        Ok(lu::DoneStep::NotM4(_)) => return Err("not an M4".into()),
+                        Err(e) => return Err(format!("M4 refused: {e}")),
+                    }
+                }
+                Got::Packet(data) if data.context == CONTEXT_LINKCLOSE => {
+                    return Err("LINKCLOSE".into())
+                }
+                Got::Packet(_) | Got::Resource(..) | Got::Message(_) => continue,
+                Got::Nothing => return Err("nothing came".into()),
+            }
+        }
+    }
+
+    /// The whole upgrade as I.
+    async fn i_upgrade(
+        &mut self,
+        node: &Node,
+        frames: &mut Frames,
+        me: &PrivateIdentity,
+        my_dest: &Destination,
+        claim: bool,
+        r_key: lu::ResponderKey,
+    ) -> Result<(), String> {
+        let (resp, ack) = self
+            .i_announce(node, frames, me, my_dest, claim, r_key, WAIT)
+            .await;
+        if ack != Some(resp.m1_len()) {
+            return Err(format!("no ACK of our m1_len: {ack:?}"));
+        }
+        let m1 = resp.m1().to_vec();
+        self.i_m1(node, &resp, &m1).await;
+        let Got::Message(m2) = self.pump(node, frames, WAIT, &[]).await else {
+            return Err("no M2".into());
+        };
+        let base = *self.base.clone();
+        let (done, m3) =
+            lu::initiator_on_m2(resp, &m2, me, &base).map_err(|e| format!("M2 refused: {e}"))?;
+        self.i_m3_m4(node, frames, done, &m3).await
+    }
+}
+
+// ─────────────────────────────── scene material ──────────────────────────────
+
+fn prekeys_of(bob: &PrivateIdentity) -> ([u8; 32], [u8; 1568]) {
+    let (_dk, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+    (bob.public().encryption_pub_bytes(), ek)
+}
+
+/// A `ver=3` envelope: no stamp, so only an allow-listed uploader stores it.
+fn unstamped_envelope(body: &[u8]) -> Vec<u8> {
+    let bob = PrivateIdentity::generate();
+    let dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let (x25519, ek) = prekeys_of(&bob);
+    min_ratchet::offline_envelope::seal_offline_envelope(&dest, &x25519, &ek, body)
+        .expect("seal ver=3")
+}
+
+fn core_hash(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+    min_identity::PublicIdentity::from_bytes(&identity.public_bytes())
+        .unwrap()
+        .hash()
+}
+
+fn propagation_of(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+    Destination::single_input(&identity.public(), "lxmf", &["propagation"])
+        .unwrap()
+        .hash
+}
+
+/// A proved identity of `peer` on `dest`, as a bound bundle part A leaves it.
+fn bound_row(dest: [u8; ADDRESS_LEN], peer: &PrivateIdentity) -> KnownDest {
+    KnownDest {
+        dest_hash: dest,
+        identity_pub: peer.public().hybrid_bytes().expect("hybrid pub"),
+        next_hop: None,
+        hops: 1,
+        last_seen_ms: min_store::now_ms(),
+        prekey: None,
+    }
+}
+
+// ─────────────────────────────────── N22 ─────────────────────────────────────
+
+/// A PN whose operator lets `allowed` upload without a stamp, with `peer` in
+/// its peer table and proved.
+fn pn_with_allow_list(allowed: &PrivateIdentity, peer: &PrivateIdentity) -> Node {
+    let mut config = Config::default();
+    config.propagation.enabled = true;
+    config.propagation.enforce_stamps = true;
+    config.propagation.stamp_cost = COST;
+    config.propagation.allow_unstamped_from = vec![hex::encode(core_hash(allowed))];
+    config.propagation.peers = vec![hex::encode(propagation_of(peer))];
+    let peer_row = bound_row(propagation_of(peer), peer);
+    Node::start(
+        "pn",
+        PrivateIdentity::generate(),
+        config,
+        true,
+        move |store| {
+            store.known_dest_upsert(&peer_row).unwrap();
+        },
+    )
+}
+
+/// Upload one unstamped envelope as `uploader` over a classical Link to the
+/// PN's `lxmf.propagation`, with a `LINKIDENTIFY` first. Returns the verdict.
+async fn classic_upload(
+    pn: &mut Node,
+    uploader: &PrivateIdentity,
+) -> min_node::propagation::UploadVerdict {
+    let dest = pn.ids.propagation.as_ref().unwrap().hash;
+    let mut frames = Frames::of(pn);
+    let link = ScriptedLink::initiate(pn, &mut frames, dest, addr(0x21)).await;
+    let identify =
+        min_node::link_state::build_identify_packet(link.link_id, &link.base, uploader).unwrap();
+    pn.feed(link.me_at, &identify.to_bytes()).await;
+    let bound = pn
+        .event("LinkIdentified", |ev| match ev {
+            NodeEvent::LinkIdentified { pubkey64, .. } => Some(*pubkey64),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        bound,
+        uploader.public_bytes(),
+        "the classical core is bound (§5.4)"
+    );
+    link.send(pn, min_packet::CONTEXT_NONE, &unstamped_envelope(b"n22"))
+        .await;
+    let verdict = link
+        .expect(
+            &mut frames,
+            min_node::propagation::PROPAGATION_VERDICT_CONTEXT,
+        )
+        .await;
+    min_node::propagation::decode_upload_verdict(&verdict).expect("a verdict")
+}
+
+/// N22 (revision 4): P is a configured, proved peer and its core is on the
+/// operator's `allow_unstamped` list. A classical `LINKIDENTIFY` with P's core
+/// binds it and emits `LinkIdentified`, but the stamp exception is withheld:
+/// the unpaid upload is refused and `link_identify_peer_core_classic` = 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n22_classic_peer_core_pays_a_stamp() {
+    let p = PrivateIdentity::generate();
+    let mut pn = pn_with_allow_list(&p, &p);
+    let verdict = classic_upload(&mut pn, &p).await;
+    pn.barrier().await;
+    let m = pn.snapshot();
+    assert_eq!(
+        verdict,
+        min_node::propagation::UploadVerdict::Rejected(
+            min_node::propagation::UploadReject::InvalidStamp
+        )
+    );
+    assert_eq!(m.link_identify_peer_core_classic, 1);
+    assert_eq!(m.prop_ingest_refused_stamp, 1);
+    assert_eq!(m.prop_ingest_stored, 0);
+    pn.stop();
+}
+
+/// N22 control: a listed core that is not a peer's keeps the exception.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n22_control_listed_non_peer_uploads_unstamped() {
+    let p = PrivateIdentity::generate();
+    let client = PrivateIdentity::generate();
+    let mut pn = pn_with_allow_list(&client, &p);
+    let verdict = classic_upload(&mut pn, &client).await;
+    pn.barrier().await;
+    let m = pn.snapshot();
+    assert_eq!(verdict, min_node::propagation::UploadVerdict::Accepted);
+    assert_eq!(m.link_identify_peer_core_classic, 0);
+    assert_eq!(m.prop_ingest_stored, 1);
+    pn.stop();
+}
+
+// ─────────────────────────────────── pair ───────────────────────────────────
+
+/// Frames between two nodes, both ways, with nothing touched.
+fn join_pair(a: &mut Node, b: &mut Node) -> tokio::task::JoinHandle<()> {
+    let mut a_out = a.out.take().expect("a's wire is free");
+    let mut b_out = b.out.take().expect("b's wire is free");
+    let (a_in, b_in) = (a.inject.clone(), b.inject.clone());
+    tokio::spawn(async move {
+        loop {
+            let (bytes, to, from) = tokio::select! {
+                Some(f) = a_out.recv() => (f, &b_in, addr(0x0A)),
+                Some(f) = b_out.recv() => (f, &a_in, addr(0x0B)),
+                else => break,
+            };
+            let Some(packet) = try_parse_packet(&bytes) else {
+                continue;
+            };
+            let ev = TransportEvent::Packet {
+                from,
+                packet: Box::new(packet),
+            };
+            if to.send(ev).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// Which way a frame goes between I and R.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dir {
+    IToR,
+    RToI,
+}
+
+/// What a frame is, as far as the tap can tell from outside: the sealed
+/// `0x13` messages differ in length (§3.2), and the advertisements are told
+/// apart by direction and order (M1 before M2 was seen, M3 after).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    Announce,
+    Ack,
+    M4,
+    Other0x13,
+    AdvM1,
+    AdvM2,
+    AdvM3,
+    LinkClose,
+    Link(u8),
+    NotLink,
+}
+
+/// Length of a Link token that seals `plain` bytes.
+fn sealed_len(plain: usize) -> usize {
+    min_crypto::seal_link(&[0u8; 64], &[0u8; 16], 0, 0, &vec![0u8; plain]).len()
+}
+
+fn classify(dir: Dir, bytes: &[u8], log: &[Seen]) -> Class {
+    let Some(IncomingPacket::Data(data)) = try_parse_packet(bytes) else {
+        return Class::NotLink;
+    };
+    if data.target.as_link().is_none() {
+        return Class::NotLink;
+    }
+    let len = data.encrypted_token.len();
+    let m2_seen = log.iter().any(|s| s.class == Class::AdvM2);
+    match (data.context, dir) {
+        (lu::CONTEXT_LINK_PQ_UPGRADE, Dir::IToR) if len == sealed_len(lu::ANNOUNCE_LEN) => {
+            Class::Announce
+        }
+        (lu::CONTEXT_LINK_PQ_UPGRADE, Dir::RToI) if len == sealed_len(lu::ANNOUNCE_ACK_LEN) => {
+            Class::Ack
+        }
+        (lu::CONTEXT_LINK_PQ_UPGRADE, Dir::RToI) if len == sealed_len(lu::M4_V1_LEN) => Class::M4,
+        (lu::CONTEXT_LINK_PQ_UPGRADE, _) => Class::Other0x13,
+        (RESOURCE_ADV_CONTEXT, Dir::RToI) => Class::AdvM2,
+        (RESOURCE_ADV_CONTEXT, Dir::IToR) if m2_seen => Class::AdvM3,
+        (RESOURCE_ADV_CONTEXT, Dir::IToR) => Class::AdvM1,
+        (CONTEXT_LINKCLOSE, _) => Class::LinkClose,
+        (context, _) => Class::Link(context),
+    }
+}
+
+/// One frame a node sent, and whether the tap handed it on.
+#[derive(Clone, Debug)]
+struct Seen {
+    dir: Dir,
+    class: Class,
+    /// Its ordinal among the frames of its direction and class, from 0.
+    nth: usize,
+    bytes: Vec<u8>,
+    delivered: bool,
+}
+
+/// A release condition over the log, for a held frame.
+type Until = Box<dyn Fn(&[Seen]) -> bool + Send>;
+
+/// What the tap does to a frame.
+enum Act {
+    Pass,
+    Drop,
+    /// Deliver these bytes instead.
+    Replace(Vec<u8>),
+    /// Deliver when the condition holds (checked after every frame and
+    /// every 20 ms).
+    Hold(Until),
+}
+
+/// The log of a tapped pair.
+#[derive(Clone)]
+struct Tap(Arc<Mutex<Vec<Seen>>>);
+
+impl Tap {
+    fn log(&self) -> Vec<Seen> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// Frames the node sent, whatever the tap did with them.
+    fn sent(&self, dir: Dir, class: Class) -> usize {
+        self.log()
+            .iter()
+            .filter(|s| s.dir == dir && s.class == class)
+            .count()
+    }
+
+    fn delivered(&self, dir: Dir, class: Class) -> usize {
+        self.log()
+            .iter()
+            .filter(|s| s.dir == dir && s.class == class && s.delivered)
+            .count()
+    }
+
+    fn first(&self, dir: Dir, class: Class) -> Option<Seen> {
+        self.log()
+            .into_iter()
+            .find(|s| s.dir == dir && s.class == class)
+    }
+
+    /// Wait until `done` holds over the log.
+    async fn until(&self, what: &str, within: Duration, done: impl Fn(&[Seen]) -> bool) {
+        let started = Instant::now();
+        while !done(&self.log()) {
+            assert!(
+                started.elapsed() < within,
+                "tap: no {what} within {within:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// Hand one frame to a node, and mark it delivered.
+async fn deliver(
+    log: &Mutex<Vec<Seen>>,
+    idx: usize,
+    to: &mpsc::Sender<TransportEvent>,
+    from: TransportAddr,
+    bytes: &[u8],
+) {
+    if let Some(packet) = try_parse_packet(bytes) {
+        let _ = to
+            .send(TransportEvent::Packet {
+                from,
+                packet: Box::new(packet),
+            })
+            .await;
+    }
+    log.lock().unwrap()[idx].delivered = true;
+}
+
+/// I's frames go to R from address `0x0A`, R's to I from `0x0B`; `rule`
+/// decides each frame's fate before it is logged.
+fn join_tapped(
+    i: &mut Node,
+    r: &mut Node,
+    mut rule: impl FnMut(&Seen, &[Seen]) -> Act + Send + 'static,
+) -> Tap {
+    let mut i_out = i.out.take().expect("I's wire is free");
+    let mut r_out = r.out.take().expect("R's wire is free");
+    let (i_in, r_in) = (i.inject.clone(), r.inject.clone());
+    let tap = Tap(Arc::new(Mutex::new(Vec::new())));
+    let log = Arc::clone(&tap.0);
+    tokio::spawn(async move {
+        let mut held: Vec<(usize, Dir, Vec<u8>, Until)> = Vec::new();
+        let mut poll = tokio::time::interval(Duration::from_millis(20));
+        let route = |dir: Dir| match dir {
+            Dir::IToR => (&r_in, addr(0x0A)),
+            Dir::RToI => (&i_in, addr(0x0B)),
+        };
+        loop {
+            let frame = tokio::select! {
+                Some(f) = i_out.recv() => Some((Dir::IToR, f)),
+                Some(f) = r_out.recv() => Some((Dir::RToI, f)),
+                _ = poll.tick() => None,
+            };
+            if let Some((dir, bytes)) = frame {
+                let (idx, act) = {
+                    let mut log = log.lock().unwrap();
+                    let class = classify(dir, &bytes, &log);
+                    let nth = log
+                        .iter()
+                        .filter(|s| s.dir == dir && s.class == class)
+                        .count();
+                    let seen = Seen {
+                        dir,
+                        class,
+                        nth,
+                        bytes: bytes.clone(),
+                        delivered: false,
+                    };
+                    let act = rule(&seen, &log);
+                    log.push(seen);
+                    (log.len() - 1, act)
+                };
+                let (to, from) = route(dir);
+                match act {
+                    Act::Pass => deliver(&log, idx, to, from, &bytes).await,
+                    Act::Drop => {}
+                    Act::Replace(other) => deliver(&log, idx, to, from, &other).await,
+                    Act::Hold(until) => held.push((idx, dir, bytes, until)),
+                }
+            }
+            loop {
+                let ready = {
+                    let log = log.lock().unwrap();
+                    held.iter().position(|h| (h.3)(&log))
+                };
+                let Some(pos) = ready else { break };
+                let (idx, dir, bytes, _) = held.remove(pos);
+                let (to, from) = route(dir);
+                deliver(&log, idx, to, from, &bytes).await;
+            }
+        }
+    });
+    tap
+}
+
+/// Flip the last byte of a frame: the tag of its token, the nonce intact.
+fn corrupt_tag(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    *out.last_mut().expect("a frame") ^= 0x01;
+    out
+}
+
+/// I and R, both with `lxmf.propagation`. I holds R's proved identity; R
+/// holds I's and has it in its peer table, so I's claim verifies.
+struct Pair {
+    i: Node,
+    r: Node,
+    tap: Tap,
+    r_dest: [u8; ADDRESS_LEN],
+    i_prop: [u8; ADDRESS_LEN],
+}
+
+impl Pair {
+    fn start(
+        tweak_i: impl FnOnce(&mut Config),
+        tweak_r: impl FnOnce(&mut Config),
+        rule: impl FnMut(&Seen, &[Seen]) -> Act + Send + 'static,
+    ) -> Self {
+        Self::start_with_row(tweak_i, tweak_r, None, rule)
+    }
+
+    /// `r_row` replaces the proved row of R that I holds.
+    fn start_with_row(
+        tweak_i: impl FnOnce(&mut Config),
+        tweak_r: impl FnOnce(&mut Config),
+        r_row: Option<KnownDest>,
+        rule: impl FnMut(&Seen, &[Seen]) -> Act + Send + 'static,
+    ) -> Self {
+        let i_id = PrivateIdentity::generate();
+        let r_id = PrivateIdentity::generate();
+        let (i_prop, r_dest) = (propagation_of(&i_id), propagation_of(&r_id));
+        let r_row = r_row
+            .map(|row| KnownDest {
+                dest_hash: r_dest,
+                ..row
+            })
+            .unwrap_or_else(|| bound_row(r_dest, &r_id));
+        let i_row = bound_row(i_prop, &i_id);
+        let mut config = Config::default();
+        tweak_i(&mut config);
+        let mut i = Node::start("i", i_id, config, true, move |store| {
+            store.known_dest_upsert(&r_row).unwrap();
+        });
+        let mut config = Config::default();
+        config.propagation.enabled = true;
+        config.propagation.peers = vec![hex::encode(i_prop)];
+        tweak_r(&mut config);
+        let mut r = Node::start("r", r_id, config, true, move |store| {
+            store.known_dest_upsert(&i_row).unwrap();
+        });
+        let tap = join_tapped(&mut i, &mut r, rule);
+        Self {
+            i,
+            r,
+            tap,
+            r_dest,
+            i_prop,
+        }
+    }
+
+    /// I's command: an upgraded Link to R, on the peer leg.
+    async fn open(&self) {
+        self.i
+            .commands
+            .send(NodeCommand::OpenPqLink {
+                dest_hash: self.r_dest,
+                leg: PqLeg::Peer,
+            })
+            .await
+            .expect("I alive");
+    }
+
+    /// Both ends report `Upgraded` on one Link, each naming the other.
+    async fn both_upgraded(&mut self) -> [u8; 16] {
+        let (link_i, peer_at_i) = self.i.upgraded().await;
+        let (link_r, peer_at_r) = self.r.upgraded().await;
+        assert_eq!(link_i, link_r, "one Link");
+        assert_eq!(peer_at_i, self.r_dest, "I proved R's address");
+        assert_eq!(peer_at_r, self.i_prop, "R proved I's address");
+        link_i
+    }
+
+    /// Counters of both ends after everything sent so far was handled.
+    async fn settle(&mut self) -> (MetricsSnapshot, MetricsSnapshot) {
+        self.i.barrier().await;
+        self.r.barrier().await;
+        (self.i.snapshot(), self.r.snapshot())
+    }
+
+    /// R holds no session of the Link: a recorded Link packet of I, fed
+    /// again, is `link_data_dropped_no_session`.
+    async fn r_has_no_session(&mut self, recorded: &[u8]) -> bool {
+        self.r.barrier().await;
+        let before = self.r.snapshot().link_data_dropped_no_session;
+        self.r.feed(addr(0x0A), recorded).await;
+        self.r.barrier().await;
+        self.r.snapshot().link_data_dropped_no_session == before + 1
+    }
+
+    fn stop(&self) {
+        self.i.stop();
+        self.r.stop();
+    }
+}
+
+/// The counters §3.2 item 2 splits a late or foreign `0x13` into, and the
+/// quarantine: N26 wants each of them where it belongs and nowhere else.
+fn stray_counters(m: &MetricsSnapshot) -> [u64; 4] {
+    [
+        m.link_pq_stale_duplicate,
+        m.link_pq_m1_len_conflict,
+        m.link_pq_announce_not_admitted,
+        m.link_pq_quarantine_drops,
+    ]
+}
+
+// ─────────────────────────────── pair arms ──────────────────────────────────
+
+/// Control of N1, N19, N20 and N26: an honest pair upgrades, each end proves
+/// the other, and no stray counter moves. I's `stale_duplicate` is read
+/// before R's first M4 resend (`LINK_PQ_DONE_RESEND_FLOOR` after M4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pair_control_upgrades_both_ends() {
+    let mut p = Pair::start(|_| {}, |_| {}, |_, _| Act::Pass);
+    p.open().await;
+    p.both_upgraded().await;
+    let (mi, mr) = p.settle().await;
+    assert_eq!((mi.link_pq_upgrade_ok, mr.link_pq_upgrade_ok), (1, 1));
+    assert_eq!(mi.link_pq_upgrade_started, 1);
+    assert_eq!(mr.link_pq_upgrade_started, 1);
+    assert_eq!(mi.link_pq_announce_resent, 0, "N19 control");
+    assert_eq!(stray_counters(&mi), [0; 4], "N26 control at I");
+    assert_eq!(stray_counters(&mr), [0; 4], "N26 control at R");
+    assert_eq!(
+        (mr.link_pq_claim_unverifiable, mr.link_pq_claim_bad),
+        (0, 0),
+        "I's claim verified"
+    );
+    assert_eq!(mi.link_pq_unopened_after_switch, 0);
+    assert_eq!(mr.link_pq_unopened_after_switch, 0);
+    p.stop();
+}
+
+/// Document issue, measured: in commit 2 I sends nothing under `base'` after
+/// `Upgraded`, so R resends M4 `LINK_PQ_DONE_RESENDS` times and I counts each
+/// copy as `stale_duplicate`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pair_m4_resends_reach_i_as_stale_duplicates() {
+    let mut p = Pair::start(|_| {}, |_| {}, |_, _| Act::Pass);
+    p.open().await;
+    p.both_upgraded().await;
+    let resends = u64::from(lu::LINK_PQ_DONE_RESENDS);
+    let mi =
+        p.i.metrics_until("every M4 resend", WAIT, |m| {
+            m.link_pq_stale_duplicate >= resends
+        })
+        .await;
+    // One more resend period: nothing beyond the budget.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (mi_after, _) = p.settle().await;
+    assert_eq!(mi.link_pq_stale_duplicate, resends);
+    assert_eq!(mi_after.link_pq_stale_duplicate, resends);
+    assert_eq!(p.tap.sent(Dir::RToI, Class::M4), 1 + resends as usize);
+    p.stop();
+}
+
+/// N1: a stage's messages all lost. I fails with `timeout` at its deadline
+/// and closes the Link; R's session is gone. R's own `LINKCLOSE` is dropped
+/// so that I's reason is its own deadline, whichever end's tick comes first.
+async fn n1_scene(lost: Class, linkcloses: usize) {
+    let mut p = Pair::start(
+        |_| {},
+        |_| {},
+        move |s, _| match s.class {
+            c if c == lost => Act::Drop,
+            Class::LinkClose if s.dir == Dir::RToI => Act::Drop,
+            _ => Act::Pass,
+        },
+    );
+    p.open().await;
+    let (reason, link_id) = p.i.failed(PAST_DEADLINE).await;
+    assert_eq!(reason, LinkPqFailure::Timeout);
+    assert!(link_id.is_some(), "the failure names the Link");
+    p.tap
+        .until("I's LINKCLOSE delivered", WAIT, |log| {
+            log.iter()
+                .filter(|s| s.dir == Dir::IToR && s.class == Class::LinkClose && s.delivered)
+                .count()
+                == linkcloses
+        })
+        .await;
+    let (mi, _) = p.settle().await;
+    assert_eq!(mi.link_pq_failed_timeout, 1);
+    assert_eq!(mi.link_pq_upgrade_ok, 0);
+    let announce = p.tap.first(Dir::IToR, Class::Announce).expect("ANNOUNCE");
+    assert!(
+        p.r_has_no_session(&announce.bytes).await,
+        "R still holds the Link"
+    );
+    assert_eq!(p.tap.sent(Dir::IToR, Class::LinkClose), linkcloses);
+    p.stop();
+}
+
+/// N1 (a): every advertisement of M2 lost; I in `AwaitResp`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n1a_m2_lost_times_out() {
+    n1_scene(Class::AdvM2, 1).await;
+}
+
+/// N1 (b) and N18: every advertisement of M3 lost; I in `AwaitDone` closes
+/// under both keys.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n1b_n18_m3_lost_times_out_and_closes_twice() {
+    n1_scene(Class::AdvM3, 2).await;
+}
+
+/// N1 (c): every M4 lost. R is `Upgraded`, so only the `LINKCLOSE` under
+/// `base'` closes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n1c_m4_lost_times_out_and_closes_upgraded_r() {
+    n1_scene(Class::M4, 2).await;
+}
+
+/// N4: R accepts no version. It admits no `ANNOUNCE` and sends no `ACK`; I
+/// fails with `announce_unacked` and never advertises M1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n4_responder_off_leaves_announce_unacked() {
+    let mut p = Pair::start(
+        |_| {},
+        |r| r.link_pq.accepted_versions = Vec::new(),
+        |_, _| Act::Pass,
+    );
+    p.open().await;
+    let (reason, _) = p.i.failed(PAST_DEADLINE).await;
+    let (mi, mr) = p.settle().await;
+    assert_eq!(reason, LinkPqFailure::AnnounceUnacked);
+    assert_eq!(mi.link_pq_failed_announce_unacked, 1);
+    assert!(mr.link_pq_announce_not_admitted >= 1);
+    assert_eq!(mr.link_pq_upgrade_started, 0);
+    assert_eq!(p.tap.sent(Dir::RToI, Class::Ack), 0);
+    assert_eq!(p.tap.sent(Dir::IToR, Class::AdvM1), 0);
+    p.stop();
+}
+
+/// N19: the first `ANNOUNCE` lost; the resend carries the upgrade.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n19_lost_announce_is_resent() {
+    let mut p = Pair::start(
+        |_| {},
+        |_| {},
+        |s, _| match (s.class, s.nth) {
+            (Class::Announce, 0) => Act::Drop,
+            _ => Act::Pass,
+        },
+    );
+    p.open().await;
+    p.both_upgraded().await;
+    let (mi, _) = p.settle().await;
+    assert!(mi.link_pq_announce_resent >= 1);
+    assert_eq!(mi.link_pq_upgrade_ok, 1);
+    p.stop();
+}
+
+/// N20: M1 leaves only after an `ACK` reached I.
+fn m1_after_first_ack(tap: &Tap) {
+    let log = tap.log();
+    let ack = log
+        .iter()
+        .position(|s| s.class == Class::Ack && s.delivered)
+        .expect("an ACK reached I");
+    let m1 = log
+        .iter()
+        .position(|s| s.class == Class::AdvM1)
+        .expect("M1 advertised");
+    assert!(
+        m1 > ack,
+        "M1 at {m1} before the first delivered ACK at {ack}"
+    );
+}
+
+/// N20 (a): the first `ANNOUNCE` overtaken by I's next packet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n20a_announce_overtaken_still_upgrades() {
+    let mut p = Pair::start(
+        |_| {},
+        |_| {},
+        |s, log| match (s.class, s.nth) {
+            (Class::Announce, 0) => {
+                let idx = log.len();
+                Act::Hold(Box::new(move |log: &[Seen]| {
+                    log.iter()
+                        .skip(idx + 1)
+                        .any(|s| s.dir == Dir::IToR && s.delivered)
+                }))
+            }
+            _ => Act::Pass,
+        },
+    );
+    p.open().await;
+    p.both_upgraded().await;
+    m1_after_first_ack(&p.tap);
+    p.stop();
+}
+
+/// N20 (b): the first `ACK` lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n20b_first_ack_lost_still_upgrades() {
+    let mut p = Pair::start(
+        |_| {},
+        |_| {},
+        |s, _| match (s.class, s.nth) {
+            (Class::Ack, 0) => Act::Drop,
+            _ => Act::Pass,
+        },
+    );
+    p.open().await;
+    p.both_upgraded().await;
+    m1_after_first_ack(&p.tap);
+    p.stop();
+}
+
+/// N23: the first copy of a `0x13` message is corrupted in its tag, the
+/// nonce intact: the receiver records the nonce, the resend is sealed afresh
+/// and passes.
+async fn n23_scene(class: Class) {
+    let mut p = Pair::start(
+        |_| {},
+        |_| {},
+        move |s, _| match (s.class, s.nth) {
+            (c, 0) if c == class => Act::Replace(corrupt_tag(&s.bytes)),
+            _ => Act::Pass,
+        },
+    );
+    p.open().await;
+    p.both_upgraded().await;
+    assert!(p.tap.sent(Dir::IToR, Class::Announce) + p.tap.sent(Dir::RToI, Class::M4) >= 2);
+    p.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n23_corrupt_announce_then_resend_upgrades() {
+    n23_scene(Class::Announce).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n23_corrupt_ack_then_resend_upgrades() {
+    n23_scene(Class::Ack).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n23_corrupt_m4_then_resend_upgrades() {
+    n23_scene(Class::M4).await;
+}
+
+/// N23 control: every `ANNOUNCE` resend replaced by a byte copy of the
+/// first, whose corrupted delivery already recorded the nonce at R — a
+/// replay, dropped before opening. No `ACK`; I fails `announce_unacked`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n23_control_byte_copy_resend_is_a_replay() {
+    let mut p = Pair::start(
+        |_| {},
+        |_| {},
+        |s, log| match (s.class, s.nth) {
+            (Class::Announce, 0) => Act::Replace(corrupt_tag(&s.bytes)),
+            (Class::Announce, _) => {
+                let first = log
+                    .iter()
+                    .find(|f| f.class == Class::Announce)
+                    .expect("the first ANNOUNCE");
+                Act::Replace(first.bytes.clone())
+            }
+            _ => Act::Pass,
+        },
+    );
+    p.open().await;
+    let (reason, _) = p.i.failed(PAST_DEADLINE).await;
+    let (_, mr) = p.settle().await;
+    assert_eq!(reason, LinkPqFailure::AnnounceUnacked);
+    assert!(p.tap.delivered(Dir::IToR, Class::Announce) >= 2);
+    assert_eq!(p.tap.sent(Dir::RToI, Class::Ack), 0);
+    assert_eq!(mr.link_pq_announce_not_admitted, 0, "nothing opened at R");
+    p.stop();
+}
+
+/// N24: I offers only a version it does not know. Refused before any Link:
+/// no `0x13` from I, nothing started at R.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n24_no_common_version_sends_nothing() {
+    let mut p = Pair::start(
+        |i| i.link_pq.accepted_versions = vec![2],
+        |_| {},
+        |_, _| Act::Pass,
+    );
+    p.open().await;
+    let (reason, link_id) = p.i.failed(WAIT).await;
+    let (mi, mr) = p.settle().await;
+    assert_eq!(reason, LinkPqFailure::NoCommonVersion);
+    assert_eq!(link_id, None);
+    assert_eq!(mi.link_pq_failed_no_common_version, 1);
+    assert_eq!(mr.link_pq_upgrade_started, 0);
+    let upgrade_frames = p
+        .tap
+        .log()
+        .iter()
+        .filter(|s| s.dir == Dir::IToR && matches!(s.class, Class::Announce | Class::Other0x13))
+        .count();
+    assert_eq!(upgrade_frames, 0);
+    p.stop();
+}
+
+/// N26 (a): an `ANNOUNCE` resend held until R is in `AwaitFin` is a stale
+/// duplicate there. The first `ACK` is dropped so that I resends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n26a_late_announce_at_await_fin_is_stale() {
+    let mut p = Pair::start(
+        |_| {},
+        |_| {},
+        |s, _| match (s.class, s.nth) {
+            (Class::Ack, 0) => Act::Drop,
+            (Class::Announce, 1) => Act::Hold(Box::new(|log: &[Seen]| {
+                log.iter().any(|s| s.class == Class::AdvM2 && s.delivered)
+            })),
+            _ => Act::Pass,
+        },
+    );
+    p.open().await;
+    p.both_upgraded().await;
+    let (mi, mr) = p.settle().await;
+    assert_eq!(mr.link_pq_stale_duplicate, 1);
+    assert_eq!(mr.link_pq_m1_len_conflict, 0);
+    for m in [&mi, &mr] {
+        assert_eq!(m.link_pq_announce_not_admitted, 0);
+        assert_eq!(m.link_pq_quarantine_drops, 0);
+    }
+    p.stop();
+}
+
+/// N26 (b): two `ACK`s at I; the second is a stale duplicate. Read before
+/// R's first M4 resend, which is one too (see
+/// `pair_m4_resends_reach_i_as_stale_duplicates`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n26b_second_ack_at_i_is_stale() {
+    let mut p = Pair::start(
+        |_| {},
+        |_| {},
+        |s, _| match (s.class, s.nth) {
+            (Class::Ack, 0) => Act::Hold(Box::new(|log: &[Seen]| {
+                log.iter()
+                    .any(|s| s.class == Class::Ack && s.nth == 1 && s.delivered)
+            })),
+            _ => Act::Pass,
+        },
+    );
+    p.open().await;
+    p.both_upgraded().await;
+    let (mi, mr) = p.settle().await;
+    assert_eq!(mi.link_pq_stale_duplicate, 1);
+    assert_eq!(mi.link_pq_m1_len_conflict, 0);
+    for m in [&mi, &mr] {
+        assert_eq!(m.link_pq_announce_not_admitted, 0);
+        assert_eq!(m.link_pq_quarantine_drops, 0);
+    }
+    p.stop();
+}
+
+/// N16 (a): I holds a proved identity on R's address that does not hash to
+/// it. Refused before the LR; the row stays, so a second attempt is refused
+/// the same way (a forgotten row would be `peer_unknown`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n16a_foreign_bound_identity_is_refused_before_the_link() {
+    let stranger = PrivateIdentity::generate();
+    let foreign = bound_row([0u8; ADDRESS_LEN], &stranger);
+    let mut p = Pair::start_with_row(|_| {}, |_| {}, Some(foreign), |_, _| Act::Pass);
+    for _ in 0..2 {
+        p.open().await;
+        let (reason, link_id) = p.i.failed(WAIT).await;
+        assert_eq!(reason, LinkPqFailure::ResponderAddrMismatch);
+        assert_eq!(link_id, None);
+    }
+    let (mi, _) = p.settle().await;
+    assert_eq!(mi.link_pq_failed_responder_addr_mismatch, 2);
+    assert_eq!(mi.link_pq_peer_unknown, 0);
+    assert_eq!(p.tap.sent(Dir::IToR, Class::Announce), 0);
+    p.stop();
+}
+
+// ─────────────────────────────────── N25 ─────────────────────────────────────
+
+/// N25 (revision 4): P is in the PN's peer table, and P takes its own
+/// delivery mailbox over a classical Link with `LINKIDENTIFY`, as any client
+/// does: rule E withholds a stamp exception and nothing else, so the mail is
+/// handed out. Counterfactual 9 (`note_identified` never binds) makes the
+/// sync fail with `NoIdentity`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n25_peer_takes_its_mailbox_classically() {
+    let p = PrivateIdentity::generate();
+    let p_delivery = Destination::single_input(&p.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let alice = PrivateIdentity::generate();
+    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let (x25519, ek) = prekeys_of(&p);
+    let body = min_lxmf::build(&alice, p_delivery, 1_700.0, b"n25 mail");
+    let envelope =
+        min_ratchet::offline_envelope::seal_offline_envelope(&p_delivery, &x25519, &ek, &body)
+            .unwrap();
+
+    let mut config = Config::default();
+    config.propagation.enabled = true;
+    config.propagation.peers = vec![hex::encode(propagation_of(&p))];
+    // The client needs a path to the PN: the PN announces every second.
+    config.announce.self_interval_secs = 1;
+    let p_rows = [bound_row(p_delivery, &p), bound_row(propagation_of(&p), &p)];
+    let stored = envelope.clone();
+    let mut pn = Node::start(
+        "pn",
+        PrivateIdentity::generate(),
+        config,
+        true,
+        move |store| {
+            for row in &p_rows {
+                store.known_dest_upsert(row).unwrap();
+            }
+            use sha2::{Digest, Sha256};
+            let tid = Sha256::digest(&stored)[..16].to_vec();
+            assert!(store
+                .propagation_store(&tid, &p_delivery, &stored, 1000, None)
+                .unwrap());
+        },
+    );
+    let pn_prop = pn.ids.propagation.as_ref().unwrap().hash;
+
+    let mut config = Config::default();
+    config.propagation.node_dest_hex = Some(hex::encode(pn_prop));
+    config.announce.rate_cap_percent = 0.0;
+    let alice_row = bound_row(alice_dest, &alice);
+    let mut client = Node::start("p", p, config, false, move |store| {
+        store.known_dest_upsert(&alice_row).unwrap();
+    });
+    let _router = join_pair(&mut pn, &mut client);
+
+    client
+        .event("the PN's propagation announce", |ev| match ev {
+            NodeEvent::AnnounceReceived {
+                destination_hash, ..
+            } if *destination_hash == pn_prop => Some(()),
+            _ => None,
+        })
+        .await;
+    client
+        .commands
+        .send(NodeCommand::SyncPropagation)
+        .await
+        .unwrap();
+    let got = client
+        .event("the mail", |ev| match ev {
+            NodeEvent::LxmfReceived { content, .. } => Some(content.clone()),
+            NodeEvent::PropagationSyncState {
+                status: PropagationSyncStatus::Failed { reason },
+            } => panic!("sync failed: {reason}"),
+            _ => None,
+        })
+        .await;
+    assert_eq!(got, b"n25 mail");
+    pn.stop();
+    client.stop();
+}
+
+// ───────────────────────── scenes for the scripted ends ─────────────────────
+
+/// A node that answers upgrades on its `lxmf.propagation`.
+fn responder_node(
+    peers: &[[u8; ADDRESS_LEN]],
+    tweak: impl FnOnce(&mut Config),
+    seed: impl FnOnce(&Store),
+) -> Node {
+    let mut config = Config::default();
+    config.propagation.enabled = true;
+    config.propagation.peers = peers.iter().map(hex::encode).collect();
+    tweak(&mut config);
+    Node::start("r", PrivateIdentity::generate(), config, true, seed)
+}
+
+/// R's key as an I that proved R's address holds it (§4.1).
+fn bound_key(node: &Node) -> lu::ResponderKey {
+    lu::ResponderKey::Bound {
+        identity: node.ids.public.clone(),
+        name_hash: node
+            .ids
+            .propagation
+            .as_ref()
+            .expect("the node has lxmf.propagation")
+            .name_hash,
+    }
+}
+
+/// Who the test plays as I, and what it acts for.
+struct Client {
+    me: PrivateIdentity,
+    delivery: Destination,
+    propagation: Destination,
+}
+
+impl Client {
+    fn new() -> Self {
+        Self::of(PrivateIdentity::generate())
+    }
+
+    fn of(me: PrivateIdentity) -> Self {
+        Self {
+            delivery: Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap(),
+            propagation: Destination::single_input(&me.public(), "lxmf", &["propagation"]).unwrap(),
+            me,
+        }
+    }
+}
+
+/// One upgrade attempt of a scripted I, driven as far as R's answer to M1.
+struct Attempt {
+    link: ScriptedLink,
+    resp: lu::InitiatorAwaitResp,
+}
+
+/// What R did with an M1.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    /// It answered: M2 is on its way.
+    Responded,
+    /// It closed the Link.
+    Closed,
+    Nothing,
+}
+
+/// Everything before the budget: the Link, the `ANNOUNCE` and its `ACK`, and
+/// M1 built and ready to go.
+async fn prepare_attempt(
+    node: &Node,
+    frames: &mut Frames,
+    who: &Client,
+    claim: bool,
+    me_at: TransportAddr,
+) -> Attempt {
+    let dest = node.propagation_dest();
+    let mut link = ScriptedLink::initiate(node, frames, dest, me_at).await;
+    let my_dest = if claim {
+        &who.propagation
+    } else {
+        &who.delivery
+    };
+    let (resp, ack) = link
+        .i_announce(node, frames, &who.me, my_dest, claim, bound_key(node), WAIT)
+        .await;
+    assert_eq!(ack, Some(resp.m1_len()), "the ANNOUNCE was admitted");
+    Attempt { link, resp }
+}
+
+/// M1 out (possibly rewritten), and what R answered.
+async fn fire(attempt: &mut Attempt, node: &Node, frames: &mut Frames, m1: &[u8]) -> Answer {
+    attempt.link.i_m1(node, &attempt.resp, m1).await;
+    loop {
+        match attempt
+            .link
+            .pump(node, frames, WAIT, &[RESOURCE_ADV_CONTEXT])
+            .await
+        {
+            Got::Resource(RESOURCE_ADV_CONTEXT, _) | Got::Message(_) => return Answer::Responded,
+            Got::Packet(data) if data.context == CONTEXT_LINKCLOSE => return Answer::Closed,
+            Got::Packet(_) | Got::Resource(..) => continue,
+            Got::Nothing => return Answer::Nothing,
+        }
+    }
+}
+
+/// The rest of a fired attempt: M2, M3, M4.
+async fn finish(
+    attempt: Attempt,
+    node: &Node,
+    frames: &mut Frames,
+    who: &Client,
+) -> Result<(), String> {
+    let Attempt { mut link, resp } = attempt;
+    let m2 = loop {
+        match link.pump(node, frames, WAIT, &[]).await {
+            Got::Message(m2) => break m2,
+            Got::Packet(data) if data.context == CONTEXT_LINKCLOSE => {
+                return Err("LINKCLOSE".into())
+            }
+            Got::Packet(_) | Got::Resource(..) => continue,
+            Got::Nothing => return Err("no M2".into()),
+        }
+    };
+    let base = *link.base.clone();
+    let (done, m3) =
+        lu::initiator_on_m2(resp, &m2, &who.me, &base).map_err(|e| format!("M2 refused: {e}"))?;
+    link.i_m3_m4(node, frames, done, &m3).await
+}
+
+// ───────────────────────────── scripted I arms ──────────────────────────────
+
+/// N5: a classical `LINKIDENTIFY` with a peer's core binds the core and
+/// emits `LinkIdentified` — and nothing of the upgrade happens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n5_classic_identify_is_not_an_upgrade() {
+    let p = Client::new();
+    let p_prop = p.propagation.hash;
+    let p_row = bound_row(p_prop, &p.me);
+    let mut r = responder_node(
+        &[p_prop],
+        |_| {},
+        move |store| {
+            store.known_dest_upsert(&p_row).unwrap();
+        },
+    );
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    let identify =
+        min_node::link_state::build_identify_packet(link.link_id, &link.base, &p.me).unwrap();
+    r.feed(link.me_at, &identify.to_bytes()).await;
+    let bound = r
+        .event("LinkIdentified", |ev| match ev {
+            NodeEvent::LinkIdentified { pubkey64, .. } => Some(*pubkey64),
+            _ => None,
+        })
+        .await;
+    r.barrier().await;
+    assert_eq!(bound, p.me.public_bytes());
+    assert!(
+        !r.drain_events()
+            .iter()
+            .any(|ev| matches!(ev, NodeEvent::LinkPqUpgraded { .. })),
+        "a classical identify is not an upgrade"
+    );
+    assert_eq!(r.snapshot().link_pq_upgrade_ok, 0);
+    r.stop();
+}
+
+/// N5 control: the same identity through the upgrade proves its address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n5_control_upgrade_proves_the_peer() {
+    let p = Client::new();
+    let p_prop = p.propagation.hash;
+    let p_row = bound_row(p_prop, &p.me);
+    let mut r = responder_node(
+        &[p_prop],
+        |_| {},
+        move |store| {
+            store.known_dest_upsert(&p_row).unwrap();
+        },
+    );
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    link.i_upgrade(&r, &mut frames, &p.me, &p.propagation, true, bound_key(&r))
+        .await
+        .expect("the upgrade finishes");
+    let (_, peer) = r.upgraded().await;
+    r.barrier().await;
+    assert_eq!(peer, p_prop, "R proved P's address");
+    assert!(
+        !r.drain_events()
+            .iter()
+            .any(|ev| matches!(ev, NodeEvent::LinkIdentified { .. })),
+        "the upgrade binds without LINKIDENTIFY"
+    );
+    r.stop();
+}
+
+/// N6: payload before the announcement. The `ANNOUNCE` is not admitted, no
+/// `ACK` comes, and the Link goes on serving keepalives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n6_payload_before_announce_is_not_admitted() {
+    let p = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    link.send(&r, min_packet::CONTEXT_NONE, &unstamped_envelope(b"n6"))
+        .await;
+    r.barrier().await;
+    let (_, ack) = link
+        .i_announce(
+            &r,
+            &mut frames,
+            &p.me,
+            &p.delivery,
+            false,
+            bound_key(&r),
+            Duration::from_secs(2),
+        )
+        .await;
+    assert_eq!(ack, None, "no ACK after payload");
+    link.send(
+        &r,
+        min_packet::CONTEXT_KEEPALIVE,
+        &[min_node::link_state::KEEPALIVE_PROBE],
+    )
+    .await;
+    let reply = link
+        .expect(&mut frames, min_packet::CONTEXT_KEEPALIVE)
+        .await;
+    assert_eq!(reply, vec![min_node::link_state::KEEPALIVE_REPLY]);
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_announce_not_admitted, 1);
+    assert_eq!(m.link_pq_upgrade_started, 0);
+    r.stop();
+}
+
+/// N6 control: the announcement first is admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n6_control_announce_first_is_acked() {
+    let p = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    let (resp, ack) = link
+        .i_announce(
+            &r,
+            &mut frames,
+            &p.me,
+            &p.delivery,
+            false,
+            bound_key(&r),
+            WAIT,
+        )
+        .await;
+    assert_eq!(ack, Some(resp.m1_len()));
+    r.barrier().await;
+    assert_eq!(r.snapshot().link_pq_announce_not_admitted, 0);
+    r.stop();
+}
+
+/// One advertisement of the test's own making, under `base_classic`.
+async fn inject_adv(
+    link: &ScriptedLink,
+    node: &Node,
+    scratch: &mut ResourceLinkContext,
+    len: usize,
+) {
+    let (context, payload) = scratch
+        .start_send_upgrade(&vec![0x5Au8; len], &nonce4(), &nonce4())
+        .expect("the scratch transfer starts");
+    node.feed(
+        link.me_at,
+        &DataPacket::new_for_link(link.link_id, payload, context).to_bytes(),
+    )
+    .await;
+}
+
+/// The classes §3.6 I2 keeps out of an upgrading Link, sealed under
+/// `base_classic`: a `LINKIDENTIFY`, four other contexts, a foreign `0x13`
+/// and an advertisement of the wrong length. The eighth class — a second
+/// advertisement — has to follow the admitted one, so it is injected
+/// separately.
+async fn inject_before(
+    link: &ScriptedLink,
+    node: &Node,
+    who: &PrivateIdentity,
+    scratch: &mut ResourceLinkContext,
+) {
+    let base = *link.base.clone();
+    let identify =
+        min_node::link_state::build_identify_packet(link.link_id, &link.base, who).unwrap();
+    node.feed(link.me_at, &identify.to_bytes()).await;
+    for (context, plain) in [
+        (min_packet::CONTEXT_NONE, vec![0x01, 0x02]),
+        (min_packet::REQUEST_CONTEXT, vec![0x03]),
+        (min_packet::CONTEXT_PQ_BUNDLE_REQ, vec![0x04]),
+        (
+            min_node::propagation::PROPAGATION_VERDICT_CONTEXT,
+            vec![0x05],
+        ),
+        (
+            CTX,
+            vec![
+                lu::LINK_PQ_UPGRADE_MAGIC,
+                lu::LINK_PQ_NEGOTIATION_VER,
+                0x09,
+                0x00,
+                0x00,
+            ],
+        ),
+    ] {
+        link.send_under(node, &base, context, &plain).await;
+    }
+    inject_adv(link, node, scratch, 512).await;
+}
+
+/// How many packets `inject_before` plus one second advertisement is.
+const QUARANTINE_INJECTIONS: u64 = 8;
+
+/// N7: every class of §3.6 I2, injected under `base_classic` in `AwaitInit`
+/// and again in `AwaitFin`, is dropped and counted — and the upgrade still
+/// finishes. The control is the other half of the same scene: after the
+/// switch a keepalive under `base'` is answered while the same injection
+/// under `base_classic` is `unopened_after_switch`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n7_quarantine_drops_every_class_and_counts_it() {
+    let p = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    let base = *link.base.clone();
+    let mut scratch = ResourceLinkContext::new(base, link.link_id, link.role);
+    let (resp, ack) = link
+        .i_announce(
+            &r,
+            &mut frames,
+            &p.me,
+            &p.delivery,
+            false,
+            bound_key(&r),
+            WAIT,
+        )
+        .await;
+    assert_eq!(ack, Some(resp.m1_len()));
+
+    // R is in `AwaitInit`.
+    inject_before(&link, &r, &p.me, &mut scratch).await;
+    let m1 = resp.m1().to_vec();
+    link.i_m1(&r, &resp, &m1).await;
+    inject_adv(&link, &r, &mut scratch, usize::from(resp.m1_len())).await;
+    let m2 = loop {
+        match link
+            .pump(&r, &mut frames, WAIT, &[RESOURCE_ADV_CONTEXT])
+            .await
+        {
+            // R is in `AwaitFin`: M2 is on the wire.
+            Got::Resource(RESOURCE_ADV_CONTEXT, _) => {
+                inject_before(&link, &r, &p.me, &mut scratch).await;
+                continue;
+            }
+            Got::Message(m2) => break m2,
+            Got::Packet(data) if data.context == CONTEXT_LINKCLOSE => panic!("Link closed"),
+            Got::Packet(_) | Got::Resource(..) => continue,
+            Got::Nothing => panic!("no M2"),
+        }
+    };
+    let (done, m3) = lu::initiator_on_m2(resp, &m2, &p.me, &base).expect("M2 verifies");
+    let pending_base = *done.pending_base();
+    link.rctx.set_upgrade_gate(Vec::new());
+    link.send_message(&r, &m3).await;
+    inject_adv(&link, &r, &mut scratch, m3.len()).await;
+    let upgraded = loop {
+        match link.pump(&r, &mut frames, WAIT, &[]).await {
+            Got::Packet(data) if data.context == CTX => {
+                let plain = link
+                    .open_with(&pending_base, &data)
+                    .expect("M4 under base'");
+                break matches!(
+                    lu::initiator_on_m4(done, &plain),
+                    Ok(lu::DoneStep::Upgraded(_))
+                );
+            }
+            Got::Packet(data) if data.context == CONTEXT_LINKCLOSE => panic!("Link closed"),
+            Got::Packet(_) | Got::Resource(..) | Got::Message(_) => continue,
+            Got::Nothing => panic!("no M4"),
+        }
+    };
+    assert!(upgraded, "the upgrade finished through the injections");
+    link.switch(&pending_base);
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(
+        m.link_pq_quarantine_drops,
+        2 * QUARANTINE_INJECTIONS,
+        "every injection of both states counted once"
+    );
+    assert_eq!(m.link_pq_upgrade_ok, 1);
+    assert_eq!(m.link_pq_unopened_after_switch, 0);
+    assert!(
+        !r.drain_events()
+            .iter()
+            .any(|ev| matches!(ev, NodeEvent::LinkIdentified { .. })),
+        "the quarantined LINKIDENTIFY bound nothing"
+    );
+
+    // Control: `base'` works, `base_classic` no longer opens anything.
+    link.send(
+        &r,
+        min_packet::CONTEXT_KEEPALIVE,
+        &[min_node::link_state::KEEPALIVE_PROBE],
+    )
+    .await;
+    let reply = link
+        .expect(&mut frames, min_packet::CONTEXT_KEEPALIVE)
+        .await;
+    assert_eq!(reply, vec![min_node::link_state::KEEPALIVE_REPLY]);
+    let mut stale = ResourceLinkContext::new(base, link.link_id, link.role);
+    inject_before(&link, &r, &p.me, &mut stale).await;
+    inject_adv(&link, &r, &mut stale, 512).await;
+    r.barrier().await;
+    let after = r.snapshot();
+    assert_eq!(after.link_pq_unopened_after_switch, QUARANTINE_INJECTIONS);
+    assert_eq!(after.link_pq_quarantine_drops, 2 * QUARANTINE_INJECTIONS);
+    r.stop();
+}
+
+/// N8: a second `ANNOUNCE` under `base'` on an upgraded Link is silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n8_announce_after_the_switch_is_silent() {
+    let p = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    link.i_upgrade(&r, &mut frames, &p.me, &p.delivery, false, bound_key(&r))
+        .await
+        .expect("the upgrade finishes");
+    r.barrier().await;
+    let before = r.snapshot();
+    link.send(
+        &r,
+        CTX,
+        &lu::encode_announce(u16::try_from(lu::M1_LEN).unwrap()),
+    )
+    .await;
+    link.send(
+        &r,
+        min_packet::CONTEXT_KEEPALIVE,
+        &[min_node::link_state::KEEPALIVE_PROBE],
+    )
+    .await;
+    let reply = link
+        .expect(&mut frames, min_packet::CONTEXT_KEEPALIVE)
+        .await;
+    assert_eq!(reply, vec![min_node::link_state::KEEPALIVE_REPLY]);
+    r.barrier().await;
+    let after = r.snapshot();
+    assert_eq!(
+        (
+            after.link_pq_upgrade_started,
+            after.link_pq_announce_not_admitted,
+            after.link_pq_stale_duplicate,
+            after.link_pq_m1_len_conflict,
+            after.link_pq_quarantine_drops,
+            after.link_pq_unopened_after_switch,
+        ),
+        (
+            before.link_pq_upgrade_started,
+            before.link_pq_announce_not_admitted,
+            before.link_pq_stale_duplicate,
+            before.link_pq_m1_len_conflict,
+            before.link_pq_quarantine_drops,
+            before.link_pq_unopened_after_switch,
+        ),
+        "no counter of the 0x13 path moved"
+    );
+    let link_id = link.link_id;
+    let acks = frames.seen(|frame| match try_parse_packet(frame) {
+        Some(IncomingPacket::Data(data))
+            if data.target.as_link() == Some(&link_id)
+                && data.context == CTX
+                && data.encrypted_token.len() == sealed_len(lu::ANNOUNCE_ACK_LEN) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(acks.is_empty(), "R answered an ANNOUNCE after the switch");
+    r.stop();
+}
+
+/// N9: nine anonymous upgrades from one neighbour inside one budget window.
+/// Eight are answered, the ninth is refused with `budget_anon`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n9_anonymous_flood_spends_the_neighbours_budget() {
+    let p = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut attempts = Vec::new();
+    for _ in 0..=quota {
+        attempts.push(prepare_attempt(&r, &mut frames, &p, false, addr(0x21)).await);
+    }
+    let started = Instant::now();
+    let mut answers = Vec::new();
+    for attempt in attempts.iter_mut() {
+        let m1 = attempt.resp.m1().to_vec();
+        answers.push(fire(attempt, &r, &mut frames, &m1).await);
+    }
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    assert_eq!(
+        answers.iter().filter(|a| **a == Answer::Responded).count(),
+        quota
+    );
+    assert_eq!(answers[quota], Answer::Closed);
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_failed_budget_anon, 1);
+    assert_eq!(m.link_pq_failed_budget_peer, 0);
+    r.stop();
+}
+
+/// N9 control: a flood inside the quota is answered whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n9_control_flood_within_the_quota_passes() {
+    let p = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut attempts = Vec::new();
+    for _ in 0..quota {
+        attempts.push(prepare_attempt(&r, &mut frames, &p, false, addr(0x21)).await);
+    }
+    let started = Instant::now();
+    for attempt in attempts.iter_mut() {
+        let m1 = attempt.resp.m1().to_vec();
+        assert_eq!(fire(attempt, &r, &mut frames, &m1).await, Answer::Responded);
+    }
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_failed_budget_anon, 0);
+    assert_eq!(m.link_pq_upgrade_started, quota as u64);
+    r.stop();
+}
+
+/// N10: the switch. R's proof of M3 goes out under `base_classic` before M4;
+/// after the switch a packet under `base_classic` is
+/// `unopened_after_switch`, and a Resource under `base'` is served — which
+/// only a replaced Resource context can do (§5.3 item 2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n10_switch_replaces_key_and_resource_context() {
+    let p = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    link.i_upgrade(&r, &mut frames, &p.me, &p.delivery, false, bound_key(&r))
+        .await
+        .expect("the upgrade finishes");
+    let proof = link
+        .handled
+        .iter()
+        .position(|(context, opened)| *context == min_packet::RESOURCE_PRF_CONTEXT && *opened)
+        .expect("R proved M3");
+    let m4 = link
+        .handled
+        .iter()
+        .position(|(context, _)| *context == CTX)
+        .expect("M4 came");
+    assert!(proof < m4, "the proof of M3 came before M4");
+    let base = *link.base.clone();
+    link.send_under(
+        &r,
+        &base,
+        min_packet::CONTEXT_KEEPALIVE,
+        &[min_node::link_state::KEEPALIVE_PROBE],
+    )
+    .await;
+    r.barrier().await;
+    assert_eq!(r.snapshot().link_pq_unopened_after_switch, 1);
+    // A Resource under `base'`: its proof comes back.
+    let (context, payload) = link
+        .rctx
+        .start_send_upgrade(&unstamped_envelope(b"n10"), &nonce4(), &nonce4())
+        .expect("the transfer starts");
+    r.feed(
+        link.me_at,
+        &DataPacket::new_for_link(link.link_id, payload, context).to_bytes(),
+    )
+    .await;
+    let proved = loop {
+        match link
+            .pump(&r, &mut frames, WAIT, &[min_packet::RESOURCE_PRF_CONTEXT])
+            .await
+        {
+            Got::Resource(context, opened) if context == min_packet::RESOURCE_PRF_CONTEXT => {
+                break opened
+            }
+            Got::Packet(_) | Got::Resource(..) | Got::Message(_) => continue,
+            Got::Nothing => break false,
+        }
+    };
+    assert!(proved, "the Resource under base' was received and proved");
+    r.stop();
+}
+
+/// N11: a `LINKIDENTIFY` before the announcement is payload too — the
+/// `ANNOUNCE` after it is not admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n11_identify_before_announce_is_not_admitted() {
+    let p = Client::new();
+    let c = PrivateIdentity::generate();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    let identify =
+        min_node::link_state::build_identify_packet(link.link_id, &link.base, &c).unwrap();
+    r.feed(link.me_at, &identify.to_bytes()).await;
+    let bound = r
+        .event("LinkIdentified", |ev| match ev {
+            NodeEvent::LinkIdentified { pubkey64, .. } => Some(*pubkey64),
+            _ => None,
+        })
+        .await;
+    assert_eq!(bound, c.public_bytes());
+    let (_, ack) = link
+        .i_announce(
+            &r,
+            &mut frames,
+            &p.me,
+            &p.delivery,
+            false,
+            bound_key(&r),
+            Duration::from_secs(2),
+        )
+        .await;
+    assert_eq!(ack, None, "no ACK after a LINKIDENTIFY");
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_announce_not_admitted, 1);
+    assert_eq!(m.link_pq_upgrade_ok, 0);
+    assert!(
+        !r.drain_events()
+            .iter()
+            .any(|ev| matches!(ev, NodeEvent::LinkPqUpgraded { .. })),
+        "nothing upgraded"
+    );
+    r.stop();
+}
+
+/// An identity whose `lxmf.delivery` address starts with `first`.
+fn delivery_starting_with(first: u8) -> PrivateIdentity {
+    for _ in 0..4096 {
+        let me = PrivateIdentity::generate();
+        let dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        if dest.hash[0] == first {
+            return me;
+        }
+    }
+    panic!("no address starting with {first:#04x} in 4096 draws");
+}
+
+/// N12: an LXMF whose first byte is the upgrade's magic, over a delivery
+/// Link, is delivered. The first byte of the wire is the recipient's
+/// address, so the address is what the scene picks.
+async fn n12_scene(first_byte: u8) {
+    let me = delivery_starting_with(first_byte);
+    let alice = PrivateIdentity::generate();
+    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let alice_row = bound_row(alice_dest, &alice);
+    let mut node = Node::start("r", me, Config::default(), false, move |store| {
+        store.known_dest_upsert(&alice_row).unwrap();
+    });
+    let dest = node.ids.lxmf.hash;
+    assert_eq!(dest[0], first_byte);
+    let mut frames = Frames::of(&mut node);
+    let mut link = ScriptedLink::initiate(&node, &mut frames, dest, addr(0x21)).await;
+    let body = min_lxmf::build(&alice, dest, 1_700.0, b"n12 mail");
+    assert_eq!(body[0], first_byte, "the wire starts with the address");
+    let (context, payload) = link
+        .rctx
+        .start_send_untracked(&body, &nonce4(), &nonce4())
+        .expect("the transfer starts")
+        .expect("not deferred");
+    node.feed(
+        link.me_at,
+        &DataPacket::new_for_link(link.link_id, payload, context).to_bytes(),
+    )
+    .await;
+    let mut got = None;
+    for _ in 0..64 {
+        let idle = matches!(
+            link.pump(&node, &mut frames, Duration::from_millis(200), &[])
+                .await,
+            Got::Nothing
+        );
+        if let Some(content) = node.drain_events().into_iter().find_map(|ev| match ev {
+            NodeEvent::LxmfReceived { content, .. } => Some(content),
+            _ => None,
+        }) {
+            got = Some(content);
+            break;
+        }
+        if idle {
+            break;
+        }
+    }
+    assert_eq!(got.as_deref(), Some(&b"n12 mail"[..]), "the mail arrived");
+    node.barrier().await;
+    assert_eq!(node.snapshot().link_pq_quarantine_drops, 0);
+    node.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n12_lxmf_starting_with_the_magic_is_delivered() {
+    n12_scene(lu::LINK_PQ_UPGRADE_MAGIC).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n12_control_lxmf_starting_with_zero_is_delivered() {
+    n12_scene(0x00).await;
+}
+
+/// A responder that holds P's proved identity and has P in its peer table.
+fn responder_knowing(p: &Client) -> Node {
+    let p_prop = p.propagation.hash;
+    let p_row = bound_row(p_prop, &p.me);
+    responder_node(
+        &[p_prop],
+        |_| {},
+        move |store| {
+            store.known_dest_upsert(&p_row).unwrap();
+        },
+    )
+}
+
+/// Fire a prepared attempt with the M1 it built.
+async fn fire_own(attempt: &mut Attempt, node: &Node, frames: &mut Frames) -> Answer {
+    let m1 = attempt.resp.m1().to_vec();
+    fire(attempt, node, frames, &m1).await
+}
+
+/// N14: the peer's budget is its own. The neighbour's anonymous quota is
+/// spent, a peer with a verifiable claim still upgrades, and the next
+/// anonymous attempt is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n14_peer_budget_is_not_the_anonymous_one() {
+    let p = Client::new();
+    let anon = Client::new();
+    let mut r = responder_knowing(&p);
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut flood = Vec::new();
+    for _ in 0..quota {
+        flood.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    }
+    let mut peer = prepare_attempt(&r, &mut frames, &p, true, addr(0x21)).await;
+    let mut extra = prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await;
+    let started = Instant::now();
+    for attempt in flood.iter_mut() {
+        assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
+    }
+    let peer_answer = fire_own(&mut peer, &r, &mut frames).await;
+    let extra_answer = fire_own(&mut extra, &r, &mut frames).await;
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    assert_eq!(peer_answer, Answer::Responded, "the peer got its own quota");
+    assert_eq!(extra_answer, Answer::Closed);
+    finish(peer, &r, &mut frames, &p)
+        .await
+        .expect("the peer upgrades");
+    let (_, who) = r.upgraded().await;
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(who, p.propagation.hash);
+    assert_eq!(m.link_pq_failed_budget_peer, 0);
+    assert_eq!(m.link_pq_failed_budget_anon, 1);
+    assert_eq!((m.link_pq_claim_unverifiable, m.link_pq_claim_bad), (0, 0));
+    r.stop();
+}
+
+/// N14 control: one shared budget (`separate_peer_budget = false`) spends
+/// the peer's upgrade on the anonymous quota, and it is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n14_control_shared_budget_refuses_the_peer() {
+    let p = Client::new();
+    let anon = Client::new();
+    let p_prop = p.propagation.hash;
+    let p_row = bound_row(p_prop, &p.me);
+    let mut r = responder_node(
+        &[p_prop],
+        |config| config.link_pq.separate_peer_budget = false,
+        move |store| {
+            store.known_dest_upsert(&p_row).unwrap();
+        },
+    );
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut flood = Vec::new();
+    for _ in 0..quota {
+        flood.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    }
+    let mut peer = prepare_attempt(&r, &mut frames, &p, true, addr(0x21)).await;
+    let started = Instant::now();
+    for attempt in flood.iter_mut() {
+        assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
+    }
+    let peer_answer = fire_own(&mut peer, &r, &mut frames).await;
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    assert_eq!(peer_answer, Answer::Closed);
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_failed_budget_anon, 1);
+    assert_eq!(m.link_pq_failed_budget_peer, 0);
+    r.stop();
+}
+
+/// N15: a claim to P's address signed by someone else, against a proved P.
+/// It is `claim_bad`, it is answered all the same (revision 6: the refusal
+/// waits for M3), and it pays the anonymous budget — the eighth attempt of
+/// the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n15_forged_claim_is_bad_and_pays_the_anonymous_budget() {
+    let p = Client::new();
+    let x = Client::new();
+    let anon = Client::new();
+    let mut r = responder_knowing(&p);
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut flood = Vec::new();
+    for _ in 0..quota - 1 {
+        flood.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    }
+    let mut forged = prepare_attempt(&r, &mut frames, &x, true, addr(0x21)).await;
+    let mut extra = prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await;
+    let mut m1 = forged.resp.m1().to_vec();
+    m1[lu::M1_LEN..lu::M1_LEN + ADDRESS_LEN].copy_from_slice(&p.propagation.hash);
+    let started = Instant::now();
+    for attempt in flood.iter_mut() {
+        assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
+    }
+    let forged_answer = fire(&mut forged, &r, &mut frames, &m1).await;
+    let extra_answer = fire_own(&mut extra, &r, &mut frames).await;
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    assert_eq!(forged_answer, Answer::Responded, "M2 came, the Link lives");
+    assert_eq!(extra_answer, Answer::Closed, "the window is spent");
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_claim_bad, 1);
+    assert_eq!(m.link_pq_claim_unverifiable, 0);
+    assert_eq!(m.link_pq_failed_budget_anon, 1);
+    assert_eq!(m.link_pq_failed_budget_peer, 0);
+    r.stop();
+}
+
+/// N15 control: P's own claim is verified, pays the peer budget, and the
+/// whole anonymous quota still fits after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n15_control_true_claim_pays_the_peer_budget() {
+    let p = Client::new();
+    let anon = Client::new();
+    let mut r = responder_knowing(&p);
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut peer = prepare_attempt(&r, &mut frames, &p, true, addr(0x21)).await;
+    let mut flood = Vec::new();
+    for _ in 0..quota {
+        flood.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    }
+    let started = Instant::now();
+    assert_eq!(
+        fire_own(&mut peer, &r, &mut frames).await,
+        Answer::Responded
+    );
+    for attempt in flood.iter_mut() {
+        assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
+    }
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!((m.link_pq_claim_bad, m.link_pq_claim_unverifiable), (0, 0));
+    assert_eq!(m.link_pq_failed_budget_anon, 0);
+    assert_eq!(m.link_pq_failed_budget_peer, 0);
+    r.stop();
+}
+
+/// N26 (c): an `ANNOUNCE` of another `m1_len` in `AwaitInit`, from the
+/// holder of `base_classic`. One counter moves, and no second `ACK` goes
+/// out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n26c_announce_of_another_m1_len_is_a_conflict() {
+    let p = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    let (resp, ack) = link
+        .i_announce(
+            &r,
+            &mut frames,
+            &p.me,
+            &p.delivery,
+            false,
+            bound_key(&r),
+            WAIT,
+        )
+        .await;
+    assert_eq!(ack, Some(resp.m1_len()));
+    link.send(&r, CTX, &lu::encode_announce(resp.m1_len() + 2))
+        .await;
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_m1_len_conflict, 1);
+    assert_eq!(m.link_pq_stale_duplicate, 0);
+    assert_eq!(m.link_pq_announce_not_admitted, 0);
+    assert_eq!(m.link_pq_quarantine_drops, 0);
+    let link_id = link.link_id;
+    let acks = frames.seen(|frame| match try_parse_packet(frame) {
+        Some(IncomingPacket::Data(data))
+            if data.target.as_link() == Some(&link_id)
+                && data.context == CTX
+                && data.encrypted_token.len() == sealed_len(lu::ANNOUNCE_ACK_LEN) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(acks.is_empty(), "the conflicting ANNOUNCE was answered");
+    r.stop();
+}
+
+/// The next hop of the row N21 forges: the upgrade must not lose it.
+const N21_NEXT_HOP: [u8; ADDRESS_LEN] = [0x77; ADDRESS_LEN];
+
+/// A row that names an identity without proving it (core keys only).
+fn core_only_row(dest: [u8; ADDRESS_LEN], who: &PrivateIdentity, hops: u8) -> KnownDest {
+    KnownDest {
+        dest_hash: dest,
+        identity_pub: who.public_bytes().to_vec(),
+        next_hop: Some(N21_NEXT_HOP),
+        hops,
+        last_seen_ms: min_store::now_ms(),
+        prekey: None,
+    }
+}
+
+/// R's config for the N21 scenes: P is a peer.
+fn peer_config(p_prop: [u8; ADDRESS_LEN]) -> Config {
+    let mut config = Config::default();
+    config.propagation.enabled = true;
+    config.propagation.peers = vec![hex::encode(p_prop)];
+    config
+}
+
+/// P upgrades to `r` and R reports it; the counters are R's afterwards.
+async fn upgrade_as_peer(r: &mut Node, frames: &mut Frames, p: &Client) {
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(r, frames, dest, addr(0x21)).await;
+    let key = bound_key(r);
+    link.i_upgrade(r, frames, &p.me, &p.propagation, true, key)
+        .await
+        .expect("the upgrade finishes");
+    let (_, who) = r.upgraded().await;
+    assert_eq!(who, p.propagation.hash, "R proved P's address");
+    r.barrier().await;
+}
+
+/// N21: R holds a forged core-only row on P's address. The claim cannot be
+/// verified against it, the upgrade goes through all the same, and what M3
+/// proved replaces the row — keeping the path the row carried. A second
+/// Link of P is then verifiable, which is where a read from the wrong place
+/// would show.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n21_forged_core_row_is_replaced_by_what_m3_proved() {
+    let p = Client::new();
+    let stranger = PrivateIdentity::generate();
+    let db = common::tmp_db("r");
+    let store = Store::open(&db, None).expect("a store of its own file");
+    store
+        .known_dest_upsert(&core_only_row(p.propagation.hash, &stranger, 3))
+        .unwrap();
+    let mut r = Node::start_with_store(
+        "r",
+        PrivateIdentity::generate(),
+        peer_config(p.propagation.hash),
+        true,
+        store,
+    );
+    let mut frames = Frames::of(&mut r);
+    upgrade_as_peer(&mut r, &mut frames, &p).await;
+    let first = r.snapshot();
+    assert_eq!(first.link_pq_claim_unverifiable, 1);
+    assert_eq!(first.link_pq_claim_bad, 0);
+
+    upgrade_as_peer(&mut r, &mut frames, &p).await;
+    let second = r.snapshot();
+    assert_eq!(
+        second.link_pq_claim_unverifiable, 1,
+        "the second claim was verifiable"
+    );
+    assert_eq!(second.link_pq_claim_bad, 0);
+    assert_eq!(second.link_pq_upgrade_ok, 2);
+
+    r.shutdown().await;
+    let store = Store::open(&db, None).expect("the same file");
+    let row = store
+        .known_dest_get(p.propagation.hash)
+        .unwrap()
+        .expect("P's row");
+    assert_eq!(
+        row.identity_pub,
+        p.me.public_hybrid_bytes(),
+        "the row carries what M3 proved"
+    );
+    assert_eq!(row.next_hop, Some(N21_NEXT_HOP), "the path is kept");
+    assert_eq!(row.hops, 3);
+    common::discard_scene_dirs(&[db]);
+}
+
+/// The path-table probe: `ResolveContact` asks the network for a path
+/// exactly when the table has none. The second command is the marker that
+/// the first was handled — commands are served in order.
+async fn asks_for_a_path(node: &mut Node, frames: &mut Frames, dest: [u8; ADDRESS_LEN]) -> usize {
+    node.commands
+        .send(NodeCommand::ResolveContact { dest_hash: dest })
+        .await
+        .expect("the node is alive");
+    node.commands
+        .send(NodeCommand::OpenPqLink {
+            dest_hash: [0xAB; ADDRESS_LEN],
+            leg: PqLeg::Client,
+        })
+        .await
+        .expect("the node is alive");
+    let (reason, _) = node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::PeerUnknown, "the marker command ran");
+    frames
+        .seen(|frame| match try_parse_packet(frame) {
+            Some(IncomingPacket::PathRequest(request)) if request.target_hash == dest => Some(()),
+            _ => None,
+        })
+        .len()
+}
+
+/// N21, the revision-5 variant: R holds nothing at all for P. After M3 the
+/// identity is kept with no path, so a warm start reads the identity from
+/// disk and still invents no route to P.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n21_variant_peer_without_a_row_is_kept_pathless() {
+    let p = Client::new();
+    let db = common::tmp_db("r");
+    let store = Store::open(&db, None).expect("a store of its own file");
+    let r_id = PrivateIdentity::generate();
+    let r_bytes = r_id.private_bytes();
+    let mut r = Node::start_with_store("r", r_id, peer_config(p.propagation.hash), true, store);
+    let mut frames = Frames::of(&mut r);
+    upgrade_as_peer(&mut r, &mut frames, &p).await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_claim_unverifiable, 1, "nothing to verify against");
+    assert_eq!(m.link_pq_claim_bad, 0);
+    r.shutdown().await;
+
+    let store = Store::open(&db, None).expect("the same file");
+    let row = store
+        .known_dest_get(p.propagation.hash)
+        .unwrap()
+        .expect("P's identity kept");
+    assert_eq!(row.identity_pub, p.me.public_hybrid_bytes());
+    assert_eq!(
+        row.hops,
+        min_node::pq_bundle_session::NO_PATH_HOPS,
+        "the row says it carries no path"
+    );
+    assert_eq!(row.next_hop, None);
+
+    let mut warm = Node::start_with_store(
+        "r",
+        PrivateIdentity::from_private_bytes(&r_bytes),
+        peer_config(p.propagation.hash),
+        true,
+        store,
+    );
+    let mut warm_frames = Frames::of(&mut warm);
+    assert_eq!(
+        asks_for_a_path(&mut warm, &mut warm_frames, p.propagation.hash).await,
+        1,
+        "the warm start seeded a path to P"
+    );
+    upgrade_as_peer(&mut warm, &mut warm_frames, &p).await;
+    let m = warm.snapshot();
+    assert_eq!(
+        m.link_pq_claim_unverifiable, 0,
+        "the identity was read from disk"
+    );
+    assert_eq!(m.link_pq_claim_bad, 0);
+    warm.stop();
+    common::discard_scene_dirs(&[db]);
+}
+
+/// N21 control of the probe: a row with a real path is seeded by the warm
+/// start, and nothing is asked of the network.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n21_control_row_with_a_path_is_warmed_up() {
+    let p = Client::new();
+    let db = common::tmp_db("r");
+    let store = Store::open(&db, None).expect("a store of its own file");
+    let mut row = bound_row(p.propagation.hash, &p.me);
+    row.next_hop = Some(N21_NEXT_HOP);
+    row.hops = 2;
+    store.known_dest_upsert(&row).unwrap();
+    let mut r = Node::start_with_store(
+        "r",
+        PrivateIdentity::generate(),
+        peer_config(p.propagation.hash),
+        true,
+        store,
+    );
+    let mut frames = Frames::of(&mut r);
+    assert_eq!(
+        asks_for_a_path(&mut r, &mut frames, p.propagation.hash).await,
+        0,
+        "the path was in the table"
+    );
+    r.stop();
+    common::discard_scene_dirs(&[db]);
+}
+
+// ───────────────────────────── scripted R arms ──────────────────────────────
+
+/// σ_R: Ed25519 and ML-DSA-65 over the same message, at the end of M2.
+const HYBRID_SIG_LEN: usize = 64 + min_identity::ML_DSA_65_SIG_LEN;
+
+/// A node told to upgrade to a responder the test plays.
+struct NodeAsI {
+    node: Node,
+    frames: Frames,
+    me: PrivateIdentity,
+    lxmf: Destination,
+    propagation: Destination,
+}
+
+/// `bound` — the node holds R's proved identity; otherwise only R's core
+/// keys, and M1 will ask for part A (§4.1).
+fn node_as_i(bound: bool) -> NodeAsI {
+    let me = PrivateIdentity::generate();
+    let lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+    let propagation = Destination::single_input(&me.public(), "lxmf", &["propagation"]).unwrap();
+    let row = if bound {
+        bound_row(propagation.hash, &me)
+    } else {
+        KnownDest {
+            dest_hash: propagation.hash,
+            identity_pub: me.public_bytes().to_vec(),
+            next_hop: None,
+            hops: 1,
+            last_seen_ms: min_store::now_ms(),
+            prekey: None,
+        }
+    };
+    let mut node = Node::start("i", PrivateIdentity::generate(), Config::default(), true, {
+        let row = row.clone();
+        move |store| {
+            store.known_dest_upsert(&row).unwrap();
+        }
+    });
+    let frames = Frames::of(&mut node);
+    NodeAsI {
+        node,
+        frames,
+        me,
+        lxmf,
+        propagation,
+    }
+}
+
+impl NodeAsI {
+    async fn open(&self) {
+        self.node
+            .commands
+            .send(NodeCommand::OpenPqLink {
+                dest_hash: self.propagation.hash,
+                leg: PqLeg::Client,
+            })
+            .await
+            .expect("the node is alive");
+    }
+
+    /// Answer the node's LR and take its `ANNOUNCE`.
+    async fn accept(&mut self) -> (ScriptedLink, u16) {
+        let link = ScriptedLink::respond(
+            &self.node,
+            &mut self.frames,
+            &self.me,
+            &self.lxmf,
+            &self.propagation,
+            addr(0x31),
+        )
+        .await;
+        let data = link
+            .next_of(&mut self.frames, WAIT, CTX)
+            .await
+            .expect("an ANNOUNCE");
+        let plain = link
+            .open_with(&link.key.clone(), &data)
+            .expect("it opens under base_classic");
+        let m1_len = lu::parse_announce(&plain).expect("an ANNOUNCE");
+        (link, m1_len)
+    }
+
+    /// `ACK` out, M1 in.
+    async fn take_m1(&mut self, link: &mut ScriptedLink, echo: u16, m1_len: u16) -> Vec<u8> {
+        link.send(&self.node, CTX, &lu::encode_announce_ack(echo))
+            .await;
+        link.rctx.set_upgrade_gate(vec![usize::from(m1_len)]);
+        loop {
+            match link.pump(&self.node, &mut self.frames, WAIT, &[]).await {
+                Got::Message(m1) => return m1,
+                Got::Packet(data) if data.context == CONTEXT_LINKCLOSE => {
+                    panic!("the Link closed before M1")
+                }
+                Got::Packet(_) | Got::Resource(..) => continue,
+                Got::Nothing => panic!("no M1"),
+            }
+        }
+    }
+
+    /// M2 out, M3 in. The Link's own traffic — `LRRTT`, keepalives — is not
+    /// an answer to M2.
+    async fn exchange_m2(&mut self, link: &mut ScriptedLink, m2: &[u8], m3_len: usize) -> Got {
+        link.rctx.set_upgrade_gate(vec![m3_len]);
+        link.send_message(&self.node, m2).await;
+        loop {
+            match link.pump(&self.node, &mut self.frames, WAIT, &[]).await {
+                Got::Resource(..) => continue,
+                Got::Packet(data)
+                    if matches!(
+                        data.context,
+                        min_packet::LRRTT_CONTEXT | min_packet::CONTEXT_KEEPALIVE
+                    ) =>
+                {
+                    continue
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// The switch and M4 under `base'`.
+    async fn finish_m3(&mut self, link: &mut ScriptedLink, fin: lu::ResponderAwaitFin, m3: &[u8]) {
+        let base = *link.base.clone();
+        let (outcome, m4) = lu::responder_on_m3(fin, m3, &base).expect("M3 verifies");
+        link.switch(&outcome.base);
+        link.send(&self.node, CTX, &m4).await;
+    }
+}
+
+/// R's answer to M1, ready to be mangled.
+fn respond_to(
+    link: &ScriptedLink,
+    m1: &[u8],
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+) -> (lu::ResponderAwaitFin, Vec<u8>) {
+    let parsed = lu::parse_m1(m1).expect("M1 parses");
+    lu::responder_respond(&link.tb, &parsed, lu::LINK_PQ_KNOWN_VERSIONS, me, my_dest)
+        .expect("M2 builds")
+}
+
+/// N2: one byte of σ_R.ed flipped. I refuses M2 and closes the Link before
+/// M3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n2_corrupt_responder_signature_closes_the_link() {
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, mut m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let ed_at = m2.len() - HYBRID_SIG_LEN;
+    m2[ed_at] ^= 0x01;
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    assert!(
+        matches!(&got, Got::Packet(data) if data.context == CONTEXT_LINKCLOSE),
+        "the Link closed before M3: {got:?}"
+    );
+    let (reason, link_id) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::BadResponderSig);
+    assert!(link_id.is_some());
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_failed_bad_responder_sig, 1);
+    peer.node.stop();
+}
+
+/// N3: σ_R.mldsa by a stranger's key over the true transcript, the Ed25519
+/// half intact. Both halves have to verify, so this is refused too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n3_foreign_mldsa_half_is_refused() {
+    use sha2::{Digest, Sha256};
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, mut m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let stranger = PrivateIdentity::generate();
+    let unsigned = m2.len() - HYBRID_SIG_LEN;
+    let mut t1 = Vec::new();
+    t1.extend_from_slice(lu::LABEL);
+    t1.extend_from_slice(link.tb.as_bytes());
+    t1.extend_from_slice(&m1);
+    let context = lu::link_upgrade_context(
+        &link.link_id,
+        min_crypto::suite::SUITE_TAG_XCHACHA_PQ_HYBRID,
+        &t1,
+    );
+    let th2 = Sha256::digest([context.as_slice(), &m2[..unsigned]].concat());
+    let mut signed = [0u8; lu::SIGNED_MESSAGE_LEN];
+    signed[..lu::SIGNED_LABEL_LEN].copy_from_slice(lu::LABEL_RESPONDER);
+    signed[lu::SIGNED_LABEL_LEN..].copy_from_slice(&th2);
+    m2[unsigned + 64..].copy_from_slice(&stranger.mldsa_sign(&signed));
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    assert!(
+        matches!(&got, Got::Packet(data) if data.context == CONTEXT_LINKCLOSE),
+        "the Link closed before M3: {got:?}"
+    );
+    let (reason, _) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::BadResponderSig);
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_failed_bad_responder_sig, 1);
+    peer.node.stop();
+}
+
+/// N2 and N3 control: an honest responder upgrades the node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n2_control_honest_responder_upgrades() {
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    let Got::Message(m3) = got else {
+        panic!("no M3: {got:?}")
+    };
+    peer.finish_m3(&mut link, fin, &m3).await;
+    let (_, who) = peer.node.upgraded().await;
+    assert_eq!(who, peer.propagation.hash, "I proved R's address");
+    peer.node.barrier().await;
+    let m = peer.node.snapshot();
+    assert_eq!(m.link_pq_upgrade_ok, 1);
+    assert_eq!(m.link_pq_failed_bad_responder_sig, 0);
+    peer.node.stop();
+}
+
+/// N16 (b): the responder's part A proves another address. The unverified
+/// card is forgotten — a second attempt has no key of R at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n16b_foreign_part_a_forgets_the_unverified_card() {
+    let mut peer = node_as_i(false);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    assert!(
+        lu::parse_m1(&m1).expect("M1 parses").wants_part_a(),
+        "a core-only card asks for part A"
+    );
+    let (fin, mut m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let stranger = PrivateIdentity::generate();
+    let stranger_dest =
+        Destination::single_input(&stranger.public(), "lxmf", &["propagation"]).unwrap();
+    let part_a = min_ratchet::pq_bundle::PqBundlePartA::build(&stranger, &stranger_dest).to_bytes();
+    let at = m2.len() - HYBRID_SIG_LEN - min_ratchet::pq_bundle::PQ_BUNDLE_PART_A_WIRE_LEN;
+    m2[at..at + min_ratchet::pq_bundle::PQ_BUNDLE_PART_A_WIRE_LEN].copy_from_slice(&part_a);
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    assert!(
+        matches!(&got, Got::Packet(data) if data.context == CONTEXT_LINKCLOSE),
+        "the Link closed before M3: {got:?}"
+    );
+    let (reason, _) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::ResponderAddrMismatch);
+    peer.node.barrier().await;
+    let m = peer.node.snapshot();
+    assert_eq!(m.link_pq_responder_key_inline, 1);
+    assert_eq!(m.link_pq_failed_responder_addr_mismatch, 1);
+
+    peer.open().await;
+    let (reason, link_id) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::PeerUnknown, "the card was forgotten");
+    assert_eq!(link_id, None);
+    peer.node.stop();
+}
+
+/// N16 (b) control: a true part A binds the card, and the next attempt asks
+/// for no part A because the address is proved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n16b_control_true_part_a_binds_the_card() {
+    let mut peer = node_as_i(false);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    let Got::Message(m3) = got else {
+        panic!("no M3: {got:?}")
+    };
+    peer.finish_m3(&mut link, fin, &m3).await;
+    peer.node.upgraded().await;
+
+    peer.open().await;
+    let (mut second, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut second, m1_len, m1_len).await;
+    assert!(
+        !lu::parse_m1(&m1).expect("M1 parses").wants_part_a(),
+        "the card is proved now"
+    );
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_responder_key_inline, 1);
+    peer.node.stop();
+}
+
+/// N17: R refuses the transfer that carried M3 and sends M4 anyway. The
+/// sender's own failure is not the upgrade's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n17_refused_m3_transfer_still_upgrades() {
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    link.drop_prf = true;
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    let Got::Message(m3) = got else {
+        panic!("no M3: {got:?}")
+    };
+    link.refuse_withheld(&peer.node).await;
+    peer.finish_m3(&mut link, fin, &m3).await;
+    let (_, who) = peer.node.upgraded().await;
+    assert_eq!(who, peer.propagation.hash);
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_upgrade_ok, 1);
+    peer.node.stop();
+}
+
+/// N26 (d): an `ACK` echoing another `m1_len`. I fails at once, before M1
+/// is advertised.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n26d_ack_with_a_foreign_echo_fails_at_once() {
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (link, m1_len) = peer.accept().await;
+    link.send(&peer.node, CTX, &lu::encode_announce_ack(m1_len + 2))
+        .await;
+    let (reason, link_id) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::AckMismatch);
+    assert!(link_id.is_some());
+    peer.node.barrier().await;
+    let m = peer.node.snapshot();
+    assert_eq!(m.link_pq_failed_ack_mismatch, 1);
+    assert_eq!(m.link_pq_announce_not_admitted, 0);
+    assert_eq!(m.link_pq_quarantine_drops, 0);
+    let link_id = link.link_id;
+    let advs = peer.frames.seen(|frame| match try_parse_packet(frame) {
+        Some(IncomingPacket::Data(data))
+            if data.target.as_link() == Some(&link_id) && data.context == RESOURCE_ADV_CONTEXT =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(advs.is_empty(), "M1 was advertised after a bad ACK");
+    peer.node.stop();
+}

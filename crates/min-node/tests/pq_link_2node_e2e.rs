@@ -1,22 +1,25 @@
-//! S6-A4c capstone: **два полных `node_loop`'а завершают PQ-Link handshake
-//! end-to-end поверх живого транспорта.**
+//! S6-A4c capstone, flipped by `LINK-PQ-UPGRADE` (§10, Q2): **two full
+//! `node_loop`s, and the pre-auth PQ `LinkRequest` goes unanswered.**
 //!
-//! Зеркало `ble_e2e.rs` (mock-BLE пара = фрагментация + reassembly через
-//! tokio-mpsc, имитирующая GATT-чанк-трубу), но вместо classical LXMF —
-//! pre-Link PQ-handshake (X25519 + ML-KEM-1024, suite-tag 0x02). Доказывает
-//! async-проводку A4c: `NodeCommand::InitiatePqLink` → фрагментация LR →
-//! transport → recv-dispatch `IncomingPacket::PreauthFragment` → PreauthGuard
-//! reassembly → `respond_pq_link` → фрагментация LP → reassembly → finish →
-//! **обе стороны эмитят `LinkEstablished` с идентичным `link_id`**.
+//! The wiring is the one the capstone proved: `NodeCommand::InitiatePqLink` →
+//! LR fragmentation → transport → `IncomingPacket::PreauthFragment` →
+//! PreauthGuard reassembly. The responder side of that handshake is disabled
+//! in the node — it did PQ work for any source before authentication (up to 8
+//! answers a second, ×2.99 amplification) — and Links get PQ from the in-Link
+//! upgrade instead (`plans/link-pq-upgrade.md`).
 //!
-//! Honest-boundary: эмулятор без BLE-радио — реальное радио = A5 (2 физ-
-//! устройства). Здесь «провод» = mpsc; крипто/codec/dispatch — реальные.
+//! The arm counts that the LR reached the disabled responder
+//! (`pq_link_responder_disabled = 1`), so "no LinkEstablished" is read after
+//! the path ran, not instead of it. Turning the responder back on turns the
+//! counter's wait red.
 
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
+use std::sync::Arc;
+
+use min_node::{node_loop, Metrics, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
 use min_transport::{mock_ble_pair, Iface, MultiTransport};
 use tokio::sync::mpsc;
@@ -26,7 +29,7 @@ mod common;
 use common::tmp_db;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn pq_link_handshake_2node_mock_pair() {
+async fn preauth_pq_link_request_is_not_answered() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
@@ -41,6 +44,7 @@ async fn pq_link_handshake_2node_mock_pair() {
     let store_b = Store::open(tmp_db("b"), None).unwrap();
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let metrics_b = Arc::new(Metrics::default());
     let ctx_b = NodeContext {
         clock: Default::default(),
         identity_name: "bob".to_string(),
@@ -50,7 +54,7 @@ async fn pq_link_handshake_2node_mock_pair() {
         store: store_b,
         seconds: 0,
         config: Config::default(),
-        events_tx: Some(min_node::EventSink::test(evb_tx)),
+        events_tx: Some(min_node::EventSink::test(evb_tx).with_metrics(Arc::clone(&metrics_b))),
         shutdown: Some(cancel_b.clone()),
         commands: None,
     };
@@ -91,46 +95,29 @@ async fn pq_link_handshake_2node_mock_pair() {
         .await
         .unwrap();
 
-    // node-B должен установить PQ-Link (responder).
-    let b_link = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            match evb_rx.recv().await {
-                Some(NodeEvent::LinkEstablished { link_id, role }) => break (link_id, role),
-                Some(_) => continue,
-                None => panic!("node-B events закрылся до LinkEstablished"),
-            }
+    // node-B reassembles the LR and refuses it: the count is the proof the
+    // path ran.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while metrics_b.snapshot().pq_link_responder_disabled == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("node-B должен установить PQ-Link (responder)");
+    .expect("the pre-auth LR must reach node-B's disabled responder");
+    assert_eq!(metrics_b.snapshot().pq_link_responder_disabled, 1);
 
-    // node-A должен finish'нуть PQ-Link (initiator) с тем же link_id.
-    let a_link = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            match eva_rx.recv().await {
-                Some(NodeEvent::LinkEstablished { link_id, role }) => break (link_id, role),
-                Some(_) => continue,
-                None => panic!("node-A events закрылся до LinkEstablished"),
-            }
+    // The refusal and any LinkEstablished would come from the same step, so
+    // node-B's lane already holds whatever that step emitted. node-A could
+    // only establish on a LinkProof, and none was sent.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for (name, rx) in [("node-B", &mut evb_rx), ("node-A", &mut eva_rx)] {
+        while let Ok(ev) = rx.try_recv() {
+            assert!(
+                !matches!(ev, NodeEvent::LinkEstablished { .. }),
+                "{name} established a Link from a pre-auth handshake: {ev:?}"
+            );
         }
-    })
-    .await
-    .expect("node-A должен finish'нуть PQ-Link (initiator)");
-
-    assert_eq!(
-        a_link.0, b_link.0,
-        "обе стороны установили PQ-Link с ИДЕНТИЧНЫМ link_id"
-    );
-    assert_eq!(
-        a_link.1,
-        min_node::events::LinkRole::Initiator,
-        "node-A = initiator"
-    );
-    assert_eq!(
-        b_link.1,
-        min_node::events::LinkRole::Responder,
-        "node-B = responder"
-    );
+    }
 
     cancel_a.cancel();
     cancel_b.cancel();

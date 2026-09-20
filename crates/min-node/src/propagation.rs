@@ -423,11 +423,29 @@ impl PropagationGate {
     /// (`PublicIdentity::hash` считает его с ML-DSA). Хеш ядра однозначен
     /// ровно настолько, насколько однозначно доказанное — сам ключ.
     pub fn for_uploader(&self, verified_identity: Option<[u8; 64]>) -> IngestPolicy {
+        self.for_link_uploader(verified_identity, false).0
+    }
+
+    /// [`Self::for_uploader`] with rule E of `LINK-PQ-UPGRADE` (§5.4):
+    /// `classic_peer_core` — the core was bound by a classical `LINKIDENTIFY`
+    /// and is a configured peer's core. Then `allow_unstamped` does not apply:
+    /// a quantum attacker would otherwise pass for the peer. Admission is
+    /// untouched, so the peer's own classical uploads still go in, with a
+    /// stamp. The flag says whether the exception was withheld, which is the
+    /// one reason of `link_identify_peer_core_classic`.
+    pub fn for_link_uploader(
+        &self,
+        verified_identity: Option<[u8; 64]>,
+        classic_peer_core: bool,
+    ) -> (IngestPolicy, bool) {
         let core = core_hash_of(verified_identity);
-        let allowed_unstamped = core.is_some_and(|h| self.allow_unstamped.contains(&h));
-        self.base
-            .with_allowed_uploader(allowed_unstamped)
-            .with_admitted(self.admits(core))
+        let listed = core.is_some_and(|h| self.allow_unstamped.contains(&h));
+        let withheld = listed && classic_peer_core;
+        let policy = self
+            .base
+            .with_allowed_uploader(listed && !withheld)
+            .with_admitted(self.admits(core));
+        (policy, withheld)
     }
 }
 
@@ -1235,6 +1253,62 @@ mod ingest_policy_tests {
             "впущенный оператором грузит без работы"
         );
         assert_eq!(store.propagation_list_for_dest(&dest).unwrap().len(), 1);
+    }
+
+    /// `LINK-PQ-UPGRADE` rule E (§5.4): the listed core bound classically AND
+    /// being a configured peer's core loses the stamp exception — and nothing
+    /// else: it is still admitted. Either condition alone keeps the exception.
+    /// Counterfactual 10 (rule E off) turns the first arm red.
+    #[test]
+    fn rule_e_withholds_only_the_stamp_exception_of_a_classic_peer_core() {
+        let store = Store::open_in_memory().unwrap();
+        let (bob, dest, _ek) = recipient();
+        let envelope = unstamped_envelope(&bob, dest, b"peer as a client");
+
+        let peer = PrivateIdentity::generate();
+        let pubkey64 = peer.public_bytes();
+        let core_hash = min_identity::PublicIdentity::from_bytes(&pubkey64)
+            .unwrap()
+            .hash();
+        let gate = PropagationGate::from_config(&PropagationConfig {
+            allow_unstamped_from: vec![hex::encode(core_hash)],
+            ..enforcing_config()
+        });
+
+        let (policy, withheld) = gate.for_link_uploader(Some(pubkey64), true);
+        assert!(withheld, "listed + classic peer core: withheld");
+        assert_eq!(
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                policy,
+                &mut StampWorkBudget::unlimited()
+            ),
+            IngestOutcome::Rejected(UploadReject::InvalidStamp),
+            "the peer core pays a stamp on a classical Link"
+        );
+
+        let (policy, withheld) = gate.for_link_uploader(Some(pubkey64), false);
+        assert!(!withheld);
+        assert_eq!(
+            ingest_propagation_envelope(
+                &store,
+                &envelope,
+                1000,
+                policy,
+                &mut StampWorkBudget::unlimited()
+            ),
+            IngestOutcome::Stored,
+            "control: not a peer core — the exception holds"
+        );
+
+        let stranger = PrivateIdentity::generate();
+        let (_, withheld) = gate.for_link_uploader(Some(stranger.public_bytes()), true);
+        assert!(
+            !withheld,
+            "not listed: nothing to withhold, nothing counted"
+        );
     }
 
     /// Доказать ключ мало — нужно стоять в списке. Иначе `LINKIDENTIFY` был бы

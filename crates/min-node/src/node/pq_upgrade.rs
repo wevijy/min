@@ -1,0 +1,1363 @@
+//! `LINK-PQ-UPGRADE` (`plans/link-pq-upgrade.md`): the node glue of the
+//! post-quantum upgrade inside an established Link. The checks are
+//! `min_ratchet::link_upgrade`; the engine state (stage crypto, pending
+//! requests, budgets) is [`crate::link_pq`]. This module moves a Link through
+//! the stages of §3.5:
+//!
+//! - I: [`open_pq_link`] (the command) → [`on_link_proof`] → `ACK` → M2 → M4;
+//! - R: `ANNOUNCE` admitted (§3.2 item 2) → M1 → M3;
+//! - both: the quarantine ([`intercept`] for Link packets, the Resource half
+//!   in [`on_resource_outcome`]), the switch (§5.3), resends and deadlines
+//!   ([`on_tick`]), and failure with `LINKCLOSE` (§6.2).
+
+use super::*;
+use crate::link_pq::{
+    admission, budget_of, resend_period, AdmissionFacts, Budget, Flight, LinkPqCounter,
+    LinkPqFailure, PendingPqLink, PqLeg, Stage,
+};
+use crate::link_state::{LinkSecurity, UpgradeStage};
+use min_ratchet::link_upgrade as lu;
+use tracing::error;
+
+const CTX: u8 = lu::CONTEXT_LINK_PQ_UPGRADE;
+
+/// Starts of an upgrade message's Resource. A start fails only on a
+/// resource-hash collision, which fresh randomness resolves (the advice at
+/// `ResourceLinkState::start_send`).
+const UPGRADE_SEND_ATTEMPTS: usize = 3;
+
+/// Where a Link stands in the upgrade, as the registry holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase {
+    /// No session: the normal path counts it.
+    Gone,
+    Classical,
+    Upgrading(UpgradeStage),
+    Upgraded,
+}
+
+impl Phase {
+    pub(super) fn of(state: &NodeLoopState, link_id: &[u8; 16]) -> Self {
+        match state.link_registry.security(link_id) {
+            None => Self::Gone,
+            Some(LinkSecurity::Classical) => Self::Classical,
+            Some(LinkSecurity::Upgrading(stage)) => Self::Upgrading(*stage),
+            Some(LinkSecurity::Upgraded(_)) => Self::Upgraded,
+        }
+    }
+}
+
+fn note(events_tx: &Option<EventSink>, counter: LinkPqCounter) {
+    if let Some(sink) = events_tx.as_ref() {
+        sink.note_link_pq(counter);
+    }
+}
+
+/// A failed or impossible upgrade: its counter, and the event of the side
+/// that learns of it (§9). `dest` is `Some` exactly for this node's own
+/// attempts (I); R's failures carry only the Link.
+pub(super) fn report_failure(
+    events_tx: &Option<EventSink>,
+    dest: Option<[u8; ADDRESS_LEN]>,
+    link_id: Option<[u8; 16]>,
+    reason: LinkPqFailure,
+) {
+    note(events_tx, LinkPqCounter::Failed(reason));
+    info!(
+        dest = ?dest.map(hex::encode),
+        link_id = ?link_id.map(hex::encode),
+        ?reason,
+        "LINK-PQ-UPGRADE: failed"
+    );
+    match (dest, link_id) {
+        (Some(dest_hash), link_id) => emit(
+            events_tx,
+            NodeEvent::LinkPqUpgradeFailed {
+                dest_hash,
+                link_id,
+                reason,
+            },
+        ),
+        (None, Some(link_id)) => emit(
+            events_tx,
+            NodeEvent::LinkPqInboundUpgradeFailed { link_id, reason },
+        ),
+        (None, None) => {}
+    }
+}
+
+// ─────────────────────────────── I: the entry ────────────────────────────────
+
+/// I0: open a Link to `dest_hash` that is upgraded before it carries anything.
+/// Checks that need no Link run first, so a refused attempt sends nothing:
+/// no common version (N24), no key of R (`peer_unknown`, §4.1), a PQ-bound
+/// key whose recomputed address is not `dest_hash` (N16a).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn open_pq_link<T: Transport>(
+    dest_hash: [u8; ADDRESS_LEN],
+    leg: PqLeg,
+    clock: Clock,
+    my_lxmf_dest: &Destination,
+    my_propagation_dest: &Option<Destination>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let refuse = |reason| report_failure(events_tx, Some(dest_hash), None, reason);
+    if state
+        .link_pq
+        .settings
+        .accepted
+        .intersect(lu::LINK_PQ_KNOWN_VERSIONS)
+        == lu::VersionSet::EMPTY
+    {
+        refuse(LinkPqFailure::NoCommonVersion);
+        return;
+    }
+    let (my_dest, claim) = match leg {
+        PqLeg::Peer => match my_propagation_dest {
+            Some(dest) => (dest.clone(), true),
+            None => {
+                error!("LINK-PQ-UPGRADE: the peer leg needs this node's lxmf.propagation");
+                refuse(LinkPqFailure::Codec);
+                return;
+            }
+        },
+        PqLeg::Client => (my_lxmf_dest.clone(), false),
+    };
+    let key =
+        match crate::pq_bundle_session::pq_readiness(&dest_hash, &state.path_table, &state.store) {
+            crate::pq_bundle_session::PqReadiness::Bound(identity) => {
+                let target = Destination::single_input(
+                    &identity,
+                    lu::PROPAGATION_APP_NAME,
+                    &[lu::PROPAGATION_ASPECT],
+                );
+                match target {
+                    Ok(target) if target.hash == dest_hash => lu::ResponderKey::Bound {
+                        identity,
+                        name_hash: target.name_hash,
+                    },
+                    _ => {
+                        refuse(LinkPqFailure::ResponderAddrMismatch);
+                        return;
+                    }
+                }
+            }
+            crate::pq_bundle_session::PqReadiness::NeedsBundle(core) => {
+                lu::ResponderKey::NeedsBundle { core }
+            }
+            crate::pq_bundle_session::PqReadiness::Unknown => {
+                refuse(LinkPqFailure::PeerUnknown);
+                return;
+            }
+        };
+    let core = match &key {
+        lu::ResponderKey::Bound { identity, .. } => identity.to_bytes(),
+        lu::ResponderKey::NeedsBundle { core } => core.to_bytes(),
+    };
+    let built = crate::link_initiator::build_direct_link_request(dest_hash, core);
+    let link_id = built.pending.expected_link_id;
+    transport.broadcast(built.lr.to_bytes()).await;
+    let lp_wait = crate::link_budget::link_proof_wait(
+        RESOURCE_LINK_TTL_BASE,
+        crate::link_budget::hops_to(&dest_hash, Some(&state.path_table), Some(&state.store)),
+    );
+    state.link_pq.pending.insert(
+        link_id,
+        PendingPqLink {
+            link: built.pending,
+            key,
+            my_dest,
+            claim,
+            sent_at: clock.now(),
+            lp_wait,
+        },
+    );
+    info!(
+        dest = %hex::encode(dest_hash),
+        link_id = %hex::encode(link_id),
+        ?leg,
+        "LINK-PQ-UPGRADE: Link requested"
+    );
+}
+
+/// I0 after a verified `LinkProof`: the session is in quarantine from here
+/// (§3.6 I2), M1 is built, `ANNOUNCE` goes out. `LinkEstablished` waits for
+/// `Upgraded` (§9).
+pub(super) async fn on_link_proof<T: Transport>(
+    pending: PendingPqLink,
+    lp: &min_packet::LinkProof,
+    clock: Clock,
+    me: &Arc<PrivateIdentity>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let dest = pending.link.dest_hash;
+    let link_id = pending.link.expected_link_id;
+    let Some(dk) = crate::link_initiator::complete_initiated_link(&pending.link, lp) else {
+        // The gate before this arm verified the proof; nothing to undo.
+        warn!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: LP did not verify");
+        state.link_pq.pending.insert(link_id, pending);
+        return;
+    };
+    let ephemeral = pending.link.ephemeral.public();
+    let mut lr_ed25519 = [0u8; 32];
+    lr_ed25519.copy_from_slice(&ephemeral.to_bytes()[32..]);
+    let tb = lu::Tb::new(
+        &link_id,
+        &dest,
+        &ephemeral.encryption_pub_bytes(),
+        &lr_ed25519,
+        &lp.responder_x25519_pub,
+    );
+    let now = clock.now();
+    let _ = state.link_registry.insert(link_state::LinkSession {
+        link_id,
+        derived_key: Zeroizing::new(dk),
+        role: link_state::LinkRole::Initiator,
+        target_kind: link_state::LinkTargetKind::Delivery,
+        state: link_state::LinkState::Active,
+        activated_at: now,
+        last_inbound: now,
+        last_keepalive_sent: None,
+        verified_identity: None,
+        rtt: None,
+        responder_lp_wire: None,
+        source: None,
+        pq: link_state::LinkPq {
+            security: LinkSecurity::Upgrading(UpgradeStage::AwaitAck),
+            tb: Some(tb.clone()),
+            ..Default::default()
+        },
+    });
+    note_and_send_link_rtt(
+        transport,
+        link_id,
+        now.saturating_duration_since(pending.sent_at).as_secs_f64(),
+        state,
+    )
+    .await;
+    let mut rctx = ResourceLinkContext::new(dk, link_id, link_state::LinkRole::Initiator);
+    // `AwaitAck` expects no advertisement.
+    rctx.set_upgrade_gate(Vec::new());
+    state.resource_links.insert(link_id, rctx);
+
+    let needs_bundle = matches!(pending.key, lu::ResponderKey::NeedsBundle { .. });
+    let supported = state.link_pq.settings.accepted;
+    let (key, my_dest, claim) = (pending.key, pending.my_dest, pending.claim);
+    let me = Arc::clone(me);
+    let started = tokio::task::spawn_blocking(move || {
+        lu::initiator_start(tb, supported, key, &me, &my_dest, claim)
+    })
+    .await;
+    let resp = match started {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(e)) => {
+            finish_failure(
+                link_id,
+                Some(dest),
+                None,
+                LinkPqFailure::of(&e),
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+            return;
+        }
+        Err(e) => {
+            error!(error = %e, "LINK-PQ-UPGRADE: M1 task failed");
+            finish_failure(
+                link_id,
+                Some(dest),
+                None,
+                LinkPqFailure::Codec,
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+            return;
+        }
+    };
+    if needs_bundle {
+        note(events_tx, LinkPqCounter::ResponderKeyInline);
+    }
+    note(events_tx, LinkPqCounter::UpgradeStarted);
+    let m1_len = resp.m1_len();
+    send_0x13(transport, link_id, &lu::encode_announce(m1_len), state).await;
+    let now = clock.now();
+    state.link_pq.flights.insert(
+        link_id,
+        Flight {
+            started: now,
+            m1_len,
+            dest: Some(dest),
+            needs_bundle,
+            neighbour: None,
+            stage: Stage::AwaitAck {
+                resp,
+                last_announce: now,
+            },
+        },
+    );
+}
+
+// ─────────────────────────────── the quarantine ──────────────────────────────
+
+/// A Link packet before any other dispatch. `true` when the upgrade consumed
+/// it; `false` hands it to the normal path.
+///
+/// - `Classical`: only `0x13` is taken — R's admission (§3.2 item 2).
+/// - `Upgrading` (§3.6 I2): keepalive, `LRRTT`, `LINKCLOSE` and the Resource
+///   contexts go on (the Resource half of the quarantine is in the
+///   context); `0x13` is the stage's; anything else is dropped and, if the
+///   Link key opens it, counted.
+/// - `Upgraded`: what `base'` does not open is `unopened_after_switch`
+///   (§5.3 item 4); `0x13` never reaches the normal path.
+pub(super) async fn intercept<T: Transport>(
+    data: &DataPacket,
+    link_id: [u8; 16],
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    my_propagation_dest: &Option<Destination>,
+    state: &mut NodeLoopState,
+) -> bool {
+    match Phase::of(state, &link_id) {
+        Phase::Gone => false,
+        Phase::Classical => {
+            if data.context != CTX {
+                return false;
+            }
+            on_announce(
+                data,
+                link_id,
+                clock,
+                transport,
+                events_tx,
+                my_propagation_dest,
+                state,
+            )
+            .await;
+            true
+        }
+        Phase::Upgrading(stage) => match data.context {
+            min_packet::CONTEXT_KEEPALIVE
+            | min_packet::CONTEXT_LINKCLOSE
+            | min_packet::LRRTT_CONTEXT => false,
+            c if is_resource_context(c) && state.resource_links.contains_key(&link_id) => false,
+            CTX => {
+                on_upgrading_0x13(data, link_id, stage, clock, transport, events_tx, state).await;
+                true
+            }
+            _ => {
+                quarantine(data, link_id, events_tx, state);
+                true
+            }
+        },
+        Phase::Upgraded => {
+            if is_resource_context(data.context) {
+                return false;
+            }
+            on_upgraded_packet(data, link_id, clock, events_tx, state)
+        }
+    }
+}
+
+/// The nonce is recorded before the packet is opened, as on the normal path
+/// (`handle_incoming_link_data`): a byte copy is a replay. A resend is sealed
+/// afresh, so it passes (N23).
+fn fresh_nonce(data: &DataPacket, clock: Clock, state: &mut NodeLoopState) -> bool {
+    let Some(nonce24) = min_crypto::link_nonce_of(&data.encrypted_token) else {
+        return false;
+    };
+    let mut nonce_id = [0u8; 32];
+    nonce_id[..24].copy_from_slice(&nonce24);
+    if state.nonce_tracker.check(nonce_id, clock.unix_ms_i64()) {
+        return true;
+    }
+    debug!("LINK-PQ-UPGRADE: replayed upgrade packet dropped");
+    false
+}
+
+/// The Link's key, our receiving direction and our role.
+fn link_keys(
+    state: &NodeLoopState,
+    link_id: &[u8; 16],
+) -> Option<(Zeroizing<[u8; 64]>, u8, link_state::LinkRole)> {
+    state
+        .link_registry
+        .get(link_id)
+        .map(|s| (Zeroizing::new(*s.derived_key), s.role.rx_dir(), s.role))
+}
+
+fn open(key: &[u8; 64], link_id: &[u8; 16], rx_dir: u8, data: &DataPacket) -> Option<Vec<u8>> {
+    min_crypto::open_link(key, link_id, rx_dir, &data.encrypted_token)
+        .ok()
+        .map(|(_, plain)| plain)
+}
+
+/// §3.6 I2: a packet outside the allow-list of an upgrading Link.
+fn quarantine(
+    data: &DataPacket,
+    link_id: [u8; 16],
+    events_tx: &Option<EventSink>,
+    state: &NodeLoopState,
+) {
+    let Some((key, rx_dir, _)) = link_keys(state, &link_id) else {
+        return;
+    };
+    if open(&key, &link_id, rx_dir, data).is_some() {
+        note(events_tx, LinkPqCounter::QuarantineDrop);
+        debug!(
+            link_id = %hex::encode(link_id),
+            context = data.context,
+            "LINK-PQ-UPGRADE: quarantine drop"
+        );
+    }
+}
+
+/// Is `plain` an M4 (header only, type `0x04`)?
+fn is_m4(plain: &[u8]) -> bool {
+    plain.len() == lu::HEADER_LEN
+        && plain[0] == lu::LINK_PQ_UPGRADE_MAGIC
+        && plain[2] == lu::MSG_UPG_DONE
+}
+
+/// After the switch (§5.3 item 4, §3.2 item 6). `true` consumes the packet.
+fn on_upgraded_packet(
+    data: &DataPacket,
+    link_id: [u8; 16],
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> bool {
+    let Some((key, rx_dir, role)) = link_keys(state, &link_id) else {
+        return false;
+    };
+    if data.context == CTX {
+        if !fresh_nonce(data, clock, state) {
+            return true;
+        }
+        match open(&key, &link_id, rx_dir, data) {
+            None => note(events_tx, LinkPqCounter::UnopenedAfterSwitch),
+            Some(plain) => {
+                state.link_registry.note_inbound(&link_id, clock.now());
+                note_peer_packet(&link_id, state);
+                // I: R's M4 resend that came after the switch. R: silent —
+                // I sends no `0x13` after `Upgraded` (I1).
+                if role == link_state::LinkRole::Initiator && is_m4(&plain) {
+                    note(events_tx, LinkPqCounter::StaleDuplicate);
+                }
+            }
+        }
+        return true;
+    }
+    if open(&key, &link_id, rx_dir, data).is_some() {
+        note_peer_packet(&link_id, state);
+        return false;
+    }
+    note(events_tx, LinkPqCounter::UnopenedAfterSwitch);
+    true
+}
+
+/// R: I's first packet under `base'` ends the M4 resends (§6.2).
+fn note_peer_packet(link_id: &[u8; 16], state: &mut NodeLoopState) {
+    if state
+        .link_pq
+        .flights
+        .get(link_id)
+        .is_some_and(Flight::is_done)
+    {
+        state.link_pq.flights.remove(link_id);
+    }
+}
+
+// ─────────────────────────────── `0x13` packets ──────────────────────────────
+
+/// A `0x13` packet on a classical Link: at R an `ANNOUNCE` to admit or refuse
+/// (§3.2 item 2); at I, whose classical Links do not upgrade, a drop.
+async fn on_announce<T: Transport>(
+    data: &DataPacket,
+    link_id: [u8; 16],
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    my_propagation_dest: &Option<Destination>,
+    state: &mut NodeLoopState,
+) {
+    let Some((key, rx_dir, role)) = link_keys(state, &link_id) else {
+        return;
+    };
+    if !fresh_nonce(data, clock, state) {
+        return;
+    }
+    let Some(plain) = open(&key, &link_id, rx_dir, data) else {
+        debug!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: 0x13 did not open");
+        return;
+    };
+    state.link_registry.note_inbound(&link_id, clock.now());
+    if role == link_state::LinkRole::Initiator {
+        debug!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: 0x13 on a classical Link we opened");
+        return;
+    }
+    let Ok(m1_len) = lu::parse_announce(&plain) else {
+        note(events_tx, LinkPqCounter::AnnounceNotAdmitted);
+        return;
+    };
+    let Some(session) = state.link_registry.get(&link_id) else {
+        return;
+    };
+    let facts = AdmissionFacts {
+        responder: session.role == link_state::LinkRole::Responder,
+        upgrade_destination: session.target_kind == link_state::LinkTargetKind::Propagation
+            && my_propagation_dest.is_some(),
+        enabled: state.link_pq.enabled(),
+        has_tb: session.pq.tb.is_some(),
+        classical: session.pq.security == LinkSecurity::Classical,
+        carried_payload: session.pq.carried_payload,
+        identified: session.verified_identity.is_some(),
+        resources_in_flight: state
+            .resource_links
+            .get(&link_id)
+            .is_some_and(|c| c.incoming_count() > 0 || c.has_outgoing()),
+        m1_len,
+    };
+    let neighbour = session.source;
+    if let Err(why) = admission(&facts) {
+        debug!(link_id = %hex::encode(link_id), ?why, "LINK-PQ-UPGRADE: ANNOUNCE not admitted");
+        note(events_tx, LinkPqCounter::AnnounceNotAdmitted);
+        return;
+    }
+    state
+        .link_registry
+        .set_upgrading(&link_id, UpgradeStage::AwaitInit);
+    state
+        .resource_links
+        .entry(link_id)
+        .or_insert_with(|| ResourceLinkContext::new(*key, link_id, link_state::LinkRole::Responder))
+        .set_upgrade_gate(vec![usize::from(m1_len)]);
+    state.link_pq.flights.insert(
+        link_id,
+        Flight {
+            started: clock.now(),
+            m1_len,
+            dest: None,
+            needs_bundle: false,
+            neighbour,
+            stage: Stage::AwaitInit,
+        },
+    );
+    note(events_tx, LinkPqCounter::UpgradeStarted);
+    send_0x13(transport, link_id, &lu::encode_announce_ack(m1_len), state).await;
+}
+
+/// A `0x13` packet in quarantine: the stage's own message, a late copy of a
+/// passed stage (`stale_duplicate`), another `m1_len` (`m1_len_conflict`), or
+/// neither (`quarantine_drops`) — §3.2 item 2.
+async fn on_upgrading_0x13<T: Transport>(
+    data: &DataPacket,
+    link_id: [u8; 16],
+    stage: UpgradeStage,
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some((key, rx_dir, _)) = link_keys(state, &link_id) else {
+        return;
+    };
+    let Some(m1_len) = state.link_pq.flights.get(&link_id).map(|f| f.m1_len) else {
+        return;
+    };
+    if !fresh_nonce(data, clock, state) {
+        return;
+    }
+    if stage == UpgradeStage::AwaitDone {
+        on_await_done(
+            data, link_id, &key, rx_dir, m1_len, clock, transport, events_tx, state,
+        )
+        .await;
+        return;
+    }
+    let Some(plain) = open(&key, &link_id, rx_dir, data) else {
+        debug!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: 0x13 did not open");
+        return;
+    };
+    state.link_registry.note_inbound(&link_id, clock.now());
+    let passed = |parsed: Result<u16, lu::CodecError>| match parsed {
+        Ok(len) if len == m1_len => LinkPqCounter::StaleDuplicate,
+        Ok(_) => LinkPqCounter::M1LenConflict,
+        Err(_) => LinkPqCounter::QuarantineDrop,
+    };
+    match stage {
+        UpgradeStage::AwaitInit => match lu::parse_announce(&plain) {
+            // A duplicate: ACK again, sealed afresh (§3.2 item 6).
+            Ok(len) if len == m1_len => {
+                send_0x13(transport, link_id, &lu::encode_announce_ack(m1_len), state).await;
+            }
+            Ok(_) => note(events_tx, LinkPqCounter::M1LenConflict),
+            Err(_) => note(events_tx, LinkPqCounter::QuarantineDrop),
+        },
+        UpgradeStage::AwaitFin => note(events_tx, passed(lu::parse_announce(&plain))),
+        UpgradeStage::AwaitResp => note(events_tx, passed(lu::parse_announce_ack(&plain))),
+        UpgradeStage::AwaitAck => match lu::check_announce_ack(&plain, m1_len) {
+            Ok(()) => on_ack(link_id, transport, events_tx, state).await,
+            Err(lu::UpgradeError::AckMismatch { .. }) => {
+                fail(
+                    link_id,
+                    LinkPqFailure::AckMismatch,
+                    transport,
+                    events_tx,
+                    state,
+                )
+                .await;
+            }
+            Err(_) => note(events_tx, LinkPqCounter::QuarantineDrop),
+        },
+        UpgradeStage::AwaitDone => unreachable!("handled above"),
+    }
+}
+
+/// I0 → I1: the `ACK` echoed our `m1_len`; M1 goes out uncompressed.
+async fn on_ack<T: Transport>(
+    link_id: [u8; 16],
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(mut flight) = state.link_pq.flights.remove(&link_id) else {
+        return;
+    };
+    let resp = match std::mem::replace(&mut flight.stage, Stage::AwaitInit) {
+        Stage::AwaitAck { resp, .. } => resp,
+        other => {
+            flight.stage = other;
+            state.link_pq.flights.insert(link_id, flight);
+            return;
+        }
+    };
+    if let Some(rctx) = state.resource_links.get_mut(&link_id) {
+        rctx.set_upgrade_gate(resp.expected_m2_lens());
+    }
+    state
+        .link_registry
+        .set_upgrading(&link_id, UpgradeStage::AwaitResp);
+    let sent = send_upgrade_message(transport, link_id, resp.m1(), state).await;
+    flight.stage = Stage::AwaitResp { resp };
+    state.link_pq.flights.insert(link_id, flight);
+    if !sent {
+        fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
+    }
+}
+
+/// I2: a `0x13` packet in `AwaitDone`. Under the pending `base'` it is M4 or
+/// a rewritten context (§3.2 item 5); under `base_classic` it is a late
+/// `ACK`.
+#[allow(clippy::too_many_arguments)]
+async fn on_await_done<T: Transport>(
+    data: &DataPacket,
+    link_id: [u8; 16],
+    base_classic: &[u8; 64],
+    rx_dir: u8,
+    m1_len: u16,
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(mut flight) = state.link_pq.flights.remove(&link_id) else {
+        return;
+    };
+    let done = match std::mem::replace(&mut flight.stage, Stage::AwaitInit) {
+        Stage::AwaitDone { done } => done,
+        other => {
+            flight.stage = other;
+            state.link_pq.flights.insert(link_id, flight);
+            return;
+        }
+    };
+    let pending_base = Zeroizing::new(*done.pending_base());
+    if let Some(plain) = open(&pending_base, &link_id, rx_dir, data) {
+        state.link_registry.note_inbound(&link_id, clock.now());
+        match lu::initiator_on_m4(done, &plain) {
+            Ok(lu::DoneStep::Upgraded(outcome)) => {
+                let peer = outcome.peer.address;
+                if !switch(link_id, &outcome.base, outcome.peer, state) {
+                    return;
+                }
+                note(events_tx, LinkPqCounter::UpgradeOk);
+                info!(
+                    link_id = %hex::encode(link_id),
+                    peer = %hex::encode(peer),
+                    "LINK-PQ-UPGRADE: Link upgraded (I)"
+                );
+                emit(
+                    events_tx,
+                    NodeEvent::LinkEstablished {
+                        link_id,
+                        role: link_state::LinkRole::Initiator,
+                    },
+                );
+                emit(events_tx, NodeEvent::LinkPqUpgraded { link_id, peer });
+            }
+            Ok(lu::DoneStep::NotM4(done)) => {
+                flight.stage = Stage::AwaitDone { done };
+                state.link_pq.flights.insert(link_id, flight);
+                note(events_tx, LinkPqCounter::QuarantineDrop);
+            }
+            Err(e) => {
+                finish_failure(
+                    link_id,
+                    flight.dest,
+                    Some(pending_base),
+                    LinkPqFailure::of(&e),
+                    transport,
+                    events_tx,
+                    state,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+    flight.stage = Stage::AwaitDone { done };
+    state.link_pq.flights.insert(link_id, flight);
+    let Some(plain) = open(base_classic, &link_id, rx_dir, data) else {
+        debug!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: 0x13 opened under neither key");
+        return;
+    };
+    state.link_registry.note_inbound(&link_id, clock.now());
+    let counter = match lu::parse_announce_ack(&plain) {
+        Ok(len) if len == m1_len => LinkPqCounter::StaleDuplicate,
+        Ok(_) => LinkPqCounter::M1LenConflict,
+        Err(_) => LinkPqCounter::QuarantineDrop,
+    };
+    note(events_tx, counter);
+}
+
+// ─────────────────────────────── Resource messages ───────────────────────────
+
+/// What the Resource context reported about one packet, for the upgrade.
+pub(super) struct ResourceUpgrade {
+    pub(super) opened: bool,
+    pub(super) quarantine_drops: u64,
+    pub(super) message: Option<Vec<u8>>,
+    pub(super) rx_failed: bool,
+}
+
+/// The Resource half: `before` is where the Link stood when the packet came.
+/// M1, M2 and M3 are dispatched by stage; the sends of the context (the PRF
+/// of M3 among them) already went out, so R's switch follows its PRF (§5.3
+/// item 3).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn on_resource_outcome<T: Transport>(
+    link_id: [u8; 16],
+    before: Phase,
+    out: ResourceUpgrade,
+    clock: Clock,
+    me: &Arc<PrivateIdentity>,
+    my_propagation_dest: &Option<Destination>,
+    peer_table: &crate::prop_peer::PeerTable,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let stage = match before {
+        Phase::Upgraded => {
+            if out.opened {
+                note_peer_packet(&link_id, state);
+            } else {
+                note(events_tx, LinkPqCounter::UnopenedAfterSwitch);
+            }
+            return;
+        }
+        Phase::Upgrading(stage) => stage,
+        Phase::Gone | Phase::Classical => return,
+    };
+    if let Some(sink) = events_tx.as_ref() {
+        sink.note_link_pq_n(LinkPqCounter::QuarantineDrop, out.quarantine_drops);
+    }
+    if out.rx_failed {
+        fail(
+            link_id,
+            LinkPqFailure::ResourceRx,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+        return;
+    }
+    let Some(message) = out.message else {
+        return;
+    };
+    let role = state.link_registry.get(&link_id).map(|s| s.role);
+    match (role, stage) {
+        (Some(link_state::LinkRole::Responder), UpgradeStage::AwaitInit) => {
+            on_m1(
+                link_id,
+                message,
+                clock,
+                me,
+                my_propagation_dest,
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        }
+        (Some(link_state::LinkRole::Initiator), UpgradeStage::AwaitResp) => {
+            on_m2(link_id, message, clock, me, transport, events_tx, state).await;
+        }
+        (Some(link_state::LinkRole::Responder), UpgradeStage::AwaitFin) => {
+            on_m3(
+                link_id, message, clock, peer_table, transport, events_tx, state,
+            )
+            .await;
+        }
+        _ => note(events_tx, LinkPqCounter::QuarantineDrop),
+    }
+}
+
+/// R1: the claim decides the budget, then the PQ work (§3.5, §6.4).
+#[allow(clippy::too_many_arguments)]
+async fn on_m1<T: Transport>(
+    link_id: [u8; 16],
+    m1: Vec<u8>,
+    clock: Clock,
+    me: &Arc<PrivateIdentity>,
+    my_propagation_dest: &Option<Destination>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let tb = state
+        .link_registry
+        .get(&link_id)
+        .and_then(|s| s.pq.tb.clone());
+    let neighbour = state.link_pq.flights.get(&link_id).map(|f| f.neighbour);
+    let (Some(tb), Some(neighbour)) = (tb, neighbour) else {
+        return;
+    };
+    let parsed = match lu::parse_m1(&m1) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            debug!(%e, "LINK-PQ-UPGRADE: M1 did not parse");
+            fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
+            return;
+        }
+    };
+    // §6.4 item 1: the proved identity, read where item 6 writes it.
+    let claim = parsed.claim().map(|c| {
+        let proved = crate::pq_bundle_session::bound_identity(
+            &c.addr,
+            &state.path_table,
+            Some(&state.store),
+        );
+        (lu::verify_peer_claim(&tb, c, proved.as_ref()), c.addr)
+    });
+    match claim {
+        Some((lu::ClaimVerdict::Unverifiable, _)) => {
+            note(events_tx, LinkPqCounter::ClaimUnverifiable)
+        }
+        Some((lu::ClaimVerdict::Bad, _)) => note(events_tx, LinkPqCounter::ClaimBad),
+        _ => {}
+    }
+    let budget = budget_of(claim, state.link_pq.settings.separate_peer_budget);
+    if !state.link_pq.take_budget(budget, neighbour, clock.now()) {
+        let reason = match budget {
+            Budget::Anon => LinkPqFailure::BudgetAnon,
+            Budget::Peer(_) => LinkPqFailure::BudgetPeer,
+        };
+        fail(link_id, reason, transport, events_tx, state).await;
+        return;
+    }
+    let Some(my_dest) = my_propagation_dest.clone() else {
+        error!("LINK-PQ-UPGRADE: an admitted upgrade without lxmf.propagation");
+        fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
+        return;
+    };
+    let accepted = state.link_pq.settings.accepted;
+    let me = Arc::clone(me);
+    let responded = tokio::task::spawn_blocking(move || {
+        lu::responder_respond(&tb, &parsed, accepted, &me, &my_dest)
+    })
+    .await;
+    match responded {
+        Ok(Ok((fin, m2))) => {
+            if let Some(rctx) = state.resource_links.get_mut(&link_id) {
+                rctx.set_upgrade_gate(vec![fin.expected_m3_len()]);
+            }
+            state
+                .link_registry
+                .set_upgrading(&link_id, UpgradeStage::AwaitFin);
+            let sent = send_upgrade_message(transport, link_id, &m2, state).await;
+            if let Some(flight) = state.link_pq.flights.get_mut(&link_id) {
+                flight.stage = Stage::AwaitFin { fin: Box::new(fin) };
+            }
+            if !sent {
+                fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
+            }
+        }
+        Ok(Err(e)) => {
+            fail(link_id, LinkPqFailure::of(&e), transport, events_tx, state).await;
+        }
+        Err(e) => {
+            error!(error = %e, "LINK-PQ-UPGRADE: M2 task failed");
+            fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
+        }
+    }
+}
+
+/// I1: check M2, build M3. A core-only key of R is replaced by the identity
+/// M2 proved (I1.7); a part A that does not prove `dest_R` forgets the
+/// unverified card (N16b).
+async fn on_m2<T: Transport>(
+    link_id: [u8; 16],
+    m2: Vec<u8>,
+    clock: Clock,
+    me: &Arc<PrivateIdentity>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(mut flight) = state.link_pq.flights.remove(&link_id) else {
+        return;
+    };
+    let resp = match std::mem::replace(&mut flight.stage, Stage::AwaitInit) {
+        Stage::AwaitResp { resp } => resp,
+        other => {
+            flight.stage = other;
+            state.link_pq.flights.insert(link_id, flight);
+            note(events_tx, LinkPqCounter::QuarantineDrop);
+            return;
+        }
+    };
+    let Some(base_classic) = state
+        .link_registry
+        .derived_key(&link_id)
+        .map(Zeroizing::new)
+    else {
+        return;
+    };
+    let me = Arc::clone(me);
+    let finished =
+        tokio::task::spawn_blocking(move || lu::initiator_on_m2(resp, &m2, &me, &base_classic))
+            .await;
+    let dest = flight.dest;
+    match finished {
+        Ok(Ok((done, m3))) => {
+            if let (true, Some(dest)) = (flight.needs_bundle, dest) {
+                if let Err(e) = crate::pq_bundle_session::bind_proved_identity(
+                    dest,
+                    &done.peer().identity,
+                    &mut state.path_table,
+                    &state.store,
+                    clock.unix_ms_i64(),
+                ) {
+                    warn!(error = %e, "LINK-PQ-UPGRADE: R's identity from M2 not kept");
+                }
+            }
+            if let Some(rctx) = state.resource_links.get_mut(&link_id) {
+                rctx.set_upgrade_gate(Vec::new());
+            }
+            state
+                .link_registry
+                .set_upgrading(&link_id, UpgradeStage::AwaitDone);
+            let sent = send_upgrade_message(transport, link_id, &m3, state).await;
+            flight.stage = Stage::AwaitDone { done };
+            state.link_pq.flights.insert(link_id, flight);
+            if !sent {
+                fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
+            }
+        }
+        Ok(Err(e)) => {
+            if matches!(e, lu::UpgradeError::ResponderAddrMismatch) && flight.needs_bundle {
+                if let Some(dest) = dest {
+                    forget_unverified_card(dest, state);
+                }
+            }
+            finish_failure(
+                link_id,
+                dest,
+                None,
+                LinkPqFailure::of(&e),
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        }
+        Err(e) => {
+            error!(error = %e, "LINK-PQ-UPGRADE: M3 task failed");
+            finish_failure(
+                link_id,
+                dest,
+                None,
+                LinkPqFailure::Codec,
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        }
+    }
+}
+
+/// N16b: the core-only card of `dest` led to an R whose part A does not
+/// prove `dest`. The unverified row and a core-only RAM entry go; a proved
+/// identity stays.
+fn forget_unverified_card(dest: [u8; ADDRESS_LEN], state: &mut NodeLoopState) {
+    if let Err(e) = state.store.known_dest_forget_unverified(dest) {
+        warn!(error = %e, "LINK-PQ-UPGRADE: unverified card not forgotten");
+    }
+    if state
+        .path_table
+        .get(&dest)
+        .is_some_and(|e| !e.public_identity.is_pq_bound())
+    {
+        state.path_table.remove(&dest);
+    }
+}
+
+/// R2: check M3, switch, M4 (§5.3 item 3), keep a claimed peer's identity
+/// (§6.4 item 6).
+async fn on_m3<T: Transport>(
+    link_id: [u8; 16],
+    m3: Vec<u8>,
+    clock: Clock,
+    peer_table: &crate::prop_peer::PeerTable,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(mut flight) = state.link_pq.flights.remove(&link_id) else {
+        return;
+    };
+    let fin = match std::mem::replace(&mut flight.stage, Stage::AwaitInit) {
+        Stage::AwaitFin { fin } => fin,
+        other => {
+            flight.stage = other;
+            state.link_pq.flights.insert(link_id, flight);
+            note(events_tx, LinkPqCounter::QuarantineDrop);
+            return;
+        }
+    };
+    let claim_addr = fin.claim_addr();
+    let version = fin.version();
+    let Some(base_classic) = state
+        .link_registry
+        .derived_key(&link_id)
+        .map(Zeroizing::new)
+    else {
+        return;
+    };
+    let finished =
+        tokio::task::spawn_blocking(move || lu::responder_on_m3(*fin, &m3, &base_classic)).await;
+    match finished {
+        Ok(Ok((outcome, m4))) => {
+            let peer = outcome.peer.address;
+            let identity = outcome.peer.identity.clone();
+            if !switch(link_id, &outcome.base, outcome.peer, state) {
+                return;
+            }
+            send_0x13(transport, link_id, &m4, state).await;
+            flight.stage = Stage::Done {
+                version,
+                resends_left: lu::LINK_PQ_DONE_RESENDS,
+                last_sent: clock.now(),
+            };
+            state.link_pq.flights.insert(link_id, flight);
+            note(events_tx, LinkPqCounter::UpgradeOk);
+            info!(
+                link_id = %hex::encode(link_id),
+                peer = %hex::encode(peer),
+                "LINK-PQ-UPGRADE: Link upgraded (R)"
+            );
+            emit(events_tx, NodeEvent::LinkPqUpgraded { link_id, peer });
+            if claim_addr == Some(peer) && peer_table.contains(&peer) {
+                if let Err(e) = crate::pq_bundle_session::bind_proved_identity(
+                    peer,
+                    &identity,
+                    &mut state.path_table,
+                    &state.store,
+                    clock.unix_ms_i64(),
+                ) {
+                    warn!(error = %e, "LINK-PQ-UPGRADE: the peer's identity not kept");
+                }
+            }
+        }
+        Ok(Err(e)) => {
+            finish_failure(
+                link_id,
+                None,
+                None,
+                LinkPqFailure::of(&e),
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        }
+        Err(e) => {
+            error!(error = %e, "LINK-PQ-UPGRADE: M4 task failed");
+            finish_failure(
+                link_id,
+                None,
+                None,
+                LinkPqFailure::Codec,
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        }
+    }
+}
+
+// ──────────────────────────── switch and failure ─────────────────────────────
+
+/// §5.3 item 2, one step: `base'` into the registry with the proved peer, a
+/// new Resource context under `base'`, and the old context's declared bytes
+/// back to the global budget (item 6). Outgoing transfers of the old context
+/// are not failed: they were the upgrade's own.
+fn switch(
+    link_id: [u8; 16],
+    base: &[u8; 64],
+    peer: lu::VerifiedPeer,
+    state: &mut NodeLoopState,
+) -> bool {
+    let Some(role) = state.link_registry.get(&link_id).map(|s| s.role) else {
+        return false;
+    };
+    if !state.link_registry.upgrade(&link_id, base, peer) {
+        return false;
+    }
+    let mut rctx = ResourceLinkContext::new(*base, link_id, role);
+    rctx.set_rtt(state.link_registry.rtt(&link_id));
+    if let Some(old) = state.resource_links.insert(link_id, rctx) {
+        state.resource_budget.release(old.incoming_declared_bytes());
+    }
+    true
+}
+
+/// Fail the upgrade of `link_id` with its flight's destination and keys.
+async fn fail<T: Transport>(
+    link_id: [u8; 16],
+    reason: LinkPqFailure,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let flight = state.link_pq.flights.remove(&link_id);
+    let dest = flight.as_ref().and_then(|f| f.dest);
+    let pending_base = flight.and_then(|f| match f.stage {
+        Stage::AwaitDone { done } => Some(Zeroizing::new(*done.pending_base())),
+        _ => None,
+    });
+    finish_failure(
+        link_id,
+        dest,
+        pending_base,
+        reason,
+        transport,
+        events_tx,
+        state,
+    )
+    .await;
+}
+
+/// §6.2: report, close the Link and clear its satellites. `LINKCLOSE` goes
+/// under the Link's key, and I in `AwaitDone` also under the pending `base'`
+/// — R may have switched already, and would otherwise hold the Link 725 s.
+async fn finish_failure<T: Transport>(
+    link_id: [u8; 16],
+    dest: Option<[u8; ADDRESS_LEN]>,
+    pending_base: Option<Zeroizing<[u8; 64]>>,
+    reason: LinkPqFailure,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    report_failure(events_tx, dest, Some(link_id), reason);
+    if let Some(session) = state.link_registry.close(&link_id) {
+        let dir = session.role.tx_dir();
+        let keys = std::iter::once(&*session.derived_key).chain(pending_base.as_deref());
+        for key in keys {
+            if let Ok(pkt) = link_state::build_linkclose_packet(link_id, key, dir) {
+                transport.broadcast(pkt.to_bytes()).await;
+            }
+        }
+    }
+    forget_link_satellites(
+        &link_id,
+        &mut state.resource_links,
+        &mut state.resource_budget,
+        &mut state.bundle_served,
+        &mut state.sync_links,
+        &mut state.tracked_uploads,
+        &mut state.ratchet_registry,
+        &mut state.link_pq,
+        &state.store,
+        events_tx,
+        "link pq upgrade failed",
+    );
+}
+
+// ─────────────────────────────── sending ─────────────────────────────────────
+
+/// A `0x13` packet under the Link's current key, sealed afresh every time
+/// (§3.2 item 6).
+async fn send_0x13<T: Transport>(
+    transport: &T,
+    link_id: [u8; 16],
+    plain: &[u8],
+    state: &mut NodeLoopState,
+) {
+    // `&mut`: a shared borrow of the state held across the send would need
+    // it to be `Sync`, and the store is not.
+    let Some(session) = state.link_registry.get(&link_id) else {
+        return;
+    };
+    let sealed = min_crypto::seal_link(
+        &session.derived_key,
+        &link_id,
+        session.role.tx_dir(),
+        0,
+        plain,
+    );
+    let pkt = DataPacket::new_for_link(link_id, sealed, CTX);
+    transport.broadcast(pkt.to_bytes()).await;
+}
+
+/// M1–M3: a Resource without compression (§3.2 item 3).
+async fn send_upgrade_message<T: Transport>(
+    transport: &T,
+    link_id: [u8; 16],
+    message: &[u8],
+    state: &mut NodeLoopState,
+) -> bool {
+    let Some(rctx) = state.resource_links.get_mut(&link_id) else {
+        return false;
+    };
+    for _ in 0..UPGRADE_SEND_ATTEMPTS {
+        match rctx.start_send_upgrade(message, &random4(), &random4()) {
+            Ok((ctx, payload)) => {
+                let pkt = DataPacket::new_for_link(link_id, payload, ctx);
+                transport.broadcast(pkt.to_bytes()).await;
+                return true;
+            }
+            Err(e) => debug!(error = %e, "LINK-PQ-UPGRADE: upgrade message start refused"),
+        }
+    }
+    error!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: upgrade message not sent");
+    false
+}
+
+// ─────────────────────────────── the tick ────────────────────────────────────
+
+/// On `resource_watchdog_tick` (1 s): failed receptions, LRs without LP,
+/// deadlines, `ANNOUNCE` and M4 resends (§6.2). `rx_failed` are the Links
+/// whose context gave up on the expected upgrade message this tick.
+pub(super) async fn on_tick<T: Transport>(
+    rx_failed: Vec<[u8; 16]>,
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    for link_id in rx_failed {
+        if state
+            .link_pq
+            .flights
+            .get(&link_id)
+            .is_some_and(|f| !f.is_done())
+        {
+            fail(
+                link_id,
+                LinkPqFailure::ResourceRx,
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        }
+    }
+    let now = clock.now();
+    let unproved: Vec<[u8; 16]> = state
+        .link_pq
+        .pending
+        .iter()
+        .filter(|(_, p)| now.saturating_duration_since(p.sent_at) >= p.lp_wait)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in unproved {
+        if let Some(p) = state.link_pq.pending.remove(&id) {
+            report_failure(
+                events_tx,
+                Some(p.link.dest_hash),
+                None,
+                LinkPqFailure::Timeout,
+            );
+        }
+    }
+    let links: Vec<[u8; 16]> = state.link_pq.flights.keys().copied().collect();
+    for link_id in links {
+        let Some(flight) = state.link_pq.flights.get(&link_id) else {
+            continue;
+        };
+        if let Some(reason) = flight.expired(now) {
+            fail(link_id, reason, transport, events_tx, state).await;
+            continue;
+        }
+        let rtt = state.link_registry.rtt(&link_id);
+        match flight.stage {
+            Stage::AwaitAck { last_announce, .. }
+                if now.saturating_duration_since(last_announce)
+                    >= resend_period(rtt, lu::LINK_PQ_ANNOUNCE_RESEND_FLOOR) =>
+            {
+                let m1_len = flight.m1_len;
+                send_0x13(transport, link_id, &lu::encode_announce(m1_len), state).await;
+                if let Some(Flight {
+                    stage: Stage::AwaitAck { last_announce, .. },
+                    ..
+                }) = state.link_pq.flights.get_mut(&link_id)
+                {
+                    *last_announce = now;
+                }
+                note(events_tx, LinkPqCounter::AnnounceResent);
+            }
+            Stage::Done {
+                version,
+                resends_left,
+                last_sent,
+            } if now.saturating_duration_since(last_sent)
+                >= resend_period(rtt, lu::LINK_PQ_DONE_RESEND_FLOOR) =>
+            {
+                if resends_left == 0 {
+                    state.link_pq.flights.remove(&link_id);
+                    continue;
+                }
+                send_0x13(transport, link_id, &lu::encode_m4(version), state).await;
+                if let Some(Flight {
+                    stage:
+                        Stage::Done {
+                            resends_left,
+                            last_sent,
+                            ..
+                        },
+                    ..
+                }) = state.link_pq.flights.get_mut(&link_id)
+                {
+                    *resends_left -= 1;
+                    *last_sent = now;
+                }
+            }
+            _ => {}
+        }
+    }
+}

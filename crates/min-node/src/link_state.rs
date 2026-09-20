@@ -126,6 +126,57 @@ pub enum LinkTargetKind {
     Propagation,
 }
 
+/// `LINK-PQ-UPGRADE` §3.6: the stage of an upgrade in flight. The I stages
+/// and the R stages are disjoint; the role of the session tells which side
+/// it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpgradeStage {
+    /// I: `ANNOUNCE` sent, waiting for its `ANNOUNCE_ACK`.
+    AwaitAck,
+    /// R: `ANNOUNCE` admitted, waiting for M1.
+    AwaitInit,
+    /// I: M1 sent, waiting for M2.
+    AwaitResp,
+    /// R: M2 sent, waiting for M3.
+    AwaitFin,
+    /// I: M3 sent, waiting for M4 under the pending `base'`.
+    AwaitDone,
+}
+
+/// `LINK-PQ-UPGRADE` §3.6 `LinkSecurity`. `Failed` of the design is not a
+/// value here: a failed upgrade closes the Link in the same step, so no
+/// session is left to carry it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LinkSecurity {
+    /// The classical handshake only; an upgrade may still start.
+    #[default]
+    Classical,
+    /// In quarantine (§3.6 I2).
+    Upgrading(UpgradeStage),
+    /// The key is `base'`; the peer is proved by both signatures (I4).
+    /// Boxed: the identity is ~2 KB, and every session carries this enum.
+    Upgraded(Box<min_ratchet::link_upgrade::VerifiedPeer>),
+}
+
+/// The upgrade's part of a [`LinkSession`] (§3.6: the state lives in the
+/// session). The heavy per-stage crypto state lives in the node's upgrade
+/// engine, keyed by `link_id`.
+#[derive(Clone, Debug, Default)]
+pub struct LinkPq {
+    pub security: LinkSecurity,
+    /// `TB` of the classical handshake (§3.3). `None` where the session was
+    /// not built by it (pre-auth PQ Link, tests).
+    pub tb: Option<min_ratchet::link_upgrade::Tb>,
+    /// Payload arrived on this Link — any context but keepalive, `LRRTT`,
+    /// `LINKCLOSE` and `0x13`, a `LINKIDENTIFY` included (§3.2 item 2). An
+    /// `ANNOUNCE` is not admitted after it.
+    pub carried_payload: bool,
+    /// Rule E (§5.4): the core bound by a classical `LINKIDENTIFY` equals the
+    /// core of a configured peer. Evaluated when it is bound; while it holds,
+    /// `allow_unstamped` does not apply to uploads on this Link.
+    pub classic_peer_core: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct LinkSession {
     pub link_id: [u8; 16],
@@ -171,6 +222,8 @@ pub struct LinkSession {
     /// даёт одному источнику вытеснять ЧУЖИЕ сессии, пока у него самого
     /// есть что вытеснить в том же ярусе (Unproven/Proven).
     pub source: Option<TransportAddr>,
+    /// `LINK-PQ-UPGRADE`: where this Link stands in the PQ upgrade.
+    pub pq: LinkPq,
 }
 
 /// Действия, которые должен выполнить caller после `tick`.
@@ -400,16 +453,101 @@ impl LinkRegistry {
     }
 
     /// G7: проставить verified identity (pubkey64) после успешного verify
-    /// LINK_IDENTIFY proof'а. Возвращает `true` если сессия найдена.
-    /// Идемпотентно: повторный identify с тем же pubkey64 = no-op; с другим =
-    /// перезапись (caller должен решать, нужно ли логировать смену).
+    /// LINK_IDENTIFY proof'а. Идемпотентно: повторный identify с тем же
+    /// pubkey64 = no-op; с другим = перезапись (caller должен решать, нужно ли
+    /// логировать смену).
+    ///
+    /// Returns whether the core was bound (`LINK-PQ-UPGRADE` §5.4): `false`
+    /// for an unknown Link and for a Link in `Upgrading` or `Upgraded` — a
+    /// classical core never overwrites a PQ-proved one, and the quarantine
+    /// does not let one in mid-upgrade. `LinkIdentified` is emitted from this
+    /// result, so the event means "the core is bound".
     pub fn note_identified(&mut self, link_id: &[u8; 16], pubkey64: [u8; 64]) -> bool {
-        if let Some(s) = self.sessions.get_mut(link_id) {
-            s.verified_identity = Some(pubkey64);
-            true
-        } else {
-            false
+        let Some(s) = self.sessions.get_mut(link_id) else {
+            return false;
+        };
+        if s.pq.security != LinkSecurity::Classical {
+            return false;
         }
+        s.verified_identity = Some(pubkey64);
+        true
+    }
+
+    /// `LINK-PQ-UPGRADE` §3.6 I4: the peer an upgrade proved — `Some` only in
+    /// `Upgraded`. Peer rights are read from here and nowhere else.
+    pub fn verified_peer(
+        &self,
+        link_id: &[u8; 16],
+    ) -> Option<&min_ratchet::link_upgrade::VerifiedPeer> {
+        match &self.sessions.get(link_id)?.pq.security {
+            LinkSecurity::Upgraded(peer) => Some(peer.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// `LINK-PQ-UPGRADE`: the upgrade state of a Link.
+    pub fn security(&self, link_id: &[u8; 16]) -> Option<&LinkSecurity> {
+        self.sessions.get(link_id).map(|s| &s.pq.security)
+    }
+
+    /// `LINK-PQ-UPGRADE` §3.6: the Link is in quarantine at `stage`. Refused on
+    /// an upgraded Link (I1: one upgrade per Link); `false` also for an
+    /// unknown one.
+    pub fn set_upgrading(&mut self, link_id: &[u8; 16], stage: UpgradeStage) -> bool {
+        let Some(s) = self.sessions.get_mut(link_id) else {
+            return false;
+        };
+        if matches!(s.pq.security, LinkSecurity::Upgraded(_)) {
+            return false;
+        }
+        s.pq.security = LinkSecurity::Upgrading(stage);
+        true
+    }
+
+    /// `LINK-PQ-UPGRADE` §5.3 item 2, the registry's half of the switch: the
+    /// key becomes `base'`, `verified_identity` the PQ-proved core (§5.4),
+    /// and the state `Upgraded`. The old key is zeroized as its `Zeroizing`
+    /// is dropped. `false` if the Link is gone or not upgrading.
+    pub fn upgrade(
+        &mut self,
+        link_id: &[u8; 16],
+        base: &[u8; 64],
+        peer: min_ratchet::link_upgrade::VerifiedPeer,
+    ) -> bool {
+        let Some(s) = self.sessions.get_mut(link_id) else {
+            return false;
+        };
+        if !matches!(s.pq.security, LinkSecurity::Upgrading(_)) {
+            return false;
+        }
+        s.derived_key = Zeroizing::new(*base);
+        s.verified_identity = Some(peer.identity.to_bytes());
+        s.pq.classic_peer_core = false;
+        s.pq.security = LinkSecurity::Upgraded(Box::new(peer));
+        true
+    }
+
+    /// `LINK-PQ-UPGRADE` §3.2 item 2: payload arrived on this Link.
+    pub fn note_payload(&mut self, link_id: &[u8; 16]) {
+        if let Some(s) = self.sessions.get_mut(link_id) {
+            s.pq.carried_payload = true;
+        }
+    }
+
+    /// Rule E (§5.4): the classically bound core of this Link is a configured
+    /// peer's core.
+    pub fn note_classic_peer_core(&mut self, link_id: &[u8; 16]) {
+        if let Some(s) = self.sessions.get_mut(link_id) {
+            s.pq.classic_peer_core = true;
+        }
+    }
+
+    /// Rule E (§5.4): whether the stamp exception is withheld on this Link.
+    /// Only a classical binding counts; an upgraded Link's core is PQ-proved.
+    pub fn classic_peer_core(&self, link_id: &[u8; 16]) -> bool {
+        self.sessions.get(link_id).is_some_and(|s| {
+            s.pq.classic_peer_core && !matches!(s.pq.security, LinkSecurity::Upgraded(_))
+        })
     }
 
     /// G7: вытащить verified pubkey64 инициатора по link_id (`None` если не
@@ -739,6 +877,7 @@ mod tests {
             rtt: None,
             responder_lp_wire: None,
             source,
+            pq: Default::default(),
         }
     }
 
@@ -770,6 +909,84 @@ mod tests {
             rtt: None,
             responder_lp_wire: None,
             source: None,
+            pq: Default::default(),
+        }
+    }
+
+    fn upgraded_peer() -> min_ratchet::link_upgrade::VerifiedPeer {
+        let id = min_identity::PrivateIdentity::generate();
+        min_ratchet::link_upgrade::VerifiedPeer {
+            address: [0x5E; min_identity::ADDRESS_LEN],
+            identity: id.public(),
+        }
+    }
+
+    /// `LINK-PQ-UPGRADE` §5.4: a classical `LINKIDENTIFY` binds on a classical
+    /// Link, and is refused in `Upgrading` and `Upgraded` — the refusal leaves
+    /// `verified_identity` as it was. Counterfactual 9 (binding in `Upgraded`)
+    /// turns the last two arms red.
+    #[test]
+    fn note_identified_binds_only_on_a_classical_link() {
+        let t0 = Instant::now();
+        let core = [0x77; 64];
+        let mut reg = LinkRegistry::new();
+        let link_id = [0xAB; 16];
+
+        let _ = reg.insert(make_session(LinkRole::Responder, t0));
+        assert!(reg.note_identified(&link_id, core), "classical: bound");
+        assert_eq!(reg.verified_identity(&link_id), Some(core));
+
+        for security in [
+            LinkSecurity::Upgrading(UpgradeStage::AwaitInit),
+            LinkSecurity::Upgraded(Box::new(upgraded_peer())),
+        ] {
+            let mut session = make_session(LinkRole::Responder, t0);
+            session.verified_identity = Some([0x11; 64]);
+            session.pq.security = security.clone();
+            let _ = reg.insert(session);
+            assert!(
+                !reg.note_identified(&link_id, core),
+                "{security:?}: refused"
+            );
+            assert_eq!(
+                reg.verified_identity(&link_id),
+                Some([0x11; 64]),
+                "{security:?}: the bound core is untouched"
+            );
+        }
+        assert!(!reg.note_identified(&[0xEE; 16], core), "unknown Link");
+    }
+
+    /// §3.6 I4: `verified_peer` is `Some` only in `Upgraded`; rule E reads a
+    /// classical binding only.
+    #[test]
+    fn verified_peer_and_rule_e_follow_the_link_security() {
+        let t0 = Instant::now();
+        let link_id = [0xAB; 16];
+        let peer = upgraded_peer();
+        for (security, want_peer) in [
+            (LinkSecurity::Classical, None),
+            (LinkSecurity::Upgrading(UpgradeStage::AwaitFin), None),
+            (
+                LinkSecurity::Upgraded(Box::new(peer.clone())),
+                Some(peer.clone()),
+            ),
+        ] {
+            let mut reg = LinkRegistry::new();
+            let mut session = make_session(LinkRole::Responder, t0);
+            session.pq.security = security.clone();
+            let _ = reg.insert(session);
+            reg.note_classic_peer_core(&link_id);
+            assert_eq!(
+                reg.verified_peer(&link_id).cloned(),
+                want_peer,
+                "{security:?}"
+            );
+            assert_eq!(
+                reg.classic_peer_core(&link_id),
+                want_peer.is_none(),
+                "{security:?}: rule E applies to a classical binding only"
+            );
         }
     }
 

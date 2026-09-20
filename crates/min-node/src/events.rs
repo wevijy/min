@@ -121,6 +121,27 @@ pub enum NodeEvent {
         /// `Identity.get_public_key()`).
         pubkey64: [u8; 64],
     },
+    /// `LINK-PQ-UPGRADE` (§9): the Link's key is now `base'`, and `peer` —
+    /// `dest_R` at I, the initiator's address at R — is proved by Ed25519 and
+    /// ML-DSA-65 over the transcript.
+    LinkPqUpgraded {
+        link_id: [u8; 16],
+        peer: [u8; ADDRESS_LEN],
+    },
+    /// `LINK-PQ-UPGRADE` (§9): an upgrade this node started failed, and the
+    /// Link, if there was one, is closed. `link_id` is `None` when the attempt
+    /// ended before a Link (`PeerUnknown`, no `LinkProof`).
+    LinkPqUpgradeFailed {
+        dest_hash: [u8; ADDRESS_LEN],
+        link_id: Option<[u8; 16]>,
+        reason: crate::link_pq::LinkPqFailure,
+    },
+    /// `LINK-PQ-UPGRADE` (§9): an upgrade a peer started on a Link to us
+    /// failed, and the Link is closed.
+    LinkPqInboundUpgradeFailed {
+        link_id: [u8; 16],
+        reason: crate::link_pq::LinkPqFailure,
+    },
     /// A-S4c2: PQXDH→MLS secure session с пиром установлен (1:1). UI рисует
     /// shield-индикатор (A-S4d). `dest_hash` = LXMF dest пира. `role`
     /// Initiator/Responder — кто кому отправил BUNDLE_REQUEST.
@@ -716,7 +737,12 @@ pub enum NodeCommand {
     /// нужен для verify Ed25519 LinkProof-подписи. Hard-cutover suite-tag `0x02`.
     /// `responder_mldsa_pub` (S8c-6) = bound ML-DSA-65 pub пира (1952B), вшитый
     /// в его dest_hash через S8c; `Some(_)` ⇒ инициатор verify'ит ML-DSA подпись
-    /// LP против него (anti-PQ-театр). На успехе обе стороны эмитят `LinkEstablished`.
+    /// LP против него (anti-PQ-театр).
+    ///
+    /// **`LINK-PQ-UPGRADE` §10 (Q2):** the responder side of this handshake is
+    /// disabled in the node (`PqDispatch::ResponderDisabled`, counted as
+    /// `pq_link_responder_disabled`), so the command no longer establishes a
+    /// Link; the code is kept for tests until its removal.
     ///
     /// **`PKT-F4` (решение 2026-07-31): production-вызовов у этой команды нет
     /// и не планируется в v1.** Единственный отправитель — `tests/
@@ -731,6 +757,16 @@ pub enum NodeCommand {
         dest_hash: [u8; ADDRESS_LEN],
         responder_pub64: [u8; 64],
         responder_mldsa_pub: Option<Box<[u8; min_identity::ML_DSA_65_PUB_LEN]>>,
+    },
+    /// `LINK-PQ-UPGRADE` §9: raise a classical Link to the `lxmf.propagation`
+    /// destination `dest_hash` and upgrade it in place. The outcome is
+    /// `LinkPqUpgraded` (with `LinkEstablished`) or `LinkPqUpgradeFailed`;
+    /// what the Link then carries is the caller's (commit 3). `leg` names the
+    /// destination this node acts for, and with it whether M1 carries a peer
+    /// claim.
+    OpenPqLink {
+        dest_hash: [u8; ADDRESS_LEN],
+        leg: crate::link_pq::PqLeg,
     },
     /// ANNOUNCE-A3b: подтянуть PQ-бандл пира — поднять классический Link к
     /// `dest_hash`, запросить бандл и, если он сойдётся с адресом, привязать

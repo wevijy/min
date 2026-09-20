@@ -2113,6 +2113,12 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::PqBundleBound { .. }
         | CoreEvent::PqPrekeyBound { .. }
         | CoreEvent::PqBundleFailed { .. } => return None,
+        // `LINK-PQ-UPGRADE`: the upgrade of a Link is the protocol's business
+        // in the first slice; its caller is inside `node_loop`, and the numbers
+        // are counters of the metrics snapshot.
+        CoreEvent::LinkPqUpgraded { .. }
+        | CoreEvent::LinkPqUpgradeFailed { .. }
+        | CoreEvent::LinkPqInboundUpgradeFailed { .. } => return None,
         CoreEvent::AnnounceReceived {
             destination_hash,
             identity_hash,

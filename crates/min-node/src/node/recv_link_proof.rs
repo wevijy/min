@@ -28,6 +28,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         &state.pending_delivery_links,
         &state.pending_sync_links,
         &state.bundle_pulls,
+        &state.link_pq.pending,
     ) {
         if let Some(sink) = events_tx.as_ref() {
             sink.note_link_proof_verify_rejected();
@@ -35,6 +36,11 @@ pub(super) async fn on_link_proof<T: Transport>(
         tracing::debug!(?from,
                                     link_id = %hex::encode(lp.link_id),
                                     "LP не сошёлся с pending-записью — игнор, запись сохранена");
+    // `LINK-PQ-UPGRADE`: a Link opened to be upgraded; it is in quarantine
+    // from its LP (§3.6 I2).
+    } else if let Some(pending) = state.link_pq.pending.remove(&lp.link_id) {
+        super::pq_upgrade::on_link_proof(pending, &lp, clock, me, transport, events_tx, state)
+            .await;
     // A-S4c2: ratchet-Link LP — отдельная map от
     // state.pending_links (post-LP-action разный).
     } else if let Some(prl) = state.pending_ratchet_links.remove(&lp.link_id) {
@@ -55,6 +61,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                     rtt: None,
                     responder_lp_wire: None,
                     source: None,
+                    pq: Default::default(),
                 });
                 // `PKT-F6b`: RTT меряем от ПОСЛЕДНЕГО
                 // ушедшего LR, а не от `created_at`:
@@ -224,6 +231,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                     rtt: None,
                     responder_lp_wire: None,
                     source: None,
+                    pq: Default::default(),
                 });
                 // `PKT-F6b`: у Resource-Link'а
                 // LR-ретрансмита нет, поэтому
@@ -387,6 +395,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                     rtt: None,
                     responder_lp_wire: None,
                     source: None,
+                    pq: Default::default(),
                 });
                 // `PKT-F6b`: delivery-Link ноды —
                 // ретрансмита LR нет, начало
@@ -480,6 +489,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                     rtt: None,
                     responder_lp_wire: None,
                     source: None,
+                    pq: Default::default(),
                 });
                 note_and_send_link_rtt(
                     transport,
@@ -624,6 +634,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                             rtt: None,
                             responder_lp_wire: None,
                             source: None,
+                            pq: Default::default(),
                         });
                         // `PKT-F6b`: у подтяжки бандла LR
                         // ре-шлётся по announce пира (A5),

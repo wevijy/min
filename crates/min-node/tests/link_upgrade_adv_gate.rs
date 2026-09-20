@@ -4,15 +4,17 @@
 //!
 //! `min-ratchet` does not depend on the Resource layer, so the gate works on
 //! mirrored geometry; here the mirrors meet their owners, and the formula for
-//! `t` meets the real Token. The upgrade's own send path arrives with the node
-//! wiring (commit 2); until then "sent without compression" is the explicit
-//! `compressed = false` call of `ResourceSender::new` that path will make, and
-//! the control is today's `start_send`, which compresses when it wins.
+//! `t` meets the real Token. Upgrade messages are built by the node's own send
+//! path, `ResourceLinkContext::start_send_upgrade`; the control is the path
+//! every other Resource takes (`start_send_untracked`), which compresses when
+//! it wins. The node's half of the gate — the quarantine of an upgrading
+//! context — is exercised here on the same real transfers.
 
-use min_crypto::link::{seal_link, LINK_DIR_INITIATOR, LINK_DIR_RESPONDER};
+use min_crypto::link::{open_link, seal_link, LINK_DIR_INITIATOR, LINK_DIR_RESPONDER};
 use min_crypto::Token;
+use min_node::events::LinkRole;
 use min_node::prop_peer;
-use min_node::resource_session::ResourceLinkState;
+use min_node::resource_session::{ResourceLinkContext, ResourceRouteOutcome};
 use min_packet::mtu::HEADER_MINSIZE_LINK;
 use min_packet::resource::{compose_adv_flags, ResourceAdvertisement, RANDOM_HASH_SIZE};
 use min_ratchet::link_upgrade::{
@@ -67,9 +69,28 @@ fn adv_with(payload: &[u8], request_id: Option<Vec<u8>>) -> ResourceAdvertisemen
     ResourceAdvertisement::unpack(&adv.pack(0)).expect("own ADV unpacks")
 }
 
-/// What the upgrade send path will do.
+/// The ADV of `payload` as the node's upgrade send path builds it.
 fn upgrade_adv(payload: &[u8]) -> ResourceAdvertisement {
-    adv_with(payload, None)
+    let mut sender = ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Initiator);
+    let (_, wire) = sender
+        .start_send_upgrade(payload, &PREFIX_RANDOM, &RESOURCE_RANDOM)
+        .expect("start_send_upgrade");
+    unseal_adv(&wire, LINK_DIR_INITIATOR)
+}
+
+/// The same payload through the path every other Resource takes.
+fn ordinary_adv(payload: &[u8]) -> ResourceAdvertisement {
+    let mut sender = ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Initiator);
+    let (_, wire) = sender
+        .start_send_untracked(payload, &PREFIX_RANDOM, &RESOURCE_RANDOM)
+        .expect("start_send_untracked")
+        .expect("not deferred");
+    unseal_adv(&wire, LINK_DIR_INITIATOR)
+}
+
+fn unseal_adv(wire: &[u8], dir: u8) -> ResourceAdvertisement {
+    let (_, plain) = open_link(&LINK_KEY, &LINK_ID, dir, wire).expect("own seal opens");
+    ResourceAdvertisement::unpack(&plain).expect("own ADV unpacks")
 }
 
 /// The fields the gate reads, as the node will fill them: the raw flag byte.
@@ -169,13 +190,9 @@ fn u19_compressible_payload_goes_uncompressed_and_passes() {
     assert_eq!(upgrade.t, upgrade_stream_len(M1_LEN) as u64);
     assert_eq!(adv_gate(&upgrade, &[M1_LEN]), Ok(M1_LEN));
 
-    // Control: the same payload through today's `start_send` is compressed,
-    // and the gate sees it.
-    let mut state = ResourceLinkState::new(LINK_KEY);
-    let (_, (_, adv_payload)) = state
-        .start_send(&zeros, &PREFIX_RANDOM, &RESOURCE_RANDOM)
-        .expect("start_send");
-    let compressed = shape(&ResourceAdvertisement::unpack(&adv_payload).expect("ADV"));
+    // Control: the same payload through the ordinary send path is
+    // compressed, and the gate sees it.
+    let compressed = shape(&ordinary_adv(&zeros));
     let compressed_flags = compose_adv_flags(true, true, false, false, false, false);
     assert_eq!(
         compressed.f, compressed_flags,
@@ -221,4 +238,160 @@ fn u19_upgrade_link_packets_on_the_wire() {
         66
     );
     assert_eq!(wire(LINK_DIR_RESPONDER, &encode_m4(LINK_PQ_UPGRADE_V1)), 64);
+}
+
+// ─────────── the node's half: quarantine of an upgrading context ───────────
+
+/// One Link, both ends: `tx` sends the upgrade message, `rx` receives it.
+fn pair() -> (ResourceLinkContext, ResourceLinkContext) {
+    (
+        ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Initiator),
+        ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Responder),
+    )
+}
+
+/// Run one transfer to its end: every packet either side emits goes to the
+/// other, in order. Returns the receiver's outcomes, in order.
+fn run(
+    tx: &mut ResourceLinkContext,
+    rx: &mut ResourceLinkContext,
+    first: (u8, Vec<u8>),
+) -> Vec<ResourceRouteOutcome> {
+    let mut to_rx = vec![first];
+    let mut outcomes = Vec::new();
+    for _ in 0..200 {
+        if to_rx.is_empty() {
+            break;
+        }
+        let mut to_tx = Vec::new();
+        for (ctx, wire) in to_rx.drain(..) {
+            let out = rx.on_link_packet(ctx, &wire, 1.0);
+            to_tx.extend(out.sends.iter().cloned());
+            outcomes.push(out);
+        }
+        for (ctx, wire) in to_tx {
+            to_rx.extend(tx.on_link_packet(ctx, &wire, 1.0).sends);
+        }
+    }
+    outcomes
+}
+
+#[test]
+fn upgrading_context_delivers_the_admitted_message_only_as_an_upgrade_message() {
+    let payload = noise(M1_LEN, 21);
+    let (mut tx, mut rx) = pair();
+    rx.set_upgrade_gate(vec![M1_LEN]);
+    let adv = tx
+        .start_send_upgrade(&payload, &PREFIX_RANDOM, &RESOURCE_RANDOM)
+        .expect("start");
+    let outcomes = run(&mut tx, &mut rx, adv);
+    let delivered: Vec<_> = outcomes
+        .iter()
+        .filter_map(|o| o.upgrade_message.clone())
+        .collect();
+    assert_eq!(delivered, vec![payload], "the exact payload, once");
+    assert!(outcomes.iter().all(|o| o.completed_lxmf.is_none()));
+    assert_eq!(outcomes.iter().map(|o| o.quarantine_drops).sum::<u64>(), 0);
+    assert!(outcomes.iter().all(|o| !o.upgrade_rx_failed));
+}
+
+#[test]
+fn context_without_a_gate_delivers_as_before() {
+    // Control of the arm above: the same transfer, no gate — an ordinary
+    // completed Resource.
+    let payload = noise(M1_LEN, 21);
+    let (mut tx, mut rx) = pair();
+    let adv = tx
+        .start_send_upgrade(&payload, &PREFIX_RANDOM, &RESOURCE_RANDOM)
+        .expect("start");
+    let outcomes = run(&mut tx, &mut rx, adv);
+    let completed: Vec<_> = outcomes
+        .iter()
+        .filter_map(|o| o.completed_lxmf.clone())
+        .collect();
+    assert_eq!(completed, vec![payload]);
+    assert!(outcomes.iter().all(|o| o.upgrade_message.is_none()));
+}
+
+#[test]
+fn upgrading_context_drops_a_wrong_size_and_a_second_advertisement() {
+    let (mut tx, mut rx) = pair();
+    rx.set_upgrade_gate(vec![M1_LEN]);
+    // Wrong size first: dropped, and it does not use up "the first ADV".
+    let (ctx, wrong) = tx
+        .start_send_upgrade(
+            &noise(M1_WITH_CLAIM_LEN, 3),
+            &PREFIX_RANDOM,
+            &RESOURCE_RANDOM,
+        )
+        .expect("start");
+    let out = rx.on_link_packet(ctx, &wrong, 1.0);
+    assert_eq!(out.quarantine_drops, 1);
+    assert!(out.sends.is_empty(), "no REQ for a refused advertisement");
+    // The expected one is admitted.
+    let (ctx, right) = tx
+        .start_send_upgrade(&noise(M1_LEN, 4), &[0xC1; 4], &[0xC2; 4])
+        .expect("start");
+    let out = rx.on_link_packet(ctx, &right, 1.0);
+    assert_eq!(out.quarantine_drops, 0);
+    assert!(
+        !out.sends.is_empty(),
+        "the admitted advertisement is requested"
+    );
+    // Its readvertisement is the same transfer, not a second one.
+    let again = rx.on_link_packet(ctx, &right, 1.0);
+    assert_eq!(again.quarantine_drops, 0);
+    // A second transfer of the right size is a second ADV in this state.
+    let (ctx, second) = tx
+        .start_send_upgrade(&noise(M1_LEN, 5), &[0xD1; 4], &[0xD2; 4])
+        .expect("start");
+    let out = rx.on_link_packet(ctx, &second, 1.0);
+    assert_eq!(out.quarantine_drops, 1);
+    assert!(out.sends.is_empty());
+}
+
+#[test]
+fn upgrading_context_drops_packets_of_other_transfers() {
+    let (_, mut rx) = pair();
+    rx.set_upgrade_gate(vec![M1_LEN]);
+    // A proof, a request and a cancel naming transfers the upgrade does not
+    // have: each one dropped and counted.
+    for context in [
+        min_packet::resource::RESOURCE_PRF_CONTEXT,
+        min_packet::resource::RESOURCE_REQ_CONTEXT,
+        min_packet::resource::RESOURCE_ICL_CONTEXT,
+        min_packet::resource::RESOURCE_RCL_CONTEXT,
+        min_packet::resource::RESOURCE_HMU_CONTEXT,
+    ] {
+        let plain = [0x77u8; 64];
+        let wire = seal_link(&LINK_KEY, &LINK_ID, LINK_DIR_INITIATOR, 0, &plain);
+        let out = rx.on_link_packet(context, &wire, 1.0);
+        assert!(out.opened);
+        assert_eq!(out.quarantine_drops, 1, "context {context:#04x}");
+    }
+    // Control: the same packets on a context without a gate are not counted.
+    let (_, mut plain_rx) = pair();
+    let wire = seal_link(&LINK_KEY, &LINK_ID, LINK_DIR_INITIATOR, 0, &[0x77u8; 64]);
+    let out = plain_rx.on_link_packet(min_packet::resource::RESOURCE_PRF_CONTEXT, &wire, 1.0);
+    assert_eq!(out.quarantine_drops, 0);
+}
+
+#[test]
+fn a_cancelled_upgrade_transfer_is_a_failed_reception() {
+    let (mut tx, mut rx) = pair();
+    rx.set_upgrade_gate(vec![M1_LEN]);
+    let (ctx, adv) = tx
+        .start_send_upgrade(&noise(M1_LEN, 8), &PREFIX_RANDOM, &RESOURCE_RANDOM)
+        .expect("start");
+    let out = rx.on_link_packet(ctx, &adv, 1.0);
+    assert!(!out.upgrade_rx_failed);
+    let hash = unseal_adv(&adv, LINK_DIR_INITIATOR).h;
+    let icl = seal_link(&LINK_KEY, &LINK_ID, LINK_DIR_INITIATOR, 0, &hash);
+    let out = rx.on_link_packet(min_packet::resource::RESOURCE_ICL_CONTEXT, &icl, 1.0);
+    assert!(
+        out.upgrade_rx_failed,
+        "the sender cancelled the expected message"
+    );
+    let again = rx.tick(2.0);
+    assert!(!again.upgrade_rx_failed, "reported once");
 }

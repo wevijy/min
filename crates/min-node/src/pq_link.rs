@@ -395,6 +395,10 @@ pub enum PqDispatch {
     /// [`Self::GuardRejected`]: у отказов разные причины, и счётчик,
     /// отвечающий на два вопроса, не отвечает ни на один.
     RespondBudgetExhausted,
+    /// `LINK-PQ-UPGRADE` §10 (Q2): an LR addressed to us is reassembled, and
+    /// the responder side of the pre-auth handshake is disabled — no PQ work,
+    /// no LinkProof. Links are protected by the in-Link upgrade instead.
+    ResponderDisabled,
     /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: фрагмент ОТВЕРГНУТ DoS-guard'ом
     /// (per-source cap / TTL / dedup). Для caller'а — такой же no-op, как
     /// [`Self::Pending`]: поведение дропа не меняется, отделён только исход,
@@ -427,6 +431,10 @@ pub struct PqLinkState {
     /// per-source cap + TTL (см. doc cookie.rs).
     #[allow(dead_code)]
     cookie_secret: [u8; min_crypto::cookie::COOKIE_SECRET_LEN],
+    /// `LINK-PQ-UPGRADE` §10 (Q2): whether this node answers a pre-auth PQ
+    /// `LinkRequest`. `false` in the node; only this module's tests turn it on,
+    /// until the pre-auth code is removed.
+    responder_enabled: bool,
 }
 
 impl PqLinkState {
@@ -439,6 +447,7 @@ impl PqLinkState {
             sent_at: std::collections::HashMap::new(),
             respond_window: None,
             cookie_secret,
+            responder_enabled: false,
         }
     }
 
@@ -570,6 +579,10 @@ impl PqLinkState {
             if !is_for_me(&lr) {
                 tracing::debug!(?from, "PQ LR не к нашему destination — игнор");
                 return PqDispatch::Pending;
+            }
+            if !self.responder_enabled {
+                tracing::debug!(?from, "PQ LR: the pre-auth responder is disabled");
+                return PqDispatch::ResponderDisabled;
             }
             // `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: ниже
             // идут ML-KEM-1024-инкапсуляция, X25519, HKDF, Ed25519- и
@@ -809,6 +822,39 @@ mod tests {
         assert!(finish_pq_link(built_b.pending, &lp_a).is_none());
     }
 
+    /// `LINK-PQ-UPGRADE` §10: a node's `PqLinkState` does not answer a
+    /// pre-auth PQ `LinkRequest` — the LR is reassembled and addressed to it,
+    /// and nothing is sent back. Control: the same fragments with the responder
+    /// on give a LinkProof (`pq_link_state_full_glue_roundtrip`).
+    #[test]
+    fn a_node_does_not_answer_a_preauth_pq_link_request() {
+        let responder = PrivateIdentity::generate();
+        let now = Instant::now();
+        let mut init_state = PqLinkState::new([0xC0; 32]);
+        let mut resp_state = PqLinkState::new([0xC1; 32]);
+        let hs_id: HandshakeId = [0x42; 16];
+        let init = init_state.initiate(
+            [0x42; ADDRESS_LEN],
+            responder.public().to_bytes(),
+            Some(Box::new(responder.mldsa_public_bytes())),
+            hs_id,
+            now,
+        );
+        let from = TransportAddr::Ble([0x1A; ADDRESS_LEN]);
+        let outcomes: Vec<_> = init
+            .framed_fragments
+            .iter()
+            .map(|framed| resp_state.on_fragment(&framed[1..], from, now, &responder, |_| true))
+            .collect();
+        assert!(
+            matches!(outcomes.last(), Some(PqDispatch::ResponderDisabled)),
+            "the last fragment completes the LR and meets the disabled responder"
+        );
+        assert!(outcomes
+            .iter()
+            .all(|o| !matches!(o, PqDispatch::RespondAndEstablish { .. })));
+    }
+
     /// A4c glue: PqLinkState прогоняет полный handshake через framed-фрагменты
     /// (initiate → responder.on_fragment → initiator.on_fragment) ⇒ обе
     /// стороны выводят идентичный 64B session-base, link_id совпадает.
@@ -823,6 +869,7 @@ mod tests {
 
         let mut init_state = PqLinkState::new([0xC0; 32]);
         let mut resp_state = PqLinkState::new([0xC1; 32]);
+        resp_state.responder_enabled = true;
 
         // Initiator строит PQ-LR + framed-фрагменты.
         let hs_id: HandshakeId = [0x77; 16];
@@ -859,6 +906,7 @@ mod tests {
                 PqDispatch::GuardRejected => panic!("guard отверг собственный LR-фрагмент"),
                 PqDispatch::RespondBudgetExhausted => panic!("бюджет ответов не мог кончиться"),
                 PqDispatch::FinishAndEstablish { .. } => panic!("responder не finish'ит"),
+                PqDispatch::ResponderDisabled => panic!("the responder is enabled here"),
             }
         }
         let (resp_link_id, resp_base, lp_frags) = resp_out.expect("responder собрал LR + ответил");
@@ -884,6 +932,7 @@ mod tests {
                 PqDispatch::GuardRejected => panic!("guard отверг собственный LP-фрагмент"),
                 PqDispatch::RespondBudgetExhausted => panic!("initiator не тратит бюджет ответов"),
                 PqDispatch::RespondAndEstablish { .. } => panic!("initiator не respond'ит"),
+                PqDispatch::ResponderDisabled => panic!("initiator не respond'ит"),
             }
         }
         let (init_link_id, init_base) = init_out.expect("initiator собрал LP + finish'нул");
@@ -917,6 +966,7 @@ mod tests {
         let dest = [0x42; ADDRESS_LEN];
 
         let mut resp_state = PqLinkState::new([0xC1; 32]);
+        resp_state.responder_enabled = true;
 
         /// Скормить responder'у один ЦЕЛЫЙ pre-auth LR и вернуть его исход.
         /// `Pending` терминальным не считается: он значит «фрагменты ещё не

@@ -147,6 +147,7 @@ pub(super) async fn on_watchdog<T: Transport>(
                     &mut state.sync_links,
                     &mut state.tracked_uploads,
                     &mut state.ratchet_registry,
+                    &mut state.link_pq,
                     &state.store,
                     events_tx,
                     "STALE",
@@ -181,6 +182,9 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
     // бюджета: расхождение растит `drift`, и его ноль на замере есть
     // доказательство, что поле не соврало.
     let mut declared_all = 0usize;
+    // `LINK-PQ-UPGRADE` §6.2: Links whose expected upgrade message failed to
+    // arrive; they fail after the loop, which holds the context map.
+    let mut upgrade_rx_failed: Vec<[u8; 16]> = Vec::new();
     for (link_id, rctx) in state.resource_links.iter_mut() {
         // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
         // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
@@ -195,6 +199,9 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
         // расхождение и `drift` перестал бы быть сигналом бага.
         let declared_before = rctx.incoming_declared_bytes();
         let rt = rctx.tick(res_now);
+        if rt.upgrade_rx_failed {
+            upgrade_rx_failed.push(*link_id);
+        }
         let declared_after = rctx.incoming_declared_bytes();
         state
             .resource_budget
@@ -235,6 +242,7 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
     if let Some(sink) = &events_tx {
         sink.note_resource_budget_drift(state.resource_budget.drift());
     }
+    super::pq_upgrade::on_tick(upgrade_rx_failed, clock, transport, events_tx, state).await;
 }
 
 /// `proof_gc_tick`: store GC — proofs, propagation queue, prekey intents, message retention.

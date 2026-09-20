@@ -13,6 +13,8 @@ pub(super) async fn on_resource_data<T: Transport>(
     clock: Clock,
     config: &Config,
     me: &Arc<PrivateIdentity>,
+    my_propagation_dest: &Option<Destination>,
+    peer_table: &crate::prop_peer::PeerTable,
     legacy_offline_dk: &min_ratchet::pqxdh::OfflineDecapKey,
     own_prekeys: &min_ratchet::prekey_rotation::OfflinePrekeyStore,
     propagation_gate: &crate::propagation::PropagationGate,
@@ -20,6 +22,9 @@ pub(super) async fn on_resource_data<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // `LINK-PQ-UPGRADE`: where the Link stood when this packet came; the
+    // upgrade handling below may move it.
+    let phase = super::pq_upgrade::Phase::of(state, &link_id);
     // ANNOUNCE-A5: признак снимаем ДО
     // разбора — завершающая часть
     // бандла удаляет запись
@@ -38,7 +43,7 @@ pub(super) async fn on_resource_data<T: Transport>(
     // здесь она решает, оставлять ли TIME_WAIT-след
     // после сборки.
     rctx.set_proof_knocks(config.resource.proof_knocks);
-    let r = rctx.on_link_packet_budgeted(
+    let mut r = rctx.on_link_packet_budgeted(
         data.context,
         &data.encrypted_token,
         clock.unix_secs_f64(),
@@ -90,6 +95,12 @@ pub(super) async fn on_resource_data<T: Transport>(
         }
     }
     state.link_registry.note_inbound(&link_id, clock.now());
+    // `LINK-PQ-UPGRADE` §3.2 item 2: a Resource packet the Link key opened is
+    // payload of this Link — on a classical Link only: the upgrade's own
+    // transfers are not payload.
+    if r.opened && phase == super::pq_upgrade::Phase::Classical {
+        state.link_registry.note_payload(&link_id);
+    }
     // SIM-FIND-13-S3: по этой подтяжке приехали
     // байты (ADV либо part) ⇒ передача жива, и
     // тишину отсчитываем заново. Именно здесь, а
@@ -100,10 +111,30 @@ pub(super) async fn on_resource_data<T: Transport>(
             bp.note_progress(tokio::time::Instant::now());
         }
     }
-    for (ctx, payload) in r.sends {
+    for (ctx, payload) in std::mem::take(&mut r.sends) {
         let pkt = DataPacket::new_for_link(link_id, payload, ctx);
         transport.broadcast(pkt.to_bytes()).await;
     }
+    // `LINK-PQ-UPGRADE`: after the sends — the PRF of M3 is out before R
+    // switches (§5.3 item 3).
+    super::pq_upgrade::on_resource_outcome(
+        link_id,
+        phase,
+        super::pq_upgrade::ResourceUpgrade {
+            opened: r.opened,
+            quarantine_drops: r.quarantine_drops,
+            message: r.upgrade_message.take(),
+            rx_failed: r.upgrade_rx_failed,
+        },
+        clock,
+        me,
+        my_propagation_dest,
+        peer_table,
+        transport,
+        events_tx,
+        state,
+    )
+    .await;
     // PKT-F8: получатель сдался и прислал
     // RESOURCE_RCL. Раньше отправитель молча
     // исчезал, и «отправляется» висело до
@@ -549,7 +580,14 @@ pub(super) async fn on_resource_data<T: Transport>(
                 )
                 .await;
             } else {
-                let policy = propagation_gate.for_uploader(vi);
+                // `LINK-PQ-UPGRADE` rule E (§5.4).
+                let (policy, withheld) = propagation_gate
+                    .for_link_uploader(vi, state.link_registry.classic_peer_core(&link_id));
+                if withheld {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_link_pq(crate::link_pq::LinkPqCounter::IdentifyPeerCoreClassic);
+                    }
+                }
                 let ingest = crate::propagation::ingest_propagation_envelope(
                     &state.store,
                     &raw,

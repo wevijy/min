@@ -464,6 +464,61 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// `LINK-PQ-UPGRADE` §9: one counter, one reason. The reason arrives as a
+    /// parameter, so a new one is a new variant rather than a new method.
+    pub fn note_link_pq(&self, counter: crate::link_pq::LinkPqCounter) {
+        self.note_link_pq_n(counter, 1);
+    }
+
+    /// [`Self::note_link_pq`] for `n` occurrences at once (the quarantine of a
+    /// Resource context reports its drops per routed packet).
+    pub fn note_link_pq_n(&self, counter: crate::link_pq::LinkPqCounter, n: u64) {
+        use crate::link_pq::{LinkPqCounter as C, LinkPqFailure as F};
+        if n == 0 {
+            return;
+        }
+        let m = &self.metrics;
+        let field = match counter {
+            C::UpgradeStarted => &m.link_pq_upgrade_started,
+            C::UpgradeOk => &m.link_pq_upgrade_ok,
+            C::AnnounceNotAdmitted => &m.link_pq_announce_not_admitted,
+            C::AnnounceResent => &m.link_pq_announce_resent,
+            C::Failed(F::AnnounceUnacked) => &m.link_pq_failed_announce_unacked,
+            C::Failed(F::AckMismatch) => &m.link_pq_failed_ack_mismatch,
+            C::Failed(F::Timeout) => &m.link_pq_failed_timeout,
+            C::Failed(F::ResourceRx) => &m.link_pq_failed_resource_rx,
+            C::Failed(F::Codec) => &m.link_pq_failed_codec,
+            C::Failed(F::NoCommonVersion) => &m.link_pq_failed_no_common_version,
+            C::Failed(F::ClaimMismatch) => &m.link_pq_failed_claim_mismatch,
+            C::Failed(F::BadResponderSig) => &m.link_pq_failed_bad_responder_sig,
+            C::Failed(F::ResponderAddrMismatch) => &m.link_pq_failed_responder_addr_mismatch,
+            C::Failed(F::BadInitiatorSig) => &m.link_pq_failed_bad_initiator_sig,
+            C::Failed(F::Aead) => &m.link_pq_failed_aead,
+            C::Failed(F::DegenerateX25519) => &m.link_pq_failed_degenerate_x25519,
+            C::Failed(F::BudgetAnon) => &m.link_pq_failed_budget_anon,
+            C::Failed(F::BudgetPeer) => &m.link_pq_failed_budget_peer,
+            C::Failed(F::LinkClosed) => &m.link_pq_failed_link_closed,
+            C::Failed(F::PeerUnknown) => &m.link_pq_peer_unknown,
+            C::ResponderKeyInline => &m.link_pq_responder_key_inline,
+            C::ClaimUnverifiable => &m.link_pq_claim_unverifiable,
+            C::ClaimBad => &m.link_pq_claim_bad,
+            C::QuarantineDrop => &m.link_pq_quarantine_drops,
+            C::UnopenedAfterSwitch => &m.link_pq_unopened_after_switch,
+            C::IdentifyPeerCoreClassic => &m.link_identify_peer_core_classic,
+            C::StaleDuplicate => &m.link_pq_stale_duplicate,
+            C::M1LenConflict => &m.link_pq_m1_len_conflict,
+        };
+        field.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// `LINK-PQ-UPGRADE` §10: a pre-auth PQ `LinkRequest` to us went
+    /// unanswered because that responder is disabled.
+    pub fn note_pq_link_responder_disabled(&self) {
+        self.metrics
+            .pq_link_responder_disabled
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: кадр не ретранслирован, исчерпан
     /// счётчик хопов. **Один метод на все шесть типов** — тип приходит
     /// параметром, а не именем метода: иначе седьмой тип потребовал бы седьмого
@@ -659,6 +714,10 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::GroupRoleChanged { .. } => (Band::Reliable, "GroupRoleChanged"),
         NodeEvent::GroupMemberBlocked { .. } => (Band::Reliable, "GroupMemberBlocked"),
         NodeEvent::GroupMemberUnblocked { .. } => (Band::Reliable, "GroupMemberUnblocked"),
+        // Reliable (`LINK-PQ-UPGRADE` §9): the security outcome of I's own
+        // attempt; its number is bounded by I's own schedule, so no third
+        // party can fill the lane with it.
+        NodeEvent::LinkPqUpgradeFailed { .. } => (Band::Reliable, "LinkPqUpgradeFailed"),
         // Droppable — при переполнении полосы теряются; UI переспросит
         // состояние сам либо переживёт пропуск кадра.
         NodeEvent::AnnounceReceived { .. } => (Band::Droppable, "AnnounceReceived"),
@@ -670,6 +729,14 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::PeerDisconnected { .. } => (Band::Droppable, "PeerDisconnected"),
         NodeEvent::LinkEstablished { .. } => (Band::Droppable, "LinkEstablished"),
         NodeEvent::LinkIdentified { .. } => (Band::Droppable, "LinkIdentified"),
+        // Droppable (`LINK-PQ-UPGRADE` §9): success repeats the counter
+        // `link_pq_upgrade_ok`.
+        NodeEvent::LinkPqUpgraded { .. } => (Band::Droppable, "LinkPqUpgraded"),
+        // Droppable (§9): on R a foreign node chooses how many of these there
+        // are, and the reliable lane is unbounded. R's numbers are counters.
+        NodeEvent::LinkPqInboundUpgradeFailed { .. } => {
+            (Band::Droppable, "LinkPqInboundUpgradeFailed")
+        }
         NodeEvent::SecureSessionEstablished { .. } => (Band::Droppable, "SecureSessionEstablished"),
         NodeEvent::SecureSessionFailed { .. } => (Band::Droppable, "SecureSessionFailed"),
         NodeEvent::PqBundleBound { .. } => (Band::Droppable, "PqBundleBound"),
@@ -1183,6 +1250,41 @@ mod tests {
     /// `every_protective_event_is_reliable`: полоса каждой зеркальной дельты
     /// названа явно. Компилятор держит «вариант обязан быть в таблице»
     /// (`match` без `_`), эта рука — «дельта обязана быть reliable».
+    /// `LINK-PQ-UPGRADE` §9: I's own failure is reliable, R's failure and the
+    /// success are droppable. Counterfactual 16 swaps the two failure lanes.
+    #[test]
+    fn link_pq_events_ride_their_lanes() {
+        use crate::link_pq::LinkPqFailure;
+        let lanes = [
+            (
+                NodeEvent::LinkPqUpgradeFailed {
+                    dest_hash: [0x66; ADDRESS_LEN],
+                    link_id: Some([0x67; 16]),
+                    reason: LinkPqFailure::BadResponderSig,
+                },
+                Band::Reliable,
+            ),
+            (
+                NodeEvent::LinkPqInboundUpgradeFailed {
+                    link_id: [0x68; 16],
+                    reason: LinkPqFailure::BudgetAnon,
+                },
+                Band::Droppable,
+            ),
+            (
+                NodeEvent::LinkPqUpgraded {
+                    link_id: [0x69; 16],
+                    peer: [0x6A; ADDRESS_LEN],
+                },
+                Band::Droppable,
+            ),
+        ];
+        for (ev, want) in lanes {
+            let (band, kind) = event_band(&ev);
+            assert_eq!(band, want, "{kind}");
+        }
+    }
+
     #[test]
     fn every_group_mirror_delta_is_reliable() {
         for ev in group_mirror_deltas() {

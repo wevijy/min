@@ -22,6 +22,7 @@ pub mod handlers;
 pub mod held_inbound;
 pub(crate) mod link_budget;
 pub mod link_initiator;
+pub mod link_pq;
 pub mod link_restore;
 pub mod link_state;
 pub mod node;

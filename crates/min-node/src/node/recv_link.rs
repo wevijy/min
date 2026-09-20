@@ -66,6 +66,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 // отсюда и берётся `source`, который
                 // потребляет `responder_victim`.
                 source: Some(from),
+                pq: Default::default(),
             });
             // `LINK-COUNT-UNCAPPED`: PQ-preauth —
             // ВТОРАЯ дверь к непрошеной responder-
@@ -87,6 +88,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                     &mut state.sync_links,
                     &mut state.tracked_uploads,
                     &mut state.ratchet_registry,
+                    &mut state.link_pq,
                     &state.store,
                     events_tx,
                     "responder cap eviction",
@@ -137,6 +139,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 rtt,
                 responder_lp_wire: None,
                 source: None,
+                pq: Default::default(),
             });
             // RNS-C2-S3b (LRRTT, Link.py:440): initiator
             // знает handshake-RTT ⇒ шлёт его responder'у
@@ -175,6 +178,12 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
             // него в этом окне уже не платим.
             if let Some(sink) = &events_tx {
                 sink.note_pq_respond_budget_exhausted();
+            }
+        }
+        crate::pq_link::PqDispatch::ResponderDisabled => {
+            // `LINK-PQ-UPGRADE` §10: no answer, counted.
+            if let Some(sink) = &events_tx {
+                sink.note_pq_link_responder_disabled();
             }
         }
         crate::pq_link::PqDispatch::GuardRejected => {
@@ -313,6 +322,7 @@ pub(super) async fn on_link_request<T: Transport>(
                         &mut state.sync_links,
                         &mut state.tracked_uploads,
                         &mut state.ratchet_registry,
+                        &mut state.link_pq,
                         &state.store,
                         events_tx,
                         "responder cap eviction",
@@ -415,6 +425,7 @@ pub(super) async fn on_link_request<T: Transport>(
                 &mut state.sync_links,
                 &mut state.tracked_uploads,
                 &mut state.ratchet_registry,
+                &mut state.link_pq,
                 &state.store,
                 events_tx,
                 "responder cap eviction",
