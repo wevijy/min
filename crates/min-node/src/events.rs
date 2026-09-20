@@ -768,6 +768,19 @@ pub enum NodeCommand {
         dest_hash: [u8; ADDRESS_LEN],
         leg: crate::link_pq::PqLeg,
     },
+    /// `PROP-PEER-PQ-CHANNEL`: hand `body` to the peer at `dest_hash` over a
+    /// post-quantum session, establishing one if there is none
+    /// (`plans/prop-peer-sync.md` §6.0 F6). Fail-closed: the bytes leave this
+    /// node only over an upgraded Link, and a failed upgrade drops them.
+    ///
+    /// The body is opaque here — what the Link carries is the caller's. The
+    /// sync driver (`PROP-PEER-SYNC-DRIVER`) will call the boundary from
+    /// inside the loop; this command is the same call from outside it, and
+    /// today its only sender is `tests/link_pq_upgrade.rs`.
+    SendToPeer {
+        dest_hash: [u8; ADDRESS_LEN],
+        body: Vec<u8>,
+    },
     /// ANNOUNCE-A3b: подтянуть PQ-бандл пира — поднять классический Link к
     /// `dest_hash`, запросить бандл и, если он сойдётся с адресом, привязать
     /// PQ-ключи к записи о пире (`min_node::pq_bundle_session`).

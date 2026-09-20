@@ -143,6 +143,7 @@ mod queue1_blocked_send_drops {
             delivery_kick: false,
             node_path_requested: false,
             link_pq: Default::default(),
+            peer_channels: Default::default(),
         }
     }
 
@@ -706,6 +707,7 @@ mod node_helper_tests {
             delivery_kick: false,
             node_path_requested: false,
             link_pq: Default::default(),
+            peer_channels: Default::default(),
         }
     }
 
@@ -4117,6 +4119,7 @@ mod delivery_tick_establish_tests {
             delivery_kick: false,
             node_path_requested: false,
             link_pq: Default::default(),
+            peer_channels: Default::default(),
         }
     }
 
@@ -4459,6 +4462,7 @@ mod prekey_rotation_tick_tests {
             delivery_kick: false,
             node_path_requested: false,
             link_pq: Default::default(),
+            peer_channels: Default::default(),
         }
     }
 
@@ -4756,6 +4760,7 @@ mod queue_rebuild_refuses_multi_file {
             delivery_kick: false,
             node_path_requested: false,
             link_pq: Default::default(),
+            peer_channels: Default::default(),
         }
     }
 

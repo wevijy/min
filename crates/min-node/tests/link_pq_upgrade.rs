@@ -405,6 +405,20 @@ struct ScriptedLink {
     /// N17: withhold the proof of an assembled transfer, keeping its hash.
     drop_prf: bool,
     withheld_prf: Option<Vec<u8>>,
+    /// N13: this end has switched to `base'`, so every frame the node sends
+    /// from now on is tried against `base_classic` as well.
+    switched: bool,
+    /// N13: frames from the node **after** the switch that `base_classic`
+    /// opened. The reading of the arm is that this stays zero.
+    classic_opens: usize,
+    /// N13: Resource advertisements from the node, in all and after the
+    /// switch. The second is the proof of execution: without one the arm
+    /// watched nothing.
+    adv_seen: usize,
+    adv_after_switch: usize,
+    /// N13: payloads this end assembled off the Link — the deferred action's
+    /// body when the boundary sent one.
+    assembled: Vec<Vec<u8>>,
 }
 
 impl ScriptedLink {
@@ -503,6 +517,11 @@ impl ScriptedLink {
             handled: Vec::new(),
             drop_prf: false,
             withheld_prf: None,
+            switched: false,
+            classic_opens: 0,
+            adv_seen: 0,
+            adv_after_switch: 0,
+            assembled: Vec::new(),
         }
     }
 
@@ -595,13 +614,29 @@ impl ScriptedLink {
             let Some(data) = self.next(frames, within).await else {
                 return Got::Nothing;
             };
+            // N13, §5.3 item 1: every frame the node sends after the switch,
+            // tried against the key the Link no longer uses.
+            if self.switched {
+                if self.open_with(&self.base.clone(), &data).is_some() {
+                    self.classic_opens += 1;
+                }
+                if data.context == RESOURCE_ADV_CONTEXT {
+                    self.adv_after_switch += 1;
+                }
+            }
+            if data.context == RESOURCE_ADV_CONTEXT {
+                self.adv_seen += 1;
+            }
             if !min_node::resource_session::is_resource_context(data.context) {
                 self.handled.push((data.context, false));
                 return Got::Packet(data);
             }
-            let out = self
+            let mut out = self
                 .rctx
                 .on_link_packet(data.context, &data.encrypted_token, unix_now());
+            if let Some(body) = out.completed_lxmf.take() {
+                self.assembled.push(body);
+            }
             self.handled.push((data.context, out.opened));
             for (context, payload) in out.sends {
                 if self.drop_prf && context == min_packet::RESOURCE_PRF_CONTEXT {
@@ -652,6 +687,7 @@ impl ScriptedLink {
     fn switch(&mut self, base: &[u8; 64]) {
         self.key = Zeroizing::new(*base);
         self.rctx = ResourceLinkContext::new(*base, self.link_id, self.role);
+        self.switched = true;
     }
 
     // ── the upgrade as I ──
@@ -2918,6 +2954,20 @@ fn node_as_i(bound: bool) -> NodeAsI {
 }
 
 impl NodeAsI {
+    /// `PROP-PEER-PQ-CHANNEL`: the boundary — a body for the peer. The node
+    /// raises the Link on the peer leg itself and holds the body until the
+    /// upgrade finishes (commit 3).
+    async fn send_to_peer(&self, body: &[u8]) {
+        self.node
+            .commands
+            .send(NodeCommand::SendToPeer {
+                dest_hash: self.propagation.hash,
+                body: body.to_vec(),
+            })
+            .await
+            .expect("the node is alive");
+    }
+
     async fn open(&self) {
         self.node
             .commands
@@ -3222,5 +3272,251 @@ async fn n26d_ack_with_a_foreign_echo_fails_at_once() {
         _ => None,
     });
     assert!(advs.is_empty(), "M1 was advertised after a bad ACK");
+    peer.node.stop();
+}
+
+// ─────────────────────────────────── N13 ─────────────────────────────────────
+//
+// `PROP-PEER-PQ-CHANNEL` (commit 3) is what makes N13 an instrument. In
+// commit 2 the node had nothing to send after `Upgraded`, so "no copies of the
+// old key" was true of an empty set and the control read the same as the arm.
+// With the boundary there is a deferred action — a body handed to the peer
+// before the session existed — and the three readings below differ:
+//
+// - N13a: it goes out, and nothing the node sends after the switch opens under
+//   `base_classic`;
+// - N13b: the upgrade fails, and the body does not go out at all (fail-closed);
+// - N13c: the same question asked of the other side, whose packets after the
+//   switch are its M4 resends.
+
+/// The body the boundary is asked to carry. Its content is nothing to the
+/// channel — what the Link carries is the caller's (§9).
+const PEER_BODY: &[u8] = b"PROP-PEER-PQ-CHANNEL: a body for the peer";
+
+/// Resource advertisements of `link_id` still parked in `frames`.
+fn parked_advs(frames: &mut Frames, link_id: [u8; 16]) -> usize {
+    frames
+        .seen(|frame| match try_parse_packet(frame) {
+            Some(IncomingPacket::Data(data))
+                if data.target.as_link() == Some(&link_id)
+                    && data.context == RESOURCE_ADV_CONTEXT =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .len()
+}
+
+/// N13 (a): the deferred action runs under the key the switch installed.
+///
+/// The body was handed to the boundary **before** any Link existed, so it is
+/// the upgrade that released it. Reading, pre-registered: zero frames of the
+/// node open under `base_classic` after the switch, with the proof of
+/// execution that at least one advertisement of the deferred action was seen
+/// and its body assembled whole.
+///
+/// Counterfactuals that turn it red: a `ResourceLinkContext` built from the
+/// classical `dk` and inserted over the switch's; `insert` in place of
+/// `entry().or_insert_with`; sending the body before `Upgraded`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n13a_the_deferred_body_goes_only_under_the_new_key() {
+    let mut peer = node_as_i(true);
+    peer.send_to_peer(PEER_BODY).await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    let Got::Message(m3) = got else {
+        panic!("no M3: {got:?}")
+    };
+    peer.finish_m3(&mut link, fin, &m3).await;
+    let (_, who) = peer.node.upgraded().await;
+    assert_eq!(who, peer.propagation.hash, "I proved R's address");
+    // The body arrives as an ordinary transfer, so the pump is told to come
+    // back on its parts — otherwise it would keep routing them and return
+    // only when the frames ran out.
+    // Collect first and read after: a frame sealed under the wrong key is
+    // still a frame, and the reading of this arm is which key opened it.
+    while link.assembled.is_empty() {
+        let got = link
+            .pump(
+                &peer.node,
+                &mut peer.frames,
+                WAIT,
+                &[RESOURCE_ADV_CONTEXT, min_packet::RESOURCE_CONTEXT],
+            )
+            .await;
+        if matches!(got, Got::Nothing) {
+            break;
+        }
+    }
+    assert_eq!(
+        link.classic_opens, 0,
+        "a frame the node sent after the switch opened under base_classic"
+    );
+    assert!(
+        link.adv_after_switch >= 1,
+        "proof of execution: the deferred action advertised nothing"
+    );
+    assert_eq!(
+        link.assembled,
+        vec![PEER_BODY.to_vec()],
+        "the body the boundary was given, whole"
+    );
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_upgrade_ok, 1);
+    peer.node.stop();
+}
+
+/// N13 (b), the fail-closed control of the same scene: σ_R.ed is flipped, the
+/// upgrade fails, and the held body never leaves the node. This is the
+/// reading "0 bytes of payload" that commit 2 could not tell apart, because
+/// there was no payload to withhold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n13b_a_failed_upgrade_carries_no_body() {
+    let mut peer = node_as_i(true);
+    peer.send_to_peer(PEER_BODY).await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, mut m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let ed_at = m2.len() - HYBRID_SIG_LEN;
+    m2[ed_at] ^= 0x01;
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    assert!(
+        matches!(&got, Got::Packet(data) if data.context == CONTEXT_LINKCLOSE),
+        "the Link closed before M3: {got:?}"
+    );
+    let (reason, _) = peer.node.failed(WAIT).await;
+    assert_eq!(reason, LinkPqFailure::BadResponderSig);
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_failed_bad_responder_sig, 1);
+    assert_eq!(
+        link.adv_seen, 1,
+        "the only transfer advertised was the upgrade's own M1"
+    );
+    assert_eq!(
+        parked_advs(&mut peer.frames, link.link_id),
+        0,
+        "an advertisement was left over the failed upgrade"
+    );
+    assert!(
+        link.assembled.is_empty(),
+        "fail-closed: a body left the node without a session"
+    );
+    peer.node.stop();
+}
+
+/// N13 (c), the other side: everything R sends after its own switch — the M4
+/// resends of §6.2 — is sealed under `base'`. Same reading, same proof of
+/// execution.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n13c_the_responder_sends_nothing_under_the_old_key() {
+    let p = Client::new();
+    let p_prop = p.propagation.hash;
+    let p_row = bound_row(p_prop, &p.me);
+    let mut r = responder_node(
+        &[p_prop],
+        |_| {},
+        move |store| {
+            store.known_dest_upsert(&p_row).unwrap();
+        },
+    );
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    link.i_upgrade(&r, &mut frames, &p.me, &p.propagation, true, bound_key(&r))
+        .await
+        .expect("the upgrade finishes");
+    let (_, peer) = r.upgraded().await;
+    assert_eq!(peer, p_prop, "R proved P's address");
+    // Two M4 resends are a full second apart (`LINK_PQ_DONE_RESEND_FLOOR`),
+    // so the wait outlives them and `Got::Nothing` ends the loop rather than
+    // failing it.
+    let mut frames_after = 0usize;
+    while frames_after < 2 {
+        match link
+            .pump(&r, &mut frames, Duration::from_secs(4), &[])
+            .await
+        {
+            Got::Nothing => break,
+            _ => frames_after += 1,
+        }
+    }
+    assert!(
+        frames_after >= 1,
+        "proof of execution: R sent nothing after its switch"
+    );
+    assert_eq!(
+        link.classic_opens, 0,
+        "a frame R sent after the switch opened under base_classic"
+    );
+    r.stop();
+}
+
+/// N13 (d): the session is held while bodies flow — the requirement of the
+/// review of 2026-09-19 ("keep the Link to the peer while the bodies go"),
+/// which is what makes a 16.3 KB handshake affordable. A second body handed
+/// to the boundary rides the same Link: no second `LinkRequest`, no second
+/// upgrade, and still nothing under `base_classic`.
+///
+/// It does **not** walk the rebuild branch of `send_body`: an arm that
+/// refused to rebuild a missing context left this one green, so the Resource
+/// context survives the first body's proof here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n13d_a_second_body_reuses_the_session() {
+    let mut peer = node_as_i(true);
+    peer.send_to_peer(PEER_BODY).await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    let Got::Message(m3) = got else {
+        panic!("no M3: {got:?}")
+    };
+    peer.finish_m3(&mut link, fin, &m3).await;
+    let (link_id, _) = peer.node.upgraded().await;
+    assert_eq!(link_id, link.link_id, "one Link");
+    let second = b"a second body for the same session".to_vec();
+    let mut sent_second = false;
+    while link.assembled.len() < 2 {
+        let got = link
+            .pump(
+                &peer.node,
+                &mut peer.frames,
+                WAIT,
+                &[RESOURCE_ADV_CONTEXT, min_packet::RESOURCE_CONTEXT],
+            )
+            .await;
+        if matches!(got, Got::Nothing) {
+            break;
+        }
+        if !sent_second && !link.assembled.is_empty() {
+            peer.send_to_peer(&second).await;
+            sent_second = true;
+        }
+    }
+    assert_eq!(
+        link.assembled,
+        vec![PEER_BODY.to_vec(), second],
+        "both bodies, in order, over one session"
+    );
+    assert_eq!(
+        link.classic_opens, 0,
+        "a frame the node sent after the switch opened under base_classic"
+    );
+    peer.node.barrier().await;
+    let m = peer.node.snapshot();
+    assert_eq!(
+        (m.link_pq_upgrade_started, m.link_pq_upgrade_ok),
+        (1, 1),
+        "the second body did not pay for a second upgrade"
+    );
     peer.node.stop();
 }
