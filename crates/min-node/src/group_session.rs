@@ -903,14 +903,53 @@ fn merge_cert_record(
 /// the commit bytes, the tree at that epoch, the owner binding, the LXMF
 /// sender stored beside the bytes — is fixed by the time the commit is
 /// deferred.
+///
+/// The variants are the rows of the table in `plans/group-role-certs-v2.md`
+/// §6.5; the two rows that design leaves out of this enum are there by
+/// construction, not by omission. A leaf carrying a forbidden extension (V0)
+/// never reaches the gate — `require_commit_leaves_valid` fails
+/// `apply_commit_gated` with its own error, and a non-`Unauthorized` error is
+/// not deferred. The co-owner rule (V7d) arrives with C3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommitRefusal {
-    /// The refusing rule read a role record. The record can still change —
-    /// `min:role_change` travels in its own packet and the fan-out is
-    /// opportunistic — so the commit is worth keeping.
-    RoleMayArrive,
-    /// The refusing rule read no role record. No role change overturns it.
-    Final,
+    /// §6.5 rows 1-2: the committer's role, read from the local records, did
+    /// not permit the Add or the Remove.
+    Role,
+    /// §6.5 row 3: the signer is not a member (`sender_is_member`).
+    NotAMember,
+    /// §6.5 row 4: a proposal outside {Add, Remove, GCE}.
+    OffListProposal,
+    /// §6.5 row 6: the commit rewrites the GroupContext extensions.
+    TouchesGce,
+    /// §6.5 row 5: the LXMF sender is not the MLS committer (TASK-121).
+    SignerIsNotSender,
+    /// §6.5 row 7: the commit removes the key the owner binding names (V7a).
+    RemovesTheBindingOwner,
+}
+
+impl CommitRefusal {
+    /// TASK-125, `plans/group-role-certs-v2.md` §6.5: the queue's predicate —
+    /// is there a state this node can reach later under which these same
+    /// bytes land? This is the **only** place the "PendingKnowledge" branch
+    /// is decided, and the `match` is exhaustive on purpose.
+    ///
+    /// Today exactly one row answers yes, and it is the role: `min:role_change`
+    /// travels in its own packet, the fan-out is one-shot and opportunistic,
+    /// so the record `certified_role` reads can still be missing. C3 makes the
+    /// role a function of state the node already holds (§6.4), and then this
+    /// arm goes — which deletes the branch rather than rewriting it, and
+    /// leaves the deferred queue with its other producer only (a commit from
+    /// a future epoch, `apply_commit_once`).
+    fn pending_knowledge(self) -> bool {
+        match self {
+            CommitRefusal::Role => true,
+            CommitRefusal::NotAMember
+            | CommitRefusal::OffListProposal
+            | CommitRefusal::TouchesGce
+            | CommitRefusal::SignerIsNotSender
+            | CommitRefusal::RemovesTheBindingOwner => false,
+        }
+    }
 }
 
 /// HUNT-C2: may the committer land this commit? Pure over the commit
@@ -941,19 +980,22 @@ fn authorize_commit(
     // one whatever the wire-format policy says. Min builds no external commit
     // and sends a group no proposal outside Add, Remove and GCE, so either is
     // refused before any role is read.
-    if !info.sender_is_member || !info.proposals_on_allow_list {
-        return Err(CommitRefusal::Final);
+    if !info.sender_is_member {
+        return Err(CommitRefusal::NotAMember);
+    }
+    if !info.proposals_on_allow_list {
+        return Err(CommitRefusal::OffListProposal);
     }
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner binding lives in the
     // GroupContext extensions, and nothing this node sends ever changes
     // them. A commit that does would rename the owner, so no role may land
     // one.
     if info.touches_gce {
-        return Err(CommitRefusal::Final);
+        return Err(CommitRefusal::TouchesGce);
     }
     // Add ⇒ актору нужен Invite (учитывает Openness через ctx).
     if info.has_add() && !can(invite_role, Action::Invite, None, ctx) {
-        return Err(CommitRefusal::RoleMayArrive);
+        return Err(CommitRefusal::Role);
     }
     // TASK-121: `can` ranks a co-owner as `Owner` and lets `Owner` kick
     // `Owner`, so a co-owner's Remove of the binding owner passed the Kick
@@ -962,7 +1004,7 @@ fn authorize_commit(
     // `removed_others` (her own proposal, or she commits it), so it stays.
     // Credentials are signature keys in an owned group (design R6).
     if binding_owner_key.is_some_and(|owner| info.removed_others().any(|cred| cred == owner)) {
-        return Err(CommitRefusal::Final);
+        return Err(CommitRefusal::RemovesTheBindingOwner);
     }
     // Remove чужого ⇒ Kick с иерархией против роли цели.
     let kick_allowed = info.removed_others().all(|removed_cred| {
@@ -976,7 +1018,7 @@ fn authorize_commit(
     if kick_allowed {
         Ok(())
     } else {
-        Err(CommitRefusal::RoleMayArrive)
+        Err(CommitRefusal::Role)
     }
 }
 
@@ -3865,7 +3907,7 @@ impl GroupRegistry {
             // TASK-125: the deferred entry keeps this very pair, so a repeat
             // reads the same two keys — the mismatch is final.
             if info.committer_signature_key.as_slice() != actor_sign_pub.as_slice() {
-                refusal = Some(CommitRefusal::Final);
+                refusal = Some(CommitRefusal::SignerIsNotSender);
                 return false;
             }
             committer_cert = info.committer_cert;
@@ -3910,14 +3952,10 @@ impl GroupRegistry {
         match entry.session.apply_commit_gated(commit_bytes, gate) {
             Ok(()) => {}
             Err(RatchetError::Unauthorized) => {
-                // TASK-125: `None` здесь означало бы отказ, не назвавший
-                // причины; такого пути нет (гейт возвращает `false` только
-                // через `refusal`), и fail-closed для него — `Final`.
-                let why = refusal.unwrap_or(CommitRefusal::Final);
                 tracing::warn!(
                     group = %hex::encode(&group_id),
                     actor = %hex::encode(actor_dest),
-                    refusal = ?why,
+                    refusal = ?refusal,
                     "HUNT-C2: входящий commit отклонён — актор не вправе Add/Remove",
                 );
                 // Откат обязателен на ОБОИХ исходах: `process_message` уже
@@ -3949,10 +3987,13 @@ impl GroupRegistry {
                 // зафиксированы. Прежняя редакция откладывала и такие, а
                 // прежний комментарий рассматривал только обратный случай
                 // («форжу отложенность ничего не даёт») — очередь короткая и
-                // вытесняла из неё честное.
-                return Ok(match why {
-                    CommitRefusal::RoleMayArrive => CommitStep::Deferred(group_id),
-                    CommitRefusal::Final => CommitStep::Dropped,
+                // вытесняла из неё честное. Предикат — один, в
+                // [`CommitRefusal::pending_knowledge`]; `None` (отказ, не
+                // назвавший причины) fail-closed не откладывается.
+                return Ok(if refusal.is_some_and(CommitRefusal::pending_knowledge) {
+                    CommitStep::Deferred(group_id)
+                } else {
+                    CommitStep::Dropped
                 });
             }
             Err(e) => return Err(GroupRegistryError::Ratchet(e)),
@@ -7609,12 +7650,14 @@ mod tests {
         );
     }
 
-    /// TASK-125: each refusal names whether a role arriving later could
-    /// overturn it. The separator is which inputs the refusing rule read: a
-    /// rule that read no role record is `Final`, and a `Final` refusal takes
-    /// no place in the deferred queue.
+    /// TASK-125: the rows of `plans/group-role-certs-v2.md` §6.5, read back
+    /// off the code. Each refusal names itself, and
+    /// [`CommitRefusal::pending_knowledge`] answers the queue's predicate for
+    /// it. A row here that disagrees with the table there is a defect in one
+    /// of the two — the counts below make the disagreement loud rather than
+    /// silent.
     #[test]
-    fn a_refusal_that_read_no_role_record_is_final() {
+    fn every_refusal_answers_the_queue_predicate_as_the_design_table_says() {
         let ctx = GroupCtx {
             openness: Openness::Closed,
             kind: GroupKind::Group,
@@ -7637,56 +7680,76 @@ mod tests {
         };
         let any_target = |_: &[u8]| Role::Member;
 
-        // Each rule that reads no role record, and what it reads instead.
-        let final_cases: [(&str, min_ratchet::CommitAuthInfo); 4] = [
-            ("external commit", base(&|i| i.sender_is_member = false)),
+        // §6.5 rows 3, 4, 6, 7 — "не кладём". Each is refused by a rule that
+        // reads no role record, so the verdict is the same at every role.
+        let no_role_read: [(&str, CommitRefusal, min_ratchet::CommitAuthInfo); 4] = [
             (
-                "off-list proposal",
+                "row 3: sender is not a member",
+                CommitRefusal::NotAMember,
+                base(&|i| i.sender_is_member = false),
+            ),
+            (
+                "row 4: proposal off the allow-list",
+                CommitRefusal::OffListProposal,
                 base(&|i| i.proposals_on_allow_list = false),
             ),
-            ("GroupContextExtensions", base(&|i| i.touches_gce = true)),
             (
-                "removes the binding owner",
+                "row 6: touches GroupContextExtensions",
+                CommitRefusal::TouchesGce,
+                base(&|i| i.touches_gce = true),
+            ),
+            (
+                "row 7: removes the binding owner",
+                CommitRefusal::RemovesTheBindingOwner,
                 base(&|i| i.removed = vec![vec![9u8; 32]]),
             ),
         ];
-        for (name, info) in &final_cases {
-            assert_eq!(
-                authorize_commit(
-                    info,
-                    Role::Member,
-                    Role::Member,
-                    ctx,
-                    any_target,
-                    Some(owner_key.as_slice()),
-                ),
-                Err(CommitRefusal::Final),
-                "{name}: refused by a rule that reads no role record",
+        for (row, expected, info) in &no_role_read {
+            for role in [Role::Owner, Role::Admin, Role::Member] {
+                assert_eq!(
+                    authorize_commit(
+                        info,
+                        role,
+                        role,
+                        ctx,
+                        any_target,
+                        Some(owner_key.as_slice()),
+                    ),
+                    Err(*expected),
+                    "{row}: refused the same way at {role:?}",
+                );
+            }
+            assert!(
+                !expected.pending_knowledge(),
+                "{row}: the design table says «не кладём»",
             );
         }
 
-        // The two rules that DO read a role record stay deferrable: this is
-        // the whole reason the queue exists.
+        // §6.5 rows 1-2 — "кладём". These are the rules that read a role
+        // record, and the whole reason the queue exists.
         let add = base(&|i| i.added = vec![vec![2u8; 32]]);
-        assert_eq!(
-            authorize_commit(&add, Role::Member, Role::Member, ctx, any_target, None),
-            Err(CommitRefusal::RoleMayArrive),
-            "an Add refused for want of Invite reads the committer's role",
-        );
         let kick = base(&|i| i.removed = vec![vec![2u8; 32]]);
-        assert_eq!(
-            authorize_commit(&kick, Role::Member, Role::Member, ctx, any_target, None),
-            Err(CommitRefusal::RoleMayArrive),
-            "a Remove refused for want of Kick reads the committer's role",
-        );
-        // Control: the same Add and Remove from a role that may do them.
-        for (name, info) in [("add", &add), ("kick", &kick)] {
+        for (row, info) in [
+            ("row 1: Add without Invite", &add),
+            ("row 2: Remove without Kick", &kick),
+        ] {
+            assert_eq!(
+                authorize_commit(info, Role::Member, Role::Member, ctx, any_target, None),
+                Err(CommitRefusal::Role),
+                "{row}: refused by the committer's role",
+            );
+            // Live control on the same summary: the refusal is about the role
+            // and nothing else, so a role that may act lands it.
             assert_eq!(
                 authorize_commit(info, Role::Owner, Role::Owner, ctx, any_target, None),
                 Ok(()),
-                "control: an owner's {name} is authorized",
+                "{row}: control — an owner is authorized",
             );
         }
+        assert!(
+            CommitRefusal::Role.pending_knowledge(),
+            "row 1-2: the design table says «кладём»",
+        );
     }
 
     /// TASK-125: a full queue gives up the oldest entry of the actor holding
