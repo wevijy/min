@@ -207,12 +207,30 @@ pub const OUTSTANDING_RETRY_BUDGET_TRIES: i64 = OUTSTANDING_EXPIRE_MS / OUTSTAND
 /// раздуть память спамом нерасшифровываемых сообщений.
 pub const BUFFER_PER_GROUP_MAX: usize = 16;
 
-/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: DoS-кап на отложенные commit'ы на группу
-/// (FIFO, старейший вытесняется). Кап МЕНЬШЕ [`BUFFER_PER_GROUP_MAX`]
-/// намеренно: каждый входящий commit прогоняет всю очередь через
-/// `apply_commit_gated`, то есть очередь — это множитель crypto-работы на
-/// пакет, а не просто память. 8 — потолок этого множителя.
+/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: DoS-кап на отложенные commit'ы на группу.
+/// Кап МЕНЬШЕ [`BUFFER_PER_GROUP_MAX`] намеренно: каждый входящий commit
+/// прогоняет всю очередь через `apply_commit_gated`, то есть очередь — это
+/// множитель crypto-работы на пакет, а не просто память. 8 — потолок этого
+/// множителя.
 pub const DEFERRED_COMMITS_PER_GROUP_MAX: usize = 8;
+
+/// TASK-126: сколько отложенных записей группа держит НА ОДНОЙ epoch'е.
+///
+/// Очередь ключуется эпохой, а не только группой, потому что этого требует
+/// строение цепочки: MLS линеен, поэтому применимым на epoch'е E может
+/// оказаться ровно один commit, а честная цепочка занимает по записи на
+/// эпоху — E, E+1, E+2. Атакующий же по построению заперт на одной: отказ
+/// гейта требует, чтобы commit обработался на ТЕКУЩЕЙ эпохе жертвы, а
+/// epoch-ветка читает эпоху из публичной шапки. Без этой квоты один залп на
+/// одной эпохе забирал всю очередь и уносил вместе с ней звенья ДРУГИХ эпох
+/// — замер `group_deferred_queue_sybil`: 11 разных акторов по одной записи
+/// стирали цепочку из трёх звеньев целиком (`honest_left = 0`).
+///
+/// Почему 2, а не 1: две записи на эпоху нужны на гонку коммиттеров (два
+/// члена коммитят одновременно; отставший не знает, чей commit победил).
+/// Третья и далее на той же эпохе заведомо мертвы минимум в двух экземплярах
+/// из трёх.
+pub const DEFERRED_COMMITS_PER_EPOCH_MAX: usize = 2;
 
 /// GROUP-FS F6 S3: TTL буферизованного app-msg'а. После этого срока
 /// `gc_expired_buffered` дропает сообщение даже если flush не был
@@ -455,42 +473,24 @@ struct DeferredCommit {
     actor_dest: [u8; ADDRESS_LEN],
     actor_identity: [u8; ADDRESS_LEN],
     actor_sign_pub: [u8; ED25519_PUB_LEN],
+    /// TASK-126: epoch commit'а из публичной шапки, снятая один раз на входе
+    /// в очередь. Это ключ квоты [`DEFERRED_COMMITS_PER_EPOCH_MAX`], и он
+    /// неподделываем в том смысле, который тут нужен: подделать МОЖНО, но
+    /// подделанная эпоха уводит запись в чужую корзину, а не в корзину
+    /// честного звена.
+    epoch: u64,
 }
 
-/// TASK-125: снимает ОДНУ запись с полной очереди отложенных — старейшую у
-/// того актора, чьих записей больше всех.
+/// TASK-126: есть ли в очереди место под запись на эпохе `epoch`. Два капа, и
+/// каждый сторожит свою пару: [`DEFERRED_COMMITS_PER_GROUP_MAX`] — память и
+/// crypto-работу на пакет, [`DEFERRED_COMMITS_PER_EPOCH_MAX`] — то, что залп
+/// на одной эпохе не должен тратить слоты чужих эпох.
 ///
-/// Прежний `pop_front` снимал старейшую по всей очереди, и тогда актор,
-/// заваливший её своими записями, выталкивал чужие. Отложенное звено при этом
-/// невосстановимо: `process_message` уже съел секрет эпохи, второго экземпляра
-/// байт нет ни у кого. Замер (`group_deferred_queue_eviction`): восемь
-/// отвергнутых гейтом commit'ов от одного удалённого участника стирали из
-/// очереди честную цепочку из трёх звеньев целиком, и жертва навсегда
-/// оставалась на своей эпохе.
-///
-/// Свойство правила: запись выбывает, только если её актор — самый
-/// многочисленный. Значит один актор своими записями чужих не трогает, а
-/// чтобы вытеснить одиночную запись, нужно [`DEFERRED_COMMITS_PER_GROUP_MAX`]
-/// РАЗНЫХ акторов. Для отказов гейта актор — непременно лист дерева (TASK-121
-/// связывает подпись коммиттера с LXMF-отправителем), так что «разных
-/// акторов» здесь ограничено составом группы.
-///
-/// Ничья по счёту разрешается возрастом: берётся первая подходящая запись от
-/// головы очереди, поэтому исход детерминирован и не зависит от обхода карты.
-fn evict_from_the_busiest_actor(queue: &mut VecDeque<DeferredCommit>) {
-    let mut per_actor: HashMap<[u8; ADDRESS_LEN], usize> = HashMap::new();
-    for deferred in queue.iter() {
-        *per_actor.entry(deferred.actor_dest).or_default() += 1;
-    }
-    let Some(busiest) = per_actor.values().copied().max() else {
-        return;
-    };
-    if let Some(pos) = queue
-        .iter()
-        .position(|d| per_actor.get(&d.actor_dest) == Some(&busiest))
-    {
-        queue.remove(pos);
-    }
+/// Чистая функция над очередью: правило проверяемо без MLS-сцены
+/// (`the_quota_is_per_epoch_and_a_full_epoch_leaves_the_others_open`).
+fn has_room_for(queue: &VecDeque<DeferredCommit>, epoch: u64) -> bool {
+    queue.len() < DEFERRED_COMMITS_PER_GROUP_MAX
+        && queue.iter().filter(|d| d.epoch == epoch).count() < DEFERRED_COMMITS_PER_EPOCH_MAX
 }
 
 /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: исход одной попытки применить commit.
@@ -4068,15 +4068,40 @@ impl GroupRegistry {
     }
 
     /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: положить commit в очередь отложенных.
-    /// Кап [`DEFERRED_COMMITS_PER_GROUP_MAX`]; дубль тех же байт не занимает
-    /// второго места (повтор fan-out'а — штатное событие, см.
-    /// `tick_outstanding`).
+    /// Дубль тех же байт не занимает второго места (повтор fan-out'а —
+    /// штатное событие, см. `tick_outstanding`).
     ///
-    /// TASK-125: полная очередь вытесняет не старейшую запись, а
-    /// [`evict_from_the_busiest_actor`] — старейшую у самого многочисленного
-    /// актора. FIFO по всей очереди означал, что один актор своими записями
-    /// выталкивает чужие, а отложенное звено невосстановимо: секрет эпохи
-    /// съеден `process_message`, повторить его нечем.
+    /// TASK-126: очередь **ничего не вытесняет**. Полная корзина эпохи
+    /// ([`DEFERRED_COMMITS_PER_EPOCH_MAX`]) и полная очередь группы
+    /// ([`DEFERRED_COMMITS_PER_GROUP_MAX`]) отказывают новоприбывшему — тот же
+    /// размен, что уже выбран в дереве для чеканок KeyPackage'ей
+    /// (`handle_kp_request`): отказать новому дешевле, чем молча убить живое.
+    ///
+    /// Почему вытеснение пришлось снять целиком, а не починить выбор жертвы.
+    /// TASK-125 вытеснял запись самого многочисленного актора, но честная
+    /// цепочка — это по построению самый длинный прогон одного коммиттера,
+    /// поэтому «самый многочисленный» указывал ровно на неё. Замеры
+    /// (`group_deferred_queue_sybil`, обе руки красные до этой правки):
+    /// 11 разных членов по одной записи — цепочка из трёх звеньев стирается
+    /// целиком (Carol 15 → 15); 8 подделок с эпохой выше нашей, каждая под
+    /// своей свежей identity, — то же самое (Carol 4 → 4), и на epoch-ветке
+    /// identity не стоит ничего: эпоха читается из публичной шапки ДО всякой
+    /// проверки, гейт не запускается, TASK-121 отправителя с листом не
+    /// связывает. Кандидат «вытеснять самую дальнюю эпоху» опровергнут той же
+    /// сценой: он роняет и звенья E+1/E+2 честной цепочки, и зелёную руку
+    /// TASK-125 (Carol 4 → 5 вместо 4 → 7).
+    ///
+    /// Квота на эпоху — не украшение при отказе, а то, что мешает одному
+    /// залпу занять всю очередь: отказ гейта возможен только на ТЕКУЩЕЙ
+    /// эпохе жертвы, значит атакующий заперт в одной корзине, а звенья
+    /// цепочки живут каждое в своей.
+    ///
+    /// **Чего это не закрывает** (`an_attacker_who_fills_one_epoch_first`):
+    /// внутри корзины выигрывает пришедший первым, а срока у отложенной
+    /// записи нет. Атакующий, занявший корзину текущей эпохи ДО честного
+    /// звена, держит её, пока жертва не сойдёт с этой эпохи. Эпоха при этом
+    /// одна: остальная очередь остаётся рабочей, и цепочка разматывается, как
+    /// только спорное звено ляжет другим путём.
     fn defer_commit(
         &mut self,
         group_id: &[u8],
@@ -4085,18 +4110,24 @@ impl GroupRegistry {
         actor_identity: &[u8; ADDRESS_LEN],
         actor_sign_pub: &[u8; ED25519_PUB_LEN],
     ) {
+        // Fail-closed: эпоху не прочитали — квоту посчитать нечем, а слот
+        // выдать по неизвестному ключу значит выдать его мимо квоты.
+        let Ok(epoch) = min_ratchet::peek_epoch(commit_bytes) else {
+            return;
+        };
         let queue = self.deferred_commits.entry(group_id.to_vec()).or_default();
         if queue.iter().any(|d| d.commit_bytes == commit_bytes) {
             return;
         }
-        if queue.len() >= DEFERRED_COMMITS_PER_GROUP_MAX {
-            evict_from_the_busiest_actor(queue);
+        if !has_room_for(queue, epoch) {
+            return;
         }
         queue.push_back(DeferredCommit {
             commit_bytes: commit_bytes.to_vec(),
             actor_dest: *actor_dest,
             actor_identity: *actor_identity,
             actor_sign_pub: *actor_sign_pub,
+            epoch,
         });
     }
 
@@ -7786,46 +7817,48 @@ mod tests {
         );
     }
 
-    /// TASK-125: a full queue gives up the oldest entry of the actor holding
-    /// the most, so one actor's flood cannot cost another his only link.
+    /// TASK-126: the quota is per epoch, so a crowd filling one epoch cannot
+    /// spend the slot of a link that belongs to another.
+    ///
+    /// This replaces TASK-125's `eviction_takes_from_the_actor_holding_the_most`:
+    /// the rule it tested is gone, because "the busiest actor" is exactly what
+    /// an honest chain looks like (`group_deferred_queue_sybil`).
     #[test]
-    fn eviction_takes_from_the_actor_holding_the_most() {
-        let entry = |actor: u8, seq: u8| DeferredCommit {
+    fn the_quota_is_per_epoch_and_a_full_epoch_leaves_the_others_open() {
+        let entry = |actor: u8, epoch: u64, seq: u8| DeferredCommit {
             commit_bytes: vec![actor, seq],
             actor_dest: [actor; ADDRESS_LEN],
             actor_identity: [actor; ADDRESS_LEN],
             actor_sign_pub: [actor; ED25519_PUB_LEN],
+            epoch,
         };
-        // Honest Alice (1) holds the oldest entry; Mallory (2) holds three.
-        let mut queue: VecDeque<DeferredCommit> =
-            [entry(1, 0), entry(2, 0), entry(2, 1), entry(2, 2)]
-                .into_iter()
-                .collect();
-        evict_from_the_busiest_actor(&mut queue);
-        assert_eq!(
-            queue
-                .iter()
-                .map(|d| d.commit_bytes.clone())
-                .collect::<Vec<_>>(),
-            vec![vec![1, 0], vec![2, 1], vec![2, 2]],
-            "the oldest entry overall survived; Mallory's oldest went",
-        );
-
-        // Counterpart: with every actor holding one, age decides — the queue
-        // still makes room rather than refusing the newcomer.
-        let mut tied: VecDeque<DeferredCommit> = [entry(1, 0), entry(2, 0), entry(3, 0)]
-            .into_iter()
+        // A crowd of distinct actors fills epoch 7 to its quota.
+        let crowded: VecDeque<DeferredCommit> = (0..DEFERRED_COMMITS_PER_EPOCH_MAX)
+            .map(|i| entry(i as u8, 7, i as u8))
             .collect();
-        evict_from_the_busiest_actor(&mut tied);
-        assert_eq!(
-            tied.len(),
-            2,
-            "a tie still evicts exactly one entry, not zero and not two",
+        assert!(
+            !has_room_for(&crowded, 7),
+            "the contested epoch is full: {} of {DEFERRED_COMMITS_PER_EPOCH_MAX}",
+            crowded.len(),
         );
-        assert_eq!(
-            tied.front().map(|d| d.commit_bytes.clone()),
-            Some(vec![2, 0]),
-            "on a tie the oldest entry is the one that goes",
+        assert!(
+            has_room_for(&crowded, 8),
+            "the next epoch of the chain is untouched by the crowd",
+        );
+        // Live control: one entry short of the quota and the epoch is open, so
+        // the two readings above are not one constant answering twice.
+        let almost: VecDeque<DeferredCommit> = (0..DEFERRED_COMMITS_PER_EPOCH_MAX - 1)
+            .map(|i| entry(i as u8, 7, i as u8))
+            .collect();
+        assert!(has_room_for(&almost, 7), "one short of the quota is room");
+
+        // The group cap still bounds the total, however many epochs are used.
+        let spread: VecDeque<DeferredCommit> = (0..DEFERRED_COMMITS_PER_GROUP_MAX)
+            .map(|i| entry(i as u8, i as u64, i as u8))
+            .collect();
+        assert!(
+            !has_room_for(&spread, 999),
+            "a full queue refuses even an epoch nobody has used",
         );
     }
 
