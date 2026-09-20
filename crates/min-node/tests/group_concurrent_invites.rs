@@ -224,12 +224,17 @@ fn rejected_welcome_does_not_burn_pending_invites() {
     );
 
     // Боб отвергает Welcome Mallory: он ждёт Welcome от Алисы (QR-пин на её
-    // LXMF-адрес), а owner binding группы — Mallory ⇒ fail-closed отказ
-    // ПОСЛЕ join-попытки.
+    // LXMF-адрес, её ключ подписи и её group_id), а owner binding группы —
+    // Mallory ⇒ fail-closed отказ ПОСЛЕ join-попытки.
     let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
         .expect("alice lxmf dest")
         .hash;
-    bob_reg.expect_welcome_owner(alice_dest, 1_000);
+    bob_reg.expect_welcome_owner(
+        alice_dest,
+        alice.public().sign_pub_bytes(),
+        gid_a.clone(),
+        1_000,
+    );
     let rejected = bob_reg.handle_welcome(&bob, &welcome_m, None, &mut bob_store);
     assert!(rejected.is_err(), "подменённый owner обязан быть отвергнут");
     assert_eq!(bob_reg.group_count(), 0, "отказ не создаёт группу");

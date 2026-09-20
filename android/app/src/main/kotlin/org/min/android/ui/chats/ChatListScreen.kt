@@ -166,7 +166,12 @@ fun ChatListScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    nodeVm.acceptInviteByQr(invite.inviterHashHex, invite.tokenHex)
+                    nodeVm.acceptInviteByQr(
+                        invite.inviterHashHex,
+                        invite.inviterKeyHex,
+                        invite.groupIdHex,
+                        invite.tokenHex,
+                    )
                     pendingInvite = null
                 }) {
                     Text(stringResource(R.string.invite_accept_confirm))

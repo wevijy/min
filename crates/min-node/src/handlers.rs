@@ -243,6 +243,45 @@ fn pinned_core_key(
         })
 }
 
+/// `ANNOUNCE-A5-COREONLY-TOFU` + `GROUP-FABRICATED-IN-OWNERS-NAME`: снять
+/// **непроверенный** слот адреса с обоих носителей. Возвращает
+/// `(строка снята, путь снят)`.
+///
+/// Вызывается по доказательству ошибочности записи: сегодня это
+/// `PqBundleError::AddressMismatch` (бандл приехал и не сошёлся с адресом) и
+/// расхождение ключа слота с ключом, прочитанным человеком с экрана в QR
+/// (§5.6 `plans/group-role-certs-v2.md`).
+///
+/// # Почему функция, а не два вызова подряд
+///
+/// Вердикт «запись непроверенная» выносит ровно один из двух носителей —
+/// хранилище, где условие `length(identity_pub) = CORE_PUBLIC_LEN` стоит **в
+/// самом SQL** и hybrid-строку не удаляет никогда, чей бы код его ни позвал.
+/// У [`PathTable::remove`] такого условия нет вовсе: это безусловный
+/// `HashMap::remove`, о проверенности он не знает ничего. Позови их
+/// независимо — и адрес, замкнутый PQ-бандлом, терял бы путь, то есть
+/// оговорка «проверенную запись правило не сдвинет» была бы верна ровно
+/// наполовину.
+///
+/// Поэтому порядок здесь несущий, а связка — «и», а не «и то, и другое»:
+/// хранилище решает, путь исполняет.
+pub fn drop_unverified_slot(
+    store: &min_store::Store,
+    table: &mut PathTable,
+    dest_hash: [u8; ADDRESS_LEN],
+) -> (bool, bool) {
+    let forgotten = match store.known_dest_forget_unverified(dest_hash) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!(error = %e, destination = %hex::encode(dest_hash),
+                  "known_dest_forget_unverified failed — слот не снят");
+            return (false, false);
+        }
+    };
+    let path_removed = forgotten && table.remove(&dest_hash);
+    (forgotten, path_removed)
+}
+
 /// Обработать входящий announce: verify подписи, persist в known_destinations,
 /// record в PathTable. Возвращает `Some(AnnounceOutcome)` если verify прошёл,
 /// `None` если announce отвергнут.
@@ -1883,6 +1922,136 @@ pub(crate) fn no_stamp_gate() -> crate::propagation::PropagationGate {
         enforce_stamps: false,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+// Печать здесь — справка об ИСПОЛНЕНИИ (оба показания на обоих
+// носителях, ДО и ПОСЛЕ), а не отладочный след в библиотеке.
+// Workspace-линт `print_stdout` снят адресно на этот модуль — тот же
+// приём, что в `config.rs` и `stamp.rs`.
+#[allow(clippy::print_stdout)]
+mod drop_unverified_slot_tests {
+    //! `GROUP-FABRICATED-IN-OWNERS-NAME` §5.6, поправка третьего раунда
+    //! опровергателя.
+    //!
+    //! Документ обосновывает безопасность снятия слота фразой «проверенную
+    //! (hybrid) строку метод не удаляет никогда — условие стоит в самом SQL».
+    //! Про `known_dest_forget_unverified` это правда; про `PathTable::remove`
+    //! — нет, это безусловный `HashMap::remove`. У опровергателя это чтение
+    //! двух функций, не прогон; здесь оно становится прогоном.
+    //!
+    //! **Пред-регистрация обоих исходов.** Печатаются оба показания, а не
+    //! вердикт:
+    //!
+    //! | засеяно | строка после | путь после |
+    //! |---|---|---|
+    //! | hybrid (`HYBRID_PUBLIC_LEN` = 2016 Б) | осталась | остался |
+    //! | core-only (`CORE_PUBLIC_LEN` = 64 Б) | снята | снят |
+    //!
+    //! **Справка об исполнении.** Обе руки читают состояние ДО и ПОСЛЕ, на
+    //! обоих носителях: 2 носителя × 2 момента × 2 руки = 8 показаний, и ни
+    //! одно из них не «не упало». Рука core-only — не «для полноты»: без неё
+    //! лечение «никогда ничего не снимать» прошло бы руку hybrid целиком.
+
+    use super::*;
+    use min_identity::{CORE_PUBLIC_LEN, HYBRID_PUBLIC_LEN};
+    use min_store::known_dest::KnownDest;
+
+    /// Сцена: строка `known_destinations` плюс запись `PathTable` на один и
+    /// тот же адрес. `verified` выбирает ширину `identity_pub`.
+    fn scene(verified: bool) -> (min_store::Store, PathTable, [u8; ADDRESS_LEN]) {
+        let peer = PrivateIdentity::generate();
+        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
+            .expect("lxmf dest")
+            .hash;
+        let identity_pub = if verified {
+            peer.public().stored_bytes()
+        } else {
+            peer.public().to_bytes().to_vec()
+        };
+        assert_eq!(
+            identity_pub.len(),
+            if verified {
+                HYBRID_PUBLIC_LEN
+            } else {
+                CORE_PUBLIC_LEN
+            },
+            "сцена не собралась: засеяна запись не той проверенности",
+        );
+
+        let store = min_store::Store::open_in_memory().expect("store");
+        store
+            .known_dest_upsert(&KnownDest {
+                dest_hash: dest,
+                identity_pub: identity_pub.clone(),
+                next_hop: Some([0x11; ADDRESS_LEN]),
+                hops: 1,
+                last_seen_ms: 1_000,
+                prekey: None,
+            })
+            .expect("known_dest_upsert");
+
+        let mut table = PathTable::new();
+        table.seed(
+            dest,
+            min_path::PathEntry {
+                public_identity: PublicIdentity::from_stored_bytes(&identity_pub)
+                    .expect("stored bytes round-trip"),
+                hops: 1,
+                transport_id: Some([0x11; ADDRESS_LEN]),
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        (store, table, dest)
+    }
+
+    fn row_len(store: &min_store::Store, dest: [u8; ADDRESS_LEN]) -> Option<usize> {
+        store
+            .known_dest_get(dest)
+            .expect("known_dest_get")
+            .map(|kd| kd.identity_pub.len())
+    }
+
+    #[test]
+    fn an_unverified_slot_is_dropped_from_both_carriers() {
+        let (store, mut table, dest) = scene(false);
+        let before = (row_len(&store, dest), table.get(&dest).is_some());
+        let verdict = drop_unverified_slot(&store, &mut table, dest);
+        let after = (row_len(&store, dest), table.get(&dest).is_some());
+        println!("core-only: before={before:?} verdict={verdict:?} after={after:?}");
+
+        assert_eq!(
+            before,
+            (Some(CORE_PUBLIC_LEN), true),
+            "сцена не собралась: непроверенной записи нет на одном из носителей",
+        );
+        assert_eq!(verdict, (true, true));
+        assert_eq!(after, (None, false), "непроверенный слот пережил снятие");
+    }
+
+    #[test]
+    fn a_verified_slot_keeps_both_its_row_and_its_path() {
+        let (store, mut table, dest) = scene(true);
+        let before = (row_len(&store, dest), table.get(&dest).is_some());
+        let verdict = drop_unverified_slot(&store, &mut table, dest);
+        let after = (row_len(&store, dest), table.get(&dest).is_some());
+        println!("hybrid: before={before:?} verdict={verdict:?} after={after:?}");
+
+        assert_eq!(
+            before,
+            (Some(HYBRID_PUBLIC_LEN), true),
+            "сцена не собралась: проверенной записи нет на одном из носителей",
+        );
+        assert_eq!(verdict, (false, false));
+        assert_eq!(
+            after,
+            (Some(HYBRID_PUBLIC_LEN), true),
+            "у адреса, замкнутого PQ-бандлом, снят носитель — ровно то, чего \
+             правило обещает не делать",
+        );
+    }
 }
 
 #[cfg(test)]

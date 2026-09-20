@@ -2414,7 +2414,15 @@ pub(super) async fn handle_command<T: Transport>(
                     state.group_registry.persist_prejoin(me, &mut state.store);
                     emit(
                         events_tx,
-                        NodeEvent::InviteTokenGenerated { group_id, token },
+                        NodeEvent::InviteTokenGenerated {
+                            group_id,
+                            // `GROUP-FABRICATED-IN-OWNERS-NAME`: тот же ключ,
+                            // которым этот узел подпишет GroupInfo своих
+                            // Welcome'ов (`Identity::from_min_identity` кладёт
+                            // `sign_pub_bytes` и в credential, и в signer).
+                            inviter_key: me.public().sign_pub_bytes(),
+                            token,
+                        },
                     )
                 }
                 Err(e) => {
@@ -2428,6 +2436,8 @@ pub(super) async fn handle_command<T: Transport>(
         }
         NodeCommand::AcceptInviteByQr {
             inviter_dest_hash,
+            inviter_key,
+            group_id,
             token,
         } => {
             // GROUP-FS F10 S4: scanner-side. Отправляем к inviter LXMF
@@ -2435,6 +2445,24 @@ pub(super) async fn handle_command<T: Transport>(
             // triggers AddGroupMember(self). Welcome придёт обычным
             // kp_req/kp_resp/Welcome flow; UI получит GroupCreated.
             let now_f64 = clock.unix_secs_f64();
+            // `GROUP-FABRICATED-IN-OWNERS-NAME`: пин взводится ДО всякой
+            // отправки и независимо от того, уедет ли token. Человек уже
+            // прочёл ключ с экрана приглашающего — с этого момента любой
+            // Welcome обязан сверяться с ним, каким бы путём он ни приехал.
+            // Взводить пин только на успешной отправке значило бы: не нашли
+            // пути ⇒ сверять нечем ⇒ принимаем от кого угодно.
+            state.group_registry.expect_welcome_owner(
+                inviter_dest_hash,
+                inviter_key,
+                group_id,
+                clock.unix_ms_i64(),
+            );
+            // `F4-PREJOIN`: пин обязан пережить рестарт, и это не удобство, а
+            // security. `welcome_owner_allowed` пропускает всё, когда карта
+            // ПУСТА (нет QR-сессии ⇒ нечего сверять), поэтому потеря карты
+            // читается как «ожиданий нет» — то есть fail-OPEN: приехавший после
+            // рестарта Welcome перестал бы сверяться с отсканированным inviter'ом.
+            state.group_registry.persist_prejoin(me, &mut state.store);
             let Some(path_entry) = state.path_table.get(&inviter_dest_hash) else {
                 tracing::debug!(
                     inviter = %hex::encode(inviter_dest_hash),
@@ -2442,6 +2470,41 @@ pub(super) async fn handle_command<T: Transport>(
                 );
                 return;
             };
+            // `GROUP-FABRICATED-IN-OWNERS-NAME`, вторая половина (S-a): слим-
+            // визитка PQ-ключа не несёт, поэтому адрес из неё не пересчитать —
+            // кто угодно вправе назвать в визитке ЛЮБОЙ адрес и честно
+            // подписать её своим ключом (`min-packet/src/announce.rs`).
+            // Занявшего слот дальше защищает `pinned_core_key`
+            // (`handlers.rs`), и честная визитка Alice после подделки
+            // отвергается навсегда. Token, уехавший в такой слот, достался бы
+            // подложившему — он вступил бы по нему сам.
+            //
+            // Ключ из QR читан человеком с экрана, то есть это второе
+            // доказательство ошибочности записи, не слабее уже принятого
+            // `PqBundleError::AddressMismatch`. Снимаем непроверенный слот на
+            // ОБОИХ носителях (`known_dest_forget_unverified` не трогает
+            // hybrid-строку — условие стоит в самом SQL) и ждём честную
+            // визитку; пин при этом остался взведён, а UI видит то же
+            // состояние, что при отсутствии пути.
+            if path_entry.public_identity.sign_pub_bytes() != inviter_key {
+                // Снятие обоих носителей — одна операция, и связка в ней «и»:
+                // вердикт о проверенности выносит хранилище, путь снимается
+                // только по нему. Разбор, почему два независимых вызова здесь
+                // неверны, — в докблоке `drop_unverified_slot`.
+                let (forgotten, path_removed) = crate::handlers::drop_unverified_slot(
+                    &state.store,
+                    &mut state.path_table,
+                    inviter_dest_hash,
+                );
+                warn!(
+                    inviter = %hex::encode(inviter_dest_hash),
+                    forgotten,
+                    path_removed,
+                    "AcceptInviteByQr: the announce holding this address carries another \
+                     signing key than the QR — token withheld, unverified slot dropped",
+                );
+                return;
+            }
             let recipient_pub = path_entry.public_identity.clone();
             let signed = min_lxmf::build_qr_invite(me, inviter_dest_hash, now_f64, &token);
             send_opportunistic(
@@ -2461,21 +2524,6 @@ pub(super) async fn handle_command<T: Transport>(
                 )),
             )
             .await;
-            // GROUP-ROLES S6b: TOFU pin. Remember the inviter as the expected
-            // Welcome owner: an incoming Welcome whose owner binding names
-            // anyone else is dropped fail-closed, so a relaying member cannot
-            // substitute the owner in our view. The inviter is the owner or,
-            // since M2 (decision D2), an admin whose role certificate
-            // signs the Welcome.
-            state
-                .group_registry
-                .expect_welcome_owner(inviter_dest_hash, clock.unix_ms_i64());
-            // `F4-PREJOIN`: пин обязан пережить рестарт, и это не удобство, а
-            // security. `is_expected_welcome_owner` пропускает всё, когда карта
-            // ПУСТА (нет QR-сессии ⇒ нечего сверять), поэтому потеря карты
-            // читается как «ожиданий нет» — то есть fail-OPEN: приехавший после
-            // рестарта Welcome перестал бы сверяться с отсканированным inviter'ом.
-            state.group_registry.persist_prejoin(me, &mut state.store);
             tracing::debug!(
                 inviter = %hex::encode(inviter_dest_hash),
                 "GROUP-FS F10 S4: qr_invite acceptance sent (S6b owner-pin armed)",

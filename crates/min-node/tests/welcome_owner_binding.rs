@@ -566,7 +566,10 @@ async fn the_second_copy_is_a_duplicate_whichever_carrier_came_first() {
 async fn a_pinned_newcomer_accepts_the_owners_welcome_from_any_carrier() {
     let mut s = scene();
     let alice = s.alice.dest();
-    s.carol.reg.expect_welcome_owner(alice, 1_000);
+    let gid = s.gid.clone();
+    s.carol
+        .reg
+        .expect_welcome_owner(alice, s.alice.public().sign_pub_bytes(), gid, 1_000);
     let (wire, sender) = copy_through(&mut s, Carrier::BareCopyFromMember).await;
     s.carol.receive(&wire, &sender).await;
     assert_eq!(
@@ -612,7 +615,14 @@ fn fabricated_group_for_carol() -> (Node, Node, Vec<u8>, Vec<u8>) {
 async fn a_pinned_newcomer_refuses_a_group_whose_binding_names_someone_else() {
     let alice = Node::new();
     let (mallory, mut carol, gid, wire) = fabricated_group_for_carol();
-    carol.reg.expect_welcome_owner(alice.dest(), 1_000);
+    // Пин на Alice со всем, что несёт её QR. `gid` берём Mallory'ев нарочно:
+    // тогда отказ ниже ставит ровно binding, а не расхождение group_id.
+    carol.reg.expect_welcome_owner(
+        alice.dest(),
+        alice.public().sign_pub_bytes(),
+        gid.clone(),
+        1_000,
+    );
     carol.receive(&wire, &mallory.public()).await;
     assert!(
         !carol.reg.am_member_of(&gid),

@@ -2016,9 +2016,14 @@ pub enum NodeEvent {
         member_dest_hash_hex: String,
     },
     /// GROUP-FS F10 S4: ack после `generate_invite_token`. UI собирает QR
-    /// `min://invite?gid=<group_id_hex>&inviter=<self_hex>&token=<token_hex>`.
+    /// `min://invite?gid=<group_id_hex>&inviter=<self_hex>&key=<inviter_key_hex>&token=<token_hex>`.
+    ///
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key_hex` — 64 hex-символа
+    /// Ed25519-ключа подписи этого узла. Без него сканирующий не может
+    /// отличить группу приглашающего от группы, сфабрикованной от его имени.
     InviteTokenGenerated {
         group_id_hex: String,
+        inviter_key_hex: String,
         token_hex: String,
     },
     /// GROUP-FS F10 S4: incoming `min:qr_invite` validated на owner-side.
@@ -2453,8 +2458,13 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             group_id_hex: hex::encode(&group_id),
             member_dest_hash_hex: hex::encode(member_dest_hash),
         },
-        CoreEvent::InviteTokenGenerated { group_id, token } => NodeEvent::InviteTokenGenerated {
+        CoreEvent::InviteTokenGenerated {
+            group_id,
+            inviter_key,
+            token,
+        } => NodeEvent::InviteTokenGenerated {
             group_id_hex: hex::encode(&group_id),
+            inviter_key_hex: hex::encode(inviter_key),
             token_hex: hex::encode(token),
         },
         CoreEvent::QrInviteAccepted {
@@ -5040,12 +5050,39 @@ impl NodeApi {
     /// GROUP-FS F10 S4: scanner-side accept. Сканер передаёт token из QR-кода
     /// inviter'у. Inviter валидирует token + триггерит AddGroupMember(self).
     /// UI ждёт `GroupCreated` (welcomed-path) либо тишину (token unknown/expired).
+    ///
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key_hex` (64 hex) и
+    /// `group_id_hex` — поля `key` и `gid` того же QR. **Оба обязательны и
+    /// оба отвергаются пустыми.** Это и есть место, где «gid не назван»
+    /// становится отказом, а не тихо пропущенной сверкой: пропусти её здесь —
+    /// и пин перестал бы держать «куда», оставаясь при этом на вид взведённым.
     pub async fn accept_invite_by_qr(
         &self,
         inviter_dest_hash_hex: String,
+        inviter_key_hex: String,
+        group_id_hex: String,
         token_hex: String,
     ) -> Result<(), FfiError> {
         let inviter_dest_hash = parse_dest_hash(&inviter_dest_hash_hex)?;
+        let key_bytes = hex::decode(inviter_key_hex.trim()).map_err(|e| {
+            FfiError::InvalidArgument(format!("inviter_key_hex not valid hex: {e}"))
+        })?;
+        if key_bytes.len() != min_identity::ED25519_PUB_LEN {
+            return Err(FfiError::InvalidArgument(format!(
+                "inviter_key must be {} bytes (got {})",
+                min_identity::ED25519_PUB_LEN,
+                key_bytes.len()
+            )));
+        }
+        let mut inviter_key = [0u8; min_identity::ED25519_PUB_LEN];
+        inviter_key.copy_from_slice(&key_bytes);
+        let group_id = hex::decode(group_id_hex.trim())
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
+        if group_id.is_empty() {
+            return Err(FfiError::InvalidArgument(
+                "group_id_hex is empty: a QR without `gid` names no group to pin".into(),
+            ));
+        }
         let token_bytes = hex::decode(token_hex.trim())
             .map_err(|e| FfiError::InvalidArgument(format!("token_hex not valid hex: {e}")))?;
         if token_bytes.len() != 32 {
@@ -5058,6 +5095,8 @@ impl NodeApi {
         token.copy_from_slice(&token_bytes);
         self.dispatch_command(CoreCommand::AcceptInviteByQr {
             inviter_dest_hash,
+            inviter_key,
+            group_id,
             token,
         })
         .await

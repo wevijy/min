@@ -67,6 +67,9 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let alice_dest = alice_lxmf.hash;
     let bob_dest = bob_lxmf.hash;
+    // `GROUP-FABRICATED-IN-OWNERS-NAME`: снимаем до того, как `alice` уедет в
+    // `NodeContext`. Это ключ, который обязан приехать в `InviteTokenGenerated`.
+    let alice_sign_pub = alice.public().sign_pub_bytes();
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let alice_addr = server.local_addr.to_string();
@@ -152,10 +155,12 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
         })
         .await
         .unwrap();
-    let token = wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
-        NodeEvent::InviteTokenGenerated { group_id, token } if group_id == &alice_gid => {
-            Some(*token)
-        }
+    let (token, alice_key) = wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
+        NodeEvent::InviteTokenGenerated {
+            group_id,
+            inviter_key,
+            token,
+        } if group_id == &alice_gid => Some((*token, *inviter_key)),
         _ => None,
     })
     .await;
@@ -164,11 +169,21 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
         token.iter().any(|&b| b != 0),
         "token не должен быть нулевым"
     );
+    // `GROUP-FABRICATED-IN-OWNERS-NAME`: QR несёт ключ подписи Alice, и это
+    // тот же ключ, которым она подпишет GroupInfo Welcome'а Bob'у. Сверяем с
+    // её личностью здесь, чтобы «Welcome прошёл пин» ниже не могло оказаться
+    // пином на неверный ключ, совпавший сам с собой.
+    assert_eq!(
+        alice_key, alice_sign_pub,
+        "InviteTokenGenerated назвал не ключ подписи Alice",
+    );
 
-    // 4. Bob "сканирует QR" → AcceptInviteByQr(alice_dest, token).
+    // 4. Bob "сканирует QR" → AcceptInviteByQr(alice_dest, key, gid, token).
     cmd_tx_b
         .send(NodeCommand::AcceptInviteByQr {
             inviter_dest_hash: alice_dest,
+            inviter_key: alice_key,
+            group_id: alice_gid.clone(),
             token,
         })
         .await
