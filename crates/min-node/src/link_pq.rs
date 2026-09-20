@@ -289,8 +289,9 @@ pub enum Stage {
     AwaitDone { done: InitiatorAwaitDone },
     /// R: `ANNOUNCE` admitted.
     AwaitInit,
-    /// R: M2 out.
-    AwaitFin { fin: ResponderAwaitFin },
+    /// R: M2 out. Boxed: `ResponderAwaitFin` holds the ML-KEM decapsulation
+    /// key, and inline it would make every `Stage` 3.5 KB.
+    AwaitFin { fin: Box<ResponderAwaitFin> },
     /// R after the switch: M4 is resent until I's first packet under
     /// `base'` (§6.2).
     Done {
@@ -433,13 +434,17 @@ mod tests {
     /// §3.2 item 2, one condition at a time; the control admits.
     #[test]
     fn admission_needs_every_condition() {
+        /// One row of the table below: the knob that turns a fact off and the
+        /// verdict it must produce.
+        type AdmissionCase = (fn(&mut AdmissionFacts), NotAdmitted);
+
         assert_eq!(admission(&admissible()), Ok(()));
         let with_claim = AdmissionFacts {
             m1_len: min_ratchet::link_upgrade::M1_WITH_CLAIM_LEN as u16,
             ..admissible()
         };
         assert_eq!(admission(&with_claim), Ok(()));
-        let cases: [(fn(&mut AdmissionFacts), NotAdmitted); 9] = [
+        let cases: [AdmissionCase; 9] = [
             (|f| f.responder = false, NotAdmitted::NotResponder),
             (
                 |f| f.upgrade_destination = false,

@@ -897,7 +897,7 @@ async fn on_m1<T: Transport>(
                 .set_upgrading(&link_id, UpgradeStage::AwaitFin);
             let sent = send_upgrade_message(transport, link_id, &m2, state).await;
             if let Some(flight) = state.link_pq.flights.get_mut(&link_id) {
-                flight.stage = Stage::AwaitFin { fin };
+                flight.stage = Stage::AwaitFin { fin: Box::new(fin) };
             }
             if !sent {
                 fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
@@ -1057,7 +1057,7 @@ async fn on_m3<T: Transport>(
         return;
     };
     let finished =
-        tokio::task::spawn_blocking(move || lu::responder_on_m3(fin, &m3, &base_classic)).await;
+        tokio::task::spawn_blocking(move || lu::responder_on_m3(*fin, &m3, &base_classic)).await;
     match finished {
         Ok(Ok((outcome, m4))) => {
             let peer = outcome.peer.address;

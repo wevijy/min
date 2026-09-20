@@ -658,6 +658,7 @@ impl ScriptedLink {
 
     /// I0: build M1 for `r_key` and announce it; the answer is the `ACK`'s
     /// echo, if one came.
+    #[allow(clippy::too_many_arguments)]
     async fn i_announce(
         &mut self,
         node: &Node,
