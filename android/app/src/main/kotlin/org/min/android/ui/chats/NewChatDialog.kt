@@ -55,8 +55,13 @@ fun NewChatDialog(
     // out-of-band). Ручной ввод НЕ trusted. Правка поля после скана рвёт
     // равенство → авто-verify не сработает.
     var scannedHash by remember { mutableStateOf<String?>(null) }
+    // `GROUP-FABRICATED-IN-OWNERS-NAME`: приглашение старого формата (без
+    // `key`) больше не разбирается. Без этого флага оно доехало бы до общей
+    // ветки «сырой текст в поле» и человек прочёл бы «нужен 32-символьный
+    // hex-адрес» — то есть про адрес, а не про то, что случилось.
+    var staleInvite by remember { mutableStateOf(false) }
     val normalized = ContactHash.normalize(hashInput)
-    val showInvalid = hashInput.isNotBlank() && normalized == null
+    val showInvalid = hashInput.isNotBlank() && normalized == null && !staleInvite
     val scanPrompt = stringResource(R.string.newchat_scan_prompt)
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val scanned = result.contents ?: return@rememberLauncherForActivityResult
@@ -65,9 +70,18 @@ fun NewChatDialog(
         // hashInput (новый чат ≠ accept-invite-в-группу). Host закрывает диалог.
         val invite = InviteUri.parse(scanned)
         if (invite != null) {
+            staleInvite = false
             onAcceptInvite(invite)
             return@rememberLauncherForActivityResult
         }
+        if (InviteUri.looksLikeInvite(scanned)) {
+            // Это приглашение, но не того формата: разбирать его нечем, а
+            // угадывать ключ подписи нельзя — ради этой сверки поле и заведено.
+            staleInvite = true
+            hashInput = ""
+            return@rememberLauncherForActivityResult
+        }
+        staleInvite = false
         val parsed = ContactUri.parse(scanned)
         if (parsed != null) {
             hashInput = parsed.hash
@@ -142,6 +156,14 @@ fun NewChatDialog(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         stringResource(R.string.newchat_invalid),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (staleInvite) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        stringResource(R.string.invite_stale_format),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )

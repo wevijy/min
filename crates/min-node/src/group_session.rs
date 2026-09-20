@@ -1884,7 +1884,14 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
 
 /// Магия снимка pre-join состояния. Версия в самом магике: чужой/старый blob
 /// отвергается целиком, а не разбирается наполовину.
-const PREJOIN_BLOB_MAGIC_V1: &[u8] = b"min-gp-v1\0";
+///
+/// `GROUP-FABRICATED-IN-OWNERS-NAME`: v2 потому, что секция
+/// `expected_welcome_owners` выросла с (адрес, срок) до (адрес, ключ подписи,
+/// group_id, срок). Старый снимок обязан быть отвергнут целиком: разобранный
+/// как новый, он дал бы правдоподобный мусор, а «поднять старый и дописать
+/// пустой ключ» означало бы пин, который сверять нечем — то есть fail-open
+/// ровно там, где вводится проверка.
+const PREJOIN_BLOB_MAGIC_V2: &[u8] = b"min-gp-v2\0";
 
 /// Курсор чтения снимка. Отдельный тип, потому что полей семь и ручная
 /// арифметика `p += …` на каждом из них — это ровно тот класс, где срез
@@ -1951,6 +1958,15 @@ impl<'a> Cursor<'a> {
     fn hash32(&mut self) -> Result<[u8; 32], GroupRegistryError> {
         let mut out = [0u8; 32];
         out.copy_from_slice(self.take(32)?);
+        Ok(out)
+    }
+
+    /// Ed25519-ключ подписи. Отдельно от [`Self::hash32`], хотя ширина сегодня
+    /// та же: ширину называет `ED25519_PUB_LEN`, и разойтись эти двое обязаны
+    /// молча — то есть не обязаны (`WIDTH-DRIFT`).
+    fn sign_pub(&mut self) -> Result<[u8; ED25519_PUB_LEN], GroupRegistryError> {
+        let mut out = [0u8; ED25519_PUB_LEN];
+        out.copy_from_slice(self.take(ED25519_PUB_LEN)?);
         Ok(out)
     }
 
@@ -2034,12 +2050,12 @@ struct PrejoinSnapshot {
     outstanding_fanouts: Vec<(Vec<u8>, Vec<OutstandingFanout>)>,
     recent_welcomes: Vec<([u8; 32], i64)>,
     pending_qr_tokens: Vec<([u8; 32], PendingQrToken)>,
-    expected_welcome_owners: Vec<([u8; ADDRESS_LEN], i64)>,
+    expected_welcome_owners: Vec<([u8; ADDRESS_LEN], ExpectedWelcomeOwner)>,
 }
 
 fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
-    let mut out = Vec::with_capacity(PREJOIN_BLOB_MAGIC_V1.len() + 512);
-    out.extend_from_slice(PREJOIN_BLOB_MAGIC_V1);
+    let mut out = Vec::with_capacity(PREJOIN_BLOB_MAGIC_V2.len() + 512);
+    out.extend_from_slice(PREJOIN_BLOB_MAGIC_V2);
 
     match snap.identity_state.as_deref() {
         Some(state) => {
@@ -2115,9 +2131,11 @@ fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
     }
 
     put_count(&mut out, snap.expected_welcome_owners.len());
-    for (owner, expires_at_ms) in &snap.expected_welcome_owners {
+    for (owner, pin) in &snap.expected_welcome_owners {
         out.extend_from_slice(owner);
-        out.extend_from_slice(&(*expires_at_ms as u64).to_be_bytes());
+        out.extend_from_slice(&pin.signing_key);
+        put_blob(&mut out, &pin.group_id);
+        out.extend_from_slice(&(pin.expires_at_ms as u64).to_be_bytes());
     }
 
     out
@@ -2125,7 +2143,7 @@ fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
 
 fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryError> {
     let mut cur = Cursor::new(blob);
-    if cur.take(PREJOIN_BLOB_MAGIC_V1.len())? != PREJOIN_BLOB_MAGIC_V1 {
+    if cur.take(PREJOIN_BLOB_MAGIC_V2.len())? != PREJOIN_BLOB_MAGIC_V2 {
         return Err(GroupRegistryError::Registry(
             "prejoin blob: чужая магия — снимок не наш либо другой версии".into(),
         ));
@@ -2231,7 +2249,17 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
     let mut expected_welcome_owners = Vec::with_capacity(n);
     for _ in 0..n {
         let owner = cur.addr()?;
-        expected_welcome_owners.push((owner, cur.i64()?));
+        let signing_key = cur.sign_pub()?;
+        let group_id = cur.blob()?;
+        let expires_at_ms = cur.i64()?;
+        expected_welcome_owners.push((
+            owner,
+            ExpectedWelcomeOwner {
+                signing_key,
+                group_id,
+                expires_at_ms,
+            },
+        ));
     }
 
     if cur.pos != blob.len() {
@@ -2273,6 +2301,31 @@ struct PendingInvite {
 /// match ⇒ one-shot consume + trigger AddGroupMember.
 #[derive(Debug, Clone)]
 struct PendingQrToken {
+    group_id: Vec<u8>,
+    expires_at_ms: i64,
+}
+
+/// `GROUP-FABRICATED-IN-OWNERS-NAME`: scanner-side пин из отсканированного QR.
+///
+/// Раньше пин был одним адресом, и это его и ломало: адрес — хеш от трёх
+/// ключей, а binding группы вправе назвать ЛЮБОЙ адрес рядом с ЛЮБЫМ ключом
+/// подписи. Mallory, держащий наш KeyPackage, делал группу с адресом Alice и
+/// своим ключом, и пин на адрес сходился. Якорь поэтому — сам ключ подписи,
+/// прочитанный человеком с экрана Alice, а не выводимая из него величина.
+///
+/// `group_id` — та же связка для «куда»: пин по одному приглашающему иначе
+/// принял бы Welcome в любую его группу, а не в ту, чей QR отсканирован.
+/// Пустым он не бывает: `InviteUri.parse` без `gid` отдаёт `null`, а FFI
+/// отвергает пустой `group_id_hex`. Поэтому сверка безусловна — ветки
+/// «gid не назван ⇒ не сверяем» нет, она была бы fail-open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExpectedWelcomeOwner {
+    /// Ed25519-ключ подписи приглашающего из QR. Сверяется с подписантом
+    /// GroupInfo (`provenance.signer_signature_key`) — это тот же ключ, что
+    /// `PrivateIdentity::public().sign_pub_bytes()`, потому что
+    /// `Identity::from_min_identity` кладёт его и в credential, и в signer.
+    signing_key: [u8; ED25519_PUB_LEN],
+    /// `gid` из того же QR.
     group_id: Vec<u8>,
     expires_at_ms: i64,
 }
@@ -2332,14 +2385,10 @@ pub struct GroupRegistry {
     pending_qr_tokens: HashMap<[u8; 32], PendingQrToken>,
     /// GROUP-ROLES S6b: scanner-side TOFU-pin ожидаемых welcome-owner'ов.
     /// Key = `inviter_dest_hash` из отсканированного QR (тот, кому новичок
-    /// доверяет out-of-band); value = expiry. Заполняется на `AcceptInviteByQr`.
-    /// Owner, названный owner binding'ом входящего Welcome'а, ОБЯЗАН быть
-    /// среди ожидаемых, иначе join fail-closed отвергается (группа, которую
-    /// сфабриковал держатель нашего KeyPackage). Consume на
-    /// успешный join; GC по TTL (mirror pending_invites). Сегодня
-    /// `inviter == owner` (add_member owner-only) ⇒ пин корректен и полон;
-    /// admin-invite (inviter≠owner) — будущий revisit (owner-grant delegation).
-    expected_welcome_owners: HashMap<[u8; ADDRESS_LEN], i64>,
+    /// доверяет out-of-band); value — см. [`ExpectedWelcomeOwner`].
+    /// Заполняется на `AcceptInviteByQr`. Consume на успешный join; GC по TTL
+    /// (mirror pending_invites).
+    expected_welcome_owners: HashMap<[u8; ADDRESS_LEN], ExpectedWelcomeOwner>,
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: сборочный буфер нарезки
     /// (`min:group_meta_frag`), ключ `(source_hash, blob_id)`. Разные
     /// отправители и конкурентные нарезки от одного отправителя (разный
@@ -2540,20 +2589,52 @@ impl GroupRegistry {
     /// доверенного welcome-owner'а (TOFU). Идемпотентно обновляет expiry.
     /// `now_ms` — момент scan'а; TTL = `PENDING_INVITE_TTL_MS` (mirror
     /// pending-invite). Вызывается из `AcceptInviteByQr` после отправки token'а.
-    pub fn expect_welcome_owner(&mut self, inviter_dest: [u8; ADDRESS_LEN], now_ms: i64) {
+    pub fn expect_welcome_owner(
+        &mut self,
+        inviter_dest: [u8; ADDRESS_LEN],
+        inviter_key: [u8; ED25519_PUB_LEN],
+        group_id: Vec<u8>,
+        now_ms: i64,
+    ) {
         let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
-        self.expected_welcome_owners
-            .insert(inviter_dest, expires_at_ms);
+        self.expected_welcome_owners.insert(
+            inviter_dest,
+            ExpectedWelcomeOwner {
+                signing_key: inviter_key,
+                group_id,
+                expires_at_ms,
+            },
+        );
     }
 
-    /// GROUP-ROLES S6b: TOFU-решение по welcome-owner'у (pure, тестируемо).
+    /// GROUP-ROLES S6b + `GROUP-FABRICATED-IN-OWNERS-NAME`: TOFU-решение по
+    /// welcome-owner'у (pure, тестируемо).
+    ///
     /// `true` ⇔ нет активных ожиданий (не-QR join — fallback на SEC-5
-    /// source-verify / прежний S5 baseline) ЛИБО `owner_dest` среди ожидаемых
-    /// inviter'ов. `false` ⇒ the Welcome's owner binding names someone other
-    /// than the pinned inviter → fail-closed drop (`join_welcome`).
-    pub fn welcome_owner_allowed(&self, owner_dest: &[u8; ADDRESS_LEN]) -> bool {
-        self.expected_welcome_owners.is_empty()
-            || self.expected_welcome_owners.contains_key(owner_dest)
+    /// source-verify / прежний S5 baseline; подлинности там нет, это
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`) ЛИБО пин на `inviter_dest`
+    /// есть и совпал **весь**: ключ подписи и group_id.
+    ///
+    /// Все три величины нужны врозь.
+    /// - Адрес без ключа — старое правило, и оно фабрикуется: binding вправе
+    ///   поставить чужой адрес рядом со своим ключом.
+    /// - Ключ без адреса не сказал бы, КЕМ приглашающий приходится группе
+    ///   (владелец по binding'у или admin по сертификату) — эту половину
+    ///   резолвит `join_welcome` до вызова.
+    /// - Ключ без group_id принял бы Welcome в любую группу приглашающего, а
+    ///   не в ту, чей QR отсканирован.
+    pub fn welcome_owner_allowed(
+        &self,
+        inviter_dest: &[u8; ADDRESS_LEN],
+        signer_key: &[u8],
+        group_id: &[u8],
+    ) -> bool {
+        if self.expected_welcome_owners.is_empty() {
+            return true;
+        }
+        self.expected_welcome_owners
+            .get(inviter_dest)
+            .is_some_and(|pin| pin.signing_key.as_slice() == signer_key && pin.group_id == group_id)
     }
 
     /// GROUP-ROLES S6b: consume ожидание после успешного join (one-shot,
@@ -2858,7 +2939,7 @@ impl GroupRegistry {
         let mut expected_welcome_owners: Vec<_> = self
             .expected_welcome_owners
             .iter()
-            .map(|(k, v)| (*k, *v))
+            .map(|(k, v)| (*k, v.clone()))
             .collect();
         expected_welcome_owners.sort_by_key(|a| a.0);
 
@@ -3368,15 +3449,28 @@ impl GroupRegistry {
                     )
                 })?
         };
+        let group_id = session.group_id_bytes();
         // GROUP-ROLES S6b, moved here from `accept_welcome`: a newcomer who
         // scanned an inviter's QR accepts only a Welcome from that inviter —
         // the owner, or since M2 the admin whose certificate signed it. Without
         // an active pin any inviter is accepted (residual R5: a KeyPackage
         // holder can still invite into a group of his own).
-        if !self.welcome_owner_allowed(&inviter) {
+        //
+        // `GROUP-FABRICATED-IN-OWNERS-NAME`: the pin is the signing key and
+        // the group id from the QR, not the address alone. The address the
+        // binding names is not tied to the key it names — Mallory, holding
+        // this node's KeyPackage, builds a group whose binding pairs his own
+        // key with Alice's address, and an address-only pin converges on it.
+        // The signer here is the key that signed the GroupInfo, which openmls
+        // has already checked against the tree, so comparing it with the key
+        // read off Alice's screen is the whole fix.
+        if !self.welcome_owner_allowed(&inviter, signer, &group_id) {
             return Err(GroupRegistryError::Registry(format!(
-                "welcome inviter {} is not the TOFU-pinned inviter",
-                hex::encode(inviter)
+                "welcome inviter {} / group {} does not match the QR pin \
+                 (signing key {})",
+                hex::encode(inviter),
+                hex::encode(&group_id),
+                hex::encode(signer),
             )));
         }
         // `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: the `(dest_hash → credential)`
@@ -3393,7 +3487,6 @@ impl GroupRegistry {
                 dest_hash_map.insert(leaf.cert.subject_dest, leaf.signature_key.clone());
             }
         }
-        let group_id = session.group_id_bytes();
 
         // Welcome в группу, в которой мы уже состоим, отвергаем.
         //
@@ -4847,7 +4940,7 @@ impl GroupRegistry {
             .retain(|_, qr| now_ms < qr.expires_at_ms);
         // GROUP-ROLES S6b: prune expired welcome-owner ожидания (mirror).
         self.expected_welcome_owners
-            .retain(|_, &mut expiry| now_ms < expiry);
+            .retain(|_, pin| now_ms < pin.expires_at_ms);
         // `KP-REQ-NO-RATE-LIMIT`: выданные KeyPackage'и живут ровно окно
         // приглашения — дальше повтор честнее обслужить свежим.
         self.issued_keypackages
@@ -7543,14 +7636,17 @@ mod tests {
 
     // ===== GROUP-ROLES S6b: welcome-owner TOFU-pin =====
 
+    const PIN_KEY: [u8; ED25519_PUB_LEN] = [0xE1; ED25519_PUB_LEN];
+    const PIN_GID: &[u8] = b"pinned-group";
+
     #[test]
     fn s6b_no_expectation_allows_any_owner() {
         // Не-QR join (нет ожиданий) → fallback: разрешаем любого owner'а
         // (опора на SEC-5 source-verify / S5 baseline). Non-regression для
         // существующих welcome-relay тестов.
         let reg = GroupRegistry::new();
-        assert!(reg.welcome_owner_allowed(&[0xAA; ADDRESS_LEN]));
-        assert!(reg.welcome_owner_allowed(&[0x00; ADDRESS_LEN]));
+        assert!(reg.welcome_owner_allowed(&[0xAA; ADDRESS_LEN], &PIN_KEY, PIN_GID));
+        assert!(reg.welcome_owner_allowed(&[0x00; ADDRESS_LEN], b"whatever", b"whatever"));
     }
 
     #[test]
@@ -7558,38 +7654,70 @@ mod tests {
         let mut reg = GroupRegistry::new();
         let inviter = [0x11; ADDRESS_LEN];
         let relayer = [0x22; ADDRESS_LEN]; // a binding naming someone other than the inviter
-        reg.expect_welcome_owner(inviter, 1_000);
+        reg.expect_welcome_owner(inviter, PIN_KEY, PIN_GID.to_vec(), 1_000);
         assert_eq!(reg.expected_welcome_owner_count(), 1);
-        // Честный welcome: owner == inviter → allow.
-        assert!(reg.welcome_owner_allowed(&inviter));
+        // Честный welcome: inviter, его ключ и его группа → allow.
+        assert!(reg.welcome_owner_allowed(&inviter, &PIN_KEY, PIN_GID));
         // Подмена: relayer вписал себя owner'ом → fail-closed reject.
-        assert!(!reg.welcome_owner_allowed(&relayer));
+        assert!(!reg.welcome_owner_allowed(&relayer, &PIN_KEY, PIN_GID));
+    }
+
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`, чистая половина: адрес пина сходится,
+    /// а ключ подписи — нет. Это ровно фабрикация: binding вправе поставить
+    /// чужой адрес рядом со своим ключом, и до этой правки такой Welcome
+    /// проходил.
+    #[test]
+    fn s6b_pinned_address_with_another_signing_key_is_refused() {
+        let mut reg = GroupRegistry::new();
+        let inviter = [0x11; ADDRESS_LEN];
+        reg.expect_welcome_owner(inviter, PIN_KEY, PIN_GID.to_vec(), 1_000);
+        let forged = [0xE2; ED25519_PUB_LEN];
+        assert!(!reg.welcome_owner_allowed(&inviter, &forged, PIN_GID));
+        // Один бит: прибор различает ключи, а не длины.
+        let mut off_by_one_bit = PIN_KEY;
+        off_by_one_bit[0] ^= 0x01;
+        assert!(!reg.welcome_owner_allowed(&inviter, &off_by_one_bit, PIN_GID));
+        // Положительный контроль той же сцены.
+        assert!(reg.welcome_owner_allowed(&inviter, &PIN_KEY, PIN_GID));
+    }
+
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`, привязка к `gid` (NIT N-b): пин по
+    /// одному приглашающему не смеет пускать в ЛЮБУЮ его группу.
+    #[test]
+    fn s6b_pinned_inviter_into_another_group_is_refused() {
+        let mut reg = GroupRegistry::new();
+        let inviter = [0x11; ADDRESS_LEN];
+        reg.expect_welcome_owner(inviter, PIN_KEY, PIN_GID.to_vec(), 1_000);
+        assert!(!reg.welcome_owner_allowed(&inviter, &PIN_KEY, b"another-group"));
+        // Пустой gid — не «сверку пропускаем», а просто не тот gid.
+        assert!(!reg.welcome_owner_allowed(&inviter, &PIN_KEY, b""));
+        assert!(reg.welcome_owner_allowed(&inviter, &PIN_KEY, PIN_GID));
     }
 
     #[test]
     fn s6b_consume_on_join_clears_pin() {
         let mut reg = GroupRegistry::new();
         let inviter = [0x33; ADDRESS_LEN];
-        reg.expect_welcome_owner(inviter, 1_000);
+        reg.expect_welcome_owner(inviter, PIN_KEY, PIN_GID.to_vec(), 1_000);
         reg.consume_expected_welcome_owner(&inviter);
         assert_eq!(reg.expected_welcome_owner_count(), 0);
         // После consume ожиданий нет → снова allow-any (fallback).
-        assert!(reg.welcome_owner_allowed(&[0x44; ADDRESS_LEN]));
+        assert!(reg.welcome_owner_allowed(&[0x44; ADDRESS_LEN], &PIN_KEY, PIN_GID));
     }
 
     #[test]
     fn s6b_expired_pin_pruned_by_gc() {
         let mut reg = GroupRegistry::new();
         let inviter = [0x55; ADDRESS_LEN];
-        reg.expect_welcome_owner(inviter, 1_000);
+        reg.expect_welcome_owner(inviter, PIN_KEY, PIN_GID.to_vec(), 1_000);
         // До истечения TTL пин активен.
         let _ = reg.gc_expired_pending(1_000 + PENDING_INVITE_TTL_MS - 1);
         assert_eq!(reg.expected_welcome_owner_count(), 1);
-        assert!(!reg.welcome_owner_allowed(&[0x66; ADDRESS_LEN]));
+        assert!(!reg.welcome_owner_allowed(&[0x66; ADDRESS_LEN], &PIN_KEY, PIN_GID));
         // По истечении TTL — pruned ⇒ allow-any (ожидание протухло).
         let _ = reg.gc_expired_pending(1_000 + PENDING_INVITE_TTL_MS);
         assert_eq!(reg.expected_welcome_owner_count(), 0);
-        assert!(reg.welcome_owner_allowed(&[0x66; ADDRESS_LEN]));
+        assert!(reg.welcome_owner_allowed(&[0x66; ADDRESS_LEN], &PIN_KEY, PIN_GID));
     }
 
     #[test]
@@ -7816,7 +7944,14 @@ mod tests {
                     expires_at_ms: 9,
                 },
             )],
-            expected_welcome_owners: vec![([0x55; ADDRESS_LEN], 12_345)],
+            expected_welcome_owners: vec![(
+                [0x55; ADDRESS_LEN],
+                ExpectedWelcomeOwner {
+                    signing_key: [0x66; ED25519_PUB_LEN],
+                    group_id: vec![7, 8, 9],
+                    expires_at_ms: 12_345,
+                },
+            )],
         }
     }
 
@@ -7872,7 +8007,14 @@ mod tests {
         assert_eq!(back.pending_qr_tokens[0].1.group_id, vec![5]);
         assert_eq!(
             back.expected_welcome_owners,
-            vec![([0x55; ADDRESS_LEN], 12_345)]
+            vec![(
+                [0x55; ADDRESS_LEN],
+                ExpectedWelcomeOwner {
+                    signing_key: [0x66; ED25519_PUB_LEN],
+                    group_id: vec![7, 8, 9],
+                    expires_at_ms: 12_345,
+                }
+            )]
         );
     }
 
@@ -7922,7 +8064,7 @@ mod tests {
     fn prejoin_blob_rejects_inflated_count() {
         let mut blob = encode_prejoin_blob(&PrejoinSnapshot::default());
         // Первая секция после магии и флага identity — счётчик pending_invites.
-        let at = PREJOIN_BLOB_MAGIC_V1.len() + 1;
+        let at = PREJOIN_BLOB_MAGIC_V2.len() + 1;
         blob[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
         let err = match decode_prejoin_blob(&blob) {
             Err(e) => e,

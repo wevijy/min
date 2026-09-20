@@ -4,7 +4,7 @@
 //! `NodeEvent` несёт сырые байты (`Vec<u8>`) — UTF-8 lossy decode делает caller
 //! (FFI слой при сериализации в Kotlin `String`).
 
-use min_identity::ADDRESS_LEN;
+use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
 use min_lxmf::{EditRef, ReactionRef, RosterRemoveRef};
 use min_packet::ProofKind;
 use min_store::roster::RosterPolicy;
@@ -498,9 +498,19 @@ pub enum NodeEvent {
         member_dest_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-FS F10 S4: ack после успешного `GenerateInviteToken`. UI
-    /// строит QR-URL `min://invite?gid=<group_id_hex>&inviter=<self_hex>&token=<token_hex>`
+    /// строит QR-URL
+    /// `min://invite?gid=<group_id_hex>&inviter=<self_hex>&key=<inviter_key_hex>&token=<token_hex>`
     /// и показывает QR-код для off-band передачи.
-    InviteTokenGenerated { group_id: Vec<u8>, token: [u8; 32] },
+    ///
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key` — Ed25519-ключ подписи
+    /// ЭТОГО узла, он же подписант GroupInfo его Welcome'ов. Едет событием, а
+    /// не вычисляется в UI: у Android своего доступа к этим 32 байтам нет, а
+    /// вывести их из адреса нельзя — адрес их хеш.
+    InviteTokenGenerated {
+        group_id: Vec<u8>,
+        inviter_key: [u8; ED25519_PUB_LEN],
+        token: [u8; 32],
+    },
     /// GROUP-FS F10 S4: incoming `min:qr_invite` от scanner'а validated.
     /// Owner-side эмит ДО обычного AddGroupMember flow (kp_req будет
     /// отправлен следом). UI: «X принял ваш invite» logging-only.
@@ -1031,8 +1041,16 @@ pub enum NodeCommand {
     /// LXMF с `min:qr_invite=token`. Inviter handler валидирует token →
     /// triggers AddGroupMember(scanner). Scanner НЕ хранит state — событие
     /// `GroupCreated` (welcomed-path) сигнализирует успех.
+    ///
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key` и `group_id` — те же
+    /// поля QR. Ключ сверяется со слотом `path_table` ДО отправки token'а
+    /// (иначе token уехал бы тому, кто подложил визитку) и взводится в пин,
+    /// который `join_welcome` сверяет с подписантом GroupInfo. `group_id`
+    /// пустым не бывает: его отвергает FFI.
     AcceptInviteByQr {
         inviter_dest_hash: [u8; ADDRESS_LEN],
+        inviter_key: [u8; ED25519_PUB_LEN],
+        group_id: Vec<u8>,
         token: [u8; 32],
     },
     /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).

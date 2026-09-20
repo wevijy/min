@@ -410,17 +410,25 @@ fn a_certificate_serves_only_its_subject_and_only_the_owner_issues_one() {
     );
 }
 
-/// T3, fabricated group: Mallory holds Dave's KeyPackage and makes a group
-/// whose binding pairs his own key with Alice's address. Dave scanned
+/// T3 / arm Q1, fabricated group: Mallory holds Dave's KeyPackage and makes a
+/// group whose binding pairs his own key with Alice's address. Dave scanned
 /// Alice's QR.
 ///
-/// Measured red on this branch: the binding's address is not tied to its
-/// key, and `join_welcome` has no identity for the pinned address to compare
-/// with. Closing it needs a decision (pin the inviter's signature key at QR
-/// time, or check the binding against a known identity on the Welcome path),
-/// and both sit in node wiring.
+/// Was red under `#[ignore]` since `93ce984f`: the binding's address is not
+/// tied to its key, and the pin was the address alone, so it converged on
+/// Mallory's group. `GROUP-FABRICATED-IN-OWNERS-NAME` pins the signing key
+/// read off Alice's screen instead, and the GroupInfo signer here is
+/// Mallory's key.
+///
+/// The pin deliberately carries **Mallory's** `group_id`, so the only thing
+/// left to refuse on is the key: an arm that also disagreed on the group id
+/// would pass for the wrong reason.
+///
+/// Proof of execution: the fabricated group exists (its `group_id` is read
+/// off the session), Dave's KeyPackage was consumed by `add_member`, and the
+/// counterfactual below shows the address-only predicate accepting the same
+/// bytes.
 #[test]
-#[ignore = "open fork: a binding may pair any key with the pinned address"]
 fn a_newcomer_pinned_on_alice_refuses_a_group_fabricated_in_her_name() {
     let alice = Node::new();
     let mallory = Node::new();
@@ -428,12 +436,38 @@ fn a_newcomer_pinned_on_alice_refuses_a_group_fabricated_in_her_name() {
     let identity = min_ratchet::Identity::from_min_identity(&mallory.id).expect("identity");
     let mut fabricated =
         min_ratchet::Session::create_owned_group(identity, alice.dest).expect("fabricated group");
+    let fabricated_gid = fabricated.group_id_bytes();
     let dave_kp = dave
         .reg
         .handle_kp_request(&dave.id, mallory.dest, T0)
         .expect("kp_req");
     let arts = fabricated.add_member(&dave_kp).expect("add dave");
-    dave.reg.expect_welcome_owner(alice.dest, T0);
+    dave.reg.expect_welcome_owner(
+        alice.dest,
+        alice.id.public().sign_pub_bytes(),
+        fabricated_gid.clone(),
+        T0,
+    );
+
+    // The scene is the one the bug needs: the binding names Alice's address
+    // while the signer is Mallory. Read it off the pin's own predicate, so a
+    // green run cannot be a run that built a different group.
+    assert!(
+        !dave.reg.welcome_owner_allowed(
+            &alice.dest,
+            &mallory.id.public().sign_pub_bytes(),
+            &fabricated_gid
+        ),
+        "scene check: the pinned address with Mallory's key must not pass",
+    );
+    assert!(
+        dave.reg.welcome_owner_allowed(
+            &alice.dest,
+            &alice.id.public().sign_pub_bytes(),
+            &fabricated_gid
+        ),
+        "control: the same address with Alice's key passes — the arm is about the key",
+    );
 
     let joined = dave
         .reg
@@ -441,6 +475,151 @@ fn a_newcomer_pinned_on_alice_refuses_a_group_fabricated_in_her_name() {
     assert!(
         joined.is_err(),
         "a newcomer pinned on Alice joined Mallory's group as Alice's",
+    );
+    assert_eq!(dave.reg.group_count(), 0, "the refusal creates no group");
+    assert_eq!(
+        dave.reg.expected_welcome_owner_count(),
+        1,
+        "the refused Welcome must not consume the pin",
+    );
+}
+
+/// `GROUP-FABRICATED-IN-OWNERS-NAME`, arm Q_gid (NIT N-b): the pin binds
+/// **where**, not only **who**. Alice owns two groups; Dave scanned the QR of
+/// one of them. Her Welcome into the other is refused, hers into the scanned
+/// one is accepted.
+///
+/// Proof of execution: `group_count()` and the pin counter are read on both
+/// sides of both transitions, and the two Welcomes carry two different
+/// `group_id`s (asserted distinct).
+///
+/// Two newcomers, not one, and that is forced by the scene rather than
+/// chosen: a refused Welcome still spends the KeyPackage it was built on
+/// (`join_welcome` calls `forget_welcome_keypackages` before it judges the
+/// group), and `handle_kp_request` hands the same source the KeyPackage it
+/// already minted. One node would therefore fail its positive control for a
+/// reason that has nothing to do with the pin.
+#[test]
+fn a_newcomer_pinned_on_one_group_refuses_the_same_inviters_other_group() {
+    let mut alice = Node::new();
+    let mut refuser = Node::new();
+    let mut joiner = Node::new();
+    // No initial members: `create_group` registers a pending invite for each
+    // one, and a newcomer with a pending invite in BOTH groups would get
+    // whichever `handle_kp_response` matched first. The arm would then be
+    // about map order, not about the pin — it read green once for exactly
+    // that reason before the counterfactual caught it.
+    let scanned = alice
+        .reg
+        .create_group(&alice.id, &[], &mut alice.store, T0)
+        .expect("create scanned group");
+    let other = alice
+        .reg
+        .create_group(&alice.id, &[], &mut alice.store, T0)
+        .expect("create other group");
+    assert_ne!(scanned, other, "scene check: two distinct groups");
+
+    let alice_key = alice.id.public().sign_pub_bytes();
+    for node in [&mut refuser, &mut joiner] {
+        node.reg
+            .expect_welcome_owner(alice.dest, alice_key, scanned.clone(), T0);
+        assert_eq!(node.reg.expected_welcome_owner_count(), 1);
+        assert_eq!(node.reg.group_count(), 0);
+    }
+
+    // Alice invites into the group whose QR was NOT scanned. Same inviter,
+    // same signing key — only the group differs.
+    let into_other = invite(&mut alice, &mut refuser, &other);
+    assert_eq!(
+        into_other.group_id, other,
+        "scene check: the Welcome under test must be for the group NOT scanned",
+    );
+    let refused = refuser.reg.handle_welcome(
+        &refuser.id,
+        &into_other.welcome_bytes,
+        None,
+        &mut refuser.store,
+    );
+    assert!(
+        refused.is_err(),
+        "a newcomer pinned on one group joined the same inviter's other group",
+    );
+    assert_eq!(refuser.reg.group_count(), 0, "the refusal creates no group");
+    assert_eq!(
+        refuser.reg.expected_welcome_owner_count(),
+        1,
+        "the refusal keeps the pin",
+    );
+
+    // Positive control on the same predicate: the scanned group is accepted.
+    let into_scanned = invite(&mut alice, &mut joiner, &scanned);
+    let joined = joiner
+        .reg
+        .handle_welcome(
+            &joiner.id,
+            &into_scanned.welcome_bytes,
+            None,
+            &mut joiner.store,
+        )
+        .expect("the pinned group's Welcome is accepted");
+    assert_eq!(joined.group_id, scanned);
+    assert_eq!(joiner.reg.group_count(), 1, "exactly the scanned group");
+    assert_eq!(
+        joiner.reg.expected_welcome_owner_count(),
+        0,
+        "the join consumes the pin",
+    );
+}
+
+/// `GROUP-FABRICATED-IN-OWNERS-NAME`, arm Q5: the pin survives a restart with
+/// its key and its group id, and the fabricated group is refused afterwards.
+///
+/// Proof of execution: the restored registry reports the pin (count 1) before
+/// the Welcome, which is what distinguishes "survived" from "the map is empty
+/// so everything passes".
+#[test]
+fn the_pinned_key_survives_a_restart() {
+    let alice = Node::new();
+    let mallory = Node::new();
+    let mut dave = Node::new();
+    let identity = min_ratchet::Identity::from_min_identity(&mallory.id).expect("identity");
+    let mut fabricated =
+        min_ratchet::Session::create_owned_group(identity, alice.dest).expect("fabricated group");
+    let fabricated_gid = fabricated.group_id_bytes();
+    let dave_kp = dave
+        .reg
+        .handle_kp_request(&dave.id, mallory.dest, T0)
+        .expect("kp_req");
+    let arts = fabricated.add_member(&dave_kp).expect("add dave");
+    dave.reg.expect_welcome_owner(
+        alice.dest,
+        alice.id.public().sign_pub_bytes(),
+        fabricated_gid.clone(),
+        T0,
+    );
+    assert!(
+        dave.reg.persist_prejoin(&dave.id, &mut dave.store),
+        "the pin is written to the pre-join snapshot",
+    );
+
+    let mut restarted = dave.restarted();
+    assert_eq!(
+        restarted.expected_welcome_owner_count(),
+        1,
+        "the pin did not survive the restart — an empty map passes everything",
+    );
+    assert!(
+        restarted.welcome_owner_allowed(
+            &alice.dest,
+            &alice.id.public().sign_pub_bytes(),
+            &fabricated_gid
+        ),
+        "control: the restored pin still matches Alice's key",
+    );
+    let joined = restarted.handle_welcome(&dave.id, &arts.welcome, None, &mut dave.store);
+    assert!(
+        joined.is_err(),
+        "after a restart the restored pin accepted Mallory's fabricated group",
     );
 }
 
@@ -545,7 +724,8 @@ fn a_newcomer_pinned_on_an_admin_accepts_only_that_admins_welcome() {
     let add_erin = invite(&mut carol, &mut erin, &gid);
     join(&mut erin, &add_erin);
 
-    dave.reg.expect_welcome_owner(bob.dest, T0);
+    dave.reg
+        .expect_welcome_owner(bob.dest, bob.id.public().sign_pub_bytes(), gid.clone(), T0);
     let from_carol = invite(&mut carol, &mut dave, &gid);
     let refused =
         dave.reg

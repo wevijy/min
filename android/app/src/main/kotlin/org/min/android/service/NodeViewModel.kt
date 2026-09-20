@@ -991,10 +991,15 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * `NodeEvent.GroupCreated` (welcomed-path) либо тишина (token expired/
      * already-used). MVP без negative-feedback события (carry).
      */
-    fun acceptInviteByQr(inviterDestHashHex: String, tokenHex: String) {
+    fun acceptInviteByQr(
+        inviterDestHashHex: String,
+        inviterKeyHex: String,
+        groupIdHex: String,
+        tokenHex: String,
+    ) {
         val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("acceptInviteByQr") {
-            nodeApi.acceptInviteByQr(inviterDestHashHex, tokenHex)
+            nodeApi.acceptInviteByQr(inviterDestHashHex, inviterKeyHex, groupIdHex, tokenHex)
         }
     }
 
@@ -1959,6 +1964,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 val url = InviteUri.build(
                     groupIdHex = gid,
                     inviterHashHex = me,
+                    // `GROUP-FABRICATED-IN-OWNERS-NAME`: ключ подписи приходит
+                    // событием. Вывести его из адреса нельзя — адрес его хеш.
+                    inviterKeyHex = ev.inviterKeyHex,
                     tokenHex = ev.tokenHex,
                 )
                 _state.update { st ->

@@ -521,6 +521,7 @@
     <string name="invite_accept_body">%1$s приглашает вас в группу. Принять?</string>
     <string name="invite_accept_confirm">Принять</string>
     <string name="invite_accept_cancel">Отмена</string>
+    <string name="invite_stale_format">Это приглашение прежнего формата — в нём нет ключа подписи, и проверить, от кого оно, нечем. Попросите сгенерировать новый QR.</string>
     <string name="group_block_title">Заблокировать пользователей</string>
     <string name="group_block_confirm">Заблокировать</string>
     <string name="group_unblock_title">Разблокировать пользователей</string>
