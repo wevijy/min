@@ -994,6 +994,28 @@ impl Store {
         Ok(n != 0)
     }
 
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: have we ever written to this
+    /// address ourselves?
+    ///
+    /// The prompt queue keeps most of its room for senders the user chose to
+    /// talk to, and this row is the predicate for "chose". It cannot be
+    /// forged at any price, because the only thing that creates it is the
+    /// victim's own outgoing message — which is what separates it from
+    /// everything else that looks like acquaintance: a PQ bundle or an inbox
+    /// row costs the flooder one announce or one message.
+    ///
+    /// Reads the same `(outbox, dest_hash)` pair that [`Store::forget_contact`]
+    /// deletes, so forgetting a contact also forgets that he was known here.
+    /// Plain column ⇒ works while the Store is locked.
+    pub fn outbox_has_any_to(&self, dest_hash: &[u8; ADDRESS_LEN]) -> Result<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE dest_hash = ?1)",
+            params![&dest_hash[..]],
+            |r| r.get(0),
+        )?;
+        Ok(n != 0)
+    }
+
     /// MSGR-DELIVERY: пир снова в сети — сделать все его неподтверждённые
     /// строки готовыми к отправке прямо сейчас. `attempts` НЕ трогаем: это
     /// не новая попытка, а перенос уже запланированной на «сейчас», и накрутка

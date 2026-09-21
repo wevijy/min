@@ -466,6 +466,13 @@
     <string name="rosters_invite_decline">Отклонить</string>
     <string name="rosters_invite_sent">Приглашение отправлено. Контакт увидит его и сможет принять.</string>
     <string name="rosters_invite_failed">Приглашение не отправлено: %1$s</string>
+    <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: приглашение в группу без пина -->
+    <string name="group_invite_offered_title">Приглашение в группу от %1$s</string>
+    <string name="group_invite_offered_owner_unverified">Владелец не подтверждён: %1$s</string>
+    <string name="group_invite_offered_accept">Вступить</string>
+    <string name="group_invite_offered_decline">Отклонить</string>
+    <string name="group_invites_refused">Приглашения от новых отправителей не показываются: список полон, отклонено %1$d</string>
+    <string name="group_invites_refused_clear">Очистить</string>
     <!-- MSGR-EDITDEL B5: Edit/Delete UI в чате -->
     <string name="chat_edit">Изменить</string>
     <string name="chat_delete">Удалить</string>

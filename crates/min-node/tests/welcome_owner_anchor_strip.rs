@@ -155,6 +155,19 @@ async fn carol_owner_after(
         &mut Default::default(),
     )
     .await;
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Carol pinned nobody, so a
+    // Welcome reaches her as a question. This file is about whom the bytes
+    // bind, not about consent, so she answers yes; a message that raised no
+    // question leaves this a no-op.
+    let _ = s.carol_reg.answer_group_invite(
+        &s.carol,
+        &Destination::single_input(sender_pub, "lxmf", &["delivery"])
+            .expect("lxmf delivery destination")
+            .hash,
+        true,
+        &mut s.carol_store,
+        5_000,
+    );
 
     s.carol_reg.group_owner_dest_hash(&s.gid)
 }

@@ -464,6 +464,13 @@
     <string name="rosters_invite_decline">Decline</string>
     <string name="rosters_invite_sent">Invite sent. The contact will see it and can accept.</string>
     <string name="rosters_invite_failed">Invite not sent: %1$s</string>
+    <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: an unpinned group invitation -->
+    <string name="group_invite_offered_title">Group invitation from %1$s</string>
+    <string name="group_invite_offered_owner_unverified">Owner unverified: %1$s</string>
+    <string name="group_invite_offered_accept">Join</string>
+    <string name="group_invite_offered_decline">Decline</string>
+    <string name="group_invites_refused">Invitations from new senders are not shown: the list is full, %1$d turned away</string>
+    <string name="group_invites_refused_clear">Clear</string>
     <!-- MSGR-EDITDEL B5: Edit/Delete UI in chat -->
     <string name="chat_edit">Edit</string>
     <string name="chat_delete">Delete</string>
@@ -519,6 +526,7 @@
     <string name="invite_accept_body">%1$s invites you to a group. Accept?</string>
     <string name="invite_accept_confirm">Accept</string>
     <string name="invite_accept_cancel">Cancel</string>
+    <string name="invite_stale_format">This invite is in the old format — it carries no signing key, so there is no way to check who sent it. Ask for a new QR code.</string>
     <string name="group_block_title">Block users</string>
     <string name="group_block_confirm">Block</string>
     <string name="group_unblock_title">Unblock users</string>

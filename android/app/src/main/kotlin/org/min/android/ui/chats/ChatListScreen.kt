@@ -49,6 +49,7 @@ import org.min.android.InviteUri
 import org.min.android.R
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
+import org.min.android.service.PendingGroupInvite
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinIcons
@@ -319,6 +320,26 @@ fun ChatListScreen(
                 }
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: invitations
+                    // nobody pinned are questions, not chats — the node has
+                    // joined nothing yet. They sit at the top of the list and
+                    // raise no notification, deliberately: otherwise a
+                    // stranger would own the notification shade for the price
+                    // of one message.
+                    items(ui.pendingGroupInvites, key = { "invite:" + it.senderHex }) { invite ->
+                        GroupInviteRow(
+                            invite = invite,
+                            onAnswer = { accept -> nodeVm.answerGroupInvite(invite.senderHex, accept) },
+                        )
+                    }
+                    if (ui.refusedGroupInvites > 0L) {
+                        item(key = "group-invites-refused") {
+                            RefusedInvitesRow(
+                                count = ui.refusedGroupInvites,
+                                onClear = { nodeVm.clearRefusedGroupInvites() },
+                            )
+                        }
+                    }
                     items(filteredFeed, key = { it.stableKey }) { item ->
                         when (item) {
                             is FeedItem.Direct -> DirectRow(
@@ -374,6 +395,74 @@ fun ChatListScreen(
             }
         }
         BottomTabBar(current = current, onTab = onTab)
+    }
+}
+
+/**
+ * `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: one held invitation.
+ *
+ * Shows who actually sent it — that address is signature-verified — and, apart
+ * from it, the owner the group claims, marked unverified. The two are separate
+ * lines on purpose: before this the second was shown as if it were the first,
+ * and a group fabricated in a friend's name appeared under his name.
+ */
+@Composable
+private fun GroupInviteRow(
+    invite: PendingGroupInvite,
+    onAnswer: (Boolean) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Text(
+            stringResource(R.string.group_invite_offered_title, invite.senderHex.take(8)),
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        if (invite.ownerUnverified) {
+            Text(
+                stringResource(
+                    R.string.group_invite_offered_owner_unverified,
+                    invite.ownerDestHex.take(8),
+                ),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Row {
+            TextButton(onClick = { onAnswer(true) }) {
+                Text(stringResource(R.string.group_invite_offered_accept))
+            }
+            TextButton(onClick = { onAnswer(false) }) {
+                Text(stringResource(R.string.group_invite_offered_decline))
+            }
+        }
+    }
+}
+
+/**
+ * `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: the one aggregate line for
+ * invitations the queue had no room for. A count, not rows — showing them as
+ * rows is exactly what a flood would want.
+ */
+@Composable
+private fun RefusedInvitesRow(count: Long, onClear: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.group_invites_refused, count),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onClear) {
+            Text(stringResource(R.string.group_invites_refused_clear))
+        }
     }
 }
 

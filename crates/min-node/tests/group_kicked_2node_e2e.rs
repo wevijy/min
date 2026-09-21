@@ -79,7 +79,11 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
     let cancel_b = CancellationToken::new();
 
     // --- Bob (server) ---
-    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
+    // вопросом, и сцене нужен тот, кто на него отвечает.
+    let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
         identity_name: "bob".to_string(),
@@ -91,7 +95,7 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
         config: fast_announce(true),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
-        commands: None,
+        commands: Some(cmd_rx_b),
     };
     let tb = MultiTransport::new(vec![Iface::Server(server)]);
     let jb = tokio::spawn(async move { node_loop(tb, ctx_b).await });
@@ -100,8 +104,11 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
     let alice_client = connect_persistent(&bob_addr, None)
         .await
         .expect("alice connect");
-    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
+    let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
+    // вопросом, и сцене нужен тот, кто на него отвечает.
+    let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
         identity_name: "alice".to_string(),

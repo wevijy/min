@@ -43,13 +43,16 @@ mod common;
 const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 
 /// Log line of a refused join in `accept_welcome`.
-const JOIN_REJECT: &str = "handle_welcome failed";
+// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: the refusal is logged by the one
+// place that now decides a Welcome's fate — read, then join or ask — so the
+// marker follows that line rather than the old join-only one.
+const JOIN_REJECT: &str = "welcome refused";
 
 /// Substrings that mark the welcome/commit decisions worth quoting in a report.
 const DECISION_MARKERS: &[&str] = &[
     "GROUP-ROLES S6b",
     "Welcome dedup",
-    "handle_welcome failed",
+    "welcome refused",
     "joined group via Welcome",
     "HUNT-C2",
     "commit applied",
@@ -361,6 +364,19 @@ async fn deliver_to_carol(s: &mut Scene, wire: &[u8], sender: &PublicIdentity) {
     )
     .await;
     assert!(handled, "Carol's group-meta handler consumed the message");
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Carol pinned nobody (the scene
+    // says so above), so a Welcome now reaches her as a question. This file
+    // asks which owner the bytes bind, not whether she agreed, so she answers
+    // yes and the arms below have a join to read. A message that raised no
+    // question leaves this a no-op, and a Welcome that does not survive the
+    // join fails here exactly as it failed on arrival before.
+    let _ = s.carol_reg.answer_group_invite(
+        &s.carol,
+        &lxmf_dest(sender),
+        true,
+        &mut s.carol_store,
+        5_000,
+    );
 }
 
 /// Alice, the real owner, adds Dave; returns her commit addressed to Carol.

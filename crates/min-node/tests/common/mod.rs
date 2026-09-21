@@ -208,6 +208,45 @@ pub fn sweep_stale_scene_dirs(root: &std::path::Path, older_than: std::time::Sys
     removed
 }
 
+/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: в этих сценах человек говорит
+/// «да».
+///
+/// Приглашение, которое никто не пиннул, узел больше не принимает молча — он
+/// заводит строку вопроса и ждёт ответа (`NodeEvent::GroupInviteOffered`).
+/// Сцены ниже про провод и про состояние группы, а не про согласие, поэтому
+/// их коллектор отвечает «да» за пользователя. Само согласие меряется
+/// отдельно, в `group_unpinned_invite_consent.rs`, и здесь не дублируется.
+///
+/// Встаёт между событийным каналом узла и сценой: события передаёт
+/// как есть, а на вопрос по дороге отвечает «да».
+///
+/// Прослойка, а не правка каждого `wait_for`: сцена продолжает читать тот же
+/// `Receiver` и про вопрос ничего не знает. Узлу при этом нужен командный
+/// канал — ответ едет обычной командой `AnswerGroupInvite`, тем же путём,
+/// каким его шлёт UI.
+pub fn events_answering_invites(
+    mut from_node: tokio::sync::mpsc::Receiver<min_node::NodeEvent>,
+    cmd_tx: tokio::sync::mpsc::Sender<min_node::NodeCommand>,
+) -> tokio::sync::mpsc::Receiver<min_node::NodeEvent> {
+    let (tx, rx) = tokio::sync::mpsc::channel(256);
+    tokio::spawn(async move {
+        while let Some(ev) = from_node.recv().await {
+            if let min_node::NodeEvent::GroupInviteOffered { sender, .. } = &ev {
+                let _ = cmd_tx
+                    .send(min_node::NodeCommand::AnswerGroupInvite {
+                        sender: *sender,
+                        accept: true,
+                    })
+                    .await;
+            }
+            if tx.send(ev).await.is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: свести broadcast-кадры к
 /// СООБЩЕНИЯМ.
 ///

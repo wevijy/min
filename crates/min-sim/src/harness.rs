@@ -163,8 +163,24 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         let agg = agg_tx.clone();
         let net_for_stamp = net.clone();
         let groups_for_collector = groups.clone();
+        let cmd_for_collector = cmd_tx.clone();
         tokio::spawn(async move {
             while let Some(ev) = ev_rx.recv().await {
+                // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без
+                // пина стало вопросом, и у симулятора есть пользователь,
+                // который отвечает «да». Сцены здесь про эфир и про
+                // сходимость, а не про согласие: оно меряется рукой в
+                // `min-node/tests/group_unpinned_invite_consent.rs`. Без
+                // ответа ни одна групповая сцена не собрала бы группу, и
+                // ноль в отчёте назывался бы ценой эфира.
+                if let NodeEvent::GroupInviteOffered { sender, .. } = &ev {
+                    let _ = cmd_for_collector
+                        .send(NodeCommand::AnswerGroupInvite {
+                            sender: *sender,
+                            accept: true,
+                        })
+                        .await;
+                }
                 // `SIM-GROUP-SCENE`: идентификатор группы виден только здесь.
                 if let NodeEvent::GroupCreated { ref group_id, .. } = ev {
                     groups_for_collector

@@ -86,6 +86,50 @@ use thiserror::Error;
 /// тик `KP_REQ_RETRY_INTERVAL` (5 с) поверх [`GroupRegistry::pending_invites_due`].
 pub const PENDING_INVITE_TTL_MS: i64 = 3_600_000;
 
+/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: how many prompt rows one sender
+/// may hold. One, and it is the only one of the three limits below that is
+/// **derived** rather than chosen: the question is about the identity of the
+/// sender, so a second simultaneous question about the same identity gives
+/// the user nothing he could decide differently. A new Welcome from a sender
+/// who already has a row replaces it, and the row counts the replacements.
+///
+/// The rule holds by construction — [`GroupRegistry::pending_invite_offers`]
+/// is keyed by sender — so the constant names the number rather than
+/// enforcing it.
+pub const UNPINNED_INVITE_PROMPTS_PER_SENDER: usize = 1;
+
+/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: how many prompt rows the queue
+/// holds at once.
+///
+/// **A chosen value, not a derived one.** It caps two things, both on the
+/// victim's side: how many questions the user keeps in front of him, and how
+/// many Welcome bytes the prejoin snapshot carries (up to 16 × 8192 B = 128 KB
+/// at [`min_lxmf::MAX_WELCOME_BYTES`]). The order of magnitude is borrowed
+/// from the neighbours already visible in this code — `BUFFER_PER_GROUP_MAX`
+/// and `MAX_ROLE_REGISTRY_ENTRIES` — which is an analogy and not a
+/// derivation: any value well under 64 would serve as well. The user decides
+/// whether this one stays (`plans/group-role-certs-v2.md` §13.4, fork 4), so
+/// it lives here alone and no call site repeats it.
+pub const UNPINNED_INVITE_PROMPTS_MAX: usize = 16;
+
+/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: how many of the
+/// [`UNPINNED_INVITE_PROMPTS_MAX`] rows senders we have never written to may
+/// occupy.
+///
+/// Without this the queue is captured for free: 16 addresses cost an attacker
+/// nothing (a slim announce may name any address), and 32 messages an hour
+/// hold all 16 rows — after which every honest unpinned invite is refused and
+/// neither side is told why. The remaining rows are out of his reach **by
+/// construction**: to take one he needs the victim to have written to him
+/// first, and that row is created by the victim's own action
+/// ([`min_store::Store::outbox_has_any_to`]).
+///
+/// The value itself does not change the capture — these rows are taken for
+/// free whatever it is — it only sets how much room the unknown path has in
+/// quiet times. A chosen value; the user decides whether it stays
+/// (`plans/group-role-certs-v2.md` §13.4, fork 4).
+pub const UNPINNED_INVITE_PROMPTS_FROM_STRANGERS_MAX: usize = 4;
+
 /// `ROLE-LWW-TS-ATTACKER-CHOSEN`: потолок опережения часов, в пределах
 /// которого чужой LXMF-timestamp принимается как токен порядка LWW.
 ///
@@ -1997,18 +2041,123 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
     ))
 }
 
+// ─── `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина ───
+
+/// One unanswered question: a Welcome that arrived without a QR pin, held
+/// until the user says yes or no.
+///
+/// The bytes are kept because consent has to be executable: on "yes" the node
+/// joins from exactly these bytes, and there is no way to ask the sender for
+/// them again.
+#[derive(Debug, Clone, PartialEq)]
+struct PendingInviteOffer {
+    /// The Welcome itself, as it arrived.
+    welcome_bytes: Vec<u8>,
+    /// Group the Welcome invites into (from the staged GroupContext).
+    group_id: Vec<u8>,
+    /// LXMF dest the owner binding claims. A claim, not a proof — see
+    /// [`InviteOffer::owner_unverified`].
+    owner_dest: [u8; ADDRESS_LEN],
+    /// Whether we have never written to this sender ourselves. Decided once,
+    /// when the row is created, and kept so the reserve accounting survives a
+    /// restart without re-reading the store.
+    from_stranger: bool,
+    /// How many earlier Welcomes from this sender this row replaced
+    /// ([`UNPINNED_INVITE_PROMPTS_PER_SENDER`]).
+    superseded: u32,
+    /// When the row stops being shown; TTL is [`PENDING_INVITE_TTL_MS`], for
+    /// symmetry with the invite window: a question that outlived the
+    /// invitation leads to a Welcome its sender already considers dead.
+    expires_at_ms: i64,
+}
+
+/// What the node shows the user about one held invitation, and what
+/// `NodeEvent::GroupInviteOffered` carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InviteOffer {
+    /// Who delivered the Welcome (SEC-5 verified `source_hash`).
+    pub sender: [u8; ADDRESS_LEN],
+    pub group_id: Vec<u8>,
+    /// The owner the binding names.
+    pub owner_dest: [u8; ADDRESS_LEN],
+    /// Always `true` on this path, and said out loud rather than implied: the
+    /// address in an owner binding is not tied to the key beside it, so a
+    /// group entered without a QR pin shows an owner nobody has verified.
+    /// The mark is cleared by nothing short of a pin, which this group by
+    /// definition never had.
+    pub owner_unverified: bool,
+    /// How many earlier Welcomes from this sender the row has replaced.
+    pub superseded: u32,
+}
+
+/// What an incoming `min:mls_welcome` turned into.
+#[derive(Debug)]
+pub enum ReceivedWelcome {
+    /// The QR pin names the signer of this Welcome: joined, as before.
+    Joined(Box<HandleWelcomeOut>),
+    /// No pin: a question is now waiting for the user.
+    Offered(InviteOffer),
+    /// No pin, and this sender already had a question waiting: it was
+    /// replaced by this one.
+    Superseded(InviteOffer),
+    /// No pin and no room. Nothing is sent back to the sender — a refusal
+    /// that answered would confirm to a flooder that the address is live.
+    Refused {
+        /// Distinct senders refused inside the current window; the UI shows
+        /// this as one aggregate line, not as rows.
+        refused_senders: usize,
+    },
+}
+
+/// What answering a held invitation did.
+#[derive(Debug)]
+pub enum InviteAnswer {
+    /// "Yes": joined from the held bytes.
+    Joined(Box<HandleWelcomeOut>),
+    /// "No": the row and its bytes are gone, and the KeyPackage the Welcome
+    /// would have spent is released.
+    Refused,
+    /// No row for that sender — it expired, or was already answered.
+    Unknown,
+}
+
+/// The three prompt-queue limits as the registry reads them.
+///
+/// A field rather than three direct constant reads for one reason: arms D3
+/// and W2 (`plans/group-role-certs-v2.md` §11) are counterfactuals that have
+/// to switch a limit off and be seen to go red. Production never writes it —
+/// [`GroupRegistry::set_invite_prompt_limits_for_test`] is test-only and
+/// `test_only_api_stays_test_only` holds that.
+#[derive(Debug, Clone, Copy)]
+struct InvitePromptLimits {
+    max: usize,
+    from_strangers_max: usize,
+}
+
+impl Default for InvitePromptLimits {
+    fn default() -> Self {
+        Self {
+            max: UNPINNED_INVITE_PROMPTS_MAX,
+            from_strangers_max: UNPINNED_INVITE_PROMPTS_FROM_STRANGERS_MAX,
+        }
+    }
+}
+
 // ─────────────── F4-PREJOIN: снимок pre-join состояния ───────────────
 
 /// Магия снимка pre-join состояния. Версия в самом магике: чужой/старый blob
-/// отвергается целиком, а не разбирается наполовину.
+/// отвергается целиком, а не разбирается наполовину. Прежние версии тут не
+/// перечисляются: снимок с чужой магией не читается, и разбирать его
+/// наполовину — ровно то, чего версия в магике не допускает.
 ///
-/// `GROUP-FABRICATED-IN-OWNERS-NAME`: v2 потому, что секция
-/// `expected_welcome_owners` выросла с (адрес, срок) до (адрес, ключ подписи,
-/// group_id, срок). Старый снимок обязан быть отвергнут целиком: разобранный
-/// как новый, он дал бы правдоподобный мусор, а «поднять старый и дописать
-/// пустой ключ» означало бы пин, который сверять нечем — то есть fail-open
-/// ровно там, где вводится проверка.
-const PREJOIN_BLOB_MAGIC_V2: &[u8] = b"min-gp-v2\0";
+/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: v3, потому что снимок понёс ещё и
+/// вопросы, ждущие ответа человека (вместе с байтами Welcome'а, которыми
+/// ответ исполняется), и группы, чьего владельца никто не проверял. Снимок v2
+/// обязан быть отвергнут целиком, а не прочитан как v3 с пустой очередью:
+/// прочитанный так, рестарт терял бы вопросы, оставляя живыми приватные
+/// init-key, которым они принадлежат, — это и есть молчаливая половина
+/// лечимого дефекта.
+const PREJOIN_BLOB_MAGIC_V3: &[u8] = b"min-gp-v3\0";
 
 /// Курсор чтения снимка. Отдельный тип, потому что полей семь и ручная
 /// арифметика `p += …` на каждом из них — это ровно тот класс, где срез
@@ -2168,11 +2317,13 @@ struct PrejoinSnapshot {
     recent_welcomes: Vec<([u8; 32], i64)>,
     pending_qr_tokens: Vec<([u8; 32], PendingQrToken)>,
     expected_welcome_owners: Vec<([u8; ADDRESS_LEN], ExpectedWelcomeOwner)>,
+    pending_invite_offers: Vec<([u8; ADDRESS_LEN], PendingInviteOffer)>,
+    unverified_owner_groups: Vec<Vec<u8>>,
 }
 
 fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
-    let mut out = Vec::with_capacity(PREJOIN_BLOB_MAGIC_V2.len() + 512);
-    out.extend_from_slice(PREJOIN_BLOB_MAGIC_V2);
+    let mut out = Vec::with_capacity(PREJOIN_BLOB_MAGIC_V3.len() + 512);
+    out.extend_from_slice(PREJOIN_BLOB_MAGIC_V3);
 
     match snap.identity_state.as_deref() {
         Some(state) => {
@@ -2255,12 +2406,28 @@ fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
         out.extend_from_slice(&(pin.expires_at_ms as u64).to_be_bytes());
     }
 
+    put_count(&mut out, snap.pending_invite_offers.len());
+    for (sender, offer) in &snap.pending_invite_offers {
+        out.extend_from_slice(sender);
+        put_blob(&mut out, &offer.welcome_bytes);
+        put_blob(&mut out, &offer.group_id);
+        out.extend_from_slice(&offer.owner_dest);
+        out.push(u8::from(offer.from_stranger));
+        out.extend_from_slice(&offer.superseded.to_be_bytes());
+        out.extend_from_slice(&(offer.expires_at_ms as u64).to_be_bytes());
+    }
+
+    put_count(&mut out, snap.unverified_owner_groups.len());
+    for group_id in &snap.unverified_owner_groups {
+        put_blob(&mut out, group_id);
+    }
+
     out
 }
 
 fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryError> {
     let mut cur = Cursor::new(blob);
-    if cur.take(PREJOIN_BLOB_MAGIC_V2.len())? != PREJOIN_BLOB_MAGIC_V2 {
+    if cur.take(PREJOIN_BLOB_MAGIC_V3.len())? != PREJOIN_BLOB_MAGIC_V3 {
         return Err(GroupRegistryError::Registry(
             "prejoin blob: чужая магия — снимок не наш либо другой версии".into(),
         ));
@@ -2379,6 +2546,35 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
         ));
     }
 
+    let n = cur.count()?;
+    let mut pending_invite_offers = Vec::with_capacity(n);
+    for _ in 0..n {
+        let sender = cur.addr()?;
+        let welcome_bytes = cur.blob()?;
+        let group_id = cur.blob()?;
+        let owner_dest = cur.addr()?;
+        let from_stranger = cur.u8()? != 0;
+        let superseded = cur.u32()?;
+        let expires_at_ms = cur.i64()?;
+        pending_invite_offers.push((
+            sender,
+            PendingInviteOffer {
+                welcome_bytes,
+                group_id,
+                owner_dest,
+                from_stranger,
+                superseded,
+                expires_at_ms,
+            },
+        ));
+    }
+
+    let n = cur.count()?;
+    let mut unverified_owner_groups = Vec::with_capacity(n);
+    for _ in 0..n {
+        unverified_owner_groups.push(cur.blob()?);
+    }
+
     if cur.pos != blob.len() {
         return Err(GroupRegistryError::Registry(format!(
             "prejoin blob: {} лишних байт в хвосте",
@@ -2394,6 +2590,8 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
         recent_welcomes,
         pending_qr_tokens,
         expected_welcome_owners,
+        pending_invite_offers,
+        unverified_owner_groups,
     })
 }
 
@@ -2506,6 +2704,24 @@ pub struct GroupRegistry {
     /// Заполняется на `AcceptInviteByQr`. Consume на успешный join; GC по TTL
     /// (mirror pending_invites).
     expected_welcome_owners: HashMap<[u8; ADDRESS_LEN], ExpectedWelcomeOwner>,
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Welcomes held for the user's
+    /// answer, keyed by the sender who delivered them — which is what makes
+    /// [`UNPINNED_INVITE_PROMPTS_PER_SENDER`] true by construction. Persisted
+    /// in the prejoin snapshot: a row that did not survive a restart would
+    /// leave the private init key alive with nothing left to ask about.
+    pending_invite_offers: HashMap<[u8; ADDRESS_LEN], PendingInviteOffer>,
+    /// Senders whose Welcome found no room, and when. Distinct senders, not
+    /// refusals: the aggregate line says "invitations from new senders are
+    /// not shown", and a flooder repeating from one address is one sender.
+    /// Aged out by the same TTL pass as everything else here.
+    refused_invite_senders: HashMap<[u8; ADDRESS_LEN], i64>,
+    /// Groups entered through a question rather than a pin. Their owner is
+    /// shown as unverified for as long as they exist, because nothing short
+    /// of a QR pin can tie the binding's address to its key.
+    unverified_owner_groups: BTreeSet<Vec<u8>>,
+    /// See [`InvitePromptLimits`]: constants in production, switchable only
+    /// by the counterfactual arms.
+    invite_prompt_limits: InvitePromptLimits,
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: сборочный буфер нарезки
     /// (`min:group_meta_frag`), ключ `(source_hash, blob_id)`. Разные
     /// отправители и конкурентные нарезки от одного отправителя (разный
@@ -2598,6 +2814,10 @@ impl GroupRegistry {
             recent_welcomes: HashMap::new(),
             pending_qr_tokens: HashMap::new(),
             expected_welcome_owners: HashMap::new(),
+            pending_invite_offers: HashMap::new(),
+            refused_invite_senders: HashMap::new(),
+            unverified_owner_groups: BTreeSet::new(),
+            invite_prompt_limits: InvitePromptLimits::default(),
             frag_bufs: HashMap::new(),
         }
     }
@@ -2763,6 +2983,237 @@ impl GroupRegistry {
     /// Number of active welcome-owner ожиданий (тесты + диагностика).
     pub fn expected_welcome_owner_count(&self) -> usize {
         self.expected_welcome_owners.len()
+    }
+
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: does an armed QR pin name the
+    /// leaf that signed this Welcome's GroupInfo?
+    ///
+    /// Separate from [`Self::welcome_owner_allowed`], which answers a
+    /// different question and answers `true` on an empty map — that is the
+    /// join rule, and "nothing to compare against" is a legitimate pass for
+    /// it. Here an empty map is the whole defect: it means nobody was
+    /// scanned, and the user has to be asked instead. The key is the signer,
+    /// because that is the one value in a Welcome that openmls has already
+    /// checked against the tree.
+    pub fn welcome_is_pinned(&self, signer_key: &[u8], group_id: &[u8]) -> bool {
+        self.expected_welcome_owners
+            .values()
+            .any(|pin| pin.signing_key.as_slice() == signer_key && pin.group_id == group_id)
+    }
+
+    /// Incoming `min:mls_welcome`, one decision: join it or hold it.
+    ///
+    /// The Welcome is read first ([`Session::peek_owned_welcome`], on a
+    /// throwaway copy of the pre-join identity — never on the singleton,
+    /// whose private init key the join on "yes" still needs). If a pin names
+    /// its signer, this is the QR path and the join happens exactly as
+    /// before. Otherwise the node does **not** join: it files a question,
+    /// and `NodeEvent::GroupInviteOffered` puts it in front of the user.
+    ///
+    /// Nothing is sent back to the sender on any outcome, refusal included.
+    pub fn receive_welcome(
+        &mut self,
+        me: &PrivateIdentity,
+        welcome_bytes: &[u8],
+        source_hash: [u8; ADDRESS_LEN],
+        store: &mut min_store::Store,
+        now_ms: i64,
+    ) -> Result<ReceivedWelcome, GroupRegistryError> {
+        let identity = self.ensure_identity(me)?;
+        let preview = Session::peek_owned_welcome(identity, welcome_bytes)?;
+        if self.welcome_is_pinned(&preview.signer_signature_key, &preview.group_id) {
+            return self
+                .join_welcome(me, welcome_bytes, store)
+                .map(|out| ReceivedWelcome::Joined(Box::new(out)));
+        }
+        let from_stranger = !store
+            .outbox_has_any_to(&source_hash)
+            .map_err(|e| GroupRegistryError::Store(format!("outbox_has_any_to: {e}")))?;
+        let superseded = match self.pending_invite_offers.get(&source_hash) {
+            // The sender already holds the one row he is entitled to, so this
+            // Welcome replaces it instead of taking a second.
+            //
+            // The replaced bytes are dropped WITHOUT releasing their
+            // KeyPackage: a repeat from the same sender is encrypted to the
+            // same minted KeyPackage (`handle_kp_request` returns what it
+            // already gave him), so forgetting it here would disarm the very
+            // row that replaced it.
+            Some(existing) => Some(existing.superseded.saturating_add(1)),
+            None => {
+                let limits = self.invite_prompt_limits;
+                let strangers = self.invite_offers_from_strangers();
+                let full = self.pending_invite_offers.len() >= limits.max;
+                let strangers_full = from_stranger && strangers >= limits.from_strangers_max;
+                if full || strangers_full {
+                    // Refuse the new one rather than evict a waiting one: a
+                    // row the user has not seen yet is the thing the queue
+                    // exists to protect. The sender is told nothing.
+                    self.refused_invite_senders.insert(source_hash, now_ms);
+                    tracing::info!(
+                        sender = %hex::encode(source_hash),
+                        from_stranger,
+                        rows = self.pending_invite_offers.len(),
+                        strangers,
+                        "unpinned invite refused: the prompt queue is full for this sender's class",
+                    );
+                    return Ok(ReceivedWelcome::Refused {
+                        refused_senders: self.refused_invite_senders.len(),
+                    });
+                }
+                None
+            }
+        };
+        let offer = PendingInviteOffer {
+            welcome_bytes: welcome_bytes.to_vec(),
+            group_id: preview.group_id.clone(),
+            owner_dest: preview.owner_dest,
+            // Kept from the row being replaced: whether the victim ever wrote
+            // to this address is a fact about the pair, not about the
+            // Welcome, and re-reading it per Welcome would let a flooder
+            // change his class by resending.
+            from_stranger: self
+                .pending_invite_offers
+                .get(&source_hash)
+                .map(|existing| existing.from_stranger)
+                .unwrap_or(from_stranger),
+            superseded: superseded.unwrap_or(0),
+            expires_at_ms: now_ms.saturating_add(PENDING_INVITE_TTL_MS),
+        };
+        let out = InviteOffer {
+            sender: source_hash,
+            group_id: offer.group_id.clone(),
+            owner_dest: offer.owner_dest,
+            owner_unverified: true,
+            superseded: offer.superseded,
+        };
+        self.pending_invite_offers.insert(source_hash, offer);
+        // The row has to survive a restart: without it the spent slot of the
+        // key-package pool stays taken and there is nothing left to ask
+        // about.
+        self.persist_prejoin(me, store);
+        match superseded {
+            Some(_) => Ok(ReceivedWelcome::Superseded(out)),
+            None => Ok(ReceivedWelcome::Offered(out)),
+        }
+    }
+
+    /// The user's answer to one held invitation.
+    ///
+    /// "Yes" joins from the held bytes — from the singleton identity, whose
+    /// private init key the question deliberately did not spend. "No" drops
+    /// the row and releases that key
+    /// ([`Identity::forget_welcome_keypackages`]), so that a refusal frees a
+    /// pool slot exactly as joining does.
+    pub fn answer_group_invite(
+        &mut self,
+        me: &PrivateIdentity,
+        sender: &[u8; ADDRESS_LEN],
+        accept: bool,
+        store: &mut min_store::Store,
+        _now_ms: i64,
+    ) -> Result<InviteAnswer, GroupRegistryError> {
+        let Some(offer) = self.pending_invite_offers.remove(sender) else {
+            return Ok(InviteAnswer::Unknown);
+        };
+        if !accept {
+            self.forget_offer_keypackages(&offer.welcome_bytes);
+            self.persist_prejoin(me, store);
+            return Ok(InviteAnswer::Refused);
+        }
+        let joined = self.join_welcome(me, &offer.welcome_bytes, store);
+        if let Ok(out) = &joined {
+            // Nothing verified who owns this group: the user vouched for the
+            // sender, not for the binding.
+            self.unverified_owner_groups.insert(out.group_id.clone());
+        }
+        self.persist_prejoin(me, store);
+        joined.map(|out| InviteAnswer::Joined(Box::new(out)))
+    }
+
+    /// `KP-MINT-UNBOUNDED`: release the KeyPackage a held Welcome would have
+    /// spent. Called when the user says no and when a row expires — the two
+    /// ways a question ends without a join.
+    fn forget_offer_keypackages(&self, welcome_bytes: &[u8]) {
+        let Some(identity) = self.identity.as_ref() else {
+            return;
+        };
+        match identity.forget_welcome_keypackages(welcome_bytes) {
+            Ok(freed) => tracing::debug!(freed, "kp-cap: released after a declined invitation"),
+            Err(e) => tracing::warn!(error = ?e, "kp-cap: forget_welcome_keypackages failed"),
+        }
+    }
+
+    /// How many prompt rows belong to senders we have never written to.
+    fn invite_offers_from_strangers(&self) -> usize {
+        self.pending_invite_offers
+            .values()
+            .filter(|offer| offer.from_stranger)
+            .count()
+    }
+
+    /// Unanswered questions (tests, diagnostics, UI count).
+    pub fn pending_invite_offer_count(&self) -> usize {
+        self.pending_invite_offers.len()
+    }
+
+    /// Unanswered questions from senders we have never written to.
+    pub fn pending_invite_offers_from_strangers(&self) -> usize {
+        self.invite_offers_from_strangers()
+    }
+
+    /// How many earlier Welcomes this sender's row has replaced; `None` when
+    /// he holds no row.
+    pub fn pending_invite_offer_superseded(&self, sender: &[u8; ADDRESS_LEN]) -> Option<u32> {
+        self.pending_invite_offers
+            .get(sender)
+            .map(|offer| offer.superseded)
+    }
+
+    /// Distinct senders refused for lack of room inside the current window.
+    pub fn refused_invite_senders(&self) -> usize {
+        self.refused_invite_senders.len()
+    }
+
+    /// Was this group entered by answering a question rather than by a pin?
+    /// `true` ⇒ its owner is a claim nobody checked, and the UI says so.
+    pub fn group_owner_unverified(&self, group_id: &[u8]) -> bool {
+        self.unverified_owner_groups.contains(group_id)
+    }
+
+    /// Size of the pre-join identity's serialised state (tests +
+    /// diagnostics). Arm D2 reads it before and after a question is staged:
+    /// unchanged ⇒ the staging really happened somewhere else.
+    pub fn identity_state_len(&mut self, me: &PrivateIdentity) -> usize {
+        self.ensure_identity(me)
+            .ok()
+            .and_then(|identity| identity.serialize_state().ok())
+            .map(|state| state.len())
+            .unwrap_or(0)
+    }
+
+    /// Counterfactual instrument for arms D3 and W2: replaces the two queue
+    /// limits. Test-only; `test_only_api_stays_test_only` fails if production
+    /// ever calls it.
+    pub fn set_invite_prompt_limits_for_test(&mut self, max: usize, from_strangers_max: usize) {
+        self.invite_prompt_limits = InvitePromptLimits {
+            max,
+            from_strangers_max,
+        };
+    }
+
+    /// Counterfactual instrument for arm D2: hands out the singleton pre-join
+    /// identity itself, so the arm can stage a Welcome on it instead of on a
+    /// copy and spend the private init key a later join needs. Test-only —
+    /// `test_only_api_stays_test_only` lists it, and it is deliberately not
+    /// wrapped here: a wrapper would be a production-half call site of
+    /// `Session::peek_owned_welcome_on_this_identity_for_test` and would keep
+    /// that symbol off the same list.
+    pub fn prejoin_identity_for_test(
+        &mut self,
+        me: &PrivateIdentity,
+    ) -> Result<&Identity, GroupRegistryError> {
+        let identity = self.ensure_identity(me)?;
+        Ok(&*identity)
     }
 
     /// Lazy-init pre-join singleton-Identity.
@@ -3059,6 +3510,16 @@ impl GroupRegistry {
             .map(|(k, v)| (*k, v.clone()))
             .collect();
         expected_welcome_owners.sort_by_key(|a| a.0);
+        let mut pending_invite_offers: Vec<_> = self
+            .pending_invite_offers
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        pending_invite_offers.sort_by_key(|a| a.0);
+        // `BTreeSet` ⇒ already ordered; collected rather than borrowed
+        // because the snapshot owns its sections.
+        let unverified_owner_groups: Vec<Vec<u8>> =
+            self.unverified_owner_groups.iter().cloned().collect();
 
         let blob = encode_prejoin_blob(&PrejoinSnapshot {
             identity_state,
@@ -3068,6 +3529,8 @@ impl GroupRegistry {
             recent_welcomes,
             pending_qr_tokens,
             expected_welcome_owners,
+            pending_invite_offers,
+            unverified_owner_groups,
         });
 
         match store.group_prejoin_save(&Self::prejoin_row_key(me), &blob) {
@@ -3140,6 +3603,8 @@ impl GroupRegistry {
         self.recent_welcomes = snap.recent_welcomes.into_iter().collect();
         self.pending_qr_tokens = snap.pending_qr_tokens.into_iter().collect();
         self.expected_welcome_owners = snap.expected_welcome_owners.into_iter().collect();
+        self.pending_invite_offers = snap.pending_invite_offers.into_iter().collect();
+        self.unverified_owner_groups = snap.unverified_owner_groups.into_iter().collect();
 
         tracing::info!(
             version = row.version,
@@ -5160,6 +5625,25 @@ impl GroupRegistry {
         // приглашения — дальше повтор честнее обслужить свежим.
         self.issued_keypackages
             .retain(|_, kp| now_ms.saturating_sub(kp.minted_at_ms) < PENDING_INVITE_TTL_MS);
+        // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: a question nobody answered
+        // expires with the invitation it belongs to, and expiry releases the
+        // KeyPackage exactly as a "no" does — otherwise the pool slot stays
+        // taken by an invitation its sender has long given up on.
+        let mut lapsed: Vec<Vec<u8>> = Vec::new();
+        self.pending_invite_offers.retain(|_, offer| {
+            if now_ms >= offer.expires_at_ms {
+                lapsed.push(offer.welcome_bytes.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for welcome_bytes in &lapsed {
+            self.forget_offer_keypackages(welcome_bytes);
+        }
+        self.refused_invite_senders.retain(|_, refused_at_ms| {
+            now_ms.saturating_sub(*refused_at_ms) < PENDING_INVITE_TTL_MS
+        });
         expired
     }
 
@@ -8318,6 +8802,18 @@ mod tests {
                     expires_at_ms: 12_345,
                 },
             )],
+            pending_invite_offers: vec![(
+                [0x77; ADDRESS_LEN],
+                PendingInviteOffer {
+                    welcome_bytes: vec![0x88; 96],
+                    group_id: vec![10, 11],
+                    owner_dest: [0x99; ADDRESS_LEN],
+                    from_stranger: true,
+                    superseded: u32::MAX,
+                    expires_at_ms: -7,
+                },
+            )],
+            unverified_owner_groups: vec![vec![12, 13], vec![14]],
         }
     }
 
@@ -8334,6 +8830,16 @@ mod tests {
         // `u64` побитово, а не через насыщение.
         assert_eq!(back.pending_invites[0].1.last_kp_req_ms, -5);
         assert_eq!(back.issued_keypackages[0].1.bytes, vec![9; 64]);
+        // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: the held question and its
+        // Welcome bytes, which are the only thing a "yes" can be executed
+        // from.
+        assert_eq!(back.pending_invite_offers.len(), 1);
+        assert_eq!(back.pending_invite_offers[0].0, [0x77; ADDRESS_LEN]);
+        assert_eq!(
+            back.pending_invite_offers[0].1,
+            snap.pending_invite_offers[0].1
+        );
+        assert_eq!(back.unverified_owner_groups, vec![vec![12, 13], vec![14]]);
 
         let (gid, queue) = &back.outstanding_fanouts[0];
         assert_eq!(gid, &vec![7, 7]);
@@ -8430,7 +8936,7 @@ mod tests {
     fn prejoin_blob_rejects_inflated_count() {
         let mut blob = encode_prejoin_blob(&PrejoinSnapshot::default());
         // Первая секция после магии и флага identity — счётчик pending_invites.
-        let at = PREJOIN_BLOB_MAGIC_V2.len() + 1;
+        let at = PREJOIN_BLOB_MAGIC_V3.len() + 1;
         blob[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
         let err = match decode_prejoin_blob(&blob) {
             Err(e) => e,

@@ -192,7 +192,11 @@ async fn group_meta_leaves_no_oversize_single_packet() {
 
     // --- node-B (Bob) ---
     let cancel_b = CancellationToken::new();
-    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(1024);
+    let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(1024);
+    let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
+    // вопросом, и сцене нужен тот, кто на него отвечает.
+    let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
         identity_name: "bob".to_string(),
@@ -204,7 +208,7 @@ async fn group_meta_leaves_no_oversize_single_packet() {
         config: fast_announce_config(),
         events_tx: Some(min_node::EventSink::test(evb_tx).with_metrics(Arc::clone(&b_metrics))),
         shutdown: Some(cancel_b.clone()),
-        commands: None,
+        commands: Some(cmd_rx_b),
     };
     let transport_b = TapTransport {
         inbox: a_to_b_rx,
@@ -217,8 +221,11 @@ async fn group_meta_leaves_no_oversize_single_packet() {
 
     // --- node-A (Alice) ---
     let cancel_a = CancellationToken::new();
-    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(1024);
+    let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(1024);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
+    // вопросом, и сцене нужен тот, кто на него отвечает.
+    let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
         identity_name: "alice".to_string(),

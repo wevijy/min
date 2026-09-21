@@ -288,6 +288,17 @@ fn scene() -> Scene {
         .handle_kp_request(&carol.id, alice.dest(), 1_000)
         .unwrap();
     let carol_kp_resp = min_lxmf::build_kp_response(&carol.id, alice.dest(), 2.0, &carol_kp);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Carol scanned Alice's QR, so
+    // the Welcome joins on arrival. Every arm below asks who ends up recorded
+    // as owner and which carrier is believed — questions that exist only once
+    // a join happens. Consent itself is measured in
+    // `group_unpinned_invite_consent.rs`.
+    carol.reg.expect_welcome_owner(
+        alice.dest(),
+        alice.id.public().sign_pub_bytes(),
+        gid.clone(),
+        1_000,
+    );
 
     Scene {
         alice,
@@ -635,17 +646,53 @@ async fn a_pinned_newcomer_refuses_a_group_whose_binding_names_someone_else() {
     );
 }
 
-/// Residual R5, pinned on purpose: without a QR pin a KeyPackage holder can
-/// still bring a newcomer into a group he made, as its owner. He cannot name
-/// anyone else as owner — that is the arm above.
+/// Residual R5 as it was, and as it is no longer: without a QR pin a
+/// KeyPackage holder could bring a newcomer into a group he made, as its
+/// owner, and the newcomer joined without a word
+/// (`GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`).
+///
+/// The arm is kept and turned around rather than deleted: the same bytes, the
+/// same unpinned Carol, and the difference is the verdict. Joining is now a
+/// question; the group appears only if she answers it. Who may be named owner
+/// is still the arm above.
 #[tokio::test]
-async fn an_unpinned_newcomer_still_accepts_a_group_fabricated_by_a_keypackage_holder() {
+async fn an_unpinned_newcomer_is_asked_about_a_group_fabricated_by_a_keypackage_holder() {
     let (mallory, mut carol, gid, wire) = fabricated_group_for_carol();
-    carol.receive(&wire, &mallory.public()).await;
+    let (_, events) = carol.receive(&wire, &mallory.public()).await;
+    assert!(
+        !carol.reg.am_member_of(&gid),
+        "an unpinned newcomer must not join on arrival — this is the defect itself",
+    );
+    assert_eq!(
+        carol.reg.pending_invite_offer_count(),
+        1,
+        "exactly one question is waiting for her",
+    );
+    let offers: Vec<&NodeEvent> = events
+        .iter()
+        .filter(|e| matches!(e, NodeEvent::GroupInviteOffered { .. }))
+        .collect();
+    assert_eq!(offers.len(), 1, "and the UI was told about it once");
+    let created = events
+        .iter()
+        .filter(|e| matches!(e, NodeEvent::GroupCreated { .. }))
+        .count();
+    assert_eq!(created, 0, "0 groups created out of 1 Welcome received");
+
+    // And the answer is what joins: Mallory may still name himself owner of a
+    // group of his own, which is the residual R5 the arm used to record.
+    carol
+        .reg
+        .answer_group_invite(&carol.id, &mallory.dest(), true, &mut carol.store, 1_000)
+        .expect("yes");
     assert_eq!(
         carol.reg.group_owner_dest_hash(&gid),
         Some(mallory.dest()),
-        "R5 residual: an unpinned newcomer joins Mallory's own group with Mallory as owner",
+        "R5 residual: having agreed, she is in Mallory's own group with Mallory as owner",
+    );
+    assert!(
+        carol.reg.group_owner_unverified(&gid),
+        "and its owner carries the unverified mark, because no pin ever backed it",
     );
 }
 

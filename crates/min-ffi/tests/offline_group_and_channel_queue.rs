@@ -593,6 +593,18 @@ fn drained_group_post_with_an_accepted_member_is_one_history_row() {
         })
         .await
         .expect("alice never reported the created group");
+        // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Bob did not scan a QR, so
+        // the Welcome reaches him as a question and he joins nothing until he
+        // answers. The answer is the product path, the same call the UI makes.
+        let asked_by = wait_event(&bob, 400, |ev| match ev {
+            NodeEvent::GroupInviteOffered { sender_hex, .. } => Some(sender_hex),
+            _ => None,
+        })
+        .await
+        .expect("bob was never asked about the invitation");
+        bob.answer_group_invite(asked_by, true)
+            .await
+            .expect("answering an invitation is accepted by a running node");
         // Proof the member is ACCEPTED, not merely invited: bob joins only by
         // processing the Welcome.
         let joined = wait_event(&bob, 400, |ev| match ev {

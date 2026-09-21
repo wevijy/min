@@ -1877,6 +1877,35 @@ pub enum NodeEvent {
         members_hex: Vec<String>,
         previous_membership: bool,
     },
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение в группу пришло
+    /// от того, чьего ключа в пине нет, и узел **не вступил**. UI показывает
+    /// строку вопроса: кто прислал (`sender_hex`), в какую группу и чьим
+    /// именем она названа. Ответ — `answer_group_invite`; `GroupCreated`
+    /// придёт только после «да».
+    ///
+    /// **Уведомления на это событие не порождать** — это часть правила, а не
+    /// оформление: уведомление остаётся за приглашением по QR, иначе
+    /// посторонний получал бы шторку человека за цену одного сообщения.
+    GroupInviteOffered {
+        sender_hex: String,
+        group_id_hex: String,
+        owner_dest_hex: String,
+        /// Всегда `true` на этом пути: без пина адрес из binding'а ничем не
+        /// связан со стоящим рядом ключом. UI пишет «владелец не подтверждён»
+        /// и держит пометку всё время жизни группы.
+        owner_unverified: bool,
+        /// Сколько прежних приглашений от этого же отправителя эта строка
+        /// заместила (на отправителя приходится ровно одна строка).
+        superseded: u32,
+    },
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашения от отправителей,
+    /// которым в очереди вопросов места нет, не показываются вовсе. Это
+    /// единственная агрегатная строка под списком; `count` — сколько РАЗНЫХ
+    /// отправителей отклонено в текущем окне. Самим отправителям не уходит
+    /// ничего: отказ, который отвечает, подтверждал бы, что адрес живой.
+    GroupInvitesRefused {
+        count: u64,
+    },
     /// GROUP-FS F4: pending-invite истёк (1h TTL). UI рисует «не удалось
     /// пригласить X». Внутри этого часа `kp_req` повторялся автоматически
     /// (тик 5 с), так что истечение = адресат не ответил ни разу.
@@ -2333,6 +2362,20 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             members_hex: members.iter().map(hex::encode).collect(),
             previous_membership,
         },
+        CoreEvent::GroupInviteOffered {
+            sender,
+            group_id,
+            owner_dest,
+            owner_unverified,
+            superseded,
+        } => NodeEvent::GroupInviteOffered {
+            sender_hex: hex::encode(sender),
+            group_id_hex: hex::encode(&group_id),
+            owner_dest_hex: hex::encode(owner_dest),
+            owner_unverified,
+            superseded,
+        },
+        CoreEvent::GroupInvitesRefused { count } => NodeEvent::GroupInvitesRefused { count },
         CoreEvent::GroupMemberInviteFailed {
             group_id,
             member_source_hash,
@@ -5100,6 +5143,22 @@ impl NodeApi {
             token,
         })
         .await
+    }
+
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: ответ человека на строку
+    /// вопроса (`NodeEvent::GroupInviteOffered`). `accept = true` вступает по
+    /// тем самым байтам Welcome'а, которые узел придержал; `false` забывает
+    /// их и возвращает в пул KeyPackage, который это приглашение держало.
+    /// Отправителю не уходит ничего ни в том, ни в другом случае. Строки для
+    /// `sender_hex` уже нет (истекла или отвечена) ⇒ тихий no-op.
+    pub async fn answer_group_invite(
+        &self,
+        sender_hex: String,
+        accept: bool,
+    ) -> Result<(), FfiError> {
+        let sender = parse_dest_hash(&sender_hex)?;
+        self.dispatch_command(CoreCommand::AnswerGroupInvite { sender, accept })
+            .await
     }
 
     /// A-S4d: отправить LXMF поверх Established secure session.

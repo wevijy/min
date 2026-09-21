@@ -346,6 +346,22 @@ data class NodeUiState(
      */
     val pendingRosterInvites: List<PendingRosterInvite> = emptyList(),
     /**
+     * `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: group invitations nobody pinned
+     * (`NodeEvent.GroupInviteOffered`), waiting for an answer — at most one per
+     * sender, and the core holds at most 16 of them. The node has joined
+     * nothing: the group appears only after [NodeViewModel.answerGroupInvite]
+     * with `accept = true`. **No notification is raised for these** — they are
+     * a row in the list and a counter, and that is deliberate.
+     */
+    val pendingGroupInvites: List<PendingGroupInvite> = emptyList(),
+    /**
+     * `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: distinct senders whose
+     * invitations were not shown at all because the queue had no room
+     * (`NodeEvent.GroupInvitesRefused`). One aggregate line under the list;
+     * `0` = nothing to say.
+     */
+    val refusedGroupInvites: Long = 0L,
+    /**
      * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: our own invite sends still waiting
      * for their `SendReceipt`, `sendId → rosterIdHex`. Filled before the FFI
      * call, so a receipt that arrives before the call returns still matches.
@@ -361,6 +377,22 @@ data class NodeUiState(
      * first entry.
      */
     val propagationNodes: List<PropagationNodeInfo> = emptyList(),
+)
+
+/**
+ * `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: one unanswered group invitation.
+ *
+ * [senderHex] is who actually delivered it — verified by the LXMF signature,
+ * unlike [ownerDestHex], which is only what the group's binding claims. That
+ * is why [ownerUnverified] is shown and never dropped: a group entered this
+ * way has an owner nobody checked.
+ */
+data class PendingGroupInvite(
+    val senderHex: String,
+    val groupIdHex: String,
+    val ownerDestHex: String,
+    val ownerUnverified: Boolean,
+    val superseded: UInt,
 )
 
 /**
@@ -1001,6 +1033,29 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launchFfi("acceptInviteByQr") {
             nodeApi.acceptInviteByQr(inviterDestHashHex, inviterKeyHex, groupIdHex, tokenHex)
         }
+    }
+
+    /**
+     * `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: answer one held invitation.
+     * `accept = true` joins from the Welcome the core kept and brings
+     * `GroupCreated`; `false` forgets it and gives back the KeyPackage it
+     * held. The sender is told nothing either way. The row is dropped here
+     * immediately — the core has already removed it, and leaving it on screen
+     * until the next event would invite a second answer.
+     */
+    fun answerGroupInvite(senderHex: String, accept: Boolean) {
+        val nodeApi = getApplication<MinApp>().nodeRepository
+        _state.update { st ->
+            st.copy(pendingGroupInvites = st.pendingGroupInvites.filterNot { it.senderHex == senderHex })
+        }
+        viewModelScope.launchFfi("answerGroupInvite") {
+            nodeApi.answerGroupInvite(senderHex, accept)
+        }
+    }
+
+    /** Clears the aggregate "invitations not shown" line. */
+    fun clearRefusedGroupInvites() {
+        _state.update { it.copy(refusedGroupInvites = 0L) }
     }
 
     /**
@@ -1807,6 +1862,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 refreshGroups()
+            }
+            is NodeEvent.GroupInviteOffered -> {
+                // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: nothing was joined
+                // and nothing is notified. One row per sender: a newer
+                // invitation from the same sender replaced the older one in
+                // the core, so it replaces it here too.
+                _state.update { NodeStateReducer.applyGroupInviteOffered(it, ev) }
+            }
+            is NodeEvent.GroupInvitesRefused -> {
+                _state.update { it.copy(refusedGroupInvites = ev.count.toLong()) }
             }
             is NodeEvent.GroupMemberAdded -> {
                 val me = myDestHashHex ?: return

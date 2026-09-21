@@ -632,6 +632,25 @@ pub struct WelcomeArtifacts {
     pub commit: Vec<u8>,
 }
 
+/// What an unopened Welcome says about itself, read without joining.
+///
+/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: a node that has no QR pin for
+/// the sender must ask its user before it joins, and the question needs the
+/// three things below. Reading them costs key material (see
+/// [`Session::peek_owned_welcome`]), so the group this preview describes may
+/// still be joined afterwards only from the identity that did **not** pay.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WelcomePreview {
+    /// Signature key of the leaf that signed the GroupInfo.
+    pub signer_signature_key: Vec<u8>,
+    /// `group_id` of the group the Welcome invites into.
+    pub group_id: Vec<u8>,
+    /// LXMF dest the owner binding claims. It is a claim, not a proof: the
+    /// address in a binding is not tied to the key beside it, which is why
+    /// a group entered this way is shown with an unverified owner.
+    pub owner_dest: [u8; min_identity::ADDRESS_LEN],
+}
+
 /// What a joiner learns from the verified Welcome of an owned group.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WelcomeProvenance {
@@ -823,6 +842,65 @@ impl Session {
         let staged = stage_welcome(&identity, welcome_bytes)?;
         let group = staged.into_group(&identity.provider).map_err(lib_err)?;
         Ok(Self { identity, group })
+    }
+
+    /// Reads an owned Welcome **without joining**: who signed its GroupInfo,
+    /// the group it names and the owner its binding claims.
+    ///
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: the question put to the user
+    /// is about the contents of the Welcome, and openmls 0.8 has no API that
+    /// reads those contents without a provider —
+    /// `StagedWelcome::new_from_welcome` "will consume the key material for
+    /// decrypting the Welcome message, even if the caller does not turn the
+    /// StagedWelcome into an MlsGroup". So the choice is not whether to spend
+    /// the private init key but **whose** copy of it to spend: this reads the
+    /// Welcome on a throwaway [`Identity::try_clone`] and drops it, leaving
+    /// the caller's own key material untouched for the join that a "yes"
+    /// will start. Staging on the node's own identity instead would consume
+    /// exactly the key that join needs, and the question would become a
+    /// button that cannot work (measured; see `plans/group-role-certs-v2.md`
+    /// §5.5 and arm D2).
+    ///
+    /// The cost is one `serialize_state`/`restore_state` pair per Welcome
+    /// that has no pin — that is, per Welcome that leads to a question.
+    pub fn peek_owned_welcome(
+        identity: &Identity,
+        welcome_bytes: &[u8],
+    ) -> Result<WelcomePreview, RatchetError> {
+        let copy = identity.try_clone()?;
+        Self::preview_welcome_on(&copy, welcome_bytes)
+    }
+
+    /// Counterfactual instrument for arm D2: the same read, but on the
+    /// identity handed in, whose private init key it consumes. Test-only —
+    /// `test_only_api_stays_test_only` fails if production ever calls it,
+    /// and that gate is the third proof that the copy is real.
+    pub fn peek_owned_welcome_on_this_identity_for_test(
+        identity: &Identity,
+        welcome_bytes: &[u8],
+    ) -> Result<WelcomePreview, RatchetError> {
+        Self::preview_welcome_on(identity, welcome_bytes)
+    }
+
+    fn preview_welcome_on(
+        identity: &Identity,
+        welcome_bytes: &[u8],
+    ) -> Result<WelcomePreview, RatchetError> {
+        let staged = stage_welcome(identity, welcome_bytes)?;
+        let binding =
+            owner_binding::OwnerBinding::from_extensions(staged.group_context().extensions())?
+                .ok_or(RatchetError::MissingOwnerBinding)?;
+        let signer_signature_key = staged
+            .welcome_sender()
+            .map_err(lib_err)?
+            .signature_key()
+            .as_slice()
+            .to_vec();
+        Ok(WelcomePreview {
+            signer_signature_key,
+            group_id: staged.group_context().group_id().as_slice().to_vec(),
+            owner_dest: binding.owner_dest,
+        })
     }
 
     /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`: joins an owned group and

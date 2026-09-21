@@ -157,6 +157,18 @@ async fn invite_over_the_wire(
     now_ms: i64,
     gid: &[u8],
 ) -> Vec<u8> {
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: the newcomer here scanned
+    // Alice's QR, so his Welcome joins on arrival and the ack this file
+    // measures leaves from the receive path. Without a pin the Welcome would
+    // instead become a question, and the ack would belong to the answer —
+    // that path is measured in `group_unpinned_invite_consent.rs`, and
+    // mixing the two would make this file's subject ambiguous.
+    newcomer.reg.expect_welcome_owner(
+        alice.dest(),
+        alice.id.public().sign_pub_bytes(),
+        gid.to_vec(),
+        now_ms,
+    );
     alice
         .reg
         .register_pending_invite(&alice.id, gid, newcomer.dest(), now_ms)

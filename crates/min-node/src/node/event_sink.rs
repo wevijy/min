@@ -723,6 +723,11 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // пропущенное `GroupMemberUnblocked` им не исправить.
         // Поимённый перечень и его проверка — `every_group_mirror_delta_is_reliable`.
         NodeEvent::GroupCreated { .. } => (Band::Reliable, "GroupCreated"),
+        // Reliable, same reasoning as `RosterInviteReceived`: this event is
+        // the only carrier of the question, the node joins nothing until it
+        // is answered, and the Welcome it refers to will not be sent again.
+        // A dropped one leaves an invitation nobody can accept.
+        NodeEvent::GroupInviteOffered { .. } => (Band::Reliable, "GroupInviteOffered"),
         NodeEvent::GroupMemberAdded { .. } => (Band::Reliable, "GroupMemberAdded"),
         // Reliable, same reasoning as `RosterInviteReceived`: this event is
         // the only carrier of the "Приглашён"→"В группе" transition
@@ -775,6 +780,10 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::RosterMemberJoined { .. } => (Band::Droppable, "RosterMemberJoined"),
         NodeEvent::RosterMemberRemoved { .. } => (Band::Droppable, "RosterMemberRemoved"),
         NodeEvent::GroupMemberInviteFailed { .. } => (Band::Droppable, "GroupMemberInviteFailed"),
+        // Droppable, and that is the point: it is an aggregate counter under
+        // the list, re-sent with the next refusal. Putting a flood's own
+        // by-product in the reliable lane would let the flood fill it.
+        NodeEvent::GroupInvitesRefused { .. } => (Band::Droppable, "GroupInvitesRefused"),
         NodeEvent::GroupMessageReceived { .. } => (Band::Droppable, "GroupMessageReceived"),
         NodeEvent::GroupCommitApplied { .. } => (Band::Droppable, "GroupCommitApplied"),
         NodeEvent::GroupMemberRemoveFailed { .. } => (Band::Droppable, "GroupMemberRemoveFailed"),
