@@ -43,6 +43,23 @@
 //! — core-ключи Mallory, прибор 3 — **0** отправок на обеих попытках. Пин при
 //! этом заклинил.
 //!
+//! ## Two channels, two barriers
+//!
+//! The scene drives the node through two independent channels — transport
+//! events and `NodeCommand`s — and `node_loop`'s `select!` imposes no order
+//! between them. A marker sent into the transport channel therefore certifies
+//! only what travelled that same channel; a command sent earlier into `cmd_tx`
+//! can still be sitting there unread. Measured on 2026-09-21 over 24
+//! concurrent runs of this binary, 48 arm executions: of the 9 red arms, 9
+//! came from runs where `cmd_tx` still held the unread `AcceptInviteByQr` at
+//! `cancel()` and 0 from runs where it had been taken out. The distinguisher
+//! is `cmd_tx.max_capacity() - cmd_tx.capacity()` sampled in the statement
+//! before `cancel()`, and re-reading it re-takes the count. So a command is
+//! certified by [`command_barrier`], which rides
+//! `cmd_tx` itself, and the readings below carry two positive counters of
+//! their own: how many commands were certified handled, and how many were
+//! left unread when the node was told to stop.
+//!
 //! Run: `cargo test -p min-node --test qr_scan_drops_a_forged_slot`.
 
 #![allow(clippy::print_stdout)]
@@ -142,6 +159,41 @@ async fn barrier(
     }
 }
 
+/// Command-channel barrier: certifies that every command sent before it has
+/// been handled to completion, the way [`barrier`] does for transport events.
+///
+/// `mpsc` keeps order within one channel and `node_loop` handles commands one
+/// at a time, so the snapshot event answering this request cannot be emitted
+/// before the preceding command's handler returned. `RequestGroupRoles` is
+/// picked because it does nothing else: it reads the registry and emits, with
+/// no air and no store write, and an unknown group id is an ordinary empty
+/// answer rather than an error.
+///
+/// The transport marker cannot stand in for this: it rides the other channel,
+/// and `select!` gives the two no order (see the module doc).
+async fn command_barrier(cmd_tx: &mpsc::Sender<NodeCommand>, rx: &mut mpsc::Receiver<NodeEvent>) {
+    cmd_tx
+        .send(NodeCommand::RequestGroupRoles {
+            group_id: b"cmd-barrier".to_vec(),
+            dests: Vec::new(),
+        })
+        .await
+        .expect("node_loop жив");
+    let seen = tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(ev) = rx.recv().await {
+            if matches!(ev, NodeEvent::GroupRolesSnapshot { .. }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    match seen {
+        Ok(true) => {}
+        other => panic!("command barrier never answered: {other:?}"),
+    }
+}
+
 /// Сколько принятых визиток на этот адрес в том, что барьер собрал.
 /// Читается ПОСЛЕ барьера, поэтому ноль значит «не было», а не «не успели».
 fn accepted(seen: &[NodeEvent], dest: [u8; min_identity::ADDRESS_LEN]) -> usize {
@@ -165,6 +217,15 @@ struct Readings {
     slot_after: Option<Vec<u8>>,
     /// Прибор 3: сколько отправок встало в очередь придержанных.
     queued_sends: usize,
+    /// Proof of execution: how many `AcceptInviteByQr` commands were certified
+    /// handled by [`command_barrier`] before the readings were taken. This is
+    /// the scene saying it ran the disputed transition, not that nothing fell.
+    commands_certified: usize,
+    /// The instrument that placed this race in the scene, kept on as a guard:
+    /// commands still unread in `cmd_tx` at the moment the node was cancelled.
+    /// Anything above zero is a command whose effects the readings below may
+    /// simply have missed.
+    cmd_left_at_cancel: usize,
     /// Снимок prejoin записан ⇒ `expect_welcome_owner` отработал: в этой сцене
     /// `persist_prejoin` зовёт только он.
     prejoin_written: bool,
@@ -261,6 +322,7 @@ async fn run_scene(second_card: bool) -> Readings {
 
     // 3. Dave сканирует QR Alice: ключ из QR не сходится с ключом слота.
     let gid = b"scanned-group-id".to_vec();
+    let mut commands_certified = 0usize;
     cmd_tx
         .send(NodeCommand::AcceptInviteByQr {
             inviter_dest_hash: alice_hash,
@@ -270,7 +332,8 @@ async fn run_scene(second_card: bool) -> Readings {
         })
         .await
         .expect("node_loop жив");
-    let _ = barrier(&transport_tx, &mut events_rx, neighbour).await;
+    command_barrier(&cmd_tx, &mut events_rx).await;
+    commands_certified += 1;
 
     // 4. Честная визитка приходит снова — слот свободен, она обязана лечь.
     let mut genuine_accepted_after_scan = 0;
@@ -290,9 +353,14 @@ async fn run_scene(second_card: bool) -> Readings {
             })
             .await
             .expect("node_loop жив");
-        let _ = barrier(&transport_tx, &mut events_rx, neighbour).await;
+        command_barrier(&cmd_tx, &mut events_rx).await;
+        commands_certified += 1;
     }
 
+    // Read the command channel in the same breath as the cancel: a command
+    // still queued here is one the node is about to drop on shutdown, and the
+    // readings after it would be about a scene that never happened.
+    let cmd_left_at_cancel = cmd_tx.max_capacity() - cmd_tx.capacity();
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(30), join).await;
 
@@ -319,6 +387,8 @@ async fn run_scene(second_card: bool) -> Readings {
         genuine_accepted_after_scan,
         slot_after,
         queued_sends,
+        commands_certified,
+        cmd_left_at_cancel,
         prejoin_written,
         alice_core: alice.public().to_bytes().to_vec(),
         mallory_core: mallory.public().to_bytes().to_vec(),
@@ -331,12 +401,24 @@ async fn run_scene(second_card: bool) -> Readings {
 async fn a_scan_whose_key_disagrees_with_the_slot_withholds_the_token_and_drops_the_slot() {
     let r = run_scene(false).await;
     println!(
-        "Q7-A forged_accepted={} genuine_while_taken={} slot_after={:?} queued={} prejoin={}",
+        "Q7-A forged_accepted={} genuine_while_taken={} slot_after={:?} queued={} prejoin={} \
+         commands_certified={} cmd_left_at_cancel={}",
         r.forged_accepted,
         r.genuine_accepted_while_slot_taken,
         r.slot_after.as_ref().map(|v| v.len()),
         r.queued_sends,
         r.prejoin_written,
+        r.commands_certified,
+        r.cmd_left_at_cancel,
+    );
+    assert_eq!(
+        r.commands_certified, 1,
+        "the scan was never certified handled: the readings below are about a \
+         scene that may not have run",
+    );
+    assert_eq!(
+        r.cmd_left_at_cancel, 0,
+        "a command was still unread in cmd_tx when the node was cancelled",
     );
     assert_eq!(
         r.forged_accepted, 1,
@@ -367,12 +449,24 @@ async fn a_scan_whose_key_disagrees_with_the_slot_withholds_the_token_and_drops_
 async fn the_honest_card_takes_the_freed_slot_and_the_retry_sends_the_token() {
     let r = run_scene(true).await;
     println!(
-        "Q7-B forged_accepted={} genuine_while_taken={} genuine_after_scan={} slot_after={:?} queued={}",
+        "Q7-B forged_accepted={} genuine_while_taken={} genuine_after_scan={} slot_after={:?} \
+         queued={} commands_certified={} cmd_left_at_cancel={}",
         r.forged_accepted,
         r.genuine_accepted_while_slot_taken,
         r.genuine_accepted_after_scan,
         r.slot_after.as_ref().map(|v| v.len()),
         r.queued_sends,
+        r.commands_certified,
+        r.cmd_left_at_cancel,
+    );
+    assert_eq!(
+        r.commands_certified, 2,
+        "both scans must be certified handled: the first frees the slot, the \
+         second is the one that sends the token",
+    );
+    assert_eq!(
+        r.cmd_left_at_cancel, 0,
+        "a command was still unread in cmd_tx when the node was cancelled",
     );
     assert_eq!(r.forged_accepted, 1, "сцена не собралась");
     assert_eq!(r.genuine_accepted_while_slot_taken, 0, "сцена не собралась");
@@ -395,5 +489,27 @@ async fn the_honest_card_takes_the_freed_slot_and_the_retry_sends_the_token() {
     assert_eq!(
         r.queued_sends, 1,
         "повтор сканирования не довёл токен до отправки — пин заклинил",
+    );
+}
+
+/// What `cmd_left_at_cancel` above actually reads. The guard is worth its line
+/// only if a bounded `mpsc` frees the slot when the value leaves the channel,
+/// not when the sender lets go of it — so that is pinned here rather than
+/// assumed of a future tokio.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bounded_channel_frees_its_slot_on_recv_not_on_send() {
+    let (tx, mut rx) = mpsc::channel::<u8>(4);
+    assert_eq!(tx.max_capacity() - tx.capacity(), 0, "empty channel");
+    tx.send(7).await.expect("send");
+    assert_eq!(
+        tx.max_capacity() - tx.capacity(),
+        1,
+        "sent and not yet taken out must read as an occupied slot",
+    );
+    assert_eq!(rx.recv().await, Some(7));
+    assert_eq!(
+        tx.max_capacity() - tx.capacity(),
+        0,
+        "the slot is freed on recv(), i.e. when the value leaves the channel",
     );
 }
