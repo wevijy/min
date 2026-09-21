@@ -338,6 +338,41 @@ pub enum NodeEvent {
         members: Vec<[u8; ADDRESS_LEN]>,
         previous_membership: bool,
     },
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: a Welcome arrived from someone
+    /// no QR pin names, so the node did **not** join. The user is asked, and
+    /// this event is the question: it says who actually delivered the
+    /// invitation, which group it leads to and whose name it carries.
+    ///
+    /// `sender` is the SEC-5 verified `source_hash` — `from_parsed` zeroes
+    /// `mls_welcome` when the signature does not check out, so an unverified
+    /// packet never reaches this path.
+    ///
+    /// **No notification is raised for this event**, deliberately: the
+    /// invitation appears as a row and in a counter, and the notification
+    /// stays with invitations accepted by QR. Otherwise a stranger would own
+    /// the victim's notification shade for the price of one message.
+    ///
+    /// Answered by [`NodeCommand::AnswerGroupInvite`]; `GroupCreated` follows
+    /// only after a "yes".
+    GroupInviteOffered {
+        sender: [u8; ADDRESS_LEN],
+        group_id: Vec<u8>,
+        /// The owner the Welcome's binding claims.
+        owner_dest: [u8; ADDRESS_LEN],
+        /// Always `true` here: no pin means nothing ties the address in the
+        /// binding to the key beside it, so the UI marks the owner as
+        /// unverified and keeps the mark for the life of the group.
+        owner_unverified: bool,
+        /// How many earlier Welcomes from this sender this question replaced
+        /// (`UNPINNED_INVITE_PROMPTS_PER_SENDER` = 1).
+        superseded: u32,
+    },
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: invitations from senders the
+    /// queue has no room for are not shown at all, and this is the one
+    /// aggregate line that says so — `count` distinct senders turned away
+    /// inside the current window. The senders themselves are told nothing: a
+    /// refusal that answered would confirm the address is live.
+    GroupInvitesRefused { count: u64 },
     /// GROUP-FS F4: pending-invite истёк по TTL (1h). Owner отправил
     /// kp_req к будущему члену; KP-ответ за час не пришёл (offline /
     /// path-miss / refusal). UI рисует «не удалось пригласить X».
@@ -1065,6 +1100,17 @@ pub enum NodeCommand {
         inviter_key: [u8; ED25519_PUB_LEN],
         group_id: Vec<u8>,
         token: [u8; 32],
+    },
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: the user's answer to a
+    /// `GroupInviteOffered` question. `accept = true` joins from the Welcome
+    /// held for that sender and emits `GroupCreated`; `accept = false` drops
+    /// it and releases the KeyPackage it would have spent, so that a refusal
+    /// frees a pool slot exactly as joining does. Either way the sender is
+    /// told nothing. No row for `sender` (expired, or already answered) ⇒
+    /// silent no-op.
+    AnswerGroupInvite {
+        sender: [u8; ADDRESS_LEN],
+        accept: bool,
     },
     /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).
     /// node_loop вызывает [`crate::group_session::GroupRegistry::apply_role_change`]

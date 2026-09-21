@@ -65,7 +65,11 @@ async fn group_create_kp_welcome_2node_loopback() {
     // падение диагностируемым: ненулевой `dropped` называет причину, нулевой её
     // снимает.
     let b_metrics = Arc::new(Metrics::default());
-    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
+    // вопросом, и сцене нужен тот, кто на него отвечает.
+    let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
         identity_name: "bob".to_string(),
@@ -77,7 +81,7 @@ async fn group_create_kp_welcome_2node_loopback() {
         config: fast_announce_config(),
         events_tx: Some(min_node::EventSink::test(evb_tx).with_metrics(Arc::clone(&b_metrics))),
         shutdown: Some(cancel_b.clone()),
-        commands: None,
+        commands: Some(cmd_rx_b),
     };
     let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
 
@@ -107,8 +111,11 @@ async fn group_create_kp_welcome_2node_loopback() {
     let client = connect_persistent(&addr, None).await.expect("connect");
     let store_a = Store::open(tmp_db("a"), None).unwrap();
     let cancel_a = CancellationToken::new();
-    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
+    let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
+    // вопросом, и сцене нужен тот, кто на него отвечает.
+    let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
         identity_name: "alice".to_string(),

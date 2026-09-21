@@ -812,85 +812,130 @@ fn accept_welcome(
         );
         return None;
     }
-    match group_registry.handle_welcome(me, welcome_bytes, None, store) {
-        Ok(out) => {
-            // `F4-PREJOIN`: join потратил init-key и снял TOFU-пин. Не
-            // записав это, рестарт вернул бы к жизни отработавший пин.
-            group_registry.persist_prejoin(me, store);
-            // `GROUP-ROSTER-NEVER-REACHES-JOINERS`: состав группы вступивший
-            // до этого не узнавал НИКОГДА — `GroupMemberAdded` эмитится
-            // только owner-side, а MLS-дерево знает членов ключами, не
-            // адресами. Резолвим их announce-проверенным `path_table` и
-            // кладём пары в карту: тем же действием чинится и удаление
-            // (`GROUP-ADMIN-REMOVE-NO-CRED-MAP`, остаток «б»).
-            let creds = group_registry.other_members_credentials(&out.group_id);
-            let pairs = resolve_members_via_path_table(path_table, &creds);
-            let learned =
-                match group_registry.learn_member_credentials(&out.group_id, &pairs, store) {
-                    Ok(l) => l,
-                    Err(e) => {
-                        warn!(error = ?e, "learn_member_credentials failed");
-                        Vec::new()
-                    }
-                };
-            if learned.len() < creds.len() {
-                // Не «всё хорошо»: часть членов останется невидимой, пока
-                // они не анонсируются. Молчать об этом — ровно тот случай,
-                // из-за которого строка и завелась.
-                tracing::info!(
-                    group = %hex::encode(&out.group_id),
-                    in_tree = creds.len(),
-                    resolved = learned.len(),
-                    "часть состава группы не резолвится по path_table — \
-                     эти члены в UI пока не появятся",
-                );
-            }
-            // The carrier stays first: `min-sim/examples/welcome_relay_cost.rs`
-            // reads `members[0]` as who delivered the Welcome. The owner named
-            // by the binding follows, so the roster lists him whichever member
-            // carried the Welcome.
-            let owner = group_registry.group_owner_dest_hash(&out.group_id);
-            let mut members: Vec<[u8; ADDRESS_LEN]> = Vec::new();
-            for dest in [source_hash, my_lxmf_dest_hash(me)]
-                .into_iter()
-                .chain(owner)
-            {
-                if !members.contains(&dest) {
-                    members.push(dest);
-                }
-            }
-            for dest in learned {
-                if !members.contains(&dest) {
-                    members.push(dest);
-                }
-            }
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: joining is no longer the only
+    // outcome. A Welcome whose signer no QR pin names is held and the user is
+    // asked; `receive_welcome` decides which of the two this is.
+    match group_registry.receive_welcome(me, welcome_bytes, source_hash, store, now_ms) {
+        Ok(crate::group_session::ReceivedWelcome::Offered(offer))
+        | Ok(crate::group_session::ReceivedWelcome::Superseded(offer)) => {
             emit(
                 tx,
-                NodeEvent::GroupCreated {
-                    group_id: out.group_id.clone(),
-                    members,
-                    previous_membership: out.previous_membership,
+                NodeEvent::GroupInviteOffered {
+                    sender: offer.sender,
+                    group_id: offer.group_id,
+                    owner_dest: offer.owner_dest,
+                    owner_unverified: offer.owner_unverified,
+                    superseded: offer.superseded,
                 },
             );
-            tracing::debug!(
-                inviter = %hex::encode(source_hash),
-                group = %hex::encode(&out.group_id),
-                "GROUP-FS F4: joined group via Welcome",
+            // No ack: the sender learns nothing until the user answers.
+            None
+        }
+        Ok(crate::group_session::ReceivedWelcome::Refused { refused_senders }) => {
+            emit(
+                tx,
+                NodeEvent::GroupInvitesRefused {
+                    count: refused_senders as u64,
+                },
             );
-            // `GROUP-CONTROL-NO-APPLY-ACK`: epoch мы только что достигли этим
-            // самым `handle_welcome` — `session_mut` не может отсутствовать
-            // сразу после успешного join'а.
-            let epoch = group_registry
-                .session_mut(&out.group_id)
-                .map(|s| s.current_epoch())
-                .unwrap_or_default();
-            Some((out.group_id, epoch))
+            None
+        }
+        Ok(crate::group_session::ReceivedWelcome::Joined(out)) => {
+            finish_join(tx, store, me, path_table, group_registry, *out, source_hash)
         }
         Err(e) => {
-            warn!(error = ?e, "handle_welcome failed");
+            warn!(error = ?e, "welcome refused");
             None
         }
     }
+}
+
+/// Everything a join needs after the MLS half succeeded: persist the pre-join
+/// snapshot, resolve the roster and tell the UI.
+///
+/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY` split it out of [`accept_welcome`]:
+/// a join now starts either there (the QR path) or in
+/// `NodeCommand::AnswerGroupInvite` (the user said yes), and both owe the UI
+/// the same `GroupCreated`.
+fn finish_join(
+    tx: &Option<EventSink>,
+    store: &mut min_store::Store,
+    me: &PrivateIdentity,
+    path_table: &PathTable,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    out: crate::group_session::HandleWelcomeOut,
+    source_hash: [u8; ADDRESS_LEN],
+) -> Option<(Vec<u8>, u64)> {
+    // `F4-PREJOIN`: join потратил init-key и снял TOFU-пин. Не
+    // записав это, рестарт вернул бы к жизни отработавший пин.
+    group_registry.persist_prejoin(me, store);
+    // `GROUP-ROSTER-NEVER-REACHES-JOINERS`: состав группы вступивший
+    // до этого не узнавал НИКОГДА — `GroupMemberAdded` эмитится
+    // только owner-side, а MLS-дерево знает членов ключами, не
+    // адресами. Резолвим их announce-проверенным `path_table` и
+    // кладём пары в карту: тем же действием чинится и удаление
+    // (`GROUP-ADMIN-REMOVE-NO-CRED-MAP`, остаток «б»).
+    let creds = group_registry.other_members_credentials(&out.group_id);
+    let pairs = resolve_members_via_path_table(path_table, &creds);
+    let learned = match group_registry.learn_member_credentials(&out.group_id, &pairs, store) {
+        Ok(l) => l,
+        Err(e) => {
+            warn!(error = ?e, "learn_member_credentials failed");
+            Vec::new()
+        }
+    };
+    if learned.len() < creds.len() {
+        // Не «всё хорошо»: часть членов останется невидимой, пока
+        // они не анонсируются. Молчать об этом — ровно тот случай,
+        // из-за которого строка и завелась.
+        tracing::info!(
+            group = %hex::encode(&out.group_id),
+            in_tree = creds.len(),
+            resolved = learned.len(),
+            "часть состава группы не резолвится по path_table — \
+             эти члены в UI пока не появятся",
+        );
+    }
+    // The carrier stays first: `min-sim/examples/welcome_relay_cost.rs`
+    // reads `members[0]` as who delivered the Welcome. The owner named
+    // by the binding follows, so the roster lists him whichever member
+    // carried the Welcome.
+    let owner = group_registry.group_owner_dest_hash(&out.group_id);
+    let mut members: Vec<[u8; ADDRESS_LEN]> = Vec::new();
+    for dest in [source_hash, my_lxmf_dest_hash(me)]
+        .into_iter()
+        .chain(owner)
+    {
+        if !members.contains(&dest) {
+            members.push(dest);
+        }
+    }
+    for dest in learned {
+        if !members.contains(&dest) {
+            members.push(dest);
+        }
+    }
+    emit(
+        tx,
+        NodeEvent::GroupCreated {
+            group_id: out.group_id.clone(),
+            members,
+            previous_membership: out.previous_membership,
+        },
+    );
+    tracing::debug!(
+        inviter = %hex::encode(source_hash),
+        group = %hex::encode(&out.group_id),
+        "GROUP-FS F4: joined group via Welcome",
+    );
+    // `GROUP-CONTROL-NO-APPLY-ACK`: epoch мы только что достигли этим
+    // самым `handle_welcome` — `session_mut` не может отсутствовать
+    // сразу после успешного join'а.
+    let epoch = group_registry
+        .session_mut(&out.group_id)
+        .map(|s| s.current_epoch())
+        .unwrap_or_default();
+    Some((out.group_id, epoch))
 }
 
 /// Узкий срез `NodeLoopState`, которого хватает [`handle_incoming_group_meta_pushing`]

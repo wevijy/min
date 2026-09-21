@@ -136,6 +136,18 @@ fn build_scene() -> Scene {
     // Alice добавляет Carol → welcome_for_carol.
     let carol_store = min_store::Store::open_in_memory().unwrap();
     let mut carol_reg = GroupRegistry::new();
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Carol scanned Alice's QR, so
+    // her Welcome joins on arrival. This file measures what a replayed copy
+    // does after the dedup window — it needs a join to replay against, and
+    // consent is measured in `group_unpinned_invite_consent.rs`.
+    carol_reg.expect_welcome_owner(
+        Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash,
+        alice.public().sign_pub_bytes(),
+        gid.clone(),
+        1_000,
+    );
     alice_reg
         .register_pending_invite(&alice, &gid, carol_id, 2_000)
         .unwrap();
@@ -149,8 +161,9 @@ fn build_scene() -> Scene {
 
     assert_eq!(
         carol_reg.expected_welcome_owner_count(),
-        0,
-        "сцена не-QR: TOFU-ожиданий нет, держит только owner binding / KeyPackage",
+        1,
+        "сцена QR: пин на Alice взведён, и вступление держат owner binding, \
+         KeyPackage и он",
     );
 
     Scene {

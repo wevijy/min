@@ -229,6 +229,16 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     );
 
     // --- Carol обрабатывает welcome через тот же handler-семейство. ---
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Carol scanned Alice's QR, so
+    // her Welcome joins on arrival. The pin is on Alice's signing key and her
+    // group id, and the relayer cannot satisfy it — which is the point: this
+    // file is about whom Carol records as owner, not about consent.
+    carol_reg.expect_welcome_owner(
+        alice_dest,
+        alice.public().sign_pub_bytes(),
+        gid.clone(),
+        1_000,
+    );
     let (transport_c, _broadcasts_c) = MockTransport::new();
     let (events_tx_c, _events_rx_c) = mpsc::channel(16);
     let carol_path = PathTable::new();
@@ -313,6 +323,16 @@ async fn carol_records_alice_from_the_owners_direct_welcome() {
     min_lxmf::verify(&parsed, &alice.public(), &wire).unwrap();
     let outcome = LxmfOutcome::from_parsed(parsed, true);
 
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Carol scanned Alice's QR, so
+    // her Welcome joins on arrival. The pin is on Alice's signing key and her
+    // group id, and the relayer cannot satisfy it — which is the point: this
+    // file is about whom Carol records as owner, not about consent.
+    carol_reg.expect_welcome_owner(
+        alice_dest,
+        alice.public().sign_pub_bytes(),
+        gid.clone(),
+        1_000,
+    );
     let (transport_c, _broadcasts_c) = MockTransport::new();
     let (events_tx_c, _events_rx_c) = mpsc::channel(16);
     let carol_path = PathTable::new();

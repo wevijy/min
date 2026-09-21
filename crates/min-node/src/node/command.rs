@@ -2529,6 +2529,87 @@ pub(super) async fn handle_command<T: Transport>(
                 "GROUP-FS F10 S4: qr_invite acceptance sent (S6b owner-pin armed)",
             );
         }
+        NodeCommand::AnswerGroupInvite { sender, accept } => {
+            // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: the user answered a
+            // question `accept_welcome` filed instead of joining. On "yes" the
+            // join runs from the bytes held for this sender and from the
+            // singleton identity, whose private init key the question was
+            // careful not to spend; on "no" the row and that key are released
+            // together. Nothing is sent to the sender either way — he is not
+            // told whether the address is even live.
+            let now_ms = clock.unix_ms_i64();
+            match state.group_registry.answer_group_invite(
+                me,
+                &sender,
+                accept,
+                &mut state.store,
+                now_ms,
+            ) {
+                Ok(crate::group_session::InviteAnswer::Joined(out)) => {
+                    let joined = crate::node::finish_join(
+                        events_tx,
+                        &mut state.store,
+                        me,
+                        &state.path_table,
+                        &mut state.group_registry,
+                        *out,
+                        sender,
+                    );
+                    // `GROUP-CONTROL-NO-APPLY-ACK`: the ack belongs to the
+                    // moment the Welcome is actually applied, and with a
+                    // question in between that moment is here, not on
+                    // arrival. Without it the inviter keeps retrying a
+                    // Welcome we have already used.
+                    if let Some((group_id, epoch)) = joined {
+                        if let Some(path_entry) = state.path_table.get(&sender) {
+                            let recipient_pub = path_entry.public_identity.clone();
+                            let signed = min_lxmf::build_group_ack(
+                                me,
+                                sender,
+                                clock.unix_secs_f64(),
+                                &group_id,
+                                epoch,
+                            );
+                            send_opportunistic(
+                                transport,
+                                me,
+                                sender,
+                                &recipient_pub,
+                                &signed,
+                                &mut state.blocked_sends,
+                                events_tx,
+                                &mut state.store,
+                                clock.unix_ms_i64(),
+                                Some(&mut MetaResourcePush::new(
+                                    &state.ratchet_registry,
+                                    &state.link_registry,
+                                    &mut state.resource_links,
+                                )),
+                            )
+                            .await;
+                        }
+                        tracing::info!(
+                            sender = %hex::encode(sender),
+                            group = %hex::encode(&group_id),
+                            "unpinned invitation accepted by the user",
+                        );
+                    }
+                }
+                Ok(crate::group_session::InviteAnswer::Refused) => {
+                    tracing::info!(
+                        sender = %hex::encode(sender),
+                        "unpinned invitation declined by the user",
+                    );
+                }
+                Ok(crate::group_session::InviteAnswer::Unknown) => {
+                    tracing::debug!(
+                        sender = %hex::encode(sender),
+                        "AnswerGroupInvite: no question waiting — expired or already answered",
+                    );
+                }
+                Err(e) => warn!(error = ?e, "AnswerGroupInvite failed"),
+            }
+        }
         NodeCommand::ChangeGroupRole {
             group_id,
             target_dest_hash,

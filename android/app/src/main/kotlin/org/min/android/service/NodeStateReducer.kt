@@ -151,6 +151,29 @@ object NodeStateReducer {
             )
         }
 
+    /**
+     * `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: file one held group invitation,
+     * at most one per sender. A newer Welcome from the same sender replaces
+     * his row rather than adding a second: the question is about who he is,
+     * and asking it twice gives the user nothing he could answer differently.
+     */
+    fun applyGroupInviteOffered(
+        state: NodeUiState,
+        event: NodeEvent.GroupInviteOffered,
+    ): NodeUiState {
+        val offer = PendingGroupInvite(
+            senderHex = event.senderHex,
+            groupIdHex = event.groupIdHex,
+            ownerDestHex = event.ownerDestHex,
+            ownerUnverified = event.ownerUnverified,
+            superseded = event.superseded,
+        )
+        return state.copy(
+            pendingGroupInvites = state.pendingGroupInvites
+                .filterNot { it.senderHex == offer.senderHex } + offer,
+        )
+    }
+
     fun applySendReceiptProgress(state: NodeUiState, event: NodeEvent.SendReceipt): NodeUiState =
         if (event.status is SendStatus.Delivered || event.status is SendStatus.Failed) {
             state.copy(sendProgress = state.sendProgress - event.sendId)

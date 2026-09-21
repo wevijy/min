@@ -84,8 +84,11 @@ async fn member_send_works_when_owner_offline() {
     let cancels: Vec<CancellationToken> = (0..4).map(|_| CancellationToken::new()).collect();
 
     // ===== Bob (hub-relay; остаётся online) =====
-    let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(512);
+    let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
+    // вопросом, и сцене нужен тот, кто на него отвечает.
+    let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
         identity_name: "bob".into(),
@@ -104,8 +107,11 @@ async fn member_send_works_when_owner_offline() {
 
     // ===== Alice (owner; will be cancelled) =====
     let alice_client = connect_persistent(&bob_addr, None).await.unwrap();
-    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(512);
+    let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
+    // вопросом, и сцене нужен тот, кто на него отвечает.
+    let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
         identity_name: "alice".into(),
@@ -124,8 +130,11 @@ async fn member_send_works_when_owner_offline() {
 
     // ===== Carol =====
     let carol_client = connect_persistent(&bob_addr, None).await.unwrap();
-    let (evc_tx, mut evc_rx) = mpsc::channel::<NodeEvent>(512);
-    let (_cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
+    let (evc_tx, evc_rx) = mpsc::channel::<NodeEvent>(512);
+    let (cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
+    // вопросом, и сцене нужен тот, кто на него отвечает.
+    let mut evc_rx = common::events_answering_invites(evc_rx, cmd_tx_c.clone());
     let ctx_c = NodeContext {
         clock: Default::default(),
         identity_name: "carol".into(),
@@ -144,8 +153,11 @@ async fn member_send_works_when_owner_offline() {
 
     // ===== Dave =====
     let dave_client = connect_persistent(&bob_addr, None).await.unwrap();
-    let (evd_tx, mut evd_rx) = mpsc::channel::<NodeEvent>(512);
-    let (_cmd_tx_d, cmd_rx_d) = mpsc::channel::<NodeCommand>(16);
+    let (evd_tx, evd_rx) = mpsc::channel::<NodeEvent>(512);
+    let (cmd_tx_d, cmd_rx_d) = mpsc::channel::<NodeCommand>(16);
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
+    // вопросом, и сцене нужен тот, кто на него отвечает.
+    let mut evd_rx = common::events_answering_invites(evd_rx, cmd_tx_d.clone());
     let ctx_d = NodeContext {
         clock: Default::default(),
         identity_name: "dave".into(),

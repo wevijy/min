@@ -44,6 +44,21 @@ const TEST_ONLY: &[(&str, &str)] = &[
         "join_by_external_commit_for_test",
         "TASK-122: models an outsider's external commit; Min builds none",
     ),
+    (
+        "peek_owned_welcome_on_this_identity_for_test",
+        "TASK-124 arm D2: stages a Welcome on the identity handed in and spends \
+         its private init key; production reads a Welcome on a copy",
+    ),
+    (
+        "prejoin_identity_for_test",
+        "TASK-124 arm D2: hands the pre-join singleton out so the counterfactual \
+         can spend it; production never needs it outside the registry",
+    ),
+    (
+        "set_invite_prompt_limits_for_test",
+        "TASK-124 arms D3/W2: replaces the two queue limits; production reads \
+         the constants",
+    ),
 ];
 
 fn repo_root() -> PathBuf {

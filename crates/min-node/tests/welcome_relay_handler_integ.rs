@@ -140,6 +140,16 @@ fn make_fixture_inner(bob_applies_commit: bool) -> Fixture {
         .unwrap();
     let carol_store = min_store::Store::open_in_memory().unwrap();
     let mut carol_reg = GroupRegistry::new();
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Carol scanned Alice's QR, so
+    // her Welcome joins on arrival. This file measures the relay path — who
+    // forwards what to whom — and a question in the middle of it would move
+    // the subject; consent is measured in `group_unpinned_invite_consent.rs`.
+    carol_reg.expect_welcome_owner(
+        alice_dest,
+        alice.public().sign_pub_bytes(),
+        gid.clone(),
+        1_000,
+    );
     let carol_kp = carol_reg
         .handle_kp_request(&carol, alice.public().hash(), 1_000)
         .unwrap();

@@ -180,7 +180,7 @@ async fn feed_carol(scene: &mut Scene, wire: &[u8], signer: &min_identity::Publi
     let (transport, _bc) = MockTransport::new();
     let (events_tx, _rx) = mpsc::channel(16);
     let path = min_path::PathTable::new();
-    handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx)),
         &mut scene.carol_store,
@@ -191,7 +191,21 @@ async fn feed_carol(scene: &mut Scene, wire: &[u8], signer: &min_identity::Publi
         &outcome,
         &mut Default::default(),
     )
-    .await
+    .await;
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Carol pinned nobody, so a
+    // Welcome reaches her as a question. This file is about whom the bytes
+    // bind, not about consent, so she answers yes; a message that raised no
+    // question leaves this a no-op.
+    let _ = scene.carol_reg.answer_group_invite(
+        &scene.carol,
+        &Destination::single_input(signer, "lxmf", &["delivery"])
+            .expect("lxmf delivery destination")
+            .hash,
+        true,
+        &mut scene.carol_store,
+        5_000,
+    );
+    handled
 }
 
 /// Bob adds Carol in his own session of the group, with a KeyPackage Carol
