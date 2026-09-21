@@ -55,7 +55,8 @@ fn burst_wire_len(welcome_len: usize, commit_len: usize) -> usize {
         &welcome,
         &[0x55u8; 16],
         &commit,
-    );
+    )
+    .expect("fits the cap");
     let envelope = identity_encrypt(&recipient.public(), &lxmf);
     DataPacket::new(dest, envelope, CONTEXT_NONE)
         .to_bytes()

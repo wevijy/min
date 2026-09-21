@@ -55,7 +55,8 @@ fn welcome_relay_real_mls_welcome_roundtrip_byte_exact() {
         &carol_target,
         &welcome_bytes,
         &gid,
-    );
+    )
+    .expect("fits the cap");
     let parsed = parse(&w).expect("parse relay wire");
     let relay = parsed.welcome_relay.clone().expect("relay parsed");
     assert_eq!(relay.target_dest_hash, carol_target);
@@ -79,7 +80,8 @@ fn welcome_relay_real_mls_signed_part_covers_relay_field() {
         &carol_target,
         &welcome_bytes,
         &gid,
-    );
+    )
+    .expect("fits the cap");
     // Tamper: найти первый байт welcome'а на wire'е (после `min:mls_welcome_relay`
     // ключа, через скан) и поменять его. Простой подход — XOR последний байт.
     let last_idx = w.len() - 1;

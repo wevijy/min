@@ -208,10 +208,14 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // Слишком большой KP ⇒ молча не выписываем поле (sender path для
     // больших KP должен использовать Resource-over-Link, не custom-meta).
     let kp_resp: Option<&[u8]> = kp_response.filter(|b| (b.len() as u64) <= MAX_KP_RESP_BYTES);
-    // GROUP-FS F4: mls_welcome — cap при encode'е (mirror cap при decode'е).
-    let welcome: Option<&[u8]> = mls_welcome.filter(|b| (b.len() as u64) <= MAX_WELCOME_BYTES);
-    // GROUP-FS F6: mls_commit — cap при encode'е (mirror cap при decode'е).
-    let commit: Option<&[u8]> = mls_commit.filter(|b| (b.len() as u64) <= MAX_COMMIT_BYTES);
+    // GROUP-FS F4 / F6: mls_welcome и mls_commit пишутся как дали.
+    // `GROUP-SIZE-CEILING-IS-SILENT`: размерный cap стоял ЗДЕСЬ и вырезал
+    // поле молча — отправитель получал валидный пустой meta-LXMF и не мог
+    // отличить его от отправленного приглашения. Теперь длину меряет
+    // единственный владелец правила (`check_welcome_len`/`check_commit_len`
+    // в `build.rs`), и превышение — названный отказ, а не тишина.
+    let welcome: Option<&[u8]> = mls_welcome;
+    let commit: Option<&[u8]> = mls_commit;
     // GROUP-FS F5: group_msg — обе половины пары валидируются атомарно
     // (gid≤MAX_GROUP_ID_BYTES, ct≤MAX_GROUP_MSG_BYTES). Невалидная пара ⇒
     // молча НЕ выписываем поле (caller получит ошибку отправки на стадии
@@ -224,14 +228,13 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
             && !ct.is_empty()
     });
     // GROUP-FS F6 S4: welcome_relay — атомарная тройка (target+welcome+
-    // group_id). target длина гарантирована типом; welcome cap MAX_WELCOME_
-    // BYTES; group_id cap MAX_GROUP_ID_BYTES; gid пустой ⇒ невалидно.
+    // group_id). target длина гарантирована типом; group_id cap
+    // MAX_GROUP_ID_BYTES; gid пустой ⇒ невалидно. Длину welcome'а этот
+    // предикат больше НЕ решает (`GROUP-SIZE-CEILING-IS-SILENT`): её меряет
+    // `check_welcome_len` и отвечает отказом, а не вырезанным полем.
     let relay: Option<(&[u8; DESTINATION_LEN], &[u8], &[u8])> =
         welcome_relay.filter(|(_, w, g)| {
-            (w.len() as u64) <= MAX_WELCOME_BYTES
-                && !w.is_empty()
-                && (g.len() as u64) <= MAX_GROUP_ID_BYTES
-                && !g.is_empty()
+            !w.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES && !g.is_empty()
         });
     // GROUP-FS F8 S2: mls_left — raw group_id bytes, cap MAX_GROUP_ID_BYTES,
     // непустой. Невалид ⇒ молча НЕ выписываем (forward-compat).

@@ -210,7 +210,8 @@ fn make_lxmf_outcome_with_relay(
         &target_dest,
         welcome_bytes,
         group_id,
-    );
+    )
+    .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).expect("parse relay");
     if verified {
         min_lxmf::verify(&parsed, &sender.public(), &wire).expect("verify");
@@ -467,7 +468,8 @@ fn make_add_burst_outcome(
         welcome_bytes,
         group_id,
         commit_bytes,
-    );
+    )
+    .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).expect("parse add-burst");
     min_lxmf::verify(&parsed, &owner.public(), &wire).expect("verify");
     LxmfOutcome::from_parsed(parsed, true)
@@ -613,5 +615,149 @@ async fn carol_joins_straight_from_the_burst_packet() {
     assert!(
         broadcasts.lock().unwrap().is_empty(),
         "новичок не форвардит Welcome сам себе"
+    );
+}
+
+/// `GROUP-SIZE-CEILING-IS-SILENT` шаг 2, ПРИЁМНАЯ сторона: залп, приехавший
+/// нарезкой и несущий Welcome за потолком одиночного пакета, обязан быть
+/// собран, разобран и форварднут новичку байт-в-байт.
+///
+/// Что именно сторожит рука: `handle_incoming_group_meta` разбирает СКЛЕЙКУ
+/// фрагментов. Разбери он её потолками одиночного пакета — `welcome_relay`
+/// вырезался бы, Bob не форварднул бы ничего, и снаружи это выглядело бы
+/// ровно как «Welcome не доехал». Различитель — не «что-то ушло», а те же
+/// 12 000 байт, собранные обратно на стороне Carol.
+///
+/// Welcome здесь синтетический, и это не срез угла: relay-арм его не
+/// разбирает вовсе — `group_id` берётся из тройки wire'а, а не пикается из
+/// Welcome'а (тот шифрует `group_info`). Синтетика даёт точную длину, а
+/// настоящий MLS-артефакт такой длины потребовал бы группы на 40 человек,
+/// ничего к утверждению не добавив.
+#[tokio::test]
+async fn a_carried_welcome_survives_the_fragment_carrier() {
+    let mut fx = make_fixture_before_bob_commit();
+    let mut bob_path = PathTable::new();
+    seed_path(&mut bob_path, &fx.carol.public(), fx.carol_dest);
+    seed_path(&mut bob_path, &fx.alice.public(), fx.alice_dest);
+
+    // Несжимаемая начинка: повторяющийся байт схлопнулся бы в носителе, и
+    // рука прошла бы однокадровую ветку вместо многокадровой.
+    let big_welcome: Vec<u8> = (0..12_000u32)
+        .map(|i| {
+            let mut x = i.wrapping_mul(2_654_435_761);
+            x ^= x >> 13;
+            x = x.wrapping_mul(1_274_126_177);
+            (x >> 24) as u8
+        })
+        .collect();
+    assert!(
+        (big_welcome.len() as u64) > min_lxmf::MAX_WELCOME_BYTES
+            && (big_welcome.len() as u64) <= min_lxmf::MAX_WELCOME_CARRIED_BYTES,
+        "предусловие сцены: Welcome обязан лежать МЕЖДУ двумя потолками",
+    );
+
+    let burst = min_lxmf::build_mls_add_burst(
+        &fx.alice,
+        fx.bob_dest,
+        5.0,
+        &fx.carol_dest,
+        &big_welcome,
+        &fx.gid,
+        &fx.commit_bytes_for_bob,
+    )
+    .expect("залп обязан собираться под носимым потолком");
+    // Контроль прибора: строгий разбор этого же залпа поля НЕ видит — значит
+    // зелень ниже говорит именно о разборе склейки, а не о том, что Welcome
+    // и так пролез бы.
+    assert!(
+        min_lxmf::parse(&burst)
+            .expect("parse")
+            .welcome_relay
+            .is_none(),
+        "контроль: потолок одиночного пакета обязан вырезать тройку",
+    );
+
+    let (transport, broadcasts) = MockTransport::new();
+    let (events_tx, _events_rx) = mpsc::channel(256);
+    let chunk_len = min_node::GROUP_META_FRAG_CHUNK_BYTES;
+    let data: Vec<&[u8]> = burst.chunks(chunk_len).collect();
+    // Паритет — как у `send_group_meta_segmented`: XOR частей, добитых
+    // нулями до полной ширины. Правило «последняя часть из трёх и более —
+    // паритет» принадлежит продукту (`group_session::data_parts`), и
+    // отправить нарезку без него значило бы отдать приёмнику обрезанный wire.
+    let parity = {
+        let mut acc = vec![0u8; chunk_len];
+        for chunk in &data {
+            for (o, b) in acc.iter_mut().zip(chunk.iter()) {
+                *o ^= *b;
+            }
+        }
+        acc
+    };
+    let total = data.len() + 1;
+    assert!(
+        total > 40,
+        "предусловие сцены: залп обязан резаться на десятки частей, вышло {total}",
+    );
+    let blob_id = [0xA7u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
+    for (index, chunk) in data
+        .iter()
+        .copied()
+        .chain(std::iter::once(parity.as_slice()))
+        .enumerate()
+    {
+        let frag_wire = min_lxmf::build_group_meta_frag(
+            &fx.alice,
+            fx.bob_dest,
+            6.0,
+            &blob_id,
+            index as u8,
+            total as u8,
+            chunk,
+        );
+        let parsed = min_lxmf::parse(&frag_wire).expect("parse fragment");
+        min_lxmf::verify(&parsed, &fx.alice.public(), &frag_wire).expect("verify fragment");
+        let outcome = LxmfOutcome::from_parsed(parsed, /* verified = */ true);
+        let handled = handle_incoming_group_meta(
+            min_node::Clock::real(),
+            &Some(min_node::EventSink::test(events_tx.clone())),
+            &mut fx.bob_store,
+            &fx.bob,
+            &transport,
+            &bob_path,
+            &mut fx.bob_reg,
+            &outcome,
+            &mut Default::default(),
+        )
+        .await;
+        assert!(
+            handled,
+            "фрагмент обязан поглощаться group-meta диспетчером"
+        );
+    }
+
+    // Собрать обратно то, что Bob отправил Carol. Сборщик — общий с
+    // остальными интеграционными руками: у нарезки одно правило на всех.
+    let frames = broadcasts.lock().unwrap().clone();
+    let messages = common::group_meta_messages(&frames, &fx.carol);
+    // Справка об исполнении: сколько кадров ушло и сколько сообщений из них
+    // собралось. Ноль здесь означал бы «форвард не исполнился», а не «Welcome
+    // не тот».
+    assert!(
+        frames.len() > 40,
+        "форвард не исполнился: кадров всего {}",
+        frames.len(),
+    );
+    assert_eq!(
+        messages.len(),
+        1,
+        "Carol'е обязано собраться ровно одно сообщение, собралось {}",
+        messages.len(),
+    );
+    let got = min_lxmf::parse_carried(&messages[0]).expect("parse forwarded");
+    assert_eq!(
+        got.mls_welcome.as_deref(),
+        Some(big_welcome.as_slice()),
+        "форварднутый Welcome обязан совпасть байт-в-байт",
     );
 }

@@ -59,7 +59,7 @@ fn welcome_roundtrip_with_real_welcome_bytes() {
     );
 
     // Wire round-trip (Alice → Bob): codec не повреждает welcome_bytes.
-    let wire = build_mls_welcome(&alice, bob_dest, 42.0, &welcome_bytes);
+    let wire = build_mls_welcome(&alice, bob_dest, 42.0, &welcome_bytes).expect("fits the cap");
     let parsed = parse(&wire).expect("parse welcome");
     verify(&parsed, &alice.public(), &wire).expect("alice sig verifies");
 
@@ -81,7 +81,7 @@ fn welcome_signed_part_covers_field() {
     // Tamper-detection: меняем bit в welcome_bytes уже на wire'е →
     // verify должен упасть (signed_part покрывает min:mls_welcome payload).
     let (alice, bob_dest, welcome_bytes) = make_welcome_for_bob();
-    let mut wire = build_mls_welcome(&alice, bob_dest, 42.0, &welcome_bytes);
+    let mut wire = build_mls_welcome(&alice, bob_dest, 42.0, &welcome_bytes).expect("fits the cap");
     // XOR последний байт wire — он гарантированно внутри welcome-bytes
     // (последний min-key в meta-map, payload в конце буфера до signature).
     // signature идёт перед payload (HEADER → signature → payload), так что
@@ -95,22 +95,20 @@ fn welcome_signed_part_covers_field() {
     );
 }
 
+/// Зеркало `commit_oversized_is_refused_with_its_numbers`
+/// (`GROUP-SIZE-CEILING-IS-SILENT`): тот же переворот требования.
 #[test]
-fn welcome_oversized_dropped_silently() {
-    // Forward-compat / cap: если sender по ошибке передаст welcome > cap,
-    // builder молча НЕ выписывает поле (receiver получит mls_welcome=None).
+fn welcome_oversized_is_refused_with_its_numbers() {
     let me = PrivateIdentity::generate();
     let peer_dest = lxmf_dest(&PrivateIdentity::generate());
-    let huge = vec![0xABu8; (MAX_WELCOME_BYTES + 1) as usize];
-    let wire = build_mls_welcome(&me, peer_dest, 1.0, &huge);
-    let parsed = parse(&wire).expect("parse");
-    assert!(
-        parsed.mls_welcome.is_none(),
-        "oversized welcome dropped silently"
-    );
-    assert!(
-        !wire.windows(15).any(|s| s == b"min:mls_welcome"),
-        "wire не должен содержать min:mls_welcome ключ"
+    let huge = vec![0xABu8; (min_lxmf::MAX_WELCOME_CARRIED_BYTES + 1) as usize];
+    let err = build_mls_welcome(&me, peer_dest, 1.0, &huge).expect_err("must refuse");
+    assert_eq!(
+        err,
+        min_lxmf::GroupMetaTooLarge::Welcome {
+            len: huge.len(),
+            cap: min_lxmf::MAX_WELCOME_CARRIED_BYTES,
+        },
     );
 }
 

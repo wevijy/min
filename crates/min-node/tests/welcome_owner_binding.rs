@@ -186,7 +186,7 @@ fn self_asserted_welcome(
     dest: [u8; ADDRESS_LEN],
     welcome: &[u8],
 ) -> Vec<u8> {
-    min_lxmf::build_mls_welcome(sender, dest, 5.0, welcome)
+    min_lxmf::build_mls_welcome(sender, dest, 5.0, welcome).expect("fits the cap")
 }
 
 /// Owner identity found in the payload of a signed LXMF. The header is left
@@ -453,7 +453,8 @@ async fn copy_through(s: &mut Scene, carrier: Carrier) -> (Vec<u8>, PublicIdenti
         Carrier::OwnersBurst => (to_carol, s.alice.public()),
         Carrier::RelayForward => (bob_relays(s, &to_bob).await, s.bob.public()),
         Carrier::BareCopyFromMember => (
-            min_lxmf::build_mls_welcome(&s.bob.id, s.carol.dest(), 5.0, &welcome_of(&to_bob)),
+            min_lxmf::build_mls_welcome(&s.bob.id, s.carol.dest(), 5.0, &welcome_of(&to_bob))
+                .expect("fits the cap"),
             s.bob.public(),
         ),
     }
@@ -528,7 +529,8 @@ async fn the_second_copy_is_a_duplicate_whichever_carrier_came_first() {
         let copy = |carrier: Carrier| match carrier {
             Carrier::OwnersBurst => (to_carol.clone(), s.alice.public()),
             _ => (
-                min_lxmf::build_mls_welcome(&s.bob.id, s.carol.dest(), 5.0, &welcome_of(&to_bob)),
+                min_lxmf::build_mls_welcome(&s.bob.id, s.carol.dest(), 5.0, &welcome_of(&to_bob))
+                    .expect("fits the cap"),
                 s.bob.public(),
             ),
         };

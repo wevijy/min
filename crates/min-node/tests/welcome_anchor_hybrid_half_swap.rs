@@ -249,7 +249,8 @@ async fn build_scene() -> Scene {
         &out_c.welcome_bytes,
         &gid,
         &out_c.commit_bytes,
-    );
+    )
+    .expect("fits the cap");
     let parsed = min_lxmf::parse(&burst).expect("parse burst");
     min_lxmf::verify(&parsed, &alice.public(), &burst).expect("verify burst");
     let mut bob_path = PathTable::new();
@@ -315,6 +316,7 @@ fn forwarded_welcome(s: &Scene) -> Vec<u8> {
 /// 4b uses: what a relayer running modified code puts on the wire.
 fn rebuilt_forward(s: &Scene, welcome: &[u8]) -> Vec<u8> {
     min_lxmf::build_mls_welcome(&s.bob, lxmf_dest(&s.carol.public()), 5.0, welcome)
+        .expect("fits the cap")
 }
 
 /// Every piece of `owner`'s identity found in the payload of a signed LXMF.
@@ -400,7 +402,8 @@ fn alice_add_commit_for_carol(s: &mut Scene) -> Vec<u8> {
         lxmf_dest(&s.carol.public()),
         6.0,
         &out_d.commit_bytes,
-    );
+    )
+    .expect("fits the cap");
     assert!(
         min_lxmf::parse(&wire).unwrap().mls_commit.is_some(),
         "scene: the Add commit fits the wire cap and actually rides the LXMF",

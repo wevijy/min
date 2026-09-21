@@ -113,7 +113,8 @@ async fn a_stranger_can_drive_a_members_relay() {
         &carol_dest,
         &welcome_bytes,
         &gid,
-    );
+    )
+    .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).expect("parse relay");
     min_lxmf::verify(&parsed, &mallory.public(), &wire).expect("verify relay");
     let outcome = LxmfOutcome::from_parsed(parsed, /* verified = */ true);

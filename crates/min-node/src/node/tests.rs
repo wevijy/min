@@ -5138,7 +5138,7 @@ mod group_meta_resource_push {
             })
             .collect();
         assert!((commit.len() as u64) < min_lxmf::MAX_COMMIT_BYTES);
-        let wire = min_lxmf::build_mls_commit(me, dest, 1.0, &commit);
+        let wire = min_lxmf::build_mls_commit(me, dest, 1.0, &commit).expect("fits the cap");
         let parsed = min_lxmf::parse(&wire).expect("собранная мета обязана парситься");
         assert!(
             is_segmentable_group_meta(&parsed),
@@ -5282,6 +5282,96 @@ mod group_meta_resource_push {
             over,
             frames.len(),
             frames.iter().map(|f| f.len()).max().unwrap_or(0),
+        );
+    }
+
+    /// `GROUP-SIZE-CEILING-IS-SILENT`: мета, которую видит ТОЛЬКО разбор
+    /// носителя. Welcome между двумя потолками (за `MAX_WELCOME_BYTES`, под
+    /// `MAX_WELCOME_CARRIED_BYTES`) — ровно тот класс, ради которого шаг 2 и
+    /// делался.
+    ///
+    /// Рука сторожит send-половину: гейт нарезки разбирает СОБСТВЕННЫЙ wire,
+    /// и разбери он его потолками одиночного пакета — `is_segmentable_group_meta`
+    /// вернул бы `false`, нарезка не состоялась бы, и негабарит уехал бы
+    /// одним кадром. Различитель — не «ушло», а ЧИСЛО кадров за бюджетом.
+    fn carried_group_meta(me: &PrivateIdentity, dest: [u8; ADDRESS_LEN]) -> Vec<u8> {
+        // Несжимаемая начинка по той же причине, что у `oversize_group_meta`.
+        let welcome: Vec<u8> = (0..12_000u32)
+            .map(|i| {
+                let mut x = i.wrapping_mul(2_654_435_761);
+                x ^= x >> 13;
+                x = x.wrapping_mul(1_274_126_177);
+                (x >> 24) as u8
+            })
+            .collect();
+        assert!(
+            (welcome.len() as u64) > min_lxmf::MAX_WELCOME_BYTES
+                && (welcome.len() as u64) <= min_lxmf::MAX_WELCOME_CARRIED_BYTES,
+            "предусловие сцены: Welcome обязан лежать МЕЖДУ двумя потолками"
+        );
+        let wire = min_lxmf::build_mls_welcome(me, dest, 1.0, &welcome).expect("under carried cap");
+        // Предусловие, которым рука и отличает два разбора: строгий не видит
+        // здесь групповой меты вовсе, разбор носителя — видит.
+        assert!(
+            !is_segmentable_group_meta(&min_lxmf::parse(&wire).expect("parse")),
+            "предусловие сцены: потолок одиночного пакета обязан вырезать поле"
+        );
+        assert!(
+            is_segmentable_group_meta(&min_lxmf::parse_carried(&wire).expect("parse_carried")),
+            "предусловие сцены: разбор носителя обязан поле видеть"
+        );
+        wire
+    }
+
+    #[tokio::test]
+    async fn a_welcome_between_the_two_caps_still_goes_segmented() {
+        let (alice_pid, _alice_dest, _alice_pub) = ident("lxmf");
+        let (bob_pid, bob_dest, _bob_pub) = ident("lxmf");
+        let bob_public = bob_pid.public();
+        let wire = carried_group_meta(&alice_pid, bob_dest);
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = TapTransport {
+            sent: Arc::clone(&sent),
+        };
+        let mut store = min_store::Store::open_in_memory().expect("store");
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+
+        let outcome = send_opportunistic(
+            &transport,
+            &alice_pid,
+            bob_dest,
+            &bob_public,
+            &wire,
+            &mut blocked,
+            &None,
+            &mut store,
+            0,
+            None,
+        )
+        .await;
+        assert_eq!(outcome, OpportunisticSend::Sent);
+
+        let frames = sent.lock().expect("mutex").clone();
+        // Справка об исполнении: нарезка wire'а 12 КБ по чанку
+        // `GROUP_META_FRAG_CHUNK_BYTES` обязана дать десятки кадров, а не
+        // один. Один кадр — это ровно тот исход, который даёт строгий разбор.
+        assert!(
+            frames.len() > 40,
+            "нарезка не исполнилась: кадров {} при wire {} Б",
+            frames.len(),
+            wire.len(),
+        );
+        let over = frames
+            .iter()
+            .filter(|f| f.len() > min_packet::mtu::ORIGINATOR_WIRE_MAX)
+            .count();
+        assert_eq!(
+            over,
+            0,
+            "кадров за бюджетом {}: {over} из {}",
+            min_packet::mtu::ORIGINATOR_WIRE_MAX,
+            frames.len(),
         );
     }
 

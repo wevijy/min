@@ -403,6 +403,14 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// `GROUP-SIZE-CEILING-IS-SILENT`: одно групповое управляющее сообщение
+    /// не выписано, потому что артефакт перерос поле-носитель.
+    pub fn note_group_meta_refused_over_cap(&self) {
+        self.metrics
+            .group_meta_refused_over_cap
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// `QUEUE-3`: `count` сообщений вытеснено из быстрой очереди 1-1 на
     /// durable-путь.
     pub fn note_pending_secure_send_evicted(&self, count: usize) {

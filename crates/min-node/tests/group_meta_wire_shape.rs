@@ -152,7 +152,8 @@ fn burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> 
                     &inv.welcome,
                     &inv.group_id,
                     &inv.commit,
-                ),
+                )
+                .expect("fits the cap"),
             );
             (class, dest, wire)
         })
@@ -176,7 +177,8 @@ fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec
             on_the_wire(
                 &bob_pub,
                 inv.carol_dest,
-                &min_lxmf::build_mls_welcome(&inv.alice, inv.carol_dest, 1.0, &inv.welcome),
+                &min_lxmf::build_mls_welcome(&inv.alice, inv.carol_dest, 1.0, &inv.welcome)
+                    .expect("fits the cap"),
             ),
         ),
         (
@@ -185,7 +187,8 @@ fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec
             on_the_wire(
                 &bob_pub,
                 bob_dest,
-                &min_lxmf::build_mls_commit(&inv.alice, bob_dest, 1.0, &inv.commit),
+                &min_lxmf::build_mls_commit(&inv.alice, bob_dest, 1.0, &inv.commit)
+                    .expect("fits the cap"),
             ),
         ),
         (
@@ -201,7 +204,8 @@ fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec
                     &inv.carol_dest,
                     &inv.welcome,
                     &inv.group_id,
-                ),
+                )
+                .expect("fits the cap"),
             ),
         ),
     ]
@@ -330,7 +334,8 @@ fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
         &inv.carol_dest,
         &inv.welcome,
         &inv.group_id,
-    );
+    )
+    .expect("fits the cap");
     for (what, needle) in [
         ("group_id", inv.group_id.clone()),
         ("welcome_bytes[..32]", inv.welcome[..32].to_vec()),
@@ -518,19 +523,20 @@ fn the_price_of_equalising_the_burst_is_measured() {
         let welcome = on_the_wire(
             &bob_pub,
             bob_dest,
-            &min_lxmf::build_mls_welcome(&alice, bob_dest, 1.0, w),
+            &min_lxmf::build_mls_welcome(&alice, bob_dest, 1.0, w).expect("fits the cap"),
         )
         .len();
         let commit = on_the_wire(
             &bob_pub,
             bob_dest,
-            &min_lxmf::build_mls_commit(&alice, bob_dest, 1.0, c),
+            &min_lxmf::build_mls_commit(&alice, bob_dest, 1.0, c).expect("fits the cap"),
         )
         .len();
         let relay = on_the_wire(
             &bob_pub,
             bob_dest,
-            &min_lxmf::build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol_dest, w, &gid),
+            &min_lxmf::build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol_dest, w, &gid)
+                .expect("fits the cap"),
         )
         .len();
         (welcome + existing * (commit + relay), 1 + 2 * existing)
@@ -539,7 +545,8 @@ fn the_price_of_equalising_the_burst_is_measured() {
         let one = on_the_wire(
             &bob_pub,
             bob_dest,
-            &min_lxmf::build_mls_add_burst(&alice, bob_dest, 1.0, &carol_dest, w, &gid, c),
+            &min_lxmf::build_mls_add_burst(&alice, bob_dest, 1.0, &carol_dest, w, &gid, c)
+                .expect("fits the cap"),
         )
         .len();
         ((existing + 1) * one, existing + 1)

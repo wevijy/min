@@ -988,7 +988,12 @@ pub fn ingest_link_lxmf(
     background_delivery: bool,
     resource_rhash_hex: Option<String>,
 ) -> Option<LxmfOutcome> {
-    let lxmf = match min_lxmf::parse(raw_signed_lxmf) {
+    // `GROUP-SIZE-CEILING-IS-SILENT`: сюда приходит груз, собранный
+    // носителем — Resource поверх поднятого Link'а либо придержанное
+    // входящее, уже склеенное из фрагментов. Оба заплатили за вход, поэтому
+    // MLS-полям управления предлагаются потолки носителя, а не одиночного
+    // пакета (`handle_incoming_data` остаётся на строгих).
+    let lxmf = match min_lxmf::parse_carried(raw_signed_lxmf) {
         Ok(m) => m,
         Err(e) => {
             warn!(error = %e, "resource-lxmf parse failed");
@@ -2268,6 +2273,61 @@ mod unknown_source_tests {
             out.lxmf.is_none(),
             "наверх не уходит пустышка: все поля всё равно были бы обнулены \
              SEC-5, а group_msg — потерян"
+        );
+    }
+
+    /// `GROUP-SIZE-CEILING-IS-SILENT` шаг 2: груз, собранный Resource'ом,
+    /// разбирается потолками НОСИТЕЛЯ.
+    ///
+    /// Рука берёт Welcome между двумя потолками и утверждает обе половины
+    /// разом: одиночный пакет его теряет (DoS-резист цел), а этот вход —
+    /// отдаёт байт-в-байт. Без второй половины первая читалась бы как
+    /// «потолок поднят везде», без первой — зелень ничего не различала бы.
+    #[test]
+    fn resource_over_link_reads_a_welcome_past_the_single_packet_cap() {
+        let sender = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let sender_lxmf =
+            Destination::single_input(&sender.public(), "lxmf", &["delivery"]).unwrap();
+        let store = min_store::Store::open_in_memory().unwrap();
+
+        let welcome: Vec<u8> = (0..12_000u32).map(|i| (i ^ 0x5A) as u8).collect();
+        assert!(
+            (welcome.len() as u64) > min_lxmf::MAX_WELCOME_BYTES
+                && (welcome.len() as u64) <= min_lxmf::MAX_WELCOME_CARRIED_BYTES,
+            "предусловие сцены: Welcome обязан лежать МЕЖДУ двумя потолками"
+        );
+        let raw = min_lxmf::build_mls_welcome(&sender, my_lxmf.hash, 1700.0, &welcome)
+            .expect("under the carried cap");
+        assert!(
+            min_lxmf::parse(&raw).expect("parse").mls_welcome.is_none(),
+            "контроль: одиночный пакет обязан остаться при своём потолке"
+        );
+
+        let mut table = PathTable::new();
+        table.seed(
+            sender_lxmf.hash,
+            min_path::PathEntry {
+                public_identity: sender.public(),
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+
+        let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &me, true, None)
+            .expect("исход обязан быть");
+        assert!(
+            out.verified,
+            "справка об исполнении: без verify SEC-5 срезал бы поле по другой причине"
+        );
+        assert_eq!(
+            out.mls_welcome.as_deref(),
+            Some(welcome.as_slice()),
+            "груз носителя обязан донести Welcome байт-в-байт"
         );
     }
 

@@ -177,7 +177,8 @@ async fn carol_owner_after(
 #[tokio::test]
 async fn a_member_resending_the_owners_welcome_cannot_become_owner() {
     let mut s = scene();
-    let wire = min_lxmf::build_mls_welcome(&s.bob, lxmf_dest(&s.carol), 5.0, &s.welcome_for_carol);
+    let wire = min_lxmf::build_mls_welcome(&s.bob, lxmf_dest(&s.carol), 5.0, &s.welcome_for_carol)
+        .expect("fits the cap");
     let bob_pub = s.bob.public();
     let owner = carol_owner_after(&mut s, wire, &bob_pub).await;
 
@@ -209,7 +210,8 @@ async fn a_members_copy_arriving_first_cannot_cancel_the_join() {
 
     // 1. Bob gets in ahead of the owner with the same bytes.
     let members_copy =
-        min_lxmf::build_mls_welcome(&s.bob, lxmf_dest(&s.carol), 5.0, &s.welcome_for_carol);
+        min_lxmf::build_mls_welcome(&s.bob, lxmf_dest(&s.carol), 5.0, &s.welcome_for_carol)
+            .expect("fits the cap");
     let bob_pub = s.bob.public();
     let after_members_copy = carol_owner_after(&mut s, members_copy, &bob_pub).await;
     assert_eq!(
@@ -220,7 +222,8 @@ async fn a_members_copy_arriving_first_cannot_cancel_the_join() {
 
     // 2. The owner's own copy follows with the same bytes.
     let owners_copy =
-        min_lxmf::build_mls_welcome(&s.alice, lxmf_dest(&s.carol), 6.0, &s.welcome_for_carol);
+        min_lxmf::build_mls_welcome(&s.alice, lxmf_dest(&s.carol), 6.0, &s.welcome_for_carol)
+            .expect("fits the cap");
     let alice_pub = s.alice.public();
     let owner = carol_owner_after(&mut s, owners_copy, &alice_pub).await;
 
@@ -242,7 +245,8 @@ async fn a_members_copy_arriving_first_cannot_cancel_the_join() {
 async fn the_owners_own_welcome_is_accepted() {
     let mut s = scene();
     let wire =
-        min_lxmf::build_mls_welcome(&s.alice, lxmf_dest(&s.carol), 5.0, &s.welcome_for_carol);
+        min_lxmf::build_mls_welcome(&s.alice, lxmf_dest(&s.carol), 5.0, &s.welcome_for_carol)
+            .expect("fits the cap");
     let alice_pub = s.alice.public();
     let owner = carol_owner_after(&mut s, wire, &alice_pub).await;
 

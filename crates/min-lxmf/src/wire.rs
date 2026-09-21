@@ -80,7 +80,27 @@ pub(crate) fn finite_or_zero(ts: f64) -> f64 {
     }
 }
 
+/// Разбор сообщения, пришедшего ОДНИМ обычным пакетом: `min:mls_welcome` и
+/// `min:mls_commit` капнуты [`MAX_WELCOME_BYTES`] / [`MAX_COMMIT_BYTES`].
 pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
+    parse_with_caps(buf, GroupMetaCaps::SINGLE_PACKET)
+}
+
+/// `GROUP-SIZE-CEILING-IS-SILENT`: тот же разбор для сообщения, собранного
+/// НОСИТЕЛЕМ — склейкой `min:group_meta_frag` либо Resource'ом поверх
+/// поднятого Link'а. Отличие ровно одно: двум MLS-полям управления
+/// предлагаются потолки [`MAX_WELCOME_CARRIED_BYTES`] /
+/// [`MAX_COMMIT_CARRIED_BYTES`], потому что носитель уже заплатил за вход
+/// (число частей у склейки, поднятый Link и объявленная длина у Resource'а).
+///
+/// Форма провода при этом НЕ меняется: те же ключи, те же байты. Меняется
+/// только то, сколько разбор готов выделить, и зовёт этот вход ровно тот,
+/// кто знает, каким носителем сообщение приехало.
+pub fn parse_carried(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
+    parse_with_caps(buf, GroupMetaCaps::CARRIED)
+}
+
+fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfError> {
     if buf.len() < HEADER_LEN {
         return Err(LxmfError::TooShort {
             got: buf.len(),
@@ -95,7 +115,7 @@ pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
     signature.copy_from_slice(&buf[DESTINATION_LEN * 2..HEADER_LEN]);
     let payload_bytes = &buf[HEADER_LEN..];
 
-    let p = decode_payload(payload_bytes)?;
+    let p = decode_payload(payload_bytes, caps)?;
 
     Ok(LxmfMessage {
         destination_hash,
