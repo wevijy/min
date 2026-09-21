@@ -210,7 +210,8 @@ fn make_lxmf_outcome_with_relay(
         &target_dest,
         welcome_bytes,
         group_id,
-    );
+    )
+    .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).expect("parse relay");
     if verified {
         min_lxmf::verify(&parsed, &sender.public(), &wire).expect("verify");
@@ -467,7 +468,8 @@ fn make_add_burst_outcome(
         welcome_bytes,
         group_id,
         commit_bytes,
-    );
+    )
+    .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).expect("parse add-burst");
     min_lxmf::verify(&parsed, &owner.public(), &wire).expect("verify");
     LxmfOutcome::from_parsed(parsed, true)

@@ -5138,7 +5138,7 @@ mod group_meta_resource_push {
             })
             .collect();
         assert!((commit.len() as u64) < min_lxmf::MAX_COMMIT_BYTES);
-        let wire = min_lxmf::build_mls_commit(me, dest, 1.0, &commit);
+        let wire = min_lxmf::build_mls_commit(me, dest, 1.0, &commit).expect("fits the cap");
         let parsed = min_lxmf::parse(&wire).expect("собранная мета обязана парситься");
         assert!(
             is_segmentable_group_meta(&parsed),

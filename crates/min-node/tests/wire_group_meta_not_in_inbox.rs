@@ -93,7 +93,8 @@ fn group_commit_leaves_no_row_in_direct_inbox() {
     let dest = lxmf_dest(&recipient.public());
     let commit = vec![0x33u8; 700];
 
-    let signed = min_lxmf::build_mls_commit(&sender, dest, 1_700_000_000.0, &commit);
+    let signed =
+        min_lxmf::build_mls_commit(&sender, dest, 1_700_000_000.0, &commit).expect("fits the cap");
     assert_eq!(
         inbox_rows_after_ingest(&sender, &signed),
         0,
@@ -108,7 +109,8 @@ fn group_welcome_leaves_no_row_in_direct_inbox() {
     let dest = lxmf_dest(&recipient.public());
     let welcome = vec![0x11u8; 800];
 
-    let signed = min_lxmf::build_mls_welcome(&sender, dest, 1_700_000_000.0, &welcome);
+    let signed = min_lxmf::build_mls_welcome(&sender, dest, 1_700_000_000.0, &welcome)
+        .expect("fits the cap");
     assert_eq!(
         inbox_rows_after_ingest(&sender, &signed),
         0,

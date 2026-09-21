@@ -53,7 +53,7 @@ fn commit_roundtrip_with_real_commit_bytes() {
 
     // Wire round-trip (Alice → Carol, как если бы Carol была existing-member
     // получающим Commit; в S1 — чистый codec, S2 fan-out drive'ит per-member).
-    let wire = build_mls_commit(&alice_min, carol_dest, 42.0, &commit_bytes);
+    let wire = build_mls_commit(&alice_min, carol_dest, 42.0, &commit_bytes).expect("fits the cap");
     let parsed = parse(&wire).expect("parse commit");
     verify(&parsed, &alice_min.public(), &wire).expect("alice sig");
 
@@ -69,24 +69,22 @@ fn commit_roundtrip_with_real_commit_bytes() {
     assert_eq!(got, &commit_bytes, "byte-exact commit roundtrip");
 }
 
+/// `GROUP-SIZE-CEILING-IS-SILENT`: требование перевёрнуто. Тест звался
+/// `commit_oversized_dropped_silently` и защищал молчание: sender за cap'ом
+/// получал валидный пустой meta-LXMF и никакого сигнала. Теперь отказ
+/// назван, и назван он на стороне отправителя, а не на wire'е.
 #[test]
-fn commit_oversized_dropped_silently() {
-    // Forward-compat / cap: если sender по ошибке передаст commit > cap,
-    // builder молча НЕ выписывает поле (receiver получит mls_commit=None —
-    // defensive layer, как у Welcome).
+fn commit_oversized_is_refused_with_its_numbers() {
     let me = PrivateIdentity::generate();
     let peer_dest = lxmf_dest(&PrivateIdentity::generate());
     let huge = vec![0xCDu8; (MAX_COMMIT_BYTES + 1) as usize];
-    let wire = build_mls_commit(&me, peer_dest, 1.0, &huge);
-    let parsed = parse(&wire).expect("parse");
-    assert!(
-        parsed.mls_commit.is_none(),
-        "oversized commit dropped silently"
-    );
-    // Wire НЕ должен содержать ключ — сообщение полностью «empty meta».
-    assert!(
-        !wire.windows(14).any(|s| s == b"min:mls_commit"),
-        "wire не должен содержать min:mls_commit"
+    let err = build_mls_commit(&me, peer_dest, 1.0, &huge).expect_err("must refuse");
+    assert_eq!(
+        err,
+        min_lxmf::GroupMetaTooLarge::Commit {
+            len: huge.len(),
+            cap: MAX_COMMIT_BYTES,
+        },
     );
 }
 
@@ -96,7 +94,7 @@ fn commit_max_cap_accepted() {
     let me = PrivateIdentity::generate();
     let peer_dest = lxmf_dest(&PrivateIdentity::generate());
     let c_bytes: Vec<u8> = vec![0x66; MAX_COMMIT_BYTES as usize];
-    let wire = build_mls_commit(&me, peer_dest, 1.0, &c_bytes);
+    let wire = build_mls_commit(&me, peer_dest, 1.0, &c_bytes).expect("fits the cap");
     let parsed = parse(&wire).expect("parse");
     assert_eq!(parsed.mls_commit.as_deref(), Some(c_bytes.as_slice()));
 }

@@ -2215,7 +2215,16 @@ pub(super) async fn handle_command<T: Transport>(
                     continue;
                 };
                 let signed_lxmf =
-                    min_lxmf::build_mls_commit(me, dest_hash, now_f64, &outcome.commit_bytes);
+                    match min_lxmf::build_mls_commit(me, dest_hash, now_f64, &outcome.commit_bytes)
+                    {
+                        Ok(w) => w,
+                        Err(e) => {
+                            crate::node::note_group_meta_refused(
+                                events_tx, &group_id, &dest_hash, e,
+                            );
+                            continue;
+                        }
+                    };
                 send_opportunistic(
                     transport,
                     me,

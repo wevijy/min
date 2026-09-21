@@ -231,7 +231,8 @@ async fn a_member_carrying_the_owners_welcome_does_not_become_owner() {
     // Bob sends Alice's Welcome bytes under his own LXMF signature, as a
     // relaying member does. The carrier is the only thing that changed.
     let wire =
-        min_lxmf::build_mls_welcome(&scene.bob, scene.carol_dest, 5.0, &scene.welcome_for_carol);
+        min_lxmf::build_mls_welcome(&scene.bob, scene.carol_dest, 5.0, &scene.welcome_for_carol)
+            .expect("fits the cap");
 
     let bob_pub = scene.bob.public();
     let handled = feed_carol(&mut scene, &wire, &bob_pub).await;
@@ -264,7 +265,8 @@ async fn the_owners_welcome_on_the_same_scene_joins() {
         scene.carol_dest,
         5.0,
         &scene.welcome_for_carol,
-    );
+    )
+    .expect("fits the cap");
 
     let alice_pub = scene.alice.public();
     let handled = feed_carol(&mut scene, &wire, &alice_pub).await;
@@ -321,7 +323,8 @@ async fn relay_form_addressed_to_us_is_closed_by_the_same_check() {
         &scene.carol_dest,
         &welcome,
         &scene.gid,
-    );
+    )
+    .expect("fits the cap");
 
     let bob_pub = scene.bob.public();
     let handled = feed_carol(&mut scene, &wire, &bob_pub).await;
@@ -340,7 +343,8 @@ async fn relay_form_addressed_to_us_is_closed_by_the_same_check() {
         &scene.carol_dest,
         &scene.welcome_for_carol,
         &scene.gid,
-    );
+    )
+    .expect("fits the cap");
     let handled = feed_carol(&mut scene, &owners, &bob_pub).await;
     assert!(handled, "relay arm сработал (контроль)");
     assert_eq!(

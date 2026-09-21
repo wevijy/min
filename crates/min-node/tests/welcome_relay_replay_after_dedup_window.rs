@@ -224,7 +224,8 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
         &scene.carol_dest,
         &scene.welcome_for_carol,
         &scene.gid,
-    );
+    )
+    .expect("fits the cap");
     let bob_pub = scene.bob.public();
 
     // Первая доставка: t0. Контроль — Carol обязана вступить, иначе ниже

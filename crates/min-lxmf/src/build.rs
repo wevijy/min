@@ -500,10 +500,12 @@ pub fn build_kp_request(
 /// GROUP-FS F4: MLS Welcome — empty-meta-msg от owner'а к новому члену
 /// после успешного `Session::add_member`. `fields[0xFD]={"min:mls_welcome":
 /// <welcome_bytes>}`. `welcome_bytes` = `tls_serialize_detached` от
-/// `MlsMessageOut` (Welcome). Title/content пустые. Cap
-/// [`MAX_WELCOME_BYTES`]: больший Welcome тут не выписывается — но молчания
-/// уже нет, caller в min-node сверяет длину до отправки и отчитывается
-/// `GroupMemberInviteFailed` (`09bd54b`).
+/// `MlsMessageOut` (Welcome). Title/content пустые.
+///
+/// `GROUP-SIZE-CEILING-IS-SILENT`: a Welcome past [`MAX_WELCOME_BYTES`] is
+/// **refused**, not quietly dropped. The cap used to live in the encoder,
+/// which filtered the field out and handed back a valid, empty meta-LXMF —
+/// indistinguishable, from the caller's side, from an invite that went out.
 ///
 /// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the Welcome names its owner inside
 /// its own GroupContext (owner binding `0xFF4D`), so this plain form is what
@@ -514,13 +516,39 @@ pub fn build_mls_welcome(
     destination_hash: [u8; DESTINATION_LEN],
     timestamp: f64,
     welcome_bytes: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, GroupMetaTooLarge> {
+    check_welcome_len(welcome_bytes)?;
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         mls_welcome: Some(welcome_bytes),
         ..Default::default()
     });
-    assemble_signed_wire(source, destination_hash, &payload)
+    Ok(assemble_signed_wire(source, destination_hash, &payload))
+}
+
+/// `GROUP-SIZE-CEILING-IS-SILENT`: the one place a Welcome is measured
+/// against the field that has to carry it. Every builder that writes
+/// `min:mls_welcome` — plain, relay, add-burst — comes through here, so the
+/// rule has a single owner instead of one copy per encode site.
+fn check_welcome_len(welcome_bytes: &[u8]) -> Result<(), GroupMetaTooLarge> {
+    if (welcome_bytes.len() as u64) > MAX_WELCOME_BYTES {
+        return Err(GroupMetaTooLarge::Welcome {
+            len: welcome_bytes.len(),
+            cap: MAX_WELCOME_BYTES,
+        });
+    }
+    Ok(())
+}
+
+/// Mirror of [`check_welcome_len`] for `min:mls_commit`.
+fn check_commit_len(commit_bytes: &[u8]) -> Result<(), GroupMetaTooLarge> {
+    if (commit_bytes.len() as u64) > MAX_COMMIT_BYTES {
+        return Err(GroupMetaTooLarge::Commit {
+            len: commit_bytes.len(),
+            cap: MAX_COMMIT_BYTES,
+        });
+    }
+    Ok(())
 }
 
 /// GROUP-FS F6 S4: Welcome-relay payload — owner шлёт existing-членам
@@ -544,7 +572,7 @@ pub fn build_mls_welcome_relay(
     target_dest_hash: &[u8; DESTINATION_LEN],
     welcome_bytes: &[u8],
     group_id: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, GroupMetaTooLarge> {
     build_mls_welcome_relay_inner(
         source,
         destination_hash,
@@ -564,14 +592,18 @@ pub(crate) fn build_mls_welcome_relay_inner(
     welcome_bytes: &[u8],
     group_id: &[u8],
     commit_bytes: Option<&[u8]>,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, GroupMetaTooLarge> {
+    check_welcome_len(welcome_bytes)?;
+    if let Some(commit) = commit_bytes {
+        check_commit_len(commit)?;
+    }
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         mls_commit: commit_bytes,
         welcome_relay: Some((target_dest_hash, welcome_bytes, group_id)),
         ..Default::default()
     });
-    assemble_signed_wire(source, destination_hash, &payload)
+    Ok(assemble_signed_wire(source, destination_hash, &payload))
 }
 
 /// `GROUP-BURST-SORTS-RECIPIENTS`: единый пакет залпа add-member. Тот же
@@ -598,7 +630,7 @@ pub fn build_mls_add_burst(
     welcome_bytes: &[u8],
     group_id: &[u8],
     commit_bytes: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, GroupMetaTooLarge> {
     build_mls_welcome_relay_inner(
         source,
         destination_hash,
@@ -615,22 +647,26 @@ pub fn build_mls_add_burst(
 /// `Session::remove_member_by_identity`. Fan-out caller вызывает
 /// per-member (HIT-only по path_table). `fields[0xFD]={"min:mls_commit":
 /// <commit_bytes>}`. `commit_bytes` = `tls_serialize_detached` от
-/// `MlsMessageOut` (Commit). Title/content пустые. Cap
-/// [`MAX_COMMIT_BYTES`]: больший Commit тут не выписывается — но молчания
-/// уже нет, caller в min-node сверяет длину до отправки и пишет `warn!`
-/// вместо тихого пропуска (`09bd54b`).
+/// `MlsMessageOut` (Commit). Title/content пустые.
+///
+/// `GROUP-SIZE-CEILING-IS-SILENT`: a Commit past [`MAX_COMMIT_BYTES`] is
+/// **refused**, not quietly dropped. A missing Commit costs more than a
+/// missing Welcome: it rides to every existing member on Add/Remove/Update,
+/// so losing it splits the group across epochs instead of leaving one
+/// newcomer out.
 pub fn build_mls_commit(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
     timestamp: f64,
     commit_bytes: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, GroupMetaTooLarge> {
+    check_commit_len(commit_bytes)?;
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         mls_commit: Some(commit_bytes),
         ..Default::default()
     });
-    assemble_signed_wire(source, destination_hash, &payload)
+    Ok(assemble_signed_wire(source, destination_hash, &payload))
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: один фрагмент опаковой

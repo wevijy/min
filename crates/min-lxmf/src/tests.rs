@@ -1253,7 +1253,7 @@ fn build_mls_welcome_roundtrip_and_signed() {
     // Proxy для tls_codec Welcome bytes; реальный размер ~1.5-2.5KB
     // тестируется golden в min-node/tests/group_first_welcome_e2e.rs.
     let welcome: Vec<u8> = (0..1024u32).map(|i| (i ^ 0xC3) as u8).collect();
-    let w = build_mls_welcome(&alice, bob_dest, 3.0, &welcome);
+    let w = build_mls_welcome(&alice, bob_dest, 3.0, &welcome).expect("fits the cap");
     let m = parse(&w).expect("parse welcome");
     assert_eq!(m.mls_welcome.as_deref(), Some(welcome.as_slice()));
     assert!(m.title.is_empty() && m.content.is_empty());
@@ -1262,19 +1262,25 @@ fn build_mls_welcome_roundtrip_and_signed() {
     verify(&m, &alice.public(), &w).expect("verify signature");
 }
 
+/// `GROUP-SIZE-CEILING-IS-SILENT`: этот тест ПЕРЕВЁРНУТ. До 2026-09-21 он
+/// звался `welcome_oversize_dropped_at_encode` и требовал, чтобы Welcome за
+/// cap'ом молча не попадал в wire — то есть фиксировал как ожидаемое ровно то
+/// поведение, из-за которого группа переставала принимать людей, никому об
+/// этом не сказав. Требование теперь другое: **названный отказ**.
 #[test]
-fn welcome_oversize_dropped_at_encode() {
-    // Sender путь: Welcome длиннее MAX_WELCOME_BYTES молча НЕ выписывается.
+fn welcome_oversize_is_refused_at_build() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
-    let w = build_mls_welcome(&alice, bob_dest, 1.0, &huge);
-    let m = parse(&w).expect("parse");
-    assert!(
-        m.mls_welcome.is_none(),
-        "oversize Welcome не должен быть в wire"
+    let err = build_mls_welcome(&alice, bob_dest, 1.0, &huge).expect_err("must refuse");
+    assert_eq!(
+        err,
+        GroupMetaTooLarge::Welcome {
+            len: (MAX_WELCOME_BYTES as usize) + 1,
+            cap: MAX_WELCOME_BYTES,
+        },
+        "отказ обязан называть и длину, и cap: без них отправителю нечего показать"
     );
-    assert!(!w.windows(15).any(|s| s == b"min:mls_welcome"));
 }
 
 #[test]
@@ -1297,7 +1303,7 @@ fn welcome_at_cap_accepted() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let w_bytes: Vec<u8> = vec![0x77; MAX_WELCOME_BYTES as usize];
-    let w = build_mls_welcome(&alice, bob_dest, 1.0, &w_bytes);
+    let w = build_mls_welcome(&alice, bob_dest, 1.0, &w_bytes).expect("fits the cap");
     let m = parse(&w).expect("parse");
     assert_eq!(m.mls_welcome.as_deref(), Some(w_bytes.as_slice()));
 }
@@ -1348,7 +1354,7 @@ fn build_mls_commit_roundtrip_and_signed() {
     // Proxy для tls_codec Commit bytes; real-MLS golden — в
     // min-node/tests/commit_lxmf_golden.rs.
     let commit: Vec<u8> = (0..768u32).map(|i| (i ^ 0xA5) as u8).collect();
-    let w = build_mls_commit(&alice, bob_dest, 5.0, &commit);
+    let w = build_mls_commit(&alice, bob_dest, 5.0, &commit).expect("fits the cap");
     let m = parse(&w).expect("parse commit");
     assert_eq!(m.mls_commit.as_deref(), Some(commit.as_slice()));
     assert!(m.title.is_empty() && m.content.is_empty());
@@ -1357,15 +1363,21 @@ fn build_mls_commit_roundtrip_and_signed() {
     verify(&m, &alice.public(), &w).expect("verify signature");
 }
 
+/// Зеркало [`welcome_oversize_is_refused_at_build`] для Commit'а; тот же
+/// переворот требования (`commit_oversize_dropped_at_encode` до 2026-09-21).
 #[test]
-fn commit_oversize_dropped_at_encode() {
+fn commit_oversize_is_refused_at_build() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let huge: Vec<u8> = vec![0u8; (MAX_COMMIT_BYTES as usize) + 1];
-    let w = build_mls_commit(&alice, bob_dest, 1.0, &huge);
-    let m = parse(&w).expect("parse");
-    assert!(m.mls_commit.is_none());
-    assert!(!w.windows(14).any(|s| s == b"min:mls_commit"));
+    let err = build_mls_commit(&alice, bob_dest, 1.0, &huge).expect_err("must refuse");
+    assert_eq!(
+        err,
+        GroupMetaTooLarge::Commit {
+            len: (MAX_COMMIT_BYTES as usize) + 1,
+            cap: MAX_COMMIT_BYTES,
+        },
+    );
 }
 
 #[test]
@@ -1392,7 +1404,7 @@ fn no_commit_key_byte_identical_to_pre_f6() {
     let plain = build(&alice, bob_dest, 1.0, b"hi");
     let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
     let kp_req = build_kp_request(&alice, bob_dest, 1.0);
-    let welcome = build_mls_welcome(&alice, bob_dest, 1.0, b"welcome-blob");
+    let welcome = build_mls_welcome(&alice, bob_dest, 1.0, b"welcome-blob").expect("fits the cap");
     for w in [&plain, &with_ttl, &kp_req, &welcome] {
         assert!(
             !w.windows(14).any(|s| s == b"min:mls_commit"),
@@ -1410,7 +1422,8 @@ fn build_mls_welcome_relay_roundtrip_and_signed() {
     let carol_target = [9u8; DESTINATION_LEN]; // new member
     let welcome: Vec<u8> = (0..512u32).map(|i| (i ^ 0x55) as u8).collect();
     let gid = b"test-gid-32-bytes-padding-zzzzzz".to_vec();
-    let w = build_mls_welcome_relay(&alice, bob_dest, 7.0, &carol_target, &welcome, &gid);
+    let w = build_mls_welcome_relay(&alice, bob_dest, 7.0, &carol_target, &welcome, &gid)
+        .expect("fits the cap");
     let m = parse(&w).expect("parse relay");
     let relay = m.welcome_relay.clone().expect("welcome_relay parsed");
     assert_eq!(relay.target_dest_hash, carol_target);
@@ -1467,7 +1480,8 @@ fn build_mls_welcome_golden_bytes() {
     let owner = || min_identity::PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
     let welcome: Vec<u8> = (0..300u32).map(|i| (i ^ 0x5A) as u8).collect();
 
-    let wire = build_mls_welcome(&owner(), [0x11u8; DESTINATION_LEN], 42.0, &welcome);
+    let wire = build_mls_welcome(&owner(), [0x11u8; DESTINATION_LEN], 42.0, &welcome)
+        .expect("fits the cap");
 
     // Замер 2026-09-13; SHA-256 wire'а — целочисленными литералами.
     const GOLDEN_WIRE_LEN: usize = 449;
@@ -1524,7 +1538,8 @@ fn build_mls_add_burst_golden_bytes() {
         &welcome,
         &group_id,
         &commit,
-    );
+    )
+    .expect("fits the cap");
 
     // Замер 2026-09-13; SHA-256 wire'а — целочисленными литералами.
     const GOLDEN_WIRE_LEN: usize = 717;
@@ -1718,7 +1733,8 @@ fn add_burst_wire_shape_read_independently() {
         &welcome,
         &group_id,
         &commit,
-    );
+    )
+    .expect("fits the cap");
 
     // Шапка — фиксированной длины: dest ‖ src ‖ signature. Дальше payload.
     let mut r = RawMsgpack {
@@ -1805,17 +1821,43 @@ fn delivery_ack_wrong_length_ignored() {
     );
 }
 
+/// Тот же переворот на relay-тройке и на залпе: обе несут Welcome, и обе
+/// раньше молча теряли его вместе со всем полем.
 #[test]
-fn relay_oversize_welcome_dropped_at_encode() {
+fn relay_and_burst_oversize_are_refused_at_build() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [4u8; DESTINATION_LEN];
     let carol = [9u8; DESTINATION_LEN];
-    let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
+    let huge_w: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
+    let huge_c: Vec<u8> = vec![0u8; (MAX_COMMIT_BYTES as usize) + 1];
     let gid = b"gid".to_vec();
-    let w = build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &huge, &gid);
-    let m = parse(&w).expect("parse");
-    assert!(m.welcome_relay.is_none(), "oversize → encode drop");
-    assert!(!w.windows(20).any(|s| s == b"min:mls_welcome_relay"));
+    assert_eq!(
+        build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &huge_w, &gid)
+            .expect_err("relay must refuse"),
+        GroupMetaTooLarge::Welcome {
+            len: huge_w.len(),
+            cap: MAX_WELCOME_BYTES,
+        },
+    );
+    assert_eq!(
+        build_mls_add_burst(&alice, bob_dest, 1.0, &carol, &huge_w, &gid, b"c")
+            .expect_err("burst must refuse an oversize Welcome"),
+        GroupMetaTooLarge::Welcome {
+            len: huge_w.len(),
+            cap: MAX_WELCOME_BYTES,
+        },
+    );
+    // Вторая половина залпа проверяется отдельно: пакет без Commit'а — это
+    // снова два разных пакета, а не один, и терять его молча нельзя тем же
+    // порядком.
+    assert_eq!(
+        build_mls_add_burst(&alice, bob_dest, 1.0, &carol, b"w", &gid, &huge_c)
+            .expect_err("burst must refuse an oversize Commit"),
+        GroupMetaTooLarge::Commit {
+            len: huge_c.len(),
+            cap: MAX_COMMIT_BYTES,
+        },
+    );
 }
 
 #[test]
@@ -1877,8 +1919,8 @@ fn no_relay_key_byte_identical_to_pre_s4() {
     let dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, dest, 1.0, b"hi");
     let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
-    let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
-    let commit = build_mls_commit(&alice, dest, 1.0, b"commit-blob");
+    let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob").expect("fits the cap");
+    let commit = build_mls_commit(&alice, dest, 1.0, b"commit-blob").expect("fits the cap");
     for w in [&plain, &with_ttl, &welcome, &commit] {
         assert!(
             !w.windows(20).any(|s| s == b"min:mls_welcome_relay"),
@@ -1943,8 +1985,8 @@ fn no_mls_left_key_byte_identical_to_pre_f8() {
     let dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, dest, 1.0, b"hi");
     let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
-    let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
-    let commit = build_mls_commit(&alice, dest, 1.0, b"commit-blob");
+    let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob").expect("fits the cap");
+    let commit = build_mls_commit(&alice, dest, 1.0, b"commit-blob").expect("fits the cap");
     for w in [&plain, &with_ttl, &welcome, &commit] {
         assert!(
             !w.windows(13).any(|s| s == b"min:mls_left"),
@@ -2013,7 +2055,7 @@ fn no_mls_kicked_key_byte_identical_to_pre_f9() {
     let dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, dest, 1.0, b"hi");
     let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
-    let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
+    let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob").expect("fits the cap");
     let left = build_mls_left(&alice, dest, 1.0, b"gid");
     for w in [&plain, &with_ttl, &welcome, &left] {
         assert!(
@@ -2410,7 +2452,7 @@ fn no_qr_invite_key_byte_identical_to_pre_f10() {
     let alice = PrivateIdentity::generate();
     let dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, dest, 1.0, b"hi");
-    let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob");
+    let welcome = build_mls_welcome(&alice, dest, 1.0, b"welcome-blob").expect("fits the cap");
     let kicked = build_mls_kicked(&alice, dest, 1.0, b"gid");
     for w in [&plain, &welcome, &kicked] {
         assert!(
@@ -2869,8 +2911,8 @@ fn no_group_meta_frag_key_byte_identical_to_pre_fragmentation() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, bob_dest, 1.0, b"hi");
-    let welcome = build_mls_welcome(&alice, bob_dest, 1.0, b"welcome-blob");
-    let commit = build_mls_commit(&alice, bob_dest, 1.0, b"commit-blob");
+    let welcome = build_mls_welcome(&alice, bob_dest, 1.0, b"welcome-blob").expect("fits the cap");
+    let commit = build_mls_commit(&alice, bob_dest, 1.0, b"commit-blob").expect("fits the cap");
     for w in [&plain, &welcome, &commit] {
         assert!(
             !w.windows(20).any(|s| s == b"min:group_meta_frag"),

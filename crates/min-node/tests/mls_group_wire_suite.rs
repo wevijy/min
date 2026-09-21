@@ -110,7 +110,7 @@ fn mls_welcome_wire_on_xchacha_suite() {
     let bob_dest = lxmf_dest(&bob);
 
     let welcome_bytes = vec![0xC3u8; 512]; // synthetic MLS Welcome
-    let signed = build_mls_welcome(&alice, bob_dest, 7.0, &welcome_bytes);
+    let signed = build_mls_welcome(&alice, bob_dest, 7.0, &welcome_bytes).expect("fits the cap");
 
     let plain = assert_group_wire_on_new_suite(&alice, &bob, &signed, "mls_welcome");
     let parsed = parse(&plain).expect("parse");
@@ -124,7 +124,7 @@ fn mls_commit_wire_on_xchacha_suite() {
     let bob_dest = lxmf_dest(&bob);
 
     let commit_bytes = vec![0x5Au8; 256]; // synthetic MLS Commit
-    let signed = build_mls_commit(&alice, bob_dest, 9.0, &commit_bytes);
+    let signed = build_mls_commit(&alice, bob_dest, 9.0, &commit_bytes).expect("fits the cap");
 
     // commit едет тем же запечатанным путём; pin = suite + round-trip.
     assert_group_wire_on_new_suite(&alice, &bob, &signed, "mls_commit");

@@ -359,6 +359,23 @@ pub struct GroupMessageRef {
     pub ciphertext: Vec<u8>,
 }
 
+/// `GROUP-SIZE-CEILING-IS-SILENT`: a group control message the sender is not
+/// allowed to write, because the field meant to carry it caps shorter.
+///
+/// Until this existed the encoder filtered the oversized field out and handed
+/// back a well-formed, empty meta-LXMF. The newcomer then got a message with
+/// no Welcome in it and the sender was told nothing, so a group that outgrew
+/// [`MAX_WELCOME_BYTES`] stopped admitting members without a single line
+/// anywhere saying so. The refusal is named here so every send path has
+/// something to report and to count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum GroupMetaTooLarge {
+    #[error("MLS Welcome is {len} B, over the {cap} B cap of `min:mls_welcome`")]
+    Welcome { len: usize, cap: u64 },
+    #[error("MLS Commit is {len} B, over the {cap} B cap of `min:mls_commit`")]
+    Commit { len: usize, cap: u64 },
+}
+
 #[derive(Debug, Error)]
 pub enum LxmfError {
     #[error("wire-buffer слишком короткий: {got} байт (минимум {min})")]

@@ -85,7 +85,8 @@ fn make_welcome_relay_outcome(
         &target_dest,
         welcome_bytes,
         group_id,
-    );
+    )
+    .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).expect("parse relay");
     min_lxmf::verify(&parsed, &sender.public(), &wire).expect("verify relay");
     LxmfOutcome::from_parsed(parsed, true)
@@ -318,7 +319,8 @@ async fn carol_records_alice_from_the_owners_direct_welcome() {
         .unwrap();
 
     // Direct Welcome from Alice to Carol: no owner field of any kind.
-    let wire = min_lxmf::build_mls_welcome(&alice, carol_dest, 5.0, &out_c.welcome_bytes);
+    let wire = min_lxmf::build_mls_welcome(&alice, carol_dest, 5.0, &out_c.welcome_bytes)
+        .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).unwrap();
     min_lxmf::verify(&parsed, &alice.public(), &wire).unwrap();
     let outcome = LxmfOutcome::from_parsed(parsed, true);
@@ -402,7 +404,8 @@ async fn carol_drops_welcome_with_a_flipped_byte() {
     let mut tampered = out_c.welcome_bytes.clone();
     let last = tampered.len() - 1;
     tampered[last] ^= 0x01;
-    let wire = min_lxmf::build_mls_welcome(&alice, carol_dest, 5.0, &tampered);
+    let wire =
+        min_lxmf::build_mls_welcome(&alice, carol_dest, 5.0, &tampered).expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).unwrap();
     min_lxmf::verify(&parsed, &alice.public(), &wire).unwrap();
     let outcome = LxmfOutcome::from_parsed(parsed, true);

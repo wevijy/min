@@ -1213,26 +1213,22 @@ async fn dispatch_group_meta_fields<T: Transport>(
         match group_registry.handle_kp_response(*sender_dest, kp_bytes, store) {
             Ok(Some(out)) => {
                 let new_member_dest = sender_dest;
-                // GROUP-WIRE-NO-SIZE-GATE: Welcome/Commit крупнее cap'а поля
-                // `encode_payload` вырезает МОЛЧА — новичок получил бы пустой
-                // meta-LXMF, а existing-члены остались бы на старом epoch'е
-                // навсегда. Замерено: Welcome 847 Б у 2-членной группы, +~230 Б
-                // на члена ⇒ cap 8 КиБ достигается примерно на 32 членах
-                // (Commit 743 Б, +~85 Б на члена ⇒ ~88 членов). Отправить
-                // нечего — сообщаем, а не делаем вид, что пригласили.
+                // `GROUP-SIZE-CEILING-IS-SILENT`: сверка длины Welcome'а
+                // осталась здесь не как страж wire'а — им теперь владеет
+                // сборщик (`min_lxmf::build_mls_*` отвечает названным
+                // отказом), — а как ВЫБОР ПУТИ: влезает ⇒ залп добавления,
+                // не влезает ⇒ новичка пригласить нечем, и остаётся только
+                // разослать Commit существующим. Пользователю об этом
+                // говорит `GroupMemberInviteFailed`, а не лог.
                 //
                 // Commit-fan-out при этом НЕ отменяем: add_member уже провёл
                 // epoch, и не разослать Commit значило бы увести owner'а от
-                // всех остальных, а не только от новичка.
+                // всех остальных, а не только от новичка. Парная сверка длины
+                // Commit'а, стоявшая здесь до 2026-09-21, снята: она была
+                // копией правила сборщика и только писала warn, после чего
+                // отправка всё равно уходила с вырезанным полем.
                 let welcome_fits = (out.welcome_bytes.len() as u64) <= min_lxmf::MAX_WELCOME_BYTES;
                 if !welcome_fits {
-                    warn!(
-                        group = %hex::encode(&out.group_id),
-                        welcome_len = out.welcome_bytes.len(),
-                        cap = min_lxmf::MAX_WELCOME_BYTES,
-                        "GROUP-WIRE-NO-SIZE-GATE: Welcome за cap'ом min:mls_welcome — \
-                         поле было бы вырезано молча, invite отменён"
-                    );
                     emit(
                         tx,
                         NodeEvent::GroupMemberInviteFailed {
@@ -1245,15 +1241,14 @@ async fn dispatch_group_meta_fields<T: Transport>(
                             ),
                         },
                     );
-                }
-                if (out.commit_bytes.len() as u64) > min_lxmf::MAX_COMMIT_BYTES {
-                    warn!(
-                        group = %hex::encode(&out.group_id),
-                        commit_len = out.commit_bytes.len(),
-                        cap = min_lxmf::MAX_COMMIT_BYTES,
-                        "GROUP-WIRE-NO-SIZE-GATE: Commit за cap'ом min:mls_commit — \
-                         поле было бы вырезано молча, existing-члены застряли бы \
-                         на старом epoch'е"
+                    note_group_meta_refused(
+                        tx,
+                        &out.group_id,
+                        new_member_dest,
+                        min_lxmf::GroupMetaTooLarge::Welcome {
+                            len: out.welcome_bytes.len(),
+                            cap: min_lxmf::MAX_WELCOME_BYTES,
+                        },
                     );
                 }
                 // GROUP-FS F6 S2: адресаты залпа — existing-члены (snapshot ДО
@@ -1311,7 +1306,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         if i > 0 {
                             tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
                         }
-                        let signed_lxmf = min_lxmf::build_mls_add_burst(
+                        let signed_lxmf = match min_lxmf::build_mls_add_burst(
                             me,
                             *dest_hash,
                             now_f64,
@@ -1319,7 +1314,13 @@ async fn dispatch_group_meta_fields<T: Transport>(
                             &out.welcome_bytes,
                             &out.group_id,
                             &out.commit_bytes,
-                        );
+                        ) {
+                            Ok(w) => w,
+                            Err(e) => {
+                                note_group_meta_refused(tx, &out.group_id, dest_hash, e);
+                                continue;
+                            }
+                        };
                         send_opportunistic(
                             transport,
                             me,
@@ -1353,8 +1354,18 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         if i > 0 {
                             tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
                         }
-                        let signed_lxmf =
-                            min_lxmf::build_mls_commit(me, *dest_hash, now_f64, &out.commit_bytes);
+                        let signed_lxmf = match min_lxmf::build_mls_commit(
+                            me,
+                            *dest_hash,
+                            now_f64,
+                            &out.commit_bytes,
+                        ) {
+                            Ok(w) => w,
+                            Err(e) => {
+                                note_group_meta_refused(tx, &out.group_id, dest_hash, e);
+                                continue;
+                            }
+                        };
                         send_opportunistic(
                             transport,
                             me,
@@ -1704,7 +1715,14 @@ async fn dispatch_group_meta_fields<T: Transport>(
         // (`can(actor_role, Invite, ...)`). Переносчик Commit'а не создаёт.
         // Если сужение когда-нибудь вернут — это решение про метаданные, а не
         // про доступ, и цену ему мерить той же рукой.
-        let signed_lxmf = min_lxmf::build_mls_welcome(me, dest_hash, now_f64, &relay.welcome_bytes);
+        let signed_lxmf =
+            match min_lxmf::build_mls_welcome(me, dest_hash, now_f64, &relay.welcome_bytes) {
+                Ok(w) => w,
+                Err(e) => {
+                    note_group_meta_refused(tx, group_id, &dest_hash, e);
+                    return true;
+                }
+            };
         send_opportunistic(
             transport,
             me,
@@ -10295,6 +10313,31 @@ const GROUP_META_FRAG_SEND_BACKOFF: Duration = Duration::from_millis(2);
 /// кадра), но кратно больше, потому что здесь нужно освободить место не под
 /// один повторяемый кадр, а под хвост следующего адресата.
 const GROUP_BURST_FANOUT_PACING: Duration = Duration::from_millis(20);
+
+/// `GROUP-SIZE-CEILING-IS-SILENT`: отчитаться о групповом управляющем
+/// сообщении, которое сборщик отказался выписывать.
+///
+/// Раньше на этом месте не было ничего: `encode_payload` вырезал поле за
+/// cap'ом и возвращал валидный пустой meta-LXMF, так что «приглашение ушло»
+/// и «группа переросла поле» выглядели на отправителе одинаково. Теперь у
+/// исхода есть имя (`min_lxmf::GroupMetaTooLarge` с длиной и cap'ом), запись
+/// в логе и счётчик [`Metrics::group_meta_refused_over_cap`].
+pub(crate) fn note_group_meta_refused<E: std::fmt::Display>(
+    tx: &Option<EventSink>,
+    group_id: &[u8],
+    peer: &[u8; ADDRESS_LEN],
+    err: E,
+) {
+    if let Some(sink) = tx.as_ref() {
+        sink.note_group_meta_refused_over_cap();
+    }
+    warn!(
+        group = %hex::encode(group_id),
+        peer = %hex::encode(peer),
+        error = %err,
+        "GROUP-SIZE-CEILING-IS-SILENT: групповое управляющее сообщение переросло          поле-носитель — отправка отменена, а не вырезана молча"
+    );
+}
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: годится ли уже подписанный
 /// `min:`-wire под опаковую нарезку.

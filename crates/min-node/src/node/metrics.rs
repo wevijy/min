@@ -286,6 +286,16 @@ pub struct Metrics {
     pub opportunistic_dropped_peer_cap: AtomicU64,
     /// Второе слагаемое разложения — см. [`Self::opportunistic_dropped_peer_cap`].
     pub opportunistic_dropped_queue_full: AtomicU64,
+    /// `GROUP-SIZE-CEILING-IS-SILENT`: групповые управляющие сообщения
+    /// (Welcome, Commit, залп добавления), которые отправитель НЕ выписал,
+    /// потому что группа переросла поле-носитель.
+    ///
+    /// До 2026-09-21 этого исхода не было видно ни счётчиком, ни ошибкой:
+    /// `encode_payload` вырезал поле и отдавал валидный пустой meta-LXMF, и
+    /// «пригласили» от «не пригласили» отличалось только тем, что новичок не
+    /// появлялся. Счётчик отвечает на вопрос «упёрлись ли мы в потолок» до
+    /// того, как его задаст пользователь.
+    pub group_meta_refused_over_cap: AtomicU64,
     /// `QUEUE-1`: очередь придержанных к пиру уничтожена целиком, потому что
     /// путь к нему пропал (`PqReadiness::Unknown`).
     ///
@@ -684,6 +694,7 @@ impl Metrics {
             opportunistic_dropped_queue_full: self
                 .opportunistic_dropped_queue_full
                 .load(Ordering::Relaxed),
+            group_meta_refused_over_cap: self.group_meta_refused_over_cap.load(Ordering::Relaxed),
             opportunistic_dropped_no_path: self
                 .opportunistic_dropped_no_path
                 .load(Ordering::Relaxed),
@@ -867,6 +878,8 @@ pub struct MetricsSnapshot {
     pub opportunistic_dropped_peer_cap: u64,
     /// См. [`Self::opportunistic_dropped_peer_cap`].
     pub opportunistic_dropped_queue_full: u64,
+    /// `GROUP-SIZE-CEILING-IS-SILENT` (см. одноимённое поле [`Metrics`]).
+    pub group_meta_refused_over_cap: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).

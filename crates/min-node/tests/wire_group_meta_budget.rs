@@ -40,7 +40,8 @@ fn welcome_wire_len(artifact_len: usize) -> usize {
     let dest = lxmf_dest(&recipient.public());
     let artifact = vec![0x11u8; artifact_len];
 
-    let lxmf = min_lxmf::build_mls_welcome(&sender, dest, 1_700_000_000.0, &artifact);
+    let lxmf = min_lxmf::build_mls_welcome(&sender, dest, 1_700_000_000.0, &artifact)
+        .expect("fits the cap");
     let envelope = identity_encrypt(&recipient.public(), &lxmf);
     DataPacket::new(dest, envelope, CONTEXT_NONE)
         .to_bytes()
@@ -54,7 +55,8 @@ fn commit_wire_len(artifact_len: usize) -> usize {
     let dest = lxmf_dest(&recipient.public());
     let artifact = vec![0x33u8; artifact_len];
 
-    let lxmf = min_lxmf::build_mls_commit(&sender, dest, 1_700_000_000.0, &artifact);
+    let lxmf = min_lxmf::build_mls_commit(&sender, dest, 1_700_000_000.0, &artifact)
+        .expect("fits the cap");
     let envelope = identity_encrypt(&recipient.public(), &lxmf);
     DataPacket::new(dest, envelope, CONTEXT_NONE)
         .to_bytes()

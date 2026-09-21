@@ -1441,7 +1441,7 @@ pub(super) async fn on_group_pending<T: Transport>(
             .rides_the_add_burst()
             .then(|| retry_burst.get(&(retry.group_id.clone(), retry.target_epoch)))
             .flatten();
-        let signed_lxmf = if let Some((w, c, target)) = burst_parts {
+        let built = if let Some((w, c, target)) = burst_parts {
             min_lxmf::build_mls_add_burst(
                 me,
                 dest_hash,
@@ -1453,31 +1453,15 @@ pub(super) async fn on_group_pending<T: Transport>(
             )
         } else {
             match &retry.kind {
-                crate::group_session::FanoutKind::Welcome(w)
-                    if (w.len() as u64) > min_lxmf::MAX_WELCOME_BYTES =>
-                {
-                    warn!(
-                        group = %hex::encode(&retry.group_id),
-                        welcome_len = w.len(),
-                        cap = min_lxmf::MAX_WELCOME_BYTES,
-                        "GROUP-WIRE-NO-SIZE-GATE: retry Welcome за cap'ом — skip",
-                    );
-                    continue;
-                }
-                crate::group_session::FanoutKind::Commit(c)
-                    if (c.len() as u64) > min_lxmf::MAX_COMMIT_BYTES =>
-                {
-                    warn!(
-                        group = %hex::encode(&retry.group_id),
-                        commit_len = c.len(),
-                        cap = min_lxmf::MAX_COMMIT_BYTES,
-                        "GROUP-WIRE-NO-SIZE-GATE: retry Commit за cap'ом — skip",
-                    );
-                    continue;
-                }
                 // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the retry sends the
                 // stored Welcome bytes as they are; the owner binding
                 // inside them names the owner, so nothing is re-signed.
+                //
+                // `GROUP-SIZE-CEILING-IS-SILENT`: здесь стояли две
+                // собственные сверки длины с `MAX_*_BYTES` — копия правила,
+                // которое теперь принадлежит сборщику. Сняты: сборщик
+                // отвечает тем же отказом, только с длиной, cap'ом и
+                // счётчиком, а повтор по-прежнему пропускается.
                 crate::group_session::FanoutKind::Welcome(w) => min_lxmf::build_mls_welcome(
                     me,
                     dest_hash,
@@ -1498,24 +1482,31 @@ pub(super) async fn on_group_pending<T: Transport>(
                     target_dest,
                     new_role,
                     ts,
-                } => min_lxmf::build_role_change(
+                } => Ok(min_lxmf::build_role_change(
                     me,
                     dest_hash,
                     *ts,
                     &retry.group_id,
                     target_dest,
                     *new_role,
-                ),
+                )),
                 // M2: как и Welcome/Commit, сертификат едет опять как есть
                 // (owner-signed, envelope ts свежий — сами байты цельность
                 // не теряют).
-                crate::group_session::FanoutKind::RoleCert(cert) => min_lxmf::build_role_cert(
+                crate::group_session::FanoutKind::RoleCert(cert) => Ok(min_lxmf::build_role_cert(
                     me,
                     dest_hash,
                     clock.unix_ms_i64() as f64 / 1000.0,
                     &retry.group_id,
                     cert,
-                ),
+                )),
+            }
+        };
+        let signed_lxmf = match built {
+            Ok(w) => w,
+            Err(e) => {
+                crate::node::note_group_meta_refused(events_tx, &retry.group_id, &dest_hash, e);
+                continue;
             }
         };
         send_opportunistic(
