@@ -29,6 +29,7 @@ use min_sim::{
 const SYNC: &str = include_str!("../scenarios/prop_peer_sync.toml");
 const TRANSIT: &str = include_str!("../scenarios/prop_peer_sync_transit.toml");
 const ECHO: &str = include_str!("../scenarios/prop_peer_echo.toml");
+const MESH_K3: &str = include_str!("../scenarios/prop_peer_mesh_k3.toml");
 
 /// Observation window for announce reachability. Nodes announce every 2 s,
 /// so each audible destination is heard many times over.
@@ -467,4 +468,63 @@ fn without_peering_the_envelope_stops_at_the_first_node() {
              the peer hop, and its deliveries would not measure layer 3"
         );
     }
+}
+
+/// Number of propagation nodes in `prop_peer_mesh_k3.toml`.
+const MESH_K: u64 = 3;
+
+/// Envelopes this test drives through the mesh. The scene itself schedules
+/// sixteen — one round's page — because the campaign of §3.5 measures the
+/// fan-out at the page's own size. A gate wants the same shape at a price it
+/// can pay every commit, and every count below is proportional to this number,
+/// so two carry the claim as well as sixteen.
+const MESH_ENVELOPES: u64 = 2;
+
+/// `plans/prop-peer-sync.md` §3.5 and **decision F4(б)**, read behaviourally.
+///
+/// With no offer phase (F9(a)) a node pushes every row after a peer's cursor
+/// to that peer, whatever the peer already holds. In a full mesh of `k` peers
+/// that is `k-1` bodies out of the node the envelope entered, and `k-2` out of
+/// each of those — the origin is the one peer they skip, and skipping it is
+/// the whole of F4. So `(k-1)^2` bodies per envelope with F4, `k(k-1)`
+/// without.
+///
+/// This is the arm task-109 did not have. There the F4 counterfactual
+/// (`PeerOrigins::is_from` always `false`) left every simulator scene green,
+/// because in `prop_peer_sync.toml` node B never had a page after its cursor
+/// at all. Here every node has one, and the difference is 8 bodies against 12.
+///
+/// The execution proof is `prop_ingest_stored`: `k` stores per envelope means
+/// every node ended up holding it, so the body count is a completed cascade
+/// and not a window that ran out.
+#[test]
+fn a_mesh_pushes_each_row_to_every_peer_except_the_one_it_came_from() {
+    let mut loaded = load(MESH_K3, &[]);
+    loaded.scenario.schedule.truncate(MESH_ENVELOPES as usize);
+    let out = run(&loaded, TraceLevel::Off);
+
+    let stored: Vec<u64> = per_node(&out, |m| m.prop_ingest_stored);
+    let sent: u64 = per_node(&out, |m| m.prop_peer_bodies_sent).iter().sum();
+    let duplicate: u64 = per_node(&out, |m| m.prop_ingest_duplicate).iter().sum();
+
+    assert_eq!(
+        stored.iter().sum::<u64>(),
+        MESH_ENVELOPES * MESH_K,
+        "execution proof: every node must end up holding every envelope, or \
+         the body count below is a cascade cut short by the window: {stored:?}"
+    );
+    assert_eq!(
+        sent,
+        MESH_ENVELOPES * (MESH_K - 1) * (MESH_K - 1),
+        "bodies on the peer fabric. More means a row went twice to one peer \
+         (a cursor defect); exactly {} means F4 stopped skipping the origin \
+         and every node pushed back where the envelope came from",
+        MESH_ENVELOPES * MESH_K * (MESH_K - 1)
+    );
+    assert_eq!(
+        duplicate,
+        MESH_ENVELOPES * (MESH_K - 1) * (MESH_K - 2),
+        "bodies that arrived where the envelope already was — the traffic an \
+         /offer phase would have saved (`PROP-OFFER-WIRE`, §3.5)"
+    );
 }
