@@ -8220,6 +8220,7 @@ mod tests {
             committer_cert: None,
             sender_is_member: true,
             proposals_on_allow_list: true,
+            facts: None,
         };
         let any_target = |_: &[u8]| Role::Member;
         let roles = [Role::Owner, Role::Admin, Role::Member];
@@ -8267,6 +8268,7 @@ mod tests {
                 committer_cert: None,
                 sender_is_member,
                 proposals_on_allow_list,
+                facts: None,
             };
         let any_target = |_: &[u8]| Role::Member;
         let roles = [Role::Owner, Role::Admin, Role::Member];
@@ -8323,6 +8325,7 @@ mod tests {
                 committer_cert: None,
                 sender_is_member: true,
                 proposals_on_allow_list: true,
+                facts: None,
             };
             f(&mut info);
             info

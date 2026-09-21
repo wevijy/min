@@ -36,17 +36,18 @@ pub mod role_registry;
 
 mod state;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::Mutex;
 
 use openmls::group::{
     GroupId, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedCommit, StagedWelcome,
 };
+use openmls::prelude::GroupContext;
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, Extension, Extensions, KeyPackage,
     KeyPackageIn, LeafNode, LeafNodeIndex, LeafNodeParameters, MlsMessageBodyIn, MlsMessageIn,
-    MlsMessageOut, ProcessedMessageContent, Proposal, ProtocolMessage, ProtocolVersion,
-    QueuedProposal, Sender, UnknownExtension,
+    MlsMessageOut, ProcessedMessageContent, Proposal, ProposalOrRefType, ProtocolMessage,
+    ProtocolVersion, QueuedProposal, Sender, UnknownExtension,
 };
 use openmls::schedule::{ExternalPsk, PreSharedKeyId, Psk};
 use openmls_basic_credential::SignatureKeyPair;
@@ -54,6 +55,7 @@ use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::storage::StorageProvider as _;
 use openmls_traits::types::SignatureScheme;
 use openmls_traits::OpenMlsProvider;
+use role_registry::{CommitFacts, GceFacts, Registry, Roles, SigningKey};
 use thiserror::Error;
 use tls_codec::{Deserialize as TlsDeserialize, Serialize as TlsSerialize};
 
@@ -162,6 +164,13 @@ pub enum RatchetError {
     /// a role certificate.
     #[error("leaf carries a forbidden extension type {0:#06x}")]
     ForbiddenLeafExtension(u16),
+    /// `V` refused the commit (design §5.2). Its own variant rather than
+    /// [`RatchetError::Unauthorized`], because the two verdicts differ in
+    /// what a node may do next: the node's gate reads records that can still
+    /// arrive, while a registry denial is a property of the bytes and is
+    /// final — the same commit refused now is refused on every later read.
+    #[error("role registry: {0}")]
+    RegistryDenied(#[from] role_registry::Denial),
 }
 
 /// HUNT-C2: сводка того, ЧТО входящий commit сделает с составом группы, для
@@ -210,6 +219,14 @@ pub struct CommitAuthInfo {
     /// to the application (`ProposalQueue::filter_proposals`: a Custom
     /// proposal is "checked by the application instead").
     pub proposals_on_allow_list: bool,
+    /// C2: the same commit as the role registry reads it — dead keys, the
+    /// keys the tree is left with, the GroupContextExtensions proposal and
+    /// whether the committer rotated his own leaf key. `None` outside an
+    /// owned group, where there is no registry to judge against.
+    ///
+    /// The node's gate is handed this so that C3 can read roles off it; in
+    /// C2 `V` has already run over it by the time the gate sees it.
+    pub facts: Option<CommitFacts>,
 }
 
 impl CommitAuthInfo {
@@ -714,7 +731,7 @@ impl Session {
             .ciphersuite(BASELINE_CIPHERSUITE)
             .use_ratchet_tree_extension(true)
             .capabilities(owner_binding::leaf_capabilities())
-            .with_group_context_extensions(binding.group_context_extensions()?)
+            .with_group_context_extensions(binding.group_context_extensions(&Registry::default())?)
             .build();
         let group = MlsGroup::new(
             &identity.provider,
@@ -731,6 +748,44 @@ impl Session {
         owner_binding::OwnerBinding::from_extensions(self.group.extensions())
             .ok()
             .flatten()
+    }
+
+    /// C2: the role registry in the current GroupContext. An owned group
+    /// always carries the extension (`create_owned_group` installs an empty
+    /// one), so `None` means "not an owned group", never "no roles".
+    ///
+    /// A payload that is not a registry decodes as empty, deliberately: the
+    /// syntax of one entry is not a reason to take everyone's role away
+    /// (design §4.2), and `V` refuses a commit that would install such bytes
+    /// in the first place.
+    pub fn role_registry(&self) -> Option<Registry> {
+        let payload = self
+            .group
+            .extensions()
+            .unknown(role_registry::ROLE_REGISTRY_EXTENSION_TYPE)?;
+        Some(Registry::decode_or_empty(Some(&payload.0)))
+    }
+
+    /// C2: `F` over the current state — who holds which role right now.
+    /// `None` outside an owned group.
+    pub fn group_roles(&self) -> Option<Roles> {
+        let binding = self.owner_binding()?;
+        let registry = self.role_registry()?;
+        Some(role_registry::roles(&role_registry::GroupState {
+            group_id: self.group.group_id().as_slice(),
+            binding: &binding,
+            registry: &registry,
+            leaf_keys: &self.leaf_signature_keys(),
+            epoch: self.group.epoch().as_u64(),
+        }))
+    }
+
+    /// Signature key of every leaf in the tree — the `keys` of design §5.1.
+    pub fn leaf_signature_keys(&self) -> BTreeSet<SigningKey> {
+        self.group
+            .members()
+            .filter_map(|m| SigningKey::try_from(m.signature_key.as_slice()).ok())
+            .collect()
     }
 
     /// A-S1-persistence-shim: байты `GroupId` (opaque). Передаются в S2
@@ -1239,31 +1294,40 @@ impl Session {
             .unwrap_or_default();
         match processed.into_content() {
             ProcessedMessageContent::StagedCommitMessage(staged) => {
-                let committer_cert = match self.required_binding()? {
+                let owned = self.required_binding()?;
+                let committer_cert = match &owned {
                     Some(binding) => {
-                        let co_owner_keys = role_cert::tree_co_owner_keys(&self.group, &binding)?;
+                        let co_owner_keys = role_cert::tree_co_owner_keys(&self.group, binding)?;
                         require_commit_leaves_valid(
                             &staged,
                             self.group.group_id().as_slice(),
-                            &binding,
+                            binding,
                             &co_owner_keys,
                         )?;
-                        self.committer_cert(&staged, sender_index, &binding, &co_owner_keys)?
+                        self.committer_cert(&staged, sender_index, binding, &co_owner_keys)?
                     }
                     None => None,
+                };
+                // C2: the summary the registry rules read. It is built
+                // before the gate so the caller sees the same commit `V`
+                // will judge; `V` itself runs after the gate, below.
+                let registry = self.role_registry();
+                let facts = match (&owned, &registry) {
+                    (Some(_), Some(_)) => {
+                        // An external commit has no member leaf, so there is
+                        // no key to read. Zero stands in, and VS1 refuses the
+                        // commit before anything reads it.
+                        let committer_key =
+                            SigningKey::try_from(committer_signature_key.as_slice())
+                                .unwrap_or([0u8; min_identity::ED25519_PUB_LEN]);
+                        Some(self.commit_facts(&staged, committer_key, sender_index)?)
+                    }
+                    _ => None,
                 };
                 let touches_gce = staged
                     .queued_proposals()
                     .any(|p| matches!(p.proposal(), Proposal::GroupContextExtensions(_)));
-                let proposals_on_allow_list = staged.queued_proposals().all(|p| {
-                    matches!(p.sender(), Sender::Member(_))
-                        && matches!(
-                            p.proposal(),
-                            Proposal::Add(_)
-                                | Proposal::Remove(_)
-                                | Proposal::GroupContextExtensions(_)
-                        )
-                });
+                let proposals_on_allow_list = proposals_on_allow_list(&staged);
                 // Add-цели: credential каждого добавляемого key-package.
                 let added: Vec<Vec<u8>> = staged
                     .add_proposals()
@@ -1303,10 +1367,27 @@ impl Session {
                     committer_cert,
                     sender_is_member: sender_index.is_some(),
                     proposals_on_allow_list,
+                    facts,
                 };
                 if !authorize(&info) {
                     // Отказ ДО merge ⇒ группа не мутирована.
                     return Err(RatchetError::Unauthorized);
+                }
+                // C2: `V` (design §5.2). It decides on the bytes alone, so a
+                // refusal here is final and travels as its own error — the
+                // node must not queue it for a later read, the way it queues
+                // a gate refusal that a missing record caused.
+                if let (Some(binding), Some(registry), Some(facts)) =
+                    (&owned, &registry, &info.facts)
+                {
+                    let state = role_registry::GroupState {
+                        group_id: self.group.group_id().as_slice(),
+                        binding,
+                        registry,
+                        leaf_keys: &self.leaf_signature_keys(),
+                        epoch: self.group.epoch().as_u64(),
+                    };
+                    role_registry::validate_commit(&state, facts)?;
                 }
                 self.group
                     .merge_staged_commit(&self.identity.provider, *staged)
@@ -1315,6 +1396,200 @@ impl Session {
             }
             _ => Err(RatchetError::UnsupportedContent),
         }
+    }
+
+    /// C2: what this commit does, as the role registry rules read it
+    /// (design §5.2), off the `StagedCommit` openmls has already verified and
+    /// before anything is merged.
+    ///
+    /// **This is the one place the design could not settle by reading.** C1
+    /// built `V` against facts handed to it directly, so nothing until now
+    /// witnessed that openmls actually yields these fields — `keys_post` and
+    /// `committer_key_changed` above all. Both are read off the tree the
+    /// commit leaves behind rather than deduced from the proposal list, and
+    /// `commit_facts_match_the_merged_tree` (tests/role_registry_mls.rs) is
+    /// the instrument: it applies the commit and compares this `keys_post`
+    /// with the keys of the merged tree.
+    fn commit_facts(
+        &self,
+        staged: &StagedCommit,
+        committer_key: SigningKey,
+        sender_index: Option<LeafNodeIndex>,
+    ) -> Result<CommitFacts, RatchetError> {
+        // Index → key, because that is how the tree changes: an Update or an
+        // UpdatePath replaces the key AT a leaf, and a Remove empties one.
+        // Set arithmetic over "added" and "removed" alone gets a rotation
+        // wrong.
+        let mut leaves: std::collections::BTreeMap<u32, SigningKey> = self
+            .group
+            .members()
+            .filter_map(|m| {
+                SigningKey::try_from(m.signature_key.as_slice())
+                    .ok()
+                    .map(|key| (m.index.u32(), key))
+            })
+            .collect();
+        let key_at =
+            |index: LeafNodeIndex| -> Option<SigningKey> { leaves.get(&index.u32()).copied() };
+
+        let mut added: Vec<SigningKey> = Vec::new();
+        let mut removed: Vec<SigningKey> = Vec::new();
+        let mut self_removed: Vec<SigningKey> = Vec::new();
+        let mut new_leaf_extensions: Vec<u16> = Vec::new();
+        let mut updates: Vec<(u32, SigningKey)> = Vec::new();
+        let mut removed_indices: Vec<u32> = Vec::new();
+
+        for add in staged.add_proposals() {
+            let leaf = add.add_proposal().key_package().leaf_node();
+            collect_leaf_extension_types(leaf, &mut new_leaf_extensions);
+            added.push(signing_key(leaf.signature_key().as_slice())?);
+        }
+        for update in staged.update_proposals() {
+            let leaf = update.update_proposal().leaf_node();
+            collect_leaf_extension_types(leaf, &mut new_leaf_extensions);
+            if let Sender::Member(index) = update.sender() {
+                updates.push((index.u32(), signing_key(leaf.signature_key().as_slice())?));
+            }
+        }
+        for remove in staged.remove_proposals() {
+            let index = remove.remove_proposal().removed();
+            let Some(key) = key_at(index) else { continue };
+            // `GROUP-SELF-REMOVE-NO-PROPOSAL`: a Remove whose sender is the
+            // removed leaf is a voluntary exit, not a kick.
+            if matches!(remove.sender(), Sender::Member(from) if *from == index) {
+                self_removed.push(key);
+            }
+            removed.push(key);
+            removed_indices.push(index.u32());
+        }
+
+        let mut committer_key_changed = false;
+        if let Some(leaf) = staged.update_path_leaf_node() {
+            collect_leaf_extension_types(leaf, &mut new_leaf_extensions);
+            let fresh = signing_key(leaf.signature_key().as_slice())?;
+            committer_key_changed = fresh != committer_key;
+            if let Some(index) = sender_index {
+                updates.push((index.u32(), fresh));
+            }
+        }
+
+        for (index, key) in updates {
+            leaves.insert(index, key);
+        }
+        for index in removed_indices {
+            leaves.remove(&index);
+        }
+        let mut keys_post: BTreeSet<SigningKey> = leaves.into_values().collect();
+        keys_post.extend(added.iter().copied());
+
+        // V0 is "as today" until C4: the node still places v1 certificates,
+        // so `0xFF4E` is the one type a leaf may carry. Everything else is
+        // already refused by `require_commit_leaves_valid` before this runs;
+        // C4 deletes the filter and the allowed list is then empty, as
+        // design §5.2 states it.
+        new_leaf_extensions.retain(|kind| *kind != owner_binding::ROLE_CERT_EXTENSION_TYPE);
+
+        let gce = self.gce_facts(staged, sender_index)?;
+        Ok(CommitFacts {
+            sender_is_member: sender_index.is_some(),
+            proposals_on_allow_list: proposals_on_allow_list(staged),
+            committer_key,
+            committer_key_changed,
+            added,
+            removed,
+            self_removed,
+            new_leaf_extensions,
+            keys_post,
+            gce,
+        })
+    }
+
+    /// The GroupContextExtensions proposal a commit carries, if it carries
+    /// one: the extension list before it, the list it installs, and whether
+    /// the committer proposed it himself by value (design §5.2, V1).
+    fn gce_facts(
+        &self,
+        staged: &StagedCommit,
+        sender_index: Option<LeafNodeIndex>,
+    ) -> Result<Option<GceFacts>, RatchetError> {
+        let Some(queued) = staged
+            .queued_proposals()
+            .find(|p| matches!(p.proposal(), Proposal::GroupContextExtensions(_)))
+        else {
+            return Ok(None);
+        };
+        let Proposal::GroupContextExtensions(proposal) = queued.proposal() else {
+            return Ok(None);
+        };
+        let by_committer = matches!(queued.proposal_or_ref_type(), ProposalOrRefType::Proposal)
+            && matches!((queued.sender(), sender_index), (Sender::Member(from), Some(index)) if *from == index);
+        Ok(Some(GceFacts {
+            extensions_pre: extension_pairs(self.group.extensions())?,
+            extensions_new: extension_pairs(proposal.extensions())?,
+            proposed_by_committer: by_committer,
+        }))
+    }
+
+    /// C2: `V` over a commit this session is about to send, before it is
+    /// merged and before the bytes leave. Without this the committer would
+    /// move an epoch alone while every honest member refuses the same bytes
+    /// — the argument that already guards the v1 certificate path.
+    fn validate_own_pending_commit(&mut self) -> Result<(), RatchetError> {
+        let Some(binding) = self.required_binding()? else {
+            return Ok(());
+        };
+        let Some(registry) = self.role_registry() else {
+            return Ok(());
+        };
+        let own_key = signing_key(&self.identity.signer.to_public_vec())?;
+        let own_index = self.group.own_leaf_index();
+        let staged = self
+            .group
+            .pending_commit()
+            .ok_or_else(|| lib_err("no pending commit to validate"))?;
+        let facts = self.commit_facts(staged, own_key, Some(own_index))?;
+        let state = role_registry::GroupState {
+            group_id: self.group.group_id().as_slice(),
+            binding: &binding,
+            registry: &registry,
+            leaf_keys: &self.leaf_signature_keys(),
+            epoch: self.group.epoch().as_u64(),
+        };
+        role_registry::validate_commit(&state, &facts)?;
+        Ok(())
+    }
+
+    /// C2: a GroupContextExtensions commit that installs `new` as the group's
+    /// role registry, leaving every other extension byte for byte.
+    ///
+    /// MLS requires a path on a GroupContextExtensions commit
+    /// (`O/messages/proposals.rs:160-170`), so the epoch moves whether or not
+    /// the registry changed. The commit is checked by `V` here before it is
+    /// merged: a commit no member would accept must not move the committer's
+    /// own epoch.
+    pub fn commit_role_registry(&mut self, new: &Registry) -> Result<Vec<u8>, RatchetError> {
+        let binding = self
+            .required_binding()?
+            .ok_or(RatchetError::MissingOwnerBinding)?;
+        let extensions = binding.group_context_extensions(new)?;
+        let (commit_out, _welcome, _group_info) = self
+            .group
+            .update_group_context_extensions(
+                &self.identity.provider,
+                extensions,
+                &self.identity.signer,
+            )
+            .map_err(lib_err)?;
+        if let Err(why) = self.validate_own_pending_commit() {
+            self.group
+                .clear_pending_commit(self.identity.provider.storage())
+                .map_err(lib_err)?;
+            return Err(why);
+        }
+        self.group
+            .merge_pending_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        serialize_out(&commit_out)
     }
 
     /// M2: the certificate in the committer's leaf as `staged` leaves it. A
@@ -1353,6 +1628,13 @@ impl Session {
     /// сможет, даже если перехватит wire.
     pub fn remove_member_by_identity(&mut self, label: &[u8]) -> Result<Vec<u8>, RatchetError> {
         let target_index = self.find_member_index(label)?;
+        // C2, V3 and V4: taking a role holder out without cleaning the
+        // registry after him is a commit no member accepts, so the cleanup
+        // rides in the same commit rather than a second one. The cascade —
+        // the admins a dropped co-owner issued — is part of `cleanup`.
+        if let Some(cleaned) = self.cleanup_for_removal(target_index)? {
+            return self.remove_with_cleanup(target_index, &cleaned);
+        }
         let (commit_out, _welcome, _group_info) = self
             .group
             .remove_members(
@@ -1361,6 +1643,69 @@ impl Session {
                 &[target_index],
             )
             .map_err(lib_err)?;
+        self.group
+            .merge_pending_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        serialize_out(&commit_out)
+    }
+
+    /// The registry this removal leaves behind, or `None` when the removal
+    /// changes nothing — an unowned group, or a leaf that holds no role and
+    /// issued none.
+    fn cleanup_for_removal(
+        &self,
+        target_index: LeafNodeIndex,
+    ) -> Result<Option<Registry>, RatchetError> {
+        let Some(registry) = self.role_registry() else {
+            return Ok(None);
+        };
+        let Some(key) = self
+            .group
+            .members()
+            .find(|m| m.index == target_index)
+            .and_then(|m| SigningKey::try_from(m.signature_key.as_slice()).ok())
+        else {
+            return Ok(None);
+        };
+        let cleaned = role_registry::cleanup(&registry, &BTreeSet::from([key]));
+        Ok((cleaned != registry).then_some(cleaned))
+    }
+
+    /// One commit carrying the Remove and the GroupContextExtensions proposal
+    /// that cleans the registry after it.
+    fn remove_with_cleanup(
+        &mut self,
+        target_index: LeafNodeIndex,
+        cleaned: &Registry,
+    ) -> Result<Vec<u8>, RatchetError> {
+        let binding = self
+            .required_binding()?
+            .ok_or(RatchetError::MissingOwnerBinding)?;
+        let extensions = binding.group_context_extensions(cleaned)?;
+        let bundle = self
+            .group
+            .commit_builder()
+            .propose_removals([target_index])
+            .propose_group_context_extensions(extensions)
+            .map_err(lib_err)?
+            .load_psks(self.identity.provider.storage())
+            .map_err(lib_err)?
+            .build(
+                self.identity.provider.rand(),
+                self.identity.provider.crypto(),
+                &self.identity.signer,
+                |_| true,
+            )
+            .map_err(lib_err)?
+            .stage_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        let commit_out = bundle.commit().clone();
+        if let Err(why) = self.validate_own_pending_commit() {
+            self.group
+                .clear_pending_commit(self.identity.provider.storage())
+                .map_err(lib_err)?;
+            return Err(why);
+        }
         self.group
             .merge_pending_commit(&self.identity.provider)
             .map_err(lib_err)?;
@@ -1662,6 +2007,54 @@ fn require_commit_leaves_valid(
         )?;
     }
     Ok(())
+}
+
+/// An Ed25519 signature key as the registry holds it.
+fn signing_key(bytes: &[u8]) -> Result<SigningKey, RatchetError> {
+    SigningKey::try_from(bytes).map_err(|_| lib_err("leaf signature key is not Ed25519"))
+}
+
+/// Extension types carried by a leaf the commit brings in (design §5.2, V0).
+fn collect_leaf_extension_types(leaf: &LeafNode, out: &mut Vec<u16>) {
+    for extension in leaf.extensions().iter() {
+        out.push(u16::from(extension.extension_type()));
+    }
+}
+
+/// A GroupContext extension list as `(type, payload)` pairs — what V1
+/// compares.
+///
+/// An unknown extension hands over its raw payload, because the registry has
+/// to be decoded out of it. A known one hands over its own serialization
+/// instead: V1 only ever compares those byte for byte, and re-encoding the
+/// whole extension is the comparison that cannot drift from what openmls put
+/// in the GroupContext.
+fn extension_pairs(
+    extensions: &Extensions<GroupContext>,
+) -> Result<Vec<(u16, Vec<u8>)>, RatchetError> {
+    extensions
+        .iter()
+        .map(|extension| {
+            let kind = u16::from(extension.extension_type());
+            let payload = match extension {
+                Extension::Unknown(_, UnknownExtension(bytes)) => bytes.clone(),
+                other => other.tls_serialize_detached().map_err(codec_err)?,
+            };
+            Ok((kind, payload))
+        })
+        .collect()
+}
+
+/// TASK-122 (VS2): every proposal is an Add, a Remove or a
+/// GroupContextExtensions, and a member sent each one.
+fn proposals_on_allow_list(staged: &StagedCommit) -> bool {
+    staged.queued_proposals().all(|p| {
+        matches!(p.sender(), Sender::Member(_))
+            && matches!(
+                p.proposal(),
+                Proposal::Add(_) | Proposal::Remove(_) | Proposal::GroupContextExtensions(_)
+            )
+    })
 }
 
 fn serialize_out(out: &MlsMessageOut) -> Result<Vec<u8>, RatchetError> {

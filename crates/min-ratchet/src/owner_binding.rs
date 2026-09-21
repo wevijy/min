@@ -14,9 +14,11 @@
 
 use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
 use openmls::prelude::{
-    Capabilities, Credential, Extension, ExtensionType, Extensions, GroupContext, UnknownExtension,
+    Capabilities, Credential, Extension, ExtensionType, Extensions, GroupContext,
+    RequiredCapabilitiesExtension, UnknownExtension,
 };
 
+use crate::role_registry::{Registry, ROLE_REGISTRY_EXTENSION_TYPE};
 use crate::{lib_err, RatchetError};
 
 /// GroupContext extension type carrying [`OwnerBinding`] (RFC 9420 §17.3
@@ -85,14 +87,41 @@ impl OwnerBinding {
             .transpose()
     }
 
-    /// GroupContext extensions of a new owned group.
+    /// GroupContext extensions of an owned group carrying `registry`.
+    ///
+    /// Three entries, and the first one is not decoration: openmls refuses a
+    /// GroupContextExtensions proposal that installs a non-default extension
+    /// type the required capabilities do not name (valn1001,
+    /// `public_group/validation.rs:617-629`), and it refuses it for every
+    /// member whose leaf does not advertise that type. So the registry can
+    /// only be rewritten later if the required capabilities name it now, and
+    /// [`leaf_capabilities`] has to advertise the same types.
+    ///
+    /// `0xFF4E` is deliberately **not** required: C4 takes it out of the
+    /// leaves, and a required capability cannot be dropped without one more
+    /// cutover commit.
     pub(crate) fn group_context_extensions(
         &self,
+        registry: &Registry,
     ) -> Result<Extensions<GroupContext>, RatchetError> {
-        Extensions::single(Extension::Unknown(
-            OWNER_BINDING_EXTENSION_TYPE,
-            UnknownExtension(self.encode().to_vec()),
-        ))
+        Extensions::from_vec(vec![
+            Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
+                &[
+                    ExtensionType::Unknown(OWNER_BINDING_EXTENSION_TYPE),
+                    ExtensionType::Unknown(ROLE_REGISTRY_EXTENSION_TYPE),
+                ],
+                &[],
+                &[],
+            )),
+            Extension::Unknown(
+                OWNER_BINDING_EXTENSION_TYPE,
+                UnknownExtension(self.encode().to_vec()),
+            ),
+            Extension::Unknown(
+                ROLE_REGISTRY_EXTENSION_TYPE,
+                UnknownExtension(registry.encode()),
+            ),
+        ])
         .map_err(lib_err)
     }
 }
@@ -116,14 +145,17 @@ pub(crate) fn require_credential_is_signature_key(
     }
 }
 
-/// Capabilities of every leaf this build creates: both extension types, so
-/// a KeyPackage can join an owned group (valn0502, valn1415) and later carry
-/// a role certificate.
+/// Capabilities of every leaf this build creates: all three extension types,
+/// so a KeyPackage can join an owned group (valn0502, valn1415), carry a role
+/// certificate, and satisfy the required capabilities the registry needs.
+///
+/// `0xFF4E` stays until C4, because the node still places certificates.
 pub(crate) fn leaf_capabilities() -> Capabilities {
     Capabilities::builder()
         .extensions(vec![
             ExtensionType::Unknown(OWNER_BINDING_EXTENSION_TYPE),
             ExtensionType::Unknown(ROLE_CERT_EXTENSION_TYPE),
+            ExtensionType::Unknown(ROLE_REGISTRY_EXTENSION_TYPE),
         ])
         .build()
 }

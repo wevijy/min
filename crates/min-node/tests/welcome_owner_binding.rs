@@ -50,7 +50,13 @@ const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 /// The owner binding grew the Welcome by 64 B and the Commit by 4 B, and the
 /// 2108 B anchor left the wire. The estimate made before the code also said
 /// 2379 B, but from a 4407 B base and 80 B of growth: two 12 B errors cancel.
-const OWNER_BURST_WIRE_B: usize = 2379;
+///
+/// C2 (`plans/group-role-certs-v2.md` §7.1) added 26 B: the GroupContext now
+/// carries the required capabilities and an empty role registry, and every
+/// leaf advertises a third extension type. Measured on this scene — Welcome
+/// 1192 → 1214 B (+22 = 16 B fixed plus 2 B per leaf, n = 3) and Commit
+/// 869 → 873 B (+4) — which is the design's own table to the byte.
+const OWNER_BURST_WIRE_B: usize = 2405;
 
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,

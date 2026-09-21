@@ -1,3 +1,4 @@
+#![allow(clippy::print_stdout)]
 //! `GROUP-WIRE-NO-SIZE-GATE`: групповой трафик **на реальной длине**.
 //!
 //! Все остальные групповые тесты шлют «hello mesh» — короткий текст, который
@@ -385,6 +386,20 @@ fn short_group_text_is_422_bytes_on_the_wire() {
     );
 }
 
+/// Замер 6-членной группы (owner + 5). Прежняя прозаическая отметка здесь —
+/// 1803 / 1143 Б (2026-08-06), до owner binding'а; теперь число пиннится, а
+/// не пересказывается.
+///
+/// C2 (`plans/group-role-certs-v2.md` §7.1) положил в GroupContext
+/// `RequiredCapabilities` и пустой реестр, а в capabilities листа — третий
+/// тип. Замер 2026-09-21: **1915 / 1155 Б**, ровно то, что таблица §7.1 даёт
+/// для v2 при n = 6 (1915 и 1155). Прирост против базы — +28 Б Welcome
+/// (16 Б постоянно плюс 2 Б на лист) и +4 Б Commit; тот же прирост на n = 3
+/// меряет пин `OWNER_BURST_WIRE_B` в `welcome_owner_binding.rs` (+26 Б на
+/// проводе). `0xFF4E` остаётся до C4, и байт на лист он не добавляет.
+const WELCOME_6_B: usize = 1915;
+const COMMIT_6_B: usize = 1155;
+
 /// Инструмент, а не проверка арифметики: пинит ЗАМЕРЕННЫЙ запас Welcome и
 /// Commit до cap'ов поля. Пока запас есть, `GROUP-WIRE-NO-SIZE-GATE` для
 /// meta-трафика — риск больших групп, а не сегодняшнего дня; когда рост
@@ -429,7 +444,13 @@ fn welcome_and_commit_headroom_is_measured() {
             .expect("join");
     }
 
-    // 6-членная группа (owner + 5). Замер 2026-08-06: 1803 / 1143 Б.
+    // 6-членная группа (owner + 5).
+    println!("6-member group: Welcome {welcome_len} B, Commit {commit_len} B");
+    assert_eq!(
+        (welcome_len, commit_len),
+        (WELCOME_6_B, COMMIT_6_B),
+        "the measured sizes moved off the pin"
+    );
     assert!(
         (welcome_len as u64) < min_lxmf::MAX_WELCOME_BYTES,
         "Welcome 6-членной группы {welcome_len} Б достиг cap'а {} — поле начнёт \

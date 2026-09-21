@@ -130,7 +130,6 @@ fn welcome_without_owner_binding_is_rejected() {
 #[test]
 fn binding_survives_epochs_and_removals() {
     let alice = PrivateIdentity::generate();
-    let alice_cred = alice.public().sign_pub_bytes().to_vec();
     let expected = alice_binding(&alice);
     let bob = identity(&PrivateIdentity::generate());
     let carol = identity(&PrivateIdentity::generate());
@@ -155,10 +154,21 @@ fn binding_survives_epochs_and_removals() {
     let (mut c, _) = Session::join_owned_group(carol, &add_c.welcome).expect("carol joins");
 
     // The creator leaves the tree; the binding must not drift to leaf 0's
-    // next occupant (R2).
+    // next occupant (R2). She goes by her own proposal: since C2 the owner's
+    // leaf is nobody else's to remove (design §5.2, V7a), and the scene here
+    // is about the binding outliving the leaf, not about who may pull it.
+    let leave = a
+        .propose_self_leave()
+        .expect("the creator proposes her exit");
+    for member in [&mut b, &mut c] {
+        member
+            .apply_self_leave_proposal(&leave)
+            .expect("member queues the creator's exit");
+    }
     let rm = b
-        .remove_member_by_identity(&alice_cred)
-        .expect("bob removes the creator");
+        .commit_pending_proposals()
+        .expect("bob covers the creator's exit")
+        .expect("the exit produced a commit");
     c.apply_commit(&rm).expect("carol applies removal");
     let add_d = c
         .add_member(&dave.keypackage().expect("kp"))
