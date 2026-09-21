@@ -53,10 +53,19 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   once. The limitation stands for v1, but not for the reason once given here:
   the cost argument has been withdrawn, and the decision is open to revisit.
   Tracked as `GROUP-META-SIZE-CLASS-VISIBLE`.
-- **The live handshake is authenticated classically.** ML-DSA-65 is verified on
-  static material (contact cards, PQ bundles) but is not on the automatic Link
-  path. Post-quantum resistance for 1:1 comes from PQXDH → MLS and the offline
-  envelope, not from the Link layer. Tracked as `PKT-F4`.
+- **Link handshakes are classical unless upgraded.** Every Link starts with the
+  classical handshake (X25519, a proof signed with Ed25519). A Link this node
+  opens to one of its propagation-node peers is then upgraded in place before
+  it carries anything: a hybrid X25519 + ML-KEM-1024 exchange replaces the Link
+  key, and both sides sign the transcript with Ed25519 and ML-DSA-65 keys bound
+  to their addresses. The upgrade is fail-closed — the body waiting for that
+  peer is held until the upgrade completes and dropped if it does not. On every
+  other Link the Link layer is still classical: an attacker able to break
+  X25519 and Ed25519 can read and inject that Link's traffic. Two kinds of
+  content do not depend on the Link layer at all: one-to-one message bodies,
+  which travel inside PQXDH → MLS, and version-3 store-and-forward envelopes,
+  which are sealed to the recipient with a hybrid KEM. This bullet makes no
+  claim about any other traffic. Tracked as `PKT-F4`.
 - **Metadata at rest is plaintext** in parts of the local database; this is an
   accepted trade-off recorded in the threat model.
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
