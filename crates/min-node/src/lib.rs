@@ -29,6 +29,7 @@ pub mod node;
 pub mod nonce_cache;
 pub mod pathfinder;
 pub mod peer_channel;
+pub mod peer_sync;
 pub mod pn_announce;
 pub mod power;
 pub mod pq_bundle_session;

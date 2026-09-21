@@ -132,6 +132,7 @@ pub struct PropPeer {
     last_heard_ms: Option<u64>,
     consecutive_failures: u32,
     next_attempt_ms: u64,
+    serving: bool,
 }
 
 impl PropPeer {
@@ -146,6 +147,11 @@ impl PropPeer {
             last_heard_ms: None,
             consecutive_failures: 0,
             next_attempt_ms: 0,
+            // Пока визитка не пришла, пир считается работающим: иначе узел,
+            // поднятый раньше соседа, не пошёл бы к нему никогда, а «не
+            // объявлял себя выключенным» и «объявил себя выключенным» —
+            // разные вещи.
+            serving: true,
         }
     }
 
@@ -197,6 +203,54 @@ impl PropPeer {
         self.alive = false;
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         self.next_attempt_ms = now_ms.saturating_add(backoff_ms(self.consecutive_failures));
+    }
+
+    /// `PROP-PEER-SYNC-DRIVER`: пир ответил `Throttled` — «слишком частишь».
+    ///
+    /// Третий переход, меняющий [`Self::next_attempt_ms`], и он намеренно НЕ
+    /// трогает [`Self::consecutive_failures`]: пир ответил, то есть достижим,
+    /// и счётчик недостижимости здесь соврал бы. Пауза — паритет
+    /// `PN_STAMP_THROTTLE` (`LXMRouter.py:60`, реакция `LXMPeer.py:417-421`),
+    /// и она не про этот конверт, а про этот момент.
+    pub fn record_throttled(&mut self, now_ms: u64, pause_ms: u64) {
+        self.alive = true;
+        self.last_heard_ms = Some(now_ms);
+        self.consecutive_failures = 0;
+        self.next_attempt_ms = now_ms.saturating_add(pause_ms);
+    }
+
+    /// Шаг 9 плана: пришла визитка пира (announce его `lxmf.propagation`).
+    ///
+    /// Две половины, и обе из паритета с эталоном
+    /// (`LXMRouter.py:1904-1918` через `Handlers.py:68-77`):
+    ///
+    /// 1. **Backoff обнуляется.** Пир слышен в эфире, значит разводить попытки
+    ///    больше незачем: сосед, вернувшийся через минуту, иначе ждал бы
+    ///    своего часа ([`PEER_SYNC_BACKOFF_MAX_MS`]).
+    /// 2. **Флаг работы запоминается** ([`Self::is_serving`]): визитка с
+    ///    `enabled = false` значит «почту сейчас не принимаю», и ходить к
+    ///    такому пиру нечего. Из таблицы он при этом не выбывает — список
+    ///    правит оператор, а не эфир (см. шапку модуля).
+    ///
+    /// [`Self::alive`] здесь НЕ ставится: визитка доказывает, что пир говорит,
+    /// а не что наш Link к нему поднимается, — а `alive` отвечает именно за
+    /// последнюю попытку.
+    ///
+    /// Цена штампа из визитки (`pn_announce::PnAnnounce::stamp_cost`)
+    /// намеренно не хранится: A пересылает чужой конверт как есть и штамп
+    /// пира не пересчитывает (решение F2 — платит автор конверта, проверяет
+    /// приёмник по своей цене). Поле, которое никто не читает, было бы
+    /// надгробием.
+    pub fn note_card(&mut self, now_ms: u64, enabled: bool) {
+        self.serving = enabled;
+        self.consecutive_failures = 0;
+        self.next_attempt_ms = now_ms;
+    }
+
+    /// Объявил ли пир последней визиткой, что принимает почту. `true` у пира,
+    /// чьей визитки мы ещё не слышали (см. [`Self::new`]).
+    pub fn is_serving(&self) -> bool {
+        self.serving
     }
 
     /// Сколько пир молчит к моменту `now_ms`.
@@ -357,6 +411,67 @@ mod tests {
             ],
             "рост линейный и с шагом эталона — три перехода реально исполнены"
         );
+    }
+
+    /// Шаг 9: визитка пира снимает backoff, а не ждёт своего часа. Рука
+    /// утверждает, что переход ИСПОЛНЕН: пир загнан в потолок (час), и после
+    /// визитки идти к нему можно прямо сейчас.
+    #[test]
+    fn a_card_clears_the_backoff_of_a_peer_that_was_in_the_hour_long_wait() {
+        let mut p = PropPeer::new(A);
+        for step in 1..=10u64 {
+            p.record_unreachable(step * 1_000);
+        }
+        let now = 10_000;
+        assert_eq!(
+            p.next_attempt_ms() - now,
+            PEER_SYNC_BACKOFF_MAX_MS,
+            "сцена: пир сидит в максимальном интервале"
+        );
+        assert!(!p.is_due(now));
+
+        p.note_card(now, true);
+        assert!(p.is_due(now), "визитка вернула пира в очередь немедленно");
+        assert_eq!(p.consecutive_failures(), 0);
+        assert!(p.is_serving());
+        assert!(
+            !p.is_alive(),
+            "визитка — это «пир говорит», а не «наш Link поднялся»"
+        );
+    }
+
+    /// Визитка с `enabled = false` не удаляет пира — она его пропускает.
+    /// Различитель: запись на месте, а флаг работы снят.
+    #[test]
+    fn a_card_that_says_not_serving_skips_the_peer_without_removing_it() {
+        let mut table = PeerTable::from_config(&[A, B], None);
+        assert_eq!(table.len(), 2);
+        table
+            .get_mut(&A)
+            .expect("пир A в таблице")
+            .note_card(5_000, false);
+        assert!(!table.get_mut(&A).expect("A на месте").is_serving());
+        assert!(
+            table.get_mut(&B).expect("B на месте").is_serving(),
+            "контроль: соседа визитка A не трогает"
+        );
+        assert_eq!(table.len(), 2, "из списка оператора пир не выбывает");
+    }
+
+    /// `Throttled` — это пауза, а не отказ: срок следующей попытки уезжает на
+    /// названную паузу, а счётчик недостижимости остаётся нулём, потому что
+    /// пир ОТВЕТИЛ.
+    #[test]
+    fn a_throttled_peer_waits_without_being_called_unreachable() {
+        let mut p = PropPeer::new(A);
+        p.record_unreachable(1_000);
+        assert_eq!(p.consecutive_failures(), 1, "сцена: один отказ уже был");
+
+        p.record_throttled(2_000, crate::peer_sync::PEER_SYNC_THROTTLE_PAUSE_MS);
+        assert_eq!(p.consecutive_failures(), 0);
+        assert!(p.is_alive(), "ответивший пир достижим");
+        assert!(!p.is_due(2_000 + crate::peer_sync::PEER_SYNC_THROTTLE_PAUSE_MS - 1));
+        assert!(p.is_due(2_000 + crate::peer_sync::PEER_SYNC_THROTTLE_PAUSE_MS));
     }
 
     #[test]

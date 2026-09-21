@@ -3439,6 +3439,9 @@ mod role_change_fanout_retry_tests {
             node_path_requested: false,
             link_pq: Default::default(),
             peer_channels: Default::default(),
+            peer_table: Default::default(),
+            peer_rounds: Default::default(),
+            peer_origins: Default::default(),
         };
 
         handle_command(

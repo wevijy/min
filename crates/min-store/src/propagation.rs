@@ -384,6 +384,37 @@ impl Store {
         }
     }
 
+    /// `PROP-PEER-SYNC-DRIVER`: the whole envelope by its `transient_id`, for
+    /// the push to a peer (decision F9 of `plans/prop-peer-sync.md`).
+    ///
+    /// No recipient argument, unlike [`Self::propagation_get_for_dest`], and
+    /// that is deliberate rather than an oversight: there the id is named by a
+    /// client over the wire, so the row has to be proved to be that client's;
+    /// here the id comes from this node's own page of its own queue
+    /// ([`Self::propagation_page_after`]) and there is no claimant to check.
+    /// Nothing on the wire reaches this method.
+    ///
+    /// `Ok(None)` — the row went away between the page and the send (delivered
+    /// and deleted by proof, evicted, or expired). The caller clears that row
+    /// for the peer instead of sending it.
+    pub fn propagation_body(&self, transient_id: &[u8]) -> Result<Option<Vec<u8>>> {
+        let stored: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT payload FROM propagation_queue WHERE transient_id = ?1",
+                [transient_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match stored {
+            None => Ok(None),
+            Some(blob) => {
+                let (plain, _was_legacy) = self.open_propagation_payload(&blob)?;
+                Ok(Some(plain))
+            }
+        }
+    }
+
     /// Удалить запись по `transient_id` (ack после подтверждённой доставки
     /// получателем — Explore D `have_transient_ids`). Возвращает `true`, если
     /// строка реально удалена.
@@ -1516,5 +1547,42 @@ mod tests {
         );
         drop(s);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// `PROP-PEER-SYNC-DRIVER`: the page gives ids, and the push needs the
+    /// bytes those ids name — the same bytes that were stored, whatever the
+    /// payload is sealed with at rest.
+    #[test]
+    fn a_body_comes_back_by_id_alone_and_vanishes_with_its_row() {
+        let s = Store::open_in_memory().unwrap();
+        let envelope = b"\xc0 an opaque envelope, byte for byte";
+        s.propagation_store(&tid16(1), D1, envelope, 1000, None)
+            .unwrap();
+        s.propagation_store(&tid16(2), D2, b"another", 1001, None)
+            .unwrap();
+
+        assert_eq!(
+            s.propagation_body(&tid16(1)).unwrap().as_deref(),
+            Some(&envelope[..]),
+            "the body of a queued row comes back whole"
+        );
+        assert_eq!(
+            s.propagation_body(&tid16(2)).unwrap().as_deref(),
+            Some(&b"another"[..]),
+            "control: the other row answers too, so the miss below is the row \
+             and not the method"
+        );
+        assert_eq!(
+            s.propagation_body(&tid16(9)).unwrap(),
+            None,
+            "an id that was never queued has no body"
+        );
+
+        assert!(s.propagation_delete(&tid16(1), 2000).unwrap());
+        assert_eq!(
+            s.propagation_body(&tid16(1)).unwrap(),
+            None,
+            "a row deleted between the page and the send has no body to push"
+        );
     }
 }

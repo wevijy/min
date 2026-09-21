@@ -320,6 +320,27 @@ impl EventSink {
         field.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// `PROP-PEER-SYNC-DRIVER`: одно решение драйвера синка с пиром.
+    ///
+    /// Один метод на все имена (тот же приём, что у
+    /// [`Self::note_propagation_ingest`]): новая ветка драйвера обязана
+    /// получить решение «каким счётчиком она видна», и спросит о нём
+    /// компилятор, а не ревьюер.
+    pub(crate) fn note_peer_sync(&self, counter: crate::peer_sync::PeerSyncCounter) {
+        use crate::peer_sync::PeerSyncCounter as C;
+        let m = &self.metrics;
+        let field = match counter {
+            C::Started => &m.prop_peer_sync_started,
+            C::NoPath => &m.prop_peer_no_path,
+            C::LinkFailed => &m.prop_peer_link_failed,
+            C::BodySent => &m.prop_peer_bodies_sent,
+            C::BodyAccepted => &m.prop_peer_bodies_accepted,
+            C::BodyRefused => &m.prop_peer_bodies_refused,
+            C::Throttled => &m.prop_peer_throttled,
+        };
+        field.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn note_pq_bundle_pull_bound(&self) {
         self.metrics
             .pq_bundle_pull_bound

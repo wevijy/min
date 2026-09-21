@@ -338,6 +338,20 @@ pub(super) async fn on_announce<T: Transport>(
         // работает по общей ссылке на тот же `outcome.app_data`, второго
         // разбора announce не требуется).
         if let Some(pn) = crate::pn_announce::decode(&outcome.app_data) {
+            // `PROP-PEER-SYNC-DRIVER`, step 9: the card of a peer is the only
+            // thing that tells this node the peer is there — decision F1(б)
+            // forbids asking the network for a route to it. So the card
+            // clears the backoff (parity `LXMRouter.py:1904-1918`) and
+            // carries the flag that says whether the peer is taking mail at
+            // all. The list itself is the operator's and does not change here.
+            if let Some(peer) = state.peer_table.get_mut(&outcome.destination_hash) {
+                peer.note_card(clock.unix_ms_i64().max(0) as u64, pn.enabled);
+                tracing::debug!(
+                    peer = %hex::encode(outcome.destination_hash),
+                    serving = pn.enabled,
+                    "PROP-PEER-SYNC: peer card — backoff cleared"
+                );
+            }
             emit(
                 events_tx,
                 NodeEvent::PropagationNodeAnnounced {

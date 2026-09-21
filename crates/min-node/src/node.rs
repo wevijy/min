@@ -53,6 +53,7 @@ mod command;
 mod event_sink;
 mod metrics;
 mod peer_channel;
+mod peer_sync;
 #[cfg(test)]
 mod pn_card_guard;
 mod pq_upgrade;
@@ -3510,7 +3511,15 @@ struct NodeLoopState {
     nonce_tracker: crate::nonce_cache::NonceTracker,
     tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
     bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
-    bundle_served: std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], u8)>,
+    /// ANNOUNCE-A3b: «этот бандл на этом Link'е уже отдан».
+    ///
+    /// Ключ — тройка `(Link, ЗАПРОШЕННЫЙ АДРЕС, часть)`, и адрес в нём
+    /// появился хвостом `PROP-PEER-KEY-FROM-BUNDLE`: у одной личности два
+    /// адреса (доставки и хранилища), за оба отвечает один и тот же узел, и
+    /// пара `(Link, часть)` молча глотала второй запрос части А за другой
+    /// адрес — спрашивающий не получал ничего и ждал таймаута.
+    bundle_served:
+        std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], [u8; ADDRESS_LEN], u8)>,
     awaiting_sender_bundle: crate::held_inbound::HeldInbound,
     held_driven_at: tokio::time::Instant,
     blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
@@ -3535,6 +3544,17 @@ struct NodeLoopState {
     /// `PROP-PEER-PQ-CHANNEL`: the boundary to the peers — which peer has a
     /// session, and what is held for one that has not.
     peer_channels: crate::peer_channel::PeerChannels,
+    /// `PROP-PEER-SYNC-ABSENT` layer 2: the neighbours the operator allowed
+    /// this node to sync with. Built once at start from the config, and from
+    /// `PROP-PEER-SYNC-DRIVER` on it lives here rather than in a local — the
+    /// tick, the card arm and side B's admission all read it.
+    peer_table: crate::prop_peer::PeerTable,
+    /// `PROP-PEER-SYNC-DRIVER`: side A's rounds — a page per peer and where
+    /// it stands.
+    peer_rounds: crate::peer_sync::PeerRounds,
+    /// `PROP-PEER-SYNC-DRIVER` (decision F4(б)): which peer an envelope came
+    /// from, in memory only, so it is not offered back to it.
+    peer_origins: crate::peer_sync::PeerOrigins,
 }
 
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
@@ -3675,16 +3695,28 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let propagation_throttle =
         crate::propagation::PropagationThrottle::from_config(&config.propagation);
 
-    // `PROP-PEER-SYNC-ABSENT` слой 2 остаток: сводим конфигурированный список
-    // соседей с собственным propagation-адресом узла один раз на старте (тот
-    // же паттерн, что и `propagation_gate`/`propagation_throttle` выше).
-    // Слой 3 (сам синк между propagation-нодами) не начат — `peer_table`
-    // сегодня не читается дальше лога; это осознанная отсрочка потребителя
-    // (см. CONTINUITY.md), а не забытое подключение.
-    let peer_table = crate::prop_peer::PeerTable::from_config(
-        &config.propagation.peer_hashes(),
-        my_propagation_dest.as_ref().map(|d| &d.hash),
-    );
+    // `PROP-PEER-SYNC-ABSENT` слой 2: сводим конфигурированный список соседей
+    // с собственным propagation-адресом узла один раз на старте (тот же
+    // паттерн, что и `propagation_gate`/`propagation_throttle` выше).
+    //
+    // `PROP-PEER-SYNC-DRIVER`: таблица строится ТОЛЬКО у propagation-ноды.
+    // Узел с `propagation.enabled = false` хранилища не держит, и синкать ему
+    // нечего; список при этом не проглатывается молча — непустой он уходит в
+    // warn, иначе опечатка в конфиге читалась бы как «пиринг работает».
+    let peer_table = if config.propagation.enabled {
+        crate::prop_peer::PeerTable::from_config(
+            &config.propagation.peer_hashes(),
+            my_propagation_dest.as_ref().map(|d| &d.hash),
+        )
+    } else {
+        if !config.propagation.peers.is_empty() {
+            warn!(
+                configured = config.propagation.peers.len(),
+                "propagation.peers задан, но propagation.enabled = false — синка с пирами не будет"
+            );
+        }
+        crate::prop_peer::PeerTable::default()
+    };
     tracing::info!(
         peer_count = peer_table.len(),
         "propagation: peer table loaded"
@@ -3725,6 +3757,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let mut held_announce_tick =
         tokio::time::interval(crate::announce_hold::HELD_ANNOUNCE_POLL_INTERVAL);
     held_announce_tick.tick().await;
+    // `PROP-PEER-SYNC-DRIVER` (decision F3(в)): the peer tick carries a random
+    // shift, so it is a moving deadline rather than an `Interval`. The draw is
+    // the node's own generator and is not seeded — bit-identical runs are
+    // impossible anyway (the crypto layer takes `OsRng`), and a predictable
+    // tick is what an observer correlates against the uploads it sees.
+    let mut peer_sync_at = tokio::time::Instant::now()
+        + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll()));
     let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
     ephemeral_tick.tick().await; // skip immediate (startup-sweep ниже)
 
@@ -4026,8 +4065,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // запрос (тот же урок, что SIM-FIND-4 про дубли LR/BUNDLE_REQUEST).
     // Живёт ровно столько же, сколько сам Link — чистится там же, где
     // `resource_links`.
-    let bundle_served: std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], u8)> =
-        std::collections::HashSet::new();
+    let bundle_served: std::collections::HashSet<(
+        [u8; min_packet::LINK_ID_LEN],
+        [u8; ADDRESS_LEN],
+        u8,
+    )> = std::collections::HashSet::new();
     // A-S4c2: secure sessions (PQXDH→MLS) registry + outgoing-Link pre-state.
     let mut ratchet_registry = RatchetRegistry::new(my_lxmf_dest.hash);
     ratchet_registry.set_clock(clock);
@@ -4173,6 +4215,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             &config.link_pq,
         )),
         peer_channels: Default::default(),
+        peer_table,
+        peer_rounds: Default::default(),
+        peer_origins: Default::default(),
     };
 
     drain_awaiting_transport_at_startup(
@@ -4346,6 +4391,23 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             on_proof_gc(clock, &config, &mut state);
         }
 
+        // `PROP-PEER-SYNC-DRIVER`: side A's own driver. The guard keeps a node
+        // without peers asleep — it has nobody to sync with, and an arm that
+        // fires anyway would cost a wake-up per interval on a phone.
+        _ = tokio::time::sleep_until(peer_sync_at), if !state.peer_table.is_empty() => {
+            peer_sync_at = tokio::time::Instant::now()
+                + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll()));
+            peer_sync::on_peer_sync_tick(
+                clock,
+                &my_lxmf_dest,
+                &my_propagation_dest,
+                &transport,
+                &events_tx,
+                &mut state,
+            )
+            .await;
+        }
+
         _ = held_announce_tick.tick() => {
             recv_announce::on_held_announce_release(
                 clock, &config, delivery_policy, &me, &my_lxmf_dest, &transport, &events_tx,
@@ -4509,7 +4571,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         &config,
                                         &me,
                                         &my_propagation_dest,
-                                        &peer_table,
                                         &legacy_offline_dk,
                                         &own_prekeys,
                                         &propagation_gate,
@@ -4529,7 +4590,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                                         &my_propagation_dest,
                                         &mut own_prekeys,
                                         &propagation_gate,
-                                        &peer_table,
                                         &transport,
                                         &events_tx,
                                         &mut state,
@@ -4715,7 +4775,11 @@ fn forget_link_satellites(
     link_id: &[u8; min_packet::LINK_ID_LEN],
     resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
     resource_budget: &mut crate::resource_budget::GlobalRxBudget,
-    bundle_served: &mut std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], u8)>,
+    bundle_served: &mut std::collections::HashSet<(
+        [u8; min_packet::LINK_ID_LEN],
+        [u8; ADDRESS_LEN],
+        u8,
+    )>,
     sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
     tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
     ratchet_registry: &mut RatchetRegistry,
@@ -4724,7 +4788,7 @@ fn forget_link_satellites(
     events_tx: &Option<EventSink>,
     reason: &str,
 ) {
-    bundle_served.retain(|(l, _)| l != link_id);
+    bundle_served.retain(|(l, _, _)| l != link_id);
     // `LINK-PQ-UPGRADE` §5.3 item 6: the stage crypto of an upgrade lives in
     // the engine's map, a satellite like the others. A Link that dies
     // mid-upgrade fails it; after the switch only M4 resends were left.
@@ -9292,6 +9356,13 @@ async fn handle_send_edit_or_delete<T: Transport>(
 /// R4b-integ: 4 случайных байта для `prefix_random`/`resource_random`
 /// (`ResourceSender::new` — `RANDOM_HASH=4`/`MAPHASH=4`). Collision →
 /// caller перегенерирует (retry≤2, advisor R4a-инвариант).
+/// One draw for the peer tick's random shift (`PROP-PEER-SYNC-DRIVER`, F3(в)).
+/// The node's generator, unseeded, over the whole span the interval may slide.
+fn peer_sync_roll() -> u64 {
+    use rand::Rng;
+    rand::thread_rng().gen_range(0..=2 * crate::peer_sync::PEER_SYNC_TICK_JITTER_MS)
+}
+
 fn random4() -> [u8; 4] {
     use rand::RngCore;
     let mut r = [0u8; 4];

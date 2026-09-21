@@ -14,7 +14,6 @@ pub(super) async fn on_resource_data<T: Transport>(
     config: &Config,
     me: &Arc<PrivateIdentity>,
     my_propagation_dest: &Option<Destination>,
-    peer_table: &crate::prop_peer::PeerTable,
     legacy_offline_dk: &min_ratchet::pqxdh::OfflineDecapKey,
     own_prekeys: &min_ratchet::prekey_rotation::OfflinePrekeyStore,
     propagation_gate: &crate::propagation::PropagationGate,
@@ -129,7 +128,6 @@ pub(super) async fn on_resource_data<T: Transport>(
         clock,
         me,
         my_propagation_dest,
-        peer_table,
         transport,
         events_tx,
         state,
@@ -602,6 +600,15 @@ pub(super) async fn on_resource_data<T: Transport>(
                 if let Some(sink) = events_tx.as_ref() {
                     sink.note_propagation_ingest(ingest);
                 }
+                // `PROP-PEER-SYNC-DRIVER` (decision F4(б)): remember which
+                // peer handed us this envelope, so our own driver does not
+                // offer it straight back. In memory only — the queue row
+                // keeps no trace of where it came from. Only this entry
+                // matters: a peer pushes bodies as Resources, the way a
+                // client uploads them (F9).
+                if ingest.accepted() {
+                    super::peer_sync::note_peer_origin(&link_id, &raw, state);
+                }
                 // `PROP-NO-ADMISSION-NO-THROTTLE`: отказ
                 // кормит счётчик троттла (по доказанной
                 // личности; аноним — no-op).
@@ -1045,6 +1052,14 @@ pub(super) async fn on_resource_data<T: Transport>(
             Err(e) => warn!(error = %e,
                                                 tid = %hex::encode(&tid),
                                                 "P2-A.2: propagation_delete after proof failed"),
+        }
+        // `PROP-PEER-SYNC-DRIVER` (F4): the row has left the queue for good,
+        // so the memory of which peer handed it over goes with it. The origin
+        // exists to keep the row from being offered back; with no row there
+        // is nothing to offer, and keeping the pair would be a trace with no
+        // purpose.
+        if let Ok(tid) = <[u8; crate::propagation_sync::TRANSIENT_ID_LEN]>::try_from(&tid[..]) {
+            state.peer_origins.forget(&tid);
         }
         // `PKT-F10d` G1: контекст сносим, только
         // если на Link'е ничего не осталось.

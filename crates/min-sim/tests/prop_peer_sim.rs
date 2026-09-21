@@ -234,6 +234,188 @@ fn transit_card_needs_the_relay() {
     );
 }
 
+/// Counters of one node, or of the whole scene when summed.
+fn per_node(
+    out: &min_sim::runner::RunOnce,
+    f: impl Fn(&min_node::MetricsSnapshot) -> u64,
+) -> Vec<u64> {
+    out.summary.node_metrics.iter().map(f).collect()
+}
+
+fn run(loaded: &LoadedScenario, trace: TraceLevel) -> min_sim::runner::RunOnce {
+    paused_runtime()
+        .block_on(run_once(RunOnceArgs { loaded, trace }))
+        .expect("run")
+}
+
+/// `PROP-PEER-SYNC-DRIVER`: the positive reading of the acceptance scene. The
+/// envelope crosses A→B over the peer hop and reaches R, and the counters say
+/// which step did it — one round, one body, one `Accepted`.
+///
+/// The counterfactual of this arm is the permanent `peering = "off"` gate
+/// below: same scene, no peers, nothing delivered.
+#[test]
+fn the_peer_hop_carries_the_envelope_to_the_other_nodes_client() {
+    let loaded = load(SYNC, &[]);
+    let out = run(&loaded, TraceLevel::Off);
+    let e2e = out.summary.e2e.as_ref().expect("workload set ⇒ e2e report");
+    let stored = per_node(&out, |m| m.prop_ingest_stored);
+    let sent = per_node(&out, |m| m.prop_peer_bodies_sent);
+    let accepted = per_node(&out, |m| m.prop_peer_bodies_accepted);
+    let no_path = per_node(&out, |m| m.prop_peer_no_path);
+
+    assert_eq!(
+        (e2e.sent, e2e.delivered),
+        (1, 1),
+        "the one envelope reached R across the peer hop: stored {stored:?}"
+    );
+    assert_eq!(
+        stored[SYNC_CAST.node_a as usize], 1,
+        "A stored the upload from S: {stored:?}"
+    );
+    assert_eq!(
+        stored[SYNC_CAST.node_b as usize], 1,
+        "B stored the body A pushed — the peer hop itself: {stored:?}"
+    );
+    assert_eq!(
+        (
+            sent[SYNC_CAST.node_a as usize],
+            accepted[SYNC_CAST.node_a as usize]
+        ),
+        (1, 1),
+        "execution proof: A sent exactly one body and read exactly one \
+         verdict for it: sent {sent:?}, accepted {accepted:?}"
+    );
+    assert_eq!(
+        no_path.iter().sum::<u64>(),
+        0,
+        "the cards of adjacent peers arrive, so no round stopped for want of \
+         a route: {no_path:?}"
+    );
+    // The peer hop is one-way in this scene: B begins no round and sends
+    // nothing back, so the delivery above cost exactly one Link.
+    //
+    // This is **not** a reading of decision F4(б), although it was written as
+    // one. The counterfactual that makes `PeerOrigins::is_from` answer `false`
+    // leaves this arm green and reddens five arms in `peer_sync::tests`
+    // (`target/gate-logs/cf-cf3-origins-off.log`): with `started = 0` B never
+    // had a page after its cursor at all, so its copy had left the queue (R is
+    // B's client) before B's next tick. The F4 skip is measured at unit level;
+    // what this line measures is the absence of a second Link.
+    let started = per_node(&out, |m| m.prop_peer_sync_started);
+    assert_eq!(
+        (
+            sent[SYNC_CAST.node_b as usize],
+            started[SYNC_CAST.node_b as usize]
+        ),
+        (0, 0),
+        "B paid a round back over the peer hop: sent {sent:?}, rounds \
+         {started:?}"
+    );
+}
+
+/// `plans/prop-peer-sync.md` §3.4, read through the push of F9 instead of the
+/// offer it was written for: the echo C→B, which appears when the edge comes
+/// up at 200 s, must be **answered** by B and must not come back into its
+/// queue.
+///
+/// Execution proof that the echo path ran at all: `prop_ingest_duplicate`.
+/// Without it a scene where C never reached B would read exactly the same.
+#[test]
+fn an_echo_offered_after_the_edge_comes_up_does_not_re_enter_the_queue() {
+    let loaded = load(ECHO, &[]);
+    let out = run(&loaded, TraceLevel::Off);
+    let e2e = out.summary.e2e.as_ref().expect("workload set ⇒ e2e report");
+    let stored = per_node(&out, |m| m.prop_ingest_stored);
+    let duplicate = per_node(&out, |m| m.prop_ingest_duplicate);
+
+    assert_eq!(e2e.delivered, 1, "R got the envelope once: {stored:?}");
+    assert_eq!(
+        stored.iter().sum::<u64>(),
+        3,
+        "three stores and no more — A from S, B and C from A. A fourth is the \
+         echo landing back in a queue: {stored:?}"
+    );
+    assert!(
+        duplicate.iter().sum::<u64>() >= 1,
+        "execution proof: the echo reached a node that already knew the \
+         envelope. Zero here means the edge at 200 s carried nothing, and the \
+         line above proves nothing: {duplicate:?}"
+    );
+}
+
+/// **Decision F1(б):** the route to a peer comes from its card or not at all.
+/// With T no longer relaying, B's card never reaches A — and A, which has mail
+/// for B, must count the peer as unreachable instead of asking the network
+/// where it is.
+///
+/// The live control is the same scene with peering off: A's own path requests
+/// are counted in both arms, and the arm that has a peer must not send one
+/// more than the arm that has none.
+#[test]
+fn a_peer_without_a_card_is_counted_and_never_searched_for() {
+    let node_a = TRANSIT_CAST.node_a;
+    let mut silent = load(TRANSIT, &[]);
+    silent.relays.clear();
+    let out = run(&silent, TraceLevel::Packets);
+
+    let no_path = per_node(&out, |m| m.prop_peer_no_path);
+    let sent = per_node(&out, |m| m.prop_peer_bodies_sent);
+    let started = per_node(&out, |m| m.prop_peer_sync_started);
+    assert!(
+        started[node_a as usize] >= 1 && no_path[node_a as usize] >= 1,
+        "execution proof: A had mail for its peer and reached the decision — \
+         started {started:?}, no_path {no_path:?}"
+    );
+    assert_eq!(
+        sent[node_a as usize], 0,
+        "with no card there is no session, so no body can have gone: {sent:?}"
+    );
+    // The two write-offs are counted apart on purpose: a peer nobody has a key
+    // for costs no packet (`NoPath`), a Link that stood up and fell does
+    // (`LinkFailed`). Read together they would hide which of the two happened.
+    let link_failed = per_node(&out, |m| m.prop_peer_link_failed);
+    assert_eq!(
+        link_failed[node_a as usize], 0,
+        "the round was written off as a failed Link, not as a peer without a \
+         route: {link_failed:?}"
+    );
+
+    let mut without_peers = load(TRANSIT, &[("propagation.peering", "off")]);
+    without_peers.relays.clear();
+    let control = run(&without_peers, TraceLevel::Packets);
+    assert_eq!(
+        path_requests_from(&control, node_a),
+        0,
+        "control: with no peers at all A asks for no route in this scene, so \
+         the count below is about the peer and nothing else"
+    );
+    assert_eq!(
+        path_requests_from(&out, node_a),
+        0,
+        "A broadcast a path request while looking for its peer: F1(б) says the \
+         route comes from the card, and a request tells every neighbour which \
+         propagation node this one is peered with (risk R1)"
+    );
+}
+
+/// How many `PathRequest` packets `node` put on the air in this run.
+fn path_requests_from(out: &min_sim::runner::RunOnce, node: u32) -> usize {
+    out.trace
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.event,
+                min_sim::trace::TraceEvent::Pkt {
+                    from,
+                    class: min_sim::trace::PktClass::PathRequest,
+                    ..
+                } if from == node
+            )
+        })
+        .count()
+}
+
 /// The permanent counterfactual of all three scenes: with `peering = "off"`
 /// the envelope reaches A and stops there. `sent = 1` and A's
 /// `prop_ingest_stored = 1` prove the send and the upload ran, so the zero

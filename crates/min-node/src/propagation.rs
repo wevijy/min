@@ -699,6 +699,20 @@ const _: () = assert!(
     "the seen table must outlive two queue lifetimes (plans/prop-peer-sync.md R6)"
 );
 
+/// `transient_id` конверта — первые 16 байт `SHA-256` его байт
+/// (`plans/prop-peer-sync.md` §1).
+///
+/// Функция ОДНИХ БАЙТ, и на этом стоит весь слой 3: на каждой ноде цепочки
+/// один и тот же конверт получает один и тот же id без всякого согласования,
+/// поэтому дедуп очереди и seen-таблица узнают эхо, пришедшее кружным путём.
+pub fn transient_id_of(envelope_bytes: &[u8]) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(envelope_bytes);
+    let mut tid = [0u8; 16];
+    tid.copy_from_slice(&hash[..16]);
+    tid
+}
+
 /// C-S2 SEC-3: сохранить propagation envelope в очередь opaque (без decrypt'а).
 /// `tid` детерминирован = первые 16B SHA-256(envelope) → дубликаты
 /// (captured-replay) дедупятся на propagation-уровне.
@@ -722,7 +736,6 @@ pub fn ingest_propagation_envelope(
     work: &mut StampWorkBudget,
 ) -> IngestOutcome {
     use min_crypto::propagation::parse_envelope_outer;
-    use sha2::{Digest, Sha256};
 
     let outer = match parse_envelope_outer(envelope_bytes) {
         Ok(o) => o,
@@ -750,9 +763,7 @@ pub fn ingest_propagation_envelope(
     // 90 байтах). Порядок ничего не пропускает: в очереди лежит только то,
     // что уже прошло оплату, поэтому «дубль» здесь не может оказаться
     // неоплаченным конвертом, а неоплаченный — дублем.
-    let hash = Sha256::digest(envelope_bytes);
-    let mut tid = [0u8; 16];
-    tid.copy_from_slice(&hash[..16]);
+    let tid = transient_id_of(envelope_bytes);
     match store.propagation_contains(&tid) {
         Ok(true) => return IngestOutcome::Duplicate,
         Ok(false) => {}

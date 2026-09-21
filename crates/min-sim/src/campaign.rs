@@ -464,6 +464,32 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         "node.prop_ingest_refused_admission",
         sum(|s| s.prop_ingest_refused_admission),
     );
+    // `PROP-PEER-SYNC-DRIVER`: решения драйвера синка на стороне A. В сценах
+    // `prop_peer_*` толкает только A (у B и C очередь пуста до первого тела),
+    // поэтому сумма по узлам читается как «сколько сделала A» — до тех пор,
+    // пока сцена такова. Разбор одного прогона — `node_metrics[i]`.
+    put(
+        "node.prop_peer_sync_started",
+        sum(|s| s.prop_peer_sync_started),
+    );
+    put("node.prop_peer_no_path", sum(|s| s.prop_peer_no_path));
+    put(
+        "node.prop_peer_link_failed",
+        sum(|s| s.prop_peer_link_failed),
+    );
+    put(
+        "node.prop_peer_bodies_sent",
+        sum(|s| s.prop_peer_bodies_sent),
+    );
+    put(
+        "node.prop_peer_bodies_accepted",
+        sum(|s| s.prop_peer_bodies_accepted),
+    );
+    put(
+        "node.prop_peer_bodies_refused",
+        sum(|s| s.prop_peer_bodies_refused),
+    );
+    put("node.prop_peer_throttled", sum(|s| s.prop_peer_throttled));
 
     // Средняя степень узла: для геометрических сценариев это и есть
     // плотность толпы — без неё точки развёртки по площади нечитаемы.

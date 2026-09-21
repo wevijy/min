@@ -435,6 +435,36 @@ pub struct Metrics {
     /// загружающего. Отдельно от [`Self::prop_ingest_refused_stamp`]: «не
     /// заплатил» лечится ценой, «не пущен» — списком оператора.
     pub prop_ingest_refused_admission: AtomicU64,
+    /// `PROP-PEER-SYNC-DRIVER`: раунд синка с пиром начат — у пира, которому
+    /// пора, есть что забрать, и сеанс запрошен. Раз на раунд, а не раз на
+    /// тик: ноль здесь значит «A ни разу не пошёл», и различается это от
+    /// «пошёл и не дошёл» полями ниже.
+    pub prop_peer_sync_started: AtomicU64,
+    /// `PROP-PEER-SYNC-DRIVER` (**решение F1(б)**): пиру есть что отдать, а
+    /// ключа его нам не приносила ни одна визитка. Запроса маршрута узел не
+    /// шлёт — путь к пиру берётся только из его визитки, — поэтому
+    /// недостижимый пир виден ТОЛЬКО здесь. Ноль при ненулевом
+    /// [`Self::prop_peer_sync_started`] значит «визитки доходят».
+    pub prop_peer_no_path: AtomicU64,
+    /// `PROP-PEER-SYNC-DRIVER`: сеанс с пиром кончился, ничего не отвезя, —
+    /// отказ апгрейда либо списание по дедлайну раунда.
+    pub prop_peer_link_failed: AtomicU64,
+    /// `PROP-PEER-SYNC-DRIVER`: тело отдано в сеанс с пиром. Вместе с
+    /// [`Self::prop_peer_bodies_accepted`] и [`Self::prop_peer_bodies_refused`]
+    /// раскладывает раунд: отправленное, но не отвеченное — это разница.
+    pub prop_peer_bodies_sent: AtomicU64,
+    /// `PROP-PEER-SYNC-DRIVER`: пир ответил `Accepted` (положил либо уже
+    /// имел — для отправляющего это один исход).
+    pub prop_peer_bodies_accepted: AtomicU64,
+    /// `PROP-PEER-SYNC-DRIVER` (**решение F2(a)**): пир отверг тело названной
+    /// причиной — он проверяет конверт по СВОЕЙ цене, как у клиента, поэтому
+    /// почта, оплаченная по цене соседа, тут может не пройти. Строка у
+    /// отправителя всё равно разрешается: иначе курсор встал бы на ней навсегда.
+    pub prop_peer_bodies_refused: AtomicU64,
+    /// `PROP-PEER-SYNC-DRIVER`: пир ответил `Throttled` — раунд прекращён, и
+    /// строка НЕ разрешена. Отдельно от [`Self::prop_peer_bodies_refused`]:
+    /// «слишком частишь» про момент, а не про конверт, и лечится паузой.
+    pub prop_peer_throttled: AtomicU64,
     /// `DELIVERY-REDRIVE-POLICY`: строки очереди, снятые с backoff'а announce'ом
     /// пира и УЖЕ провалившие хотя бы один дедлайн ACK'а (`attempts > 1`).
     /// Их подтягивают обе руки политики — это цена, общая для любой из них.
@@ -687,6 +717,13 @@ impl Metrics {
                 .prop_ingest_refused_admission
                 .load(Ordering::Relaxed),
             ratchet_hs_exhausted: self.ratchet_hs_exhausted.load(Ordering::Relaxed),
+            prop_peer_sync_started: self.prop_peer_sync_started.load(Ordering::Relaxed),
+            prop_peer_no_path: self.prop_peer_no_path.load(Ordering::Relaxed),
+            prop_peer_link_failed: self.prop_peer_link_failed.load(Ordering::Relaxed),
+            prop_peer_bodies_sent: self.prop_peer_bodies_sent.load(Ordering::Relaxed),
+            prop_peer_bodies_accepted: self.prop_peer_bodies_accepted.load(Ordering::Relaxed),
+            prop_peer_bodies_refused: self.prop_peer_bodies_refused.load(Ordering::Relaxed),
+            prop_peer_throttled: self.prop_peer_throttled.load(Ordering::Relaxed),
             delivery_redrive_backoff: self.delivery_redrive_backoff.load(Ordering::Relaxed),
             delivery_redrive_ack_window: self.delivery_redrive_ack_window.load(Ordering::Relaxed),
             data_dropped_not_our_dest: self.data_dropped_not_our_dest.load(Ordering::Relaxed),
@@ -865,6 +902,23 @@ pub struct MetricsSnapshot {
     pub prop_ingest_refused_admission: u64,
     /// `COLD-START-STALL-UNDER-LOSS` (см. одноимённое поле [`Metrics`]).
     pub ratchet_hs_exhausted: u64,
+    /// `PROP-PEER-SYNC-DRIVER` — раунды, сеансы и тела синка с пирами (см.
+    /// одноимённые поля [`Metrics`]). Ноль на любом из них читается как
+    /// «механизма не было» только там, где рука утверждает, что путь
+    /// исполнялся.
+    pub prop_peer_sync_started: u64,
+    /// См. [`Self::prop_peer_sync_started`].
+    pub prop_peer_no_path: u64,
+    /// См. [`Self::prop_peer_sync_started`].
+    pub prop_peer_link_failed: u64,
+    /// См. [`Self::prop_peer_sync_started`].
+    pub prop_peer_bodies_sent: u64,
+    /// См. [`Self::prop_peer_sync_started`].
+    pub prop_peer_bodies_accepted: u64,
+    /// См. [`Self::prop_peer_sync_started`].
+    pub prop_peer_bodies_refused: u64,
+    /// См. [`Self::prop_peer_sync_started`].
+    pub prop_peer_throttled: u64,
     /// `DELIVERY-REDRIVE-POLICY` (см. одноимённые поля [`Metrics`]).
     pub delivery_redrive_backoff: u64,
     pub delivery_redrive_ack_window: u64,

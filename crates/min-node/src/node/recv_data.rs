@@ -17,7 +17,6 @@ pub(super) async fn on_link_data<T: Transport>(
     my_propagation_dest: &Option<Destination>,
     own_prekeys: &mut min_ratchet::prekey_rotation::OfflinePrekeyStore,
     propagation_gate: &crate::propagation::PropagationGate,
-    peer_table: &crate::prop_peer::PeerTable,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -41,7 +40,7 @@ pub(super) async fn on_link_data<T: Transport>(
     if let Some((link_id, pubkey64)) = ld_outcome.identified {
         // `LINK-PQ-UPGRADE` rule E (§5.4): decided once, when the core is
         // bound. The next packet of this Link is routed after this line.
-        let is_peer_core = peer_table.iter().any(|peer| {
+        let is_peer_core = state.peer_table.iter().any(|peer| {
             crate::pq_bundle_session::peer_cores(
                 peer.dest_hash(),
                 &state.path_table,
@@ -112,10 +111,18 @@ pub(super) async fn on_link_data<T: Transport>(
                 ?want,
                 "A3b: bundle of a foreign address, or part B of our propagation address — ignored"
             );
-        } else if !state.bundle_served.insert((link_id, want.to_wire())) {
+        } else if !state
+            .bundle_served
+            .insert((link_id, wanted, want.to_wire()))
+        {
+            // `PROP-PEER-KEY-FROM-BUNDLE` tail: the key names the ADDRESS as
+            // well, because one node answers for two of them (delivery and
+            // propagation) over one Link. Keyed on the pair alone, the second
+            // request — the one a peer session needs — was dropped in silence.
             tracing::debug!(
                 link_id = %hex::encode(link_id),
-                "A3b: бандл на этом Link'е уже отдан, дубль игнорируем"
+                wanted = %hex::encode(wanted),
+                "A3b: этот бандл на этом Link'е уже отдан, дубль игнорируем"
             );
         } else if let (Some(own_dest), Some(rctx)) =
             (own_dest, state.resource_links.get_mut(&link_id))
@@ -187,11 +194,15 @@ pub(super) async fn on_link_data<T: Transport>(
                     // Отдать не смогли — снимаем
                     // отметку, повторный запрос
                     // на этом Link'е допустим.
-                    state.bundle_served.remove(&(link_id, want.to_wire()));
+                    state
+                        .bundle_served
+                        .remove(&(link_id, wanted, want.to_wire()));
                 }
             }
         } else {
-            state.bundle_served.remove(&(link_id, want.to_wire()));
+            state
+                .bundle_served
+                .remove(&(link_id, wanted, want.to_wire()));
             warn!(
                 link_id = %hex::encode(link_id),
                 "A3b: запрос бандла на Link'е без Resource-контекста, drop"
@@ -267,16 +278,39 @@ pub(super) async fn on_link_data<T: Transport>(
     if let (Some(ingest), Some(sink)) = (ld_outcome.propagation_ingest, events_tx.as_ref()) {
         sink.note_propagation_ingest(ingest);
     }
-    // Клиентская половина: нода назвала исход
-    // нашей заливки — принята либо отвергнута.
+    // Исход нашей заливки, названный принимающей стороной. Две половины, и
+    // разводит их ОДИН вопрос: чей это Link.
+    //
+    // `PROP-PEER-SYNC-DRIVER`: если Link — наш сеанс с пиром, вердикт
+    // отвечает телу синка, и книжка клиентской очереди тут ни при чём (у
+    // пересылаемого конверта нет нашей строки outbox — он чужой). Иначе это
+    // наша клиентская заливка на ноду.
     if let Some((link_id, verdict)) = ld_outcome.upload_verdict_in {
-        apply_upload_verdict(
-            &state.store,
-            events_tx,
-            &mut state.tracked_uploads,
-            link_id,
-            verdict,
-        );
+        let peer = state
+            .peer_channels
+            .peer_of_session(&link_id, &state.link_registry);
+        match peer {
+            Some(peer) => {
+                super::peer_sync::on_peer_verdict(
+                    peer,
+                    verdict,
+                    clock,
+                    my_lxmf_dest,
+                    my_propagation_dest,
+                    transport,
+                    events_tx,
+                    state,
+                )
+                .await;
+            }
+            None => apply_upload_verdict(
+                &state.store,
+                events_tx,
+                &mut state.tracked_uploads,
+                link_id,
+                verdict,
+            ),
+        }
     }
 }
 

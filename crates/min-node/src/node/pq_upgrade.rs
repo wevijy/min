@@ -769,7 +769,6 @@ pub(super) async fn on_resource_outcome<T: Transport>(
     clock: Clock,
     me: &Arc<PrivateIdentity>,
     my_propagation_dest: &Option<Destination>,
-    peer_table: &crate::prop_peer::PeerTable,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -822,10 +821,7 @@ pub(super) async fn on_resource_outcome<T: Transport>(
             on_m2(link_id, message, clock, me, transport, events_tx, state).await;
         }
         (Some(link_state::LinkRole::Responder), UpgradeStage::AwaitFin) => {
-            on_m3(
-                link_id, message, clock, peer_table, transport, events_tx, state,
-            )
-            .await;
+            on_m3(link_id, message, clock, transport, events_tx, state).await;
         }
         _ => note(events_tx, LinkPqCounter::QuarantineDrop),
     }
@@ -1038,7 +1034,6 @@ async fn on_m3<T: Transport>(
     link_id: [u8; 16],
     m3: Vec<u8>,
     clock: Clock,
-    peer_table: &crate::prop_peer::PeerTable,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -1087,7 +1082,7 @@ async fn on_m3<T: Transport>(
                 "LINK-PQ-UPGRADE: Link upgraded (R)"
             );
             emit(events_tx, NodeEvent::LinkPqUpgraded { link_id, peer });
-            if claim_addr == Some(peer) && peer_table.contains(&peer) {
+            if claim_addr == Some(peer) && state.peer_table.contains(&peer) {
                 if let Err(e) = crate::pq_bundle_session::bind_proved_identity(
                     peer,
                     &identity,

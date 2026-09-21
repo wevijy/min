@@ -183,6 +183,26 @@ impl PeerChannels {
         channel.state = ChannelState::Refused(reason);
     }
 
+    /// Side A: the peer whose session `link_id` is, as far as this node's own
+    /// channels go.
+    ///
+    /// The verdict of an upload names a Link and not an envelope
+    /// (`PROP_VERDICT_LEN = 2`), so the driver has to turn a Link back into a
+    /// peer to know whose body was answered. The registry is asked the same
+    /// question [`Self::look_up`] asks it — a remembered `link_id` is a name,
+    /// not a fact — so a verdict arriving on a Link that is no longer that
+    /// peer's session answers `None`.
+    pub fn peer_of_session(
+        &self,
+        link_id: &[u8; LINK_ID_LEN],
+        links: &LinkRegistry,
+    ) -> Option<[u8; ADDRESS_LEN]> {
+        let proved = links.verified_peer(link_id)?.address;
+        let channel = self.channels.get(&proved)?;
+        matches!(channel.state, ChannelState::Ready { link_id: id } if id == *link_id)
+            .then_some(proved)
+    }
+
     /// Hold `body` until there is a session with `peer`.
     pub fn hold(&mut self, peer: [u8; ADDRESS_LEN], body: Vec<u8>) {
         if let Some(channel) = self.channels.get_mut(&peer) {

@@ -144,6 +144,9 @@ mod queue1_blocked_send_drops {
             node_path_requested: false,
             link_pq: Default::default(),
             peer_channels: Default::default(),
+            peer_table: Default::default(),
+            peer_rounds: Default::default(),
+            peer_origins: Default::default(),
         }
     }
 
@@ -708,6 +711,9 @@ mod node_helper_tests {
             node_path_requested: false,
             link_pq: Default::default(),
             peer_channels: Default::default(),
+            peer_table: Default::default(),
+            peer_rounds: Default::default(),
+            peer_origins: Default::default(),
         }
     }
 
@@ -4120,6 +4126,9 @@ mod delivery_tick_establish_tests {
             node_path_requested: false,
             link_pq: Default::default(),
             peer_channels: Default::default(),
+            peer_table: Default::default(),
+            peer_rounds: Default::default(),
+            peer_origins: Default::default(),
         }
     }
 
@@ -4463,6 +4472,9 @@ mod prekey_rotation_tick_tests {
             node_path_requested: false,
             link_pq: Default::default(),
             peer_channels: Default::default(),
+            peer_table: Default::default(),
+            peer_rounds: Default::default(),
+            peer_origins: Default::default(),
         }
     }
 
@@ -4761,6 +4773,9 @@ mod queue_rebuild_refuses_multi_file {
             node_path_requested: false,
             link_pq: Default::default(),
             peer_channels: Default::default(),
+            peer_table: Default::default(),
+            peer_rounds: Default::default(),
+            peer_origins: Default::default(),
         }
     }
 
