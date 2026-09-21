@@ -32,6 +32,7 @@ pub mod pq_bundle;
 pub mod pqxdh;
 pub mod prekey_rotation;
 pub mod role_cert;
+pub mod role_registry;
 
 mod state;
 
