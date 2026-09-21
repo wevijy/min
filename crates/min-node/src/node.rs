@@ -1023,7 +1023,11 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
             // dispatcher, событие поглощено без побочных эффектов.
             return true;
         };
-        let Ok(parsed) = min_lxmf::parse(&reassembled) else {
+        // `GROUP-SIZE-CEILING-IS-SILENT`: склейка — НОСИТЕЛЬ, и разбирать её
+        // потолками одиночного пакета значило бы выбросить ровно то, ради
+        // чего нарезка и заводилась. Приёмный потолок носителя — число
+        // частей и `MAX_FRAG_BUFS`, а не cap поля.
+        let Ok(parsed) = min_lxmf::parse_carried(&reassembled) else {
             tracing::warn!(
                 source = %hex::encode(lxmf.source_hash),
                 len = reassembled.len(),
@@ -1227,7 +1231,8 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 // Commit'а, стоявшая здесь до 2026-09-21, снята: она была
                 // копией правила сборщика и только писала warn, после чего
                 // отправка всё равно уходила с вырезанным полем.
-                let welcome_fits = (out.welcome_bytes.len() as u64) <= min_lxmf::MAX_WELCOME_BYTES;
+                let welcome_fits =
+                    (out.welcome_bytes.len() as u64) <= min_lxmf::MAX_WELCOME_CARRIED_BYTES;
                 if !welcome_fits {
                     emit(
                         tx,
@@ -1237,7 +1242,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                             reason: format!(
                                 "welcome too large: {} B > {} B cap",
                                 out.welcome_bytes.len(),
-                                min_lxmf::MAX_WELCOME_BYTES
+                                min_lxmf::MAX_WELCOME_CARRIED_BYTES
                             ),
                         },
                     );
@@ -1247,7 +1252,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         new_member_dest,
                         min_lxmf::GroupMetaTooLarge::Welcome {
                             len: out.welcome_bytes.len(),
-                            cap: min_lxmf::MAX_WELCOME_BYTES,
+                            cap: min_lxmf::MAX_WELCOME_CARRIED_BYTES,
                         },
                     );
                 }
@@ -10277,7 +10282,26 @@ const _: () =
     assert!(GROUP_META_FRAG_CHUNK_BYTES as u64 <= min_lxmf::MAX_GROUP_META_FRAG_CHUNK_BYTES);
 
 /// `index`/`total` — `u8`, значит частей не больше 255.
-const MAX_GROUP_META_FRAG_PARTS: usize = u8::MAX as usize;
+pub const MAX_GROUP_META_FRAG_PARTS: usize = u8::MAX as usize;
+
+/// `GROUP-SIZE-CEILING-IS-SILENT`: потолки НОСИМОГО Welcome'а и Commit'а
+/// обязаны помещаться в то, что способен увезти сегментированный носитель.
+///
+/// Он — пол: Resource требует поднятого Link'а, а мета уезжает и туда, где
+/// Link'а нет. Разъедься эти два числа, сборщик собирал бы сообщение, которое
+/// нарезка отказывается резать (`total > MAX_GROUP_META_FRAG_PARTS`), и
+/// негабарит уходил бы одним кадром — то есть терялся бы на любом
+/// RNS-интерфейсе с жёстким MTU 500.
+///
+/// Одна часть уходит под паритет (`SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`),
+/// поэтому под данные остаётся `MAX_GROUP_META_FRAG_PARTS - 1`. Накладные
+/// самого LXMF сюда не входят — их этот `assert` не видит, и поэтому запас
+/// проверяет замер на настоящем залпе
+/// (`tests/wire_group_meta_budget.rs::carried_caps_fit_the_segmented_carrier`).
+const _: () = assert!(
+    min_lxmf::MAX_WELCOME_CARRIED_BYTES + min_lxmf::MAX_COMMIT_CARRIED_BYTES
+        <= (GROUP_META_FRAG_CHUNK_BYTES * (MAX_GROUP_META_FRAG_PARTS - 1)) as u64
+);
 
 /// Сколько раз повторять фрагмент, отброшенный переполненной очередью пира.
 ///
@@ -10562,7 +10586,10 @@ async fn send_group_meta_segmented<T: Transport>(
     signed_lxmf: &[u8],
     now_ms: i64,
 ) -> Option<usize> {
-    let parsed = min_lxmf::parse(signed_lxmf).ok()?;
+    // Тот же `parse_carried`, что у приёмной стороны: собственный wire с
+    // Welcome'ом за cap'ом одиночного пакета иначе прочитался бы здесь как
+    // «не групповая мета», и негабарит уехал бы одним кадром вместо нарезки.
+    let parsed = min_lxmf::parse_carried(signed_lxmf).ok()?;
     if !is_segmentable_group_meta(&parsed) {
         return None;
     }
@@ -10836,7 +10863,7 @@ async fn send_opportunistic<T: Transport>(
         // который написан перечень полей. Разъедься гейты — мета уехала бы
         // Resource'ом туда, где её никто не разберёт.
         if let Some(p) = push.as_mut() {
-            if min_lxmf::parse(signed_lxmf)
+            if min_lxmf::parse_carried(signed_lxmf)
                 .ok()
                 .is_some_and(|m| is_segmentable_group_meta(&m))
                 && push_group_meta_via_resource(transport, p, dest_hash, signed_lxmf).await

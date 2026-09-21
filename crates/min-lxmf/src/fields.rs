@@ -113,9 +113,12 @@ pub(crate) fn parse_delivery_ack_slice(bytes: &[u8]) -> Option<[u8; DELIVERY_ACK
     parse_fixed_bin::<DELIVERY_ACK_LEN>(bytes)
 }
 
-/// GROUP-FS F4: msgpack-bin слайс → MLS Welcome bytes. Cap [`MAX_WELCOME_BYTES`].
-pub(crate) fn parse_welcome_slice(bytes: &[u8]) -> Option<Vec<u8>> {
-    parse_capped_bin(bytes, MAX_WELCOME_BYTES, false)
+/// GROUP-FS F4: msgpack-bin слайс → MLS Welcome bytes. `cap` приходит от
+/// разбора (`GroupMetaCaps`), а не берётся константой:
+/// `GROUP-SIZE-CEILING-IS-SILENT` даёт одному и тому же полю разный потолок
+/// в зависимости от того, каким носителем сообщение приехало.
+pub(crate) fn parse_welcome_slice(bytes: &[u8], cap: u64) -> Option<Vec<u8>> {
+    parse_capped_bin(bytes, cap, false)
 }
 
 /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: msgpack-bin slice → invite blob
@@ -163,9 +166,10 @@ pub(crate) fn parse_group_ack_slice(bytes: &[u8]) -> Option<GroupAckRef> {
     Some(GroupAckRef { group_id, epoch })
 }
 
-/// GROUP-FS F6: msgpack-bin слайс → MLS Commit bytes. Cap [`MAX_COMMIT_BYTES`].
-pub(crate) fn parse_commit_slice(bytes: &[u8]) -> Option<Vec<u8>> {
-    parse_capped_bin(bytes, MAX_COMMIT_BYTES, false)
+/// GROUP-FS F6: msgpack-bin слайс → MLS Commit bytes. `cap` — как у
+/// [`parse_welcome_slice`], от носителя.
+pub(crate) fn parse_commit_slice(bytes: &[u8], cap: u64) -> Option<Vec<u8>> {
+    parse_capped_bin(bytes, cap, false)
 }
 
 /// GROUP-FS F8 S2: bin → group_id. Forward-compat: пустой / overlong ⇒
@@ -313,10 +317,11 @@ pub(crate) fn parse_group_msg_slice(bytes: &[u8]) -> Option<GroupMessageRef> {
 
 /// GROUP-FS F6 S4: `[target_dest_hash bin 24, welcome_bytes bin ≤cap,
 /// group_id bin ≤cap]`. Любой структурный сбой ⇒ `None` (forward-compat).
-/// Размерные cap'ы: target ровно [`DESTINATION_LEN`] байт; welcome ≤
-/// `MAX_WELCOME_BYTES`; group_id ≤ `MAX_GROUP_ID_BYTES`.
-pub(crate) fn parse_welcome_relay_slice(bytes: &[u8]) -> Option<WelcomeRelayRef> {
-    if bytes.len() as u64 > MAX_WELCOME_BYTES + DESTINATION_LEN as u64 + MAX_GROUP_ID_BYTES + 32 {
+/// Размерные cap'ы: target ровно [`DESTINATION_LEN`] байт; welcome ≤ `cap`
+/// (от носителя, см. [`parse_welcome_slice`]); group_id ≤
+/// `MAX_GROUP_ID_BYTES`.
+pub(crate) fn parse_welcome_relay_slice(bytes: &[u8], cap: u64) -> Option<WelcomeRelayRef> {
+    if bytes.len() as u64 > cap + DESTINATION_LEN as u64 + MAX_GROUP_ID_BYTES + 32 {
         return None;
     }
     let mut c = Cursor::new(bytes);
@@ -325,7 +330,7 @@ pub(crate) fn parse_welcome_relay_slice(bytes: &[u8]) -> Option<WelcomeRelayRef>
     }
     Some(WelcomeRelayRef {
         target_dest_hash: read_exact_bin::<DESTINATION_LEN>(&mut c)?,
-        welcome_bytes: read_capped_nonempty(&mut c, MAX_WELCOME_BYTES)?,
+        welcome_bytes: read_capped_nonempty(&mut c, cap)?,
         group_id: read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?,
     })
 }

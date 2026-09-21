@@ -77,13 +77,13 @@ fn commit_roundtrip_with_real_commit_bytes() {
 fn commit_oversized_is_refused_with_its_numbers() {
     let me = PrivateIdentity::generate();
     let peer_dest = lxmf_dest(&PrivateIdentity::generate());
-    let huge = vec![0xCDu8; (MAX_COMMIT_BYTES + 1) as usize];
+    let huge = vec![0xCDu8; (min_lxmf::MAX_COMMIT_CARRIED_BYTES + 1) as usize];
     let err = build_mls_commit(&me, peer_dest, 1.0, &huge).expect_err("must refuse");
     assert_eq!(
         err,
         min_lxmf::GroupMetaTooLarge::Commit {
             len: huge.len(),
-            cap: MAX_COMMIT_BYTES,
+            cap: min_lxmf::MAX_COMMIT_CARRIED_BYTES,
         },
     );
 }

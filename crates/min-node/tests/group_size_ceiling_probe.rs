@@ -14,6 +14,11 @@
 use min_identity::PrivateIdentity;
 use min_node::group_session::GroupRegistry;
 
+/// Сколько добавлений проходит прогон. Больше обоих потолков носимой формы:
+/// рука обязана ПЕРЕЙТИ каждый из них, иначе «потолок не достигнут» и
+/// «потолка нет» выглядят одинаково.
+const MEMBERS_WALKED: usize = 170;
+
 /// One walk of the scene: `welcome[i]` / `commit[i]` are the artifacts the
 /// owner produced when adding the (i + 2)-th member (owner included).
 struct Walk {
@@ -64,24 +69,75 @@ fn walk_group(members: usize) -> Walk {
     walk
 }
 
-/// The largest group size (owner included) whose Welcome is still `<= cap`.
-fn ceiling_for(walk: &Walk, cap: u64) -> Option<(usize, usize, usize)> {
-    let last = walk.welcome.iter().rposition(|&len| (len as u64) <= cap)?;
-    Some((
-        last + 2,
-        walk.welcome[last],
-        walk.welcome.get(last + 1).copied().unwrap_or(0),
-    ))
+/// The largest group size (owner included) whose Welcome is still `<= cap`,
+/// plus the Welcome at that size and at the size after it.
+fn ceiling_for(walk: &[usize], cap: u64) -> (usize, usize, usize) {
+    let last = walk
+        .iter()
+        .rposition(|&len| (len as u64) <= cap)
+        .expect("some size fits the cap");
+    assert!(
+        last + 1 < walk.len(),
+        "прогон не дошёл до потолка {cap} — число было бы «не видно», а не «нет»"
+    );
+    (last + 2, walk[last], walk[last + 1])
 }
 
 #[test]
 #[ignore = "walks a group member by member; run by name"]
 fn probe_welcome_cap_group_size() {
-    let walk = walk_group(40);
+    let walk = walk_group(MEMBERS_WALKED);
     for (i, (w, c)) in walk.welcome.iter().zip(walk.commit.iter()).enumerate() {
         println!("n={:>3} welcome={:>6} commit={:>6}", i + 2, w, c);
     }
-    let cap = min_lxmf::MAX_WELCOME_BYTES;
-    let (n, at, over) = ceiling_for(&walk, cap).expect("some size fits the cap");
-    println!("CEILING cap={cap} largest_n={n} welcome_at_n={at} welcome_at_n_plus_1={over}");
+    // Справка об исполнении: сколько добавлений рука реально провела.
+    println!("adds walked: {}", walk.welcome.len());
+    assert_eq!(walk.welcome.len(), MEMBERS_WALKED);
+
+    // Прежний потолок — тот, что задавало поле одиночного пакета.
+    let (n_single, at_single, over_single) =
+        ceiling_for(&walk.welcome, min_lxmf::MAX_WELCOME_BYTES);
+    println!(
+        "CEILING single-packet cap={} largest_n={n_single} welcome_at_n={at_single} \
+         welcome_at_n_plus_1={over_single}",
+        min_lxmf::MAX_WELCOME_BYTES,
+    );
+
+    // Сегодняшний — тот, что задаёт носимая форма. Считаются ОБА поля:
+    // Welcome и Commit едут одним залпом, и группу останавливает тот, чей
+    // потолок ближе.
+    let (n_w, at_w, over_w) = ceiling_for(&walk.welcome, min_lxmf::MAX_WELCOME_CARRIED_BYTES);
+    let (n_c, at_c, over_c) = ceiling_for(&walk.commit, min_lxmf::MAX_COMMIT_CARRIED_BYTES);
+    println!(
+        "CEILING carried welcome cap={} largest_n={n_w} at={at_w} next={over_w}",
+        min_lxmf::MAX_WELCOME_CARRIED_BYTES,
+    );
+    println!(
+        "CEILING carried commit  cap={} largest_n={n_c} at={at_c} next={over_c}",
+        min_lxmf::MAX_COMMIT_CARRIED_BYTES,
+    );
+    println!("CEILING carried group size = {}", n_w.min(n_c));
+
+    // Пины: числа названы замером и краснеют, когда уезжают.
+    assert_eq!(
+        (n_single, at_single, over_single),
+        (34, 8027, 8238),
+        "прежний потолок (cap одиночного пакета)",
+    );
+    assert_eq!(
+        (n_w, at_w, over_w),
+        (160, 34_757, 34_968),
+        "потолок носимого Welcome'а",
+    );
+    assert_eq!(
+        (n_c, at_c, over_c),
+        (164, 14_286, 14_368),
+        "потолок носимого Commit'а",
+    );
+    // Приговор задачи одним числом: сколько участников держит группа сегодня.
+    assert_eq!(n_w.min(n_c), 160, "потолок группы по носимой форме");
+    assert!(
+        n_w.min(n_c) > n_single * 4,
+        "шаг 2 обязан поднять потолок кратно, а не на несколько членов",
+    );
 }

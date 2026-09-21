@@ -1,3 +1,4 @@
+#![allow(clippy::print_stdout)]
 //! `GROUP-WIRE-RESOURCE-CUT` — вторая половина базы: Welcome и Commit.
 //!
 //! `welcome_and_commit_headroom_is_measured` меряет размер MLS-АРТЕФАКТА
@@ -271,5 +272,65 @@ fn group_meta_frag_chunk_is_the_exact_boundary() {
     assert!(
         parts_needed(w6, chunk) < 255,
         "нарезка обязана укладываться в 255 частей",
+    );
+}
+
+/// `GROUP-SIZE-CEILING-IS-SILENT`: залп добавления, собранный НА ОБОИХ
+/// потолках носимой формы, обязан резаться сегментированным носителем.
+///
+/// `const _: () = assert!` в `node.rs` сверяет сумму самих cap'ов с ёмкостью
+/// нарезки и накладных LXMF не видит вовсе. Здесь собирается настоящий пакет
+/// — Welcome ровно [`min_lxmf::MAX_WELCOME_CARRIED_BYTES`], Commit ровно
+/// [`min_lxmf::MAX_COMMIT_CARRIED_BYTES`], — и считаются его части.
+///
+/// Почему именно залп, а не Welcome отдельно: `GROUP-BURST-SORTS-RECIPIENTS`
+/// везёт Welcome и Commit ОДНИМ сообщением всем адресатам, и это самый
+/// длинный wire, который сборщику разрешено выпустить. Влезает он — влезает
+/// и всё остальное.
+#[test]
+fn carried_caps_fit_the_segmented_carrier() {
+    let sender = PrivateIdentity::generate();
+    let recipient = PrivateIdentity::generate();
+    let dest = lxmf_dest(&recipient.public());
+    let target = lxmf_dest(&PrivateIdentity::generate().public());
+    let welcome = vec![0x11u8; min_lxmf::MAX_WELCOME_CARRIED_BYTES as usize];
+    let commit = vec![0x33u8; min_lxmf::MAX_COMMIT_CARRIED_BYTES as usize];
+    let group_id = vec![0x55u8; 16];
+
+    let signed = min_lxmf::build_mls_add_burst(
+        &sender,
+        dest,
+        1_700_000_000.0,
+        &target,
+        &welcome,
+        &group_id,
+        &commit,
+    )
+    .expect("сборщик обязан выпускать залп РОВНО на своих потолках");
+
+    // Накладные залпа над двумя артефактами — замер, а не арифметика.
+    let overhead = signed.len() - welcome.len() - commit.len();
+    println!(
+        "burst at caps: signed={} B, overhead={} B, parts={}",
+        signed.len(),
+        overhead,
+        parts_needed(signed.len(), min_node::GROUP_META_FRAG_CHUNK_BYTES) + 1,
+    );
+    assert_eq!(overhead, 218, "накладные залпа над Welcome+Commit (замер)");
+
+    // Одна часть уходит под паритет — её и добавляем к данным.
+    let parts = parts_needed(signed.len(), min_node::GROUP_META_FRAG_CHUNK_BYTES) + 1;
+    assert!(
+        parts <= min_node::MAX_GROUP_META_FRAG_PARTS,
+        "залп на потолках режется на {parts} частей при потолке {} — сборщик \
+         выпускает то, что носитель не увезёт",
+        min_node::MAX_GROUP_META_FRAG_PARTS,
+    );
+    // Запас назван числом: молчаливое «влезло впритык» и «влезло с запасом»
+    // до этой строки выглядели одинаково.
+    assert_eq!(
+        (parts, min_node::MAX_GROUP_META_FRAG_PARTS - parts),
+        (239, 16),
+        "частей у залпа на потолках и запас до потолка индекса",
     );
 }

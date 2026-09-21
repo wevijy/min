@@ -79,6 +79,11 @@ fn kp_resp_outcome(sender: &PrivateIdentity, to: [u8; ADDRESS_LEN], kp: &[u8]) -
 
 /// What the n-th add produced: whether the sender was told the invite failed,
 /// and how far the over-cap counter moved on that one add.
+/// Сколько добавлений проводит рука. Больше потолка носимой формы
+/// (`probe_welcome_cap_group_size`: 160 участников), иначе «отказа нет» и
+/// «до отказа не дошли» выглядят одинаково.
+const ADDS_WALKED: usize = 170;
+
 struct Round {
     members_before: usize,
     invite_failed: Option<String>,
@@ -94,7 +99,9 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
     let metrics = Arc::new(Metrics::default());
     let transport = MockTransport(Arc::new(Mutex::new(Vec::new())));
 
-    let joiners: Vec<PrivateIdentity> = (0..40).map(|_| PrivateIdentity::generate()).collect();
+    let joiners: Vec<PrivateIdentity> = (0..ADDS_WALKED)
+        .map(|_| PrivateIdentity::generate())
+        .collect();
     let gid = owner_reg
         .create_group(&owner, &[lxmf_dest(&joiners[0])], &mut owner_store, 1_000)
         .expect("create_group");
@@ -155,7 +162,9 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
     let first_refusal = rounds
         .iter()
         .find(|r| r.invite_failed.is_some())
-        .expect("группа обязана упереться в потолок внутри 40 добавлений");
+        .unwrap_or_else(|| {
+            panic!("группа обязана упереться в потолок внутри {ADDS_WALKED} добавлений")
+        });
     println!(
         "first refusal at members_before={} reason={:?} delta={}",
         first_refusal.members_before, first_refusal.invite_failed, first_refusal.refused_delta
@@ -166,7 +175,7 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
     let reason = first_refusal.invite_failed.as_deref().unwrap();
     assert!(
         reason.contains("welcome too large")
-            && reason.contains(&format!("{}", min_lxmf::MAX_WELCOME_BYTES)),
+            && reason.contains(&format!("{}", min_lxmf::MAX_WELCOME_CARRIED_BYTES)),
         "reason обязан называть cap: {reason}"
     );
 
@@ -186,7 +195,7 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
     //    проверяется на порядок — группа обязана держать десятки, а не
     //    единицы.
     assert!(
-        first_refusal.members_before >= 30,
+        first_refusal.members_before >= 150,
         "потолок уехал вниз: первый отказ уже на {} членах",
         first_refusal.members_before
     );

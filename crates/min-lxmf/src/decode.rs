@@ -5,6 +5,34 @@ use std::io::Cursor;
 #[allow(unused_imports)]
 use crate::*;
 
+/// `GROUP-SIZE-CEILING-IS-SILENT`: какие потолки этот разбор предлагает двум
+/// MLS-полям управления.
+///
+/// Не константа, потому что потолок зависит от НОСИТЕЛЯ, а не от поля:
+/// одиночный пакет стоит отправителю один `encrypt`, склейка фрагментов и
+/// Resource поверх Link'а — заметно дороже и ограничены собственными
+/// приёмными потолками. Остальные поля потолок не меняют: у них нет
+/// носителя, который платил бы за вход.
+#[derive(Clone, Copy)]
+pub(crate) struct GroupMetaCaps {
+    pub(crate) welcome: u64,
+    pub(crate) commit: u64,
+}
+
+impl GroupMetaCaps {
+    /// Сообщение пришло одним обычным пакетом — потолки DoS-резиста.
+    pub(crate) const SINGLE_PACKET: Self = Self {
+        welcome: MAX_WELCOME_BYTES,
+        commit: MAX_COMMIT_BYTES,
+    };
+    /// Сообщение собрано носителем: склейка `min:group_meta_frag` либо
+    /// Resource поверх поднятого Link'а.
+    pub(crate) const CARRIED: Self = Self {
+        welcome: MAX_WELCOME_CARRIED_BYTES,
+        commit: MAX_COMMIT_CARRIED_BYTES,
+    };
+}
+
 /// Min-расширения из `fields[0xFD]` (RORO, толерантный forward-compat).
 #[derive(Default)]
 pub(crate) struct MinFields {
@@ -70,7 +98,10 @@ pub(crate) struct DecodedPayload {
 /// ⇒ соответствующее поле `None`, но НЕ ошибка (forward-compat: чужой
 /// LXMF-клиент с FIELD_TELEMETRY и т.п. рядом не должен ронять приём).
 /// Опциональный stamp (`[4]`) игнор.
-pub(crate) fn decode_payload(payload: &[u8]) -> Result<DecodedPayload, LxmfError> {
+pub(crate) fn decode_payload(
+    payload: &[u8],
+    caps: GroupMetaCaps,
+) -> Result<DecodedPayload, LxmfError> {
     let mut cursor = Cursor::new(payload);
 
     let array_len = rmp::decode::read_array_len(&mut cursor)
@@ -84,7 +115,7 @@ pub(crate) fn decode_payload(payload: &[u8]) -> Result<DecodedPayload, LxmfError
     let content = read_bin_or_str(&mut cursor, MAX_CONTENT_BYTES)?;
     // fields[0xFD] — Min-extensions; всё прочее толерантно пропускаем.
     // stamp ([4]) не читаем (нам нужен только [3]).
-    let fields = decode_min_fields(&mut cursor);
+    let fields = decode_min_fields(&mut cursor, caps);
     Ok(DecodedPayload {
         timestamp,
         title,
@@ -98,7 +129,7 @@ pub(crate) fn decode_payload(payload: &[u8]) -> Result<DecodedPayload, LxmfError
 /// цикл не десинкается: значение каждого entry проматывается
 /// `skip_value` по байтовому span'у; разбор `0xFD` изолирован
 /// (малформенный `0xFD` ⇒ пустые поля, а не сбой parse).
-pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
+pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>, caps: GroupMetaCaps) -> MinFields {
     let mut out = MinFields::default();
     let Some(n) = peek_map_len(cursor) else {
         return out; // не map ⇒ fields отсутствуют (LXMF всегда map)
@@ -129,7 +160,7 @@ pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>) -> MinFields {
                 image: out.image,
                 files: out.files,
                 attachments_dropped: out.attachments_dropped,
-                ..extract_min_fields(slice)
+                ..extract_min_fields(slice, caps)
             };
         } else if key == u64::from(FIELD_IMAGE) {
             // Поле 0x06 на проводе было; ничего не отдали ⇒ это потеря, а не
@@ -215,7 +246,7 @@ pub(crate) fn peek_map_len(cursor: &mut Cursor<&[u8]>) -> Option<u32> {
 /// конкретного значения ⇒ это поле `None` (остальные сохраняются;
 /// каждое значение изолировано по span'у — десинк-безопасно).
 /// `ttl == 0` ⇒ `None` (выкл, E1b-UI: `received_at+0`=мгнов. истечение).
-pub(crate) fn extract_min_fields(bytes: &[u8]) -> MinFields {
+pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields {
     let mut out = MinFields::default();
     let mut react_ts: Option<f64> = None;
     let mut react_emoji: Option<String> = None;
@@ -293,13 +324,13 @@ pub(crate) fn extract_min_fields(bytes: &[u8]) -> MinFields {
         } else if key == MIN_KP_RESP_KEY.as_bytes() {
             out.kp_response = parse_kp_response_slice(val);
         } else if key == MIN_MLS_WELCOME_KEY.as_bytes() {
-            out.mls_welcome = parse_welcome_slice(val);
+            out.mls_welcome = parse_welcome_slice(val, caps.welcome);
         } else if key == MIN_MLS_COMMIT_KEY.as_bytes() {
-            out.mls_commit = parse_commit_slice(val);
+            out.mls_commit = parse_commit_slice(val, caps.commit);
         } else if key == MIN_MLS_APP_MSG_KEY.as_bytes() {
             out.group_msg = parse_group_msg_slice(val);
         } else if key == MIN_MLS_WELCOME_RELAY_KEY.as_bytes() {
-            out.welcome_relay = parse_welcome_relay_slice(val);
+            out.welcome_relay = parse_welcome_relay_slice(val, caps.welcome);
         } else if key == MIN_MLS_LEFT_KEY.as_bytes() {
             out.mls_left = parse_mls_left_slice(val);
         } else if key == MIN_MLS_KICKED_KEY.as_bytes() {

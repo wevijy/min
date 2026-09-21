@@ -1397,8 +1397,8 @@ pub(super) async fn on_group_pending<T: Transport>(
             })?;
             // Cap'ы обеих половин: единый пакет без одной из них —
             // это снова два разных пакета, а не один.
-            if (w.len() as u64) > min_lxmf::MAX_WELCOME_BYTES
-                || (commit.len() as u64) > min_lxmf::MAX_COMMIT_BYTES
+            if (w.len() as u64) > min_lxmf::MAX_WELCOME_CARRIED_BYTES
+                || (commit.len() as u64) > min_lxmf::MAX_COMMIT_CARRIED_BYTES
             {
                 return None;
             }

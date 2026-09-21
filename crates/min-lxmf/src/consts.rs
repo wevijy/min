@@ -240,12 +240,38 @@ pub const MAX_KP_RESP_BYTES: u64 = 3072;
 /// Commit (F6). Encode в `fields[0xFD]["min:mls_welcome"]`.
 pub(crate) const MIN_MLS_WELCOME_KEY: &str = "min:mls_welcome";
 
-/// DoS-резист cap для `min:mls_welcome`. Замер 2026-08-06 (`09bd54b`,
-/// пинится тестом `welcome_and_commit_headroom_is_measured`): 847 Б на
-/// 2 членах, +≈230 Б на члена, 1803 Б на 6 членах ⇒ cap упирается
-/// примерно на 32 членах, а НЕ на N≥5, как здесь стояло раньше.
-/// Нарезка крупных Welcome — carry `GROUP-WIRE-RESOURCE-CUT`.
+/// DoS-резист cap для `min:mls_welcome`, приехавшего ОДНИМ обычным пакетом.
+/// Такой пакет стоит отправителю один `min_crypto::encrypt`, и это число —
+/// граница выделения, которое им можно заказать.
+///
+/// Размер группы он больше НЕ задаёт (`GROUP-SIZE-CEILING-IS-SILENT`): у
+/// Welcome'а, приехавшего носителем, свой потолок
+/// [`MAX_WELCOME_CARRIED_BYTES`]. Замер, пока этот cap был единственным
+/// (`probe_welcome_cap_group_size`): 34 участника при Welcome 8027 Б, на
+/// 35-м — 8238 Б.
 pub const MAX_WELCOME_BYTES: u64 = 8192;
+
+/// `GROUP-SIZE-CEILING-IS-SILENT`: cap того же `min:mls_welcome`, когда
+/// сообщение приехало НОСИТЕЛЕМ, уже заплатившим за вход — склейкой
+/// `min:group_meta_frag` либо Resource'ом поверх поднятого Link'а.
+///
+/// Два cap'а, а не один поднятый, потому что [`MAX_WELCOME_BYTES`] охраняет
+/// не размер группы, а ОДИН обычный пакет: тот стоит атакующему один
+/// `min_crypto::encrypt`, и cap — это ровно граница выделения, которое таким
+/// пакетом можно заказать. У носителя своя приёмка: склейка ограничена
+/// числом частей и числом буферов (`MAX_FRAG_BUFS` в `group_session.rs`), а
+/// Resource требует поднятого Link'а и объявляет длину заранее. Поднимать
+/// из-за больших групп cap одиночного пакета значило бы платить за них той
+/// стороной, которая к группам отношения не имеет.
+///
+/// Величина выбрана не круглой ради круглости: вместе с
+/// [`MAX_COMMIT_CARRIED_BYTES`] она обязана уложиться в то, что способен
+/// увезти сегментированный носитель (255 фрагментов минус паритет), потому
+/// что залп добавления несёт Welcome и Commit ОДНИМ сообщением. Держит это
+/// утверждение не арифметика в комментарии, а
+/// `min-node/tests/wire_group_meta_budget.rs::carried_caps_fit_the_segmented_carrier`
+/// — он собирает настоящий залп на обоих cap'ах и считает его части.
+pub const MAX_WELCOME_CARRIED_BYTES: u64 = 34816;
 
 /// GROUP-FS F6: MLS Commit — `bin` сериализованного `MlsMessageOut`
 /// (`Session::add_member().commit` / `Session::remove_member_by_identity().commit`
@@ -316,12 +342,17 @@ pub(crate) const MIN_QR_INVITE_KEY: &str = "min:qr_invite";
 /// биндинг к KP происходит через token consumption + standard kp_req flow.
 pub const QR_INVITE_TOKEN_LEN: usize = 32;
 
-/// DoS-резист cap для `min:mls_commit`. Замер 2026-08-06 (`09bd54b`,
-/// пинится тестом `welcome_and_commit_headroom_is_measured`): 743 Б на
-/// 2 членах, +≈85 Б на члена, 1143 Б на 6 членах ⇒ cap упирается примерно
-/// на 88 членах, а НЕ на N≥5, как здесь стояло раньше. Нарезка крупных
-/// Commit'ов — carry `GROUP-WIRE-RESOURCE-CUT` (mirror Welcome).
+/// DoS-резист cap для `min:mls_commit`, приехавшего ОДНИМ обычным пакетом —
+/// зеркало [`MAX_WELCOME_BYTES`] и по той же причине. Потолок носимой формы
+/// — [`MAX_COMMIT_CARRIED_BYTES`]. Замер наклона
+/// (`probe_welcome_cap_group_size`): ≈82 Б на члена.
 pub const MAX_COMMIT_BYTES: u64 = 8192;
+
+/// Зеркало [`MAX_WELCOME_CARRIED_BYTES`] для `min:mls_commit`. Меньше его
+/// ровно потому, что Commit растёт медленнее Welcome'а (замер
+/// `probe_welcome_cap_group_size`: ≈82 Б на члена против ≈211), и оба
+/// обязаны уместиться в один залп.
+pub const MAX_COMMIT_CARRIED_BYTES: u64 = 14336;
 
 /// GROUP-FS F6 S4: Welcome-relay — owner шлёт существующим членам пары
 /// `[target_dest_hash, welcome_bytes]`. Получатель (current-epoch member

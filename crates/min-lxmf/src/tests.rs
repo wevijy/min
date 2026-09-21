@@ -1271,16 +1271,19 @@ fn build_mls_welcome_roundtrip_and_signed() {
 fn welcome_oversize_is_refused_at_build() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
-    let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
+    let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_CARRIED_BYTES as usize) + 1];
     let err = build_mls_welcome(&alice, bob_dest, 1.0, &huge).expect_err("must refuse");
     assert_eq!(
         err,
         GroupMetaTooLarge::Welcome {
-            len: (MAX_WELCOME_BYTES as usize) + 1,
-            cap: MAX_WELCOME_BYTES,
+            len: (MAX_WELCOME_CARRIED_BYTES as usize) + 1,
+            cap: MAX_WELCOME_CARRIED_BYTES,
         },
         "отказ обязан называть и длину, и cap: без них отправителю нечего показать"
     );
+    // Ровно на потолке — проходит: граница названа, а не «где-то там».
+    build_mls_welcome(&alice, bob_dest, 1.0, &huge[..huge.len() - 1])
+        .expect("ровно на потолке сборщик обязан выписывать");
 }
 
 #[test]
@@ -1369,15 +1372,17 @@ fn build_mls_commit_roundtrip_and_signed() {
 fn commit_oversize_is_refused_at_build() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
-    let huge: Vec<u8> = vec![0u8; (MAX_COMMIT_BYTES as usize) + 1];
+    let huge: Vec<u8> = vec![0u8; (MAX_COMMIT_CARRIED_BYTES as usize) + 1];
     let err = build_mls_commit(&alice, bob_dest, 1.0, &huge).expect_err("must refuse");
     assert_eq!(
         err,
         GroupMetaTooLarge::Commit {
-            len: (MAX_COMMIT_BYTES as usize) + 1,
-            cap: MAX_COMMIT_BYTES,
+            len: (MAX_COMMIT_CARRIED_BYTES as usize) + 1,
+            cap: MAX_COMMIT_CARRIED_BYTES,
         },
     );
+    build_mls_commit(&alice, bob_dest, 1.0, &huge[..huge.len() - 1])
+        .expect("ровно на потолке сборщик обязан выписывать");
 }
 
 #[test]
@@ -1828,15 +1833,15 @@ fn relay_and_burst_oversize_are_refused_at_build() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [4u8; DESTINATION_LEN];
     let carol = [9u8; DESTINATION_LEN];
-    let huge_w: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
-    let huge_c: Vec<u8> = vec![0u8; (MAX_COMMIT_BYTES as usize) + 1];
+    let huge_w: Vec<u8> = vec![0u8; (MAX_WELCOME_CARRIED_BYTES as usize) + 1];
+    let huge_c: Vec<u8> = vec![0u8; (MAX_COMMIT_CARRIED_BYTES as usize) + 1];
     let gid = b"gid".to_vec();
     assert_eq!(
         build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &huge_w, &gid)
             .expect_err("relay must refuse"),
         GroupMetaTooLarge::Welcome {
             len: huge_w.len(),
-            cap: MAX_WELCOME_BYTES,
+            cap: MAX_WELCOME_CARRIED_BYTES,
         },
     );
     assert_eq!(
@@ -1844,7 +1849,7 @@ fn relay_and_burst_oversize_are_refused_at_build() {
             .expect_err("burst must refuse an oversize Welcome"),
         GroupMetaTooLarge::Welcome {
             len: huge_w.len(),
-            cap: MAX_WELCOME_BYTES,
+            cap: MAX_WELCOME_CARRIED_BYTES,
         },
     );
     // Вторая половина залпа проверяется отдельно: пакет без Commit'а — это
@@ -1855,9 +1860,81 @@ fn relay_and_burst_oversize_are_refused_at_build() {
             .expect_err("burst must refuse an oversize Commit"),
         GroupMetaTooLarge::Commit {
             len: huge_c.len(),
-            cap: MAX_COMMIT_BYTES,
+            cap: MAX_COMMIT_CARRIED_BYTES,
         },
     );
+}
+
+/// `GROUP-SIZE-CEILING-IS-SILENT` шаг 2: одно и то же поле читается двумя
+/// потолками, и выбирает потолок НОСИТЕЛЬ.
+///
+/// Артефакт берётся между двумя cap'ами: строгий разбор (одиночный пакет)
+/// обязан его потерять — ровно вчерашнее поведение и сегодняшний DoS-резист,
+/// — а разбор носителя обязан отдать те же байты. Форма провода при этом не
+/// меняется ни на байт: ключи, порядок и содержимое те же.
+#[test]
+fn between_the_two_caps_only_the_carried_parse_sees_the_field() {
+    let alice = PrivateIdentity::generate();
+    let bob_dest = [3u8; DESTINATION_LEN];
+    let carol = [9u8; DESTINATION_LEN];
+    let gid = b"gid".to_vec();
+    let w: Vec<u8> = vec![0x5A; (MAX_WELCOME_BYTES as usize) + 1];
+    let c: Vec<u8> = vec![0x3C; (MAX_COMMIT_BYTES as usize) + 1];
+
+    let welcome_wire = build_mls_welcome(&alice, bob_dest, 1.0, &w).expect("under carried cap");
+    assert!(
+        parse(&welcome_wire).expect("parse").mls_welcome.is_none(),
+        "одиночный пакет обязан остаться при своём потолке"
+    );
+    assert_eq!(
+        parse_carried(&welcome_wire)
+            .expect("parse_carried")
+            .mls_welcome
+            .as_deref(),
+        Some(w.as_slice()),
+        "носитель обязан отдать Welcome байт-в-байт"
+    );
+
+    let commit_wire = build_mls_commit(&alice, bob_dest, 1.0, &c).expect("under carried cap");
+    assert!(parse(&commit_wire).expect("parse").mls_commit.is_none());
+    assert_eq!(
+        parse_carried(&commit_wire)
+            .expect("parse_carried")
+            .mls_commit
+            .as_deref(),
+        Some(c.as_slice()),
+    );
+
+    // Залп — та же пара в одном сообщении, и тройка relay'я живёт по тому же
+    // правилу (её declared-span гейт тоже двигается вместе с потолком).
+    let burst =
+        build_mls_add_burst(&alice, bob_dest, 1.0, &carol, &w, &gid, &c).expect("burst builds");
+    let strict = parse(&burst).expect("parse");
+    assert!(strict.welcome_relay.is_none() && strict.mls_commit.is_none());
+    let carried = parse_carried(&burst).expect("parse_carried");
+    assert_eq!(
+        carried
+            .welcome_relay
+            .as_ref()
+            .map(|r| r.welcome_bytes.as_slice()),
+        Some(w.as_slice()),
+    );
+    assert_eq!(carried.mls_commit.as_deref(), Some(c.as_slice()));
+
+    // Adversarial-половина цела: даже носитель не отдаёт то, что за ЕГО
+    // потолком. Иначе «относительный потолок» означал бы «потолка нет».
+    let mut f = Vec::new();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_str(&mut f, "min:mls_welcome").unwrap();
+    let past: Vec<u8> = vec![0u8; (MAX_WELCOME_CARRIED_BYTES as usize) + 1];
+    rmp::encode::write_bin(&mut f, &past).unwrap();
+    let wire = wire_with_fields(b"", &f);
+    assert!(parse_carried(&wire)
+        .expect("parse не падает")
+        .mls_welcome
+        .is_none());
 }
 
 #[test]

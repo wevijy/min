@@ -101,13 +101,13 @@ fn welcome_signed_part_covers_field() {
 fn welcome_oversized_is_refused_with_its_numbers() {
     let me = PrivateIdentity::generate();
     let peer_dest = lxmf_dest(&PrivateIdentity::generate());
-    let huge = vec![0xABu8; (MAX_WELCOME_BYTES + 1) as usize];
+    let huge = vec![0xABu8; (min_lxmf::MAX_WELCOME_CARRIED_BYTES + 1) as usize];
     let err = build_mls_welcome(&me, peer_dest, 1.0, &huge).expect_err("must refuse");
     assert_eq!(
         err,
         min_lxmf::GroupMetaTooLarge::Welcome {
             len: huge.len(),
-            cap: MAX_WELCOME_BYTES,
+            cap: min_lxmf::MAX_WELCOME_CARRIED_BYTES,
         },
     );
 }

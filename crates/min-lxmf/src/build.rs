@@ -530,11 +530,19 @@ pub fn build_mls_welcome(
 /// against the field that has to carry it. Every builder that writes
 /// `min:mls_welcome` — plain, relay, add-burst — comes through here, so the
 /// rule has a single owner instead of one copy per encode site.
+///
+/// The cap is [`MAX_WELCOME_CARRIED_BYTES`], not [`MAX_WELCOME_BYTES`], and
+/// that is not the sender being lax. A Welcome never fits one packet: the
+/// smallest one measured is 935 B against a 475 B originator budget
+/// (`wire_group_meta_budget.rs::welcome_and_commit_never_fit_one_packet`),
+/// so every Welcome this builder produces already leaves segmented or over a
+/// Resource. The single-packet cap is a receive-side rule about what one
+/// cheap packet may ask us to allocate, and there is no send path it fits.
 fn check_welcome_len(welcome_bytes: &[u8]) -> Result<(), GroupMetaTooLarge> {
-    if (welcome_bytes.len() as u64) > MAX_WELCOME_BYTES {
+    if (welcome_bytes.len() as u64) > MAX_WELCOME_CARRIED_BYTES {
         return Err(GroupMetaTooLarge::Welcome {
             len: welcome_bytes.len(),
-            cap: MAX_WELCOME_BYTES,
+            cap: MAX_WELCOME_CARRIED_BYTES,
         });
     }
     Ok(())
@@ -542,10 +550,10 @@ fn check_welcome_len(welcome_bytes: &[u8]) -> Result<(), GroupMetaTooLarge> {
 
 /// Mirror of [`check_welcome_len`] for `min:mls_commit`.
 fn check_commit_len(commit_bytes: &[u8]) -> Result<(), GroupMetaTooLarge> {
-    if (commit_bytes.len() as u64) > MAX_COMMIT_BYTES {
+    if (commit_bytes.len() as u64) > MAX_COMMIT_CARRIED_BYTES {
         return Err(GroupMetaTooLarge::Commit {
             len: commit_bytes.len(),
-            cap: MAX_COMMIT_BYTES,
+            cap: MAX_COMMIT_CARRIED_BYTES,
         });
     }
     Ok(())
