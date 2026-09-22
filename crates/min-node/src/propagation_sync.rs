@@ -179,7 +179,10 @@ pub enum SyncStatus {
 }
 
 impl SyncStatus {
-    fn to_byte(self) -> u8 {
+    /// `pub(crate)` for `crate::prop_offer`: `/offer` answers with the same
+    /// numbers, and a second table of them would be a second place to get
+    /// them wrong.
+    pub(crate) fn to_byte(self) -> u8 {
         match self {
             SyncStatus::Ok => 0x00,
             SyncStatus::NoIdentity => 0xF0,
@@ -190,7 +193,8 @@ impl SyncStatus {
         }
     }
 
-    fn from_byte(b: u8) -> Option<Self> {
+    /// See [`Self::to_byte`] for why this is `pub(crate)`.
+    pub(crate) fn from_byte(b: u8) -> Option<Self> {
         match b {
             0x00 => Some(SyncStatus::Ok),
             0xF0 => Some(SyncStatus::NoIdentity),

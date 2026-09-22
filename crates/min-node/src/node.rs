@@ -57,6 +57,7 @@ mod peer_sync;
 #[cfg(test)]
 mod pn_card_guard;
 mod pq_upgrade;
+mod prop_offer;
 mod recv;
 mod recv_announce;
 mod recv_data;

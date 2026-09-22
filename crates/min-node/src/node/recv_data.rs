@@ -255,6 +255,32 @@ pub(super) async fn on_link_data<T: Transport>(
                 state,
             )
             .await;
+        } else if config.propagation.enabled
+            && is_prop_link
+            && req.path_hash == crate::prop_offer::offer_path_hash()
+        {
+            // `PROP-OFFER-WIRE` (side B): the same three gates `/get` passes
+            // — this node is a propagation node, the Link came to its
+            // propagation destination, the path is ours — and then a fourth
+            // that `/get` has no need of: the asker must be a peer on this
+            // operator's own list. The mask is an oracle over everybody's
+            // mail (risk R3), so admission to `/get` must not be admission to
+            // it.
+            super::prop_offer::serve_offer_request(
+                *link_id,
+                *request_id,
+                req,
+                transport,
+                &state.link_registry,
+                &state.peer_table,
+                // `&Store` не `Send`, а плечо `.await`'ит — см. подпись
+                // `serve_offer_request` и `serve_sync_request` рядом.
+                &mut state.store,
+                &mut state.propagation_throttle,
+                clock.unix_secs_f64(),
+                events_tx,
+            )
+            .await;
         } else {
             tracing::debug!(
                 link_id = %hex::encode(link_id),
@@ -264,9 +290,34 @@ pub(super) async fn on_link_data<T: Transport>(
             );
         }
     }
-    // `PKT-F10d` G1 (клиент): ответ ноды.
+    // Ответ на наш REQUEST. Две половины, и разводит их тот же ОДИН вопрос,
+    // что вердикт заливки ниже: чей это Link.
+    //
+    // `PROP-OFFER-WIRE`: на сеансе с пиром это маска на нашу страницу, и
+    // книжка клиентского синка тут ни при чём — у пирового раунда нет ни
+    // `SyncLinkState`, ни адреса, чью почту мы забираем.
     if let Some((link_id, resp)) = ld_outcome.response.as_ref() {
-        advance_sync_response(*link_id, resp, transport, events_tx, clock, me, state).await;
+        let peer = state
+            .peer_channels
+            .peer_of_session(link_id, &state.link_registry);
+        match peer {
+            Some(peer) => {
+                super::prop_offer::on_peer_offer_response(
+                    peer,
+                    resp,
+                    clock,
+                    my_lxmf_dest,
+                    my_propagation_dest,
+                    transport,
+                    events_tx,
+                    state,
+                )
+                .await;
+            }
+            None => {
+                advance_sync_response(*link_id, resp, transport, events_tx, clock, me, state).await;
+            }
+        }
     }
     // `PKT-F10b-UPLOAD-REJECT-SILENT` (нода):
     // заливка одним link-пакетом отвергнута —

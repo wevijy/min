@@ -35,6 +35,7 @@ pub mod power;
 pub mod pq_bundle_session;
 pub mod pq_link;
 pub mod profile;
+pub mod prop_offer;
 pub mod prop_peer;
 pub mod propagation;
 pub mod propagation_sync;

@@ -341,6 +341,32 @@ impl EventSink {
         field.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// `PROP-OFFER-WIRE`: one decision of the offer phase.
+    ///
+    /// One method over all the names, for the reason [`Self::note_peer_sync`]
+    /// gives: a new branch of the phase has to be told which counter it is
+    /// visible under, and the compiler asks it, not a reviewer.
+    ///
+    /// Two of the names carry a number rather than an event — how many ids
+    /// were offered, how many came back wanted — because the question the
+    /// phase has to answer is "what did it cost against what it saved", and
+    /// that is an amount, not a count of rounds.
+    pub(crate) fn note_peer_offer(&self, counter: crate::prop_offer::OfferCounter) {
+        use crate::prop_offer::OfferCounter as C;
+        let m = &self.metrics;
+        let (field, by) = match counter {
+            C::Sent => (&m.prop_peer_offers_sent, 1),
+            C::Offered(n) => (&m.prop_peer_offer_ids, u64::from(n)),
+            C::Wanted(n) => (&m.prop_peer_offer_wanted, u64::from(n)),
+            C::Empty => (&m.prop_peer_offer_empty, 1),
+            C::Refused => (&m.prop_peer_offer_refused, 1),
+            C::Timeout => (&m.prop_peer_offer_timeout, 1),
+            C::Served => (&m.prop_peer_offers_served, 1),
+            C::Denied => (&m.prop_peer_offers_denied, 1),
+        };
+        field.fetch_add(by, Ordering::Relaxed);
+    }
+
     pub fn note_pq_bundle_pull_bound(&self) {
         self.metrics
             .pq_bundle_pull_bound

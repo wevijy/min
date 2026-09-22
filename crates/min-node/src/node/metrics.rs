@@ -475,6 +475,38 @@ pub struct Metrics {
     /// строка НЕ разрешена. Отдельно от [`Self::prop_peer_bodies_refused`]:
     /// «слишком частишь» про момент, а не про конверт, и лечится паузой.
     pub prop_peer_throttled: AtomicU64,
+    /// `PROP-OFFER-WIRE`: сторона A положила на провод REQUEST `/offer`.
+    /// Раз на раунд. Это и есть цена самой фазы в пакетах — величина, которую
+    /// замер `docs/measure_prop_peer_push_cost_2026-09-21.txt` оставил
+    /// `UNCONFIRMED`, потому что мерить было нечего.
+    pub prop_peer_offers_sent: AtomicU64,
+    /// `PROP-OFFER-WIRE`: сколько `transient_id` уехало в этих офферах
+    /// (прибавляется, а не инкрементится). Делённое на
+    /// [`Self::prop_peer_offers_sent`] — средняя страница раунда.
+    pub prop_peer_offer_ids: AtomicU64,
+    /// `PROP-OFFER-WIRE`: сколько бит маска вернула поднятыми. Разность с
+    /// [`Self::prop_peer_offer_ids`] — тела, которые фаза НЕ повезла, то есть
+    /// весь её выигрыш одним числом.
+    pub prop_peer_offer_wanted: AtomicU64,
+    /// `PROP-OFFER-WIRE`: раунд, чья маска вернулась пустой, — Link, апгрейд
+    /// и пакет оплачены, а везти нечего. Отдельным именем, потому что это
+    /// ровно тот раунд, который фаза оплачивает впустую, и спорить о его
+    /// доле без числа нельзя.
+    pub prop_peer_offer_empty: AtomicU64,
+    /// `PROP-OFFER-WIRE`: пир ответил статусом не `Ok` либо маской, которую
+    /// эта нода не читает (бит за пределами страницы, чужая версия). Раунд
+    /// кончается, вслепую не шлём.
+    pub prop_peer_offer_refused: AtomicU64,
+    /// `PROP-OFFER-WIRE` (риск R8): ответа не было весь дедлайн. Нода без
+    /// `/offer` роняет незнакомый путь молча, поэтому отказа нет вовсе —
+    /// только этот счётчик отличает «старый пир» от «пира нет».
+    pub prop_peer_offer_timeout: AtomicU64,
+    /// `PROP-OFFER-WIRE`, сторона B: оффер пира обслужен маской.
+    pub prop_peer_offers_served: AtomicU64,
+    /// `PROP-OFFER-WIRE`, сторона B: оффер отвергнут гейтом «только пиры из
+    /// списка» — риск R3 в виде числа. Ноль здесь читается как «никто не
+    /// пробовал» только там, где рука утверждает, что спрашивал не пир.
+    pub prop_peer_offers_denied: AtomicU64,
     /// `DELIVERY-REDRIVE-POLICY`: строки очереди, снятые с backoff'а announce'ом
     /// пира и УЖЕ провалившие хотя бы один дедлайн ACK'а (`attempts > 1`).
     /// Их подтягивают обе руки политики — это цена, общая для любой из них.
@@ -735,6 +767,14 @@ impl Metrics {
             prop_peer_bodies_accepted: self.prop_peer_bodies_accepted.load(Ordering::Relaxed),
             prop_peer_bodies_refused: self.prop_peer_bodies_refused.load(Ordering::Relaxed),
             prop_peer_throttled: self.prop_peer_throttled.load(Ordering::Relaxed),
+            prop_peer_offers_sent: self.prop_peer_offers_sent.load(Ordering::Relaxed),
+            prop_peer_offer_ids: self.prop_peer_offer_ids.load(Ordering::Relaxed),
+            prop_peer_offer_wanted: self.prop_peer_offer_wanted.load(Ordering::Relaxed),
+            prop_peer_offer_empty: self.prop_peer_offer_empty.load(Ordering::Relaxed),
+            prop_peer_offer_refused: self.prop_peer_offer_refused.load(Ordering::Relaxed),
+            prop_peer_offer_timeout: self.prop_peer_offer_timeout.load(Ordering::Relaxed),
+            prop_peer_offers_served: self.prop_peer_offers_served.load(Ordering::Relaxed),
+            prop_peer_offers_denied: self.prop_peer_offers_denied.load(Ordering::Relaxed),
             delivery_redrive_backoff: self.delivery_redrive_backoff.load(Ordering::Relaxed),
             delivery_redrive_ack_window: self.delivery_redrive_ack_window.load(Ordering::Relaxed),
             data_dropped_not_our_dest: self.data_dropped_not_our_dest.load(Ordering::Relaxed),
@@ -932,6 +972,25 @@ pub struct MetricsSnapshot {
     pub prop_peer_bodies_refused: u64,
     /// См. [`Self::prop_peer_sync_started`].
     pub prop_peer_throttled: u64,
+    /// `PROP-OFFER-WIRE` — фаза оффера: пакеты, id, поднятые биты и раунды,
+    /// оплаченные впустую (см. одноимённые поля [`Metrics`]). Это те числа,
+    /// которыми закрывается цена самой фазы.
+    pub prop_peer_offers_sent: u64,
+    /// См. [`Self::prop_peer_offers_sent`].
+    pub prop_peer_offer_ids: u64,
+    /// См. [`Self::prop_peer_offers_sent`].
+    pub prop_peer_offer_wanted: u64,
+    /// См. [`Self::prop_peer_offers_sent`].
+    pub prop_peer_offer_empty: u64,
+    /// См. [`Self::prop_peer_offers_sent`].
+    pub prop_peer_offer_refused: u64,
+    /// См. [`Self::prop_peer_offers_sent`].
+    pub prop_peer_offer_timeout: u64,
+    /// См. [`Self::prop_peer_offers_sent`].
+    pub prop_peer_offers_served: u64,
+    /// `PROP-OFFER-WIRE`, риск R3: офферы, отвергнутые гейтом (см. одноимённое
+    /// поле [`Metrics`]).
+    pub prop_peer_offers_denied: u64,
     /// `DELIVERY-REDRIVE-POLICY` (см. одноимённые поля [`Metrics`]).
     pub delivery_redrive_backoff: u64,
     pub delivery_redrive_ack_window: u64,

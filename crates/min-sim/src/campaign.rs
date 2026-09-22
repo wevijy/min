@@ -490,6 +490,41 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         sum(|s| s.prop_peer_bodies_refused),
     );
     put("node.prop_peer_throttled", sum(|s| s.prop_peer_throttled));
+    // `PROP-OFFER-WIRE`: цена фазы оффера и её выигрыш. `offers_sent` —
+    // пакеты, которые фаза добавила; `offer_ids` минус `offer_wanted` — тела,
+    // которые она не повезла; `offer_empty` — раунды, оплаченные впустую.
+    // `refused` и `timeout` на сценах `prop_peer_*` обязаны остаться нулями:
+    // там все ноды говорят `/offer` и все пары взаимны, — ненулевое значит
+    // дефект кода, а не свойство сети.
+    put(
+        "node.prop_peer_offers_sent",
+        sum(|s| s.prop_peer_offers_sent),
+    );
+    put("node.prop_peer_offer_ids", sum(|s| s.prop_peer_offer_ids));
+    put(
+        "node.prop_peer_offer_wanted",
+        sum(|s| s.prop_peer_offer_wanted),
+    );
+    put(
+        "node.prop_peer_offer_empty",
+        sum(|s| s.prop_peer_offer_empty),
+    );
+    put(
+        "node.prop_peer_offer_refused",
+        sum(|s| s.prop_peer_offer_refused),
+    );
+    put(
+        "node.prop_peer_offer_timeout",
+        sum(|s| s.prop_peer_offer_timeout),
+    );
+    put(
+        "node.prop_peer_offers_served",
+        sum(|s| s.prop_peer_offers_served),
+    );
+    put(
+        "node.prop_peer_offers_denied",
+        sum(|s| s.prop_peer_offers_denied),
+    );
 
     // Средняя степень узла: для геометрических сценариев это и есть
     // плотность толпы — без неё точки развёртки по площади нечитаемы.

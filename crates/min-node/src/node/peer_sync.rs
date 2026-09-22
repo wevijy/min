@@ -82,11 +82,30 @@ async fn drive_peer<T: Transport>(
         // only here: without it one lost verdict would park the peer for good
         // (`PEER_SYNC_BODY_DEADLINE_MS`).
         if state.peer_rounds.overdue(&peer, now_ms) {
+            // `PROP-OFFER-WIRE` (risk R8): an offer that went unanswered is
+            // the ONLY signal a node that does not speak `/offer` gives —
+            // it drops the unknown path in silence. Counting it apart from
+            // every other write-off is what tells "old peer" from "peer that
+            // is not there".
+            if state.peer_rounds.awaits_offer(&peer) {
+                warn!(
+                    peer = %hex::encode(peer),
+                    "PROP-OFFER-WIRE: the offer went unanswered — round written off"
+                );
+                super::prop_offer::note_offer_timeout(peer, now_ms, events_tx, state);
+                return;
+            }
             warn!(
                 peer = %hex::encode(peer),
                 "PROP-PEER-SYNC: round written off by its deadline"
             );
             end_round_unreachable(peer, now_ms, events_tx, state);
+            return;
+        }
+        if state.peer_rounds.awaits_offer(&peer) {
+            // `PROP-OFFER-WIRE`: the answer arrives on the Link, not on the
+            // tick. Asking the boundary again here would raise nothing and
+            // could send a second offer over the same page.
             return;
         }
         if state.peer_rounds.awaits_session(&peer) {
@@ -212,11 +231,34 @@ async fn on_acquired<T: Transport>(
     fresh_round: bool,
 ) {
     match answer {
-        Acquire::Ready(_) => {
+        Acquire::Ready(session) => {
             if let Some(entry) = state.peer_table.get_mut(&peer) {
                 // A session is the proof of reachability this table means:
                 // the Link stood up and the upgrade proved who answered.
                 entry.record_reachable(now_ms);
+            }
+            // `PROP-OFFER-WIRE`: the page is offered before a single body
+            // moves, and offered **once** per round. A round that has
+            // already been answered is back in `AwaitingSession`, which is
+            // indistinguishable from a fresh one by state alone — hence the
+            // flag rather than the state.
+            if !state.peer_rounds.has_offered(&peer) {
+                if !super::prop_offer::send_offer(
+                    peer,
+                    session.link_id,
+                    now_ms,
+                    clock,
+                    transport,
+                    events_tx,
+                    state,
+                )
+                .await
+                {
+                    // Nothing went out: there is no half-offered round, so
+                    // the round ends and the next tick starts a fresh one.
+                    end_round_unreachable(peer, now_ms, events_tx, state);
+                }
+                return;
             }
             push_next_body(
                 peer,
@@ -260,7 +302,7 @@ async fn on_acquired<T: Transport>(
 /// of this very peer (F4), or a row that left the queue since the page was
 /// taken — move the cursor without a transfer.
 #[allow(clippy::too_many_arguments)]
-async fn push_next_body<T: Transport>(
+pub(super) async fn push_next_body<T: Transport>(
     peer: [u8; ADDRESS_LEN],
     now_ms: u64,
     clock: Clock,

@@ -315,13 +315,14 @@ fn the_peer_hop_carries_the_envelope_to_the_other_nodes_client() {
     );
 }
 
-/// `plans/prop-peer-sync.md` §3.4, read through the push of F9 instead of the
-/// offer it was written for: the echo C→B, which appears when the edge comes
-/// up at 200 s, must be **answered** by B and must not come back into its
-/// queue.
+/// `plans/prop-peer-sync.md` §3.4, read through the offer it was written for
+/// (`PROP-OFFER-WIRE`): the echo C→B, which appears when the edge comes up at
+/// 200 s, must be **answered** by B and must not come back into its queue.
 ///
-/// Execution proof that the echo path ran at all: `prop_ingest_duplicate`.
-/// Without it a scene where C never reached B would read exactly the same.
+/// Before the offer the echo arrived as a body and `prop_ingest_duplicate`
+/// proved the path ran. Now B answers the offer with an empty mask and no body
+/// moves, so the execution proof is `prop_peer_offer_empty`: without it a
+/// scene where C never reached B would read exactly the same.
 #[test]
 fn an_echo_offered_after_the_edge_comes_up_does_not_re_enter_the_queue() {
     let loaded = load(ECHO, &[]);
@@ -329,6 +330,7 @@ fn an_echo_offered_after_the_edge_comes_up_does_not_re_enter_the_queue() {
     let e2e = out.summary.e2e.as_ref().expect("workload set ⇒ e2e report");
     let stored = per_node(&out, |m| m.prop_ingest_stored);
     let duplicate = per_node(&out, |m| m.prop_ingest_duplicate);
+    let empty = per_node(&out, |m| m.prop_peer_offer_empty);
 
     assert_eq!(e2e.delivered, 1, "R got the envelope once: {stored:?}");
     assert_eq!(
@@ -338,10 +340,16 @@ fn an_echo_offered_after_the_edge_comes_up_does_not_re_enter_the_queue() {
          echo landing back in a queue: {stored:?}"
     );
     assert!(
-        duplicate.iter().sum::<u64>() >= 1,
-        "execution proof: the echo reached a node that already knew the \
-         envelope. Zero here means the edge at 200 s carried nothing, and the \
-         line above proves nothing: {duplicate:?}"
+        empty.iter().sum::<u64>() >= 1,
+        "execution proof: the echo was offered to a node that already knew the \
+         envelope and came back as an empty mask. Zero here means the edge at \
+         200 s carried nothing, and the line above proves nothing: {empty:?}"
+    );
+    assert_eq!(
+        duplicate.iter().sum::<u64>(),
+        0,
+        "the offer stops the echo before its body moves; a duplicate ingest \
+         means a body went to a node that had the envelope: {duplicate:?}"
     );
 }
 
@@ -482,17 +490,20 @@ const MESH_ENVELOPES: u64 = 2;
 
 /// `plans/prop-peer-sync.md` §3.5 and **decision F4(б)**, read behaviourally.
 ///
-/// With no offer phase (F9(a)) a node pushes every row after a peer's cursor
-/// to that peer, whatever the peer already holds. In a full mesh of `k` peers
-/// that is `k-1` bodies out of the node the envelope entered, and `k-2` out of
-/// each of those — the origin is the one peer they skip, and skipping it is
-/// the whole of F4. So `(k-1)^2` bodies per envelope with F4, `k(k-1)`
-/// without.
+/// Without an offer phase a node pushed every row after a peer's cursor to
+/// that peer, whatever the peer already held: `k-1` bodies out of the node the
+/// envelope entered and `k-2` out of each of those, so `(k-1)^2` per envelope
+/// with F4 and `k(k-1)` without. With `PROP-OFFER-WIRE` the peer answers the
+/// offer first, so only the first copy of each envelope moves as a body:
+/// `k-1` per envelope. The `(k-1)(k-2)` pushes that used to land as
+/// duplicates are now offered and declined — `offer_ids - offer_wanted`.
 ///
 /// This is the arm task-109 did not have. There the F4 counterfactual
 /// (`PeerOrigins::is_from` always `false`) left every simulator scene green,
 /// because in `prop_peer_sync.toml` node B never had a page after its cursor
-/// at all. Here every node has one, and the difference is 8 bodies against 12.
+/// at all. Here every node has one; F4 is now read in the offers, where a node
+/// that skips the origin offers `(k-1)(k-2)` ids it cannot place, and one that
+/// does not offers `k-1` more per envelope.
 ///
 /// The execution proof is `prop_ingest_stored`: `k` stores per envelope means
 /// every node ended up holding it, so the body count is a completed cascade
@@ -506,6 +517,8 @@ fn a_mesh_pushes_each_row_to_every_peer_except_the_one_it_came_from() {
     let stored: Vec<u64> = per_node(&out, |m| m.prop_ingest_stored);
     let sent: u64 = per_node(&out, |m| m.prop_peer_bodies_sent).iter().sum();
     let duplicate: u64 = per_node(&out, |m| m.prop_ingest_duplicate).iter().sum();
+    let offered: u64 = per_node(&out, |m| m.prop_peer_offer_ids).iter().sum();
+    let wanted: u64 = per_node(&out, |m| m.prop_peer_offer_wanted).iter().sum();
 
     assert_eq!(
         stored.iter().sum::<u64>(),
@@ -515,16 +528,24 @@ fn a_mesh_pushes_each_row_to_every_peer_except_the_one_it_came_from() {
     );
     assert_eq!(
         sent,
-        MESH_ENVELOPES * (MESH_K - 1) * (MESH_K - 1),
-        "bodies on the peer fabric. More means a row went twice to one peer \
-         (a cursor defect); exactly {} means F4 stopped skipping the origin \
-         and every node pushed back where the envelope came from",
-        MESH_ENVELOPES * MESH_K * (MESH_K - 1)
+        MESH_ENVELOPES * (MESH_K - 1),
+        "bodies on the peer fabric: one per node that lacked the envelope. \
+         {} is the pre-offer push, where every peer got every row",
+        MESH_ENVELOPES * (MESH_K - 1) * (MESH_K - 1)
     );
     assert_eq!(
-        duplicate,
-        MESH_ENVELOPES * (MESH_K - 1) * (MESH_K - 2),
-        "bodies that arrived where the envelope already was — the traffic an \
-         /offer phase would have saved (`PROP-OFFER-WIRE`, §3.5)"
+        duplicate, 0,
+        "a body arrived where the envelope already was — the offer let \
+         through what it exists to stop (`PROP-OFFER-WIRE`, §3.5)"
+    );
+    assert_eq!(
+        (offered - wanted, offered),
+        (
+            MESH_ENVELOPES * (MESH_K - 1) * (MESH_K - 2),
+            MESH_ENVELOPES * (MESH_K - 1) * (MESH_K - 1)
+        ),
+        "(declined, offered) ids: the declined ones are the bodies the offer \
+         saved; {} offered would mean F4 stopped skipping the origin",
+        MESH_ENVELOPES * MESH_K * (MESH_K - 1)
     );
 }

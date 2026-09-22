@@ -22,7 +22,7 @@
 //! same axis the rest of the node uses (`min_store::now_ms()`). The node half
 //! is [`crate::node::peer_sync`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use min_identity::ADDRESS_LEN;
 
@@ -107,6 +107,19 @@ pub const PEER_SYNC_BODY_DEADLINE_MS: u64 = 60_000;
 /// same reason as [`PEER_SYNC_BODY_DEADLINE_MS`]: the upgrade has deadlines of
 /// its own, but a refusal that never arrives must not hold the peer.
 pub const PEER_SYNC_SESSION_DEADLINE_MS: u64 = 60_000;
+
+/// How long a round waits for the answer to its `/offer`
+/// (`PROP-OFFER-WIRE`), before the round is written off and the peer is
+/// counted unreachable.
+///
+/// It has to exist, and it has to be the thing that fires against an old
+/// node: a node that does not serve `/offer` drops the unknown path in
+/// silence (`node/recv_data.rs`, risk R8), so there is no refusal to read —
+/// only this deadline. Generous for the same reason as
+/// [`PEER_SYNC_BODY_DEADLINE_MS`]: a REQUEST and its RESPONSE cross a Link
+/// that is already up, so anything near the deadline is a peer that is not
+/// answering rather than one that is slow.
+pub const PEER_SYNC_OFFER_DEADLINE_MS: u64 = 30_000;
 
 /// How many envelope origins side B remembers (decision F4(б): in memory, no
 /// trace on disk, at the price of one extra round after a restart).
@@ -207,6 +220,10 @@ pub enum PeerSyncCounter {
 enum RoundState {
     /// A session was asked for and the page waits for it.
     AwaitingSession { since_ms: u64 },
+    /// `PROP-OFFER-WIRE`: the page was offered and the mask is the next
+    /// thing to happen. No body moves until it arrives — that is the whole
+    /// point of the phase.
+    AwaitingOffer { since_ms: u64 },
     /// This body is out; its verdict is the next thing to happen.
     InFlight {
         seq: i64,
@@ -220,6 +237,13 @@ enum RoundState {
 struct PeerRound {
     page: VecDeque<(i64, [u8; TRANSIENT_ID_LEN])>,
     state: RoundState,
+    /// `PROP-OFFER-WIRE`: the rows the peer answered "I have it" about.
+    /// Empty until a mask comes back, so a round that never offered pushes
+    /// everything — which is what the round did before the phase existed.
+    declined: HashSet<[u8; TRANSIENT_ID_LEN]>,
+    /// Was this round's page offered already? A round offers **once**: the
+    /// mask is about the page, and the page does not change under it.
+    offered: bool,
 }
 
 /// What the driver is to do next for a peer, once it has a session.
@@ -277,6 +301,8 @@ impl PeerRounds {
             PeerRound {
                 page: page.into_iter().collect(),
                 state: RoundState::AwaitingSession { since_ms: now_ms },
+                declined: HashSet::new(),
+                offered: false,
             },
         );
     }
@@ -301,11 +327,83 @@ impl PeerRounds {
             Some(RoundState::AwaitingSession { since_ms }) => {
                 now_ms.saturating_sub(since_ms) > PEER_SYNC_SESSION_DEADLINE_MS
             }
+            Some(RoundState::AwaitingOffer { since_ms }) => {
+                now_ms.saturating_sub(since_ms) > PEER_SYNC_OFFER_DEADLINE_MS
+            }
             Some(RoundState::InFlight { sent_at_ms, .. }) => {
                 now_ms.saturating_sub(sent_at_ms) > PEER_SYNC_BODY_DEADLINE_MS
             }
             None => false,
         }
+    }
+
+    /// `PROP-OFFER-WIRE`: is this round waiting for the answer to its offer?
+    ///
+    /// A tick that finds a round here does nothing at all — not even ask the
+    /// boundary again. The answer arrives on the Link, not on the tick.
+    pub fn awaits_offer(&self, peer: &[u8; ADDRESS_LEN]) -> bool {
+        matches!(
+            self.rounds.get(peer).map(|r| r.state),
+            Some(RoundState::AwaitingOffer { .. })
+        )
+    }
+
+    /// `PROP-OFFER-WIRE`: has this round already put its page on the wire?
+    ///
+    /// A round offers once. Asking twice would be answered against the same
+    /// page and would pay a second packet to learn the same thing, and after
+    /// a verdict the round is back in `AwaitingSession` — which is the state
+    /// a fresh round is in too, so the state alone cannot tell them apart.
+    pub fn has_offered(&self, peer: &[u8; ADDRESS_LEN]) -> bool {
+        self.rounds.get(peer).is_some_and(|r| r.offered)
+    }
+
+    /// `PROP-OFFER-WIRE`: the ids of the page still to go, in the order the
+    /// mask will answer them.
+    ///
+    /// Empty when there is no round. The order is the page's own and nothing
+    /// pops from it between the offer and its answer, so position `i` here
+    /// and bit `i` of the mask are the same row.
+    pub fn offer_ids(&self, peer: &[u8; ADDRESS_LEN]) -> Vec<[u8; TRANSIENT_ID_LEN]> {
+        self.rounds
+            .get(peer)
+            .map(|r| r.page.iter().map(|(_, tid)| *tid).collect())
+            .unwrap_or_default()
+    }
+
+    /// The page of `peer` is on the wire as an offer.
+    pub fn note_offer_sent(&mut self, peer: &[u8; ADDRESS_LEN], now_ms: u64) {
+        if let Some(round) = self.rounds.get_mut(peer) {
+            round.offered = true;
+            round.state = RoundState::AwaitingOffer { since_ms: now_ms };
+        }
+    }
+
+    /// The peer answered the offer: `wanted[i]` is about the `i`-th id of
+    /// [`Self::offer_ids`].
+    ///
+    /// Everything not wanted is declined and will be skipped by
+    /// [`Self::next_body`] — the cursor still moves through it, because a row
+    /// the peer already holds is dealt with as surely as one it accepts.
+    /// Returns how many rows are left to send, so the caller can count the
+    /// round that bought nothing without asking a second question.
+    pub fn apply_offer(&mut self, peer: &[u8; ADDRESS_LEN], wanted: &[bool], now_ms: u64) -> usize {
+        let Some(round) = self.rounds.get_mut(peer) else {
+            return 0;
+        };
+        round.declined = round
+            .page
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !wanted.get(*i).copied().unwrap_or(false))
+            .map(|(_, (_, tid))| *tid)
+            .collect();
+        // Back to waiting for a session, with the clock restarted: the
+        // caller pushes the first wanted body at once, and a round whose
+        // send finds no session is written off on its own schedule rather
+        // than against the moment the offer went out.
+        round.state = RoundState::AwaitingSession { since_ms: now_ms };
+        round.page.len() - round.declined.len()
     }
 
     /// The next row of the round, given what the caller knows about it:
@@ -325,7 +423,11 @@ impl PeerRounds {
         let Some((seq, tid)) = round.page.pop_front() else {
             return NextBody::Done;
         };
-        if is_own_echo(&tid) {
+        // Two reasons a row needs no body, and they are one outcome: the
+        // peer gave it to us (F4), or the peer just said it has it
+        // (`PROP-OFFER-WIRE`). Either way the cursor moves and nothing is
+        // transferred.
+        if is_own_echo(&tid) || round.declined.contains(&tid) {
             return NextBody::Skip { seq };
         }
         NextBody::Send { seq, tid }
