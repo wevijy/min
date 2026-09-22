@@ -53,12 +53,24 @@ fn temp_dir(tag: &str) -> PathBuf {
     p
 }
 
-fn api_with_identity(tag: &str) -> (Arc<NodeApi>, PathBuf) {
+/// Removes its directory on drop, so a red arm cleans up as well as a green
+/// one. `temp_dir()` is a tmpfs here, i.e. RAM (TASK-144).
+struct ScratchDir(PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// The directory comes first so that `let (_dir, api) = ...` drops the node
+/// before its directory: bindings of one pattern drop in reverse order.
+fn api_with_identity(tag: &str) -> (ScratchDir, Arc<NodeApi>) {
     let dir = temp_dir(tag);
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
-    (api, dir)
+    (ScratchDir(dir), api)
 }
 
 /// Чужой LXMF-адрес доставки: 24 байта, отличный от собственного.
@@ -80,7 +92,7 @@ fn rt() -> tokio::runtime::Runtime {
 /// у вызывающего появляется куда сложить написанное.
 #[test]
 fn plain_send_without_a_running_node_persists_nothing() {
-    let (api, _dir) = api_with_identity("plain");
+    let (_dir, api) = api_with_identity("plain");
     let err = rt()
         .block_on(api.send_lxmf(
             None,
@@ -108,7 +120,7 @@ fn plain_send_without_a_running_node_persists_nothing() {
 /// цел, статус не врёт про доставку.
 #[test]
 fn queued_message_survives_with_the_node_never_started() {
-    let (api, _dir) = api_with_identity("queue");
+    let (_dir, api) = api_with_identity("queue");
     let peer = peer_hash_hex();
 
     let send_id = api
@@ -145,7 +157,7 @@ fn queued_message_survives_with_the_node_never_started() {
 /// свайпа из списка задач».
 #[test]
 fn queued_message_survives_a_process_restart() {
-    let (api, dir) = api_with_identity("restart");
+    let (dir, api) = api_with_identity("restart");
     let send_id = api
         .queue_lxmf_offline(
             "alice".to_string(),
@@ -161,7 +173,7 @@ fn queued_message_survives_a_process_restart() {
         .unwrap();
     drop(api);
 
-    let reopened = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+    let reopened = NodeApi::new(dir.0.to_string_lossy().into_owned(), None).unwrap();
     let hist = reopened.history("alice".to_string(), 50).unwrap();
     assert_eq!(hist.len(), 1);
     assert_eq!(hist[0].text, "переживёт рестарт");
@@ -173,7 +185,7 @@ fn queued_message_survives_a_process_restart() {
 /// картинку молча — та же потеря данных, только тише.
 #[test]
 fn queued_message_keeps_the_quote_and_the_attachment() {
-    let (api, _dir) = api_with_identity("attach");
+    let (_dir, api) = api_with_identity("attach");
     let send_id = api
         .queue_lxmf_offline(
             "alice".to_string(),
