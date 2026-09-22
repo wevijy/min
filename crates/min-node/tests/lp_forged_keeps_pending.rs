@@ -15,10 +15,12 @@
 //!    1 после подделки. Ноль здесь читался бы как «подделка до гейта не
 //!    дошла», и остальные ассерты стало бы нельзя читать.
 //! 2. **Положительный контроль после подделки.** Следом за подделкой приходит
-//!    НАСТОЯЩИЙ LP, подписанный долгосрочным ключом пира, и Link обязан
-//!    подняться (`NodeEvent::LinkEstablished`). Это и есть доказательство,
-//!    что запись пережила подделку: до фикса настоящий LP попадал в ветку
-//!    «LP без pending-match» и не делал ничего.
+//!    НАСТОЯЩИЙ LP, подписанный долгосрочным ключом пира, и узел обязан
+//!    начать на этом Link'е PQ-апгрейд (`link_pq_upgrade_started`; since
+//!    §16.5 D5 of `plans/link-pq-upgrade.md` `LinkEstablished` waits for
+//!    `Upgraded`, which this scripted peer never answers). Это и есть
+//!    доказательство, что запись пережила подделку: до фикса настоящий LP
+//!    попадал в ветку «LP без pending-match» и не делал ничего.
 //!
 //! Отрицательная половина (`SecureSessionFailed` не эмитится на подделку)
 //! стоит рядом, но одна она была бы слабой: «событие не пришло» совпадает с
@@ -300,9 +302,15 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
         .await
         .expect("node_loop жив");
 
-    let established = wait_event(&events, |e| matches!(e, NodeEvent::LinkEstablished { .. })).await;
+    // §16.5 D5: a genuine LP starts the upgrade on the proved Link.
+    let started = tokio::time::timeout(E2E_STAGE_TIMEOUT, async {
+        while metrics.snapshot().link_pq_upgrade_started == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
     assert!(
-        established.is_some(),
+        started.is_ok(),
         "настоящий LP после подделки обязан поднять Link; \
          его отсутствие = pending-запись сожжена подделкой"
     );

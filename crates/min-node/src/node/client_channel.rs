@@ -13,6 +13,12 @@
 //! - [`note_failure`] — fail-closed: the attempt ended without a session, so
 //!   the action is dropped and the caller is told in its own terms.
 //!
+//! The chat's Link is one of these legs too (§16.5 D5, `PqLeg::Delivery`),
+//! but it is raised by `initiate_ratchet_link` and not by [`open`]: its LR
+//! is the classical ratchet one, with its own retransmit and restore marker,
+//! and only its LP hands it to the upgrade. From there on it is held and run
+//! here like the rest.
+//!
 //! **No `LINKIDENTIFY` on these legs.** The classical legs named themselves
 //! with one because it was the only proof of the mailbox they were asking
 //! for; here the identity is what M3 proved, and the switch writes it into
@@ -21,7 +27,7 @@
 //! be a second, weaker claim about the same address.
 
 use super::*;
-use crate::client_channel::{ClientLeg, DeliveryRetry};
+use crate::client_channel::{ClientLeg, DeliveryRetry, RatchetResume};
 use crate::link_pq::LinkPqFailure;
 
 /// Starts of a deferred body's Resource, mirroring the upgrade's own retry: a
@@ -135,6 +141,12 @@ pub(super) async fn on_upgraded<T: Transport>(
             state.delivery_retry.remove(&dest_hash);
             send_delivery(link_id, envelope, transient_id, dest_hash, transport, state).await
         }
+        ClientLeg::Ratchet { peer_dest, restore } => {
+            start_chat(
+                link_id, peer_dest, restore, clock, transport, events_tx, state,
+            )
+            .await
+        }
     }
 }
 
@@ -214,6 +226,146 @@ pub(super) fn note_failure(
                 .and_modify(DeliveryRetry::fail)
                 .or_insert_with(DeliveryRetry::after_first_failure);
             state.delivery_backlog.insert(dest_hash);
+        }
+        ClientLeg::Ratchet { peer_dest, restore } => {
+            warn!(
+                link_id = %hex::encode(link_id),
+                ?reason,
+                dest = %hex::encode(peer_dest),
+                restore = restore.is_some(),
+                "LINK-PQ-DELIVERY-LEGS: chat Link closed without a post-quantum session"
+            );
+            // The vanilla attempt's `PendingInitiator` was never bound to a
+            // Link (that happens on `Upgraded`), so nothing else would free
+            // it before its TTL, and the next send would find the handshake
+            // «already in flight».
+            if restore.is_none() {
+                state.ratchet_registry.clear_orphaned_initiator(&peer_dest);
+            }
+            emit(
+                events_tx,
+                NodeEvent::SecureSessionFailed {
+                    dest_hash: peer_dest,
+                    reason: format!("PQ-апгрейд не состоялся: {reason:?}"),
+                },
+            );
+        }
+    }
+}
+
+/// §16.5 D5 after the upgrade: the chat Link carries its first ratchet frame
+/// only now, under the key the switch installed — the resumed session of a
+/// restore (§16.6 D6) or the vanilla `BUNDLE_REQUEST`.
+#[allow(clippy::too_many_arguments)]
+async fn start_chat<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    peer_dest: [u8; ADDRESS_LEN],
+    restore: Option<RatchetResume>,
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(key) = state
+        .link_registry
+        .derived_key(&link_id)
+        .map(Zeroizing::new)
+    else {
+        if restore.is_none() {
+            state.ratchet_registry.clear_orphaned_initiator(&peer_dest);
+        }
+        emit(
+            events_tx,
+            NodeEvent::SecureSessionFailed {
+                dest_hash: peer_dest,
+                reason: "Link исчез сразу после апгрейда".into(),
+            },
+        );
+        return;
+    };
+    if let Some(rp) = restore {
+        // A-S1 S3c: the persisted session is bound to this fresh Link and no
+        // BUNDLE is exchanged; R resumes on its own `Upgraded`, which comes
+        // first — M4 is its answer to M3.
+        match state.ratchet_registry.restore_established(
+            peer_dest,
+            &rp.blob,
+            link_id,
+            crate::events::LinkRole::Initiator,
+            rp.version,
+        ) {
+            Ok(()) => {
+                // PKT-F19: see Established on the initiator path.
+                redrive_after_session_up(&state.store, peer_dest, clock.unix_ms_i64());
+                state.delivery_kick = true;
+                emit(
+                    events_tx,
+                    NodeEvent::SecureSessionEstablished {
+                        dest_hash: peer_dest,
+                        role: crate::events::LinkRole::Initiator,
+                    },
+                );
+                info!(
+                    dest = %hex::encode(peer_dest),
+                    link_id = %hex::encode(link_id),
+                    "A-S1 S3c: Link upgraded → session resumed (initiator, no BUNDLE)"
+                );
+            }
+            Err(e) => {
+                warn!(error = %e, "ratchet restore_established (initiator) failed");
+                emit(
+                    events_tx,
+                    NodeEvent::SecureSessionFailed {
+                        dest_hash: peer_dest,
+                        reason: format!("restore_established: {e}"),
+                    },
+                );
+            }
+        }
+        return;
+    }
+    match state
+        .ratchet_registry
+        .on_link_established_as_initiator(peer_dest, link_id)
+    {
+        Ok(actions) => {
+            for a in actions {
+                if let RatchetAction::SendOnLink {
+                    link_id: lid,
+                    wrapper_flags,
+                    plain,
+                } = a
+                {
+                    // `RELAY-DOES-NOT-CHECK-MTU` (R): BUNDLE_REQUEST does not
+                    // fit one frame — `send_ratchet_stage` picks raw or
+                    // Resource itself.
+                    send_ratchet_stage(
+                        transport,
+                        &mut state.resource_links,
+                        lid,
+                        min_crypto::LINK_DIR_INITIATOR,
+                        wrapper_flags,
+                        &plain,
+                        &key,
+                    )
+                    .await;
+                }
+            }
+            info!(
+                dest = %hex::encode(peer_dest),
+                link_id = %hex::encode(link_id),
+                "A-S4c2: Link upgraded → BUNDLE_REQUEST sent"
+            );
+        }
+        Err(e) => {
+            warn!(error = %e, "ratchet on_link_established failed");
+            emit(
+                events_tx,
+                NodeEvent::SecureSessionFailed {
+                    dest_hash: peer_dest,
+                    reason: format!("on_link_established: {e}"),
+                },
+            );
         }
     }
 }

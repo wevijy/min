@@ -7,11 +7,13 @@ use super::*;
 
 /// `IncomingPacket::LinkProof`: verifies the proof against a pending handshake and completes the
 /// Link we initiated.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_link_proof<T: Transport>(
     lp: min_packet::LinkProof,
     from: TransportAddr,
     clock: Clock,
     me: &Arc<PrivateIdentity>,
+    my_lxmf_dest: &Destination,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -44,155 +46,37 @@ pub(super) async fn on_link_proof<T: Transport>(
     } else if let Some(prl) = state.pending_ratchet_links.remove(&lp.link_id) {
         match crate::link_initiator::complete_initiated_link(&prl.pending, &lp) {
             Some(dk) => {
+                // §16.5 D5: the chat's Link is upgraded before it carries
+                // anything. The BUNDLE (or restore's resume) is the leg's
+                // deferred action and runs on `Upgraded`; held before the
+                // upgrade starts, so every way it can fail finds it.
                 let link_id = prl.pending.expected_link_id;
-                let now = clock.now();
-                let _ = state.link_registry.insert(link_state::LinkSession {
+                state.ratchet_registry.note_link_proved(&prl.peer_dest_hash);
+                state.client_legs.hold(
                     link_id,
-                    derived_key: Zeroizing::new(dk),
-                    role: link_state::LinkRole::Initiator,
-                    target_kind: link_state::LinkTargetKind::Delivery,
-                    state: link_state::LinkState::Active,
-                    activated_at: now,
-                    last_inbound: now,
-                    last_keepalive_sent: None,
-                    verified_identity: None,
-                    rtt: None,
-                    responder_lp_wire: None,
-                    source: None,
-                    pq: Default::default(),
-                });
-                // `PKT-F6b`: RTT меряем от ПОСЛЕДНЕГО
-                // ушедшего LR, а не от `created_at`:
-                // у ratchet-Link'а есть backoff-
-                // ретрансмит (SIM-FIND-6), и от
-                // создания записи вышло бы окно
-                // ожидания, а не RTT.
-                note_and_send_link_rtt(
-                    transport,
-                    link_id,
+                    crate::client_channel::ClientLeg::Ratchet {
+                        peer_dest: prl.peer_dest_hash,
+                        restore: prl.restore,
+                    },
+                );
+                // `PKT-F6b`: RTT меряем от ПОСЛЕДНЕГО ушедшего LR, а не от
+                // `created_at`: у ratchet-Link'а есть backoff-ретрансмит
+                // (SIM-FIND-6), и от создания записи вышло бы окно ожидания.
+                super::pq_upgrade::start_on_proved_link(
+                    &prl.pending,
+                    &lp,
+                    dk,
+                    prl.key,
+                    my_lxmf_dest.clone(),
+                    false,
                     handshake_rtt_secs(prl.last_lr_sent),
+                    clock,
+                    me,
+                    transport,
+                    events_tx,
                     state,
                 )
                 .await;
-                // `PKT-F12-mtu-policy`: та же
-                // R4b-integ-симметрия, что у
-                // responder'а и у PQ-Link'а, — здесь
-                // её не было. Пир на том конце
-                // secure-Link'а вправе прислать
-                // длинное тело Resource'ом, а без
-                // контекста его ADV молча падал бы:
-                // приёмный арм требует записи в
-                // `state.resource_links`.
-                state.resource_links.entry(link_id).or_insert_with(|| {
-                    ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator)
-                });
-                emit(
-                    events_tx,
-                    NodeEvent::LinkEstablished {
-                        link_id,
-                        role: crate::events::LinkRole::Initiator,
-                    },
-                );
-                if let Some(rp) = &prl.restore {
-                    // A-S1 S3c: resume persisted
-                    // session bound to this fresh
-                    // Link — skip BUNDLE. Обе стороны
-                    // достигают Established сразу.
-                    match state.ratchet_registry.restore_established(
-                        prl.peer_dest_hash,
-                        &rp.blob,
-                        link_id,
-                        crate::events::LinkRole::Initiator,
-                        rp.version,
-                    ) {
-                        Ok(()) => {
-                            // PKT-F19: см. Established на
-                            // пути инициатора.
-                            redrive_after_session_up(
-                                &state.store,
-                                prl.peer_dest_hash,
-                                clock.unix_ms_i64(),
-                            );
-                            state.delivery_kick = true;
-                            emit(
-                                events_tx,
-                                NodeEvent::SecureSessionEstablished {
-                                    dest_hash: prl.peer_dest_hash,
-                                    role: crate::events::LinkRole::Initiator,
-                                },
-                            );
-                            info!(
-                                dest = %hex::encode(
-                                    prl.peer_dest_hash),
-                                link_id = %hex::encode(link_id),
-                                "A-S1 S3c: Link up → session \
-                                 resumed (initiator, no BUNDLE)"
-                            );
-                        }
-                        Err(e) => {
-                            warn!(error = %e,
-                                                        "ratchet restore_established \
-                                                         (initiator) failed");
-                            emit(
-                                events_tx,
-                                NodeEvent::SecureSessionFailed {
-                                    dest_hash: prl.peer_dest_hash,
-                                    reason: format!("restore_established: {e}"),
-                                },
-                            );
-                        }
-                    }
-                } else {
-                    match state
-                        .ratchet_registry
-                        .on_link_established_as_initiator(prl.peer_dest_hash, link_id)
-                    {
-                        Ok(actions) => {
-                            for a in actions {
-                                if let RatchetAction::SendOnLink {
-                                    link_id: lid,
-                                    wrapper_flags,
-                                    plain,
-                                } = a
-                                {
-                                    // S4: этот путь —
-                                    // on_link_established_as_initiator
-                                    // ⇒ наша роль = Initiator.
-                                    // `RELAY-DOES-NOT-CHECK-MTU` (R):
-                                    // BUNDLE_REQUEST не влезает в один
-                                    // кадр — send_ratchet_stage сам
-                                    // решает сырой/Resource.
-                                    send_ratchet_stage(
-                                        transport,
-                                        &mut state.resource_links,
-                                        lid,
-                                        min_crypto::LINK_DIR_INITIATOR,
-                                        wrapper_flags,
-                                        &plain,
-                                        &dk,
-                                    )
-                                    .await;
-                                }
-                            }
-                            info!(
-                                dest = %hex::encode(prl.peer_dest_hash),
-                                link_id = %hex::encode(link_id),
-                                "A-S4c2: Link up → BUNDLE_REQUEST sent"
-                            );
-                        }
-                        Err(e) => {
-                            warn!(error = %e,
-                                                    "ratchet on_link_established failed");
-                            emit(
-                                events_tx,
-                                NodeEvent::SecureSessionFailed {
-                                    dest_hash: prl.peer_dest_hash,
-                                    reason: format!("on_link_established: {e}"),
-                                },
-                            );
-                        }
-                    }
-                }
             }
             None => {
                 warn!(?from,

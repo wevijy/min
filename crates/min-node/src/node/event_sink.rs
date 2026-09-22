@@ -559,6 +559,8 @@ impl EventSink {
             C::ClaimBad => &m.link_pq_claim_bad,
             C::QuarantineDrop => &m.link_pq_quarantine_drops,
             C::UnopenedAfterSwitch => &m.link_pq_unopened_after_switch,
+            C::ClassicRatchetDrop => &m.link_pq_classic_ratchet_drop,
+            C::RestorePeerMismatch => &m.link_pq_restore_peer_mismatch,
             C::IdentifyPeerCoreClassic => &m.link_identify_peer_core_classic,
             C::StaleDuplicate => &m.link_pq_stale_duplicate,
             C::M1LenConflict => &m.link_pq_m1_len_conflict,

@@ -432,6 +432,17 @@ impl ScriptedLink {
         me_at: TransportAddr,
     ) -> Self {
         let built = min_node::link_initiator::build_direct_link_request(dest, node.ids.pub64);
+        Self::complete(node, frames, dest, built, me_at).await
+    }
+
+    /// As I, from an LR the caller built: a restore LR, for instance.
+    async fn complete(
+        node: &Node,
+        frames: &mut Frames,
+        dest: [u8; ADDRESS_LEN],
+        built: min_node::link_initiator::BuiltLinkRequest,
+        me_at: TransportAddr,
+    ) -> Self {
         node.feed(me_at, &built.lr.to_bytes()).await;
         let link_id = built.pending.expected_link_id;
         let (base, responder_x25519) = frames
@@ -3859,4 +3870,404 @@ async fn s2_a_recipient_without_the_upgrade_gets_nothing_and_backs_off() {
         .count();
     assert_eq!(received, 0, "Bob received nothing");
     assert_eq!(s.queue_left().await, stored, "every envelope kept");
+}
+
+// ──────── LINK-PQ-DELIVERY-LEGS step 3: chat and restore (§16.5, §16.6) ────────
+
+/// A frame the node quiets down within: eight secure-flush ticks
+/// (`SECURE_FLUSH_TICK_MS`, 250 ms), well short of the 10 s in which a node's
+/// own restore LR falls back to vanilla.
+const QUIET: Duration = Duration::from_secs(2);
+
+/// One end of a chat, on a store file of its own: a second start on the same
+/// file is the same node with its persisted sessions.
+struct ChatEnd {
+    private: [u8; 64],
+    dest: [u8; ADDRESS_LEN],
+    db: std::path::PathBuf,
+}
+
+impl ChatEnd {
+    fn new(tag: &str) -> Self {
+        let me = PrivateIdentity::generate();
+        Self {
+            private: *me.private_bytes(),
+            dest: delivery_of(&me),
+            db: common::tmp_db(tag),
+        }
+    }
+
+    fn identity(&self) -> PrivateIdentity {
+        PrivateIdentity::from_private_bytes(&self.private)
+    }
+
+    /// A node on this end's store that holds `peer`'s proved delivery
+    /// identity. `upgrades = false`: it admits no `ANNOUNCE`.
+    fn start(&self, name: &str, peer: &ChatEnd, upgrades: bool) -> Node {
+        let store = Store::open(&self.db, None).expect("a store of its own file");
+        store
+            .known_dest_upsert(&bound_row(peer.dest, &peer.identity()))
+            .unwrap();
+        let mut config = Config::default();
+        if !upgrades {
+            config.link_pq.accepted_versions = Vec::new();
+        }
+        Node::start_with_store(name, self.identity(), config, false, store)
+    }
+}
+
+async fn establish(from: &Node, to: [u8; ADDRESS_LEN]) {
+    from.commands
+        .send(NodeCommand::EstablishSecureSession { dest_hash: to })
+        .await
+        .expect("the node is alive");
+}
+
+/// `node`'s session with `peer` comes up, and only after the Link to `peer`
+/// was upgraded.
+async fn session_after_upgrade(node: &mut Node, peer: [u8; ADDRESS_LEN]) {
+    let mut upgraded = false;
+    node.event("SecureSessionEstablished", |ev| match ev {
+        NodeEvent::LinkPqUpgraded { peer: p, .. } if *p == peer => {
+            upgraded = true;
+            None
+        }
+        NodeEvent::SecureSessionEstablished { dest_hash, .. } if *dest_hash == peer => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(upgraded, "the session came up before its Link was upgraded");
+}
+
+fn sessions_up(events: &[NodeEvent]) -> usize {
+    events
+        .iter()
+        .filter(|ev| matches!(ev, NodeEvent::SecureSessionEstablished { .. }))
+        .count()
+}
+
+/// Contexts of the data packets the node sent on `link_id`.
+fn contexts_on(frames: &mut Frames, link_id: [u8; 16]) -> Vec<u8> {
+    frames.seen(|f| match try_parse_packet(f) {
+        Some(IncomingPacket::Data(d)) if d.target.as_link() == Some(&link_id) => Some(d.context),
+        _ => None,
+    })
+}
+
+/// R's key on its delivery address, as an I that proved it holds it.
+fn bound_delivery_key(node: &Node) -> lu::ResponderKey {
+    lu::ResponderKey::Bound {
+        identity: node.ids.public.clone(),
+        name_hash: node.ids.lxmf.name_hash,
+    }
+}
+
+/// §16.7 item 3, refusal: Bob takes no upgrade. Alice's chat Link gets its
+/// LP, its upgrade fails, and nothing of the ratchet leaves Alice — no frame
+/// in the ratchet context, no Resource advertisement (the oversized
+/// `BUNDLE_REQUEST` rides one). No session at either end. Proof of
+/// execution: the failure names the Link, so it came after LP.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn s3_a_peer_refusing_the_upgrade_gets_no_bundle() {
+    let (a, b) = (ChatEnd::new("chat-a"), ChatEnd::new("chat-b"));
+    let mut alice = a.start("alice", &b, true);
+    let mut bob = b.start("bob", &a, false);
+    let tap = join_tapped(&mut alice, &mut bob, |_, _| Act::Pass);
+    establish(&alice, b.dest).await;
+    let (mut failed_link, mut why) = (None, None);
+    alice
+        .event_within("both failures", PAST_DEADLINE, |ev| {
+            match ev {
+                NodeEvent::LinkPqUpgradeFailed { link_id, .. } => failed_link = Some(*link_id),
+                NodeEvent::SecureSessionFailed { dest_hash, reason } if *dest_hash == b.dest => {
+                    why = Some(reason.clone())
+                }
+                _ => {}
+            }
+            (failed_link.is_some() && why.is_some()).then_some(())
+        })
+        .await;
+    assert!(
+        matches!(failed_link, Some(Some(_))),
+        "the upgrade failed after LP"
+    );
+    let why = why.unwrap();
+    assert!(why.contains("PQ-апгрейд"), "{why}");
+    assert_eq!(
+        tap.sent(Dir::IToR, Class::Link(min_packet::CONTEXT_RATCHET)),
+        0,
+        "no ratchet frame from Alice"
+    );
+    assert_eq!(
+        tap.sent(Dir::IToR, Class::AdvM1),
+        0,
+        "no Resource from Alice"
+    );
+    assert_eq!(sessions_up(&alice.drain_events()), 0);
+    assert_eq!(sessions_up(&bob.drain_events()), 0);
+    alice.shutdown().await;
+    bob.shutdown().await;
+    common::discard_scene_dirs(&[a.db.clone(), b.db.clone()]);
+}
+
+/// §16.7 item 3, control: both ends upgrade the chat Link before their
+/// sessions come up, and the refusal arm's instrument reads here — the tap
+/// sees Alice's ratchet frames.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn s3_control_the_chat_upgrades_before_its_bundle() {
+    let (a, b) = (ChatEnd::new("chat-a"), ChatEnd::new("chat-b"));
+    let mut alice = a.start("alice", &b, true);
+    let mut bob = b.start("bob", &a, true);
+    let tap = join_tapped(&mut alice, &mut bob, |_, _| Act::Pass);
+    establish(&alice, b.dest).await;
+    session_after_upgrade(&mut alice, b.dest).await;
+    session_after_upgrade(&mut bob, a.dest).await;
+    assert!(
+        tap.sent(Dir::IToR, Class::Link(min_packet::CONTEXT_RATCHET)) >= 1,
+        "the tap sees Alice's ratchet frames"
+    );
+    assert_eq!(bob.snapshot().link_pq_classic_ratchet_drop, 0);
+    alice.shutdown().await;
+    bob.shutdown().await;
+    common::discard_scene_dirs(&[a.db.clone(), b.db.clone()]);
+}
+
+/// Alice and Bob establish a session and stop. Bob comes back alone — no
+/// session in memory, the persisted one on disk — and is asked to send to
+/// Alice, so the message waits in his queue for a session. Returns Bob, his
+/// wire, and the fingerprint of Alice's copy: what her restore LR carries.
+async fn restored_bob(a: &ChatEnd, b: &ChatEnd) -> (Node, Frames, min_ratchet::StateFingerprint) {
+    {
+        let mut alice = a.start("alice", b, true);
+        let mut bob = b.start("bob", a, true);
+        let _join = join_pair(&mut alice, &mut bob);
+        establish(&alice, b.dest).await;
+        session_after_upgrade(&mut alice, b.dest).await;
+        session_after_upgrade(&mut bob, a.dest).await;
+        alice.shutdown().await;
+        bob.shutdown().await;
+    }
+    let fingerprint = {
+        let store = Store::open(&a.db, None).expect("Alice's file");
+        let row = store
+            .mls_state_load(&b.dest)
+            .unwrap()
+            .expect("Alice persisted the session");
+        min_ratchet::Session::from_snapshot(&row.blob)
+            .expect("a session")
+            .state_fingerprint()
+    };
+    let mut bob = b.start("bob", a, true);
+    let frames = Frames::of(&mut bob);
+    bob.commands
+        .send(NodeCommand::SendLxmf {
+            send_id: "queued".into(),
+            recipient_hash: a.dest,
+            title: Vec::new(),
+            content: b"waits for a session".to_vec(),
+            ttl_secs: None,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+            channel_id_hex: None,
+            rel_from_hex: None,
+        })
+        .await
+        .expect("Bob is alive");
+    bob.event("the queued send", |ev| {
+        matches!(
+            ev,
+            NodeEvent::SendReceipt {
+                status: min_node::events::SendStatus::Queued,
+                ..
+            }
+        )
+        .then_some(())
+    })
+    .await;
+    (bob, frames, fingerprint)
+}
+
+/// A restore LR to Bob with `fingerprint`; the Link it proves, if it does.
+async fn restore_link(
+    bob: &Node,
+    frames: &mut Frames,
+    b: &ChatEnd,
+    fingerprint: min_ratchet::StateFingerprint,
+) -> ScriptedLink {
+    let built = min_node::link_initiator::build_restore_link_request(
+        b.dest,
+        b.identity().public().to_bytes(),
+        fingerprint,
+    );
+    ScriptedLink::complete(bob, frames, b.dest, built, addr(0x0A)).await
+}
+
+/// §16.7 item 3, restore I6: a restore LR with the fingerprint of Alice's
+/// copy matches at Bob — his LP is the proof of execution — and then the
+/// initiator does nothing. Bob, holding a message for Alice, sends no data
+/// packet on that Link and reports no session. Before D6 he resumed on the
+/// LP, and his flush sent the queued message under the classical key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn s3_b_the_restore_responder_waits_for_the_upgrade() {
+    let (a, b) = (ChatEnd::new("chat-a"), ChatEnd::new("chat-b"));
+    let (mut bob, mut frames, fingerprint) = restored_bob(&a, &b).await;
+    let link = restore_link(&bob, &mut frames, &b, fingerprint).await;
+    tokio::time::sleep(QUIET).await;
+    let contexts = contexts_on(&mut frames, link.link_id);
+    assert!(
+        contexts.is_empty(),
+        "Bob sent {contexts:?} on the restored Link before its upgrade"
+    );
+    assert_eq!(
+        sessions_up(&bob.drain_events()),
+        0,
+        "no session before the upgrade"
+    );
+    bob.shutdown().await;
+    common::discard_scene_dirs(&[a.db.clone(), b.db.clone()]);
+}
+
+/// §16.7 item 3, restore control: Alice's own identity upgrades the restored
+/// Link. Bob resumes the session only then, and the message he held goes out
+/// on that Link — the instrument of the arm above reads here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn s3_control_the_restore_resumes_after_the_upgrade() {
+    let (a, b) = (ChatEnd::new("chat-a"), ChatEnd::new("chat-b"));
+    let (mut bob, mut frames, fingerprint) = restored_bob(&a, &b).await;
+    let mut link = restore_link(&bob, &mut frames, &b, fingerprint).await;
+    let alice = Client::of(a.identity());
+    link.i_upgrade(
+        &bob,
+        &mut frames,
+        &alice.me,
+        &alice.delivery,
+        false,
+        bound_delivery_key(&bob),
+    )
+    .await
+    .expect("the restored Link upgrades");
+    session_after_upgrade(&mut bob, a.dest).await;
+    tokio::time::sleep(QUIET).await;
+    let contexts = contexts_on(&mut frames, link.link_id);
+    assert!(
+        contexts.contains(&min_packet::CONTEXT_RATCHET),
+        "the held message went out on the Link: {contexts:?}"
+    );
+    assert_eq!(bob.snapshot().link_pq_restore_peer_mismatch, 0);
+    bob.shutdown().await;
+    common::discard_scene_dirs(&[a.db.clone(), b.db.clone()]);
+}
+
+/// §16.7 item 3, D6: Mallory sends a restore LR with the fingerprint of
+/// Alice's copy — the marker is not authenticated, so it matches — and
+/// upgrades the Link with her own identity. Bob counts the mismatch, closes
+/// the Link, reports no session, and the message he holds for Alice does not
+/// go to Mallory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn s3_c_a_marker_of_one_peer_and_a_proof_of_another_raise_no_session() {
+    let (a, b) = (ChatEnd::new("chat-a"), ChatEnd::new("chat-b"));
+    let (mut bob, mut frames, fingerprint) = restored_bob(&a, &b).await;
+    let mut link = restore_link(&bob, &mut frames, &b, fingerprint).await;
+    let mallory = Client::new();
+    // Bob may close the Link right after his M4 or before Mallory reads it.
+    let _ = link
+        .i_upgrade(
+            &bob,
+            &mut frames,
+            &mallory.me,
+            &mallory.delivery,
+            false,
+            bound_delivery_key(&bob),
+        )
+        .await;
+    bob.metrics_until("the mismatch", WAIT, |m| {
+        m.link_pq_restore_peer_mismatch == 1
+    })
+    .await;
+    tokio::time::sleep(QUIET).await;
+    let contexts = contexts_on(&mut frames, link.link_id);
+    assert!(
+        contexts.contains(&CONTEXT_LINKCLOSE),
+        "Bob closed the Link: {contexts:?}"
+    );
+    assert!(
+        !contexts.contains(&min_packet::CONTEXT_RATCHET),
+        "nothing of Alice's session went to Mallory: {contexts:?}"
+    );
+    assert_eq!(sessions_up(&bob.drain_events()), 0);
+    bob.shutdown().await;
+    common::discard_scene_dirs(&[a.db.clone(), b.db.clone()]);
+}
+
+/// §16.7 item 3, R: a classical `BUNDLE_REQUEST` on a Link to Bob's
+/// `lxmf.delivery`, from an I whose identity Bob holds proved — its Resource
+/// marker and then the Resource. Bob counts the marker as a classical ratchet
+/// frame and answers nothing: no ratchet frame and no Resource of his own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn s3_d_a_classical_bundle_is_dropped_by_the_responder() {
+    let (a, b) = (ChatEnd::new("chat-a"), ChatEnd::new("chat-b"));
+    let mut bob = b.start("bob", &a, true);
+    let mut frames = Frames::of(&mut bob);
+    let mut link = ScriptedLink::initiate(&bob, &mut frames, b.dest, addr(0x0A)).await;
+    let alice = a.identity();
+    let mut registry = min_node::ratchet_session::RatchetRegistry::new(a.dest);
+    registry.start_initiator(b.dest, &alice).unwrap();
+    let actions = registry
+        .on_link_established_as_initiator(b.dest, link.link_id)
+        .unwrap();
+    let Some(min_node::ratchet_session::RatchetAction::SendOnLink { plain, .. }) =
+        actions.into_iter().next()
+    else {
+        panic!("a BUNDLE_REQUEST to send");
+    };
+    let marker = min_node::ratchet_session::wrap_for_ratchet(
+        &[],
+        &link.link_id,
+        min_crypto::LINK_DIR_INITIATOR,
+        min_crypto::wrapper::flags::F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE,
+        &link.base.clone(),
+    );
+    bob.feed(
+        addr(0x0A),
+        &DataPacket::new_for_link(link.link_id, marker, min_packet::CONTEXT_RATCHET).to_bytes(),
+    )
+    .await;
+    let (context, adv) = link
+        .rctx
+        .start_send_untracked(
+            &min_node::ratchet_session::wrap_handshake_resource(&plain),
+            &nonce4(),
+            &nonce4(),
+        )
+        .expect("the transfer starts")
+        .expect("nothing else is under way");
+    bob.feed(
+        addr(0x0A),
+        &DataPacket::new_for_link(link.link_id, adv, context).to_bytes(),
+    )
+    .await;
+    let quiet_until = Instant::now() + QUIET;
+    let mut ratchet_from_bob = 0;
+    loop {
+        let left = quiet_until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match link.pump(&bob, &mut frames, left, &[]).await {
+            Got::Packet(d) if d.context == min_packet::CONTEXT_RATCHET => ratchet_from_bob += 1,
+            Got::Nothing => break,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        bob.snapshot().link_pq_classic_ratchet_drop,
+        1,
+        "the marker was counted"
+    );
+    assert_eq!(ratchet_from_bob, 0, "Bob answered in the ratchet context");
+    assert_eq!(link.adv_seen, 0, "Bob answered with a Resource");
+    assert_eq!(sessions_up(&bob.drain_events()), 0);
+    bob.shutdown().await;
+    common::discard_scene_dirs(&[a.db.clone(), b.db.clone()]);
 }

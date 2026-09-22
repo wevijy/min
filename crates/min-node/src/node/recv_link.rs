@@ -344,52 +344,18 @@ pub(super) async fn on_link_request<T: Transport>(
                             role: outcome.role,
                         },
                     );
-                    match state.store.mls_state_load(&peer_dest) {
-                        Ok(Some(row)) => {
-                            match state.ratchet_registry.restore_established(
-                                peer_dest,
-                                &row.blob,
-                                outcome.link_id,
-                                crate::events::LinkRole::Responder,
-                                row.version,
-                            ) {
-                                Ok(()) => {
-                                    // PKT-F19: см. Established
-                                    // на пути инициатора.
-                                    redrive_after_session_up(
-                                        &state.store,
-                                        peer_dest,
-                                        clock.unix_ms_i64(),
-                                    );
-                                    state.delivery_kick = true;
-                                    emit(
-                                        events_tx,
-                                        NodeEvent::SecureSessionEstablished {
-                                            dest_hash: peer_dest,
-                                            role: crate::events::LinkRole::Responder,
-                                        },
-                                    );
-                                    info!(
-                                        peer = %hex::encode(
-                                            peer_dest),
-                                        link_id = %hex::encode(
-                                            outcome.link_id),
-                                        "A-S1 S3c: restore-LR \
-                                         match → resumed \
-                                         (responder, no BUNDLE)"
-                                    );
-                                }
-                                Err(e) => warn!(error = %e,
-                                                            "restore_established \
-                                                             (responder) failed"),
-                            }
-                        }
-                        _ => warn!(
-                            peer = %hex::encode(peer_dest),
-                            "restore-LR matched but mls_state \
-                             row vanished — drop"
-                        ),
-                    }
+                    // §16.6 D6: nothing goes over this Link before its
+                    // upgrade (I6), and the marker is not authenticated —
+                    // the session waits for the address the upgrade proves
+                    // (`pq_upgrade::on_m3`).
+                    state
+                        .link_registry
+                        .defer_restore(&outcome.link_id, peer_dest);
+                    info!(
+                        peer = %hex::encode(peer_dest),
+                        link_id = %hex::encode(outcome.link_id),
+                        "A-S1 S3c: restore-LR match → resume waits for the upgrade (D6)"
+                    );
                 }
             }
         }
@@ -447,5 +413,50 @@ pub(super) async fn on_link_request<T: Transport>(
                 role: outcome.role,
             },
         );
+    }
+}
+
+/// §16.6 D6, R after `Upgraded`: the upgrade proved `peer_dest`, the peer
+/// the restore marker named, so its persisted session binds to `link_id` and
+/// the queue to it goes out.
+pub(super) fn resume_restored_session(
+    peer_dest: [u8; ADDRESS_LEN],
+    link_id: [u8; 16],
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Ok(Some(row)) = state.store.mls_state_load(&peer_dest) else {
+        warn!(
+            peer = %hex::encode(peer_dest),
+            "restore-LR matched but mls_state row vanished — drop"
+        );
+        return;
+    };
+    match state.ratchet_registry.restore_established(
+        peer_dest,
+        &row.blob,
+        link_id,
+        crate::events::LinkRole::Responder,
+        row.version,
+    ) {
+        Ok(()) => {
+            // PKT-F19: см. Established на пути инициатора.
+            redrive_after_session_up(&state.store, peer_dest, clock.unix_ms_i64());
+            state.delivery_kick = true;
+            emit(
+                events_tx,
+                NodeEvent::SecureSessionEstablished {
+                    dest_hash: peer_dest,
+                    role: crate::events::LinkRole::Responder,
+                },
+            );
+            info!(
+                peer = %hex::encode(peer_dest),
+                link_id = %hex::encode(link_id),
+                "A-S1 S3c: restore-LR match → resumed after the upgrade (responder, no BUNDLE)"
+            );
+        }
+        Err(e) => warn!(error = %e, "restore_established (responder) failed"),
     }
 }

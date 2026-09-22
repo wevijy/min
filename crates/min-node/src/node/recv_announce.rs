@@ -152,6 +152,7 @@ pub(super) async fn on_announce<T: Transport>(
                 events_tx,
                 &mut state.store,
                 &state.path_table,
+                &state.client_legs,
                 true,
             )
             .await;
@@ -266,6 +267,7 @@ pub(super) async fn on_announce<T: Transport>(
                     events_tx,
                     &mut state.store,
                     &state.path_table,
+                    &state.client_legs,
                     true,
                 )
                 .await;

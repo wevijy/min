@@ -64,6 +64,22 @@ pub enum ClientLeg {
         transient_id: Vec<u8>,
         dest_hash: [u8; ADDRESS_LEN],
     },
+    /// §16.5 D5 and §16.6 D6: a chat's secure session with `peer_dest`, over
+    /// the peer's `lxmf.delivery`. `None` starts the PQXDH→MLS handshake
+    /// (the BUNDLE goes out); `Some` resumes the persisted session, which
+    /// the restore request's marker matched at the peer.
+    Ratchet {
+        peer_dest: [u8; ADDRESS_LEN],
+        restore: Option<RatchetResume>,
+    },
+}
+
+/// A-S1 S3c: the persisted MLS session a restore request resumes, taken with
+/// its row version when the request was built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RatchetResume {
+    pub blob: Vec<u8>,
+    pub version: u64,
 }
 
 impl ClientLeg {
@@ -73,16 +89,17 @@ impl ClientLeg {
             Self::Sync { .. } => "sync",
             Self::Upload { .. } => "upload",
             Self::Deliver { .. } => "deliver",
+            Self::Ratchet { .. } => "ratchet",
         }
     }
 
     /// The upgrade this action rides on: the storage node's
-    /// `lxmf.propagation` for sync and upload, the recipient's
-    /// `lxmf.delivery` for a PN's delivery.
+    /// `lxmf.propagation` for sync and upload, the peer's `lxmf.delivery`
+    /// for a PN's delivery and a chat.
     pub fn pq_leg(&self) -> PqLeg {
         match self {
             Self::Sync { .. } | Self::Upload { .. } => PqLeg::Client,
-            Self::Deliver { .. } => PqLeg::Delivery,
+            Self::Deliver { .. } | Self::Ratchet { .. } => PqLeg::Delivery,
         }
     }
 }
@@ -139,6 +156,16 @@ impl ClientLegs {
             ClientLeg::Deliver { transient_id, .. } => Some(transient_id.as_slice()),
             _ => None,
         })
+    }
+
+    /// §16.5 D5: a chat Link to `peer` has passed its LP and waits for its
+    /// upgrade. From the LP on the attempt lives here and no longer in
+    /// `pending_ratchet_links`, so the question «is a handshake to this peer
+    /// already under way» has to ask both.
+    pub fn chat_in_flight(&self, peer: &[u8; ADDRESS_LEN]) -> bool {
+        self.legs
+            .values()
+            .any(|l| matches!(l, ClientLeg::Ratchet { peer_dest, .. } if peer_dest == peer))
     }
 
     /// The attempts that have a leg waiting. Read by the sweep that reaps

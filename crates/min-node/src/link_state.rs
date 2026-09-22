@@ -175,6 +175,10 @@ pub struct LinkPq {
     /// core of a configured peer. Evaluated when it is bound; while it holds,
     /// `allow_unstamped` does not apply to uploads on this Link.
     pub classic_peer_core: bool,
+    /// R, §16.6 D6: the peer a restore marker on this Link's request named.
+    /// The session is resumed on `Upgraded` only if the upgrade proved this
+    /// address; it goes with the Link, so a failed upgrade leaves nothing.
+    pub restore_peer: Option<[u8; min_identity::ADDRESS_LEN]>,
 }
 
 #[derive(Clone, Debug)]
@@ -524,6 +528,20 @@ impl LinkRegistry {
         s.verified_identity = Some(peer.identity.to_bytes());
         s.pq.classic_peer_core = false;
         s.pq.security = LinkSecurity::Upgraded(Box::new(peer));
+        true
+    }
+
+    /// §16.6 D6: hold the restore of `peer` until this Link is upgraded.
+    /// `false` for an unknown Link.
+    pub fn defer_restore(
+        &mut self,
+        link_id: &[u8; 16],
+        peer: [u8; min_identity::ADDRESS_LEN],
+    ) -> bool {
+        let Some(s) = self.sessions.get_mut(link_id) else {
+            return false;
+        };
+        s.pq.restore_peer = Some(peer);
         true
     }
 

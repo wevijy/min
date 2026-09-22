@@ -527,6 +527,25 @@ pub(super) async fn on_ratchet_data<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // §16.5 D5 (R): a ratchet session binds only to an upgraded Link. Without
+    // this, a dishonest initiator's classical BUNDLE would bind R's session
+    // to a classical Link, and R's own messages would ride it. It also closes
+    // the Resource path of a handshake stage: its marker arms
+    // `accepts_resource_handshake` only through `on_link_message` below.
+    // Only our own Links: a shared medium delivers every Link's frames to
+    // every neighbour, and a foreign Link is dropped below with no count.
+    if state.link_registry.get(&link_id).is_some()
+        && state.link_registry.verified_peer(&link_id).is_none()
+    {
+        if let Some(sink) = events_tx.as_ref() {
+            sink.note_link_pq(crate::link_pq::LinkPqCounter::ClassicRatchetDrop);
+        }
+        tracing::debug!(
+            link = %hex::encode(link_id),
+            "LINK-PQ-DELIVERY-LEGS: ratchet frame on a Link that is not upgraded, drop"
+        );
+        return;
+    }
     if let Some(dk) = state.link_registry.derived_key(&link_id) {
         // OPT-2-followup: on_link_message выполняет sync MLS
         // decrypt + sync rusqlite save (persist_after_op →

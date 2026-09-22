@@ -560,6 +560,25 @@ impl RatchetRegistry {
         self.dest_for_link(link_id).is_some() || self.expected_bundle_via_resource.contains(link_id)
     }
 
+    /// §16.5 D5: the chat Link of a pre-LP initiator is proved and starts its
+    /// upgrade, which has a deadline of its own (`LINK_PQ_UPGRADE_DEADLINE`).
+    /// The pending TTL does not count the upgrade: in a busy medium LR phase
+    /// and upgrade together outlived it, and the upgraded Link found no
+    /// initiator to start the BUNDLE from. Nor does it run alongside it: two
+    /// equal windows from the same instant let the sweep win the race and
+    /// name a handshake timeout where the upgrade failed. The window resumes
+    /// after the upgrade deadline; the BUNDLE restarts it anyway.
+    pub fn note_link_proved(&mut self, peer_dest: &[u8; ADDRESS_LEN]) {
+        if let Some(Entry::PendingInitiator {
+            link_id: None,
+            started_at,
+            ..
+        }) = self.entries.get_mut(peer_dest)
+        {
+            *started_at = self.clock.now() + min_ratchet::link_upgrade::LINK_PQ_UPGRADE_DEADLINE;
+        }
+    }
+
     /// SIM-FIND-9: снять осиротевший pre-LP `PendingInitiator` (`link_id:
     /// None`). Осиротевший = его LR умер по `RATCHET_LINK_TTL` (caller
     /// проверил, что `pending_ratchet_links`-entry для peer'а снят ⇒ LP
@@ -650,10 +669,10 @@ impl RatchetRegistry {
         let Entry::PendingInitiator {
             handshake,
             link_id: link_id_slot,
+            started_at,
             bundle_plain,
             last_hs_sent,
             hs_attempts,
-            ..
         } = entry
         else {
             return Err(RatchetSessionError::Registry(
@@ -662,6 +681,9 @@ impl RatchetRegistry {
         };
         let plain = handshake.start()?;
         *link_id_slot = Some(link_id);
+        // §16.5 D5: the handshake starts now; the upgrade before it had a
+        // deadline of its own (see `note_link_proved`).
+        *started_at = self.clock.now();
         // SIM-FIND-6: BUNDLE ушёл — включаем backoff-ретрансмит стадии.
         *bundle_plain = Some(plain.clone());
         *last_hs_sent = self.clock.now();
@@ -3126,6 +3148,51 @@ mod tests {
         let expired = alice.gc_expired(Instant::now());
         assert_eq!(expired, vec![(bob_dest, ExpiredBy::Ttl)]);
         assert!(!alice.is_established(&bob_dest));
+    }
+
+    /// §16.5 D5: the pending TTL measures one phase at a time — LR, then the
+    /// handshake (restarted by the BUNDLE); the upgrade between them has a
+    /// deadline of its own and the TTL sits it out. An LR phase and an upgrade
+    /// that each fit their window no longer sum past it, and the sweep does
+    /// not overtake the upgrade's own failure.
+    #[test]
+    fn the_pending_ttl_restarts_on_the_proved_link_and_on_the_bundle() {
+        let (alice_pid, alice_dest, _) = make("lxmf");
+        let (_, bob_dest, _) = make("lxmf");
+        let mut alice = RatchetRegistry::new(alice_dest);
+        alice.start_initiator(bob_dest, &alice_pid).expect("start");
+        let age = |alice: &mut RatchetRegistry, secs: u64| {
+            if let Some(Entry::PendingInitiator { started_at, .. }) =
+                alice.entries.get_mut(&bob_dest)
+            {
+                *started_at = Instant::now() - Duration::from_secs(secs);
+            }
+        };
+        // LR phase took 25 s, the upgrade 25 s more.
+        age(&mut alice, 25);
+        alice.note_link_proved(&bob_dest);
+        let later = Instant::now() + Duration::from_secs(25);
+        assert!(
+            alice.gc_expired(later).is_empty(),
+            "the upgrade was counted into the LR phase's window"
+        );
+        let deadline = min_ratchet::link_upgrade::LINK_PQ_UPGRADE_DEADLINE;
+        assert!(
+            alice
+                .gc_expired(Instant::now() + deadline + Duration::from_secs(1))
+                .is_empty(),
+            "the sweep raced the upgrade's own deadline"
+        );
+        // The upgrade took its whole deadline; the BUNDLE opens a fresh window.
+        age(&mut alice, 29);
+        alice
+            .on_link_established_as_initiator(bob_dest, [0x61; 16])
+            .expect("BUNDLE");
+        let later = Instant::now() + Duration::from_secs(5);
+        assert!(
+            alice.gc_expired(later).is_empty(),
+            "the handshake inherited what the upgrade left of the window"
+        );
     }
 
     /// `COLD-START-STALL-UNDER-LOSS`: стадия, исчерпавшая ретрансмиты, мертва —

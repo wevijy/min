@@ -103,6 +103,12 @@ pub enum LinkPqCounter {
     QuarantineDrop,
     /// A packet on an upgraded Link that `base'` does not open (§5.3 item 4).
     UnopenedAfterSwitch,
+    /// A PQXDH→MLS frame on a Link that is not upgraded (§16.5 D5): no
+    /// ratchet session binds to a classical Link.
+    ClassicRatchetDrop,
+    /// R: a restore marker named one peer and the upgrade proved another
+    /// (§16.6 D6); the session is not resumed and the Link is closed.
+    RestorePeerMismatch,
     /// Rule E withheld `allow_unstamped` from a classically bound peer core.
     IdentifyPeerCoreClassic,
     /// An honest late copy of a stage already passed (§3.2 item 2).

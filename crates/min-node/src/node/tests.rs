@@ -6064,3 +6064,24 @@ mod role_cert_delivery {
         assert!(bob.may_invite(&gid), "and Bob invites with it");
     }
 }
+
+/// `RESOURCE-IDLE-BLIND-TO-UNTRACKED`: a handshake stage (WELCOME) rides an
+/// untracked Resource, which neither `outgoing_ids` nor `outgoing_delivery`
+/// records. When a tracked body on the same Link proved first, the idle
+/// predicate saw nothing in flight and the context went with the stage still
+/// unfinished: its lost part could no longer be re-requested and the session
+/// never came up (`long_body` seed 9 after `LINK-PQ-DELIVERY-LEGS` step 3).
+#[test]
+fn an_untracked_transfer_in_flight_keeps_the_link_context() {
+    let link_id = [7u8; min_packet::LINK_ID_LEN];
+    let mut rctx = ResourceLinkContext::new([3u8; 64], link_id, crate::events::LinkRole::Initiator);
+    rctx.start_send_untracked(&[0u8; 900], &random4(), &random4())
+        .expect("start")
+        .expect("serialize_outgoing is off: the send starts at once");
+    let mut links = HashMap::new();
+    links.insert(link_id, rctx);
+    assert!(
+        !link_resource_context_is_idle(&links, &link_id),
+        "an untracked transfer is still on the Link"
+    );
+}

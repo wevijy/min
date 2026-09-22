@@ -218,8 +218,11 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
             // маршрутизация, а не тик.
             sink.note_resource_arq(rt.timeout_requests, 0, rt.gave_up);
             sink.note_resource_tx_readvertised(rt.readvertised);
+            for _ in 0..rt.started_tracked {
+                sink.note_resource_tx_started();
+            }
         }
-        for (ctx, payload) in rt.sends {
+        for (ctx, payload) in rt.started.into_iter().chain(rt.sends) {
             let pkt = DataPacket::new_for_link(*link_id, payload, ctx);
             transport.broadcast(pkt.to_bytes()).await;
         }
@@ -424,6 +427,7 @@ pub(super) async fn on_outbox_tick<T: Transport>(
             events_tx,
             &mut state.store,
             &state.path_table,
+            &state.client_legs,
             true,
         )
         .await;
@@ -1199,11 +1203,6 @@ pub(super) async fn on_path_retry<T: Transport>(
                             dest = %hex::encode(prl.peer_dest_hash),
                             "A-S1 S3c: restore-LR timeout → vanilla BUNDLE fallback"
                         );
-                        let hops = crate::link_budget::hops_to(
-                            &prl.peer_dest_hash,
-                            Some(&state.path_table),
-                            Some(&state.store),
-                        );
                         initiate_ratchet_link(
                             prl.peer_dest_hash,
                             recipient_pub,
@@ -1214,7 +1213,8 @@ pub(super) async fn on_path_retry<T: Transport>(
                             events_tx,
                             &mut state.store,
                             false,
-                            hops,
+                            &state.path_table,
+                            &state.client_legs,
                         )
                         .await;
                     }

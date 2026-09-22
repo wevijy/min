@@ -31,6 +31,7 @@ async fn request_secure_session<T: Transport>(
         events_tx,
         &mut state.store,
         &state.path_table,
+        &state.client_legs,
         true,
     )
     .await;

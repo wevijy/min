@@ -649,6 +649,10 @@ pub struct Metrics {
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_unopened_after_switch: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_classic_ratchet_drop: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_restore_peer_mismatch: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
     pub link_identify_peer_core_classic: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_stale_duplicate: AtomicU64,
@@ -837,6 +841,10 @@ impl Metrics {
             link_pq_quarantine_drops: self.link_pq_quarantine_drops.load(Ordering::Relaxed),
             link_pq_unopened_after_switch: self
                 .link_pq_unopened_after_switch
+                .load(Ordering::Relaxed),
+            link_pq_classic_ratchet_drop: self.link_pq_classic_ratchet_drop.load(Ordering::Relaxed),
+            link_pq_restore_peer_mismatch: self
+                .link_pq_restore_peer_mismatch
                 .load(Ordering::Relaxed),
             link_identify_peer_core_classic: self
                 .link_identify_peer_core_classic
@@ -1057,6 +1065,8 @@ pub struct MetricsSnapshot {
     pub link_pq_claim_bad: u64,
     pub link_pq_quarantine_drops: u64,
     pub link_pq_unopened_after_switch: u64,
+    pub link_pq_classic_ratchet_drop: u64,
+    pub link_pq_restore_peer_mismatch: u64,
     pub link_identify_peer_core_classic: u64,
     pub link_pq_stale_duplicate: u64,
     pub link_pq_m1_len_conflict: u64,

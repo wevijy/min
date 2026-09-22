@@ -809,7 +809,13 @@ pub struct ResourceLinkContext {
     role: crate::events::LinkRole,
     /// Отложенные старты под [`serialize_outgoing_measurement`] — ждут,
     /// пока `state.outgoing` опустеет. Дренаж — в [`Self::tick`].
+    /// `STAGE-OVERTAKEN-BY-BODY`: here also wait the sends that came while a
+    /// handshake stage was in flight; they start once none is left.
     outgoing_pending: VecDeque<PendingOutgoing>,
+    /// `STAGE-OVERTAKEN-BY-BODY`: resource hashes of the handshake stages
+    /// sent on this Link ([`Self::start_send_stage`]). Pruned against
+    /// `state.outgoing`, so a finished or failed stage needs no removal.
+    outgoing_stages: std::collections::HashSet<Vec<u8>>,
     /// `LINK-PQ-UPGRADE`: set while the Link upgrades (§3.6 I2); `None` on
     /// every other Link, where the context behaves as before.
     upgrade_gate: Option<UpgradeGate>,
@@ -908,6 +914,8 @@ enum PendingOutgoing {
         data: Vec<u8>,
         prefix_random: Vec<u8>,
         resource_random: Vec<u8>,
+        /// Sent by [`ResourceLinkContext::start_send_stage`].
+        stage: bool,
     },
 }
 
@@ -922,7 +930,62 @@ impl ResourceLinkContext {
             link_id,
             role,
             outgoing_pending: VecDeque::new(),
+            outgoing_stages: std::collections::HashSet::new(),
             upgrade_gate: None,
+        }
+    }
+
+    /// `STAGE-OVERTAKEN-BY-BODY`: whether a handshake stage is still in flight
+    /// on this Link.
+    fn stage_in_flight(&mut self) -> bool {
+        let live = &self.state.outgoing;
+        self.outgoing_stages.retain(|h| live.contains_key(h));
+        !self.outgoing_stages.is_empty()
+    }
+
+    /// Start one deferred transfer and register it the way its direct start
+    /// would have. Returns the plaintext `RESOURCE_ADV`.
+    fn start_pending(&mut self, pending: PendingOutgoing) -> Result<OutPacket, String> {
+        match pending {
+            PendingOutgoing::Tracked {
+                data,
+                prefix_random,
+                resource_random,
+                send_id,
+                outbox_id,
+            } => self
+                .state
+                .start_send(&data, &prefix_random, &resource_random)
+                .map(|(rhash, adv)| {
+                    self.outgoing_ids.insert(rhash, (send_id, outbox_id));
+                    adv
+                }),
+            PendingOutgoing::Delivery {
+                data,
+                prefix_random,
+                resource_random,
+                transient_id,
+            } => self
+                .state
+                .start_send(&data, &prefix_random, &resource_random)
+                .map(|(rhash, adv)| {
+                    self.outgoing_delivery.insert(rhash, transient_id);
+                    adv
+                }),
+            PendingOutgoing::Untracked {
+                data,
+                prefix_random,
+                resource_random,
+                stage,
+            } => self
+                .state
+                .start_send(&data, &prefix_random, &resource_random)
+                .map(|(rhash, adv)| {
+                    if stage {
+                        self.outgoing_stages.insert(rhash);
+                    }
+                    adv
+                }),
         }
     }
 
@@ -1105,10 +1168,12 @@ impl ResourceLinkContext {
         send_id: String,
         outbox_id: i64,
     ) -> Result<Option<OutPacket>, String> {
-        if serialize_outgoing_measurement() && !self.state.outgoing.is_empty() {
+        let behind_stage = self.stage_in_flight();
+        if behind_stage || (serialize_outgoing_measurement() && !self.state.outgoing.is_empty()) {
             tracing::info!(
                 bytes = data.len(),
                 kind = "tracked",
+                behind_stage,
                 "RES-SERIALIZE: outgoing deferred (link busy)"
             );
             self.outgoing_pending.push_back(PendingOutgoing::Tracked {
@@ -1223,22 +1288,52 @@ impl ResourceLinkContext {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<Option<OutPacket>, String> {
-        if serialize_outgoing_measurement() && !self.state.outgoing.is_empty() {
+        self.start_untracked(data, prefix_random, resource_random, false)
+    }
+
+    /// `STAGE-OVERTAKEN-BY-BODY`: an untracked handshake stage (BUNDLE_REQUEST
+    /// / RESPONSE_AND_KP / WELCOME). Every later send on this Link waits
+    /// until it is proven or failed: a body that overtook a WELCOME whose
+    /// part was lost reached a peer still waiting for it, could not be opened
+    /// there, and was proven all the same — lost without a trace.
+    pub fn start_send_stage(
+        &mut self,
+        data: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+    ) -> Result<Option<OutPacket>, String> {
+        self.start_untracked(data, prefix_random, resource_random, true)
+    }
+
+    fn start_untracked(
+        &mut self,
+        data: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+        stage: bool,
+    ) -> Result<Option<OutPacket>, String> {
+        let behind_stage = !stage && self.stage_in_flight();
+        if behind_stage || (serialize_outgoing_measurement() && !self.state.outgoing.is_empty()) {
             tracing::info!(
                 bytes = data.len(),
                 kind = "untracked",
+                behind_stage,
                 "RES-SERIALIZE: outgoing deferred (link busy)"
             );
             self.outgoing_pending.push_back(PendingOutgoing::Untracked {
                 data: data.to_vec(),
                 prefix_random: prefix_random.to_vec(),
                 resource_random: resource_random.to_vec(),
+                stage,
             });
             return Ok(None);
         }
-        let (_rhash, (ctx, adv_plain)) =
+        let (rhash, (ctx, adv_plain)) =
             self.state
                 .start_send(data, prefix_random, resource_random)?;
+        if stage {
+            self.outgoing_stages.insert(rhash);
+        }
         Ok(Some((ctx, self.outer_seal(&adv_plain))))
     }
 
@@ -1479,44 +1574,35 @@ impl ResourceLinkContext {
                     PendingOutgoing::Delivery { .. } => "delivery",
                     PendingOutgoing::Untracked { .. } => "untracked",
                 };
-                let started = match pending {
-                    PendingOutgoing::Tracked {
-                        data,
-                        prefix_random,
-                        resource_random,
-                        send_id,
-                        outbox_id,
-                    } => self
-                        .state
-                        .start_send(&data, &prefix_random, &resource_random)
-                        .map(|(rhash, adv)| {
-                            self.outgoing_ids.insert(rhash, (send_id, outbox_id));
-                            adv
-                        }),
-                    PendingOutgoing::Delivery {
-                        data,
-                        prefix_random,
-                        resource_random,
-                        transient_id,
-                    } => self
-                        .state
-                        .start_send(&data, &prefix_random, &resource_random)
-                        .map(|(rhash, adv)| {
-                            self.outgoing_delivery.insert(rhash, transient_id);
-                            adv
-                        }),
-                    PendingOutgoing::Untracked {
-                        data,
-                        prefix_random,
-                        resource_random,
-                    } => self
-                        .state
-                        .start_send(&data, &prefix_random, &resource_random)
-                        .map(|(_rhash, adv)| adv),
-                };
-                if let Ok((ctx, adv_plain)) = started {
+                if let Ok((ctx, adv_plain)) = self.start_pending(pending) {
                     tracing::info!(kind, now, "RES-SERIALIZE: outgoing dequeued (link freed)");
                     out.sends.push((ctx, self.outer_seal(&adv_plain)));
+                }
+            }
+        } else if !serialize_outgoing_measurement()
+            && !self.outgoing_pending.is_empty()
+            && !self.stage_in_flight()
+        {
+            // `STAGE-OVERTAKEN-BY-BODY`: the stage these waited behind is
+            // proven or failed. They start as they would have: together.
+            while let Some(pending) = self.outgoing_pending.pop_front() {
+                let ids = match &pending {
+                    PendingOutgoing::Tracked {
+                        send_id, outbox_id, ..
+                    } => Some((send_id.clone(), *outbox_id)),
+                    _ => None,
+                };
+                match self.start_pending(pending) {
+                    Ok((ctx, adv_plain)) => {
+                        if ids.is_some() {
+                            out.started_tracked += 1;
+                        }
+                        out.started.push((ctx, self.outer_seal(&adv_plain)));
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "STAGE-OVERTAKEN-BY-BODY: deferred start failed");
+                        out.failed.extend(ids);
+                    }
                 }
             }
         }
@@ -1545,6 +1631,12 @@ pub struct ResourceContextTick {
     /// `LINK-PQ-UPGRADE` (§6.2): the admitted upgrade transfer's receiver gave
     /// up this tick: `Failed{resource_rx}`.
     pub upgrade_rx_failed: bool,
+    /// `STAGE-OVERTAKEN-BY-BODY`: advertisements of the sends that waited
+    /// behind a handshake stage. First starts, not repeats — apart from
+    /// `sends`, which the caller counts as retransmits.
+    pub started: Vec<OutPacket>,
+    /// How many of `started` are tracked sends (`resource_tx_started`).
+    pub started_tracked: u64,
 }
 
 #[cfg(test)]
@@ -2708,6 +2800,67 @@ mod tests {
                 .count(),
             1,
             "отказ по размеру тоже обязан уехать RESOURCE_RCL"
+        );
+    }
+
+    /// `STAGE-OVERTAKEN-BY-BODY`: a body sent while a handshake stage is in
+    /// flight on the Link starts only after that stage is proven — the peer
+    /// has then assembled the stage, and it opens the body under the session
+    /// the stage completed. Started concurrently, a body that overtook a
+    /// WELCOME with a lost part was proven undecryptable (`long_body` seed 9).
+    #[test]
+    fn a_body_waits_for_the_handshake_stage_in_flight() {
+        let dk = [0x5Du8; 64];
+        let link_id = [0x3Eu8; 16];
+        let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+        let stage_adv = a
+            .start_send_stage(&[0x57u8; 992], &[1, 2, 3, 4], &[5, 6, 7, 8])
+            .expect("start_send_stage")
+            .expect("not queued (serialize_outgoing off)");
+        let deferred = a
+            .start_send_tracked(
+                &[0xB0u8; 4370],
+                &[4, 3, 2, 1],
+                &[8, 7, 6, 5],
+                "wl-0".into(),
+                1,
+            )
+            .expect("start_send_tracked");
+        assert!(
+            deferred.is_none(),
+            "the body started while the stage was in flight"
+        );
+        assert!(
+            a.tick(0.0).started.is_empty(),
+            "the body started before the stage was proven"
+        );
+
+        let mut to_b: VecDeque<OutPacket> = VecDeque::from([stage_adv]);
+        let mut to_a: VecDeque<OutPacket> = VecDeque::new();
+        let mut stage_assembled = false;
+        for _ in 0..10_000 {
+            if let Some((ctx, p)) = to_b.pop_front() {
+                let r = b.on_link_packet(ctx, &p, 0.0);
+                stage_assembled |= r.completed_lxmf.is_some();
+                to_a.extend(r.sends);
+            } else if let Some((ctx, p)) = to_a.pop_front() {
+                to_b.extend(a.on_link_packet(ctx, &p, 0.0).sends);
+            } else {
+                break;
+            }
+        }
+        assert!(stage_assembled, "the stage transfer did not converge");
+
+        let t = a.tick(0.0);
+        assert_eq!(
+            t.started.len(),
+            1,
+            "the stage is proven, the body starts now"
+        );
+        assert_eq!(
+            t.started_tracked, 1,
+            "and it counts as a started tracked send"
         );
     }
 }

@@ -282,7 +282,10 @@ struct PendingRatchetLink {
     /// LP→`restore_established` без BUNDLE). `None` ⇒ vanilla (BUNDLE handshake).
     /// На RATCHET_LINK_TTL-expiry restore-pending fallback'ится на свежий
     /// vanilla-init (responder не дал match → silent-drop → нет LP).
-    restore: Option<RatchetRestorePending>,
+    restore: Option<crate::client_channel::RatchetResume>,
+    /// §16.5 D5: the key M2 is checked against on the LP's upgrade, read
+    /// before the LR went out.
+    key: min_ratchet::link_upgrade::ResponderKey,
     /// SIM-FIND-9: wire-байты отправленного LR — для немедленного ре-send'а
     /// по announce вернувшегося peer'а (иначе ждали RATCHET_LINK_TTL ≈ 9.3s
     /// лага). Дубль LR безопасен: responder идемпотентен (SIM-FIND-4).
@@ -295,15 +298,6 @@ struct PendingRatchetLink {
     attempts: u32,
     /// `PKT-F16`: см. [`PendingResourceLink::lp_wait`].
     lp_wait: Duration,
-}
-
-/// A-S1 S3c: snapshot+version persisted-сессии, захваченные на send-side при
-/// инициации restore-LR; используются при приходе LP для `restore_established`
-/// (resume без BUNDLE). `version` = `MlsStateRow::version` на момент send'а —
-/// дальнейшие persist'ы инкрементятся от неё (CAS ловит rollback).
-struct RatchetRestorePending {
-    blob: Vec<u8>,
-    version: u64,
 }
 
 /// A-S4c2: **пол** окна ожидания LP для ratchet-Link. Симметрично
@@ -4673,8 +4667,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                             .await;
                         }
                         IncomingPacket::LinkProof(lp) => {
-                            on_link_proof(lp, from, clock, &me, &transport, &events_tx, &mut state)
-                                .await;
+                            on_link_proof(
+                                lp,
+                                from,
+                                clock,
+                                &me,
+                                &my_lxmf_dest,
+                                &transport,
+                                &events_tx,
+                                &mut state,
+                            )
+                            .await;
                         }
                         IncomingPacket::Proof(proof) => {
                             on_proof(proof, &events_tx, &mut state);
@@ -4758,6 +4761,10 @@ fn note_ratchet_link_closed(
 /// `remove`. Обе половины называются явно:
 ///
 /// · исходящие — [`ResourceLinkContext::has_pending_transfers`];
+/// · untracked outgoing — [`ResourceLinkContext::has_outgoing`]: a handshake
+///   stage or a bundle answer is in neither of the maps the first predicate
+///   reads, and a tracked body proving first used to take the context with
+///   the stage unfinished (`RESOURCE-IDLE-BLIND-TO-UNTRACKED`);
 /// · входящие — [`ResourceLinkContext::incoming_count`], **положительный**
 ///   различитель: число живых приёмников, а не «отказа не было».
 ///
@@ -4785,7 +4792,7 @@ fn link_resource_context_is_idle(
 ) -> bool {
     resource_links
         .get(link_id)
-        .map(|c| !c.has_pending_transfers() && c.incoming_count() == 0)
+        .map(|c| !c.has_pending_transfers() && !c.has_outgoing() && c.incoming_count() == 0)
         .unwrap_or(true)
 }
 
@@ -4927,7 +4934,7 @@ async fn send_ratchet_stage<T: Transport>(
     let wire = crate::ratchet_session::wrap_handshake_resource(plain);
     let mut adv: Option<(u8, Vec<u8>)> = None;
     for attempt in 0..3 {
-        match rctx.start_send_untracked(&wire, &random4(), &random4()) {
+        match rctx.start_send_stage(&wire, &random4(), &random4()) {
             Ok(Some(a)) => {
                 adv = Some(a);
                 break;
@@ -5118,11 +5125,46 @@ async fn initiate_ratchet_link<T: Transport>(
     // при await внутри node_loop. `&mut Store` Send (Store: Send).
     store: &mut min_store::Store,
     allow_restore: bool,
-    // `PKT-F16`: расстояние до адресата в хопах (`link_budget::hops_to`).
-    // Считает вызывающий: у него на руках свежая RAM-таблица путей, сюда же
-    // приезжает только store.
-    hops: Option<u8>,
+    // `PKT-F16`: свежая RAM-таблица путей — для расстояния до адресата
+    // (`link_budget::hops_to`) и для его ключа (§16.5 D5).
+    path_table: &PathTable,
+    client_legs: &crate::client_channel::ClientLegs,
 ) {
+    // §16.5 D5: past its LP the attempt waits for its upgrade in
+    // `client_legs`, where the callers' «LR in flight» checks do not look. A
+    // second LR here would be a second handshake to the same peer, and the
+    // SIM-FIND-9 sweep below would take the first one's `PendingInitiator`
+    // for an orphan.
+    if client_legs.chat_in_flight(&dest_hash) {
+        tracing::debug!(
+            dest = %hex::encode(dest_hash),
+            "LINK-PQ-DELIVERY-LEGS: chat Link already upgrading — no second LR"
+        );
+        return;
+    }
+    // §16.5 D5: the chat's Link carries nothing before its upgrade, so the
+    // key of the peer's `lxmf.delivery` is checked before the LR — a refused
+    // attempt sends nothing.
+    let key = match pq_upgrade::responder_facts(
+        &dest_hash,
+        crate::link_pq::PqLeg::Delivery,
+        path_table,
+        store,
+    ) {
+        Ok(facts) => facts.into_key(),
+        Err(reason) => {
+            pq_upgrade::report_failure(events_tx, Some(dest_hash), None, reason);
+            emit(
+                events_tx,
+                NodeEvent::SecureSessionFailed {
+                    dest_hash,
+                    reason: format!("PQ-апгрейд невозможен: {reason:?}"),
+                },
+            );
+            return;
+        }
+    };
+    let hops = crate::link_budget::hops_to(&dest_hash, Some(path_table), Some(&*store));
     let lp_wait = crate::link_budget::link_proof_wait(RATCHET_LINK_TTL_BASE, hops);
     // A-S1 S3c: если есть persisted MLS-session с пиром — пробуем resume без
     // BUNDLE через restore-LR (epoch+fingerprint marker). Responder через
@@ -5154,10 +5196,11 @@ async fn initiate_ratchet_link<T: Transport>(
                         pending: built.pending,
                         peer_dest_hash: dest_hash,
                         created_at: sent_at,
-                        restore: Some(RatchetRestorePending {
+                        restore: Some(crate::client_channel::RatchetResume {
                             blob: row.blob,
                             version: row.version,
                         }),
+                        key,
                         lr_wire,
                         last_lr_sent: sent_at,
                         attempts: 0,
@@ -5224,6 +5267,7 @@ async fn initiate_ratchet_link<T: Transport>(
             peer_dest_hash: dest_hash,
             created_at: sent_at,
             restore: None,
+            key,
             lr_wire,
             last_lr_sent: sent_at,
             attempts: 0,
@@ -5426,12 +5470,11 @@ async fn begin_secure_establish<T: Transport>(
     events_tx: &Option<EventSink>,
     store: &mut min_store::Store,
     path_table: &PathTable,
+    client_legs: &crate::client_channel::ClientLegs,
     allow_restore: bool,
 ) -> SecureEstablishStart {
     match pq_readiness(&dest_hash, path_table, store) {
         PqReadiness::Bound(recipient_pub) => {
-            // `PKT-F16`: расстояние читается здесь, где RAM-таблица под рукой.
-            let hops = crate::link_budget::hops_to(&dest_hash, Some(path_table), Some(store));
             initiate_ratchet_link(
                 dest_hash,
                 recipient_pub,
@@ -5442,7 +5485,8 @@ async fn begin_secure_establish<T: Transport>(
                 events_tx,
                 store,
                 allow_restore,
-                hops,
+                path_table,
+                client_legs,
             )
             .await;
             SecureEstablishStart::RatchetLink
@@ -5533,6 +5577,7 @@ async fn resume_send_after_bundle<T: Transport>(
         events_tx,
         &mut state.store,
         &state.path_table,
+        &state.client_legs,
         true,
     )
     .await;
@@ -5724,6 +5769,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     let bundle_pulls = &mut state.bundle_pulls;
     let pending_secure_establish = &mut state.pending_secure_establish;
     let path_table = &state.path_table;
+    let client_legs = &state.client_legs;
     let SendRequest {
         send_id,
         recipient_hash,
@@ -5984,6 +6030,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             events_tx,
             &mut store,
             path_table,
+            client_legs,
             true,
         )
         .await;

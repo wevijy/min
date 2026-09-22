@@ -84,6 +84,8 @@ const ROUTES: &[(C, &str)] = &[
     ),
     (C::StaleDuplicate, "link_pq_stale_duplicate"),
     (C::M1LenConflict, "link_pq_m1_len_conflict"),
+    (C::ClassicRatchetDrop, "link_pq_classic_ratchet_drop"),
+    (C::RestorePeerMismatch, "link_pq_restore_peer_mismatch"),
 ];
 
 /// A sink of its own counters. The receiver is handed back so the events band

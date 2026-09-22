@@ -217,6 +217,41 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         sum(|s| s.announce_relay_fanout),
     );
     put("node.path_evictions", sum(|s| s.path_evictions));
+    // `LINK-PQ-DELIVERY-LEGS`: what the upgrade on every leg costs a scene,
+    // split by outcome. A slower first contact is either the upgrade's bytes
+    // or its failures and their retries, and only this split tells which.
+    put("pq.started", sum(|s| s.link_pq_upgrade_started));
+    put("pq.ok", sum(|s| s.link_pq_upgrade_ok));
+    put("pq.announce_resent", sum(|s| s.link_pq_announce_resent));
+    put(
+        "pq.announce_not_admitted",
+        sum(|s| s.link_pq_announce_not_admitted),
+    );
+    put(
+        "pq.failed_announce_unacked",
+        sum(|s| s.link_pq_failed_announce_unacked),
+    );
+    put("pq.failed_timeout", sum(|s| s.link_pq_failed_timeout));
+    put(
+        "pq.failed_link_closed",
+        sum(|s| s.link_pq_failed_link_closed),
+    );
+    put(
+        "pq.failed_resource_rx",
+        sum(|s| s.link_pq_failed_resource_rx),
+    );
+    put(
+        "pq.failed_budget_anon",
+        sum(|s| s.link_pq_failed_budget_anon),
+    );
+    put(
+        "pq.failed_budget_peer",
+        sum(|s| s.link_pq_failed_budget_peer),
+    );
+    put(
+        "pq.classic_ratchet_drop",
+        sum(|s| s.link_pq_classic_ratchet_drop),
+    );
     // PKT-F7: пакеты, порождённые watchdog'ом Resource'а (пере-REQ приёмника +
     // повтор ADV отправителя). Счётчик в `MetricsSnapshot` был с S1b, но в
     // кампанию не выводился — а именно он отвечает на вопрос «сработал ли

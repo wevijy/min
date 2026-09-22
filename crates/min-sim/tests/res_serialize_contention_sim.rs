@@ -47,12 +47,14 @@
 #![allow(clippy::print_stdout)]
 
 use min_node::resource_session::set_serialize_outgoing_measurement;
-use min_sim::{load_scenario_str, run_once, PktCtx, RunOnceArgs, TraceEvent, TraceLevel};
+use min_sim::{
+    load_scenario_str, run_once, PktCtx, PktOutcome, RunOnceArgs, TraceEvent, TraceLevel,
+};
 
 const SCENARIO: &str = include_str!("../scenarios/res_serialize_contention.toml");
 
 struct ModeResult {
-    /// `t` (виртуальные мс) всех `ResourceAdv` 0→1, по возрастанию — один от
+    /// `t` (виртуальные мс) всех ДОШЕДШИХ `ResourceAdv` 0→1, по возрастанию — один от
     /// тела, один от бандл-ответа, но с РАЗНЫХ Link'ов (см. doc файла): по
     /// самому факту "который по счёту" принадлежность не восстановить,
     /// печатается как сырые числа.
@@ -87,6 +89,7 @@ fn run_mode(serialize: bool) -> ModeResult {
             from: 0,
             to: 1,
             ctx: Some(PktCtx::ResourceAdv),
+            outcome: PktOutcome::Ok,
             ..
         } = &rec.event
         {
@@ -129,6 +132,15 @@ fn run_mode(serialize: bool) -> ModeResult {
 /// той же сцене, даёт те же 5 таймстемпов что при `serialize=false`, что при
 /// `serialize=true` — рычаг по-прежнему не срабатывает, все пять по-прежнему
 /// на РАЗНЫХ Link'ах.
+///
+/// **5 → 7 (`LINK-PQ-DELIVERY-LEGS` step 3, §16.5 D5):** the chat Link now
+/// upgrades before its BUNDLE, and its upgrade adds two transfers 0→1 — M1
+/// and M3 (M2 goes 1→0, M4 is a raw packet). Counted since then are the
+/// advertisements that **arrived**, not those sent: the upgrade shifted every
+/// later packet in the medium's loss sequence, and the BUNDLE_REQUEST's ADV
+/// became the lost one (`61095 Loss`, re-advertised at `63034`). A lost and
+/// re-advertised ADV is one transfer, and which packet the medium drops moves
+/// with every packet added ahead of it.
 #[test]
 fn scene_reproduces_first_contact_traffic() {
     let r = run_mode(false);
@@ -139,8 +151,8 @@ fn scene_reproduces_first_contact_traffic() {
     );
     assert_eq!(
         r.adv_0_to_1_ms.len(),
-        5,
-        "ожидалось ровно пять ResourceAdv 0→1 (тело + стадии PQ-хендшейка над Link'ом), а сцена дала {}: {:?}",
+        7,
+        "ожидалось ровно семь дошедших ResourceAdv 0→1 (тело + стадии PQ-хендшейка над Link'ом + M1 и M3 апгрейда), а сцена дала {}: {:?}",
         r.adv_0_to_1_ms.len(),
         r.adv_0_to_1_ms
     );

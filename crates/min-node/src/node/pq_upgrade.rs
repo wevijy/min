@@ -96,6 +96,14 @@ pub(super) struct ResponderFacts {
     lp_wait: std::time::Duration,
 }
 
+impl ResponderFacts {
+    /// The key alone, for a caller whose LR phase keeps its own wait for the
+    /// `LinkProof` (the chat's `PendingRatchetLink`, §16.5).
+    pub(super) fn into_key(self) -> lu::ResponderKey {
+        self.key
+    }
+}
+
 /// The two answers of [`ResponderFacts`], read out of the caller's own path
 /// table and store.
 ///
@@ -232,7 +240,6 @@ pub(super) async fn on_link_proof<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let dest = pending.link.dest_hash;
     let link_id = pending.link.expected_link_id;
     let Some(dk) = crate::link_initiator::complete_initiated_link(&pending.link, lp) else {
         // The gate before this arm verified the proof; nothing to undo.
@@ -240,7 +247,44 @@ pub(super) async fn on_link_proof<T: Transport>(
         state.link_pq.pending.insert(link_id, pending);
         return;
     };
-    let ephemeral = pending.link.ephemeral.public();
+    let PendingPqLink {
+        link,
+        key,
+        my_dest,
+        claim,
+        sent_at,
+        ..
+    } = pending;
+    let rtt = clock.now().saturating_duration_since(sent_at).as_secs_f64();
+    start_on_proved_link(
+        &link, lp, dk, key, my_dest, claim, rtt, clock, me, transport, events_tx, state,
+    )
+    .await;
+}
+
+/// I0 on a Link whose `LinkProof` has verified into `dk`. Both LP handlers
+/// end here: the upgrade's own Link above, and the chat's, whose LR phase —
+/// retransmits, the resend on an announce, restore's fallback — stays in
+/// `PendingRatchetLink` (§16.5 D5). `rtt` is measured by the caller, from
+/// the LR its phase sent last.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn start_on_proved_link<T: Transport>(
+    link: &crate::link_initiator::PendingLink,
+    lp: &min_packet::LinkProof,
+    dk: [u8; 64],
+    key: lu::ResponderKey,
+    my_dest: Destination,
+    claim: bool,
+    rtt: f64,
+    clock: Clock,
+    me: &Arc<PrivateIdentity>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let dest = link.dest_hash;
+    let link_id = link.expected_link_id;
+    let ephemeral = link.ephemeral.public();
     let mut lr_ed25519 = [0u8; 32];
     lr_ed25519.copy_from_slice(&ephemeral.to_bytes()[32..]);
     let tb = lu::Tb::new(
@@ -270,21 +314,14 @@ pub(super) async fn on_link_proof<T: Transport>(
             ..Default::default()
         },
     });
-    note_and_send_link_rtt(
-        transport,
-        link_id,
-        now.saturating_duration_since(pending.sent_at).as_secs_f64(),
-        state,
-    )
-    .await;
+    note_and_send_link_rtt(transport, link_id, rtt, state).await;
     let mut rctx = ResourceLinkContext::new(dk, link_id, link_state::LinkRole::Initiator);
     // `AwaitAck` expects no advertisement.
     rctx.set_upgrade_gate(Vec::new());
     state.resource_links.insert(link_id, rctx);
 
-    let needs_bundle = matches!(pending.key, lu::ResponderKey::NeedsBundle { .. });
+    let needs_bundle = matches!(key, lu::ResponderKey::NeedsBundle { .. });
     let supported = state.link_pq.settings.accepted;
-    let (key, my_dest, claim) = (pending.key, pending.my_dest, pending.claim);
     let me = Arc::clone(me);
     let started = tokio::task::spawn_blocking(move || {
         lu::initiator_start(tb, supported, key, &me, &my_dest, claim)
@@ -1152,6 +1189,37 @@ async fn on_m3<T: Transport>(
                     warn!(error = %e, "LINK-PQ-UPGRADE: the peer's identity not kept");
                 }
             }
+            // §16.6 D6: a restore marker waited for this upgrade. The marker
+            // is not authenticated, so the session is resumed only for the
+            // peer the upgrade proved.
+            if let Some(named) = state
+                .link_registry
+                .get(&link_id)
+                .and_then(|s| s.pq.restore_peer)
+            {
+                if named == peer {
+                    super::recv_link::resume_restored_session(
+                        named, link_id, clock, events_tx, state,
+                    );
+                } else {
+                    note(events_tx, LinkPqCounter::RestorePeerMismatch);
+                    warn!(
+                        link_id = %hex::encode(link_id),
+                        named = %hex::encode(named),
+                        proved = %hex::encode(peer),
+                        "LINK-PQ-DELIVERY-LEGS: restore marker names another peer — Link closed"
+                    );
+                    close_link(
+                        link_id,
+                        None,
+                        transport,
+                        events_tx,
+                        state,
+                        "restore peer mismatch",
+                    )
+                    .await;
+                }
+            }
         }
         Ok(Err(e)) => {
             finish_failure(
@@ -1248,6 +1316,27 @@ async fn finish_failure<T: Transport>(
     report_failure(events_tx, dest, Some(link_id), reason);
     super::peer_channel::note_failure(state, dest, reason);
     super::client_channel::note_failure(link_id, reason, events_tx, state);
+    close_link(
+        link_id,
+        pending_base,
+        transport,
+        events_tx,
+        state,
+        "link pq upgrade failed",
+    )
+    .await;
+}
+
+/// `LINKCLOSE` under the Link's key (and under `pending_base`, the key the
+/// peer may already have switched to), then the Link and its satellites go.
+async fn close_link<T: Transport>(
+    link_id: [u8; 16],
+    pending_base: Option<Zeroizing<[u8; 64]>>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+    why: &'static str,
+) {
     if let Some(session) = state.link_registry.close(&link_id) {
         let dir = session.role.tx_dir();
         let keys = std::iter::once(&*session.derived_key).chain(pending_base.as_deref());
@@ -1268,7 +1357,7 @@ async fn finish_failure<T: Transport>(
         &mut state.link_pq,
         &state.store,
         events_tx,
-        "link pq upgrade failed",
+        why,
     );
 }
 
