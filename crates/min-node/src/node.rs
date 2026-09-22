@@ -49,6 +49,7 @@ use crate::sender::build_lxmf_datapacket;
 use min_packet::ProofKind;
 use min_ratchet::pq_bundle::PqBundleWant;
 
+mod client_channel;
 mod command;
 mod event_sink;
 mod metrics;
@@ -229,21 +230,6 @@ struct PendingDeliveryLink {
 /// `PKT-F10d` **G1**: Link к propagation-ноде, поднятый КЛИЕНТОМ ради
 /// «забери мою почту».
 ///
-/// Третья карта ожидания LP рядом с [`PendingResourceLink`] (заливка) и
-/// [`PendingDeliveryLink`] (пуш ноды получателю) — потому что исход у неё
-/// третий: ни outbox-строки, ни хранимого конверта, а незакрытый REQUEST.
-/// Провал такого Link'а ничего не хоронит: почта осталась на ноде, синк
-/// повторят.
-struct PendingSyncLink {
-    pending: crate::link_initiator::PendingLink,
-    /// Чью почту забираем — наш собственный delivery-адрес. Нода обязана
-    /// проверить, что он наш (`authorize_sync_dest`).
-    my_dest: [u8; ADDRESS_LEN],
-    created_at: tokio::time::Instant,
-    /// `PKT-F16`: окно ожидания LP по расстоянию до ноды.
-    lp_wait: Duration,
-}
-
 /// `PKT-F10d` **G1**: незакрытый запрос на живом sync-Link'е (минимальный
 /// `outstanding_requests`, теперь и с таймаутом — см. `response_wait`).
 ///
@@ -261,9 +247,9 @@ struct SyncLinkState {
     /// `PKT-F10d-G1-SYNC-NO-TIMEOUT`: сколько ждать ответ, прежде чем сказать
     /// `Failed`.
     ///
-    /// Величина — та же, что ждали `LinkProof` от этой же ноды
-    /// ([`PendingSyncLink::lp_wait`]): расстояние то же, а ответ на REQUEST —
-    /// тот же round-trip, только по уже поднятому Link'у. Новой константы
+    /// Величина — та же, что ждали апгрейда Link'а к этой же ноде
+    /// (`link_budget::link_proof_wait`): расстояние то же, а ответ на
+    /// REQUEST — тот же round-trip, только по уже поднятому Link'у. Новой константы
     /// здесь заводить не из чего — измерять её нечем, а выдуманное число
     /// разошлось бы с окном LP при первом же изменении `PKT-F16`.
     response_wait: Duration,
@@ -3514,7 +3500,6 @@ fn lp_matches_pending_handshake(
     pending_ratchet_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     pending_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
     pending_delivery_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
-    pending_sync_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink>,
     bundle_pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     pending_pq_links: &HashMap<[u8; min_packet::LINK_ID_LEN], crate::link_pq::PendingPqLink>,
 ) -> bool {
@@ -3532,9 +3517,6 @@ fn lp_matches_pending_handshake(
     }
     if let Some(dl) = pending_delivery_links.get(&lp.link_id) {
         return verifies(&dl.pending);
-    }
-    if let Some(sl) = pending_sync_links.get(&lp.link_id) {
-        return verifies(&sl.pending);
     }
     if let Some(pull) = bundle_pulls.get(&lp.link_id) {
         return match &pull.phase {
@@ -3563,7 +3545,6 @@ struct NodeLoopState {
     resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
     pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
     pending_delivery_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
-    pending_sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink>,
     sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
     pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     pq_link_state: crate::pq_link::PqLinkState,
@@ -3624,6 +3605,9 @@ struct NodeLoopState {
     /// `PROP-PEER-SYNC-DRIVER` (decision F4(б)): which peer an envelope came
     /// from, in memory only, so it is not offered back to it.
     peer_origins: crate::peer_sync::PeerOrigins,
+    /// `LINK-PQ-ALL-LEGS`: the client legs waiting for their Links to become
+    /// post-quantum — what each one will do, and nothing it may do before.
+    client_legs: crate::client_channel::ClientLegs,
 }
 
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
@@ -3964,11 +3948,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // против 50 из 50 без потолка на одном и том же окне.
     let delivery_backlog: std::collections::HashSet<[u8; ADDRESS_LEN]> =
         std::collections::HashSet::new();
-    // `PKT-F10d` G1: клиентское плечо синка — Link'и к propagation-ноде,
-    // поднятые ради «забери мою почту». Ждут LP; после него переезжают в
-    // `sync_links` (реестр незакрытого запроса на этом Link'е).
-    let pending_sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingSyncLink> =
-        HashMap::new();
+    // `PKT-F10d` G1 / `LINK-PQ-ALL-LEGS`: клиентское плечо синка ждёт теперь
+    // не `LinkProof`, а апгрейда (`client_legs`); сюда Link переезжает уже
+    // поднятым и постквантовым — реестр незакрытого запроса на нём.
     let sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState> = HashMap::new();
     let resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
         HashMap::new();
@@ -4248,7 +4230,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         resource_links,
         pending_links,
         pending_delivery_links,
-        pending_sync_links,
         sync_links,
         pending_ratchet_links,
         pq_link_state,
@@ -4287,6 +4268,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         peer_table,
         peer_rounds: Default::default(),
         peer_origins: Default::default(),
+        client_legs: Default::default(),
     };
 
     drain_awaiting_transport_at_startup(
@@ -4424,6 +4406,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 &config,
                 delivery_policy,
                 &me,
+                &my_lxmf_dest,
                 &transport,
                 &events_tx,
                 &mut state,
@@ -4437,6 +4420,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 &config,
                 delivery_policy,
                 &me,
+                &my_lxmf_dest,
                 &transport,
                 &events_tx,
                 &mut state,
@@ -6085,6 +6069,7 @@ async fn delivery_tick<T: Transport>(
     delivery: DeliveryPolicy,
     background_resend: bool,
     me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
     mut store: min_store::Store,
     mut registry: RatchetRegistry,
     transport: &T,
@@ -6111,22 +6096,11 @@ async fn delivery_tick<T: Transport>(
         return (store, registry, needs_establish);
     }
     for row in due {
-        // Переснимаются на КАЖДОЙ итерации, а не один раз до цикла: заём,
-        // взятый до цикла и живущий дольше одной итерации, конфликтовал бы с
-        // передачей `state` целиком ниже (`reencrypt_and_send_queued`) —
-        // NLL считает такой заём живым по всему циклу через обратное ребро.
-        let link_registry = &state.link_registry;
-        let resource_links = &mut state.resource_links;
-        let path_table = &state.path_table;
-        // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: всё, что нужно офлайн-плечу.
-        // `pending_uploads` тут не только приёмник новой заливки, но и признак
-        // «заливка по этой строке уже в полёте» — отдельного флага заводить не
-        // пришлось, состояние и так живёт ровно в этой карте.
-        let pending_uploads = &mut state.pending_links;
-        // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: заливки, чей транспорт уже
-        // закончился, а прикладной вердикт ноды ещё не пришёл. Третье состояние
-        // «передача идёт», и единственная карта, которая его помнит.
-        let tracked_uploads = &state.tracked_uploads;
+        // Заёмы `state` тут не поднимаются в локальные переменные вовсе:
+        // офлайн-плечо (`LINK-PQ-ALL-LEGS`) забирает `&mut state` целиком, а
+        // заём, взятый выше и использованный ниже по тому же пути, NLL
+        // считает живым поперёк этого вызова. Читаем каждое поле там, где
+        // оно нужно.
         if delivery.queue_expired(row.created_at_ms, now_ms) {
             if let Err(e) = store.outbox_mark_dead(row.id, DELIVERY_EXPIRED_REASON) {
                 warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: mark_dead сорвался");
@@ -6187,7 +6161,8 @@ async fn delivery_tick<T: Transport>(
         // (кадр в 200 КБ уходил одним Link-пакетом и рвал соединение) и стоила
         // лишней полной копии тела на КАЖДОЕ сообщение — окно между ADV и первым
         // REQ ненулевое всегда, и тик, попавший в него, начинал вторую передачу.
-        let resource_in_flight = resource_links
+        let resource_in_flight = state
+            .resource_links
             .values()
             .any(|rctx| rctx.has_outgoing_for_outbox(row.id));
         // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: состояний у заливки ТРИ, а
@@ -6202,10 +6177,15 @@ async fn delivery_tick<T: Transport>(
         // Своего срока жизни у `tracked_uploads` нет, но и утечки нет:
         // `forget_link_satellites` снимает запись на смерти Link'а, то есть
         // «вердикт не придёт никогда» автоматически открывает гейт обратно.
-        let awaiting_upload_verdict = tracked_uploads.values().any(|u| u.outbox_id == row.id);
-        let upload_in_flight = resource_in_flight
-            || pending_uploads.values().any(|p| p.outbox_id == row.id)
-            || awaiting_upload_verdict;
+        let awaiting_upload_verdict = state
+            .tracked_uploads
+            .values()
+            .any(|u| u.outbox_id == row.id);
+        // `LINK-PQ-ALL-LEGS`: первое из трёх состояний переехало из
+        // `pending_links` в `client_legs` вместе с самим ожиданием — заливка
+        // ждёт теперь не `LinkProof`, а апгрейда. Вопрос гейта тот же.
+        let upload_in_flight =
+            resource_in_flight || state.client_legs.is_uploading(row.id) || awaiting_upload_verdict;
         if row.attempts >= delivery.offline_handoff_after_attempts
             && !upload_in_flight
             && !store.is_locked()
@@ -6214,7 +6194,7 @@ async fn delivery_tick<T: Transport>(
             // owned-данные.
             let target = offline_target(
                 row.dest_hash,
-                path_table,
+                &state.path_table,
                 &store,
                 propagation_cfg,
                 events_tx,
@@ -6282,13 +6262,14 @@ async fn delivery_tick<T: Transport>(
                     msg.offline_body(),
                     row.dest_hash,
                     target.node_hash,
-                    &target.node_identity,
                     &target.recipient_prekey,
+                    clock,
                     me,
+                    my_lxmf_dest,
                     &mut store,
                     transport,
                     events_tx,
-                    pending_uploads,
+                    state,
                     propagation_cfg,
                     target.node_stamp_cost,
                 )
@@ -6349,8 +6330,8 @@ async fn delivery_tick<T: Transport>(
                     .established_link_id(&row.dest_hash)
                     .and_then(|link_id| {
                         let (frame, flags) = store.outbox_retry_frame(row.id).ok().flatten()?;
-                        let key = link_registry.derived_key(&link_id)?;
-                        let dir = link_registry.get(&link_id).map(|s| s.role.tx_dir())?;
+                        let key = state.link_registry.derived_key(&link_id)?;
+                        let dir = state.link_registry.get(&link_id).map(|s| s.role.tx_dir())?;
                         Some(QueuedResend {
                             frame,
                             flags,
@@ -7536,7 +7517,6 @@ async fn drive_pending_path<T: Transport>(
 #[derive(Debug)]
 struct OfflineTarget {
     node_hash: [u8; ADDRESS_LEN],
-    node_identity: PublicIdentity,
     /// PREKEY-ROTATION S2: the recipient's signed prekey as bound from part B
     /// ver=3 — both halves the envelope is sealed to.
     recipient_prekey: min_ratchet::pq_bundle::SignedPrekey,
@@ -7632,7 +7612,6 @@ fn offline_target_inner(
     let node_entry = path_table
         .get(&node_hash)
         .ok_or(OfflineDecline::NodeUnreachable)?;
-    let node_identity = node_entry.public_identity.clone();
     // `PKT-F10d` G6: узел мог объявить, что почту не хранит. Заливать в такой
     // — тратить и эфир, и секунды PoW на заведомый отказ.
     let node_pn = crate::pn_announce::decode(&node_entry.app_data);
@@ -7673,7 +7652,6 @@ fn offline_target_inner(
         .ok_or(OfflineDecline::NoPrekey)?;
     Ok(OfflineTarget {
         node_hash,
-        node_identity,
         recipient_prekey,
         node_stamp_cost: node_pn.map(|pn| pn.stamp_cost),
     })
@@ -7742,13 +7720,17 @@ async fn try_pq_offline_propagation<T: Transport>(
     item: OfflineBody<'_>,
     recipient: [u8; ADDRESS_LEN],
     node_dest: [u8; ADDRESS_LEN],
-    node_pub: &PublicIdentity,
     recipient_prekey: &min_ratchet::pq_bundle::SignedPrekey,
+    clock: Clock,
     me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    // `&mut`, а не `&`: `Store` не `Sync`, и общая ссылка на него не `Send`.
+    // Это НЕ `state.store`: у `delivery_tick` настоящее хранилище вынуто из
+    // состояния цикла (`std::mem::take`), и судить о ноде надо по нему.
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
-    pending_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
+    state: &mut NodeLoopState,
     propagation_cfg: &crate::config::PropagationConfig,
     // `PKT-F10d` G6: цена, объявленная САМИМ узлом (`OfflineTarget::
     // node_stamp_cost`). `None` — узел о себе не сказал ⇒ платим по конфигу.
@@ -7884,46 +7866,70 @@ async fn try_pq_offline_propagation<T: Transport>(
     }
     let _ = store.outbox_promote_to_in_flight(item.outbox_id);
 
-    let built_lr = crate::link_initiator::build_direct_link_request(node_dest, node_pub.to_bytes());
-    let expected_link_id = built_lr.pending.expected_link_id;
-    transport.broadcast(built_lr.lr.to_bytes()).await;
-    pending_links.insert(
-        expected_link_id,
-        PendingResourceLink {
-            pending: built_lr.pending,
-            lxmf_wire: envelope,
-            send_id: item.send_id.to_string(),
-            outbox_id: item.outbox_id,
-            created_at: tokio::time::Instant::now(),
-            // `PKT-F16`: Link идёт к propagation-НОДЕ, поэтому и расстояние
-            // берём до неё, а не до получателя. RAM-таблицы тут нет — только
-            // строка на диске, которую пишет тот же приём announce.
-            lp_wait: crate::link_budget::link_proof_wait(
-                RESOURCE_LINK_TTL_BASE,
-                crate::link_budget::hops_to(&node_dest, None, Some(store)),
-            ),
-            // Не платили работой ⇒ платим именем, иначе нода нас отвергнет.
-            identify_on_up: !stamped_upload,
-            // Единственный сайт, где это `true`: только сюда нода вправе
-            // ответить отказом в заливке.
-            to_propagation_node: true,
-        },
-    );
-    info!(
-        send_id = %item.send_id,
-        dest = %hex::encode(recipient),
-        node = %hex::encode(node_dest),
-        link_id = %hex::encode(expected_link_id),
-        "P3-C.2: secure timeout → PQ offline envelope → propagation upload"
-    );
-    emit(
+    // `LINK-PQ-ALL-LEGS` (решение автора 2026-09-19, `plans/link-pq-upgrade.md`
+    // §14.2): заливка — плечо с содержимым И метаданными (адрес получателя,
+    // штамп, имя заливающего), и классического Link'а ему больше не
+    // полагается. Fail-closed: конверт ждёт апгрейда и не уезжает вовсе,
+    // если тот не состоялся.
+    //
+    // `identify_on_up` уехал вместе с LR: имя заливающего нода теперь берёт
+    // из M3, а не из `LINKIDENTIFY`. Штамп это не трогает — он платит за
+    // хранение, а не за имя (`PKT-F10b`), и `stamped_upload` выше решает
+    // ровно тот же вопрос, что решал.
+    //
+    // `PROP-NODE-KEY-TOFU`: ключ ноды читается ДО отправки чего бы то ни
+    // было, и нода, чей адрес не сходится с её ML-DSA-ключом, получает
+    // отказ здесь (`ResponderAddrMismatch`), а незнакомая — `PeerUnknown`.
+    // `hops_to` тут по тому же хранилищу: RAM-таблица у `delivery_tick`
+    // живая, а строка на диске — в том `store`, что нам передали.
+    let facts = pq_upgrade::responder_facts(&node_dest, &state.path_table, store);
+    let send_id = item.send_id.to_string();
+    let leg = crate::client_channel::ClientLeg::Upload {
+        envelope,
+        send_id: send_id.clone(),
+        outbox_id: item.outbox_id,
+    };
+    match client_channel::open(
+        node_dest,
+        leg,
+        facts,
+        clock,
+        my_lxmf_dest,
+        transport,
         events_tx,
-        NodeEvent::SendReceipt {
-            send_id: item.send_id.to_string(),
-            status: SendStatus::Sending,
-        },
-    );
-    true
+        state,
+    )
+    .await
+    {
+        Ok(link_id) => {
+            info!(
+                %send_id,
+                dest = %hex::encode(recipient),
+                node = %hex::encode(node_dest),
+                link_id = %hex::encode(link_id),
+                "P3-C.2: secure timeout → PQ offline envelope → propagation upload (PQ Link)"
+            );
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Sending,
+                },
+            );
+            true
+        }
+        // Строка очереди остаётся `in_flight` и вернётся следующим тиком:
+        // отказ плеча хоронит попытку, а не сообщение (`PKT-F9`).
+        Err(reason) => {
+            info!(
+                %send_id,
+                node = %hex::encode(node_dest),
+                ?reason,
+                "P3-C.2: PQ-канал до ноды не поднят — конверт не уехал"
+            );
+            false
+        }
+    }
 }
 
 /// Pathfinder resume: путь разрешён (получен Announce для нужного destination),
@@ -8354,33 +8360,32 @@ fn propagation_app_data(
 /// которого нода дотянуться не может (её LR теряется, он за односторонним
 /// каналом), не получал хранимое вообще, хотя залить туда мог бы.
 async fn begin_propagation_sync<T: Transport>(
-    my_dest: [u8; ADDRESS_LEN],
+    clock: Clock,
+    my_lxmf_dest: &Destination,
     propagation_cfg: &crate::config::PropagationConfig,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
     // `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`: гейт живёт ЗДЕСЬ, а не только
-    // у вызывающего — теперь у функции два вызывающих (ручная
+    // у вызывающего — у функции два вызывающих (ручная
     // `NodeCommand::SyncPropagation` и авто-триггер на `AnnounceReceived`), и
-    // сама функция гейта не имела: `pending_sync_links.insert` безусловен.
-    // Regression, пойманный прогоном `propagation_pull_e2e.rs` при переносе
-    // гейта только на новый call-site: авто-триггер поднимал первый Link по
-    // Announce, а следом ручная команда того же теста поднимала ВТОРОЙ — тест
+    // сама функция гейта не имела. Regression, пойманный прогоном
+    // `propagation_pull_e2e.rs` при переносе гейта только на новый call-site:
+    // авто-триггер поднимал первый Link по Announce, а следом ручная команда
+    // того же теста поднимала ВТОРОЙ — тест
     // `a_queue_deeper_than_one_response_is_drained_by_a_single_sync` увидел
     // `[(16,16),(16,16),(2,2),(2,2)]` вместо `[(16,16),(2,2)]` (два
-    // независимых sync-раунда вместо одного). Единственный настроенный
-    // `node_dest()` на конфиг ⇒ непустая любая из карт уже значит «синк в
-    // процессе», доп. матч по dest_hash не нужен.
-    if !state.pending_sync_links.is_empty() || !state.sync_links.is_empty() {
+    // независимых sync-раунда вместо одного).
+    //
+    // `LINK-PQ-ALL-LEGS`: первая половина гейта переехала из
+    // `pending_sync_links` в `client_legs` вместе с самим ожиданием —
+    // плечо теперь ждёт не `LinkProof`, а апгрейда. Вопрос тот же:
+    // «раунд уже идёт?», и цена второго выросла с 212 Б до 16.5 КБ.
+    if state.client_legs.is_syncing() || !state.sync_links.is_empty() {
         debug!("PKT-F10d G1: sync к propagation-ноде уже идёт, второй не поднимаем");
         return;
     }
-    let path_table = &state.path_table;
-    // `&mut`, а не `&`: `Store` не `Sync`, и общая ссылка на него не `Send` —
-    // фьючер `node_loop`'а с такой ссылкой внутри не встал бы в `tokio::spawn`.
-    let store = &mut state.store;
-    let pending_sync_links = &mut state.pending_sync_links;
     let no_node = |reason: &str| {
         emit(
             events_tx,
@@ -8395,48 +8400,64 @@ async fn begin_propagation_sync<T: Transport>(
         no_node("propagation.node_dest_hex не задан");
         return;
     };
-    let Some(entry) = path_table.get(&node_dest) else {
-        // Путь к ноде неизвестен: её визитки ещё не слышали. Path-request
-        // отсюда НЕ шлём — у нас нет ни identity ноды (нужен для LR), ни
-        // повода считать, что она вообще существует.
-        no_node("путь к propagation-ноде неизвестен (нет её визитки)");
-        return;
-    };
-    // G6: нода могла объявить, что почту больше не хранит. Ходить к ней в
-    // таком случае — тратить эфир на заведомый отказ.
-    if let Some(pn) = crate::pn_announce::decode(&entry.app_data) {
-        if !pn.enabled {
-            no_node("нода объявила, что почту не хранит (PN app_data enabled=false)");
+    // Путь к ноде неизвестен: её визитки ещё не слышали. Path-request отсюда
+    // НЕ шлём — у нас нет ни identity ноды, ни повода считать, что она
+    // вообще существует. G6: нода могла объявить, что почту больше не
+    // хранит; ходить к ней — тратить эфир на заведомый отказ.
+    let node_known = match state.path_table.get(&node_dest) {
+        None => {
+            no_node("путь к propagation-ноде неизвестен (нет её визитки)");
             return;
         }
+        Some(entry) => crate::pn_announce::decode(&entry.app_data).map(|pn| pn.enabled),
+    };
+    if node_known == Some(false) {
+        no_node("нода объявила, что почту не хранит (PN app_data enabled=false)");
+        return;
     }
-    let node_pub = entry.public_identity.clone();
-    let built_lr = crate::link_initiator::build_direct_link_request(node_dest, node_pub.to_bytes());
-    let expected_link_id = built_lr.pending.expected_link_id;
-    transport.broadcast(built_lr.lr.to_bytes()).await;
-    pending_sync_links.insert(
-        expected_link_id,
-        PendingSyncLink {
-            pending: built_lr.pending,
-            my_dest,
-            created_at: tokio::time::Instant::now(),
-            lp_wait: crate::link_budget::link_proof_wait(
-                RESOURCE_LINK_TTL_BASE,
-                crate::link_budget::hops_to(&node_dest, None, Some(store)),
-            ),
-        },
+    // `LINK-PQ-ALL-LEGS` (решение автора 2026-09-19): fail-closed. Забор
+    // почты — это `LINKIDENTIFY`-ключ к ящику, список и тела, то есть
+    // содержимое и метаданные разом, и классического Link'а этому плечу
+    // больше не полагается. Ключ ноды и срок ожидания читаются ДО `&mut
+    // state`: обе величины owned, и общий заём на этом кончается.
+    let facts = pq_upgrade::responder_facts(&node_dest, &state.path_table, &state.store);
+    let response_wait = crate::link_budget::link_proof_wait(
+        RESOURCE_LINK_TTL_BASE,
+        crate::link_budget::hops_to(&node_dest, Some(&state.path_table), Some(&state.store)),
     );
-    info!(
-        node = %hex::encode(node_dest),
-        link_id = %hex::encode(expected_link_id),
-        "PKT-F10d G1: sync-Link к propagation-ноде инициирован"
-    );
-    emit(
+    let leg = crate::client_channel::ClientLeg::Sync {
+        my_dest: my_lxmf_dest.hash,
+        response_wait,
+    };
+    match client_channel::open(
+        node_dest,
+        leg,
+        facts,
+        clock,
+        my_lxmf_dest,
+        transport,
         events_tx,
-        NodeEvent::PropagationSyncState {
-            status: crate::events::PropagationSyncStatus::Linking,
-        },
-    );
+        state,
+    )
+    .await
+    {
+        Ok(link_id) => {
+            info!(
+                node = %hex::encode(node_dest),
+                link_id = %hex::encode(link_id),
+                "PKT-F10d G1: sync-Link к propagation-ноде инициирован (PQ, fail-closed)"
+            );
+            emit(
+                events_tx,
+                NodeEvent::PropagationSyncState {
+                    status: crate::events::PropagationSyncStatus::Linking,
+                },
+            );
+        }
+        // Нода, чей адрес не привязан к ML-DSA, почту не отдаёт вовсе:
+        // `PROP-NODE-KEY-TOFU` — это отказ здесь, а не подтяжка бандла.
+        Err(reason) => no_node(&format!("PQ-апгрейд до ноды невозможен: {reason:?}")),
+    }
 }
 
 /// Отправить `/get`-запрос по живому sync-Link'у и запомнить `request_id`.

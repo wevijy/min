@@ -332,11 +332,13 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
 
 /// `outbox_tick`: replays due outbox rows, runs delivery retries and starts missing secure
 /// sessions.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_outbox_tick<T: Transport>(
     clock: Clock,
     config: &Config,
     delivery_policy: DeliveryPolicy,
     me: &Arc<PrivateIdentity>,
+    my_lxmf_dest: &Destination,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -385,6 +387,7 @@ pub(super) async fn on_outbox_tick<T: Transport>(
         delivery_policy,
         state.background_resend,
         me,
+        my_lxmf_dest,
         std::mem::take(&mut state.store),
         std::mem::take(&mut state.ratchet_registry),
         transport,
@@ -428,11 +431,13 @@ pub(super) async fn on_outbox_tick<T: Transport>(
 }
 
 /// `secure_flush_tick`: drains deferred secure 1-1 sends to Established peers and expires the rest.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_secure_flush<T: Transport>(
     clock: Clock,
     config: &Config,
     delivery_policy: DeliveryPolicy,
     me: &Arc<PrivateIdentity>,
+    my_lxmf_dest: &Destination,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -530,19 +535,25 @@ pub(super) async fn on_secure_flush<T: Transport>(
                     "офлайн-плечо не собрано — сообщение ждёт прямого пути",
                 );
             }
+            // `LINK-PQ-ALL-LEGS`: плечу заливки нужен `&mut state` целиком
+            // (он поднимает PQ-Link), а хранилище ему нужно отдельно и
+            // по-настоящему. Тот же приём, что у `delivery_tick` выше: вынуть
+            // и вернуть. `target` считан выше, пока стор ещё на месте.
+            let mut store = std::mem::take(&mut state.store);
             for item in queue {
                 if let Ok(t) = target.as_ref() {
                     let pushed = try_pq_offline_propagation(
                         item.offline_body(),
                         dest,
                         t.node_hash,
-                        &t.node_identity,
                         &t.recipient_prekey,
+                        clock,
                         me,
-                        &mut state.store,
+                        my_lxmf_dest,
+                        &mut store,
                         transport,
                         events_tx,
-                        &mut state.pending_links,
+                        state,
                         &config.propagation,
                         t.node_stamp_cost,
                     )
@@ -567,6 +578,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
                     "MSGR-DELIVERY: establish не успел — сообщение остаётся в очереди",
                 );
             }
+            state.store = store;
         }
     }
     // PKT-F19: сессия поднялась ⇒ дожать durable-очередь
@@ -580,6 +592,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
             delivery_policy,
             state.background_resend,
             me,
+            my_lxmf_dest,
             std::mem::take(&mut state.store),
             std::mem::take(&mut state.ratchet_registry),
             transport,
@@ -957,35 +970,6 @@ pub(super) async fn on_path_retry<T: Transport>(
                     state.delivery_backlog.remove(&dest);
                 }
             }
-        }
-    }
-    // `PKT-F10d` G1: sync-Link не поднялся за `lp_wait`.
-    // Хоронить нечего — почта осталась на ноде; но
-    // молчать нельзя, иначе UI ждёт вечно.
-    let expired_sync: Vec<[u8; min_packet::LINK_ID_LEN]> = state
-        .pending_sync_links
-        .iter()
-        .filter(|(_, sl)| now.duration_since(sl.created_at) > sl.lp_wait)
-        .map(|(k, _)| *k)
-        .collect();
-    for link_id in expired_sync {
-        if let Some(sl) = state.pending_sync_links.remove(&link_id) {
-            if let Some(sink) = events_tx.as_ref() {
-                sink.note_link_proof_timeout();
-            }
-            info!(
-                link_id = %hex::encode(link_id),
-                waited_s = sl.lp_wait.as_secs(),
-                "PKT-F10d G1: нода не ответила на LR — синк не начался"
-            );
-            emit(
-                events_tx,
-                NodeEvent::PropagationSyncState {
-                    status: crate::events::PropagationSyncStatus::Failed {
-                        reason: "нода не ответила на Link-request".into(),
-                    },
-                },
-            );
         }
     }
     // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: Link поднялся,

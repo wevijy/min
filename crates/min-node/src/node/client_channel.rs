@@ -1,0 +1,328 @@
+//! `LINK-PQ-ALL-LEGS`: the node half of the client legs' boundary
+//! (`plans/link-pq-upgrade.md` §8, §14.2). The rules and the held actions are
+//! [`crate::client_channel`]; this module is what needs a transport, a clock
+//! and the rest of the loop's state:
+//!
+//! - [`open`] — raise the Link on the client leg (`PqLeg::Client`: to the
+//!   storage node's `lxmf.propagation`, from this node's `lxmf.delivery`,
+//!   without a claim) and hold the leg's action until the upgrade proves the
+//!   node;
+//! - [`on_upgraded`] — the deferred action of §5.3 item 1, run over the key
+//!   the switch installed and never before it;
+//! - [`note_failure`] — fail-closed: the attempt ended without a session, so
+//!   the action is dropped and the caller is told in its own terms.
+//!
+//! **No `LINKIDENTIFY` on these legs.** The classical legs named themselves
+//! with one because it was the only proof of the mailbox they were asking
+//! for; here the identity is what M3 proved, and the switch writes it into
+//! the registry (`LinkRegistry::upgrade`), which is the same field
+//! `authorize_sync_dest` and `for_uploader` read. Sending one as well would
+//! be a second, weaker claim about the same address.
+
+use super::*;
+use crate::client_channel::ClientLeg;
+use crate::link_pq::{LinkPqFailure, PqLeg};
+
+/// Starts of a deferred body's Resource, mirroring the upgrade's own retry: a
+/// start fails only on a resource-hash collision, which fresh randomness
+/// resolves (`ResourceLinkState::start_send`).
+const CLIENT_SEND_ATTEMPTS: usize = 3;
+
+/// Raise a post-quantum Link to `node_dest` and hold `leg` for it.
+///
+/// `facts` is read by the caller because the store to read it from is the
+/// caller's (see [`super::pq_upgrade::responder_facts`]). `true` when an
+/// attempt is in flight; on `false` nothing was sent and the refusal has
+/// already been named and counted.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn open<T: Transport>(
+    node_dest: [u8; ADDRESS_LEN],
+    leg: ClientLeg,
+    facts: Result<super::pq_upgrade::ResponderFacts, LinkPqFailure>,
+    clock: Clock,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> Result<[u8; min_packet::LINK_ID_LEN], LinkPqFailure> {
+    let name = leg.name();
+    match super::pq_upgrade::open_pq_link(
+        node_dest,
+        PqLeg::Client,
+        facts,
+        clock,
+        my_lxmf_dest,
+        // `PqLeg::Client` signs as this node's `lxmf.delivery` and makes no
+        // claim, so this node's `lxmf.propagation` — the peer leg's half —
+        // is deliberately not threaded here: nothing on a client leg could
+        // read it, and a caller that has none (the announce arm) should not
+        // have to invent one.
+        &None,
+        transport,
+        events_tx,
+        state,
+    )
+    .await
+    {
+        Ok(link_id) => {
+            state.client_legs.hold(link_id, leg);
+            info!(
+                node = %hex::encode(node_dest),
+                link_id = %hex::encode(link_id),
+                leg = name,
+                "LINK-PQ-ALL-LEGS: client leg waits for its upgrade"
+            );
+            Ok(link_id)
+        }
+        Err(reason) => {
+            info!(
+                node = %hex::encode(node_dest),
+                ?reason,
+                leg = name,
+                "LINK-PQ-ALL-LEGS: no session — the leg does not leave this node"
+            );
+            Err(reason)
+        }
+    }
+}
+
+/// The upgrade of `link_id` succeeded: its leg's action runs now, over the
+/// key the switch installed (§5.3 item 1).
+pub(super) async fn on_upgraded<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(leg) = state.client_legs.take(&link_id) else {
+        return;
+    };
+    match leg {
+        ClientLeg::Sync {
+            my_dest,
+            response_wait,
+        } => {
+            start_sync(
+                link_id,
+                my_dest,
+                response_wait,
+                clock,
+                transport,
+                events_tx,
+                state,
+            )
+            .await
+        }
+        ClientLeg::Upload {
+            envelope,
+            send_id,
+            outbox_id,
+        } => {
+            send_upload(
+                link_id, envelope, send_id, outbox_id, transport, events_tx, state,
+            )
+            .await
+        }
+    }
+}
+
+/// This node's own attempt on `link_id` ended without a session. Fail-closed:
+/// the action does not run, and the caller learns of it in its own terms —
+/// a sync round that failed, an upload attempt that did not happen.
+///
+/// The upgrade's reason is passed through rather than reworded: `PeerUnknown`
+/// and `ResponderAddrMismatch` are exactly the two answers
+/// `PROP-NODE-KEY-TOFU` asks for, and a message of our own here would hide
+/// which of them it was.
+pub(super) fn note_failure(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    reason: LinkPqFailure,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(leg) = state.client_legs.take(&link_id) else {
+        return;
+    };
+    match leg {
+        ClientLeg::Sync { .. } => {
+            warn!(
+                link_id = %hex::encode(link_id),
+                ?reason,
+                "LINK-PQ-ALL-LEGS: sync leg closed without a post-quantum session"
+            );
+            emit(
+                events_tx,
+                NodeEvent::PropagationSyncState {
+                    status: crate::events::PropagationSyncStatus::Failed {
+                        reason: format!("PQ-апгрейд не состоялся: {reason:?}"),
+                    },
+                },
+            );
+        }
+        ClientLeg::Upload {
+            send_id, outbox_id, ..
+        } => {
+            warn!(
+                link_id = %hex::encode(link_id),
+                ?reason,
+                %send_id,
+                "LINK-PQ-ALL-LEGS: upload leg closed without a post-quantum session"
+            );
+            // `PKT-F9`: the attempt dies, the queue row does not — the next
+            // tick tries again, and the envelope has not left this node.
+            fail_upload_attempt(
+                &state.store,
+                events_tx,
+                outbox_id,
+                send_id,
+                "pq upgrade failed",
+                "PQ-канал до ноды не поднялся",
+            );
+        }
+    }
+}
+
+/// `PKT-F10d` G1 after the upgrade: remember the round and ask for the list.
+#[allow(clippy::too_many_arguments)]
+async fn start_sync<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    my_dest: [u8; ADDRESS_LEN],
+    response_wait: std::time::Duration,
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    state.sync_links.insert(
+        link_id,
+        SyncLinkState {
+            my_dest,
+            awaiting: [0u8; min_packet::request::TRUNCATED_HASH_LEN],
+            awaiting_since: tokio::time::Instant::now(),
+            response_wait,
+            requested: HashSet::new(),
+            list_rounds: 0,
+            more_expected: false,
+            last_request: None,
+            // No `LINKIDENTIFY` was sent and none will be: on this leg the
+            // node knows us from M3.
+            identify_retried: true,
+        },
+    );
+    let req = crate::propagation_sync::SyncRequest::list(my_dest);
+    if send_sync_request(link_id, &req, transport, clock, state).await {
+        info!(
+            link_id = %hex::encode(link_id),
+            "LINK-PQ-ALL-LEGS: sync leg upgraded → запрошен список почты"
+        );
+        emit(
+            events_tx,
+            NodeEvent::PropagationSyncState {
+                status: crate::events::PropagationSyncStatus::Requested,
+            },
+        );
+    } else {
+        state.sync_links.remove(&link_id);
+        emit(
+            events_tx,
+            NodeEvent::PropagationSyncState {
+                status: crate::events::PropagationSyncStatus::Failed {
+                    reason: "Link исчез до запроса списка".into(),
+                },
+            },
+        );
+    }
+}
+
+/// `P3-C.2` after the upgrade: the envelope goes as a tracked Resource.
+///
+/// The Resource context is the one the switch installed, taken from the
+/// registry at the moment this runs (§5.3 item 1) — no copy of a key is made
+/// before the upgrade, and `or_insert_with` only covers the case of a
+/// context a finished transfer took with it.
+async fn send_upload<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    envelope: Vec<u8>,
+    send_id: String,
+    outbox_id: i64,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let (Some(role), Some(key)) = (
+        state.link_registry.get(&link_id).map(|s| s.role),
+        state.link_registry.derived_key(&link_id),
+    ) else {
+        fail_upload_attempt(
+            &state.store,
+            events_tx,
+            outbox_id,
+            send_id,
+            "link gone after upgrade",
+            "Link исчез сразу после апгрейда",
+        );
+        return;
+    };
+    let rctx = state
+        .resource_links
+        .entry(link_id)
+        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+    rctx.set_rtt(state.link_registry.rtt(&link_id));
+    let mut adv: Option<(u8, Vec<u8>)> = None;
+    for attempt in 0..CLIENT_SEND_ATTEMPTS {
+        match rctx.start_send_tracked(
+            &envelope,
+            &random4(),
+            &random4(),
+            send_id.clone(),
+            outbox_id,
+        ) {
+            Ok(Some(a)) => {
+                adv = Some(a);
+                break;
+            }
+            // The upgrade's own transfers are finished by now, so the
+            // serialize gate does not land here; the arm is exhaustiveness.
+            Ok(None) => break,
+            Err(e) if attempt + 1 < CLIENT_SEND_ATTEMPTS => {
+                warn!(error = %e, attempt, "LINK-PQ-ALL-LEGS: upload start collision, retry")
+            }
+            Err(e) => warn!(error = %e, "LINK-PQ-ALL-LEGS: upload start failed"),
+        }
+    }
+    match adv {
+        Some((ctx, payload)) => {
+            // `PKT-F10b-UPLOAD-REJECT-SILENT`: whose transfer this is, for
+            // the application verdict that arrives after the Resource proof
+            // has already dropped the binding. Only for the storage node —
+            // that is the only responder entitled to refuse an upload.
+            state.tracked_uploads.insert(
+                link_id,
+                TrackedUpload {
+                    send_id: send_id.clone(),
+                    outbox_id,
+                    // The ADV goes out on the line below: the node has no
+                    // bytes yet.
+                    bytes_delivered: false,
+                },
+            );
+            let pkt = DataPacket::new_for_link(link_id, payload, ctx);
+            transport.broadcast(pkt.to_bytes()).await;
+            info!(
+                %send_id,
+                link_id = %hex::encode(link_id),
+                bytes = envelope.len(),
+                "LINK-PQ-ALL-LEGS: upload leg upgraded → Resource ADV sent"
+            );
+        }
+        None => fail_upload_attempt(
+            &state.store,
+            events_tx,
+            outbox_id,
+            send_id,
+            "resource start_send failed",
+            "resource init failed",
+        ),
+    }
+}

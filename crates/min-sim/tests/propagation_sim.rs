@@ -156,48 +156,20 @@ fn propagation_dest_is_wired_only_into_the_node() {
     });
 }
 
-/// `SYNC-IDENTIFY-RETRY`: точечная потеря LINKIDENTIFY на ОДНОЙ попытке синка
-/// лечится идемпотентной переотправкой, а не провалом всего синка.
+/// `SYNC-IDENTIFY-RETRY`, superseded by `LINK-PQ-ALL-LEGS`: the sync leg no
+/// longer names itself with `LINKIDENTIFY`. The node knows the mailbox from
+/// M3 of the upgrade, so there is no identify to lose and no resend to prove;
+/// what this arm now holds is that the leg reaches its end without one.
 ///
-/// # Почему не через `e2e.delivery_ratio` / `run.run()`
-///
-/// Первая версия этого теста гоняла сцену целиком (`run.run()`, 120 с) и
-/// мерила `e2e.delivery_ratio` — и ловила ложноположительный «доставлено» уже
-/// ДО какого-либо лечения (`identify_tx=30`, `delivery_ratio=1.0` на seed 1).
-/// Причина двойная:
-/// 1. `delivery_ratio` в этой сцене меряет доставку A→B через **P2-A.2**
-///    (propagation-нода САМА инициирует delivery-Link к адресату, когда
-///    слышит его announce) — механизм, не имеющий отношения к
-///    LINKIDENTIFY/`SyncStatus`. `PKT-F10d G1` (pull-синк, где и живёт
-///    LINKIDENTIFY) в этой сцене — ПОБОЧНАЯ активность узла A: A настроен
-///    клиентом ноды C (`[propagation] clients=[0]`) и тянет СВОЮ (пустую)
-///    почту с неё, что с доставкой A→B никак не пересекается.
-/// 2. Auto-триггер синка на announce (`PROPAGATION-SYNC-UNREACHABLE-FROM-APP`,
-///    `54167bf8`) перезапускает синк на КАЖДОЕ announce ноды C
-///    (`self_announce_interval_secs=2`, сцена 120 с ⇒ ~30 попыток) — 30-я
-///    подряд попытка успевает проскочить, потерю первой identify маскируя.
-///    Past tense since `PROP-AUTOSYNC-FIRES-ON-EVERY-ANNOUNCE`: the trigger now
-///    fires once per path appearance (tests at the end of this file).
-///
-/// Изоляция (без правки production-кода, только сцена теста): в коде нет
-/// отдельного тумблера auto-триггера (он безусловен при настроенном
-/// `node_dest_hex`) — поэтому «ровно один триггер» получается тем, что тест
-/// НЕ гоняет `run.run()`/полные 120 с, а событийно останавливается на ПЕРВОМ
-/// терминальном исходе `PropagationSyncState` узла A. Второй announce C
-/// просто не успевает случиться, пока тест не досмотрел первый — тот же
-/// эффект, что и «выключить авто-триггер», без придумывания несуществующего
-/// конфига.
-///
-/// # Пред-регистрированные исходы (изолированная сцена)
-///
-/// - ДО лечения: `Failed{reason}` (текст про LINKIDENTIFY/повторите синк,
-///   `propagation_sync.rs::SyncStatus::NoIdentity::reason`), ровно ОДНА
-///   передача LINKIDENTIFY.
-/// - ПОСЛЕ лечения: `Offered{available: 0, wanted: 0}` (у A на ноде почты
-///   нет — он node-client, а не адресат `PKT-F9b`), ровно ДВЕ передачи
-///   LINKIDENTIFY (потерянная хуком + идемпотентная переотправка).
+/// The scene is the one the resend arm used: the hook that drops the first
+/// `LINKIDENTIFY` stays armed, and the run stops at the first terminal
+/// `PropagationSyncState` of client A, so exactly one sync attempt is
+/// observed (the auto-trigger fires once per path appearance). Execution is
+/// proved by that attempt ending in `Offered { available: 0, wanted: 0 }` —
+/// A is the node's client, not the addressee, so its page is empty. A zero
+/// `LINKIDENTIFY` count without that terminal state would mean nothing ran.
 #[test]
-fn lost_link_identify_is_recovered_by_idempotent_resend() {
+fn pq_sync_leg_completes_without_link_identify() {
     const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
     for seed in SEEDS {
         let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
@@ -256,9 +228,9 @@ fn lost_link_identify_is_recovered_by_idempotent_resend() {
             other => panic!("seed {seed}: синк не долечен — терминальный исход {other:?}"),
         }
         assert_eq!(
-            identify_tx, 2,
-            "seed {seed}: лечение обязано быть идемпотентной переотправкой (2 передачи \
-             LINKIDENTIFY: потерянная + retry), а не переигровкой синка с начала — передано {identify_tx}"
+            identify_tx, 0,
+            "seed {seed}: the PQ sync leg names itself by M3, not by LINKIDENTIFY \
+             — sent {identify_tx}"
         );
     }
 }

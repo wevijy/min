@@ -79,9 +79,11 @@ pub(super) async fn on_command<T: Transport>(
     // `handle_command` does not see.
     if let NodeCommand::OpenPqLink { dest_hash, leg } = command {
         // The outcome is the events; the boundary below is what reads it.
+        let facts = super::pq_upgrade::responder_facts(&dest_hash, &state.path_table, &state.store);
         let _ = super::pq_upgrade::open_pq_link(
             dest_hash,
             leg,
+            facts,
             clock,
             my_lxmf_dest,
             my_propagation_dest,
@@ -161,7 +163,8 @@ pub(super) async fn on_command<T: Transport>(
     // sync-Link'ов), а его сигнатура и без того god-.
     if let NodeCommand::SyncPropagation = command {
         begin_propagation_sync(
-            my_lxmf_dest.hash,
+            clock,
+            my_lxmf_dest,
             &config.propagation,
             transport,
             events_tx,
@@ -3482,7 +3485,6 @@ mod role_change_fanout_retry_tests {
             resource_links: HashMap::new(),
             pending_links: HashMap::new(),
             pending_delivery_links: HashMap::new(),
-            pending_sync_links: HashMap::new(),
             sync_links: HashMap::new(),
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -3532,6 +3534,7 @@ mod role_change_fanout_retry_tests {
             peer_table: Default::default(),
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
+            client_legs: Default::default(),
         };
 
         handle_command(

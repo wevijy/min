@@ -1,0 +1,178 @@
+//! `LINK-PQ-ALL-LEGS` (`plans/link-pq-upgrade.md` §8, decision of
+//! 2026-09-19 in §14.2): what a client leg does once its Link is
+//! post-quantum, and the fact that it does nothing before that.
+//!
+//! The peer legs have [`crate::peer_channel`]: an address in, a session out,
+//! bodies held meanwhile. The client legs want the same fail-closed shape and
+//! a different unit of work. A body is not enough for them: taking this
+//! node's mail off a storage node is a request plus the state that tracks the
+//! answer, and an upload is a *tracked* transfer whose application verdict
+//! arrives later and has to find the outbox row it belongs to. So what waits
+//! here is the **leg's own deferred action**, keyed by the attempt
+//! (`link_id`) that is to carry it.
+//!
+//! **Fail-closed.** The action runs only after the upgrade proved the
+//! responder (§5.3 item 1: over the key the switch installed, never before
+//! it), and a failed attempt drops the action with a named reason. These legs
+//! have no classical path left — that is the whole of the decision,
+//! and the reason the map holds the action instead of a flag.
+//!
+//! **What the address proves.** The responder of a client leg is a storage
+//! node, and the upgrade refuses it unless its address recomputes from the
+//! ML-DSA key it signs with (`ResponderAddrMismatch`, §3.5) or it is unknown
+//! to us at all (`PeerUnknown`). That is `PROP-NODE-KEY-TOFU`: the client
+//! does not hand anything to a node whose address is not bound to an ML-DSA
+//! key, and it costs no extra pull — M2 carries part A on first contact
+//! (§4.1).
+//!
+//! Sans-io: no transport, no clock, no store. The node half is
+//! `crate::node::client_channel`.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use min_identity::ADDRESS_LEN;
+use min_packet::LINK_ID_LEN;
+
+/// A client leg's deferred action: everything the leg needs and nothing the
+/// mechanism needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientLeg {
+    /// `PKT-F10d` G1: «take my mail», the `/get` leg. `response_wait` is the
+    /// budget the Link was raised with, carried to [`crate::node`]'s sync
+    /// state so the wait for an answer is the same one either way.
+    Sync {
+        my_dest: [u8; ADDRESS_LEN],
+        response_wait: Duration,
+    },
+    /// `P3-C.2`: one version-3 envelope onto the storage node. The transfer
+    /// is tracked, because the node answers it with a verdict of its own and
+    /// the answer names a Link, not an envelope.
+    Upload {
+        envelope: Vec<u8>,
+        send_id: String,
+        outbox_id: i64,
+    },
+}
+
+impl ClientLeg {
+    /// For a log line: the leg, not its contents.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Sync { .. } => "sync",
+            Self::Upload { .. } => "upload",
+        }
+    }
+}
+
+/// The client legs waiting for their Links to become post-quantum.
+///
+/// It holds no key and no session: only what is to be done on an attempt
+/// this node raised. Whether that attempt is still alive is the upgrade
+/// engine's answer, never this map's — an entry here is a promise, not a
+/// fact, and every exit of the engine (`Upgraded`, a named failure, the
+/// deadline) calls back into `crate::node::client_channel` to keep the two
+/// from drifting.
+#[derive(Default)]
+pub struct ClientLegs {
+    legs: HashMap<[u8; LINK_ID_LEN], ClientLeg>,
+}
+
+impl ClientLegs {
+    /// `leg` waits for the upgrade of `link_id`.
+    pub fn hold(&mut self, link_id: [u8; LINK_ID_LEN], leg: ClientLeg) {
+        self.legs.insert(link_id, leg);
+    }
+
+    /// The action of `link_id`, removed: it runs once, whether it runs
+    /// because the Link was upgraded or is dropped because it was not.
+    pub fn take(&mut self, link_id: &[u8; LINK_ID_LEN]) -> Option<ClientLeg> {
+        self.legs.remove(link_id)
+    }
+
+    /// `PKT-F10d` G1: a sync attempt is already in flight. The gate that
+    /// reads it lives in `begin_propagation_sync`, and it asks the same
+    /// question the classical one asked of `pending_sync_links` — two rounds
+    /// at once cost two upgrades and a second mailbox listing.
+    pub fn is_syncing(&self) -> bool {
+        self.legs
+            .values()
+            .any(|l| matches!(l, ClientLeg::Sync { .. }))
+    }
+
+    /// `PKT-F20`: the outbox row already has an upload waiting for its Link.
+    /// One of the three states the delivery tick's gate is made of; this one
+    /// replaces what `pending_links` used to answer for the classical leg.
+    pub fn is_uploading(&self, outbox_id: i64) -> bool {
+        self.legs
+            .values()
+            .any(|l| matches!(l, ClientLeg::Upload { outbox_id: id, .. } if *id == outbox_id))
+    }
+
+    /// The attempts that have a leg waiting. Read by the sweep that reaps
+    /// legs whose Link died without naming a reason — the engine and the
+    /// registry own that fact, this map only remembers a name.
+    pub fn link_ids(&self) -> Vec<[u8; LINK_ID_LEN]> {
+        self.legs.keys().copied().collect()
+    }
+
+    /// How many legs are waiting. For tests and for a log line.
+    pub fn len(&self) -> usize {
+        self.legs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.legs.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(n: u8) -> [u8; LINK_ID_LEN] {
+        [n; LINK_ID_LEN]
+    }
+
+    fn upload(outbox_id: i64) -> ClientLeg {
+        ClientLeg::Upload {
+            envelope: vec![1, 2, 3],
+            send_id: format!("s{outbox_id}"),
+            outbox_id,
+        }
+    }
+
+    fn sync() -> ClientLeg {
+        ClientLeg::Sync {
+            my_dest: [0x11; ADDRESS_LEN],
+            response_wait: Duration::from_secs(30),
+        }
+    }
+
+    /// The action runs once: whoever takes it, takes it away. Both exits of
+    /// the engine call `take`, and a leg that stayed would either send twice
+    /// or be dropped twice.
+    #[test]
+    fn an_action_is_handed_out_once() {
+        let mut legs = ClientLegs::default();
+        legs.hold(link(1), upload(7));
+        assert_eq!(legs.take(&link(1)), Some(upload(7)));
+        assert_eq!(legs.take(&link(1)), None);
+        assert!(legs.is_empty());
+    }
+
+    /// The two gates read their own leg and not the other's: an upload in
+    /// flight must not look like a sync round, or the mail would never be
+    /// fetched while anything is being uploaded.
+    #[test]
+    fn the_gates_do_not_read_each_others_legs() {
+        let mut legs = ClientLegs::default();
+        legs.hold(link(1), upload(7));
+        assert!(!legs.is_syncing(), "an upload is not a sync round");
+        assert!(legs.is_uploading(7));
+        assert!(!legs.is_uploading(8), "another row is another upload");
+        legs.hold(link(2), sync());
+        assert!(legs.is_syncing());
+        assert_eq!(legs.len(), 2);
+    }
+}

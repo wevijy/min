@@ -322,7 +322,8 @@ pub(super) async fn on_announce<T: Transport>(
         // at the top of this arm (not every one).
         if opens_node_path {
             begin_propagation_sync(
-                my_lxmf_dest.hash,
+                clock,
+                my_lxmf_dest,
                 &config.propagation,
                 transport,
                 events_tx,

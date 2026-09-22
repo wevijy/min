@@ -88,10 +88,66 @@ pub(super) fn report_failure(
 
 // ─────────────────────────────── I: the entry ────────────────────────────────
 
+/// What [`open_pq_link`] has to know about R before it sends anything: which
+/// key of R it will check M2 against, and how long to wait for the
+/// `LinkProof`.
+pub(super) struct ResponderFacts {
+    key: lu::ResponderKey,
+    lp_wait: std::time::Duration,
+}
+
+/// The two answers of [`ResponderFacts`], read out of the caller's own path
+/// table and store.
+///
+/// **Why the caller reads them.** The store a leg must be judged against is
+/// not always the one in [`NodeLoopState`]: the delivery tick moves the real
+/// store out of the loop state for the length of its pass
+/// (`std::mem::take`, `ticks.rs`), and what is left in the field is an empty
+/// one. A key looked up there would answer `Unknown` for a node this client
+/// has known for days, and the leg would refuse itself. So the caller, which
+/// knows which store is the real one, hands the answer in.
+///
+/// Refusals that need no Link, so a refused attempt sends nothing: no key of
+/// R (`peer_unknown`, §4.1), and a PQ-bound key whose recomputed address is
+/// not `dest_hash` (N16a).
+pub(super) fn responder_facts(
+    dest_hash: &[u8; ADDRESS_LEN],
+    path_table: &min_path::PathTable,
+    store: &min_store::Store,
+) -> Result<ResponderFacts, LinkPqFailure> {
+    let key = match crate::pq_bundle_session::pq_readiness(dest_hash, path_table, store) {
+        crate::pq_bundle_session::PqReadiness::Bound(identity) => {
+            let target = Destination::single_input(
+                &identity,
+                lu::PROPAGATION_APP_NAME,
+                &[lu::PROPAGATION_ASPECT],
+            );
+            match target {
+                Ok(target) if target.hash == *dest_hash => lu::ResponderKey::Bound {
+                    identity,
+                    name_hash: target.name_hash,
+                },
+                _ => return Err(LinkPqFailure::ResponderAddrMismatch),
+            }
+        }
+        crate::pq_bundle_session::PqReadiness::NeedsBundle(core) => {
+            lu::ResponderKey::NeedsBundle { core }
+        }
+        crate::pq_bundle_session::PqReadiness::Unknown => return Err(LinkPqFailure::PeerUnknown),
+    };
+    Ok(ResponderFacts {
+        key,
+        lp_wait: crate::link_budget::link_proof_wait(
+            RESOURCE_LINK_TTL_BASE,
+            crate::link_budget::hops_to(dest_hash, Some(path_table), Some(store)),
+        ),
+    })
+}
+
 /// I0: open a Link to `dest_hash` that is upgraded before it carries anything.
-/// Checks that need no Link run first, so a refused attempt sends nothing:
-/// no common version (N24), no key of R (`peer_unknown`, §4.1), a PQ-bound
-/// key whose recomputed address is not `dest_hash` (N16a).
+/// `facts` is [`responder_facts`] for `dest_hash`, refusal and all: the
+/// refusal is reported here so that every way of refusing an attempt is
+/// counted and named in one place.
 ///
 /// The outcome is returned as well as reported: `PROP-PEER-PQ-CHANNEL` is
 /// asked for a session and has to answer with a name, and the events go
@@ -100,6 +156,7 @@ pub(super) fn report_failure(
 pub(super) async fn open_pq_link<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     leg: PqLeg,
+    facts: Result<ResponderFacts, LinkPqFailure>,
     clock: Clock,
     my_lxmf_dest: &Destination,
     my_propagation_dest: &Option<Destination>,
@@ -130,31 +187,10 @@ pub(super) async fn open_pq_link<T: Transport>(
         },
         PqLeg::Client => (my_lxmf_dest.clone(), false),
     };
-    let key =
-        match crate::pq_bundle_session::pq_readiness(&dest_hash, &state.path_table, &state.store) {
-            crate::pq_bundle_session::PqReadiness::Bound(identity) => {
-                let target = Destination::single_input(
-                    &identity,
-                    lu::PROPAGATION_APP_NAME,
-                    &[lu::PROPAGATION_ASPECT],
-                );
-                match target {
-                    Ok(target) if target.hash == dest_hash => lu::ResponderKey::Bound {
-                        identity,
-                        name_hash: target.name_hash,
-                    },
-                    _ => {
-                        return Err(refuse(LinkPqFailure::ResponderAddrMismatch));
-                    }
-                }
-            }
-            crate::pq_bundle_session::PqReadiness::NeedsBundle(core) => {
-                lu::ResponderKey::NeedsBundle { core }
-            }
-            crate::pq_bundle_session::PqReadiness::Unknown => {
-                return Err(refuse(LinkPqFailure::PeerUnknown));
-            }
-        };
+    let ResponderFacts { key, lp_wait } = match facts {
+        Ok(facts) => facts,
+        Err(reason) => return Err(refuse(reason)),
+    };
     let core = match &key {
         lu::ResponderKey::Bound { identity, .. } => identity.to_bytes(),
         lu::ResponderKey::NeedsBundle { core } => core.to_bytes(),
@@ -162,10 +198,6 @@ pub(super) async fn open_pq_link<T: Transport>(
     let built = crate::link_initiator::build_direct_link_request(dest_hash, core);
     let link_id = built.pending.expected_link_id;
     transport.broadcast(built.lr.to_bytes()).await;
-    let lp_wait = crate::link_budget::link_proof_wait(
-        RESOURCE_LINK_TTL_BASE,
-        crate::link_budget::hops_to(&dest_hash, Some(&state.path_table), Some(&state.store)),
-    );
     state.link_pq.pending.insert(
         link_id,
         PendingPqLink {
@@ -711,6 +743,12 @@ async fn on_await_done<T: Transport>(
                 // It is the only payload of this Link before the caller's
                 // next move, and it goes under the key the switch installed.
                 super::peer_channel::on_upgraded(peer, link_id, transport, state).await;
+                // `LINK-PQ-ALL-LEGS`: the same item, for a client leg. Only
+                // one of the two boundaries holds anything for a given Link
+                // — they are raised by different callers and keyed apart —
+                // so both are asked and at most one answers.
+                super::client_channel::on_upgraded(link_id, clock, transport, events_tx, state)
+                    .await;
             }
             Ok(lu::DoneStep::NotM4(done)) => {
                 flight.stage = Stage::AwaitDone { done };
@@ -1188,6 +1226,7 @@ async fn finish_failure<T: Transport>(
 ) {
     report_failure(events_tx, dest, Some(link_id), reason);
     super::peer_channel::note_failure(state, dest, reason);
+    super::client_channel::note_failure(link_id, reason, events_tx, state);
     if let Some(session) = state.link_registry.close(&link_id) {
         let dir = session.role.tx_dir();
         let keys = std::iter::once(&*session.derived_key).chain(pending_base.as_deref());
@@ -1312,7 +1351,27 @@ pub(super) async fn on_tick<T: Transport>(
                 Some(p.link.dest_hash),
                 LinkPqFailure::Timeout,
             );
+            super::client_channel::note_failure(id, LinkPqFailure::Timeout, events_tx, state);
         }
+    }
+    // `LINK-PQ-ALL-LEGS`: a leg whose attempt vanished without naming a
+    // reason — the Link died under it. The same rule `PeerChannels::look_up`
+    // applies to the peer legs: an entry there is a promise, the engine and
+    // the registry are the fact. Without this sweep a dropped Link would
+    // leave an upload holding its outbox row for ever, and the delivery
+    // tick's gate would never try again.
+    let orphaned: Vec<[u8; 16]> = state
+        .client_legs
+        .link_ids()
+        .into_iter()
+        .filter(|id| {
+            !state.link_pq.pending.contains_key(id)
+                && !state.link_pq.flights.contains_key(id)
+                && state.link_registry.verified_peer(id).is_none()
+        })
+        .collect();
+    for id in orphaned {
+        super::client_channel::note_failure(id, LinkPqFailure::LinkClosed, events_tx, state);
     }
     let links: Vec<[u8; 16]> = state.link_pq.flights.keys().copied().collect();
     for link_id in links {

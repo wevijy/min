@@ -26,7 +26,6 @@ pub(super) async fn on_link_proof<T: Transport>(
         &state.pending_ratchet_links,
         &state.pending_links,
         &state.pending_delivery_links,
-        &state.pending_sync_links,
         &state.bundle_pulls,
         &state.link_pq.pending,
     ) {
@@ -468,112 +467,6 @@ pub(super) async fn on_link_proof<T: Transport>(
             None => warn!(?from,
                                         link_id = %hex::encode(lp.link_id),
                                         "P2-A.2: delivery Link LP verify failed — envelope retained"),
-        }
-    } else if let Some(sl) = state.pending_sync_links.remove(&lp.link_id) {
-        // `PKT-F10d` G1: Link к propagation-ноде под
-        // «забери мою почту» поднялся.
-        match crate::link_initiator::complete_initiated_link(&sl.pending, &lp) {
-            Some(dk) => {
-                let link_id = sl.pending.expected_link_id;
-                let now = clock.now();
-                let _ = state.link_registry.insert(link_state::LinkSession {
-                    link_id,
-                    derived_key: Zeroizing::new(dk),
-                    role: link_state::LinkRole::Initiator,
-                    target_kind: link_state::LinkTargetKind::Delivery,
-                    state: link_state::LinkState::Active,
-                    activated_at: now,
-                    last_inbound: now,
-                    last_keepalive_sent: None,
-                    verified_identity: None,
-                    rtt: None,
-                    responder_lp_wire: None,
-                    source: None,
-                    pq: Default::default(),
-                });
-                note_and_send_link_rtt(
-                    transport,
-                    link_id,
-                    handshake_rtt_secs(sl.created_at),
-                    state,
-                )
-                .await;
-                emit(
-                    events_tx,
-                    NodeEvent::LinkEstablished {
-                        link_id,
-                        role: crate::events::LinkRole::Initiator,
-                    },
-                );
-                // Тела приедут Resource'ом ⇒ контекст
-                // нужен ДО запроса (тот же порядок, что
-                // у подтяжки PQ-бандла).
-                state.resource_links.entry(link_id).or_insert_with(|| {
-                    ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator)
-                });
-                // Назваться ОБЯЗАТЕЛЬНО и до запроса:
-                // нода не отдаёт почту тому, чьё
-                // владение адресом не доказано, а
-                // единственное доказательство —
-                // LINKIDENTIFY.
-                match crate::link_state::build_identify_packet(link_id, &dk, me) {
-                    Ok(pkt) => {
-                        transport.broadcast(pkt.to_bytes()).await;
-                    }
-                    Err(e) => warn!(error = %e,
-                                                "PKT-F10d G1: build_identify_packet failed — нода откажет"),
-                }
-                state.sync_links.insert(
-                    link_id,
-                    SyncLinkState {
-                        my_dest: sl.my_dest,
-                        awaiting: [0u8; min_packet::request::TRUNCATED_HASH_LEN],
-                        awaiting_since: tokio::time::Instant::now(),
-                        response_wait: sl.lp_wait,
-                        requested: HashSet::new(),
-                        list_rounds: 0,
-                        more_expected: false,
-                        last_request: None,
-                        identify_retried: false,
-                    },
-                );
-                let req = crate::propagation_sync::SyncRequest::list(sl.my_dest);
-                if send_sync_request(link_id, &req, transport, clock, state).await {
-                    info!(
-                        link_id = %hex::encode(link_id),
-                        "PKT-F10d G1: sync-Link up → запрошен список почты"
-                    );
-                    emit(
-                        events_tx,
-                        NodeEvent::PropagationSyncState {
-                            status: crate::events::PropagationSyncStatus::Requested,
-                        },
-                    );
-                } else {
-                    state.sync_links.remove(&link_id);
-                    emit(
-                        events_tx,
-                        NodeEvent::PropagationSyncState {
-                            status: crate::events::PropagationSyncStatus::Failed {
-                                reason: "Link исчез до запроса списка".into(),
-                            },
-                        },
-                    );
-                }
-            }
-            None => {
-                warn!(?from,
-                                            link_id = %hex::encode(lp.link_id),
-                                            "PKT-F10d G1: sync-Link LP verify failed");
-                emit(
-                    events_tx,
-                    NodeEvent::PropagationSyncState {
-                        status: crate::events::PropagationSyncStatus::Failed {
-                            reason: "нода отвергла Link (LP verify)".into(),
-                        },
-                    },
-                );
-            }
         }
     } else if let Some(pull) = state.bundle_pulls.remove(&lp.link_id) {
         // ANNOUNCE-A3b: Link под подтяжку бандла

@@ -1,33 +1,32 @@
-//! `PKT-F10d-G1-SYNC-NO-TIMEOUT`: нода приняла Link и **замолчала**.
+//! `PROP-NODE-KEY-TOFU` (`LINK-PQ-ALL-LEGS`): **клиент не забирает почту у
+//! узла, чей адрес не выводится из его ML-DSA-ключа** — и говорит об этом
+//! вслух, а не висит.
 //!
-//! Слот незакрытого запроса (`SyncLinkState.awaiting`) снимался ровно двумя
-//! способами: LINKCLOSE от ноды и разобранный ответ. Третьего исхода —
-//! молчания — не существовало, и клиент оставался в незакрытом синке
-//! навсегда: `PropagationSyncStatus::Failed` не эмитился ни разу, а UI
-//! «забери мою почту» висел без исхода. Тот же класс уже был закрыт для фазы
-//! LP (`pending_sync_links` истекает по `lp_wait`), но фаза REQUEST его
-//! унаследовала.
+//! # Что сцена делает и почему именно так
 //!
-//! # Как сцена делает ноду молчаливой, ничего не подпиливая
+//! В отрицательной руке клиент B настроен на **delivery**-адрес узла C, а не
+//! на его propagation-адрес. Это не выдумка ради теста, а штатная ошибка
+//! конфигурации (`propagation.node_dest_hex` вбивается hex'ом руками) — и
+//! одновременно та форма, в которой подменённый адрес хранилища выглядит для
+//! клиента: адрес есть, ключи за ним есть, а вот **вывести
+//! `lxmf.propagation` этого узла из его доказанного ML-DSA-ключа и получить
+//! настроенный адрес нельзя**.
 //!
-//! Клиент B настроен на **delivery**-адрес узла C, а не на его
-//! propagation-адрес. Это не выдумка ради теста, а штатная ошибка
-//! конфигурации (`propagation.node_dest_hex` вбивается hex'ом руками) —
-//! и ровно тот путь, который в `node.rs` помечен «REQUEST на необслуживаемый
-//! путь — drop»:
+//! До `LINK-PQ-ALL-LEGS` клиент поднимал сюда классический Link, называл себя
+//! `LINKIDENTIFY`, слал `/get` — и получал молчание: тройной гейт узла не
+//! проходил по `is_prop_link`, а REQUEST молча отбрасывался
+//! (`PKT-F10d-G1-SYNC-NO-TIMEOUT`). Исход был, но приходил он через окно
+//! ожидания ответа, уже потратив эфир и назвав узлу наш адрес.
 //!
-//! - C принимает LR на свой delivery-адрес и честно отвечает LP
-//!   (`handle_incoming_link_request` тегирует сессию `LinkTargetKind::Delivery`);
-//! - B поднимает синк-Link, называется и шлёт `/get` — статус `Requested`;
-//! - тройной гейт ноды не проходит по `is_prop_link`, и REQUEST **молча
-//!   отбрасывается**. Ни ответа, ни LINKCLOSE, ни отказа.
+//! Теперь плечо `/get` fail-closed и постквантовое, и сверка адреса с ключом
+//! идёт **до** первого пакета: у клиента уже есть привязанная личность узла,
+//! адрес из неё не сходится с настроенным, и синк кончается названной
+//! причиной, не отправив ничего.
 //!
-//! Никакого `enabled = false` в визитке C при этом нет: delivery-адрес
-//! анонсится профилем (тег `0x01`/`0x02`), `pn_announce::decode` возвращает
-//! `None`, и клиент честно идёт поднимать Link — то есть в ловушку он попадает
-//! именно так, как попал бы в поле.
-//!
-//! До правки тест **виснет** на ожидании `Failed` и падает по таймауту.
+//! Контрольная рука — та же сцена с правильным адресом: синк обязан дойти до
+//! `Requested`, то есть `/get` уезжает по апгрейднутому Link'у. Без неё
+//! «никогда не синкать» прошло бы отрицательную руку, и плечо молча
+//! закрылось бы целиком.
 
 use std::time::Duration;
 
@@ -43,14 +42,36 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn silent_node_ends_the_sync_with_failed_instead_of_hanging() {
-    // --- node-C: обычный узел. Почту не обслуживает, но Link'и принимает. ---
+/// Чем кончился синк: `reason = None` значит, что первым его состоянием стал
+/// `Requested`, то есть `/get` уехал.
+struct Outcome {
+    requested: bool,
+    reason: Option<String>,
+    /// Справка об исполнении: сработал ли переключатель ключа
+    /// (`LinkPqUpgraded`) до исхода. Без неё «`/get` уехал» было бы утверждением
+    /// о маршруте, который никто не наблюдал.
+    upgraded: bool,
+}
+
+/// Поднять пару «клиент B — узел-хранилище C» и попросить почту.
+///
+/// `point_at_delivery` выбирает, какой адрес C записан клиенту в
+/// `propagation.node_dest_hex`: его delivery-адрес (не выводится из ML-DSA как
+/// адрес хранилища) или его настоящий propagation-адрес.
+async fn ask_for_mail(point_at_delivery: bool) -> Outcome {
+    // node-C: настоящая нода-хранилище. Именно настоящая: без
+    // `my_propagation_dest` отвечающей половины апгрейда у неё нет, и отказ
+    // приходил бы по неподтверждённому объявлению (замер 2026-09-21:
+    // `AnnounceUnacked`) — то есть по тому, что узел молчит, а не по тому,
+    // что адрес не сходится с ключом.
     let node = PrivateIdentity::generate();
-    let c_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
+    let node_pub = node.public();
+    let c_lxmf = Destination::single_input(&node_pub, "lxmf", &["delivery"]).unwrap();
+    let c_prop = Destination::single_input(&node_pub, "lxmf", &["propagation"]).unwrap();
     let c_db = tmp_db("c");
     let mut c_config = Config::default();
     c_config.announce.self_interval_secs = 1;
+    c_config.propagation.enabled = true;
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let c_addr = server.local_addr.to_string();
@@ -61,7 +82,7 @@ async fn silent_node_ends_the_sync_with_failed_instead_of_hanging() {
         identity_name: "node-c".to_string(),
         me: node,
         my_lxmf_dest: c_lxmf.clone(),
-        my_propagation_dest: None,
+        my_propagation_dest: Some(c_prop.clone()),
         store: Store::open(&c_db, None).unwrap(),
         seconds: 0,
         config: c_config,
@@ -71,12 +92,34 @@ async fn silent_node_ends_the_sync_with_failed_instead_of_hanging() {
     };
     let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
 
-    // --- node-B: клиент, чей `node_dest_hex` указывает на delivery-адрес C. ---
+    let asked_for = if point_at_delivery {
+        c_lxmf.hash
+    } else {
+        c_prop.hash
+    };
+
     let bob = PrivateIdentity::generate();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let b_db = tmp_db("b");
     let mut b_config = Config::default();
-    b_config.propagation.node_dest_hex = Some(hex::encode(c_lxmf.hash));
+    b_config.propagation.node_dest_hex = Some(hex::encode(asked_for));
+
+    // У B есть ПРИВЯЗАННАЯ к ML-DSA личность C — та, из которой выводится
+    // адрес хранилища. Она и есть прибор: с ней вопрос «этот ли адрес у этого
+    // ключа» решается до LR, и отрицательная рука стоит ноль пакетов.
+    {
+        let b_store = Store::open(&b_db, None).unwrap();
+        b_store
+            .known_dest_upsert(&min_store::known_dest::KnownDest {
+                dest_hash: asked_for,
+                identity_pub: node_pub.hybrid_bytes().expect("hybrid pub"),
+                next_hop: None,
+                hops: 1,
+                last_seen_ms: min_store::now_ms(),
+                prekey: None,
+            })
+            .unwrap();
+    }
 
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
@@ -99,61 +142,53 @@ async fn silent_node_ends_the_sync_with_failed_instead_of_hanging() {
         .expect("bob connect to C");
     let jb = tokio::spawn(async move { node_loop(b_client, ctx_b).await });
 
-    // Без визитки C синк честно ответил бы `NoNode` — это другой исход, и он
+    // Без визитки синк ответил бы «путь неизвестен» — это другой исход, и он
     // мимо проверяемого класса.
-    let wait_c_announce = async {
+    let wait_announce = async {
         loop {
             match evb_rx.recv().await {
                 Some(NodeEvent::AnnounceReceived {
                     destination_hash, ..
-                }) if destination_hash == c_lxmf.hash => break,
+                }) if destination_hash == asked_for => break,
                 Some(_) => continue,
                 None => panic!("B events закрыты до визитки C"),
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), wait_c_announce)
+    tokio::time::timeout(Duration::from_secs(20), wait_announce)
         .await
-        .expect("B услышал визитку C");
+        .expect("B услышал визитку нужного адреса C");
 
     cmd_tx
         .send(NodeCommand::SyncPropagation)
         .await
         .expect("команда синка ушла в node_loop");
 
-    // Проверяем не только финал, но и что до него сцена прошла нужный путь:
-    // Link ПОДНЯЛСЯ (`Requested`) — то есть молчит именно нода, а не канал.
-    let mut saw_requested = false;
+    let mut upgraded = false;
     let wait_outcome = async {
         loop {
             match evb_rx.recv().await {
+                Some(NodeEvent::LinkPqUpgraded { .. }) => {
+                    upgraded = true;
+                    continue;
+                }
                 Some(NodeEvent::PropagationSyncState {
                     status: PropagationSyncStatus::Requested,
-                }) => saw_requested = true,
+                }) => break None,
                 Some(NodeEvent::PropagationSyncState {
                     status: PropagationSyncStatus::Failed { reason },
-                }) => break reason,
-                Some(NodeEvent::PropagationSyncState {
+                })
+                | Some(NodeEvent::PropagationSyncState {
                     status: PropagationSyncStatus::NoNode { reason },
-                }) => panic!("синку некуда идти: {reason}"),
+                }) => break Some(reason),
                 Some(_) => continue,
                 None => panic!("B events закрыты до исхода синка"),
             }
         }
     };
-    let reason = tokio::time::timeout(Duration::from_secs(45), wait_outcome)
+    let reason = tokio::time::timeout(Duration::from_secs(90), wait_outcome)
         .await
-        .expect("молчание ноды кончилось honest Failed, а не бесконечным ожиданием");
-
-    assert!(
-        saw_requested,
-        "сцена обязана пройти через `Requested`: иначе провалилась фаза LP, \
-         а это уже закрытый класс, а не проверяемый"
-    );
-    assert!(
-        reason.contains("не ответила на запрос"),
-        "Failed должен назвать причину «нода не ответила на запрос», получено: {reason}"
-    );
+        .expect("исход синка назван, а не бесконечное ожидание");
 
     cancel_c.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), jc).await;
@@ -162,4 +197,47 @@ async fn silent_node_ends_the_sync_with_failed_instead_of_hanging() {
 
     std::fs::remove_dir_all(c_db.parent().unwrap()).ok();
     std::fs::remove_dir_all(b_db.parent().unwrap()).ok();
+
+    Outcome {
+        requested: reason.is_none(),
+        reason,
+        upgraded,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_whose_address_is_not_its_mldsa_key_gets_no_request() {
+    let outcome = ask_for_mail(true).await;
+    assert!(
+        !outcome.requested,
+        "`/get` не должен уезжать узлу, чей адрес не выводится из его ML-DSA-ключа"
+    );
+    assert!(
+        !outcome.upgraded,
+        "отказ обязан случиться ДО апгрейда, а не после него"
+    );
+    let reason = outcome
+        .reason
+        .expect("отрицательная рука обязана назвать причину");
+    assert!(
+        reason.contains("ResponderAddrMismatch"),
+        "причина обязана назвать несходящийся адрес отвечающего, получено: {reason}"
+    );
+}
+
+/// Контрольная: тот же узел, та же привязанная личность, снят ровно один
+/// рычаг — адрес настроен правильный. `/get` обязан уехать, и уехать он может
+/// только по апгрейднутому Link'у: классического плеча у синка больше нет.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_node_at_its_own_address_gets_the_request() {
+    let outcome = ask_for_mail(false).await;
+    assert!(
+        outcome.requested,
+        "правильный адрес ⇒ `/get` уехал; получено {:?}",
+        outcome.reason
+    );
+    assert!(
+        outcome.upgraded,
+        "справка об исполнении: `/get` обязан уехать ПОСЛЕ смены ключа,          иначе рука зелёная потому, что путь не исполнялся"
+    );
 }

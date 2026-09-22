@@ -97,7 +97,6 @@ mod queue1_blocked_send_drops {
             resource_links: HashMap::new(),
             pending_links: HashMap::new(),
             pending_delivery_links: HashMap::new(),
-            pending_sync_links: HashMap::new(),
             sync_links: HashMap::new(),
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -147,6 +146,7 @@ mod queue1_blocked_send_drops {
             peer_table: Default::default(),
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
+            client_legs: Default::default(),
         }
     }
 
@@ -664,7 +664,6 @@ mod node_helper_tests {
             resource_links: std::collections::HashMap::new(),
             pending_links: std::collections::HashMap::new(),
             pending_delivery_links: std::collections::HashMap::new(),
-            pending_sync_links: std::collections::HashMap::new(),
             sync_links: std::collections::HashMap::new(),
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -714,6 +713,7 @@ mod node_helper_tests {
             peer_table: Default::default(),
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
+            client_legs: Default::default(),
         }
     }
 
@@ -2113,7 +2113,7 @@ mod node_helper_tests {
     // ровно в двух местах: версия конверта и `identify_on_up`.
     #[tokio::test]
     async fn pq_offline_propagation_seals_stamped_ver4_by_default() {
-        let (envelope, identify_on_up, broadcasts) = run_pq_offline_propagation(
+        let (envelope, broadcasts) = run_pq_offline_propagation(
             crate::config::PropagationConfig {
                 // Дешёвая работа: тест про механизм, а не про цену перебора.
                 stamp_cost: 4,
@@ -2134,10 +2134,6 @@ mod node_helper_tests {
             crate::stamp::validate_envelope_stamp(&envelope, 4),
             "штамп сходится на той стоимости, за которую заплатили"
         );
-        assert!(
-            !identify_on_up,
-            "заплатили работой ⇒ называться незачем (в этом вся анонимность)"
-        );
         assert_eq!(broadcasts, 1, "один LinkRequest broadcast");
     }
 
@@ -2146,7 +2142,7 @@ mod node_helper_tests {
     /// здесь; отправка самого пакета живёт в LP-ветке `node_loop`.
     #[tokio::test]
     async fn pq_offline_propagation_identify_arm_seals_unstamped_ver3() {
-        let (envelope, identify_on_up, _broadcasts) = run_pq_offline_propagation(
+        let (envelope, _broadcasts) = run_pq_offline_propagation(
             crate::config::PropagationConfig {
                 upload_auth: crate::config::UploadAuth::Identify,
                 ..Default::default()
@@ -2160,10 +2156,6 @@ mod node_helper_tests {
             envelope[1],
             min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER,
             "имя вместо работы ⇒ конверт без штампа"
-        );
-        assert!(
-            identify_on_up,
-            "не платили работой ⇒ обязаны назваться, иначе нода отвергнет"
         );
     }
 
@@ -2934,7 +2926,7 @@ mod node_helper_tests {
         let mut scenes = 0usize;
         let (envelope, at_announced) = loop {
             scenes += 1;
-            let (envelope, _identify_on_up, _b) = run_pq_offline_propagation(
+            let (envelope, _b) = run_pq_offline_propagation(
                 crate::config::PropagationConfig {
                     stamp_cost: 8,
                     ..Default::default()
@@ -3025,7 +3017,7 @@ mod node_helper_tests {
         );
     }
 
-    /// Общее тело обеих рук: возвращает конверт, поставленный pending-Link и
+    /// Общее тело обеих рук: возвращает конверт из ждущего плеча и
     /// число broadcast'ов. Проверки, не зависящие от способа оплаты (адресат,
     /// расшифровка получателем, судьба outbox-строки), сделаны здесь — иначе
     /// они разъехались бы между руками.
@@ -3035,14 +3027,13 @@ mod node_helper_tests {
     async fn run_pq_offline_propagation(
         propagation_cfg: crate::config::PropagationConfig,
         node_stamp_cost: Option<u32>,
-    ) -> Option<(Vec<u8>, bool, usize)> {
-        use super::{try_pq_offline_propagation, PendingResourceLink, PendingSecureSend};
+    ) -> Option<(Vec<u8>, usize)> {
+        use super::{try_pq_offline_propagation, PendingSecureSend};
         use min_identity::{Destination, PrivateIdentity};
         use min_ratchet::offline_envelope::open_offline_envelope;
         use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
         use min_store::Store;
         use min_transport::{Transport, TransportAddr, TransportEvent};
-        use std::collections::HashMap;
         use std::sync::{Arc, Mutex};
 
         struct CaptureTransport {
@@ -3100,33 +3091,49 @@ mod node_helper_tests {
         let transport = CaptureTransport {
             sent: Arc::clone(&sent),
         };
-        let mut pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink> =
-            HashMap::new();
+        // `LINK-PQ-ALL-LEGS`: плечо отказывается от ноды, чей ключ не
+        // привязан к её адресу (`PROP-NODE-KEY-TOFU`), поэтому сцена обязана
+        // дать ноде привязанную строку — иначе «отказ» в тесте означал бы не
+        // то, что тест про него думает.
+        store
+            .known_dest_upsert(&min_store::known_dest::KnownDest {
+                dest_hash: node_prop,
+                identity_pub: node.public().hybrid_bytes().expect("hybrid pub"),
+                next_hop: None,
+                hops: 1,
+                last_seen_ms: min_store::now_ms(),
+                prekey: None,
+            })
+            .unwrap();
+        let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let mut state =
+            crate::node::tests::queue_rebuild_refuses_multi_file::minimal_state(my_lxmf_dest.hash);
 
         let pushed = try_pq_offline_propagation(
             item.offline_body(),
             bob_dest,
             node_prop,
-            &node.public(),
             &min_ratchet::pq_bundle::SignedPrekey {
                 valid_until: u64::MAX,
                 x25519_pub: bob.public().encryption_pub_bytes(),
                 mlkem_ek: bob_ek,
             },
+            crate::Clock::real(),
             &me,
+            &my_lxmf_dest,
             &mut store,
             &transport,
             &None,
-            &mut pending_links,
+            &mut state,
             &propagation_cfg,
             node_stamp_cost,
         )
         .await;
         if !pushed {
-            // Отказ обязан быть полным: ни pending-Link'а, ни ушедших байт,
+            // Отказ обязан быть полным: ни ждущего плеча, ни ушедших байт,
             // ни промоушена строки очереди — иначе «не залили» означало бы
             // «залили наполовину».
-            assert!(pending_links.is_empty(), "отказ не оставляет pending-Link");
+            assert!(state.client_legs.is_empty(), "отказ не оставляет плеча");
             assert!(
                 sent.lock().unwrap().is_empty(),
                 "отказ ничего не отправляет в транспорт"
@@ -3139,20 +3146,21 @@ mod node_helper_tests {
             return None;
         }
 
-        // Ровно один pending Resource-Link под upload.
-        assert_eq!(pending_links.len(), 1, "один pending upload-Link");
-        let pending_link = pending_links.values().next().unwrap();
-        let envelope = pending_link.lxmf_wire.clone();
-        let identify_on_up = pending_link.identify_on_up;
-        // `PKT-F10b-UPLOAD-REJECT-SILENT`: пометка «Link идёт к ноде» — то
-        // единственное, что отличает заливку от прямой отправки вложения
-        // адресату по такой же карте. Снимут её — и отказ ноды станет
-        // безадресным; поставят её прямой отправке — и любой пир сможет
-        // похоронить доставленное вложение одним пакетом.
-        assert!(
-            pending_link.to_propagation_node,
-            "заливка на propagation-ноду обязана быть помечена как таковая"
-        );
+        // Ровно одно ждущее плечо заливки, и конверт — внутри него: до
+        // апгрейда байты не уходят никуда.
+        assert_eq!(state.client_legs.len(), 1, "одно плечо заливки");
+        let link_id = state.client_legs.link_ids()[0];
+        let envelope = match state.client_legs.take(&link_id) {
+            Some(crate::client_channel::ClientLeg::Upload {
+                envelope,
+                outbox_id: id,
+                ..
+            }) => {
+                assert_eq!(id, outbox_id, "плечо помнит свою строку очереди");
+                envelope
+            }
+            other => panic!("ожидалось плечо заливки, получено {other:?}"),
+        };
 
         // Нода C прочитать НЕ может (нет B's dk) — структурно; B может.
         // Открывается и `ver=3`, и `ver=4`: штамп в AEAD-хвост не входит.
@@ -3170,7 +3178,7 @@ mod node_helper_tests {
         );
 
         let broadcasts = sent.lock().unwrap().len();
-        Some((envelope, identify_on_up, broadcasts))
+        Some((envelope, broadcasts))
     }
 
     /// PKT-F9, половина первая: **отказ upload-плеча не убивает строку
@@ -4079,7 +4087,6 @@ mod delivery_tick_establish_tests {
             resource_links: std::collections::HashMap::new(),
             pending_links: std::collections::HashMap::new(),
             pending_delivery_links: std::collections::HashMap::new(),
-            pending_sync_links: std::collections::HashMap::new(),
             sync_links: std::collections::HashMap::new(),
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -4129,6 +4136,7 @@ mod delivery_tick_establish_tests {
             peer_table: Default::default(),
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
+            client_legs: Default::default(),
         }
     }
 
@@ -4151,11 +4159,13 @@ mod delivery_tick_establish_tests {
 
         let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
         let mut state = minimal_state(my_dest);
+        let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let (_store, _registry, needs) = delivery_tick(
             clock,
             DeliveryPolicy::from_config(&crate::config::OutboxConfig::default()),
             true,
             &me,
+            &my_lxmf_dest,
             store,
             RatchetRegistry::new(my_dest),
             &SilentTransport,
@@ -4290,10 +4300,6 @@ mod delivery_tick_establish_tests {
             ..Default::default()
         };
 
-        let uploads: std::collections::HashMap<
-            [u8; min_packet::LINK_ID_LEN],
-            super::PendingResourceLink,
-        > = std::collections::HashMap::new();
         // Транспорт заливки уже отработал: привязки в `resource_links` нет
         // (proof её снял), а запись «ждём вердикт» — есть. Ключ карты — link_id
         // той заливки; какой именно, роли не играет, гейт смотрит на outbox_id.
@@ -4316,8 +4322,8 @@ mod delivery_tick_establish_tests {
         let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
         let mut state = minimal_state(my_dest);
         state.path_table = path_table;
-        state.pending_links = uploads;
         state.tracked_uploads = tracked;
+        let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let (_store, _registry, _needs) = delivery_tick(
             clock,
             DeliveryPolicy::from_config(&crate::config::OutboxConfig {
@@ -4326,6 +4332,7 @@ mod delivery_tick_establish_tests {
             }),
             true,
             &me,
+            &my_lxmf_dest,
             store,
             RatchetRegistry::new(my_dest),
             &SilentTransport,
@@ -4334,7 +4341,9 @@ mod delivery_tick_establish_tests {
             &mut state,
         )
         .await;
-        state.pending_links.len()
+        // `LINK-PQ-ALL-LEGS`: заливка ждёт теперь апгрейда, а не `LinkProof`,
+        // и считать её надо там, где она ждёт.
+        state.client_legs.len()
     }
 
     /// `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: конверт уже уехал на ноду, и
@@ -4425,7 +4434,6 @@ mod prekey_rotation_tick_tests {
             resource_links: std::collections::HashMap::new(),
             pending_links: std::collections::HashMap::new(),
             pending_delivery_links: std::collections::HashMap::new(),
-            pending_sync_links: std::collections::HashMap::new(),
             sync_links: std::collections::HashMap::new(),
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -4475,6 +4483,7 @@ mod prekey_rotation_tick_tests {
             peer_table: Default::default(),
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
+            client_legs: Default::default(),
         }
     }
 
@@ -4726,7 +4735,6 @@ mod queue_rebuild_refuses_multi_file {
             resource_links: HashMap::new(),
             pending_links: HashMap::new(),
             pending_delivery_links: HashMap::new(),
-            pending_sync_links: HashMap::new(),
             sync_links: HashMap::new(),
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -4776,6 +4784,7 @@ mod queue_rebuild_refuses_multi_file {
             peer_table: Default::default(),
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
+            client_legs: Default::default(),
         }
     }
 
