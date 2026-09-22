@@ -72,7 +72,8 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   one-to-one message bodies,
   which travel inside PQXDH → MLS, and version-3 store-and-forward envelopes,
   which are sealed to the recipient with a hybrid KEM. This bullet makes no
-  claim about any other traffic. Tracked as `PKT-F4`.
+  claim about any other traffic. Bundle pulls stay classical by design
+  decision, not as unfinished work.
 - **Metadata at rest is plaintext** in parts of the local database; this is an
   accepted trade-off recorded in the threat model.
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
