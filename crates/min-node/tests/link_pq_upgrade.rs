@@ -2305,6 +2305,51 @@ async fn n9_control_flood_within_the_quota_passes() {
     r.stop();
 }
 
+/// N9, the other hop (§6.4, decision Q1): a neighbour that spent its
+/// window does not spend anyone else's. After one hop's refused attempt, an
+/// attempt from a second hop in the same window is answered. Counterfactual:
+/// keying the flight's budget by `None` instead of `session.source` turns
+/// the last answer red, which neither N9 nor the unit test would notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n9_flood_from_one_neighbour_leaves_another_its_quota() {
+    let p = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut attempts = Vec::new();
+    for _ in 0..=quota {
+        attempts.push(prepare_attempt(&r, &mut frames, &p, false, addr(0x21)).await);
+    }
+    attempts.push(prepare_attempt(&r, &mut frames, &p, false, addr(0x22)).await);
+    let started = Instant::now();
+    let mut answers = Vec::new();
+    for attempt in attempts.iter_mut() {
+        let m1 = attempt.resp.m1().to_vec();
+        answers.push(fire(attempt, &r, &mut frames, &m1).await);
+    }
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    assert_eq!(
+        answers[quota],
+        Answer::Closed,
+        "the flooding hop is refused"
+    );
+    assert_eq!(
+        answers[quota + 1],
+        Answer::Responded,
+        "the other hop is answered"
+    );
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_failed_budget_anon, 1);
+    // Every attempt was admitted; the budget is spent later, at M1.
+    assert_eq!(m.link_pq_upgrade_started, attempts.len() as u64);
+    r.stop();
+}
+
 /// N10: the switch. R's proof of M3 goes out under `base_classic` before M4;
 /// after the switch a packet under `base_classic` is
 /// `unopened_after_switch`, and a Resource under `base'` is served — which
