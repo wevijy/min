@@ -195,12 +195,14 @@ pub const LINK_UPGRADE_CONTEXT_LEN: usize = LINK_ID_LEN + 1 + DIGEST_LEN;
 // Consumed by the node's state machine (commit 2). The design fixes
 // `LINK_PQ_MAX_AGE` (decision) and gives the budgets and the deadline
 // floor as starting values; the resend floors and the M4 resend count it names
-// without values. All of them are UNCONFIRMED until S2 (§12) measures them;
+// without values. S2 (§12, `LINK-PQ-CONSTANTS-UNMEASURED`) measured them on
+// `ble_secure_1_1`, `p_frag` 0.005/0.02/0.05 × 50 seeds, and `ble_crowd` × 3;
 // none of them is on the wire.
 
-/// I: from the first ANNOUNCE to M4; R: from admission to M3. The design's
-/// floor (`pq_link.rs`, 30 s); S2 sets the value.
-pub const LINK_PQ_UPGRADE_DEADLINE: Duration = Duration::from_secs(30);
+/// I: from the first ANNOUNCE to M4; R: from admission to M3. S2: the
+/// design's 30 s cut live upgrades at `p_frag` 0.05 (4 timeouts of 144, and 4
+/// of 356 on `ble_crowd`); 60 s on the same point gave 0 of 138.
+pub const LINK_PQ_UPGRADE_DEADLINE: Duration = Duration::from_secs(60);
 /// Floor of the ANNOUNCE resend period `max(2·rtt, floor)`.
 pub const LINK_PQ_ANNOUNCE_RESEND_FLOOR: Duration = Duration::from_secs(1);
 /// Floor of the M4 resend period `max(2·rtt, floor)`.

@@ -44,9 +44,10 @@ mod common;
 const COST: u32 = 4;
 /// How long a scene waits for an outcome it expects.
 const WAIT: Duration = Duration::from_secs(20);
-/// A wait that outlasts the upgrade deadline (`LINK_PQ_UPGRADE_DEADLINE`,
-/// 30 s) plus the 1 s tick that notices it.
-const PAST_DEADLINE: Duration = Duration::from_secs(45);
+/// A wait that outlasts the upgrade deadline plus the 1 s tick that notices
+/// it, with the slack the 30 s deadline had.
+const PAST_DEADLINE: Duration =
+    Duration::from_secs(min_ratchet::link_upgrade::LINK_PQ_UPGRADE_DEADLINE.as_secs() + 15);
 
 // ───────────────────────────────── the wire ─────────────────────────────────
 
@@ -3826,13 +3827,14 @@ async fn s2_a_recipient_without_the_upgrade_gets_nothing_and_backs_off() {
     let mut s = PnScene::start(stored, false);
 
     // The first moment a counter passes a mark.
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let window = 2 * PAST_DEADLINE + Duration::from_secs(30);
+    let deadline = Instant::now() + window;
     let mut first_failure = [None; 3];
     let mut round_start = [None; 3];
     while round_start[2].is_none() {
         assert!(
             Instant::now() < deadline,
-            "three rounds within 120 s; failure marks {first_failure:?}, starts {round_start:?}"
+            "three rounds within {window:?}; failure marks {first_failure:?}, starts {round_start:?}"
         );
         let m = s.pn.snapshot();
         let now = Instant::now();
