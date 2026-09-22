@@ -3582,7 +3582,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // replay (порядок purge-после-replay сохранён, см. ниже).
     let me_boot = Arc::clone(&me);
     let (store, path_table, nonce_load, group_registry, group_restore, own_prekeys) =
-        tokio::task::spawn_blocking(move || {
+        crate::blocking::join(tokio::task::spawn_blocking(move || {
             // PREKEY-ROTATION S2: own offline prekey slots (sidecar file):
             // load, rotate if due, persist — before anything can serve part B.
             let own_prekeys =
@@ -3601,9 +3601,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 group_restore,
                 own_prekeys,
             )
-        })
-        .await
-        .expect("boot bulk-SQLite spawn_blocking panicked");
+        }))
+        .await;
     let mut store = store;
     let mut own_prekeys = own_prekeys;
 
@@ -4134,12 +4133,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // BLOCKING-IO: DELETE-sweep в отдельном spawn_blocking (owned-Store-move) —
     // порядок purge-ПОСЛЕ-replay сохранён (истёкший pending-outbox
     // обрабатывается replay'ем до удаления, как в исходнике).
-    let (store_back, purge_res) = tokio::task::spawn_blocking(move || {
+    let (store_back, purge_res) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let r = store.purge_expired(clock.unix_ms_i64());
         (store, r)
-    })
-    .await
-    .expect("ephemeral on-open purge spawn_blocking panicked");
+    }))
+    .await;
     let store = store_back;
     match purge_res {
         Ok(n) if n > 0 => tracing::debug!(purged = n, "MSGR-EPHEMERAL on-open sweep"),
@@ -5673,12 +5671,11 @@ async fn handle_dek_unlock(
     // executor-потоке. Тяжёлый drain уходит в spawn_blocking ниже.
     store.unlock(dek);
     info!("SEC-9: Store unlocked — at-rest операции возобновлены");
-    let (store, events) = tokio::task::spawn_blocking(move || {
+    let (store, events) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let evs = drain_inbound_spool_sync(&store, &me);
         (store, evs)
-    })
-    .await
-    .expect("drain_inbound_spool blocking task panicked");
+    }))
+    .await;
     for ev in events {
         emit(events_tx, ev);
     }
@@ -6853,12 +6850,12 @@ async fn send_delivery_acks<T: Transport>(
         }
         let ack_wire =
             min_lxmf::build_delivery_ack(me, peer_dest, clock.unix_secs_f64(), &msg_hash);
-        let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
-            let r = registry.encrypt_app(&peer_dest, &ack_wire, &mut store);
-            (r, store, registry)
-        })
-        .await
-        .expect("delivery-ACK encrypt blocking task panicked");
+        let (res, st_back, reg_back) =
+            crate::blocking::join(tokio::task::spawn_blocking(move || {
+                let r = registry.encrypt_app(&peer_dest, &ack_wire, &mut store);
+                (r, store, registry)
+            }))
+            .await;
         store = st_back;
         registry = reg_back;
         let Ok(RatchetAction::SendOnLink {
@@ -7093,12 +7090,11 @@ async fn transmit_secure_lxmf<T: Transport>(
     // Длина подписанного тела — для лога после того, как `lxmf_wire` уедет
     // в blocking-задачу по значению.
     let lxmf_len = lxmf_wire.len();
-    let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
+    let (res, st_back, reg_back) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let r = registry.encrypt_app(&recipient_hash, &lxmf_wire, &mut store);
         (r, store, registry)
-    })
-    .await
-    .expect("ratchet TX blocking task panicked");
+    }))
+    .await;
     let store = st_back;
     let registry = reg_back;
     let action = match res {
@@ -9508,13 +9504,13 @@ async fn replay_outbox_at_startup<T: Transport>(
     events_tx: &Option<EventSink>,
 ) -> min_store::Store {
     let now_ms = clock.unix_ms_i64();
-    let (mut store, resurrect_res, list_res) = tokio::task::spawn_blocking(move || {
-        let resurrect_res = store.outbox_resurrect_in_flight(now_ms);
-        let list_res = store.outbox_list_pending(now_ms, 256);
-        (store, resurrect_res, list_res)
-    })
-    .await
-    .expect("outbox replay spawn_blocking panicked");
+    let (mut store, resurrect_res, list_res) =
+        crate::blocking::join(tokio::task::spawn_blocking(move || {
+            let resurrect_res = store.outbox_resurrect_in_flight(now_ms);
+            let list_res = store.outbox_list_pending(now_ms, 256);
+            (store, resurrect_res, list_res)
+        }))
+        .await;
 
     let resurrected = match resurrect_res {
         Ok(n) => n,

@@ -750,10 +750,11 @@ pub(super) async fn on_resource_data<T: Transport>(
             let me_bg = Arc::clone(me);
             let mut st = std::mem::take(&mut state.store);
             let mut reg = std::mem::take(&mut state.ratchet_registry);
-            let (res, st_back, reg_back) = tokio::task::spawn_blocking(move || {
-                // RATCHET-RX-JOINERROR-KILLS-NODE-LOOP: см. on_ratchet_data —
-                // тот же щит, тот же источник риска (openmls/ML-KEM внутри).
-                let hs_res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (res, st_back, reg_back) =
+                crate::blocking::join(tokio::task::spawn_blocking(move || {
+                    // RATCHET-RX-JOINERROR-KILLS-NODE-LOOP: см. on_ratchet_data —
+                    // тот же щит, тот же источник риска (openmls/ML-KEM внутри).
+                    let hs_res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     reg.on_resource_handshake_message(
                         link_id,
                         &plain_owned,
@@ -774,10 +775,9 @@ pub(super) async fn on_resource_data<T: Transport>(
                             .into(),
                     )),
                 };
-                (hs_res, st, reg)
-            })
-            .await
-            .expect("ratchet resource-RX blocking task panicked");
+                    (hs_res, st, reg)
+                }))
+                .await;
             state.store = st_back;
             state.ratchet_registry = reg_back;
             let misses = peer_pub_misses.load(Ordering::Relaxed);
