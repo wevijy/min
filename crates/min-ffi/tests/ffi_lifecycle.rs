@@ -211,8 +211,7 @@ fn start_auto_blocked_when_listen_is_running() {
         let err = api
             .start_combined(
                 "alice".to_string(),
-                None,
-                None,
+                Vec::new(),
                 true,
                 false,
                 Some("lo".to_string()),

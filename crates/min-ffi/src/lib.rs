@@ -344,6 +344,61 @@ const BACKUP_BUNDLE_HEAD_V1: usize = 1 + mnemonic::ENTROPY_LEN + 32 + 2;
 /// || name_len(u16)` = 36; полный = 36 + entropy_len.
 const BACKUP_BUNDLE_HEAD_V2_MIN: usize = 1 + 1 + 32 + 2;
 
+/// One TCP server for [`NodeApi::start_combined`] (TASK-148: several at once).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TcpPeer {
+    /// `host:port`.
+    pub addr: String,
+    /// `id=` from a `min://node?…` link. `Some` makes the server fail-closed:
+    /// it joins only after the node answers to that `dest_hash`.
+    pub expect_id_hex: Option<String>,
+}
+
+/// Connect one server of [`NodeApi::start_combined`].
+///
+/// A server that is down, or whose address does not resolve, is skipped
+/// (`Ok(None)`) or retried in the background, so it never stops the others
+/// (decision of 2026-09-23). The one hard error is a server that answers but
+/// is not the node its link names: that stays fail-closed for the whole
+/// start, as NET-RENDEZVOUS item 3 requires.
+async fn connect_tcp_peer(
+    peer: &TcpPeer,
+    config: &min_node::config::Config,
+) -> Result<Option<min_transport::TcpClientHandle>, FfiError> {
+    let ifac = config
+        .resolve_ifac()
+        .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
+    let addr = peer.addr.as_str();
+    if let Some(hex_id) = peer.expect_id_hex.as_deref() {
+        let expect = parse_dest_hash(hex_id)?;
+        let mut probe = match TcpAnnounceClient::connect(addr, ifac.clone()).await {
+            Ok(probe) => probe,
+            Err(e) => {
+                // Unverifiable while down: not connected this session.
+                tracing::warn!(%addr, error = %e, "verified TCP server unreachable, skipped");
+                return Ok(None);
+            }
+        };
+        let verified =
+            resolve_via_path_request_with_retries(&mut probe, expect, NODE_ID_VERIFY_TIMEOUT).await;
+        probe.close().await.ok();
+        verified.map_err(|e| {
+            FfiError::Transport(format!(
+                "узел не подтверждён: dest_hash {} из ссылки не ответил за \
+                 {NODE_ID_VERIFY_TIMEOUT:?}: {e}",
+                hex::encode(expect)
+            ))
+        })?;
+    }
+    match min_transport::connect_supervised(addr, ifac).await {
+        Ok(client) => Ok(Some(client)),
+        Err(e) => {
+            tracing::warn!(%addr, error = %e, "TCP server address unresolved, skipped");
+            Ok(None)
+        }
+    }
+}
+
 /// Результат phase-1 ([`backup_import_parse`]) — расшифрованное
 /// содержимое ДО записи на диск. Несёт чувствительные `dek`/`entropy`
 /// (неизбежно для two-phase: устраняет brick-окно между записью файлов
@@ -4079,14 +4134,17 @@ impl NodeApi {
     /// anti-loop).
     ///
     /// Обобщает [`start_client`]/[`start_ble`]:
-    /// `tcp_peer`/`wifi`/`ble` независимы. `wifi=true` требует `device` (имя
+    /// `tcp_peers`/`wifi`/`ble` независимы. `wifi=true` требует `device` (имя
     /// интерфейса). Fallible-половины (TCP connect, Wi-Fi link-local) стартуют
     /// ДО инфаллибельной BLE — ошибка не оставляет полузапущенный node_loop.
-    /// Пустая комбинация (всё false / tcp_peer=None) = `InvalidArgument` (off-
+    /// Пустая комбинация (всё false, ни одного живого сервера) = `InvalidArgument` (off-
     /// ветку Kotlin не зовёт FFI вовсе). Возврат `ble://<hex>` (ADDRESS_LEN байт):
     /// Kotlin `spawnBleRadio` использует его лишь когда `ble`.
     ///
-    /// NET-RENDEZVOUS item 3: `expect_id_hex` — `id=` из ссылки `min://node?…`
+    /// TASK-148: серверов несколько, все работают параллельно; как каждый
+    /// подключается и почему недоступный не роняет старт — [`connect_tcp_peer`].
+    ///
+    /// NET-RENDEZVOUS item 3: [`TcpPeer::expect_id_hex`] — `id=` из ссылки `min://node?…`
     /// (Kotlin `NodeUri.id`), если она была дана. Fail-closed, тот же
     /// механизм, что `min-cli run --expect-id`
     /// (`resolve_via_path_request_with_retries`, [`min_node::pathfinder`]):
@@ -4098,8 +4156,8 @@ impl NodeApi {
     /// `resolve_via_path_request_with_retries` управлять не может (нужен
     /// `&mut TcpAnnounceClient` с прямым `send`/`recv`). Поэтому проверка идёт
     /// ОТДЕЛЬНЫМ короткоживущим `TcpAnnounceClient`-пробником ДО
-    /// `connect_persistent`: не подтвердились за [`NODE_ID_VERIFY_TIMEOUT`] —
-    /// пробник закрывается, `connect_persistent` не зовётся вовсе, и ошибка
+    /// `connect_supervised`: не подтвердились за [`NODE_ID_VERIFY_TIMEOUT`] —
+    /// пробник закрывается, `connect_supervised` не зовётся вовсе, и ошибка
     /// возвращается раньше [`Self::finalize_start`] — тем же путём, что уже
     /// используют fallible-половины TCP/Wi-Fi (см. выше): полузапущенного
     /// `node_loop` не остаётся.
@@ -4111,8 +4169,7 @@ impl NodeApi {
     pub async fn start_combined(
         &self,
         identity: String,
-        tcp_peer: Option<String>,
-        expect_id_hex: Option<String>,
+        tcp_peers: Vec<TcpPeer>,
         wifi: bool,
         ble: bool,
         device: Option<String>,
@@ -4138,47 +4195,10 @@ impl NodeApi {
         // link-local) ДО инфаллибельного BLE — ранний Err не плодит висячий port.
         let mut ifaces: Vec<Iface> = Vec::new();
 
-        if let Some(peer) = tcp_peer.as_deref() {
-            let ifac = config
-                .resolve_ifac()
-                .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
-
-            // NET-RENDEZVOUS item 3: см. doc-комментарий метода — короткоживущий
-            // TcpAnnounceClient-пробник ДО connect_persistent, а не поверх
-            // Iface::Client (resolve_via_path_request_with_retries не может
-            // управлять TcpClientHandle напрямую). Не подтвердились — ошибка
-            // здесь же, connect_persistent не зовётся, node_loop не стартует.
-            if let Some(hex_id) = expect_id_hex.as_deref() {
-                let expect = parse_dest_hash(hex_id)?;
-                let mut probe = TcpAnnounceClient::connect(peer, ifac.clone())
-                    .await
-                    .map_err(|e| FfiError::Transport(format!("connect {peer}: {e}")))?;
-                let verified = resolve_via_path_request_with_retries(
-                    &mut probe,
-                    expect,
-                    NODE_ID_VERIFY_TIMEOUT,
-                )
-                .await;
-                probe.close().await.ok();
-                verified.map_err(|e| {
-                    FfiError::Transport(format!(
-                        "узел не подтверждён: dest_hash {} из ссылки не ответил за \
-                         {NODE_ID_VERIFY_TIMEOUT:?}: {e}",
-                        hex::encode(expect)
-                    ))
-                })?;
+        for peer in &tcp_peers {
+            if let Some(client) = connect_tcp_peer(peer, &config).await? {
+                ifaces.push(Iface::Client(client));
             }
-
-            let client = min_transport::tcp_client::connect_persistent(peer, ifac)
-                .await
-                .map_err(|e| FfiError::Transport(e.to_string()))?;
-            ifaces.push(Iface::Client(client));
-        } else if expect_id_hex.is_some() {
-            // Проверять "того, к кому подключились МЫ" имеет смысл только на
-            // TCP-плече (зеркало `requires = "server"` у min-cli `--expect-id`).
-            return Err(FfiError::InvalidArgument(
-                "start_combined: expect_id_hex требует tcp_peer".into(),
-            ));
         }
 
         if wifi {

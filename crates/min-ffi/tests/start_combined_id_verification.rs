@@ -26,7 +26,7 @@
 
 use std::path::PathBuf;
 
-use min_ffi::{FfiError, NodeApi};
+use min_ffi::{FfiError, NodeApi, TcpPeer};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
@@ -85,8 +85,10 @@ fn start_combined_expect_id_matching_dest_connects() {
         let result = alice
             .start_combined(
                 "alice".to_string(),
-                Some(bob_addr),
-                Some(bob_dest_hash_hex),
+                vec![TcpPeer {
+                    addr: bob_addr,
+                    expect_id_hex: Some(bob_dest_hash_hex),
+                }],
                 false,
                 false,
                 None,
@@ -103,8 +105,7 @@ fn start_combined_expect_id_matching_dest_connects() {
         let err = alice
             .start_combined(
                 "alice".to_string(),
-                None,
-                None,
+                Vec::new(),
                 false,
                 false,
                 None,
@@ -159,8 +160,10 @@ fn start_combined_expect_id_unrelated_dest_fails_closed_without_half_open_loop()
         let result = alice
             .start_combined(
                 "alice".to_string(),
-                Some(bob_addr),
-                Some(unrelated_hash_hex),
+                vec![TcpPeer {
+                    addr: bob_addr,
+                    expect_id_hex: Some(unrelated_hash_hex),
+                }],
                 false,
                 false,
                 None,
@@ -177,6 +180,94 @@ fn start_combined_expect_id_unrelated_dest_fails_closed_without_half_open_loop()
         let stop_err = alice.stop().await.unwrap_err();
         assert!(matches!(stop_err, FfiError::NotRunning), "got {stop_err:?}");
 
+        bob.stop().await.expect("bob stop");
+    });
+
+    std::fs::remove_dir_all(&bob_dir).ok();
+    std::fs::remove_dir_all(&alice_dir).ok();
+}
+
+/// TASK-148, decision of 2026-09-23: a server that is down does not stop the
+/// others. Alice lists two dead servers (one plain, one from a link with an
+/// `id`) next to Bob's live one; she starts and is running.
+#[test]
+fn start_combined_starts_on_the_live_server_when_others_are_down() {
+    let bob_dir = temp_dir("bob-partial");
+    write_slow_announce_config(&bob_dir);
+    let bob = NodeApi::new(bob_dir.to_string_lossy().into_owned(), None).unwrap();
+    bob.identity_create("bob".to_string(), false, false)
+        .unwrap();
+
+    let alice_dir = temp_dir("alice-partial");
+    let alice = NodeApi::new(alice_dir.to_string_lossy().into_owned(), None).unwrap();
+    alice
+        .identity_create("alice".to_string(), false, false)
+        .unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(4)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        let bob_addr = bob
+            .start_listen(
+                "bob".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("bob start_listen");
+        let bob_dest_hash_hex = bob.saved_chat_hash("bob".to_string()).unwrap();
+        let dead = || {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().to_string()
+        };
+
+        let result = alice
+            .start_combined(
+                "alice".to_string(),
+                vec![
+                    TcpPeer {
+                        addr: dead(),
+                        expect_id_hex: None,
+                    },
+                    TcpPeer {
+                        addr: dead(),
+                        expect_id_hex: Some("42".repeat(min_identity::ADDRESS_LEN)),
+                    },
+                    TcpPeer {
+                        addr: bob_addr,
+                        expect_id_hex: Some(bob_dest_hash_hex),
+                    },
+                ],
+                false,
+                false,
+                None,
+                "delivery".to_string(),
+            )
+            .await;
+        assert!(
+            result.is_ok(),
+            "dead servers must not stop the start: {result:?}"
+        );
+
+        // Proof of execution: the node runs, so a second start is refused.
+        let err = alice
+            .start_combined(
+                "alice".to_string(),
+                Vec::new(),
+                false,
+                false,
+                None,
+                "delivery".to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::AlreadyRunning), "got {err:?}");
+
+        alice.stop().await.expect("alice stop");
         bob.stop().await.expect("bob stop");
     });
 
