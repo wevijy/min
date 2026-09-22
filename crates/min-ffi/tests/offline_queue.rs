@@ -12,9 +12,34 @@
 //! же store-direct путём, а узел разбирает её на старте.
 
 use min_ffi::{FfiError, MsgStatus, NodeApi, NodeEvent, SendStatus};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Стена ожидания в `queued_message_is_delivered_after_the_transport_comes_back`
+/// — на каждый из двух циклов (квитанции bob'а, доставка alice).
+///
+/// Число снято замером, а не выбрано: 288 одновременных прогонов бинаря на
+/// 24 ядрах (12-кратная пересадка) дали максимум **10.6 с** от рестарта
+/// транспорта до `LxmfReceived`, при медиане 1.3 с; на 192 одновременных —
+/// максимум 7.1 с. Стена в 60 с это 5.7 максимума и называет «доставка не
+/// успела», а не «сцена досмотрела N кадров». Худший случай пары циклов —
+/// 120 с, меньше прежних 200 с у одного только цикла bob'а (40 событий по
+/// 5 с). Постоянной печати статистики здесь нет — `print_stdout`/`print_stderr`
+/// запрещены на весь workspace, — поэтому число пересчитывается временной
+/// печатью `delivered_ms`, как оно и снималось.
+const DELIVERY_WAIT: Duration = Duration::from_secs(60);
+
+/// Имя варианта события — и только оно: `Debug` у [`NodeEvent`] несёт тела
+/// сообщений и адреса, а в отчёт прибора нужен вид, а не содержимое.
+fn kind(ev: &NodeEvent) -> String {
+    format!("{ev:?}")
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or("?")
+        .to_string()
+}
 
 fn temp_dir(tag: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
@@ -181,6 +206,28 @@ fn queued_message_keeps_the_quote_and_the_attachment() {
 /// `known_destinations` переживает остановку узла, поэтому на старте путь
 /// известен и разбор очереди идёт быстрым путём (HIT) — без гонки с
 /// path-request'ом.
+///
+/// `OFFLINE-QUEUE-TEST-STARVES-UNDER-LOAD` (2026-09-21): гонка жила **в
+/// сцене**, и прод-код не тронут. Оба предела сцены были счётчиками событий,
+/// а число событий здесь задаёт не сцена.
+///
+/// 1. Цикл доставки читал 30 событий и сдавался. Прибор в момент отказа
+///    (`alice_rx_messages`, `alice_dropped_events`, гистограмма по видам)
+///    показал `rx=0`, `dropped=0` и **19 `ResourceReceiveProgress` из 30
+///    прочитанных**: бюджет тратился на прогресс-кадры ТОЙ передачи, которую
+///    рука ждёт, а сообщение в этот момент ещё летело. Чтение «полоса
+///    переполнилась» опровергнуто тем же прибором — `dropped_events=0`.
+/// 2. Цикл квитанций объявлял крахом любой статус, кроме `Queued`/`Sending`,
+///    и под нагрузкой падал на `WaitingForPeer` — а тот определён как «не
+///    терминален и не ошибка» (`min-node/src/events.rs`).
+///
+/// Счёт снят прогоном бинаря целиком, `--test-threads=2`, на 24 ядрах.
+/// Исходное дерево — 2 красных из 96 одновременных. Контрфакты на 288
+/// одновременных, по одному на лечение: предел в 30 событий возвращён —
+/// **270 красных из 288**; `WaitingForPeer` снова терминален — **123 из
+/// 288**. Это же дерево — 0 из 96 и 0 из 288. Что предел был тесен, а не
+/// просто невезуч, видно по замеру: доставки стоило дождаться более чем 30
+/// событий в 269 прогонах из 288.
 #[test]
 fn queued_message_is_delivered_after_the_transport_comes_back() {
     let dir_a = temp_dir("e2e-alice");
@@ -272,15 +319,28 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
         // через Link+Resource). Порядок ожидания — как в `ffi_lifecycle`:
         // сперва обе квитанции отправителя, и только потом чтение получателя,
         // иначе события alice выгребаются вхолостую, пока bob ещё жмёт руку.
+        let restarted_at = std::time::Instant::now();
         let mut queued = false;
         let mut sending = false;
-        for _ in 0..40 {
-            let ev = tokio::time::timeout(Duration::from_secs(5), bob.recv_event())
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .flatten()
-                .expect("bob recv timeout (queued/sending)");
+        let mut waiting_for_peer = 0usize;
+        let mut bob_events_read = 0usize;
+        let mut bob_kinds: BTreeMap<String, usize> = BTreeMap::new();
+        while restarted_at.elapsed() < DELIVERY_WAIT {
+            let left = DELIVERY_WAIT.saturating_sub(restarted_at.elapsed());
+            let ev = match tokio::time::timeout(left, bob.recv_event()).await {
+                Ok(Ok(Some(ev))) => ev,
+                Err(_elapsed) => break,
+                Ok(Ok(None)) => panic!(
+                    "bob: канал событий закрыт до квитанций \
+                     (events_read={bob_events_read} kinds={bob_kinds:?})"
+                ),
+                Ok(Err(e)) => panic!(
+                    "bob: node_loop умер до квитанций: {e:?} \
+                     (events_read={bob_events_read} kinds={bob_kinds:?})"
+                ),
+            };
+            bob_events_read += 1;
+            *bob_kinds.entry(kind(&ev)).or_default() += 1;
             if let NodeEvent::SendReceipt {
                 send_id: ref sid,
                 ref status,
@@ -290,7 +350,22 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                 match status {
                     SendStatus::Queued => queued = true,
                     SendStatus::Sending => sending = true,
-                    other => panic!("отложенное сообщение упало: {other:?}"),
+                    // Доставка состоялась ⇒ отправка тем более была; ждать
+                    // `Sending` после неё значило бы ждать прошлого.
+                    SendStatus::Delivered { .. } => sending = true,
+                    // НЕ падение и не конец — так эти два статуса и определены
+                    // (`min-node/src/events.rs`, §`WaitingForPeer`): строка
+                    // остаётся в очереди и уедет, когда адресат появится.
+                    // Под нагрузкой первый контакт не складывается с первой
+                    // попытки, и объявлять это крахом — читать транзиентное
+                    // состояние как терминальное.
+                    SendStatus::Resolving | SendStatus::WaitingForPeer => waiting_for_peer += 1,
+                    // Терминальные: дальше по этой строке событий не будет,
+                    // и это другой диагноз, чем «не успело».
+                    other => panic!(
+                        "отложенное сообщение ушло в терминальный статус: {other:?} \
+                         (events_read={bob_events_read} waiting_for_peer={waiting_for_peer})"
+                    ),
                 }
             }
             if queued && sending {
@@ -299,17 +374,44 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
         }
         assert!(
             queued && sending,
-            "узел не поднял отложенное сообщение при старте (queued={queued}, sending={sending})"
+            "узел не поднял отложенное сообщение при старте: queued={queued} sending={sending} \
+             waiting_for_peer={waiting_for_peer} events_read={bob_events_read} \
+             kinds={bob_kinds:?} waited_ms={}",
+            restarted_at.elapsed().as_millis()
         );
 
+        // Ждём по СМЫСЛУ, а не по числу событий — как в цикле bob'а выше.
+        // Прежний предел «30 событий подряд» тратился на `ResourceReceiveProgress`
+        // ТОЙ САМОЙ передачи, которую рука ждёт: доставка едет Resource-over-Link,
+        // и число её прогресс-кадров задаёт нарезка, а не сцена. Под нагрузкой
+        // кадров больше, поэтому бюджет кончался раньше доставки — замер у
+        // `DELIVERY_WAIT`. Предел здесь — стена времени: она называет
+        // «доставка не успела за N секунд», а не «сцена досмотрела 30 кадров».
+        let alice_unread_ms = restarted_at.elapsed().as_millis();
+        let wait_started = std::time::Instant::now();
         let mut delivered = false;
-        for _ in 0..30 {
-            let ev = tokio::time::timeout(Duration::from_secs(3), alice.recv_event())
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .flatten()
-                .expect("alice recv timeout (lxmf)");
+        let mut alice_events_read = 0usize;
+        let mut alice_kinds: BTreeMap<String, usize> = BTreeMap::new();
+        while wait_started.elapsed() < DELIVERY_WAIT {
+            let left = DELIVERY_WAIT.saturating_sub(wait_started.elapsed());
+            let ev = match tokio::time::timeout(left, alice.recv_event()).await {
+                Ok(Ok(Some(ev))) => ev,
+                // Тишина до стены — не отказ сама по себе: выходим из цикла и
+                // отчитываемся прибором ниже, вместе со всем прочитанным.
+                Err(_elapsed) => break,
+                // Канал закрыт / узел умер сам — ждать больше нечего, и это
+                // другой диагноз, чем «не успело».
+                Ok(Ok(None)) => panic!(
+                    "alice: канал событий закрыт до доставки \
+                     (events_read={alice_events_read} kinds={alice_kinds:?})"
+                ),
+                Ok(Err(e)) => panic!(
+                    "alice: node_loop умер до доставки: {e:?} \
+                     (events_read={alice_events_read} kinds={alice_kinds:?})"
+                ),
+            };
+            alice_events_read += 1;
+            *alice_kinds.entry(kind(&ev)).or_default() += 1;
             if let NodeEvent::LxmfReceived {
                 ref content,
                 verified,
@@ -322,7 +424,31 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                 break;
             }
         }
-        assert!(delivered, "alice не получила отложенное сообщение");
+        if !delivered {
+            // Диагноз снимается прибором, а не рассуждением: `rx_messages`
+            // считается в `emit` ДО `try_send`, то есть «дошло и разобрано»
+            // независимо от того, доехало ли событие до потребителя;
+            // `dropped_events` — переполнения bounded-полосы.
+            let am = alice.metrics();
+            let bm = bob.metrics();
+            alice.stop().await.ok();
+            let inbox = alice
+                .history("alice".to_string(), 50)
+                .map(|h| h.len())
+                .unwrap_or(usize::MAX);
+            panic!(
+                "alice не получила отложенное сообщение: \
+                 alice_events_read={alice_events_read} alice_kinds={alice_kinds:?} \
+                 alice_rx_messages={} alice_dropped_events={} alice_inbox_rows={inbox} \
+                 bob_events_read={bob_events_read} bob_kinds={bob_kinds:?} \
+                 bob_tx_messages={} alice_unread_ms={alice_unread_ms} \
+                 waited_ms={}",
+                am.rx_messages,
+                am.dropped_events,
+                bm.tx_messages,
+                wait_started.elapsed().as_millis()
+            );
+        }
 
         bob.stop().await.ok();
         alice.stop().await.ok();
