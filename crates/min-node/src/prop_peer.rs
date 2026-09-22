@@ -49,6 +49,10 @@ pub const LXMF_APP_NAME: &str = "lxmf";
 /// Aspect of a propagation node's destination, see [`LXMF_APP_NAME`].
 pub const PROPAGATION_ASPECT: &str = "propagation";
 
+/// Aspect of a node's own delivery destination (`my_lxmf_dest`), see
+/// [`LXMF_APP_NAME`].
+pub const DELIVERY_ASPECT: &str = "delivery";
+
 /// `PROP-PEER-KEY-FROM-BUNDLE`: the `lxmf.propagation` address of a proved
 /// identity.
 ///

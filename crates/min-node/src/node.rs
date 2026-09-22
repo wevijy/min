@@ -7882,7 +7882,12 @@ async fn try_pq_offline_propagation<T: Transport>(
     // отказ здесь (`ResponderAddrMismatch`), а незнакомая — `PeerUnknown`.
     // `hops_to` тут по тому же хранилищу: RAM-таблица у `delivery_tick`
     // живая, а строка на диске — в том `store`, что нам передали.
-    let facts = pq_upgrade::responder_facts(&node_dest, &state.path_table, store);
+    let facts = pq_upgrade::responder_facts(
+        &node_dest,
+        crate::link_pq::PqLeg::Client,
+        &state.path_table,
+        store,
+    );
     let send_id = item.send_id.to_string();
     let leg = crate::client_channel::ClientLeg::Upload {
         envelope,
@@ -8420,7 +8425,12 @@ async fn begin_propagation_sync<T: Transport>(
     // содержимое и метаданные разом, и классического Link'а этому плечу
     // больше не полагается. Ключ ноды и срок ожидания читаются ДО `&mut
     // state`: обе величины owned, и общий заём на этом кончается.
-    let facts = pq_upgrade::responder_facts(&node_dest, &state.path_table, &state.store);
+    let facts = pq_upgrade::responder_facts(
+        &node_dest,
+        crate::link_pq::PqLeg::Client,
+        &state.path_table,
+        &state.store,
+    );
     let response_wait = crate::link_budget::link_proof_wait(
         RESOURCE_LINK_TTL_BASE,
         crate::link_budget::hops_to(&node_dest, Some(&state.path_table), Some(&state.store)),

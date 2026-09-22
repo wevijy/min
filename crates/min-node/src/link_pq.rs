@@ -112,14 +112,28 @@ pub enum LinkPqCounter {
 
 // ─────────────────────────────── the engine ──────────────────────────────────
 
-/// Which destination I acts for on an upgraded Link (§8). Both legs go to
-/// R's `lxmf.propagation`.
+/// Which destination I acts for on an upgraded Link, and which of R's it goes
+/// to (§8, §16.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PqLeg {
-    /// From I's own `lxmf.propagation`, with a peer claim (§6.4).
+    /// From I's own `lxmf.propagation`, with a peer claim (§6.4), to R's
+    /// `lxmf.propagation`.
     Peer,
-    /// From I's `lxmf.delivery`, without a claim.
+    /// From I's `lxmf.delivery`, without a claim, to R's `lxmf.propagation`.
     Client,
+    /// From I's `lxmf.delivery`, without a claim, to R's `lxmf.delivery`: a
+    /// node delivering to its recipient, a chat, a restore (§16, D3).
+    Delivery,
+}
+
+impl PqLeg {
+    /// The aspect R's address is recomputed with from its proved key.
+    pub fn responder_aspect(self) -> &'static str {
+        match self {
+            Self::Peer | Self::Client => crate::prop_peer::PROPAGATION_ASPECT,
+            Self::Delivery => crate::prop_peer::DELIVERY_ASPECT,
+        }
+    }
 }
 
 /// The `[link_pq]` config as the engine reads it.

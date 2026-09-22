@@ -109,9 +109,11 @@ pub(super) struct ResponderFacts {
 ///
 /// Refusals that need no Link, so a refused attempt sends nothing: no key of
 /// R (`peer_unknown`, §4.1), and a PQ-bound key whose recomputed address is
-/// not `dest_hash` (N16a).
+/// not `dest_hash` (N16a). `leg` names the aspect the address is recomputed
+/// with (§16.2 D3).
 pub(super) fn responder_facts(
     dest_hash: &[u8; ADDRESS_LEN],
+    leg: PqLeg,
     path_table: &min_path::PathTable,
     store: &min_store::Store,
 ) -> Result<ResponderFacts, LinkPqFailure> {
@@ -119,8 +121,8 @@ pub(super) fn responder_facts(
         crate::pq_bundle_session::PqReadiness::Bound(identity) => {
             let target = Destination::single_input(
                 &identity,
-                lu::PROPAGATION_APP_NAME,
-                &[lu::PROPAGATION_ASPECT],
+                crate::prop_peer::LXMF_APP_NAME,
+                &[leg.responder_aspect()],
             );
             match target {
                 Ok(target) if target.hash == *dest_hash => lu::ResponderKey::Bound {
@@ -185,7 +187,7 @@ pub(super) async fn open_pq_link<T: Transport>(
                 return Err(refuse(LinkPqFailure::Codec));
             }
         },
-        PqLeg::Client => (my_lxmf_dest.clone(), false),
+        PqLeg::Client | PqLeg::Delivery => (my_lxmf_dest.clone(), false),
     };
     let ResponderFacts { key, lp_wait } = match facts {
         Ok(facts) => facts,
@@ -549,8 +551,12 @@ async fn on_announce<T: Transport>(
     };
     let facts = AdmissionFacts {
         responder: session.role == link_state::LinkRole::Responder,
-        upgrade_destination: session.target_kind == link_state::LinkTargetKind::Propagation
-            && my_propagation_dest.is_some(),
+        // §16.2 D1: every node answers on its `lxmf.delivery`; only a PN
+        // has an `lxmf.propagation` to answer on.
+        upgrade_destination: match session.target_kind {
+            link_state::LinkTargetKind::Propagation => my_propagation_dest.is_some(),
+            link_state::LinkTargetKind::Delivery => true,
+        },
         enabled: state.link_pq.enabled(),
         has_tb: session.pq.tb.is_some(),
         classical: session.pq.security == LinkSecurity::Classical,
@@ -918,8 +924,23 @@ async fn on_m1<T: Transport>(
         fail(link_id, reason, transport, events_tx, state).await;
         return;
     }
-    let Some(my_dest) = my_propagation_dest.clone() else {
-        error!("LINK-PQ-UPGRADE: an admitted upgrade without lxmf.propagation");
+    // §16.2 D2: M2 is signed as the destination the LR named. The delivery
+    // one is recomputed from `me`, as the node built `my_lxmf_dest`; a wrong
+    // choice is refused by `responder_respond` (`WrongLocalDestination`)
+    // before any work.
+    let target = state.link_registry.get(&link_id).map(|s| s.target_kind);
+    let my_dest = match target {
+        Some(link_state::LinkTargetKind::Propagation) => my_propagation_dest.clone(),
+        Some(link_state::LinkTargetKind::Delivery) => Destination::single_input(
+            &me.public(),
+            crate::prop_peer::LXMF_APP_NAME,
+            &[crate::prop_peer::DELIVERY_ASPECT],
+        )
+        .ok(),
+        None => None,
+    };
+    let Some(my_dest) = my_dest else {
+        error!("LINK-PQ-UPGRADE: an admitted upgrade without the destination the LR named");
         fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
         return;
     };

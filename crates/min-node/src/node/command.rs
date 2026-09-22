@@ -79,7 +79,8 @@ pub(super) async fn on_command<T: Transport>(
     // `handle_command` does not see.
     if let NodeCommand::OpenPqLink { dest_hash, leg } = command {
         // The outcome is the events; the boundary below is what reads it.
-        let facts = super::pq_upgrade::responder_facts(&dest_hash, &state.path_table, &state.store);
+        let facts =
+            super::pq_upgrade::responder_facts(&dest_hash, leg, &state.path_table, &state.store);
         let _ = super::pq_upgrade::open_pq_link(
             dest_hash,
             leg,

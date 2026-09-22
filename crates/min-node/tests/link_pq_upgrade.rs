@@ -3565,3 +3565,117 @@ async fn n13d_a_second_body_reuses_the_session() {
     );
     peer.node.stop();
 }
+
+// ──────────── LINK-PQ-DELIVERY-LEGS: a responder on lxmf.delivery ────────────
+
+fn delivery_of(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+    Destination::single_input(&identity.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash
+}
+
+/// Two nodes joined untouched; I holds R's proved identity on both of R's
+/// addresses. `r_is_pn` gives R an `lxmf.propagation` as well, so M2 has two
+/// destinations to choose from and only the one the LR named verifies
+/// (§16.2 D2).
+struct DeliveryPair {
+    i: Node,
+    r: Node,
+    _tap: Tap,
+    i_lxmf: [u8; ADDRESS_LEN],
+    r_lxmf: [u8; ADDRESS_LEN],
+    r_prop: [u8; ADDRESS_LEN],
+}
+
+impl DeliveryPair {
+    fn start(r_is_pn: bool) -> Self {
+        let i_id = PrivateIdentity::generate();
+        let r_id = PrivateIdentity::generate();
+        let i_lxmf = delivery_of(&i_id);
+        let (r_lxmf, r_prop) = (delivery_of(&r_id), propagation_of(&r_id));
+        let rows = [bound_row(r_lxmf, &r_id), bound_row(r_prop, &r_id)];
+        let mut i = Node::start("i", i_id, Config::default(), false, move |store| {
+            for row in &rows {
+                store.known_dest_upsert(row).unwrap();
+            }
+        });
+        let mut r_config = Config::default();
+        r_config.propagation.enabled = r_is_pn;
+        let mut r = Node::start("r", r_id, r_config, r_is_pn, |_| {});
+        let tap = join_tapped(&mut i, &mut r, |_, _| Act::Pass);
+        Self {
+            i,
+            r,
+            _tap: tap,
+            i_lxmf,
+            r_lxmf,
+            r_prop,
+        }
+    }
+
+    async fn open(&self, dest_hash: [u8; ADDRESS_LEN], leg: PqLeg) {
+        self.i
+            .commands
+            .send(NodeCommand::OpenPqLink { dest_hash, leg })
+            .await
+            .expect("I alive");
+    }
+
+    /// The delivery leg upgrades end to end, each end naming the other's
+    /// `lxmf.delivery`.
+    async fn upgrades_on_delivery(&mut self) {
+        self.open(self.r_lxmf, PqLeg::Delivery).await;
+        let (link_i, peer_at_i) = self.i.upgraded().await;
+        let (link_r, peer_at_r) = self.r.upgraded().await;
+        assert_eq!(link_i, link_r, "one Link");
+        assert_eq!(peer_at_i, self.r_lxmf, "I proved R's delivery address");
+        assert_eq!(peer_at_r, self.i_lxmf, "R proved I's delivery address");
+    }
+
+    fn stop(&self) {
+        self.i.stop();
+        self.r.stop();
+    }
+}
+
+/// D1: a node with no `lxmf.propagation` answers an upgrade on its
+/// `lxmf.delivery`. Before §16 R did not admit it (`upgrade_destination`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn d1_a_node_without_propagation_answers_on_its_delivery_address() {
+    let mut p = DeliveryPair::start(false);
+    p.upgrades_on_delivery().await;
+    p.stop();
+}
+
+/// D2: R is a PN as well; the LR named its delivery address, so M2 must be
+/// signed with that one — signing with `lxmf.propagation` fails at R with
+/// `WrongLocalDestination` and nothing is upgraded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn d2_a_pn_signs_m2_with_the_address_the_lr_named() {
+    let mut p = DeliveryPair::start(true);
+    p.upgrades_on_delivery().await;
+    p.stop();
+}
+
+/// D3: the leg picks the aspect R's address is recomputed with. R's key on
+/// its propagation address does not recompute to it as `lxmf.delivery`, and
+/// the same key on its delivery address does not recompute as
+/// `lxmf.propagation`: both are refused before an LR. The instrument is the
+/// `link_id` of the failure: a refusal after LP names the Link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn d3_the_leg_names_the_aspect_the_responder_address_is_checked_with() {
+    let mut p = DeliveryPair::start(true);
+    p.open(p.r_prop, PqLeg::Delivery).await;
+    assert_eq!(
+        p.i.failed(WAIT).await,
+        (LinkPqFailure::ResponderAddrMismatch, None),
+        "the delivery leg to a propagation address"
+    );
+    p.open(p.r_lxmf, PqLeg::Client).await;
+    assert_eq!(
+        p.i.failed(WAIT).await,
+        (LinkPqFailure::ResponderAddrMismatch, None),
+        "the client leg to a delivery address"
+    );
+    p.stop();
+}

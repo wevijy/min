@@ -48,7 +48,8 @@ pub(super) async fn acquire<T: Transport>(
     }
     // Read before the `&mut state` below: the two answers are owned, so the
     // shared borrow of the path table and the store ends here.
-    let facts = super::pq_upgrade::responder_facts(&peer, &state.path_table, &state.store);
+    let facts =
+        super::pq_upgrade::responder_facts(&peer, PqLeg::Peer, &state.path_table, &state.store);
     match super::pq_upgrade::open_pq_link(
         peer,
         PqLeg::Peer,
