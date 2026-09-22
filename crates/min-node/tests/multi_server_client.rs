@@ -15,7 +15,7 @@ use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::config::{Config, TransportMode};
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
-use min_transport::{connect_persistent, serve, Iface, MultiTransport};
+use min_transport::{connect_persistent, connect_supervised, serve, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -182,6 +182,78 @@ async fn one_client_on_two_servers_talks_to_people_on_each() {
     assert!(
         !hears(&mut bob, carol.dest, Duration::from_secs(5)).await,
         "Bob must not hear Carol: S1 and S2 are separate networks"
+    );
+
+    cancel.cancel();
+}
+
+/// Decision of 2026-09-23: start on the servers that answer and reconnect to
+/// the rest in the background. S2 is down when Alice starts; she talks to Bob
+/// over S1 at once and reaches Carol once S2 comes up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_dead_server_does_not_stop_the_others_and_joins_when_it_comes_up() {
+    let cancel = CancellationToken::new();
+    let s1 = serve("127.0.0.1:0", None).await.expect("S1 bind");
+    let a1 = s1.local_addr.to_string();
+    let a2 = {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        probe.local_addr().unwrap().to_string()
+    };
+    let _s1 = spawn_node("s1-late", vec![Iface::Server(s1)], true, &cancel);
+
+    let bob_link = connect_persistent(&a1, None).await.expect("Bob → S1");
+    let mut bob = spawn_node("bob-late", vec![Iface::Client(bob_link)], false, &cancel);
+    let alice_s1 = connect_supervised(&a1, None).await.expect("Alice → S1");
+    let alice_s2 = connect_supervised(&a2, None)
+        .await
+        .expect("a dead S2 must not fail Alice's start");
+    let mut alice = spawn_node(
+        "alice-late",
+        vec![Iface::Client(alice_s1), Iface::Client(alice_s2)],
+        false,
+        &cancel,
+    );
+
+    assert!(
+        hears(&mut alice, bob.dest, WINDOW).await,
+        "Alice hears Bob via S1"
+    );
+    assert!(hears(&mut bob, alice.dest, WINDOW).await, "Bob hears Alice");
+    send(&alice, bob.dest, "a-b", b"alice to bob while s2 is down").await;
+    assert_eq!(
+        receives_all(&mut bob, &[b"alice to bob while s2 is down"]).await,
+        [Some(true)]
+    );
+
+    // S2 comes up on the address Alice keeps retrying.
+    let s2 = serve(&a2, None).await.expect("S2 bind late");
+    let _s2 = spawn_node("s2-late", vec![Iface::Server(s2)], true, &cancel);
+    let carol_link = connect_persistent(&a2, None).await.expect("Carol → S2");
+    let mut carol = spawn_node(
+        "carol-late",
+        vec![Iface::Client(carol_link)],
+        false,
+        &cancel,
+    );
+
+    assert!(
+        hears(&mut alice, carol.dest, WINDOW).await,
+        "Alice hears Carol once S2 is up"
+    );
+    assert!(
+        hears(&mut carol, alice.dest, WINDOW).await,
+        "Carol hears Alice"
+    );
+    send(
+        &alice,
+        carol.dest,
+        "a-c",
+        b"alice to carol after s2 came up",
+    )
+    .await;
+    assert_eq!(
+        receives_all(&mut carol, &[b"alice to carol after s2 came up"]).await,
+        [Some(true)]
     );
 
     cancel.cancel();

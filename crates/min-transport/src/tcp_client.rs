@@ -569,7 +569,7 @@ pub async fn connect_persistent(
     let peer_addr = stream.peer_addr()?;
     debug!(%peer_addr, ifac = ifac.is_some(), "TCP client connected (persistent)");
 
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_CAPACITY);
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_CAPACITY);
     let (events_tx, events_rx) = mpsc::channel::<ClientEvent>(CLIENT_EVENTS_CAPACITY);
 
     // Capacity > 0 — отправка не заблокирует, очередь сразу с Connected.
@@ -584,7 +584,7 @@ pub async fn connect_persistent(
             stream,
             peer_addr,
             events_tx_for_handler.clone(),
-            out_rx,
+            &mut out_rx,
             ifac,
         )
         .await;
@@ -608,13 +608,117 @@ pub async fn connect_persistent(
     })
 }
 
+/// First pause before a supervised client retries its server.
+const RECONNECT_BACKOFF_MIN: Duration = Duration::from_millis(500);
+/// Ceiling of the doubling pause between reconnect attempts.
+const RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// Connect to `addr` and keep reconnecting for as long as the handle lives.
+///
+/// Unlike [`connect_persistent`] this does not fail when the server is down:
+/// only the address is resolved up front, the connection itself is made by a
+/// background task that retries with a doubling pause and reports every
+/// `Connected` / `Disconnected`. Frames queued while there is no connection
+/// are dropped and counted in [`TcpClientSender::dropped_frames`], so a
+/// reconnect never replays stale traffic (TASK-148: one dead server out of
+/// several must not stop the node).
+pub async fn connect_supervised(
+    addr: &str,
+    ifac: Option<IfacContext>,
+) -> Result<TcpClientHandle, ClientError> {
+    let peer_addr = tokio::net::lookup_host(addr).await?.next().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{addr}: no address resolved"),
+        )
+    })?;
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_CAPACITY);
+    let (events_tx, events_rx) = mpsc::channel::<ClientEvent>(CLIENT_EVENTS_CAPACITY);
+    let dropped = Arc::new(AtomicU64::new(0));
+    tokio::spawn(supervise_client(
+        peer_addr,
+        events_tx,
+        out_rx,
+        ifac,
+        dropped.clone(),
+    ));
+    Ok(TcpClientHandle {
+        peer_addr,
+        events: events_rx,
+        sender: TcpClientSender {
+            peer_addr,
+            outbound: out_tx,
+            dropped,
+        },
+    })
+}
+
+/// Reconnect loop behind [`connect_supervised`]; ends when the handle is gone.
+async fn supervise_client(
+    peer_addr: SocketAddr,
+    events_tx: mpsc::Sender<ClientEvent>,
+    mut out_rx: mpsc::Receiver<Vec<u8>>,
+    ifac: Option<IfacContext>,
+    dropped: Arc<AtomicU64>,
+) {
+    let mut backoff = RECONNECT_BACKOFF_MIN;
+    loop {
+        match TcpStream::connect(peer_addr).await {
+            Ok(stream) => {
+                let _ = stream.set_nodelay(true);
+                backoff = RECONNECT_BACKOFF_MIN;
+                while out_rx.try_recv().is_ok() {
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                if events_tx
+                    .send(ClientEvent::Connected { peer_addr })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let exit = handle_client(
+                    stream,
+                    peer_addr,
+                    events_tx.clone(),
+                    &mut out_rx,
+                    ifac.clone(),
+                )
+                .await;
+                let Err(e) = exit else { return };
+                debug!(%peer_addr, error = %e, "supervised client connection ended");
+                if events_tx
+                    .send(ClientEvent::Disconnected { peer_addr })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Err(e) => debug!(%peer_addr, error = %e, "supervised client connect failed"),
+        }
+        let pause = tokio::time::sleep(backoff);
+        tokio::pin!(pause);
+        loop {
+            tokio::select! {
+                _ = &mut pause => break,
+                frame = out_rx.recv() => match frame {
+                    Some(_) => { dropped.fetch_add(1, Ordering::Relaxed); }
+                    None => return,
+                },
+            }
+        }
+        backoff = (backoff * 2).min(RECONNECT_BACKOFF_MAX);
+    }
+}
+
 /// Один длинный handler-task для persistent client'а. По аналогии с
 /// `tcp_server::handle_peer`: select! между чтением из stream и outbound mpsc.
 async fn handle_client(
     mut stream: TcpStream,
     peer_addr: SocketAddr,
     events_tx: mpsc::Sender<ClientEvent>,
-    mut out_rx: mpsc::Receiver<Vec<u8>>,
+    out_rx: &mut mpsc::Receiver<Vec<u8>>,
     ifac: Option<IfacContext>,
 ) -> Result<(), ClientError> {
     let mut rx_buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);

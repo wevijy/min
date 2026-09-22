@@ -31,9 +31,10 @@ pub use ifac::{
 pub use iface::Iface;
 pub use multi::{MultiTransport, TunnelTable};
 pub use tcp_client::{
-    connect_persistent, note_parse_failure, parse_failures, parse_failures_spoken, send_announce,
-    try_parse_packet, ClientError, ClientEvent, IncomingPacket, ParseFailure, TcpAnnounceClient,
-    TcpClientHandle, TcpClientSendError, TcpClientSender, PARSE_FAILURE_KINDS, PREAUTH_FRAG_MARKER,
+    connect_persistent, connect_supervised, note_parse_failure, parse_failures,
+    parse_failures_spoken, send_announce, try_parse_packet, ClientError, ClientEvent,
+    IncomingPacket, ParseFailure, TcpAnnounceClient, TcpClientHandle, TcpClientSendError,
+    TcpClientSender, PARSE_FAILURE_KINDS, PREAUTH_FRAG_MARKER,
 };
 pub use tcp_server::{
     events_dropped_on_full, events_dropped_spoken, serve, SendError, ServerEvent, ServerHandle,
