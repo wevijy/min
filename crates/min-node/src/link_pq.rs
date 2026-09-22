@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use min_identity::{Destination, ADDRESS_LEN};
@@ -362,6 +363,36 @@ pub struct PendingPqLink {
     pub lp_wait: Duration,
 }
 
+/// Bits of an IPv6 address that name one subscriber: a network hands each
+/// of its hosts a /64, and every address inside it is that host's to pick.
+const IPV6_SUBSCRIBER_PREFIX_BITS: u32 = 64;
+
+/// What the anonymous budget counts by: the previous hop, with a TCP hop
+/// narrowed to its host (TASK-145). The source port, and the low half of an
+/// IPv6 address, are the sender's to choose, so keying by them hands one
+/// host as many windows as it opens sockets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum AnonKey {
+    Hop(Option<TransportAddr>),
+    TcpV4(std::net::Ipv4Addr),
+    TcpV6Subscriber(u128),
+}
+
+impl AnonKey {
+    fn of(neighbour: Option<TransportAddr>) -> Self {
+        let Some(TransportAddr::Tcp(socket)) = neighbour else {
+            return Self::Hop(neighbour);
+        };
+        // A dual-stack listener reports an IPv4 client as `::ffff:a.b.c.d`.
+        match socket.ip().to_canonical() {
+            IpAddr::V4(host) => Self::TcpV4(host),
+            IpAddr::V6(host) => {
+                Self::TcpV6Subscriber(u128::from(host) >> (128 - IPV6_SUBSCRIBER_PREFIX_BITS))
+            }
+        }
+    }
+}
+
 /// The node's upgrade state that does not live in a `LinkSession`: the
 /// initiator's pending requests, each Link's stage crypto, and R's budgets.
 /// `forget_link_satellites` clears a Link's flight (§5.3 item 6).
@@ -369,7 +400,7 @@ pub struct LinkPqEngine {
     pub settings: LinkPqSettings,
     pub pending: HashMap<[u8; 16], PendingPqLink>,
     pub flights: HashMap<[u8; 16], Flight>,
-    anon: SlidingBudget<Option<TransportAddr>>,
+    anon: SlidingBudget<AnonKey>,
     peer: SlidingBudget<[u8; ADDRESS_LEN]>,
 }
 
@@ -389,7 +420,8 @@ impl LinkPqEngine {
         self.settings.accepted != VersionSet::EMPTY
     }
 
-    /// Spend one M1 of `budget`; `neighbour` keys the anonymous one.
+    /// Spend one M1 of `budget`; `neighbour` keys the anonymous one, a TCP
+    /// neighbour by its host ([`AnonKey`]).
     pub fn take_budget(
         &mut self,
         budget: Budget,
@@ -397,7 +429,7 @@ impl LinkPqEngine {
         now: Instant,
     ) -> bool {
         match budget {
-            Budget::Anon => self.anon.try_take(&neighbour, now),
+            Budget::Anon => self.anon.try_take(&AnonKey::of(neighbour), now),
             Budget::Peer(addr) => self.peer.try_take(&addr, now),
         }
     }
@@ -502,6 +534,66 @@ mod tests {
         // The window slides: a full window later hop 1 has its budget back.
         let later = now + LINK_PQ_ANON_BUDGET_WINDOW;
         assert!(engine.take_budget(Budget::Anon, hop(1), later));
+    }
+
+    fn tcp(addr: &str) -> Option<TransportAddr> {
+        Some(TransportAddr::Tcp(addr.parse().unwrap()))
+    }
+
+    /// Spends `from`'s whole anonymous window and reports whether `other`
+    /// still gets an M1 in the same instant.
+    fn other_after_spent(from: Option<TransportAddr>, other: Option<TransportAddr>) -> bool {
+        let mut engine = engine();
+        let now = Instant::now();
+        for _ in 0..LINK_PQ_ANON_BUDGET_PER_WINDOW {
+            assert!(engine.take_budget(Budget::Anon, from, now));
+        }
+        assert!(!engine.take_budget(Budget::Anon, from, now));
+        engine.take_budget(Budget::Anon, other, now)
+    }
+
+    /// TASK-145: the source port is the sender's to choose, so a TCP hop is
+    /// keyed by its host. Another socket of the same host is refused; another
+    /// host keeps its own window.
+    #[test]
+    fn tcp_sockets_of_one_host_share_the_anonymous_budget() {
+        assert!(!other_after_spent(
+            tcp("203.0.113.7:40000"),
+            tcp("203.0.113.7:40001")
+        ));
+        assert!(other_after_spent(
+            tcp("203.0.113.7:40000"),
+            tcp("203.0.113.8:40000")
+        ));
+    }
+
+    /// An IPv6 subscriber holds a /64, so the host key is the /64: any
+    /// address inside it is the same hop, the next /64 is another one.
+    #[test]
+    fn an_ipv6_tcp_hop_is_keyed_by_its_64_prefix() {
+        assert!(!other_after_spent(
+            tcp("[2001:db8:1:2::1]:40000"),
+            tcp("[2001:db8:1:2:ffff::9]:40001"),
+        ));
+        assert!(other_after_spent(
+            tcp("[2001:db8:1:2::1]:40000"),
+            tcp("[2001:db8:1:3::1]:40000")
+        ));
+    }
+
+    /// A dual-stack listener reports an IPv4 client as `::ffff:a.b.c.d`.
+    /// Read as IPv6, every such client would fall into one /64 and share one
+    /// window; the mapped address is the IPv4 host it names.
+    #[test]
+    fn an_ipv4_mapped_tcp_hop_is_its_ipv4_host() {
+        assert!(!other_after_spent(
+            tcp("[::ffff:203.0.113.7]:40000"),
+            tcp("203.0.113.7:40001")
+        ));
+        assert!(other_after_spent(
+            tcp("[::ffff:203.0.113.7]:40000"),
+            tcp("[::ffff:203.0.113.8]:40000")
+        ));
     }
 
     /// The peer budget is its own axis: a spent anonymous window of the same
