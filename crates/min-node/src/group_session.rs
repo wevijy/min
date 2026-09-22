@@ -274,9 +274,9 @@ pub const DEFERRED_COMMITS_PER_GROUP_MAX: usize = 8;
 /// epoch-ветке этого нет — эпоха читается из публичной шапки и ничем не
 /// проверяется, так что разложить залп по нескольким корзинам ничто не
 /// мешает; квота ограничит его на каждой, но кап группы он всё равно
-/// выберет. Замером это НЕ снято: рука мерила залп на ОДНОЙ эпохе выше
-/// нашей. `UNCONFIRMED`, прибор — рука, чеканящая записи сразу на нескольких
-/// разных эпохах.
+/// выберет. Замер TASK-128 (`sybil_entries_spread_across_epochs_…`): так
+/// залп, пришедший первым, запирал цепочку целиком; лечение —
+/// [`make_room_for`].
 ///
 /// Почему 2, а не 1: две записи на эпоху нужны на гонку коммиттеров (два
 /// члена коммитят одновременно; отставший не знает, чей commit победил).
@@ -543,6 +543,43 @@ struct DeferredCommit {
 fn has_room_for(queue: &VecDeque<DeferredCommit>, epoch: u64) -> bool {
     queue.len() < DEFERRED_COMMITS_PER_GROUP_MAX
         && queue.iter().filter(|d| d.epoch == epoch).count() < DEFERRED_COMMITS_PER_EPOCH_MAX
+}
+
+/// TASK-128: освободить место под запись на эпохе `epoch`, если его нет.
+/// Полная корзина эпохи отказывает, как и прежде. Полная ОЧЕРЕДЬ уступает
+/// только записи строго ниже самой дальней: выбывает самая дальняя.
+///
+/// Цепочка MLS линейна, поэтому нижнее звено нужно раньше верхнего, и
+/// верхнее без него не применится никогда. Без этого залп, разложенный по
+/// `DEFERRED_COMMITS_PER_GROUP_MAX / DEFERRED_COMMITS_PER_EPOCH_MAX` эпохам
+/// выше жертвиной ДО честной цепочки, запирал очередь целиком
+/// (`sybil_entries_spread_across_epochs_…`: Carol 8 → 8, звеньев вошло 0).
+///
+/// Цена (рассуждение, `UNCONFIRMED`): цепочка длиннее
+/// `DEFERRED_COMMITS_PER_GROUP_MAX / DEFERRED_COMMITS_PER_EPOCH_MAX` звеньев,
+/// пришедшая первой, может потерять верхние звенья под записями атакующего в
+/// её же корзинах; вернуть их может только повтор fan-out'а после размотки
+/// нижних.
+fn make_room_for(queue: &mut VecDeque<DeferredCommit>, epoch: u64) -> bool {
+    if has_room_for(queue, epoch) {
+        return true;
+    }
+    if queue.iter().filter(|d| d.epoch == epoch).count() >= DEFERRED_COMMITS_PER_EPOCH_MAX {
+        return false;
+    }
+    let Some((farthest, farthest_epoch)) = queue
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, d)| d.epoch)
+        .map(|(i, d)| (i, d.epoch))
+    else {
+        return false;
+    };
+    if farthest_epoch <= epoch {
+        return false;
+    }
+    queue.remove(farthest);
+    true
 }
 
 /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: исход одной попытки применить commit.
@@ -4637,9 +4674,11 @@ impl GroupRegistry {
     /// Дубль тех же байт не занимает второго места (повтор fan-out'а —
     /// штатное событие, см. `tick_outstanding`).
     ///
-    /// TASK-126: очередь **ничего не вытесняет**. Полная корзина эпохи
+    /// TASK-126: очередь не вытесняет **по актору**. Полная корзина эпохи
     /// ([`DEFERRED_COMMITS_PER_EPOCH_MAX`]) и полная очередь группы
-    /// ([`DEFERRED_COMMITS_PER_GROUP_MAX`]) отказывают новоприбывшему — тот же
+    /// ([`DEFERRED_COMMITS_PER_GROUP_MAX`]) отказывают новоприбывшему (с одним
+    /// исключением TASK-128 — [`make_room_for`]: запись ниже самой дальней
+    /// вытесняет самую дальнюю) — тот же
     /// размен, что уже выбран в дереве для чеканок KeyPackage'ей
     /// (`handle_kp_request`): отказать новому дешевле, чем молча убить живое.
     ///
@@ -4684,7 +4723,7 @@ impl GroupRegistry {
         if queue.iter().any(|d| d.commit_bytes == commit_bytes) {
             return;
         }
-        if !has_room_for(queue, epoch) {
+        if !make_room_for(queue, epoch) {
             return;
         }
         queue.push_back(DeferredCommit {

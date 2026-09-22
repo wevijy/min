@@ -589,3 +589,77 @@ fn sybil_identities_on_the_epoch_branch_do_not_evict_the_honest_chain() {
         s.epoch_ahead,
     );
 }
+
+/// TASK-128: form 2 with the burst spread over several epochs above the
+/// victim's, sent BEFORE the honest chain. The per-epoch quota bounds each
+/// bucket, but the epoch is read from the public header unchecked, so
+/// `DEFERRED_COMMITS_PER_GROUP_MAX / DEFERRED_COMMITS_PER_EPOCH_MAX` distinct
+/// epochs are enough to take the group's whole cap.
+///
+/// The forged epochs start one above the chain's end: Bob advances privately
+/// before minting each level, so none of the entries ever applies at Carol and
+/// `prefix` reads the chain alone.
+///
+/// Pre-registration: the chain unwinds after the role arrives (`prefix ==
+/// CHAIN`) — the hole is closed; it does not (`prefix < CHAIN`) — open.
+#[test]
+fn sybil_entries_spread_across_epochs_do_not_lock_the_honest_chain_out() {
+    let levels = DEFERRED_COMMITS_PER_GROUP_MAX / DEFERRED_COMMITS_PER_EPOCH_MAX;
+    let mut s = build_scene(levels);
+    let label = s.carol.label();
+    let advance_labels: Vec<Vec<u8>> = s.quiet.iter().map(Node::label).collect();
+    let mut burst = Vec::new();
+    for advance in &advance_labels {
+        let session = s.bob.reg.session_mut(&s.gid).expect("bob's session");
+        session
+            .remove_member_by_identity(advance.as_slice())
+            .expect("a private step Carol never sees");
+        let snapshot = session.snapshot().expect("snapshot");
+        for _ in 0..DEFERRED_COMMITS_PER_EPOCH_MAX {
+            let session = s.bob.reg.session_mut(&s.gid).expect("session");
+            let commit = session
+                .remove_member_by_identity(label.as_slice())
+                .expect("a commit from an epoch above Carol's");
+            burst.push(wire(commit, &Node::new()));
+            *s.bob.reg.session_mut(&s.gid).expect("session") =
+                min_ratchet::Session::from_snapshot(&snapshot).expect("restore the level");
+        }
+    }
+    let epochs: std::collections::BTreeSet<u64> = burst
+        .iter()
+        .map(|w| min_ratchet::peek_epoch(&w.commit).expect("public header"))
+        .collect();
+    assert_eq!(
+        epochs.len(),
+        levels,
+        "proof of execution: the burst sits on {levels} distinct epochs: {epochs:?}",
+    );
+    assert!(
+        epochs.iter().all(|&e| e > s.epoch_ahead),
+        "proof of execution: every forged epoch is above the chain's end {}: {epochs:?}",
+        s.epoch_ahead,
+    );
+
+    for w in &burst {
+        assert!(deliver(&mut s.carol, w).is_none(), "a forgery applied");
+    }
+    let held = s.carol.reg.deferred_count_for_group(&s.gid);
+    for link in s.honest.clone().iter() {
+        assert!(
+            deliver(&mut s.carol, link).is_none(),
+            "a link applied before the role arrived",
+        );
+    }
+    let got_in = s.carol.reg.deferred_count_for_group(&s.gid) - held;
+
+    assert_eq!(
+        surviving_prefix(&mut s),
+        CHAIN,
+        "the chain unwound despite {} entries on {levels} epochs held first \
+         ({held} of them queued, {got_in} links got in): Carol {} → {} (expected {})",
+        burst.len(),
+        s.epoch_behind,
+        s.carol.epoch(&s.gid),
+        s.epoch_ahead,
+    );
+}
