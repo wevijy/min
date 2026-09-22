@@ -471,6 +471,11 @@ fn many_quiet_actors_do_not_evict_the_honest_chain() {
          {refused} of {QUIET_ACTORS}",
     );
     assert_eq!(
+        s.carol.reg.deferred_by_reason(),
+        (1 + QUIET_ACTORS as u64, CHAIN - 1),
+        "TASK-139 D5: link 1 and every forgery deferred by role, links 2-3 by epoch",
+    );
+    assert_eq!(
         s.carol.epoch(&s.gid),
         s.epoch_behind,
         "no forgery moved Carol's epoch",
@@ -573,6 +578,11 @@ fn sybil_identities_on_the_epoch_branch_do_not_evict_the_honest_chain() {
     assert_eq!(
         deferred_or_dropped, SYBIL,
         "proof of execution: no forged entry applied, {deferred_or_dropped} of {SYBIL}",
+    );
+    assert_eq!(
+        s.carol.reg.deferred_by_reason(),
+        (1, CHAIN - 1 + SYBIL as u64),
+        "TASK-139 D5: only link 1 deferred by role; links 2-3 and the burst by epoch",
     );
     assert_eq!(
         s.carol.epoch(&s.gid),

@@ -589,8 +589,19 @@ fn make_room_for(queue: &mut VecDeque<DeferredCommit>, epoch: u64) -> bool {
 /// делало отставание невосстановимым.
 enum CommitStep {
     Applied(HandleCommitOut),
-    Deferred(Vec<u8>),
+    Deferred(Vec<u8>, DeferReason),
     Dropped,
+}
+
+/// TASK-139 (D5 of `plans/group-role-certs-v2.md` §11): why a commit was
+/// deferred. C3 removes the `Role` producer; the `FutureEpoch` count is what
+/// makes its zero a reading rather than an unseen path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeferReason {
+    /// The gate refused by role, and the role may still arrive.
+    Role,
+    /// The commit's epoch is above ours: a link of the chain is missing.
+    FutureEpoch,
 }
 
 #[derive(Debug, Clone)]
@@ -2725,6 +2736,11 @@ pub struct GroupRegistry {
     /// `buffered_app_msgs`): потеря ничего не хоронит — commit приедет снова
     /// повтором `outstanding_fanouts` отправителя.
     deferred_commits: HashMap<Vec<u8>, VecDeque<DeferredCommit>>,
+    /// TASK-139 (D5): incoming commits deferred, by reason — counted on
+    /// arrival, whether or not the queue admits them; drain retries are not
+    /// counted.
+    deferred_by_role: u64,
+    deferred_by_future_epoch: u64,
     /// GROUP-FS F6 S4: дедуп-окно недавно увиденных Welcome'ов.
     /// Ключ = `blake3(welcome_bytes)[..32]` (детерминистично, не linkable
     /// в wire); значение = `first_seen_ms`. На повторный Welcome с тем же
@@ -2848,6 +2864,8 @@ impl GroupRegistry {
             outstanding_fanouts: HashMap::new(),
             buffered_app_msgs: HashMap::new(),
             deferred_commits: HashMap::new(),
+            deferred_by_role: 0,
+            deferred_by_future_epoch: 0,
             recent_welcomes: HashMap::new(),
             pending_qr_tokens: HashMap::new(),
             expected_welcome_owners: HashMap::new(),
@@ -3352,6 +3370,12 @@ impl GroupRegistry {
             .as_ref()
             .map(|i| i.pending_keypackage_count())
             .unwrap_or(0)
+    }
+
+    /// TASK-139 (D5): how many incoming commits were deferred for a role
+    /// not yet known and for a missing earlier epoch, in that order.
+    pub fn deferred_by_reason(&self) -> (u64, u64) {
+        (self.deferred_by_role, self.deferred_by_future_epoch)
     }
 
     /// `KP-MINT-UNBOUNDED`: сколько KeyPackage'ей вытеснено капом. `> 0` ⇒
@@ -4400,7 +4424,11 @@ impl GroupRegistry {
         let (group_id, applied_now) = match step {
             CommitStep::Dropped => return Ok(None),
             CommitStep::Applied(out) => (out.group_id.clone(), Some(out)),
-            CommitStep::Deferred(group_id) => {
+            CommitStep::Deferred(group_id, reason) => {
+                match reason {
+                    DeferReason::Role => self.deferred_by_role += 1,
+                    DeferReason::FutureEpoch => self.deferred_by_future_epoch += 1,
+                }
                 self.defer_commit(
                     &group_id,
                     commit_bytes,
@@ -4453,7 +4481,7 @@ impl GroupRegistry {
                     our_epoch = entry.session.current_epoch(),
                     "ROLE-CHANGE-FANOUT-NO-RESYNC: commit из будущего — откладываем",
                 );
-                return Ok(CommitStep::Deferred(group_id));
+                return Ok(CommitStep::Deferred(group_id, DeferReason::FutureEpoch));
             }
         }
 
@@ -4630,7 +4658,7 @@ impl GroupRegistry {
             // [`CommitRefusal::pending_knowledge`]; `None` (отказ, не
             // назвавший причины) fail-closed не откладывается.
             return Ok(if refusal.is_some_and(CommitRefusal::pending_knowledge) {
-                CommitStep::Deferred(group_id)
+                CommitStep::Deferred(group_id, DeferReason::Role)
             } else {
                 CommitStep::Dropped
             });
@@ -4766,7 +4794,7 @@ impl GroupRegistry {
                         progressed = true;
                         last = Some(out);
                     }
-                    Ok(CommitStep::Deferred(_)) => leftover.push_back(deferred),
+                    Ok(CommitStep::Deferred(..)) => leftover.push_back(deferred),
                     Ok(CommitStep::Dropped) => {}
                     Err(e) => {
                         tracing::warn!(
