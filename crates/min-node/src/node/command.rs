@@ -458,144 +458,9 @@ pub(super) async fn handle_command<T: Transport>(
                     // Малое вложение / обычное сообщение — proven
                     // opportunistic single-packet (downstream нетронут).
                     Ok(t) => t,
-                    // R4b-integ: вложение не влезло в opportunistic MDU →
-                    // Resource-over-Link (протокол доказан 2-node e2e).
-                    // HIT-only, и Link здесь всегда новый. Оба ограничения
-                    // 1-1 больше не касаются: MISS переживает вложения
-                    // (`PathWaiter` + `resume_pending_send`), а тело 1-1
-                    // перехватывает P1b и шлёт Resource поверх УЖЕ поднятого
-                    // secure-Link'а. Сюда доходит лишь channel-post с
-                    // вложением — комбинация, которую UI не порождает.
-                    Err(_) if has_attach => {
-                        let lxmf_wire = min_lxmf::build_with_attachments(
-                            me,
-                            recipient_hash,
-                            timestamp,
-                            &content,
-                            ttl_secs,
-                            reply_quote.as_deref(),
-                            image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
-                            &files,
-                        );
-                        // MAX_EFFICIENT_SIZE checkpoint ДО handshake: иначе
-                        // ResourceSender::new упал бы internal'ом не на
-                        // красивой границе (advisor-флаг).
-                        if lxmf_wire.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
-                            warn!(
-                                len = lxmf_wire.len(),
-                                "attachment exceeds Resource MAX_EFFICIENT_SIZE"
-                            );
-                            emit(
-                                events_tx,
-                                NodeEvent::SendReceipt {
-                                    send_id,
-                                    status: SendStatus::Failed {
-                                        reason: "attachment exceeds Resource \
-                                             MAX_EFFICIENT_SIZE (1 MiB-1)"
-                                            .to_string(),
-                                    },
-                                },
-                            );
-                            return;
-                        }
-                        // PROD-STORE-TX: атомарный insert исходящего + всех
-                        // производных (ttl/reply/ts/вложение) одним INSERT'ом
-                        // вместо insert+4 сеттера (краш между = частичная строка).
-                        let f0 = files.first();
-                        let outbox_id = match state.store.outbox_insert_full(
-                            min_store::outbox::OutboxInsertFull {
-                                send_id: &send_id,
-                                dest_hash: recipient_hash,
-                                payload: &lxmf_wire,
-                                payload_kind: min_store::outbox::PayloadKind::RawLxmf,
-                                title: if title.is_empty() {
-                                    None
-                                } else {
-                                    Some(&title[..])
-                                },
-                                content: &content,
-                                now_ms,
-                                expires_at_ms: ttl_deadline(now_ms, ttl_secs),
-                                reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
-                                lxmf_timestamp_f64: Some(timestamp),
-                                image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
-                                image_type: image.as_ref().map(|(t, _)| t.as_str()),
-                                file_name: f0.map(|(n, _)| n.as_bytes()),
-                                file_bytes: f0.map(|(_, b)| b.as_slice()),
-                            },
-                        ) {
-                            Ok(id) => id,
-                            Err(e) => {
-                                warn!(error = %e, send_id = %send_id,
-                                    "outbox_insert (resource) failed");
-                                emit(
-                                    events_tx,
-                                    NodeEvent::SendReceipt {
-                                        send_id,
-                                        status: SendStatus::Failed {
-                                            reason: format!("store: {e}"),
-                                        },
-                                    },
-                                );
-                                return;
-                            }
-                        };
-                        // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
-                        emit(
-                            events_tx,
-                            NodeEvent::OutboxLxmfTimestampSet {
-                                send_id: send_id.clone(),
-                                ts_f64: timestamp,
-                            },
-                        );
-                        match state.store.outbox_promote_to_in_flight(outbox_id) {
-                            Ok(_) => {}
-                            Err(e) => warn!(error = %e, outbox_id,
-                                "promote_to_in_flight failed (resource)"),
-                        }
-                        let built_lr = crate::link_initiator::build_direct_link_request(
-                            recipient_hash,
-                            recipient_pub.to_bytes(),
-                        );
-                        let expected_link_id = built_lr.pending.expected_link_id;
-                        transport.broadcast(built_lr.lr.to_bytes()).await;
-                        state.pending_links.insert(
-                            expected_link_id,
-                            PendingResourceLink {
-                                pending: built_lr.pending,
-                                lxmf_wire,
-                                send_id: send_id.clone(),
-                                outbox_id,
-                                created_at: tokio::time::Instant::now(),
-                                lp_wait: crate::link_budget::link_proof_wait(
-                                    RESOURCE_LINK_TTL_BASE,
-                                    crate::link_budget::hops_to(
-                                        &recipient_hash,
-                                        Some(&state.path_table),
-                                        Some(&state.store),
-                                    ),
-                                ),
-                                // Link к самому адресату, не к ноде: отказ в
-                                // заливке на нём смысла не имеет.
-                                to_propagation_node: false,
-                                identify_on_up: false,
-                            },
-                        );
-                        info!(
-                            send_id = %send_id,
-                            dest = %hex::encode(recipient_hash),
-                            link_id = %hex::encode(expected_link_id),
-                            "R4b-integ: large attachment → direct-Link initiated"
-                        );
-                        emit(
-                            events_tx,
-                            NodeEvent::SendReceipt {
-                                send_id,
-                                status: SendStatus::Sending,
-                            },
-                        );
-                        return;
-                    }
+                    // §16.7 step 4: an attachment that does not fit one packet
+                    // fails here. The raw-Link Resource path is gone; 1-1 bodies
+                    // go through P1b over an upgraded Link.
                     Err(e) => {
                         warn!(error = %e, has_attach, "lxmf datapacket build failed");
                         emit(
@@ -3485,7 +3350,6 @@ mod role_change_fanout_retry_tests {
             link_registry: crate::link_state::LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(s.alice_dest),
             resource_links: HashMap::new(),
-            pending_links: HashMap::new(),
             sync_links: HashMap::new(),
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),

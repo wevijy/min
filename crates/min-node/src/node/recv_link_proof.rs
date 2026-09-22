@@ -26,7 +26,6 @@ pub(super) async fn on_link_proof<T: Transport>(
     if !lp_matches_pending_handshake(
         &lp,
         &state.pending_ratchet_links,
-        &state.pending_links,
         &state.bundle_pulls,
         &state.link_pq.pending,
     ) {
@@ -41,8 +40,7 @@ pub(super) async fn on_link_proof<T: Transport>(
     } else if let Some(pending) = state.link_pq.pending.remove(&lp.link_id) {
         super::pq_upgrade::on_link_proof(pending, &lp, clock, me, transport, events_tx, state)
             .await;
-    // A-S4c2: ratchet-Link LP — отдельная map от
-    // state.pending_links (post-LP-action разный).
+    // A-S4c2: ratchet-Link LP.
     } else if let Some(prl) = state.pending_ratchet_links.remove(&lp.link_id) {
         match crate::link_initiator::complete_initiated_link(&prl.pending, &lp) {
             Some(dk) => {
@@ -88,168 +86,6 @@ pub(super) async fn on_link_proof<T: Transport>(
                         dest_hash: prl.peer_dest_hash,
                         reason: "Link handshake rejected (LP verify)".into(),
                     },
-                );
-            }
-        }
-    } else if let Some(pl) = state.pending_links.remove(&lp.link_id) {
-        match crate::link_initiator::complete_initiated_link(&pl.pending, &lp) {
-            Some(dk) => {
-                let link_id = pl.pending.expected_link_id;
-                let now = clock.now();
-                // Initiator LinkSession — watchdog/
-                // keepalive + handle_incoming_link_data
-                // decrypt (keepalive/linkclose).
-                let _ = state.link_registry.insert(link_state::LinkSession {
-                    link_id,
-                    // SEC-4: session key zeroize-on-drop.
-                    derived_key: Zeroizing::new(dk),
-                    role: link_state::LinkRole::Initiator,
-                    target_kind: link_state::LinkTargetKind::Delivery,
-                    state: link_state::LinkState::Active,
-                    activated_at: now,
-                    last_inbound: now,
-                    last_keepalive_sent: None,
-                    verified_identity: None,
-                    rtt: None,
-                    responder_lp_wire: None,
-                    source: None,
-                    pq: Default::default(),
-                });
-                // `PKT-F6b`: у Resource-Link'а
-                // LR-ретрансмита нет, поэтому
-                // `created_at` (момент постановки
-                // записи, он же момент отправки LR)
-                // и есть начало handshake'а.
-                note_and_send_link_rtt(
-                    transport,
-                    link_id,
-                    handshake_rtt_secs(pl.created_at),
-                    state,
-                )
-                .await;
-                emit(
-                    events_tx,
-                    NodeEvent::LinkEstablished {
-                        link_id,
-                        role: crate::events::LinkRole::Initiator,
-                    },
-                );
-                // `PKT-F10b`: заливка без PoW разрешена только
-                // тому, кого нода знает по имени, — называемся
-                // ДО Resource ADV, иначе конверт приедет
-                // раньше доказательства и будет отвергнут.
-                if pl.identify_on_up {
-                    match crate::link_state::build_identify_packet(link_id, &dk, me) {
-                        Ok(pkt) => {
-                            transport.broadcast(pkt.to_bytes()).await;
-                            info!(
-                                link_id = %hex::encode(link_id),
-                                "PKT-F10b: LINKIDENTIFY отправлен (upload_auth=identify)"
-                            );
-                        }
-                        Err(e) => warn!(error = %e,
-                                                    "PKT-F10b: build_identify_packet failed — нода потребует штамп"),
-                    }
-                }
-                // S4: этот узел — initiator данного Link.
-                let mut rctx =
-                    ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-                // `PKT-F6b`: RTT мы только что измерили
-                // сами (строкой выше); без этой строки
-                // он дошёл бы до передачи лишь на
-                // следующем watchdog-тике.
-                rctx.set_rtt(state.link_registry.rtt(&link_id));
-                // Collision-retry ≤2 с новым
-                // resource_random (advisor R4a-инв.).
-                let mut adv: Option<(u8, Vec<u8>)> = None;
-                for attempt in 0..3 {
-                    match rctx.start_send_tracked(
-                        &pl.lxmf_wire,
-                        &random4(),
-                        &random4(),
-                        pl.send_id.clone(),
-                        pl.outbox_id,
-                    ) {
-                        Ok(Some(a)) => {
-                            adv = Some(a);
-                            break;
-                        }
-                        // Свежий rctx: `outgoing`
-                        // пуст, гейт serialize_outgoing
-                        // сюда не проваливается — ветка
-                        // для exhaustiveness.
-                        Ok(None) => break,
-                        Err(e) if attempt < 2 => warn!(
-                            error = %e, attempt,
-                            "resource start_send collision, retry"
-                        ),
-                        Err(e) => warn!(
-                            error = %e,
-                            "resource start_send failed"
-                        ),
-                    }
-                }
-                match adv {
-                    Some((ctx, payload)) => {
-                        state.resource_links.insert(link_id, rctx);
-                        let pkt = DataPacket::new_for_link(link_id, payload, ctx);
-                        // `PKT-F10b-UPLOAD-REJECT-SILENT`:
-                        // запоминаем, ЧЬЯ это передача, —
-                        // прикладной отказ ноды придёт
-                        // уже после того, как привязку
-                        // снимет Resource-proof. ТОЛЬКО
-                        // для заливки на ноду: на Link'е
-                        // к адресату отказывать в заливке
-                        // некому, и запись там означала бы
-                        // «любой пир может похоронить моё
-                        // вложение одним пакетом».
-                        if pl.to_propagation_node {
-                            state.tracked_uploads.insert(
-                                link_id,
-                                TrackedUpload {
-                                    send_id: pl.send_id.clone(),
-                                    outbox_id: pl.outbox_id,
-                                    // ADV ещё не ушёл
-                                    // строкой ниже —
-                                    // байтов у ноды нет.
-                                    bytes_delivered: false,
-                                },
-                            );
-                        }
-                        transport.broadcast(pkt.to_bytes()).await;
-                        info!(
-                            send_id = %pl.send_id,
-                            link_id = %hex::encode(link_id),
-                            "R4b-integ: Link up → Resource ADV sent"
-                        );
-                    }
-                    None => {
-                        // PKT-F9: строка очереди
-                        // переживает и это.
-                        fail_upload_attempt(
-                            &state.store,
-                            events_tx,
-                            pl.outbox_id,
-                            pl.send_id,
-                            "resource start_send failed",
-                            "resource init failed",
-                        );
-                    }
-                }
-            }
-            None => {
-                warn!(?from,
-                                            link_id = %hex::encode(lp.link_id),
-                                            "LP verify failed — Resource-Link rejected");
-                // PKT-F9: отвергнутый LP хоронит
-                // попытку, но не строку очереди.
-                fail_upload_attempt(
-                    &state.store,
-                    events_tx,
-                    pl.outbox_id,
-                    pl.send_id,
-                    "LP rejected",
-                    "Link handshake rejected",
                 );
             }
         }
@@ -402,6 +238,6 @@ pub(super) async fn on_link_proof<T: Transport>(
             }
         }
     } else {
-        tracing::debug!(?from, "LP без state.pending_links match, игнор");
+        tracing::debug!(?from, "LP без pending match, игнор");
     }
 }

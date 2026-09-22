@@ -95,7 +95,6 @@ mod queue1_blocked_send_drops {
             link_registry: crate::link_state::LinkRegistry::new(),
             ratchet_registry: super::RatchetRegistry::new(my_dest),
             resource_links: HashMap::new(),
-            pending_links: HashMap::new(),
             sync_links: HashMap::new(),
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -662,7 +661,6 @@ mod node_helper_tests {
             link_registry: crate::link_state::LinkRegistry::new(),
             ratchet_registry: super::RatchetRegistry::new(my_dest),
             resource_links: std::collections::HashMap::new(),
-            pending_links: std::collections::HashMap::new(),
             sync_links: std::collections::HashMap::new(),
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -2105,7 +2103,7 @@ mod node_helper_tests {
     // офлайн-конверт и инициирует upload-Link к propagation-ноде. Проверяем:
     // (1) конверт адресован B и нода прочитать его НЕ может (red-line);
     // (2) B со своим статич. dk расшифровывает тело байт-в-байт;
-    // (3) выставлен pending_links + broadcast LinkRequest + outbox promoted
+    // (3) broadcast LinkRequest к ноде + outbox promoted
     //     (row жив, НЕ mark_dead — fail-closed PQ, а не classic opportunistic).
     //
     // `PKT-F10b` добавил вторую ось — чем платим за заливку. Обе руки гоняются
@@ -4085,7 +4083,6 @@ mod delivery_tick_establish_tests {
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
             resource_links: std::collections::HashMap::new(),
-            pending_links: std::collections::HashMap::new(),
             sync_links: std::collections::HashMap::new(),
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -4432,7 +4429,6 @@ mod prekey_rotation_tick_tests {
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
             resource_links: std::collections::HashMap::new(),
-            pending_links: std::collections::HashMap::new(),
             sync_links: std::collections::HashMap::new(),
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -4733,7 +4729,6 @@ mod queue_rebuild_refuses_multi_file {
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
             resource_links: HashMap::new(),
-            pending_links: HashMap::new(),
             sync_links: HashMap::new(),
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -6084,4 +6079,107 @@ fn an_untracked_transfer_in_flight_keeps_the_link_context() {
         !link_resource_context_is_idle(&links, &link_id),
         "an untracked transfer is still on the Link"
     );
+}
+
+/// `LINK-PQ-DELIVERY-LEGS` step 4 (§16.7): the raw-Link Resource path for an
+/// attachment is gone. The only command that reached it — a channel post with
+/// an attachment too large for one packet — now fails visibly and opens no
+/// Link. Before the removal it broadcast a `LinkRequest` and reported
+/// `Sending`. Proof of execution: the `Failed` receipt under the caller's
+/// `send_id`.
+#[cfg(test)]
+mod attachment_raw_link_path_removed {
+    use super::queue_rebuild_refuses_multi_file::minimal_state;
+    use super::*;
+    use crate::clock::Clock;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_path::PathEntry;
+    use min_transport::{Transport, TransportAddr, TransportEvent};
+    use std::sync::{Arc, Mutex};
+
+    struct CaptureTransport {
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+    impl Transport for CaptureTransport {
+        async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+            self.sent.lock().unwrap().push(bytes);
+            1
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, bytes: Vec<u8>) -> usize {
+            self.sent.lock().unwrap().push(bytes);
+            1
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_channel_attachment_fails_without_a_link() {
+        let me = PrivateIdentity::generate();
+        let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let target_pub = PrivateIdentity::generate().public();
+        let target = Destination::single_input(&target_pub, "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let mut state = minimal_state(my_lxmf.hash);
+        state.path_table.seed(
+            target,
+            PathEntry {
+                public_identity: target_pub,
+                hops: 0,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = CaptureTransport {
+            sent: Arc::clone(&sent),
+        };
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(64);
+        handle_command(
+            Clock::real(),
+            NodeCommand::SendLxmf {
+                send_id: "att-1".to_string(),
+                recipient_hash: target,
+                title: Vec::new(),
+                content: b"post".to_vec(),
+                ttl_secs: None,
+                reply_quote: None,
+                image: Some(("webp".to_string(), vec![0x5A; 4096])),
+                files: Vec::new(),
+                channel_id_hex: Some("00".repeat(16)),
+                rel_from_hex: None,
+            },
+            &me,
+            &my_lxmf,
+            &transport,
+            &Some(EventSink::test(tx)),
+            &PathfinderConfig::default(),
+            &mut state,
+        )
+        .await;
+        let mut receipts = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let NodeEvent::SendReceipt { send_id, status } = ev {
+                receipts.push((send_id, status));
+            }
+        }
+        assert!(
+            matches!(
+                receipts.as_slice(),
+                [(id, SendStatus::Failed { .. })] if id == "att-1"
+            ),
+            "one visible refusal: {receipts:?}"
+        );
+        assert!(
+            sent.lock().unwrap().is_empty(),
+            "no LinkRequest for the attachment"
+        );
+    }
 }

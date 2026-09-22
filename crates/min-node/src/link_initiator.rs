@@ -42,7 +42,7 @@ pub struct PendingLink {
 pub struct BuiltLinkRequest {
     /// Wire-`LinkRequest` (caller шлёт `.to_bytes()` транспортом).
     pub lr: LinkRequest,
-    /// Pending-стейт (caller кладёт в `pending_links` по
+    /// Pending-стейт (caller кладёт в свою pending-карту по
     /// `expected_link_id`).
     pub pending: PendingLink,
 }

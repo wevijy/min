@@ -868,43 +868,10 @@ pub(super) async fn on_path_retry<T: Transport>(
         );
     }
 
-    // R4b-integ: state.pending_links TTL — LP не пришёл за
-    // `lp_wait` → honest Failed (НЕ висим вечно;
-    // урок G1/G2 live_links). PKT-F16: окно своё у
-    // каждой записи, по расстоянию до адресата.
     let now = tokio::time::Instant::now();
-    let expired: Vec<[u8; min_packet::LINK_ID_LEN]> = state
-        .pending_links
-        .iter()
-        .filter(|(_, pl)| now.duration_since(pl.created_at) > pl.lp_wait)
-        .map(|(k, _)| *k)
-        .collect();
-    for link_id in expired {
-        if let Some(pl) = state.pending_links.remove(&link_id) {
-            if let Some(sink) = events_tx.as_ref() {
-                sink.note_link_proof_timeout();
-            }
-            info!(
-                send_id = %pl.send_id,
-                link_id = %hex::encode(link_id),
-                waited_s = pl.lp_wait.as_secs(),
-                "R4b-integ: LinkProof timeout → отправка не удалась"
-            );
-            // PKT-F9: строку очереди этот исход НЕ хоронит.
-            fail_upload_attempt(
-                &state.store,
-                events_tx,
-                pl.outbox_id,
-                pl.send_id,
-                "Resource-Link handshake timeout",
-                "Resource-Link handshake timeout (no LinkProof)",
-            );
-        }
-    }
     // `PROP-DELIVERY-FANOUT-UNCAPPED`: добор придержанного потолком
-    // остатка. Стоит СРАЗУ за подметанием просроченных Link'ов —
-    // это и есть второе место, где слот освобождается (первое —
-    // proof получателя, снимающий строку очереди).
+    // остатка. Слот освобождают proof получателя (строка очереди снята)
+    // и провал плеча доставки (запись ушла из `client_legs`).
     //
     // Двигатель обязан быть свой: без него остаток ждал бы следующего
     // announce адресата, и потолок оказался бы не лечением, а

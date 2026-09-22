@@ -171,42 +171,6 @@ enum PathPhase {
     Grace { retry_at: tokio::time::Instant },
 }
 
-/// R4b-integ: исходящий direct-Link инициирован под крупное вложение,
-/// ждём `LinkProof` с нашим `expected_link_id`. По LP →
-/// `complete_initiated_link` → `start_send` Resource. TTL
-/// [`RESOURCE_LINK_TTL_BASE`] и дальше по хопам: LP не пришёл → honest
-/// `Failed` (НЕ висим).
-struct PendingResourceLink {
-    pending: crate::link_initiator::PendingLink,
-    /// Raw signed-LXMF (`build_with_attachments`) — тело Resource.
-    lxmf_wire: Vec<u8>,
-    send_id: String,
-    outbox_id: i64,
-    created_at: tokio::time::Instant,
-    /// `PKT-F16`: сколько ждём LP именно этому адресату —
-    /// [`crate::link_budget::link_proof_wait`] от его расстояния в хопах.
-    /// Поле, а не константа: у соседа и у пира через десять ретрансляторов
-    /// бюджеты разные, а карта одна.
-    lp_wait: Duration,
-    /// `PKT-F10b`: назваться по `LINKIDENTIFY`, как только Link поднимется.
-    /// Ставится ТОЛЬКО для заливки на propagation-ноду при
-    /// `propagation.upload_auth = "identify"` — то есть когда мы сознательно
-    /// меняем анонимность на право не платить PoW. На доставке вложений
-    /// получателю флаг всегда `false`: там имя ничего не покупает, а
-    /// метаданные стоили бы столько же.
-    identify_on_up: bool,
-    /// `PKT-F10b-UPLOAD-REJECT-SILENT`: Link идёт к **propagation-ноде**, а не
-    /// к самому адресату.
-    ///
-    /// Различитель обязателен: та же карта `pending_links` обслуживает и прямую
-    /// 1-1 отправку крупного вложения (`handle_send_lxmf`, `resume_pending_send`),
-    /// а гейта по `target_kind` на стороне инициатора не существует — initiator-
-    /// сессия всегда заводится как `Delivery` (см. арм `LinkProof`). Без флага
-    /// пир, приславший на delivery-Link пакет с нашим reject-контекстом, хоронил
-    /// бы доставленное вложение и показывал пользователю чужой отказ ноды.
-    to_propagation_node: bool,
-}
-
 /// `PKT-F10d` **G1**: Link к propagation-ноде, поднятый КЛИЕНТОМ ради
 /// «забери мою почту».
 ///
@@ -262,18 +226,16 @@ struct SyncLinkState {
     identify_retried: bool,
 }
 
-/// R4b-integ: **пол** окна ожидания `LinkProof` для инициированного Resource-
-/// Link. Урок G1/G2 live_links — без GC `pending_links` копился бы
-/// при недостижимом пире. Config-вынос = YAGNI (advisor).
+/// R4b-integ: **пол** окна ожидания `LinkProof` для инициированного Link'а.
+/// Урок G1/G2 live_links — без GC ожидающие записи копились бы при
+/// недостижимом пире. Config-вынос = YAGNI (advisor).
 ///
 /// `PKT-F16`: это больше не весь бюджет, а его нижняя граница. Фактическое
 /// окно считает [`crate::link_budget::link_proof_wait`] по расстоянию до
-/// адресата и кладёт в `PendingResourceLink::lp_wait`.
+/// адресата.
 const RESOURCE_LINK_TTL_BASE: Duration = Duration::from_secs(10);
 
-/// A-S4c2: исходящий direct-Link инициирован под PQXDH→MLS handshake
-/// (отдельная map от `pending_links`, потому что post-LP-action разный —
-/// Resource start_send vs RatchetRegistry::on_link_established_as_initiator).
+/// A-S4c2: исходящий direct-Link инициирован под PQXDH→MLS handshake.
 struct PendingRatchetLink {
     pending: crate::link_initiator::PendingLink,
     peer_dest_hash: [u8; ADDRESS_LEN],
@@ -296,7 +258,8 @@ struct PendingRatchetLink {
     /// SIM-FIND-6: сколько backoff-ретрансмитов уже сделано (см.
     /// [`lr_retransmit_due`]). Announce-ре-send (SIM-FIND-9) НЕ инкрементит.
     attempts: u32,
-    /// `PKT-F16`: см. [`PendingResourceLink::lp_wait`].
+    /// `PKT-F16`: сколько ждём LP именно этому адресату —
+    /// [`crate::link_budget::link_proof_wait`] от его расстояния в хопах.
     lp_wait: Duration,
 }
 
@@ -3459,10 +3422,10 @@ async fn relay_packet<T: Transport>(
 ///
 /// [`min_packet::link::compute_link_id`] — чистый SHA-256 по полям
 /// broadcast'нутого `LinkRequest`, поэтому `link_id` вычисляет любой, кто LR
-/// слышал. Пять `remove`-сайтов арма [`IncomingPacket::LinkProof`] снимали
+/// слышал. `remove`-сайты арма [`IncomingPacket::LinkProof`] снимали
 /// запись ДО проверки подписи, а ветка `None` её не возвращала ⇒ один пакет с
 /// мусорной подписью сжигал чужой handshake и печатал пользователю ошибку от
-/// имени пира. Гейт стоит ПЕРЕД всеми пятью и повторяет их порядок — иначе
+/// имени пира. Гейт стоит ПЕРЕД всеми и повторяет их порядок — иначе
 /// ответ был бы про другую карту, чем та, из которой арм снимет запись.
 ///
 /// `true` — записи нет ни в одной карте (пусть арм отработает штатный «LP без
@@ -3472,7 +3435,6 @@ async fn relay_packet<T: Transport>(
 fn lp_matches_pending_handshake(
     lp: &min_packet::link::LinkProof,
     pending_ratchet_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
-    pending_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
     bundle_pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     pending_pq_links: &HashMap<[u8; min_packet::LINK_ID_LEN], crate::link_pq::PendingPqLink>,
 ) -> bool {
@@ -3484,9 +3446,6 @@ fn lp_matches_pending_handshake(
     }
     if let Some(prl) = pending_ratchet_links.get(&lp.link_id) {
         return verifies(&prl.pending);
-    }
-    if let Some(pl) = pending_links.get(&lp.link_id) {
-        return verifies(&pl.pending);
     }
     if let Some(pull) = bundle_pulls.get(&lp.link_id) {
         return match &pull.phase {
@@ -3513,7 +3472,6 @@ struct NodeLoopState {
     link_registry: LinkRegistry,
     ratchet_registry: RatchetRegistry,
     resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
-    pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
     sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
     pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     pq_link_state: crate::pq_link::PqLinkState,
@@ -3908,7 +3866,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     let pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve> = HashMap::new();
     // R4b-integ: исходящие Resource-Link'и в ожидании LinkProof + живые
     // per-Link Resource-контексты (initiator и responder, keyed by link_id).
-    let pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink> = HashMap::new();
     // `PROP-DELIVERY-FANOUT-UNCAPPED`: адресаты, у которых потолок придержал
     // остаток очереди. Двигатель добора — `path_retry_tick`, а не следующий
     // announce получателя: у announce'а продовый период 240 с
@@ -4197,7 +4154,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         link_registry,
         ratchet_registry,
         resource_links,
-        pending_links,
         sync_links,
         pending_ratchet_links,
         pq_link_state,
@@ -5285,9 +5241,8 @@ async fn initiate_ratchet_link<T: Transport>(
 
 /// ANNOUNCE-A3b: поднять классический Link под подтяжку PQ-бандла пира.
 ///
-/// Отдельная карта от `pending_ratchet_links`/`pending_links` по той же
-/// причине, что и они друг от друга: пост-LP действие иное — не handshake и не
-/// отправка Resource'а, а запрос и ожидание ответа.
+/// Отдельная карта от `pending_ratchet_links`: пост-LP действие иное — не
+/// handshake, а запрос и ожидание ответа.
 ///
 /// Классический Link здесь достаточен и курицы-с-яйцом не создаёт: он держится
 /// на X25519+Ed25519, ML-DSA на этом пути не нужен.
@@ -7876,8 +7831,8 @@ async fn try_pq_offline_propagation<T: Transport>(
     }
 
     // Upload-плечо (mirror P2-A.1): outbox-payload = live PQ-конверт, promote
-    // in_flight, direct-Link к node_dest; LP-handler (`pending_links`) шлёт
-    // Resource ADV. TTL RESOURCE_LINK_TTL: нет LP → honest Failed (GC-tick),
+    // in_flight, direct-Link к node_dest; плечо `client_legs` шлёт Resource ADV
+    // после апгрейда. TTL RESOURCE_LINK_TTL: нет LP → honest Failed (GC-tick),
     // НЕ classic-opportunistic leak.
     if let Err(e) = store.outbox_update_payload(
         item.outbox_id,
@@ -7982,7 +7937,6 @@ async fn resume_pending_send<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let store = &mut state.store;
-    let pending_links = &mut state.pending_links;
     let timestamp = clock.unix_secs_f64();
 
     let has_attach = waiter.image.is_some() || !waiter.files.is_empty();
@@ -8018,110 +7972,6 @@ async fn resume_pending_send<T: Transport>(
 
     let (wire, packet_hash) = match built {
         Ok(t) => t,
-        // R4b-integ-MISS: крупное вложение — переключаемся на Link-initiator
-        // (mirror HIT large-attach в node.rs:974-1061).
-        Err(_) if has_attach => {
-            let lxmf_wire = min_lxmf::build_with_attachments(
-                me,
-                dest_hash,
-                timestamp,
-                &waiter.content,
-                waiter.ttl_secs,
-                waiter.reply_quote.as_deref(),
-                waiter
-                    .image
-                    .as_ref()
-                    .map(|(t, b)| (t.as_str(), b.as_slice())),
-                &waiter.files,
-            );
-            if lxmf_wire.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
-                warn!(
-                    len = lxmf_wire.len(),
-                    "attachment exceeds Resource MAX_EFFICIENT_SIZE (MISS resume)"
-                );
-                let _ = store.outbox_mark_dead(
-                    waiter.outbox_id,
-                    "attachment exceeds Resource MAX_EFFICIENT_SIZE",
-                );
-                emit(
-                    events_tx,
-                    NodeEvent::SendReceipt {
-                        send_id: waiter.send_id,
-                        status: SendStatus::Failed {
-                            reason: "attachment exceeds Resource \
-                                 MAX_EFFICIENT_SIZE (1 MiB-1)"
-                                .to_string(),
-                        },
-                    },
-                );
-                return;
-            }
-            // Обновляем outbox payload финальным wire (был пустой при MISS-инсёрте).
-            if let Err(e) = store.outbox_update_payload(
-                waiter.outbox_id,
-                &lxmf_wire,
-                min_store::outbox::PayloadKind::RawLxmf,
-            ) {
-                warn!(error = %e, outbox_id = waiter.outbox_id,
-                    "outbox_update_payload (resume large-attach) failed");
-            }
-            // MSGR-READ: тот же timestamp, что в build_with_attachments выше.
-            if let Err(e) = store.outbox_set_lxmf_timestamp(waiter.outbox_id, timestamp) {
-                warn!(error = %e, outbox_id = waiter.outbox_id,
-                    "set_lxmf_timestamp (resume large-attach) failed");
-            }
-            // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
-            emit(
-                events_tx,
-                NodeEvent::OutboxLxmfTimestampSet {
-                    send_id: waiter.send_id.clone(),
-                    ts_f64: timestamp,
-                },
-            );
-            if let Err(e) = store.outbox_promote_to_in_flight(waiter.outbox_id) {
-                warn!(error = %e, outbox_id = waiter.outbox_id,
-                    "promote_to_in_flight failed (resume large-attach)");
-            }
-            let built_lr = crate::link_initiator::build_direct_link_request(
-                dest_hash,
-                recipient_pub.to_bytes(),
-            );
-            let expected_link_id = built_lr.pending.expected_link_id;
-            transport.broadcast(built_lr.lr.to_bytes()).await;
-            pending_links.insert(
-                expected_link_id,
-                PendingResourceLink {
-                    pending: built_lr.pending,
-                    lxmf_wire,
-                    send_id: waiter.send_id.clone(),
-                    outbox_id: waiter.outbox_id,
-                    created_at: tokio::time::Instant::now(),
-                    // `PKT-F16`: путь только что резолвился path-request'ом —
-                    // значит визитка адресата уже легла на диск вместе с `hops`.
-                    lp_wait: crate::link_budget::link_proof_wait(
-                        RESOURCE_LINK_TTL_BASE,
-                        crate::link_budget::hops_to(&dest_hash, None, Some(store)),
-                    ),
-                    identify_on_up: false,
-                    to_propagation_node: false,
-                },
-            );
-            info!(
-                send_id = %waiter.send_id,
-                dest = %hex::encode(dest_hash),
-                link_id = %hex::encode(expected_link_id),
-                attempts = attempt + 1,
-                "R4b-integ-MISS: pathfinder resolved → large attach → direct-Link initiated"
-            );
-            emit(
-                events_tx,
-                NodeEvent::SendReceipt {
-                    send_id: waiter.send_id,
-                    status: SendStatus::Sending,
-                },
-            );
-            return;
-        }
         Err(e) => {
             warn!(error = %e, outbox_id = waiter.outbox_id, has_attach,
                 "build_lxmf_datapacket failed on resume");
