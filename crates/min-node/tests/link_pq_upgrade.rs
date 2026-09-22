@@ -4273,3 +4273,91 @@ async fn s3_d_a_classical_bundle_is_dropped_by_the_responder() {
     bob.shutdown().await;
     common::discard_scene_dirs(&[a.db.clone(), b.db.clone()]);
 }
+
+/// R's config for the TASK-149 scenes: a propagation node with no peers, so
+/// §6.4 item 6's PeerTable case never applies.
+fn no_peer_config() -> Config {
+    let mut config = Config::default();
+    config.propagation.enabled = true;
+    config
+}
+
+/// I upgrades to `r` over an unclaimed chat leg; returns once R reports it.
+async fn upgrade_unclaimed(r: &mut Node, frames: &mut Frames, p: &Client) {
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(r, frames, dest, addr(0x21)).await;
+    let key = bound_key(r);
+    link.i_upgrade(r, frames, &p.me, &p.delivery, false, key)
+        .await
+        .expect("the upgrade finishes");
+    let (_, who) = r.upgraded().await;
+    assert_eq!(who, p.delivery.hash, "R proved I's delivery address");
+    r.barrier().await;
+}
+
+/// TASK-149 `CHAT-UPGRADE-REPULLS-THE-BUNDLE`: R knows I only by its card's
+/// core. M3 proves I's hybrid identity, and R keeps it, so A4's identity
+/// check finds I proved and pulls no bundle. Pre-registration: on the base
+/// tree the row stays core-only (red); after the fix it carries what M3
+/// proved, with the card's path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t149_card_known_peer_is_kept_as_m3_proved_it() {
+    let p = Client::new();
+    let db = common::tmp_db("r");
+    let store = Store::open(&db, None).expect("a store of its own file");
+    store
+        .known_dest_upsert(&core_only_row(p.delivery.hash, &p.me, 2))
+        .unwrap();
+    let mut r = Node::start_with_store(
+        "r",
+        PrivateIdentity::generate(),
+        no_peer_config(),
+        true,
+        store,
+    );
+    let mut frames = Frames::of(&mut r);
+    upgrade_unclaimed(&mut r, &mut frames, &p).await;
+    assert_eq!(r.snapshot().link_pq_upgrade_ok, 1, "proof of execution");
+    r.shutdown().await;
+
+    let store = Store::open(&db, None).expect("the same file");
+    let row = store
+        .known_dest_get(p.delivery.hash)
+        .unwrap()
+        .expect("I's row");
+    assert_eq!(
+        row.identity_pub,
+        p.me.public_hybrid_bytes(),
+        "the row carries what M3 proved"
+    );
+    assert_eq!(row.next_hop, Some(N21_NEXT_HOP), "the card's path is kept");
+    assert_eq!(row.hops, 2);
+    common::discard_scene_dirs(&[db]);
+}
+
+/// TASK-149 control: a stranger with no card gets no row from its upgrade —
+/// the fix keeps only what a pull would have bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t149_control_stranger_without_a_card_gets_no_row() {
+    let p = Client::new();
+    let db = common::tmp_db("r");
+    let store = Store::open(&db, None).expect("a store of its own file");
+    let mut r = Node::start_with_store(
+        "r",
+        PrivateIdentity::generate(),
+        no_peer_config(),
+        true,
+        store,
+    );
+    let mut frames = Frames::of(&mut r);
+    upgrade_unclaimed(&mut r, &mut frames, &p).await;
+    assert_eq!(r.snapshot().link_pq_upgrade_ok, 1, "proof of execution");
+    r.shutdown().await;
+
+    let store = Store::open(&db, None).expect("the same file");
+    assert!(
+        store.known_dest_get(p.delivery.hash).unwrap().is_none(),
+        "a stranger's upgrade wrote a row"
+    );
+    common::discard_scene_dirs(&[db]);
+}

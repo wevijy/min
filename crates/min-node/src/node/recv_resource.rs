@@ -128,6 +128,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         clock,
         me,
         my_propagation_dest,
+        config.ratchet.pq_bundle_eager_prekey,
         transport,
         events_tx,
         state,
@@ -275,16 +276,14 @@ pub(super) async fn on_resource_data<T: Transport>(
                     // propagation address has no part B
                     // to give, whoever wants it.
                     let prekey_wanted = is_part_a
-                        && proved_a.as_ref().is_some_and(|id| serves_prekey(&peer, id))
-                        && (config.ratchet.pq_bundle_eager_prekey
-                            || state
-                                .store
-                                .prekey_wanted_is_set(
-                                    peer,
-                                    min_store::now_ms(),
-                                    PREKEY_WANTED_TTL_MS,
-                                )
-                                .unwrap_or(false));
+                        && proved_a.as_ref().is_some_and(|id| {
+                            prekey_wanted_after_part_a(
+                                &peer,
+                                id,
+                                config.ratchet.pq_bundle_eager_prekey,
+                                &state.store,
+                            )
+                        });
                     if is_part_a && !prekey_wanted {
                         // Подтяжка КОНЧЕНА: часть А
                         // — всё, что нам было

@@ -141,12 +141,20 @@ fn run_mode(serialize: bool) -> ModeResult {
 /// became the lost one (`61095 Loss`, re-advertised at `63034`). A lost and
 /// re-advertised ADV is one transfer, and which packet the medium drops moves
 /// with every packet added ahead of it.
+///
+/// **Pulls 1 → 0 (TASK-149):** M3 of the chat upgrade proves node 0 to node
+/// 1, which now keeps that identity, so node 1 no longer pulls node 0's
+/// bundle on a Link of its own. The header's finding only gets stronger: on
+/// first contact there is no bundle reply left to collide with. The count of
+/// arrived ADVs 0→1 stayed seven (measured); why the missing bundle reply did
+/// not lower it — the medium's shifted loss sequence, as above — is
+/// `UNCONFIRMED`.
 #[test]
 fn scene_reproduces_first_contact_traffic() {
     let r = run_mode(false);
     assert_eq!(
-        r.bundle_pulls, 1,
-        "ожидалась ровно одна подтяжка PQ-бандла (узел 1 → узел 0), а сцена дала {}",
+        r.bundle_pulls, 0,
+        "TASK-149: M3 proves node 0 to node 1, so no bundle pull is expected; the scene gave {}",
         r.bundle_pulls
     );
     assert_eq!(

@@ -5326,6 +5326,23 @@ async fn initiate_bundle_pull<T: Transport>(
     );
 }
 
+/// Whether part B of `peer` is pulled once its part A is proved: the peer
+/// serves one, and we mean to write to it (a fresh intent) or the A/B lever
+/// `pq_bundle_eager_prekey` is on. One rule for both places part A is proved,
+/// a bundle pull and M3 of a Link upgrade (TASK-149).
+fn prekey_wanted_after_part_a(
+    peer: &[u8; ADDRESS_LEN],
+    proved: &PublicIdentity,
+    eager: bool,
+    store: &min_store::Store,
+) -> bool {
+    serves_prekey(peer, proved)
+        && (eager
+            || store
+                .prekey_wanted_is_set(*peer, min_store::now_ms(), PREKEY_WANTED_TTL_MS)
+                .unwrap_or(false))
+}
+
 /// `BUNDLE-B-LAZY-PULL`: мы собираемся писать этому пиру — значит его офлайн
 /// пре-ключ понадобится. Отметить намерение и решить, нужен ли догон части Б.
 ///

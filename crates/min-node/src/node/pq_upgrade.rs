@@ -850,6 +850,7 @@ pub(super) async fn on_resource_outcome<T: Transport>(
     clock: Clock,
     me: &Arc<PrivateIdentity>,
     my_propagation_dest: &Option<Destination>,
+    eager_prekey: bool,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -902,7 +903,16 @@ pub(super) async fn on_resource_outcome<T: Transport>(
             on_m2(link_id, message, clock, me, transport, events_tx, state).await;
         }
         (Some(link_state::LinkRole::Responder), UpgradeStage::AwaitFin) => {
-            on_m3(link_id, message, clock, transport, events_tx, state).await;
+            on_m3(
+                link_id,
+                message,
+                clock,
+                eager_prekey,
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
         }
         _ => note(events_tx, LinkPqCounter::QuarantineDrop),
     }
@@ -1130,6 +1140,7 @@ async fn on_m3<T: Transport>(
     link_id: [u8; 16],
     m3: Vec<u8>,
     clock: Clock,
+    eager_prekey: bool,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -1178,7 +1189,16 @@ async fn on_m3<T: Transport>(
                 "LINK-PQ-UPGRADE: Link upgraded (R)"
             );
             emit(events_tx, NodeEvent::LinkPqUpgraded { link_id, peer });
-            if claim_addr == Some(peer) && state.peer_table.contains(&peer) {
+            // TASK-149: a peer known only by its card's core is kept too. Its
+            // A4 check would otherwise pull the part A that M3 just proved.
+            // A stranger with no card gets no row: that is §6.4 item 6's
+            // PeerTable case alone.
+            let claimed_prop_peer = claim_addr == Some(peer) && state.peer_table.contains(&peer);
+            let known_unproved = matches!(
+                crate::pq_bundle_session::pq_readiness(&peer, &state.path_table, &state.store),
+                crate::pq_bundle_session::PqReadiness::NeedsBundle(_)
+            );
+            if claimed_prop_peer || known_unproved {
                 if let Err(e) = crate::pq_bundle_session::bind_proved_identity(
                     peer,
                     &identity,
@@ -1187,6 +1207,24 @@ async fn on_m3<T: Transport>(
                     clock.unix_ms_i64(),
                 ) {
                     warn!(error = %e, "LINK-PQ-UPGRADE: the peer's identity not kept");
+                } else if known_unproved
+                    && state.store.known_dest_prekey(peer).ok().flatten().is_none()
+                    && prekey_wanted_after_part_a(&peer, &identity, eager_prekey, &state.store)
+                {
+                    // Part B used to ride the part-A pull this bind replaces;
+                    // without it a responder that means to write back would
+                    // have no offline prekey until its own send tops it up.
+                    let noted = note_prekey_intent(&state.store, peer, PullIntent::ToVerify);
+                    initiate_bundle_pull(
+                        peer,
+                        identity.clone(),
+                        PqBundleWant::Prekey,
+                        noted,
+                        transport,
+                        &mut state.bundle_pulls,
+                        events_tx,
+                    )
+                    .await;
                 }
             }
             // §16.6 D6: a restore marker waited for this upgrade. The marker
