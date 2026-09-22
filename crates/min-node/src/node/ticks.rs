@@ -792,6 +792,7 @@ pub(super) async fn on_path_retry<T: Transport>(
     config: &Config,
     our_transport_id: [u8; ADDRESS_LEN],
     me: &Arc<PrivateIdentity>,
+    my_lxmf_dest: &Destination,
     transport: &T,
     events_tx: &Option<EventSink>,
     pathfinder_cfg: &PathfinderConfig,
@@ -896,29 +897,6 @@ pub(super) async fn on_path_retry<T: Transport>(
             );
         }
     }
-    // P2-A.2: state.pending_delivery_links TTL — получатель не
-    // прислал LP за `lp_wait` → дропаем Link. Конверт
-    // ОСТАЁТСЯ в propagation-state.store (ретрай на след. announce);
-    // нет outbox — нет Failed-эмита (мы relay, не sender).
-    let expired_dl: Vec<[u8; min_packet::LINK_ID_LEN]> = state
-        .pending_delivery_links
-        .iter()
-        .filter(|(_, dl)| now.duration_since(dl.created_at) > dl.lp_wait)
-        .map(|(k, _)| *k)
-        .collect();
-    for link_id in expired_dl {
-        if let Some(dl) = state.pending_delivery_links.remove(&link_id) {
-            if let Some(sink) = events_tx.as_ref() {
-                sink.note_link_proof_timeout();
-            }
-            info!(
-                tid = %hex::encode(&dl.transient_id),
-                link_id = %hex::encode(link_id),
-                waited_s = dl.lp_wait.as_secs(),
-                "P2-A.2: delivery LinkProof timeout → drop Link (envelope retained)"
-            );
-        }
-    }
     // `PROP-DELIVERY-FANOUT-UNCAPPED`: добор придержанного потолком
     // остатка. Стоит СРАЗУ за подметанием просроченных Link'ов —
     // это и есть второе место, где слот освобождается (первое —
@@ -931,34 +909,38 @@ pub(super) async fn on_path_retry<T: Transport>(
     if config.propagation.enabled && !state.delivery_backlog.is_empty() {
         let cap = config.propagation.max_concurrent_deliveries;
         let busy =
-            delivery_in_flight_transient_ids(&state.pending_delivery_links, &state.resource_links)
-                .len();
+            delivery_in_flight_transient_ids(&state.client_legs, &state.resource_links).len();
         if cap == 0 || busy < cap {
             let dests: Vec<[u8; ADDRESS_LEN]> = state.delivery_backlog.iter().copied().collect();
             for dest in dests {
                 // Путь к адресату мог протухнуть, пока очередь ждала:
                 // тогда конверту некуда ехать, а строка цела — вернётся
                 // на его следующем announce.
-                let Some(recipient_pub) = state
-                    .path_table
-                    .get(&dest)
-                    .map(|e| e.public_identity.clone())
-                else {
+                if state.path_table.get(&dest).is_none() {
                     // `DELIVERY-BACKLOG-ENTRY-NEVER-REMOVED`: строка
                     // уходит вместе с путём. Она не теряется — арм
                     // announce того же адресата вернёт её обратно;
                     // а без снятия множество росло бы на каждого, кто
                     // ушёл с непустой очередью, и не убывало никогда.
                     state.delivery_backlog.remove(&dest);
+                    state.delivery_retry.remove(&dest);
                     continue;
-                };
-                let in_flight = delivery_in_flight_transient_ids(
-                    &state.pending_delivery_links,
-                    &state.resource_links,
-                );
+                }
+                // §16.4 D4: a recipient whose last upgrade failed waits out
+                // its pause; the first look at a fresh failure starts it.
+                if state
+                    .delivery_retry
+                    .get_mut(&dest)
+                    .is_some_and(|retry| !retry.may_attempt(now))
+                {
+                    continue;
+                }
+                let in_flight =
+                    delivery_in_flight_transient_ids(&state.client_legs, &state.resource_links);
                 let more = deliver_propagation_queue(
                     dest,
-                    &recipient_pub,
+                    clock,
+                    my_lxmf_dest,
                     transport,
                     in_flight,
                     &config.propagation,

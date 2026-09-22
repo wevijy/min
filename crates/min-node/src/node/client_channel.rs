@@ -5,8 +5,9 @@
 //!
 //! - [`open`] — raise the Link on the client leg (`PqLeg::Client`: to the
 //!   storage node's `lxmf.propagation`, from this node's `lxmf.delivery`,
-//!   without a claim) and hold the leg's action until the upgrade proves the
-//!   node;
+//!   without a claim; a PN's delivery rides `PqLeg::Delivery`, to the
+//!   recipient's `lxmf.delivery`, §16.4) and hold the leg's action until the
+//!   upgrade proves the responder;
 //! - [`on_upgraded`] — the deferred action of §5.3 item 1, run over the key
 //!   the switch installed and never before it;
 //! - [`note_failure`] — fail-closed: the attempt ended without a session, so
@@ -20,8 +21,8 @@
 //! be a second, weaker claim about the same address.
 
 use super::*;
-use crate::client_channel::ClientLeg;
-use crate::link_pq::{LinkPqFailure, PqLeg};
+use crate::client_channel::{ClientLeg, DeliveryRetry};
+use crate::link_pq::LinkPqFailure;
 
 /// Starts of a deferred body's Resource, mirroring the upgrade's own retry: a
 /// start fails only on a resource-hash collision, which fresh randomness
@@ -48,11 +49,11 @@ pub(super) async fn open<T: Transport>(
     let name = leg.name();
     match super::pq_upgrade::open_pq_link(
         node_dest,
-        PqLeg::Client,
+        leg.pq_leg(),
         facts,
         clock,
         my_lxmf_dest,
-        // `PqLeg::Client` signs as this node's `lxmf.delivery` and makes no
+        // Both legs sign as this node's `lxmf.delivery` and make no
         // claim, so this node's `lxmf.propagation` — the peer leg's half —
         // is deliberately not threaded here: nothing on a client leg could
         // read it, and a caller that has none (the announce arm) should not
@@ -124,6 +125,16 @@ pub(super) async fn on_upgraded<T: Transport>(
             )
             .await
         }
+        ClientLeg::Deliver {
+            envelope,
+            transient_id,
+            dest_hash,
+        } => {
+            // §16.4 D4: the recipient took an upgrade, so whatever paused it
+            // is over.
+            state.delivery_retry.remove(&dest_hash);
+            send_delivery(link_id, envelope, transient_id, dest_hash, transport, state).await
+        }
     }
 }
 
@@ -180,6 +191,30 @@ pub(super) fn note_failure(
                 "PQ-канал до ноды не поднялся",
             );
         }
+        ClientLeg::Deliver {
+            transient_id,
+            dest_hash,
+            ..
+        } => {
+            warn!(
+                link_id = %hex::encode(link_id),
+                ?reason,
+                dest = %hex::encode(dest_hash),
+                tid = %hex::encode(&transient_id),
+                "LINK-PQ-DELIVERY-LEGS: delivery leg closed without a post-quantum session (envelope retained)"
+            );
+            // §16.4 D4: without a pause the backlog tick would raise a new
+            // attempt as soon as this one freed its slot. The recipient goes
+            // on the backlog so the tick comes back to it once the pause has
+            // run out; a queue short enough to have left the backlog would
+            // otherwise wait for the next announce.
+            state
+                .delivery_retry
+                .entry(dest_hash)
+                .and_modify(DeliveryRetry::fail)
+                .or_insert_with(DeliveryRetry::after_first_failure);
+            state.delivery_backlog.insert(dest_hash);
+        }
     }
 }
 
@@ -232,6 +267,65 @@ async fn start_sync<T: Transport>(
                 },
             },
         );
+    }
+}
+
+/// `P2-A.2` after the upgrade: the stored envelope goes to the recipient as
+/// a Resource, and the row is deleted on its proof (delete-on-proof). The
+/// context is the one the switch installed, as in [`send_upload`].
+async fn send_delivery<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    envelope: Vec<u8>,
+    transient_id: Vec<u8>,
+    dest_hash: [u8; ADDRESS_LEN],
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let (Some(role), Some(key)) = (
+        state.link_registry.get(&link_id).map(|s| s.role),
+        state.link_registry.derived_key(&link_id),
+    ) else {
+        warn!(
+            tid = %hex::encode(&transient_id),
+            "LINK-PQ-DELIVERY-LEGS: Link gone after upgrade — envelope retained"
+        );
+        return;
+    };
+    let rctx = state
+        .resource_links
+        .entry(link_id)
+        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+    rctx.set_rtt(state.link_registry.rtt(&link_id));
+    let mut adv: Option<(u8, Vec<u8>)> = None;
+    for attempt in 0..CLIENT_SEND_ATTEMPTS {
+        match rctx.start_send_delivery(&envelope, &random4(), &random4(), transient_id.clone()) {
+            Ok(Some(a)) => {
+                adv = Some(a);
+                break;
+            }
+            // The upgrade's own transfers are finished by now; exhaustiveness.
+            Ok(None) => break,
+            Err(e) if attempt + 1 < CLIENT_SEND_ATTEMPTS => {
+                warn!(error = %e, attempt, "P2-A.2: delivery start_send collision, retry")
+            }
+            Err(e) => warn!(error = %e, "P2-A.2: delivery start_send failed"),
+        }
+    }
+    match adv {
+        Some((ctx, payload)) => {
+            let pkt = DataPacket::new_for_link(link_id, payload, ctx);
+            transport.broadcast(pkt.to_bytes()).await;
+            info!(
+                dest = %hex::encode(dest_hash),
+                tid = %hex::encode(&transient_id),
+                link_id = %hex::encode(link_id),
+                "P2-A.2: delivery Link upgraded → Resource ADV sent (delete-on-proof)"
+            );
+        }
+        None => warn!(
+            tid = %hex::encode(&transient_id),
+            "P2-A.2: delivery resource init failed — envelope retained"
+        ),
     }
 }
 

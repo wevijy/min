@@ -25,7 +25,6 @@ pub(super) async fn on_link_proof<T: Transport>(
         &lp,
         &state.pending_ratchet_links,
         &state.pending_links,
-        &state.pending_delivery_links,
         &state.bundle_pulls,
         &state.link_pq.pending,
     ) {
@@ -369,104 +368,6 @@ pub(super) async fn on_link_proof<T: Transport>(
                     "Link handshake rejected",
                 );
             }
-        }
-    } else if let Some(dl) = state.pending_delivery_links.remove(&lp.link_id) {
-        // P2-A.2: LP получателя на delivery-Link →
-        // заливаем хранимый конверт Resource'ом.
-        // Delete-on-proof: НЕ удаляем state.store-запись
-        // здесь; удалим только по Resource-proof
-        // (`delivered_delivery`). LP-fail / start_send-
-        // fail → конверт остаётся (ретрай на announce).
-        match crate::link_initiator::complete_initiated_link(&dl.pending, &lp) {
-            Some(dk) => {
-                let link_id = dl.pending.expected_link_id;
-                let now = clock.now();
-                let _ = state.link_registry.insert(link_state::LinkSession {
-                    link_id,
-                    derived_key: Zeroizing::new(dk),
-                    role: link_state::LinkRole::Initiator,
-                    target_kind: link_state::LinkTargetKind::Delivery,
-                    state: link_state::LinkState::Active,
-                    activated_at: now,
-                    last_inbound: now,
-                    last_keepalive_sent: None,
-                    verified_identity: None,
-                    rtt: None,
-                    responder_lp_wire: None,
-                    source: None,
-                    pq: Default::default(),
-                });
-                // `PKT-F6b`: delivery-Link ноды —
-                // ретрансмита LR нет, начало
-                // handshake'а = `created_at`.
-                note_and_send_link_rtt(
-                    transport,
-                    link_id,
-                    handshake_rtt_secs(dl.created_at),
-                    state,
-                )
-                .await;
-                emit(
-                    events_tx,
-                    NodeEvent::LinkEstablished {
-                        link_id,
-                        role: crate::events::LinkRole::Initiator,
-                    },
-                );
-                let mut rctx =
-                    ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-                // `PKT-F6b`: см. выше — RTT в передачу
-                // должен попасть в момент её создания,
-                // а не тиком позже.
-                rctx.set_rtt(state.link_registry.rtt(&link_id));
-                let mut adv: Option<(u8, Vec<u8>)> = None;
-                for attempt in 0..3 {
-                    match rctx.start_send_delivery(
-                        &dl.envelope,
-                        &random4(),
-                        &random4(),
-                        dl.transient_id.clone(),
-                    ) {
-                        Ok(Some(a)) => {
-                            adv = Some(a);
-                            break;
-                        }
-                        // Свежий rctx: `outgoing`
-                        // пуст, гейт serialize_outgoing
-                        // сюда не проваливается — ветка
-                        // для exhaustiveness.
-                        Ok(None) => break,
-                        Err(e) if attempt < 2 => warn!(
-                            error = %e, attempt,
-                            "P2-A.2: delivery start_send collision, retry"
-                        ),
-                        Err(e) => warn!(
-                            error = %e,
-                            "P2-A.2: delivery start_send failed"
-                        ),
-                    }
-                }
-                match adv {
-                    Some((ctx, payload)) => {
-                        state.resource_links.insert(link_id, rctx);
-                        let pkt = DataPacket::new_for_link(link_id, payload, ctx);
-                        transport.broadcast(pkt.to_bytes()).await;
-                        info!(
-                            dest = %hex::encode(dl.dest_hash),
-                            tid = %hex::encode(&dl.transient_id),
-                            link_id = %hex::encode(link_id),
-                            "P2-A.2: delivery Link up → Resource ADV sent (delete-on-proof)"
-                        );
-                    }
-                    None => warn!(
-                        tid = %hex::encode(&dl.transient_id),
-                        "P2-A.2: delivery resource init failed — envelope retained"
-                    ),
-                }
-            }
-            None => warn!(?from,
-                                        link_id = %hex::encode(lp.link_id),
-                                        "P2-A.2: delivery Link LP verify failed — envelope retained"),
         }
     } else if let Some(pull) = state.bundle_pulls.remove(&lp.link_id) {
         // ANNOUNCE-A3b: Link под подтяжку бандла

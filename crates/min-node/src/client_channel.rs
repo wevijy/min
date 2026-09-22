@@ -25,14 +25,17 @@
 //! key, and it costs no extra pull — M2 carries part A on first contact
 //! (§4.1).
 //!
-//! Sans-io: no transport, no clock, no store. The node half is
-//! `crate::node::client_channel`.
+//! Sans-io: no transport, no clock, no store; time comes in as an argument.
+//! The node half is `crate::node::client_channel`.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use min_identity::ADDRESS_LEN;
 use min_packet::LINK_ID_LEN;
+use tokio::time::Instant;
+
+use crate::link_pq::PqLeg;
 
 /// A client leg's deferred action: everything the leg needs and nothing the
 /// mechanism needs.
@@ -53,6 +56,14 @@ pub enum ClientLeg {
         send_id: String,
         outbox_id: i64,
     },
+    /// `P2-A.2` on the PN: one stored envelope to its recipient, over the
+    /// recipient's `lxmf.delivery` (§16.4). The stored row goes only on the
+    /// recipient's Resource proof; a failed attempt leaves it in the queue.
+    Deliver {
+        envelope: Vec<u8>,
+        transient_id: Vec<u8>,
+        dest_hash: [u8; ADDRESS_LEN],
+    },
 }
 
 impl ClientLeg {
@@ -61,6 +72,17 @@ impl ClientLeg {
         match self {
             Self::Sync { .. } => "sync",
             Self::Upload { .. } => "upload",
+            Self::Deliver { .. } => "deliver",
+        }
+    }
+
+    /// The upgrade this action rides on: the storage node's
+    /// `lxmf.propagation` for sync and upload, the recipient's
+    /// `lxmf.delivery` for a PN's delivery.
+    pub fn pq_leg(&self) -> PqLeg {
+        match self {
+            Self::Sync { .. } | Self::Upload { .. } => PqLeg::Client,
+            Self::Deliver { .. } => PqLeg::Delivery,
         }
     }
 }
@@ -109,6 +131,16 @@ impl ClientLegs {
             .any(|l| matches!(l, ClientLeg::Upload { outbox_id: id, .. } if *id == outbox_id))
     }
 
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: the envelopes whose delivery waits
+    /// for its Link — the first phase of a delivery, which the cap and the
+    /// dedup count together with the Resources already under way.
+    pub fn delivering(&self) -> impl Iterator<Item = &[u8]> {
+        self.legs.values().filter_map(|l| match l {
+            ClientLeg::Deliver { transient_id, .. } => Some(transient_id.as_slice()),
+            _ => None,
+        })
+    }
+
     /// The attempts that have a leg waiting. Read by the sweep that reaps
     /// legs whose Link died without naming a reason — the engine and the
     /// registry own that fact, this map only remembers a name.
@@ -123,6 +155,79 @@ impl ClientLegs {
 
     pub fn is_empty(&self) -> bool {
         self.legs.is_empty()
+    }
+}
+
+/// §16.4 D4: the first pause after a failed delivery upgrade. It is the
+/// window of the recipient's anonymous budget: a PN whose own burst spent
+/// that budget gets through once the window has slid.
+pub const DELIVERY_RETRY_FIRST: Duration = min_ratchet::link_upgrade::LINK_PQ_ANON_BUDGET_WINDOW;
+
+/// §16.4 D4: the longest pause. The recipient's announce resets the pause,
+/// and a node announces at least this often by default.
+pub const DELIVERY_RETRY_MAX: Duration =
+    Duration::from_secs(crate::config::DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS);
+
+/// §16.4 D4: how long a PN leaves a recipient alone after a delivery
+/// upgrade to it failed.
+///
+/// A refusal and a spent anonymous budget look the same from the PN. The
+/// budget is the recipient's (`LINK_PQ_ANON_BUDGET_PER_WINDOW` upgrades a
+/// window per neighbour), and a PN that opens one Link per envelope spends
+/// it by itself on a long queue, so the pause has to let that burst through
+/// once the window has slid. A flooder who
+/// keeps the budget spent is the other reading, and the doubling answers it:
+/// rounds of at most the delivery cap, about `log2` of the announce interval
+/// of them per announce, instead of a new round on every tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryRetry {
+    /// The pause the current or next wait lasts.
+    step: Duration,
+    phase: RetryPhase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryPhase {
+    /// A failure is recorded; the pause starts at the next question.
+    Armed,
+    /// No attempt starts before this moment.
+    Waiting(Instant),
+    /// The pause ran out; attempts started now are the next round.
+    Open,
+}
+
+impl DeliveryRetry {
+    /// The recipient's first failure since its announce or its last
+    /// successful upgrade.
+    pub fn after_first_failure() -> Self {
+        Self {
+            step: DELIVERY_RETRY_FIRST,
+            phase: RetryPhase::Armed,
+        }
+    }
+
+    /// Another failure. Only an attempt of a new round doubles the pause;
+    /// the rest of the round that already failed changes nothing.
+    pub fn fail(&mut self) {
+        if self.phase == RetryPhase::Open {
+            self.step = (self.step * 2).min(DELIVERY_RETRY_MAX);
+            self.phase = RetryPhase::Armed;
+        }
+    }
+
+    /// May a delivery attempt to the recipient start at `now`?
+    pub fn may_attempt(&mut self, now: Instant) -> bool {
+        match self.phase {
+            RetryPhase::Armed => {
+                self.phase = RetryPhase::Waiting(now + self.step);
+                false
+            }
+            RetryPhase::Waiting(until) if now < until => false,
+            RetryPhase::Waiting(_) | RetryPhase::Open => {
+                self.phase = RetryPhase::Open;
+                true
+            }
+        }
     }
 }
 
@@ -174,5 +279,54 @@ mod tests {
         legs.hold(link(2), sync());
         assert!(legs.is_syncing());
         assert_eq!(legs.len(), 2);
+    }
+
+    /// §16.4 D4: the pause starts when the tick first asks, not when the
+    /// failure is recorded, and it holds every attempt until it runs out.
+    #[test]
+    fn a_failed_recipient_waits_the_first_pause() {
+        let t0 = Instant::now();
+        let mut retry = DeliveryRetry::after_first_failure();
+        assert!(
+            !retry.may_attempt(t0),
+            "the first question starts the pause"
+        );
+        assert!(!retry.may_attempt(t0 + DELIVERY_RETRY_FIRST / 2));
+        assert!(retry.may_attempt(t0 + DELIVERY_RETRY_FIRST));
+    }
+
+    /// A round's failures count once: the attempts of one round fail about
+    /// together, and each one doubling the pause would turn one round into
+    /// `2^cap`. Only an attempt started after the pause ran out doubles it.
+    #[test]
+    fn the_pause_doubles_per_round_not_per_failure() {
+        let t0 = Instant::now();
+        let mut retry = DeliveryRetry::after_first_failure();
+        assert!(!retry.may_attempt(t0));
+        retry.fail();
+        retry.fail();
+        let t1 = t0 + DELIVERY_RETRY_FIRST;
+        assert!(
+            retry.may_attempt(t1),
+            "stragglers of round one did not stretch it"
+        );
+        retry.fail();
+        assert!(!retry.may_attempt(t1));
+        assert!(!retry.may_attempt(t1 + DELIVERY_RETRY_FIRST));
+        assert!(retry.may_attempt(t1 + 2 * DELIVERY_RETRY_FIRST));
+    }
+
+    /// The pause stops growing at the recipient's own announce interval: its
+    /// announce resets the pause anyway, so waiting longer buys nothing.
+    #[test]
+    fn the_pause_stops_at_the_announce_interval() {
+        let mut now = Instant::now();
+        let mut retry = DeliveryRetry::after_first_failure();
+        for _ in 0..16 {
+            assert!(!retry.may_attempt(now));
+            now += DELIVERY_RETRY_MAX;
+            assert!(retry.may_attempt(now), "no pause is longer than the cap");
+            retry.fail();
+        }
     }
 }

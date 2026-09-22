@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+use min_node::client_channel::DELIVERY_RETRY_FIRST;
 use min_node::config::Config;
 use min_node::events::PropagationSyncStatus;
 use min_node::link_pq::{LinkPqFailure, PqLeg};
@@ -3678,4 +3679,184 @@ async fn d3_the_leg_names_the_aspect_the_responder_address_is_checked_with() {
         "the client leg to a delivery address"
     );
     p.stop();
+}
+
+// ─────── LINK-PQ-DELIVERY-LEGS step 2: a PN delivers to its recipient ───────
+
+/// One envelope sealed to `bob`, as a sender would have left it on the PN.
+fn sealed_for(
+    alice: &PrivateIdentity,
+    bob: &PrivateIdentity,
+    bob_dest: [u8; ADDRESS_LEN],
+    n: u8,
+) -> (Vec<u8>, Vec<u8>) {
+    let raw = min_lxmf::build(alice, bob_dest, 1_700.0 + f64::from(n), &[n; 64]);
+    let (_dk, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+    let envelope = min_ratchet::offline_envelope::seal_offline_envelope(
+        &bob_dest,
+        &bob.public().encryption_pub_bytes(),
+        &ek,
+        &raw,
+    )
+    .expect("a sealed envelope");
+    (min_lxmf::transient_id(&raw).to_vec(), envelope)
+}
+
+/// A PN holding `stored` envelopes for Bob, and Bob, joined untouched. Bob
+/// announces once, at start (the default interval is 240 s), and that
+/// announce is what wakes the PN's delivery. `bob_upgrades = false` turns
+/// the upgrade off at Bob: he admits no `ANNOUNCE`.
+struct PnScene {
+    pn: Node,
+    bob: Node,
+    _tap: Tap,
+    bob_dest: [u8; ADDRESS_LEN],
+    pn_db: std::path::PathBuf,
+}
+
+impl PnScene {
+    fn start(stored: usize, bob_upgrades: bool) -> Self {
+        let bob_id = PrivateIdentity::generate();
+        let bob_dest = delivery_of(&bob_id);
+        let alice = PrivateIdentity::generate();
+        let pn_db = common::tmp_db("pn");
+        let store = Store::open(&pn_db, None).expect("a store of its own file");
+        for n in 0..stored {
+            let (tid, envelope) = sealed_for(&alice, &bob_id, bob_dest, u8::try_from(n).unwrap());
+            assert!(store
+                .propagation_store(&tid, &bob_dest, &envelope, min_store::now_ms(), None)
+                .unwrap());
+        }
+        let mut pn_config = Config::default();
+        pn_config.propagation.enabled = true;
+        let mut pn =
+            Node::start_with_store("pn", PrivateIdentity::generate(), pn_config, true, store);
+        let mut bob_config = Config::default();
+        if !bob_upgrades {
+            bob_config.link_pq.accepted_versions = Vec::new();
+        }
+        // Bob knows the sender, as he would after her announce: an LXMF
+        // signature from an unknown source is not delivered as a message.
+        let alice_row = bound_row(delivery_of(&alice), &alice);
+        let mut bob = Node::start("bob", bob_id, bob_config, false, move |store| {
+            store.known_dest_upsert(&alice_row).unwrap();
+        });
+        let tap = join_tapped(&mut pn, &mut bob, |_, _| Act::Pass);
+        Self {
+            pn,
+            bob,
+            _tap: tap,
+            bob_dest,
+            pn_db,
+        }
+    }
+
+    /// Stop both and read what the PN still holds for Bob.
+    async fn queue_left(mut self) -> usize {
+        self.bob.stop();
+        self.pn.shutdown().await;
+        let store = Store::open(&self.pn_db, None).expect("the same file");
+        let left = store
+            .propagation_list_for_dest(&self.bob_dest)
+            .expect("the PN's queue")
+            .len();
+        common::discard_scene_dirs(&[self.pn_db.clone()]);
+        left
+    }
+}
+
+/// The PN's own attempts that ended without a session, whatever the reason.
+fn pn_attempts_failed(m: &MetricsSnapshot) -> u64 {
+    m.link_pq_failed_announce_unacked
+        + m.link_pq_failed_timeout
+        + m.link_pq_failed_link_closed
+        + m.link_pq_failed_ack_mismatch
+}
+
+/// Step 2 control: the envelope reaches Bob, and the PN proved Bob's
+/// delivery address first — the classical delivery Link is gone, so a
+/// delivery without `LinkPqUpgraded` at the PN has no path left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn s2_the_pn_delivers_after_proving_the_recipient() {
+    let mut s = PnScene::start(1, true);
+    let (_, peer_at_pn) = s.pn.upgraded().await;
+    assert_eq!(
+        peer_at_pn, s.bob_dest,
+        "the PN proved Bob's delivery address"
+    );
+    s.pn.metrics_until("the PN's upgrade", WAIT, |m| m.link_pq_upgrade_ok == 1)
+        .await;
+    s.bob
+        .event("LxmfReceived", |ev| {
+            matches!(ev, NodeEvent::LxmfReceived { .. }).then_some(())
+        })
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(s.queue_left().await, 0, "delete-on-proof");
+}
+
+/// Step 2 refusal and §16.4 D4 in one scene. Bob takes no upgrade: every
+/// envelope stays on the PN and Bob receives none (fail-closed). The queue
+/// is longer than the delivery cap, so the backlog tick keeps coming back to
+/// Bob; D4 makes it wait first [`DELIVERY_RETRY_FIRST`], then twice that.
+///
+/// The instrument is the pause from a round's first failure (the one that
+/// starts the pause) to the next round's first upgrade start, read off the
+/// PN's counters. It is a lower bound by construction: the pause starts at
+/// the tick after that failure, and a start is counted only after LR, LP and
+/// M1. Without the pause the next round starts within a tick; without the
+/// doubling the second pause is as short as the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn s2_a_recipient_without_the_upgrade_gets_nothing_and_backs_off() {
+    const POLL: Duration = Duration::from_millis(20);
+    const SLACK: Duration = Duration::from_millis(100);
+    let cap = min_node::config::DEFAULT_MAX_CONCURRENT_DELIVERIES as u64;
+    let stored = cap as usize + 2;
+    let mut s = PnScene::start(stored, false);
+
+    // The first moment a counter passes a mark.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut first_failure = [None; 3];
+    let mut round_start = [None; 3];
+    while round_start[2].is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "three rounds within 120 s; failure marks {first_failure:?}, starts {round_start:?}"
+        );
+        let m = s.pn.snapshot();
+        let now = Instant::now();
+        for k in 0..3u64 {
+            let (fail, start) = (&mut first_failure[k as usize], &mut round_start[k as usize]);
+            if fail.is_none() && pn_attempts_failed(&m) > k * cap {
+                *fail = Some(now);
+            }
+            if start.is_none() && m.link_pq_upgrade_started > k * cap {
+                *start = Some(now);
+            }
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    let pause = |k: usize| round_start[k + 1].unwrap() - first_failure[k].unwrap();
+    assert!(
+        pause(0) + SLACK >= DELIVERY_RETRY_FIRST,
+        "the second round waited {:?}, the first pause is {DELIVERY_RETRY_FIRST:?}",
+        pause(0)
+    );
+    assert!(
+        pause(1) + SLACK >= 2 * DELIVERY_RETRY_FIRST,
+        "the third round waited {:?}, the pause doubles to {:?}",
+        pause(1),
+        2 * DELIVERY_RETRY_FIRST
+    );
+
+    let m = s.pn.snapshot();
+    assert_eq!(m.link_pq_upgrade_ok, 0);
+    let received = s
+        .bob
+        .drain_events()
+        .into_iter()
+        .filter(|ev| matches!(ev, NodeEvent::LxmfReceived { .. }))
+        .count();
+    assert_eq!(received, 0, "Bob received nothing");
+    assert_eq!(s.queue_left().await, stored, "every envelope kept");
 }

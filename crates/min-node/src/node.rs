@@ -207,26 +207,6 @@ struct PendingResourceLink {
     to_propagation_node: bool,
 }
 
-/// PQ-BODY-1 **P2-A.2**: propagation-нода инициировала direct-Link к получателю
-/// (его announce → он онлайн) для доставки хранимого офлайн-конверта через
-/// Resource. По `LinkProof` → `complete_initiated_link` → `start_send_delivery`.
-/// **Delete-on-proof:** запись из propagation-store удаляется ТОЛЬКО по
-/// Resource-proof получателя (не оптимистично при broadcast, как было раньше).
-/// Отдельная map от [`PendingResourceLink`]: та несёт sender-side `outbox_id`
-/// (семантика `outbox_mark_dead`/`Delivered`); здесь — `transient_id` store-
-/// записи, а на timeout/LP-fail конверт ОСТАЁТСЯ (ретрай на следующем announce).
-struct PendingDeliveryLink {
-    pending: crate::link_initiator::PendingLink,
-    /// Opaque офлайн-конверт (`0xC0…`) — тело Resource; нода прочитать НЕ может.
-    envelope: Vec<u8>,
-    /// Propagation-store `transient_id` — удаляем по proof получателя.
-    transient_id: Vec<u8>,
-    dest_hash: [u8; ADDRESS_LEN],
-    created_at: tokio::time::Instant,
-    /// `PKT-F16`: см. [`PendingResourceLink::lp_wait`].
-    lp_wait: Duration,
-}
-
 /// `PKT-F10d` **G1**: Link к propagation-ноде, поднятый КЛИЕНТОМ ради
 /// «забери мою почту».
 ///
@@ -3499,7 +3479,6 @@ fn lp_matches_pending_handshake(
     lp: &min_packet::link::LinkProof,
     pending_ratchet_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     pending_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
-    pending_delivery_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
     bundle_pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     pending_pq_links: &HashMap<[u8; min_packet::LINK_ID_LEN], crate::link_pq::PendingPqLink>,
 ) -> bool {
@@ -3514,9 +3493,6 @@ fn lp_matches_pending_handshake(
     }
     if let Some(pl) = pending_links.get(&lp.link_id) {
         return verifies(&pl.pending);
-    }
-    if let Some(dl) = pending_delivery_links.get(&lp.link_id) {
-        return verifies(&dl.pending);
     }
     if let Some(pull) = bundle_pulls.get(&lp.link_id) {
         return match &pull.phase {
@@ -3544,7 +3520,6 @@ struct NodeLoopState {
     ratchet_registry: RatchetRegistry,
     resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
     pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink>,
-    pending_delivery_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
     sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
     pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     pq_link_state: crate::pq_link::PqLinkState,
@@ -3575,6 +3550,10 @@ struct NodeLoopState {
     blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     blocked_since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     delivery_backlog: std::collections::HashSet<[u8; ADDRESS_LEN]>,
+    /// §16.4 D4: recipients whose delivery upgrade failed, and the pause the
+    /// backlog tick keeps before trying them again. The recipient's announce
+    /// and its next successful upgrade clear the entry.
+    delivery_retry: HashMap<[u8; ADDRESS_LEN], crate::client_channel::DeliveryRetry>,
     pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
     background_delivery: bool,
@@ -3936,10 +3915,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // R4b-integ: исходящие Resource-Link'и в ожидании LinkProof + живые
     // per-Link Resource-контексты (initiator и responder, keyed by link_id).
     let pending_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingResourceLink> = HashMap::new();
-    // P2-A.2: link_id → отложенная propagation-доставка (envelope+transient_id),
-    // ждём LP получателя. Отдельно от `pending_links` (delete-on-proof, не outbox).
-    let pending_delivery_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink> =
-        HashMap::new();
     // `PROP-DELIVERY-FANOUT-UNCAPPED`: адресаты, у которых потолок придержал
     // остаток очереди. Двигатель добора — `path_retry_tick`, а не следующий
     // announce получателя: у announce'а продовый период 240 с
@@ -4229,7 +4204,6 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         ratchet_registry,
         resource_links,
         pending_links,
-        pending_delivery_links,
         sync_links,
         pending_ratchet_links,
         pq_link_state,
@@ -4252,6 +4226,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         blocked_sends,
         blocked_since,
         delivery_backlog,
+        delivery_retry: HashMap::new(),
         pending_secure_establish,
         pending_secure_send,
         background_delivery,
@@ -4380,6 +4355,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 &config,
                 our_transport_id,
                 &me,
+                &my_lxmf_dest,
                 &transport,
                 &events_tx,
                 &pathfinder_cfg,
@@ -8170,19 +8146,19 @@ async fn resume_pending_send<T: Transport>(
 }
 
 /// `PROP-DELIVERY-FANOUT-UNCAPPED`: `transient_id` конвертов, которые нода
-/// ведёт прямо сейчас, — ОБЕ фазы: Link, ждущий `LinkProof`, и начатый по нему
-/// Resource.
+/// ведёт прямо сейчас, — ОБЕ фазы: Link, ждущий апгрейда (`ClientLeg::Deliver`,
+/// §16.4), и начатый по нему Resource.
 ///
 /// Обе, а не первая: хранимую строку сносит только proof получателя, поэтому
 /// конверт, уже едущий Resource'ом, всё ещё стоит в очереди — и по одной лишь
 /// первой фазе выглядел бы неначатым.
 fn delivery_in_flight_transient_ids(
-    pending_delivery_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingDeliveryLink>,
+    client_legs: &crate::client_channel::ClientLegs,
     resource_links: &HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
 ) -> std::collections::HashSet<Vec<u8>> {
-    pending_delivery_links
-        .values()
-        .map(|p| p.transient_id.clone())
+    client_legs
+        .delivering()
+        .map(<[u8]>::to_vec)
         .chain(
             resource_links
                 .values()
@@ -8199,12 +8175,12 @@ fn delivery_in_flight_transient_ids(
 /// (1) не проходило для PQ ver=3 конверта (ML-KEM CT 1568B > single-packet MDU)
 /// и (2) теряло сообщение при потере одного пакета (delete до подтверждения).
 /// Теперь для каждого конверта инициируем **direct-Link** к получателю (он
-/// онлайн — прислал Announce) и регистрируем [`PendingDeliveryLink`]; по его
-/// `LinkProof` (LP-handler) заливаем конверт через **Resource**
-/// (`start_send_delivery`), а хранимую запись удаляем **только по Resource-proof
-/// получателя** (delete-on-proof). Нода конверт прочитать НЕ может (opaque
-/// `0xC0`). Дедуп: пропускаем `transient_id`, уже находящиеся в полёте
-/// (`pending_delivery_links` или `resource_links`-delivery), чтобы повторный
+/// онлайн — прислал Announce); с `LINK-PQ-DELIVERY-LEGS` (§16.4) Link
+/// апгрейдится до того, как что-либо несёт, и конверт уходит **Resource**'ом
+/// на `Upgraded` (`client_channel`), а хранимая запись удаляется **только по
+/// Resource-proof получателя** (delete-on-proof). Нода конверт прочитать НЕ
+/// может (opaque `0xC0`). Дедуп: пропускаем `transient_id`, уже находящиеся в
+/// полёте (ждущие апгрейда или `resource_links`-delivery), чтобы повторный
 /// Announce не плодил дубль-Link'и.
 ///
 /// `PROP-DELIVERY-FANOUT-UNCAPPED`: за раз начинается не вся очередь, а
@@ -8213,9 +8189,11 @@ fn delivery_in_flight_transient_ids(
 /// признаку `delivery_backlog` и добирает остаток тиком, не дожидаясь
 /// следующего announce адресата. Отсюда и второй вызывающий, кроме
 /// announce-арма.
+#[allow(clippy::too_many_arguments)]
 async fn deliver_propagation_queue<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
-    recipient_pub: &min_identity::PublicIdentity,
+    clock: Clock,
+    my_lxmf_dest: &Destination,
     transport: &T,
     // Снимок обеих фаз, снятый ВЫЗЫВАЮЩИМ. Ссылку на `resource_links` сюда
     // передать нельзя: `ResourceLinkContext` не `Sync` (`Cell` внутри
@@ -8227,8 +8205,6 @@ async fn deliver_propagation_queue<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> bool {
-    let store = &mut state.store;
-    let pending_delivery_links = &mut state.pending_delivery_links;
     let cap = propagation_cfg.max_concurrent_deliveries;
     // `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: читаем не всю очередь, а
     // столько строк, сколько эта итерация вообще способна использовать:
@@ -8244,7 +8220,10 @@ async fn deliver_propagation_queue<T: Transport>(
     } else {
         in_flight.len().saturating_add(cap).saturating_add(1)
     };
-    let queued = match store.propagation_list_for_dest_limited(&dest_hash, fetch_limit) {
+    let queued = match state
+        .store
+        .propagation_list_for_dest_limited(&dest_hash, fetch_limit)
+    {
         Ok(q) if !q.is_empty() => q,
         Ok(_) => return false,
         Err(e) => {
@@ -8278,28 +8257,40 @@ async fn deliver_propagation_queue<T: Transport>(
             deferred += 1;
             continue;
         }
-        // Direct-Link к delivery-dest получателя (тот же инициатор, что
-        // upload-плечо P2-A.1, но цель — получатель, а не propagation-нода).
-        let built_lr =
-            crate::link_initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
-        let expected_link_id = built_lr.pending.expected_link_id;
-        transport.broadcast(built_lr.lr.to_bytes()).await;
-        pending_delivery_links.insert(
-            expected_link_id,
-            PendingDeliveryLink {
-                pending: built_lr.pending,
-                envelope: entry.payload.clone(),
-                transient_id: entry.transient_id.clone(),
-                dest_hash,
-                created_at: tokio::time::Instant::now(),
-                // `PKT-F16`: доставка идёт с ноды получателю — расстояние до
-                // него нода знает из его же announce, который её и разбудил.
-                lp_wait: crate::link_budget::link_proof_wait(
-                    RESOURCE_LINK_TTL_BASE,
-                    crate::link_budget::hops_to(&dest_hash, None, Some(store)),
-                ),
-            },
+        // `LINK-PQ-DELIVERY-LEGS` §16.4: the envelope rides a Link to the
+        // recipient's `lxmf.delivery` that is upgraded before it carries
+        // anything; the Resource starts on `Upgraded` (`client_channel`).
+        // The recipient's key is read before the Link, so a recipient whose
+        // address is not its key gets nothing, and nothing is sent.
+        let facts = pq_upgrade::responder_facts(
+            &dest_hash,
+            crate::link_pq::PqLeg::Delivery,
+            &state.path_table,
+            &state.store,
         );
+        let leg = crate::client_channel::ClientLeg::Deliver {
+            envelope: entry.payload.clone(),
+            transient_id: entry.transient_id.clone(),
+            dest_hash,
+        };
+        let link_id = match client_channel::open(
+            dest_hash,
+            leg,
+            facts,
+            clock,
+            my_lxmf_dest,
+            transport,
+            events_tx,
+            state,
+        )
+        .await
+        {
+            Ok(link_id) => link_id,
+            // Refused before any Link, and the next envelope to the same
+            // recipient would be refused for the same reason: stop, and let
+            // the recipient's next announce try again (§16.4 D4).
+            Err(_) => return false,
+        };
         in_flight.insert(entry.transient_id.clone());
         // `PROP-DELIVERY-FANOUT-UNCAPPED`: пик снимается ВНУТРИ цикла, а не
         // после него. Снаружи он совпал бы с пиком только пока в карте нет
@@ -8312,13 +8303,16 @@ async fn deliver_propagation_queue<T: Transport>(
         // один: LinkProof возвращается быстрее, чем едет Resource, и фаза-1
         // пустеет, пока фаза-2 растёт.
         if let Some(sink) = events_tx.as_ref() {
-            sink.note_prop_delivery_inflight(pending_delivery_links.len(), in_flight.len());
+            sink.note_prop_delivery_inflight(
+                state.client_legs.delivering().count(),
+                in_flight.len(),
+            );
         }
         info!(
             dest = %hex::encode(dest_hash),
             tid = %hex::encode(&entry.transient_id),
-            link_id = %hex::encode(expected_link_id),
-            "P2-A.2: propagation delivery → direct-Link initiated (Resource, delete-on-proof)"
+            link_id = %hex::encode(link_id),
+            "P2-A.2: propagation delivery → PQ Link initiated (Resource on Upgraded, delete-on-proof)"
         );
     }
     if deferred > 0 {

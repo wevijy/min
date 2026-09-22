@@ -275,28 +275,27 @@ pub(super) async fn on_announce<T: Transport>(
         // узел-нода при Announce получателя с очередью
         // доставляет отложенное. ack = optimistic
         // delete (PROP-ACK-MVP).
-        if config.propagation.enabled {
-            if let Some(entry) = state.path_table.get(&outcome.destination_hash) {
-                let recipient_pub = entry.public_identity.clone();
-                let in_flight = delivery_in_flight_transient_ids(
-                    &state.pending_delivery_links,
-                    &state.resource_links,
-                );
-                let more = deliver_propagation_queue(
-                    outcome.destination_hash,
-                    &recipient_pub,
-                    transport,
-                    in_flight,
-                    &config.propagation,
-                    events_tx,
-                    state,
-                )
-                .await;
-                if more {
-                    state.delivery_backlog.insert(outcome.destination_hash);
-                } else {
-                    state.delivery_backlog.remove(&outcome.destination_hash);
-                }
+        if config.propagation.enabled && state.path_table.get(&outcome.destination_hash).is_some() {
+            // §16.4 D4: the recipient's announce ends any pause its failed
+            // upgrades put it in.
+            state.delivery_retry.remove(&outcome.destination_hash);
+            let in_flight =
+                delivery_in_flight_transient_ids(&state.client_legs, &state.resource_links);
+            let more = deliver_propagation_queue(
+                outcome.destination_hash,
+                clock,
+                my_lxmf_dest,
+                transport,
+                in_flight,
+                &config.propagation,
+                events_tx,
+                state,
+            )
+            .await;
+            if more {
+                state.delivery_backlog.insert(outcome.destination_hash);
+            } else {
+                state.delivery_backlog.remove(&outcome.destination_hash);
             }
         }
         // `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`:
