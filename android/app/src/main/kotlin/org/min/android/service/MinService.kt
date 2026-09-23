@@ -35,6 +35,8 @@ import org.min.android.ContactPrefs
 import org.min.android.ContactStore
 import org.min.android.MainActivity
 import org.min.android.MinApp
+import org.min.android.nodeEndpointOf
+import org.min.android.nodeExpectIdOf
 import org.min.android.pickWifiInterface
 import org.min.android.PrefSealer
 import org.min.android.R
@@ -45,6 +47,7 @@ import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
 import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.TcpPeer
 
 /**
  * Foreground Service — драйвер node lifecycle (Phase 4d). Владелец NodeApi —
@@ -236,8 +239,7 @@ class MinService : Service() {
         wifi: Boolean,
         ble: Boolean,
         device: String?,
-        tcpPeer: String?,
-        expectIdHex: String? = null,
+        tcpPeers: List<TcpPeer>,
     ) = transportMutex.withLock {
         // 1. bare-stop текущего (любого) режима. NotRunning = уже стоит → ок.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
@@ -260,9 +262,11 @@ class MinService : Service() {
             Timber.w("applyTransport wifi без device — пропуск Wi-Fi половины")
         }
         val effectiveWifi = wifi && device != null
-        if (tcpPeer != null || effectiveWifi || ble) {
+        // TASK-148: every active node at once; a node that is down does not
+        // stop the start, its client keeps reconnecting in the background.
+        if (tcpPeers.isNotEmpty() || effectiveWifi || ble) {
             val result =
-                nodeApi.startCombined(identity, tcpPeer, expectIdHex, effectiveWifi, ble, device, ASPECT)
+                nodeApi.startCombined(identity, tcpPeers, effectiveWifi, ble, device, ASPECT)
             // Возврат "ble://<hex>" нужен только BLE-стороне (advertise).
             if (ble) spawnBleRadio(result)
             if (effectiveWifi) acquireMulticast()
@@ -306,11 +310,10 @@ class MinService : Service() {
         wifi: Boolean,
         ble: Boolean,
         device: String?,
-        tcpPeer: String?,
-        expectIdHex: String?,
+        tcpNodes: List<String>,
     ) {
         try {
-            applyTransport(identity, wifi, ble, device, tcpPeer, expectIdHex)
+            applyTransport(identity, wifi, ble, device, tcpPeersOf(tcpNodes))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -512,13 +515,12 @@ class MinService : Service() {
             ACTION_SET_TRANSPORT -> {
                 // FT-net bug-2: независимые тогглы Wi-Fi/BLE. Любая комбинация
                 // → applyTransport (bare-stop + старт целевого режима).
-                // ANDROID-TCP-CLIENT: EXTRA_TCP_PEER (host:port) включает
-                // исходящий TCP-клиент — третий взаимоисключающий режим
-                // (один node_loop). Различаем интенты по наличию tcpPeer.
-                val tcpPeer = intent.getStringExtra(EXTRA_TCP_PEER)?.takeIf { it.isNotBlank() }
-                // NET-RENDEZVOUS item 3: id= из ссылки min://node?…, если она
-                // была дана — fail-closed сверка на TCP-плече (start_combined).
-                val expectIdHex = intent.getStringExtra(EXTRA_TCP_EXPECT_ID)?.takeIf { it.isNotBlank() }
+                // TASK-148: EXTRA_TCP_NODES — the saved entries (link or
+                // host:port) the TCP client holds at once; empty = TCP off.
+                // Each carries its own `id` (NET-RENDEZVOUS item 3), so the
+                // fail-closed check goes to the node the link named.
+                val tcpNodes = intent.getStringArrayExtra(EXTRA_TCP_NODES)
+                    ?.filter { it.isNotBlank() }.orEmpty()
                 val wifi = intent.getBooleanExtra(EXTRA_WIFI, false)
                 val ble = intent.getBooleanExtra(EXTRA_BLE, false)
                 val device = intent.getStringExtra(EXTRA_DEVICE)
@@ -526,23 +528,23 @@ class MinService : Service() {
                 // набор режимов — переживает process-kill (reapply в else-ветке на
                 // null-intent). Режимы НЕЗАВИСИМЫ (combo в одном node_loop через
                 // start_combined): VM шлёт полную комбинацию каждый раз, сервис —
-                // stateless-зеркало. tcpOn = есть ли peer; lastNodeAddress только
-                // при наличии peer (disconnect TCP не затирает адрес узла в списке).
-                // lastNodeExpectIdHex пишется ВМЕСТЕ с lastNodeAddress (не только
-                // когда expectIdHex != null) — иначе смена узла БЕЗ id унаследовала
-                // бы id ПРЕЖНЕГО подключения.
+                // stateless-зеркало. tcpOn = есть ли активные узлы.
+                // lastNodeAddress/lastNodeExpectIdHex keep the first active
+                // node only for [reconnectWithBackoff]; they are written
+                // together so a node without `id` never inherits another's.
                 MinApp.from(this).let { app ->
                     app.wifiOn = wifi
                     app.bleOn = ble
-                    app.tcpOn = tcpPeer != null
-                    if (tcpPeer != null) {
-                        app.lastNodeAddress = tcpPeer
-                        app.lastNodeExpectIdHex = expectIdHex
+                    app.tcpOn = tcpNodes.isNotEmpty()
+                    app.activeNodes = tcpNodes
+                    tcpNodes.firstOrNull()?.let { first ->
+                        app.lastNodeAddress = nodeEndpointOf(first)
+                        app.lastNodeExpectIdHex = nodeExpectIdOf(first)
                     }
                 }
                 if (identity != null) {
                     scope.launchFfi("setTransport") {
-                        applyTransportReportingFailure(identity, wifi, ble, device, tcpPeer, expectIdHex)
+                        applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
                     }
                 }
             }
@@ -572,12 +574,10 @@ class MinService : Service() {
                 val ble = app.bleOn
                 // ANDROID-TCP-CLIENT (additive): пере-армируем ВЕСЬ персистнутый
                 // набор разом (TCP + wifi + ble в одном node_loop), не выбирая один.
-                val tcpPeer = if (app.tcpOn) app.lastNodeAddress?.takeIf { it.isNotBlank() } else null
-                // NET-RENDEZVOUS item 3: тот же id, с которым TCP был поднят —
-                // реаплай после рестарта сервиса обязан пройти ту же fail-closed
-                // проверку, а не тихо подключиться без неё.
-                val expectIdHex = tcpPeer?.let { app.lastNodeExpectIdHex }
-                if ((wifi || ble || tcpPeer != null) && identity != null && !transportArmed) {
+                // NET-RENDEZVOUS item 3: entries carry their `id`, so the
+                // reapply after a service restart runs the same fail-closed check.
+                val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
+                if ((wifi || ble || tcpNodes.isNotEmpty()) && identity != null && !transportArmed) {
                     transportArmed = true
                     val device = if (wifi) pickWifiInterface() else null
                     if (wifi && device == null) {
@@ -587,7 +587,7 @@ class MinService : Service() {
                     // поднимает остальные; пустой набор туда не дойдёт (гард выше).
                     scope.launchFfi("reapplyTransport") {
                         try {
-                            applyTransportReportingFailure(identity, wifi, ble, device, tcpPeer, expectIdHex)
+                            applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
                         } finally {
                             transportArmed = false
                         }
@@ -800,14 +800,10 @@ class MinService : Service() {
         const val EXTRA_WIFI = "wifi"
         const val EXTRA_BLE = "ble"
 
-        // ANDROID-TCP-CLIENT: host:port исходящего TCP-клиента (взаимоисключающ
-        // с wifi/ble). Отдельно от EXTRA_DEVICE (имя Wi-Fi-интерфейса).
-        const val EXTRA_TCP_PEER = "tcp_peer"
-
-        // NET-RENDEZVOUS item 3: `id=` из ссылки `min://node?…` для того же
-        // tcp_peer — fail-closed сверка узла (`start_combined`). Отсутствует,
-        // если ссылка была без `id`, либо адрес — legacy `host:port`.
-        const val EXTRA_TCP_EXPECT_ID = "tcp_expect_id"
+        // TASK-148: String[] of saved node entries (`min://node?…` link or
+        // legacy host:port) the TCP client holds at once. Each link's `id=`
+        // drives the fail-closed check of its own node (`start_combined`).
+        const val EXTRA_TCP_NODES = "tcp_nodes"
 
         // MSGR-NOTIFY N2: single-sender deep-link → конкретный чат.
         const val EXTRA_OPEN_CHAT_HASH = "open_chat_hash"
@@ -898,3 +894,12 @@ internal class EventFanout<T>(private val backlogCapacity: Int) {
         }
     }
 }
+
+/**
+ * TASK-148: saved node entries to the servers `start_combined` connects to.
+ * An entry that no longer parses (corrupted prefs) is skipped, not fatal.
+ */
+private fun tcpPeersOf(nodes: List<String>): List<TcpPeer> =
+    nodes.mapNotNull { entry ->
+        nodeEndpointOf(entry)?.let { TcpPeer(addr = it, expectIdHex = nodeExpectIdOf(entry)) }
+    }

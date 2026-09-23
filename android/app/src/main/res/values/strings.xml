@@ -185,6 +185,7 @@
     <string name="net_node_add">Добавить узел</string>
     <string name="net_node_connected">Подключён</string>
     <string name="net_node_local_saved">Локальный · сохранён</string>
+    <string name="net_node_no_link">Нет связи</string>
     <string name="net_node_saved">Сохранён</string>
     <string name="net_add_confirm">Добавить</string>
     <string name="net_add_cancel">Отмена</string>

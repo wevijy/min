@@ -1,5 +1,6 @@
 package org.min.android
 
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 
@@ -234,3 +235,27 @@ fun nodeEndpointOf(stored: String): String? =
  */
 fun nodeExpectIdOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.id else null
+
+/**
+ * TASK-148: `host` and `port` of an endpoint in the [NodeUri.endpoint] form;
+ * a bracketed IPv6 host comes back without brackets. `null` without a port.
+ */
+fun endpointHostPort(endpoint: String): Pair<String, Int>? {
+    val port = endpoint.substringAfterLast(':', "").toIntOrNull() ?: return null
+    val host = endpoint.substringBeforeLast(':').removeSurrounding("[", "]")
+    return host to port
+}
+
+/**
+ * TASK-148: whether a peer the node reports (`tcp://<ip>:<port>`, already
+ * resolved on the Rust side) is the saved node at [port] whose host resolved
+ * to [hostIps]. Compares addresses, not text: IPv6 prints differently on the
+ * two sides. The peer host is always a literal, so this never goes to DNS.
+ */
+fun tcpPeerIs(peerAddr: String, port: Int, hostIps: Collection<InetAddress>): Boolean {
+    if (!peerAddr.startsWith("tcp://")) return false
+    val (host, peerPort) = endpointHostPort(peerAddr.removePrefix("tcp://")) ?: return false
+    if (peerPort != port) return false
+    val ip = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
+    return ip in hostIps
+}

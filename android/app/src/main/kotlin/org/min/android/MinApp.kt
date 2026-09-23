@@ -499,6 +499,25 @@ class MinApp : Application() {
         set(value) = prefs.edit()
             .putString(KEY_NODE_ADDRS, value.joinToString("\n")).apply()
 
+    /**
+     * TASK-148: saved nodes (entries of [nodeAddresses], as typed) the TCP
+     * client holds at once. [tcpOn] is true exactly when this is non-empty;
+     * [MinService] writes both. Migration: with the key absent, an install
+     * that ran one node seeds the list from [lastNodeAddress] — the list entry
+     * whose endpoint it is, or the bare `host:port` itself.
+     */
+    var activeNodes: List<String>
+        get() = prefs.getString(KEY_ACTIVE_NODES, null)
+            ?.split('\n')?.filter { it.isNotBlank() }
+            ?: legacyActiveNode()
+        set(value) = prefs.edit()
+            .putString(KEY_ACTIVE_NODES, value.joinToString("\n")).apply()
+
+    private fun legacyActiveNode(): List<String> {
+        val ep = lastNodeAddress?.takeIf { tcpOn && it.isNotBlank() } ?: return emptyList()
+        return listOf(nodeAddresses.firstOrNull { nodeEndpointOf(it) == ep } ?: ep)
+    }
+
     companion object {
         const val PREFS = "min_prefs"
         const val KEY_ONBOARDED = "onboarded"
@@ -518,6 +537,7 @@ class MinApp : Application() {
         const val KEY_BLE_ON = "ble_on" // FT-net4 bug-3 (default OFF)
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
         const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
+        const val KEY_ACTIVE_NODES = "active_nodes" // TASK-148 (newline list)
         // MSGR-DELIVERY: ключ "relay_nodes" удалён вместе с UI-секцией
         // «Ретрансляторы» (2026-07-25). Осиротевшее значение в prefs безвредно;
         // `propagationNodeHex` и config.toml-backing целы — ими по-прежнему

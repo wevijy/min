@@ -144,11 +144,12 @@ data class NodeUiState(
     // узел держит один node_loop за раз.
     val wifiOn: Boolean = false,
     val bleOn: Boolean = false,
-    // ANDROID-TCP-CLIENT: активен исходящий персистентный TCP-клиент к
-    // lastNodeAddress. Взаимоисключающ с wifiOn/bleOn (один node_loop).
-    // Драйвит Connect/Disconnect в секции «адрес узла» (а не общий
-    // nodeRunning, который true и под wifi/ble).
+    // ANDROID-TCP-CLIENT: активен исходящий персистентный TCP-клиент
+    // (TASK-148: to every node in [activeNodes]). Драйвит Connect/Disconnect
+    // в секции узлов (а не общий nodeRunning, который true и под wifi/ble).
     val tcpOn: Boolean = false,
+    // TASK-148: saved node entries (link or host:port) the client holds now.
+    val activeNodes: List<String> = emptyList(),
     // FFI node-loop запущен (≠ «есть подключённый пир»). Драйвит
     // Connect/Disconnect: пир может отвалиться при живом loop'е (B4).
     val nodeRunning: Boolean = false,
@@ -530,9 +531,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             // = nodeRunning), и пользователь не смог бы остановить живой узел.
             // wifiOn/bleOn остаются false (взаимоисключающий режим).
             val tcp = app.tcpOn
+            val active = if (tcp) app.activeNodes else emptyList()
             if (wifi || ble || tcp) {
                 _state.update {
-                    it.copy(wifiOn = wifi, bleOn = ble, tcpOn = tcp, nodeRunning = true)
+                    it.copy(
+                        wifiOn = wifi,
+                        bleOn = ble,
+                        tcpOn = tcp,
+                        activeNodes = active,
+                        nodeRunning = true,
+                    )
                 }
             }
         }
@@ -2849,23 +2857,19 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * binder — это работало, но TCP-режим не персистился: его не пере-армировал
      * START_STICKY-рестарт сервиса (only wifi/ble), и он терялся при следующем
      * флипе wifi/ble (bare-stop узла). Теперь идём тем же путём, что
-     * [setTransport]: ACTION_SET_TRANSPORT с EXTRA_TCP_PEER → [MinService]
-     * персистит tcpOn + lastNodeAddress и применяет режим в FGS (взаимоисключающ
+     * [setTransport]: ACTION_SET_TRANSPORT с EXTRA_TCP_NODES → [MinService]
+     * персистит tcpOn + activeNodes и применяет режим в FGS (вместе
      * с wifi/ble, переживает рестарт). Liveness/ошибка — через events/лог
      * (mirror тогглов); optimistic-state ставим сразу.
      */
-    fun connect(peerAddr: String, expectIdHex: String? = null) {
+    fun connect(entry: String) {
         // ANDROID-TCP-CLIENT (additive): TCP подключается ПОВЕРХ текущих
         // wifi/ble (один node_loop через start_combined) — не гасит mesh.
-        // NET-RENDEZVOUS item 3: expectIdHex — id= из ссылки min://node?…,
-        // если она была дана; fail-closed сверка идёт на Rust-стороне.
+        // TASK-148: the node joins the active set, the others stay; `entry`
+        // is the saved link or host:port, its `id` goes along with it.
         val s = _state.value
-        applyTransportIntent(
-            wifi = s.wifiOn,
-            ble = s.bleOn,
-            tcpPeer = peerAddr,
-            expectIdHex = expectIdHex,
-        )
+        if (entry in s.activeNodes) return
+        applyTransportIntent(wifi = s.wifiOn, ble = s.bleOn, tcpNodes = s.activeNodes + entry)
     }
 
     /**
@@ -2876,16 +2880,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * — потенциально блокирующий syscall, иначе ANR). Optimistic-state ставим
      * сразу; liveness/ошибка прилетит через events/лог.
      *
-     * NET-RENDEZVOUS item 3: `expectIdHex` едет вместе с `tcpPeer` — оба
-     * персистятся и читаются в [MinService] ВМЕСТЕ ([MinApp.lastNodeExpectIdHex]
-     * рядом с [MinApp.lastNodeAddress]), иначе смена узла без `id` унаследовала
-     * бы `id` прежнего.
+     * TASK-148: `tcpNodes` — the saved entries the TCP client holds at once;
+     * each carries its own `id` (NET-RENDEZVOUS item 3), [MinService] persists
+     * the set as [MinApp.activeNodes].
      */
     private fun applyTransportIntent(
         wifi: Boolean,
         ble: Boolean,
-        tcpPeer: String?,
-        expectIdHex: String? = null,
+        tcpNodes: List<String>,
     ) {
         val app = getApplication<MinApp>()
         val identity = app.activeIdentity
@@ -2907,19 +2909,15 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     .putExtra(MinService.EXTRA_WIFI, wifi)
                     .putExtra(MinService.EXTRA_BLE, ble)
                     .putExtra(MinService.EXTRA_DEVICE, device)
-                    .apply {
-                        if (tcpPeer != null) putExtra(MinService.EXTRA_TCP_PEER, tcpPeer)
-                        if (expectIdHex != null) {
-                            putExtra(MinService.EXTRA_TCP_EXPECT_ID, expectIdHex)
-                        }
-                    },
+                    .putExtra(MinService.EXTRA_TCP_NODES, tcpNodes.toTypedArray()),
             )
             _state.update {
                 it.copy(
                     wifiOn = wifi,
                     bleOn = ble,
-                    tcpOn = tcpPeer != null,
-                    nodeRunning = wifi || ble || tcpPeer != null,
+                    tcpOn = tcpNodes.isNotEmpty(),
+                    activeNodes = tcpNodes,
+                    nodeRunning = wifi || ble || tcpNodes.isNotEmpty(),
                     error = null,
                 )
             }
@@ -2941,32 +2939,25 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun setTransport(wifi: Boolean, ble: Boolean) {
         // FT-net bug-2 / ANDROID-TCP-CLIENT (additive): тоггл Wi-Fi/BLE СОХРАНЯЕТ
-        // текущий TCP-режим (все три в одном node_loop). Полную комбинацию
-        // собирает [applyTransportIntent].
-        val app = getApplication<MinApp>()
-        val tcpPeer = if (_state.value.tcpOn) {
-            app.lastNodeAddress?.takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
-        // NET-RENDEZVOUS item 3: тот же id, с которым TCP был поднят —
-        // персистентный тоггл Wi-Fi/BLE не должен молча ронять fail-closed
-        // проверку узла на следующем рестарте node_loop.
-        val expectIdHex = tcpPeer?.let { app.lastNodeExpectIdHex }
-        applyTransportIntent(wifi = wifi, ble = ble, tcpPeer = tcpPeer, expectIdHex = expectIdHex)
+        // текущий TCP-режим (все три в одном node_loop). TASK-148: all active
+        // nodes stay, each with its own `id`, so the fail-closed check of a
+        // node survives the restart of node_loop.
+        applyTransportIntent(wifi = wifi, ble = ble, tcpNodes = _state.value.activeNodes)
     }
 
-    fun disconnect() {
-        // ANDROID-TCP-CLIENT (additive): «отключить узел» = снять ТОЛЬКО TCP;
-        // wifi/ble (если включены) продолжают работать в том же node_loop.
-        // Полную комбинацию (tcpPeer=null) пере-применяет [applyTransportIntent]
-        // через bare-stop+restart сервиса (владелец BleRadioManager/MulticastLock).
+    fun disconnect(entry: String) {
+        // ANDROID-TCP-CLIENT (additive): «отключить узел» = снять ТОЛЬКО этот
+        // TCP-узел (TASK-148: the other active nodes stay); wifi/ble (если
+        // включены) продолжают работать в том же node_loop. Полную комбинацию
+        // пере-применяет [applyTransportIntent] через bare-stop+restart сервиса
+        // (владелец BleRadioManager/MulticastLock).
         val s = _state.value
-        applyTransportIntent(wifi = s.wifiOn, ble = s.bleOn, tcpPeer = null)
-        // Если после снятия TCP не осталось ни одного транспорта — узел встаёт,
+        val left = s.activeNodes - entry
+        applyTransportIntent(wifi = s.wifiOn, ble = s.bleOn, tcpNodes = left)
+        // Если после снятия не осталось ни одного транспорта — узел встаёт,
         // announce-список устаревает: чистим (как прежний полный teardown).
         // chatMap/msgMap НЕ трогаем — переписка персистентна.
-        if (!s.wifiOn && !s.bleOn) {
+        if (!s.wifiOn && !s.bleOn && left.isEmpty()) {
             nearbyMap.clear()
             _state.update {
                 it.copy(running = false, peers = emptySet(), nearby = emptyList())

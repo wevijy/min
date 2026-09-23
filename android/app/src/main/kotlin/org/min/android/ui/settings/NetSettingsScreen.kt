@@ -38,13 +38,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.net.InetAddress
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.NodeUri
 import org.min.android.PropagationNodeInfo
 import org.min.android.R
 import org.min.android.nodeDisplayName
 import org.min.android.nodeEndpointOf
-import org.min.android.nodeExpectIdOf
+import org.min.android.endpointHostPort
+import org.min.android.tcpPeerIs
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
@@ -69,8 +73,14 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     // Единица 10: «передавать чужие сообщения» (relay). Default OFF.
     var relay by remember { mutableStateOf(app.relayForwarding) }
 
-    // Активный TCP-узел = lastNodeAddress при включённом tcpOn (зелёная точка).
-    val activeNode = if (ui.tcpOn) app.lastNodeAddress?.trim() else null
+    // TASK-148: several nodes can be active at once. An active node shows
+    // «Подключён» only while its TCP link is up; the node reports the peer as
+    // a resolved `tcp://ip:port`, so the saved host is resolved off the main
+    // thread and matched by address.
+    var linked by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(ui.activeNodes, ui.peers) {
+        linked = withContext(Dispatchers.IO) { linkedNodes(ui.activeNodes, ui.peers) }
+    }
 
     LaunchedEffect(Unit) { nodeVm.clearError() }
 
@@ -118,30 +128,26 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             SectionLabel(stringResource(R.string.net_nodes_label), count = nodes.size)
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 nodes.forEach { addr ->
-                    val connected = addr == activeNode
+                    val active = addr in ui.activeNodes
                     NodeRow(
                         // Сырую ссылку в списке не показываем — она
                         // нечитаема; метка «от кого» важнее (§3.8.4 п.7:
                         // именно как подпись давшего, не как имя узла).
                         addr = nodeDisplayName(addr),
-                        connected = connected,
+                        active = active,
+                        linked = addr in linked,
                         onConnect = {
-                            if (connected) {
-                                nodeVm.disconnect()
-                            } else {
-                                // Транспорт ждёт `host:port`; ссылку
-                                // разворачиваем здесь. NET-RENDEZVOUS item 3:
-                                // `id` из той же ссылки едет вместе с ep —
+                            if (active) {
+                                nodeVm.disconnect(addr)
+                            } else if (nodeEndpointOf(addr) != null) {
+                                // Сервис разворачивает ссылку в `host:port`
+                                // и берёт из неё `id` (NET-RENDEZVOUS item 3):
                                 // fail-closed проверка узла на TCP-плече.
-                                val ep = nodeEndpointOf(addr)
-                                if (ep != null) {
-                                    app.lastNodeAddress = ep
-                                    nodeVm.connect(ep, nodeExpectIdOf(addr))
-                                }
+                                nodeVm.connect(addr)
                             }
                         },
                         onDelete = {
-                            if (connected) nodeVm.disconnect()
+                            if (active) nodeVm.disconnect(addr)
                             nodes = nodes.filterNot { it == addr }
                             app.nodeAddresses = nodes
                         },
@@ -263,15 +269,18 @@ private fun StatusDot(active: Boolean) {
 @Composable
 private fun NodeRow(
     addr: String,
-    connected: Boolean,
+    active: Boolean,
+    linked: Boolean,
     onConnect: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val isLocal = addr.substringBefore(':').let {
         it == "localhost" || it == "::1" || it.startsWith("127.")
     }
+    val connected = active && linked
     val sub = when {
         connected -> stringResource(R.string.net_node_connected)
+        active -> stringResource(R.string.net_node_no_link)
         isLocal -> stringResource(R.string.net_node_local_saved)
         else -> stringResource(R.string.net_node_saved)
     }
@@ -527,3 +536,16 @@ private fun TransportRow(
         Toggle(on = on, enabled = true, onChange = onToggle)
     }
 }
+
+/**
+ * TASK-148: the active entries whose node is among the live TCP [peers].
+ * Resolves each saved host (DNS), so it runs off the main thread; a host
+ * that does not resolve is simply not linked.
+ */
+private fun linkedNodes(active: List<String>, peers: Set<String>): Set<String> =
+    active.filterTo(mutableSetOf()) { entry ->
+        val (host, port) = nodeEndpointOf(entry)?.let(::endpointHostPort) ?: return@filterTo false
+        val ips = runCatching { InetAddress.getAllByName(host).toList() }.getOrNull()
+            ?: return@filterTo false
+        peers.any { tcpPeerIs(it, port, ips) }
+    }

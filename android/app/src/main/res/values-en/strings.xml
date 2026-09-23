@@ -185,6 +185,7 @@
     <string name="net_node_add">Add node</string>
     <string name="net_node_connected">Connected</string>
     <string name="net_node_local_saved">Local · saved</string>
+    <string name="net_node_no_link">No connection</string>
     <string name="net_node_saved">Saved</string>
     <string name="net_add_confirm">Add</string>
     <string name="net_add_cancel">Cancel</string>
