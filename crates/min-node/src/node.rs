@@ -8948,9 +8948,33 @@ async fn send_lxmf_now<T: Transport>(
     events_tx: &Option<EventSink>,
     now_ms: i64,
 ) {
+    record_outgoing_lxmf(outbox_id, dest_hash, packet_hash, store, now_ms);
+    broadcast_recorded_lxmf(send_id, outbox_id, wire, packet_hash, transport, events_tx).await;
+}
+
+/// The Store half of [`send_lxmf_now`]: note the packet in `proof_index`.
+fn record_outgoing_lxmf(
+    outbox_id: i64,
+    dest_hash: [u8; ADDRESS_LEN],
+    packet_hash: [u8; 16],
+    store: &mut min_store::Store,
+    now_ms: i64,
+) {
     if let Err(e) = store.proof_record_outgoing(packet_hash, outbox_id, dest_hash, now_ms) {
         warn!(error = %e, outbox_id, "proof_record_outgoing failed");
     }
+}
+
+/// The async half of [`send_lxmf_now`]: broadcast a recorded packet, emit
+/// `Sending`.
+async fn broadcast_recorded_lxmf<T: Transport>(
+    send_id: String,
+    outbox_id: i64,
+    wire: Vec<u8>,
+    packet_hash: [u8; 16],
+    transport: &T,
+    events_tx: &Option<EventSink>,
+) {
     let receivers = transport.broadcast(wire).await;
     tracing::info!(
         outbox_id,
@@ -9389,19 +9413,36 @@ pub(crate) fn generate_replay_send_id() -> String {
     format!("snd-replay-{unix_ms}-{}", hex::encode(rnd))
 }
 
+/// What a replayed outbox row still has to do once its Store bookkeeping is
+/// written: what [`dispatch_outbox_row`] does.
+enum OutboxRowStep {
+    /// The row was marked dead; the app hears `Failed`.
+    Failed { send_id: String, reason: String },
+    /// Promoted and recorded in `proof_index`; only the broadcast is left.
+    Send {
+        send_id: String,
+        outbox_id: i64,
+        wire: Vec<u8>,
+        packet_hash: [u8; 16],
+    },
+    /// The row was no longer `pending`, or its promote failed.
+    Skip,
+}
+
 /// Обработать одну outbox-строку по её `payload_kind` (`OUTBOX-PAYLOAD-KIND`):
 /// `Empty` (path-miss row после рестарта — title+content не сохранены) →
 /// mark_dead + Failed; `RawLxmf`/`PropagationEnvelope` (Resource-строка,
 /// transfer прерван рестартом — R4b-integ-restart) → mark_dead + Failed;
 /// `DataPacket` → promote → proof_record_outgoing → broadcast → emit Sending.
-async fn process_outbox_row<T: Transport>(
-    clock: Clock,
+///
+/// Every Store call the row needs, so a caller runs it inside
+/// `spawn_blocking`; the rest goes to [`dispatch_outbox_row`].
+fn prepare_outbox_row(
     entry: min_store::outbox::OutboxEntry,
     send_id: String,
     store: &mut min_store::Store,
-    transport: &T,
-    events_tx: &Option<EventSink>,
-) {
+    now_ms: i64,
+) -> OutboxRowStep {
     use min_store::outbox::PayloadKind;
     // `OUTBOX-PAYLOAD-KIND`: решает вид, записанный автором строки, а не
     // байты. Прежний сниффер (`payload[..ADDRESS_LEN] == dest_hash`,
@@ -9433,37 +9474,22 @@ async fn process_outbox_row<T: Transport>(
         if let Err(e) = store.outbox_mark_dead(entry.id, last_error) {
             warn!(error = %e, outbox_id = entry.id, "mark_dead failed during replay");
         }
-        emit(
-            events_tx,
-            NodeEvent::SendReceipt {
-                send_id,
-                status: SendStatus::Failed {
-                    reason: reason.to_string(),
-                },
-            },
-        );
-        return;
+        return OutboxRowStep::Failed {
+            send_id,
+            reason: reason.to_string(),
+        };
     }
 
-    let packet_hash = match min_packet::compute_packet_hash(&entry.payload) {
-        Some(h) => h,
-        None => {
-            warn!(
-                outbox_id = entry.id,
-                "outbox replay: compute_packet_hash failed — marking dead"
-            );
-            let _ = store.outbox_mark_dead(entry.id, "malformed payload");
-            emit(
-                events_tx,
-                NodeEvent::SendReceipt {
-                    send_id,
-                    status: SendStatus::Failed {
-                        reason: "malformed-payload".to_string(),
-                    },
-                },
-            );
-            return;
-        }
+    let Some(packet_hash) = min_packet::compute_packet_hash(&entry.payload) else {
+        warn!(
+            outbox_id = entry.id,
+            "outbox replay: compute_packet_hash failed — marking dead"
+        );
+        let _ = store.outbox_mark_dead(entry.id, "malformed payload");
+        return OutboxRowStep::Failed {
+            send_id,
+            reason: "malformed-payload".to_string(),
+        };
     };
 
     match store.outbox_promote_to_in_flight(entry.id) {
@@ -9473,28 +9499,49 @@ async fn process_outbox_row<T: Transport>(
                 outbox_id = entry.id,
                 "outbox replay: row не в pending — пропуск"
             );
-            return;
+            return OutboxRowStep::Skip;
         }
         Err(e) => {
             warn!(error = %e, outbox_id = entry.id,
                 "outbox_promote_to_in_flight failed during replay");
-            return;
+            return OutboxRowStep::Skip;
         }
     }
 
-    let now_ms = clock.unix_ms_i64();
-    send_lxmf_now(
+    record_outgoing_lxmf(entry.id, entry.dest_hash, packet_hash, store, now_ms);
+    OutboxRowStep::Send {
         send_id,
-        entry.id,
-        entry.dest_hash,
-        entry.payload,
+        outbox_id: entry.id,
+        wire: entry.payload,
         packet_hash,
-        store,
-        transport,
-        events_tx,
-        now_ms,
-    )
-    .await;
+    }
+}
+
+/// The async half of a replayed outbox row: no Store access.
+async fn dispatch_outbox_row<T: Transport>(
+    step: OutboxRowStep,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+) {
+    match step {
+        OutboxRowStep::Failed { send_id, reason } => emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed { reason },
+            },
+        ),
+        OutboxRowStep::Send {
+            send_id,
+            outbox_id,
+            wire,
+            packet_hash,
+        } => {
+            broadcast_recorded_lxmf(send_id, outbox_id, wire, packet_hash, transport, events_tx)
+                .await
+        }
+        OutboxRowStep::Skip => {}
+    }
 }
 
 /// Startup-replay: вызывается после `warm_up_path_table`, до главного
@@ -9502,18 +9549,12 @@ async fn process_outbox_row<T: Transport>(
 /// 256 pending+due строк и processing каждой. Эмитит `Queued` per row,
 /// чтобы Kotlin-сторона увидела рестарт-замысел через `recv_event`.
 ///
-/// PROD-POLISH: `outbox_resurrect_in_flight` + `outbox_list_pending` —
-/// синхронный SQLite, который раньше выполнялся прямо на executor'е
-/// безусловно на каждом старте узла (даже при пустом outbox). Уходят в
-/// spawn_blocking тем же owned-Store-move паттерном (OPT-2-followup), что
-/// boot warm-up и purge вокруг этого вызова в `node_loop` — отсюда `Store`
-/// берётся и возвращается владением, а не по `&mut`. Остаток функции
-/// (`outbox_set_send_id` на редких schema-v1 строках, `process_outbox_row`)
-/// НЕ тронут: он безусловно чередуется с `.await` на `transport.broadcast`
-/// внутри `send_lxmf_now` — тот же код, что и живой send-путь, и обёртка
-/// в spawn_blocking по каждой итерации добавила бы накладные расходы там,
-/// где сейчас нет ни одного гарантированного блокирующего вызова на пустом
-/// outbox.
+/// PROD-POLISH: весь синхронный SQLite прохода — resurrect, list и
+/// бухгалтерия каждой строки ([`prepare_outbox_row`], `outbox_set_send_id` на
+/// schema-v1 строках) — идёт одним `spawn_blocking` owned-Store-move
+/// round-trip'ом (паттерн OPT-2-followup, тот же, что boot warm-up и purge
+/// вокруг этого вызова в `node_loop`). Асинхронный цикл после него Store не
+/// видит: только события и broadcast ([`dispatch_outbox_row`]).
 async fn replay_outbox_at_startup<T: Transport>(
     clock: Clock,
     store: min_store::Store,
@@ -9521,63 +9562,65 @@ async fn replay_outbox_at_startup<T: Transport>(
     events_tx: &Option<EventSink>,
 ) -> min_store::Store {
     let now_ms = clock.unix_ms_i64();
-    let (mut store, resurrect_res, list_res) =
-        crate::blocking::join(tokio::task::spawn_blocking(move || {
-            let resurrect_res = store.outbox_resurrect_in_flight(now_ms);
-            let list_res = store.outbox_list_pending(now_ms, 256);
-            (store, resurrect_res, list_res)
-        }))
-        .await;
-
-    let resurrected = match resurrect_res {
-        Ok(n) => n,
-        Err(e) => {
-            warn!(error = %e, "outbox_resurrect_in_flight failed");
-            0
-        }
-    };
-    if resurrected > 0 {
-        info!(
-            resurrected,
-            "outbox replay: reset in_flight rows to pending"
-        );
-    }
-
-    let entries = match list_res {
-        Ok(e) => e,
-        Err(e) => {
-            warn!(error = %e, "outbox_list_pending failed on startup");
-            return store;
-        }
-    };
-    if entries.is_empty() {
-        return store;
-    }
-    info!(
-        count = entries.len(),
-        "outbox replay: processing pending rows"
-    );
-
-    for entry in entries {
-        let send_id = match &entry.send_id {
-            Some(s) => s.clone(),
-            None => {
-                // Schema v1 row (без send_id) — генерируем и persist'им.
-                let s = generate_replay_send_id();
-                let _ = store.outbox_set_send_id(entry.id, &s);
-                s
-            }
-        };
+    let (store, steps) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+        let mut store = store;
+        let steps = prepare_replay(&mut store, now_ms);
+        (store, steps)
+    }))
+    .await;
+    for (send_id, step) in steps {
         emit(
             events_tx,
             NodeEvent::SendReceipt {
-                send_id: send_id.clone(),
+                send_id,
                 status: SendStatus::Queued,
             },
         );
-        process_outbox_row(clock, entry, send_id, &mut store, transport, events_tx).await;
+        dispatch_outbox_row(step, transport, events_tx).await;
     }
     store
+}
+
+/// The Store half of [`replay_outbox_at_startup`]: each row's `send_id` for
+/// its `Queued`, and what is left to do for it.
+fn prepare_replay(store: &mut min_store::Store, now_ms: i64) -> Vec<(String, OutboxRowStep)> {
+    match store.outbox_resurrect_in_flight(now_ms) {
+        Ok(0) => {}
+        Ok(resurrected) => info!(
+            resurrected,
+            "outbox replay: reset in_flight rows to pending"
+        ),
+        Err(e) => warn!(error = %e, "outbox_resurrect_in_flight failed"),
+    }
+    let entries = match store.outbox_list_pending(now_ms, 256) {
+        Ok(e) => e,
+        Err(e) => {
+            warn!(error = %e, "outbox_list_pending failed on startup");
+            return Vec::new();
+        }
+    };
+    if !entries.is_empty() {
+        info!(
+            count = entries.len(),
+            "outbox replay: processing pending rows"
+        );
+    }
+    entries
+        .into_iter()
+        .map(|entry| {
+            let send_id = match &entry.send_id {
+                Some(s) => s.clone(),
+                None => {
+                    // Schema v1 row (без send_id) — генерируем и persist'им.
+                    let s = generate_replay_send_id();
+                    let _ = store.outbox_set_send_id(entry.id, &s);
+                    s
+                }
+            };
+            let step = prepare_outbox_row(entry, send_id.clone(), store, now_ms);
+            (send_id, step)
+        })
+        .collect()
 }
 
 /// `AWAITING-TRANSPORT-DRAIN-CAP-64`: разобрать очередь `SEND-WITHOUT-

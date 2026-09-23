@@ -353,34 +353,39 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     // failure retry, manual resurrect через UI) положит row
     // обратно в `pending` с просроченным `next_attempt_at_ms`.
     let now_ms = clock.unix_ms_i64();
-    match state.store.outbox_list_pending(now_ms, 64) {
-        Ok(entries) => {
-            for entry in entries {
-                if state.pending_path.contains_key(&entry.dest_hash) {
-                    // BUG-1: строка в активной path-резолюции —
-                    // её жизненным циклом владеет drive_pending_path
-                    // (resume на Announce / NoPath на исчерпании).
-                    // Убийство empty-payload здесь = ложный
-                    // Failed{lost-during-resolution}. Skip — startup
-                    // replay (state.pending_path пуст) не затронут.
-                    continue;
-                }
-                let send_id = entry
-                    .send_id
-                    .clone()
-                    .unwrap_or_else(generate_replay_send_id);
-                process_outbox_row(
-                    clock,
-                    entry,
-                    send_id,
-                    &mut state.store,
-                    transport,
-                    events_tx,
-                )
-                .await;
+    // BUG-1: строка в активной path-резолюции — её жизненным циклом владеет
+    // drive_pending_path (resume на Announce / NoPath на исчерпании).
+    // Убийство empty-payload здесь = ложный Failed{lost-during-resolution}.
+    // Skip — startup replay (state.pending_path пуст) не затронут.
+    let resolving: HashSet<[u8; ADDRESS_LEN]> = state.pending_path.keys().copied().collect();
+    // PROD-POLISH: list и бухгалтерия строк — синхронный SQLite, поэтому
+    // одним `spawn_blocking`; асинхронной половине остаются broadcast и события.
+    let store = std::mem::take(&mut state.store);
+    let (store, steps) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+        let mut store = store;
+        let steps = match store.outbox_list_pending(now_ms, 64) {
+            Ok(entries) => entries
+                .into_iter()
+                .filter(|entry| !resolving.contains(&entry.dest_hash))
+                .map(|entry| {
+                    let send_id = entry
+                        .send_id
+                        .clone()
+                        .unwrap_or_else(generate_replay_send_id);
+                    prepare_outbox_row(entry, send_id, &mut store, now_ms)
+                })
+                .collect(),
+            Err(e) => {
+                warn!(error = %e, "outbox_list_pending failed on tick");
+                Vec::new()
             }
-        }
-        Err(e) => warn!(error = %e, "outbox_list_pending failed on tick"),
+        };
+        (store, steps)
+    }))
+    .await;
+    state.store = store;
+    for step in steps {
+        dispatch_outbox_row(step, transport, events_tx).await;
     }
     // MSGR-DELIVERY (SIM-FIND-8): очередь secure 1-1 живёт в
     // `in_flight` (её строки opportunistic-путь трогать не
