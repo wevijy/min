@@ -46,6 +46,11 @@ const TEST_ONLY: &[(&str, &str)] = &[
          rewrite in one commit; Min never builds one",
     ),
     (
+        "install_role_registry_for_test",
+        "TASK-136 probe: installs a registry without V; Min commits one only \
+         through commit_role_registry",
+    ),
+    (
         "join_by_external_commit_for_test",
         "TASK-122: models an outsider's external commit; Min builds none",
     ),

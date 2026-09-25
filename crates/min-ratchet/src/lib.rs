@@ -1430,7 +1430,9 @@ impl Session {
         else {
             return Ok(None);
         };
-        let cleaned = role_registry::cleanup(&registry, &BTreeSet::from([key]));
+        let mut left = self.leaf_signature_keys();
+        left.remove(&key);
+        let cleaned = role_registry::cleanup(&registry, &left);
         Ok((cleaned != registry).then_some(cleaned))
     }
 
@@ -1934,6 +1936,31 @@ impl Session {
             welcome: serialize_out(&welcome)?,
             commit,
         })
+    }
+
+    /// TASK-136 probe: installs `registry` by a GroupContextExtensions commit
+    /// merged without `V`. The probe needs a chain of the full depth, which
+    /// `V` builds only through eight handovers of the root.
+    pub fn install_role_registry_for_test(
+        &mut self,
+        registry: &Registry,
+    ) -> Result<Vec<u8>, RatchetError> {
+        let binding = self
+            .required_binding()?
+            .ok_or(RatchetError::MissingOwnerBinding)?;
+        let extensions = binding.group_context_extensions(registry)?;
+        let (commit_out, _welcome, _group_info) = self
+            .group
+            .update_group_context_extensions(
+                &self.identity.provider,
+                extensions,
+                &self.identity.signer,
+            )
+            .map_err(lib_err)?;
+        self.group
+            .merge_pending_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        serialize_out(&commit_out)
     }
 
     /// Joins by an external commit (`Sender::NewMemberCommit`) built from

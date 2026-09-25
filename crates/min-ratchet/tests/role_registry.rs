@@ -13,6 +13,11 @@
 //!   grants nothing while the owner's leaf is there, activation makes the
 //!   heir the root, and the state after activation converges — measured, not
 //!   assumed.
+//! - **K5** — the succession chain (TASK-136, design
+//!   §13.3 OQ3): a chain of [`MAX_HEIR_CHAIN_DEPTH`] links is built through
+//!   `V` one root at a time and read by a newcomer from the state alone; the
+//!   ninth link is refused; a link not signed by the previous root is
+//!   dropped by `F`; the links the chain needs survive the cleanup.
 //!
 //! Every arm here is a unit arm: no MLS, no network, no clock. That is the
 //! point of C1 — `F` and `V` are pure functions, so their arms need no group.
@@ -24,8 +29,9 @@ use min_ratchet::owner_binding::{OwnerBinding, OWNER_BINDING_EXTENSION_TYPE};
 use min_ratchet::role_registry::{
     cleanup, entry_len, roles, validate_commit, CommitFacts, Denial, Dest, EffectiveRole, Entry,
     EntryRole, GceFacts, GroupState, Registry, SigningKey, ENTRY_LEN, HEIR_ENTRY_LEN,
-    MAX_CO_OWNERS, MAX_ROLE_REGISTRY_ENTRIES, REGISTRY_HEADER_LEN, ROLE_BYTE_ADMIN, ROLE_BYTE_HEIR,
-    ROLE_BYTE_OWNER, ROLE_REGISTRY_EXTENSION_TYPE, ROLE_REGISTRY_VERSION,
+    MAX_CO_OWNERS, MAX_HEIR_CHAIN_DEPTH, MAX_ROLE_REGISTRY_ENTRIES, REGISTRY_HEADER_LEN,
+    ROLE_BYTE_ADMIN, ROLE_BYTE_HEIR, ROLE_BYTE_OWNER, ROLE_REGISTRY_EXTENSION_TYPE,
+    ROLE_REGISTRY_VERSION,
 };
 use sha2::{Digest, Sha256};
 
@@ -766,7 +772,7 @@ fn k3_v4_a_role_holder_cannot_be_taken_out_without_the_cleanup() {
     assert_eq!(denial(&state, &commit), Denial::RegistryNotCleaned);
 
     let cleaned = without(&reg, &[key(ERIN)]);
-    assert_eq!(cleanup(&reg, &keyset(&[key(ERIN)])), cleaned, "V3");
+    assert_eq!(cleanup(&reg, &commit.keys_post), cleaned, "V3");
     with_registry(&mut commit, &scene, &reg, &cleaned);
     assert_eq!(accepted(&state, &commit), cleaned);
 
@@ -784,9 +790,10 @@ fn k3_v3_dropping_a_co_owner_cascades_to_the_admins_he_issued() {
     let keys = k2_keys(&scene);
     let state = k3_state(&scene, &reg, &keys);
 
-    let dead = keyset(&[key(BOB)]);
+    let mut left = keys.clone();
+    left.remove(&key(BOB));
     let cascaded = without(&reg, &[key(BOB), key(DAVE)]);
-    assert_eq!(cleanup(&reg, &dead), cascaded, "Bob's admin goes with him");
+    assert_eq!(cleanup(&reg, &left), cascaded, "Bob's admin goes with him");
 
     let mut commit = facts(scene.root(), &keys);
     commit.removed = vec![key(BOB)];
@@ -1474,33 +1481,47 @@ fn k4_the_activated_heir_holds_every_power_of_the_root() {
 }
 
 #[test]
-fn k4_succession_does_not_chain() {
-    // The activated heir cannot name an heir of his own: the record needs the
-    // owner's signature, and he does not have the owner's key.
+fn k4_the_activated_heir_names_the_next_one_with_his_own_key() {
+    // TASK-136 (design §13.3, OQ3): the link the activated heir writes is
+    // signed with his own key, and `F` checks it against him — the previous
+    // root — and not against the binding.
     let scene = Scene::new();
-    let reg = k4_scene(&scene);
-    let after = keyset(&[key(BOB), key(CAROL), key(ERIN), key(FRANK)]);
+    let bob = PrivateIdentity::generate();
+    let reg = registry(vec![
+        Entry::co_owner(key(CAROL), dest(CAROL), 1, scene.root()),
+        link(&scene.owner, bob.public().sign_pub_bytes(), dest(BOB), 1),
+    ]);
+    let bob_key = bob.public().sign_pub_bytes();
+    let after = keyset(&[bob_key, key(CAROL), key(FRANK)]);
     let post = scene.state(&reg, &after, EPOCH + 1);
+    assert_eq!(roles(&post).root(), Some(bob_key), "control: activated");
 
-    let forged = Entry::heir(
+    let named = plus(&reg, vec![link(&bob, key(FRANK), dest(FRANK), EPOCH + 1)]);
+    let mut commit = facts(bob_key, &after);
+    with_registry(&mut commit, &scene, &reg, &named);
+    assert_eq!(accepted(&post, &commit), named);
+
+    // A link without his signature is refused by `F`, through the closing
+    // check.
+    let unsigned = Entry::heir(
         key(FRANK),
         dest(FRANK),
         EPOCH + 1,
-        key(BOB),
+        bob_key,
         [0u8; ED25519_SIG_LEN],
     );
+    let forged = plus(&reg, vec![unsigned]);
+    let mut commit = facts(bob_key, &after);
+    with_registry(&mut commit, &scene, &reg, &forged);
+    assert_eq!(denial(&post, &commit), Denial::EntryNotEffective);
 
-    // A second heir record is refused by count alone.
-    let second = plus(&reg, vec![forged]);
-    let mut commit = facts(key(BOB), &after);
+    // Two links from one issuer name nobody, so `V` refuses the second.
+    let keys = keyset(&[scene.root(), bob_key, key(CAROL), key(FRANK)]);
+    let pre = scene.state(&reg, &keys, EPOCH);
+    let second = plus(&reg, vec![scene.heir_entry(key(FRANK), dest(FRANK), EPOCH)]);
+    let mut commit = facts(scene.root(), &keys);
     with_registry(&mut commit, &scene, &reg, &second);
-    assert_eq!(denial(&post, &commit), Denial::TooManyHeirs);
-
-    // Handing the record on instead is refused by the signature.
-    let handed_on = plus(&without(&reg, &[key(BOB)]), vec![forged]);
-    let mut hand_on = facts(key(BOB), &after);
-    with_registry(&mut hand_on, &scene, &reg, &handed_on);
-    assert_eq!(denial(&post, &hand_on), Denial::EntryNotEffective);
+    assert_eq!(denial(&pre, &commit), Denial::TooManyHeirs);
 }
 
 #[test]
@@ -1558,7 +1579,15 @@ fn k4_the_state_after_activation_converges_and_the_record_is_what_carries_it() {
     assert_eq!(view.root(), Some(key(BOB)), "still the root two epochs on");
     assert_eq!(view.role_of_key(&key(BOB)), EffectiveRole::Owner);
     assert_eq!(view.role_of_key(&key(FRANK)), EffectiveRole::Admin);
-    assert_eq!(view.heir().map(|e| e.subject_key), Some(key(BOB)));
+    // His record is the link that verifies him now; no heir comes after him.
+    assert_eq!(
+        view.chain()
+            .iter()
+            .map(|e| e.subject_key)
+            .collect::<Vec<_>>(),
+        vec![key(BOB)]
+    );
+    assert!(view.heir().is_none());
 }
 
 #[test]
@@ -1608,4 +1637,248 @@ fn k4_the_role_byte_and_the_entry_length_move_together() {
     assert_eq!(MAX_CO_OWNERS, 2);
     assert_eq!(MAX_ROLE_REGISTRY_ENTRIES, 16);
     assert_eq!(ROLE_REGISTRY_EXTENSION_TYPE, 0xFF50);
+}
+
+// ------------------------------------------------------- K5: the heir chain
+
+/// A link of the succession chain naming `subject`, issued and signed by
+/// `issuer`.
+fn link(issuer: &PrivateIdentity, subject: SigningKey, subject_dest: Dest, since: u64) -> Entry {
+    let issuer_key = issuer.public().sign_pub_bytes();
+    let unsigned = Entry::heir(
+        subject,
+        subject_dest,
+        since,
+        issuer_key,
+        [0u8; ED25519_SIG_LEN],
+    );
+    let signature = issuer.sign(&unsigned.signed_message(GROUP_ID));
+    Entry::heir(subject, subject_dest, since, issuer_key, signature)
+}
+
+/// Successors with real keys, since each signs the link after his own.
+fn successors(count: usize) -> Vec<PrivateIdentity> {
+    (0..count).map(|_| PrivateIdentity::generate()).collect()
+}
+
+fn key_of(id: &PrivateIdentity) -> SigningKey {
+    id.public().sign_pub_bytes()
+}
+
+fn successor_dest(index: usize) -> Dest {
+    dest(0x40 + u8::try_from(index).expect("tag"))
+}
+
+/// The chain written straight into a registry, link `i` issued by the
+/// `i - 1`-th successor (the owner for the first).
+fn chain_registry(scene: &Scene, heirs: &[PrivateIdentity]) -> Registry {
+    let mut entries = Vec::new();
+    let mut issuer = &scene.owner;
+    for (index, heir) in heirs.iter().enumerate() {
+        let since = 1 + u64::try_from(index).expect("since");
+        entries.push(link(issuer, key_of(heir), successor_dest(index), since));
+        issuer = heir;
+    }
+    registry(entries)
+}
+
+#[test]
+fn k5_a_chain_of_the_full_depth_is_built_through_v_and_read_by_a_newcomer() {
+    let scene = Scene::new();
+    let heirs = successors(MAX_HEIR_CHAIN_DEPTH);
+    let mut keys = keyset(&[scene.root(), key(FRANK)]);
+    keys.extend(heirs.iter().map(key_of));
+    let mut reg = Registry::default();
+    let mut epoch = EPOCH;
+    let mut issuer = &scene.owner;
+
+    let mut handovers = 0usize;
+    for (index, heir) in heirs.iter().enumerate() {
+        let root = key_of(issuer);
+        let state = scene.state(&reg, &keys, epoch);
+        assert_eq!(roles(&state).root(), Some(root), "step {index}");
+
+        // The root names his heir, signing the link with his own key.
+        let named = plus(
+            &reg,
+            vec![link(issuer, key_of(heir), successor_dest(index), epoch)],
+        );
+        let mut appoint = facts(root, &keys);
+        with_registry(&mut appoint, &scene, &reg, &named);
+        reg = accepted(&state, &appoint);
+        epoch += 1;
+
+        // And walks out. The heir commits it with no registry edit: the link
+        // that verifies the heir hangs off the leaver, so nothing is cleaned.
+        let state = scene.state(&reg, &keys, epoch);
+        let mut exit = facts(key_of(heir), &keys);
+        exit.removed = vec![root];
+        exit.self_removed = vec![root];
+        exit.keys_post.remove(&root);
+        assert_eq!(accepted(&state, &exit), reg, "step {index}");
+        keys = exit.keys_post;
+        epoch += 1;
+        issuer = heir;
+        handovers += 1;
+    }
+    assert_eq!(handovers, MAX_HEIR_CHAIN_DEPTH, "handovers walked");
+    assert_eq!(reg.entries().len(), MAX_HEIR_CHAIN_DEPTH, "no link cleaned");
+
+    // The newcomer has the bytes and nothing else: none of the handovers.
+    let seen = Registry::decode(&reg.encode()).expect("decode");
+    let state = scene.state(&seen, &keys, epoch);
+    let view = roles(&state);
+    let last = key_of(&heirs[MAX_HEIR_CHAIN_DEPTH - 1]);
+    assert_eq!(view.root(), Some(last), "the last heir is the root");
+    assert_eq!(
+        view.chain().len(),
+        MAX_HEIR_CHAIN_DEPTH,
+        "every link verified"
+    );
+    assert_eq!(view.role_of_key(&key(FRANK)), EffectiveRole::Member);
+    assert_eq!(
+        view.role_of_dest(&successor_dest(MAX_HEIR_CHAIN_DEPTH - 1)),
+        EffectiveRole::Owner
+    );
+}
+
+#[test]
+fn k5_a_link_past_the_depth_is_refused_by_v_and_not_followed_by_f() {
+    let scene = Scene::new();
+    let heirs = successors(MAX_HEIR_CHAIN_DEPTH + 1);
+    let full = chain_registry(&scene, &heirs[..MAX_HEIR_CHAIN_DEPTH]);
+    let last = &heirs[MAX_HEIR_CHAIN_DEPTH - 1];
+    let ninth = &heirs[MAX_HEIR_CHAIN_DEPTH];
+    let keys = keyset(&[key_of(last), key_of(ninth)]);
+    let state = scene.state(&full, &keys, EPOCH);
+    assert_eq!(
+        roles(&state).root(),
+        Some(key_of(last)),
+        "control: full depth"
+    );
+
+    let over = plus(
+        &full,
+        vec![link(
+            last,
+            key_of(ninth),
+            successor_dest(MAX_HEIR_CHAIN_DEPTH),
+            EPOCH,
+        )],
+    );
+    let mut commit = facts(key_of(last), &keys);
+    with_registry(&mut commit, &scene, &full, &over);
+    assert_eq!(denial(&state, &commit), Denial::HeirChainTooDeep);
+
+    // Written into the state anyway, the ninth link names nobody.
+    let only_ninth = keyset(&[key_of(ninth)]);
+    let state = scene.state(&over, &only_ninth, EPOCH + 1);
+    let view = roles(&state);
+    assert_eq!(view.root(), None);
+    assert_eq!(view.role_of_key(&key_of(ninth)), EffectiveRole::Member);
+}
+
+#[test]
+fn k5_a_link_not_signed_by_the_previous_root_is_dropped_by_f() {
+    let scene = Scene::new();
+    let heirs = successors(3);
+    let sound = chain_registry(&scene, &heirs);
+    let tail = key_of(&heirs[2]);
+    let keys = keyset(&[tail]);
+    let state = scene.state(&sound, &keys, EPOCH);
+    assert_eq!(roles(&state).root(), Some(tail), "control: the sound chain");
+
+    let middle = key_of(&heirs[1]);
+    let both = keyset(&[middle, tail]);
+    let stranger = PrivateIdentity::generate();
+    let signed_by = |signer: &PrivateIdentity, issuer_key: SigningKey| {
+        let unsigned = Entry::heir(
+            tail,
+            successor_dest(2),
+            3,
+            issuer_key,
+            [0u8; ED25519_SIG_LEN],
+        );
+        let signature = signer.sign(&unsigned.signed_message(GROUP_ID));
+        Entry::heir(tail, successor_dest(2), 3, issuer_key, signature)
+    };
+    let mut cases = 0usize;
+    for (name, forged) in [
+        ("signed by the owner", signed_by(&scene.owner, middle)),
+        (
+            "signed by the subject himself",
+            signed_by(&heirs[2], middle),
+        ),
+        (
+            "issued and signed by a stranger",
+            signed_by(&stranger, key_of(&stranger)),
+        ),
+    ] {
+        let reg = plus(&without(&sound, &[tail]), vec![forged]);
+        let state = scene.state(&reg, &both, EPOCH);
+        let view = roles(&state);
+        assert_eq!(view.root(), Some(middle), "case: {name}");
+        assert!(view.heir().is_none(), "case: {name}: no successor");
+        assert_eq!(
+            view.role_of_key(&tail),
+            EffectiveRole::Member,
+            "case: {name}"
+        );
+        assert_eq!(
+            view.chain().len(),
+            2,
+            "case: {name}: the sound prefix up to the root stays"
+        );
+        cases += 1;
+    }
+    assert_eq!(cases, 3, "forgery cases walked");
+}
+
+#[test]
+fn k5_the_cleanup_keeps_the_links_the_chain_needs_and_nothing_more() {
+    let scene = Scene::new();
+    let heirs = successors(2);
+    let (first, second) = (key_of(&heirs[0]), key_of(&heirs[1]));
+    // The first heir, as the root, appointed Erin; the second is his heir.
+    let reg = plus(
+        &chain_registry(&scene, &heirs),
+        vec![Entry::admin(key(ERIN), dest(ERIN), 3, first)],
+    );
+    let keys = keyset(&[first, second, key(ERIN), key(FRANK)]);
+    let state = scene.state(&reg, &keys, EPOCH);
+    assert_eq!(roles(&state).root(), Some(first), "control");
+
+    // The root leaves: his link stays, and so does the admin he appointed.
+    assert_eq!(
+        cleanup(&reg, &keyset(&[second, key(ERIN), key(FRANK)])),
+        reg
+    );
+    let mut exit = facts(second, &keys);
+    exit.removed = vec![first];
+    exit.self_removed = vec![first];
+    exit.keys_post.remove(&first);
+    assert_eq!(accepted(&state, &exit), reg);
+    let keys = exit.keys_post;
+    let state = scene.state(&reg, &keys, EPOCH + 1);
+    let view = roles(&state);
+    assert_eq!(view.root(), Some(second));
+    assert_eq!(
+        view.role_of_key(&key(ERIN)),
+        EffectiveRole::Admin,
+        "a past root's admin"
+    );
+    // A root's own link takes no co-owner seat.
+    assert!(view.co_owners().is_empty());
+
+    // The last root leaves too: nothing hangs off the chain any more, so it
+    // goes whole, and the admin of the dropped link with it.
+    let emptied = cleanup(&reg, &keyset(&[key(ERIN), key(FRANK)]));
+    assert_eq!(emptied, Registry::default());
+    let mut exit = facts(key(FRANK), &keys);
+    exit.removed = vec![second];
+    exit.self_removed = vec![second];
+    exit.keys_post.remove(&second);
+    assert_eq!(denial(&state, &exit), Denial::RegistryNotCleaned);
+    with_registry(&mut exit, &scene, &reg, &emptied);
+    assert_eq!(accepted(&state, &exit), emptied);
 }

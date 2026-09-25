@@ -14,9 +14,8 @@
 //! - [`validate_commit`] (`V`) answers "may this commit be applied", reading
 //!   the state before the commit and a summary of what the commit does.
 //!
-//! Nothing in the tree calls either function yet — the node is switched over
-//! in a later commit (design §10, C2 and C3). This file is the codec and the
-//! two functions, with their arms.
+//! `min-ratchet`'s session runs both on every commit it merges (C2), and the
+//! node reads its roles through them (C3).
 //!
 //! Wire form of the extension payload (design §4.2, §13.2 decision 5):
 //!
@@ -29,7 +28,7 @@
 //!   role         u8     0 = Owner (co-owner), 1 = Admin, 2 = Heir
 //!   since        u64 BE epoch of the commit that added the entry
 //!   issuer_key   [32]   signature key of the committer who added it
-//!   signature    [64]   ONLY for role = Heir: the owner's signature
+//!   signature    [64]   ONLY for role = Heir: the issuer's signature
 //! ```
 //!
 //! An ordinary entry is 97 B and carries no signature: for members the
@@ -38,9 +37,13 @@
 //! (design §4.4, decision 4). The one exception is the `Heir` entry, which
 //! says who becomes the root once the owner's leaf is gone: a newcomer reads
 //! state and not history, so that entry carries the owner's own signature
-//! (161 B) and [`roles`] verifies it. The key it verifies against is the
-//! binding's, which `F` reads anyway, so `F` stays a function of the same
-//! state — it just does one Ed25519 check more.
+//! (161 B) and [`roles`] verifies it.
+//!
+//! Heir entries form a chain (TASK-136, design §13.3 OQ3): the first is
+//! signed by the binding's key, and each next one by the subject of the one
+//! before — the root who wrote it. `F` walks the chain from the binding's key,
+//! which it reads anyway, so it stays a function of the same state; a
+//! newcomer checks every link himself and needs none of the history.
 
 use std::collections::BTreeSet;
 
@@ -98,6 +101,13 @@ pub const MAX_ROLE_REGISTRY_ENTRIES: usize = 16;
 /// 2026-09-21: unchanged at 2). Same rule as above: `V` on additions, never
 /// `F`.
 pub const MAX_CO_OWNERS: usize = 2;
+
+/// How many heir links `F` follows from the binding's key (design §13.3,
+/// OQ3). Every link rides in every Welcome at 161 B, so the depth is paid in
+/// members: 8 links cost about 6 of the largest group (arithmetic from §7.2,
+/// closed by `probe_welcome_cap_group_size_with_a_heir_chain`). A group whose
+/// owner changed more often than this is better off as a new group.
+pub const MAX_HEIR_CHAIN_DEPTH: usize = 8;
 
 /// Domain label of the heir entry's signed message. Deliberately not the v1
 /// certificate label (`min-group-role-cert-v1`): the two statements are
@@ -178,7 +188,7 @@ pub struct Entry {
     pub since: u64,
     /// Signature key of the committer who added the entry.
     pub issuer_key: SigningKey,
-    /// The owner's signature over [`Entry::signed_message`], carried by the
+    /// The issuer's signature over [`Entry::signed_message`], carried by the
     /// heir entry and by nothing else.
     pub signature: Option<[u8; ED25519_SIG_LEN]>,
 }
@@ -289,9 +299,12 @@ pub enum Denial {
     /// V5: more than [`MAX_CO_OWNERS`] co-owners after the commit.
     #[error("V5: more than {MAX_CO_OWNERS} co-owners after the commit")]
     TooManyCoOwners,
-    /// V5: more than one heir entry after the commit.
-    #[error("V5: more than one heir entry after the commit")]
+    /// V5: one key issued more than one heir entry.
+    #[error("V5: one key issued more than one heir entry")]
     TooManyHeirs,
+    /// V5: more than [`MAX_HEIR_CHAIN_DEPTH`] heir entries after the commit.
+    #[error("V5: more than {MAX_HEIR_CHAIN_DEPTH} links in the heir chain")]
+    HeirChainTooDeep,
     /// V5: more than [`MAX_ROLE_REGISTRY_ENTRIES`] entries after the commit.
     #[error("V5: more than {MAX_ROLE_REGISTRY_ENTRIES} entries after the commit")]
     TooManyEntries,
@@ -355,9 +368,10 @@ impl Entry {
         }
     }
 
-    /// An heir entry. `issuer_key` is the owner binding's key, and
-    /// `signature` is that key's signature over [`Entry::signed_message`];
-    /// [`roles`] checks it and drops the entry when it does not hold.
+    /// An heir entry. `issuer_key` is the root who writes it — the owner
+    /// binding's key, or the subject of the link before — and `signature` is
+    /// that key's signature over [`Entry::signed_message`]; [`roles`] checks
+    /// it and drops the entry when it does not hold.
     pub const fn heir(
         subject_key: SigningKey,
         subject_dest: Dest,
@@ -585,29 +599,52 @@ pub fn roles(state: &GroupState<'_>) -> Roles {
         }
     }
 
-    // The heir is read first, because the root may be the heir. Its own
-    // predicate names `binding.sign_pub` and never the effective root: the
-    // other way round the definition would be circular.
-    let mut heirs = entries.iter().filter(|e| e.role == ROLE_BYTE_HEIR);
-    let heir = heirs.next().filter(|_| heirs.next().is_none()).copied();
-    let heir = heir.filter(|entry| {
-        entry.issuer_key == binding_root
-            && entry.subject_key != binding_root
-            && entry.subject_dest != owner_dest
-            && !repeated.contains(&entry.subject_dest)
-            && entry.since < state.epoch
-            && state.leaf_keys.contains(&entry.subject_key)
-            && heir_signature_holds(entry, state.group_id, &binding_root)
-    });
-
-    let (root, root_dest) = if state.leaf_keys.contains(&binding_root) {
-        (Some(binding_root), Some(owner_dest))
-    } else {
-        match heir {
-            Some(entry) => (Some(entry.subject_key), Some(entry.subject_dest)),
-            None => (None, None),
+    // The chain is read first, because the root may be on it. Each link is
+    // the one heir entry the key before it issued, signed with that key; the
+    // walk starts at `binding.sign_pub` and never at the effective root, or
+    // the definition would be circular. A subject key has one entry, so the
+    // walk cannot come back to a key it passed, except the binding's.
+    let mut chain: Vec<Entry> = Vec::new();
+    let mut signer = binding_root;
+    while chain.len() < MAX_HEIR_CHAIN_DEPTH {
+        let mut issued = entries
+            .iter()
+            .filter(|e| e.role == ROLE_BYTE_HEIR && e.issuer_key == signer);
+        let Some(link) = issued.next().filter(|_| issued.next().is_none()).copied() else {
+            break;
+        };
+        let sound = link.subject_key != binding_root
+            && link.subject_dest != owner_dest
+            && !repeated.contains(&link.subject_dest)
+            && link.since < state.epoch
+            && heir_signature_holds(&link, state.group_id, &signer);
+        if !sound {
+            break;
         }
-    };
+        signer = link.subject_key;
+        chain.push(link);
+    }
+
+    // The root is the first key of the chain whose leaf is in the tree, and
+    // the heir the next one: he is who the root would be without the root's
+    // leaf. Keys before the root are gone; their links stay, because the
+    // root's own link is verified through them.
+    let keys: Vec<SigningKey> = std::iter::once(binding_root)
+        .chain(chain.iter().map(|link| link.subject_key))
+        .collect();
+    let mut live = (0..keys.len()).filter(|&at| state.leaf_keys.contains(&keys[at]));
+    let root_at = live.next();
+    let heir_at = live.next();
+    let root = root_at.map(|at| keys[at]);
+    let root_dest = root_at.map(|at| {
+        if at == 0 {
+            owner_dest
+        } else {
+            chain[at - 1].subject_dest
+        }
+    });
+    let heir = heir_at.map(|at| chain[at - 1]);
+    chain.truncate(heir_at.or(root_at).unwrap_or(0));
 
     let holds = |entry: &Entry| -> bool {
         !root.is_some_and(|key| key == entry.subject_key)
@@ -617,10 +654,11 @@ pub fn roles(state: &GroupState<'_>) -> Roles {
             && entry.since < state.epoch
     };
     // "Issued by whoever was the root then": the binding's key always counts,
-    // because every entry written while the owner was there names it. The
-    // effective root counts too, so that an activated heir can issue.
+    // because every entry written while the owner was there names it, and so
+    // does every key of the chain up to the effective root.
+    let past_roots = root_at.map_or(0, |at| at + 1);
     let from_root =
-        |issuer: &SigningKey| *issuer == binding_root || root.is_some_and(|key| key == *issuer);
+        |issuer: &SigningKey| *issuer == binding_root || keys[..past_roots].contains(issuer);
 
     let co_owners: Vec<Entry> = entries
         .iter()
@@ -629,11 +667,13 @@ pub fn roles(state: &GroupState<'_>) -> Roles {
             // The heir entry is also its subject's co-owner entry: a key has
             // at most one entry (design §4.3), so if the heir record did not
             // carry the co-ownership, naming your co-owner your heir would
-            // demote him.
-            Some(EntryRole::Heir) => heir.is_some_and(|h| h.subject_key == entry.subject_key),
+            // demote him. The other links of the chain hold no seat.
+            Some(EntryRole::Heir) => heir.is_some_and(|h| h == **entry),
             _ => false,
         })
-        .filter(|entry| holds(entry) && from_root(&entry.issuer_key))
+        .filter(|entry| {
+            holds(entry) && (entry.role == ROLE_BYTE_HEIR || from_root(&entry.issuer_key))
+        })
         .copied()
         .collect();
 
@@ -655,6 +695,7 @@ pub fn roles(state: &GroupState<'_>) -> Roles {
         co_owners,
         admins,
         heir,
+        chain,
     }
 }
 
@@ -666,6 +707,7 @@ pub struct Roles {
     co_owners: Vec<Entry>,
     admins: Vec<Entry>,
     heir: Option<Entry>,
+    chain: Vec<Entry>,
 }
 
 impl Roles {
@@ -675,9 +717,16 @@ impl Roles {
         self.root
     }
 
-    /// The heir entry, when the registry holds one that verifies.
+    /// The heir: the link of the chain that names who becomes the root once
+    /// the root's leaf is gone.
     pub fn heir(&self) -> Option<&Entry> {
         self.heir.as_ref()
+    }
+
+    /// The links of the chain that hold: from the binding's key up to the
+    /// root's own link, and the heir's after it.
+    pub fn chain(&self) -> &[Entry] {
+        &self.chain
     }
 
     /// Co-owner entries that hold.
@@ -734,9 +783,7 @@ impl Roles {
     /// Whether this entry is one of those that hold — the invariant `V`
     /// checks over the registry a commit installs (I1, I2).
     pub fn is_effective(&self, entry: &Entry) -> bool {
-        self.co_owners.contains(entry)
-            || self.admins.contains(entry)
-            || self.heir.is_some_and(|heir| heir == *entry)
+        self.co_owners.contains(entry) || self.admins.contains(entry) || self.chain.contains(entry)
     }
 }
 
@@ -806,14 +853,9 @@ pub fn validate_commit(pre: &GroupState<'_>, commit: &CommitFacts) -> Result<Reg
         return Err(Denial::RootKeyChanged);
     }
 
-    // V2 and V3. `dead` is a set difference, so it covers a leaf that was
-    // removed and a leaf that changed its key alike.
-    let dead: BTreeSet<SigningKey> = pre
-        .leaf_keys
-        .difference(&commit.keys_post)
-        .copied()
-        .collect();
-    let base = cleanup(pre.registry, &dead);
+    // V2 and V3, over the tree the commit leaves: a leaf that was removed and
+    // a leaf that changed its key are gone alike.
+    let base = cleanup(pre.registry, &commit.keys_post);
 
     let Some(gce) = commit.gce.as_ref() else {
         // V4: without a GroupContextExtensions proposal the registry cannot
@@ -845,7 +887,7 @@ pub fn validate_commit(pre: &GroupState<'_>, commit: &CommitFacts) -> Result<Reg
     }
 
     // V5.
-    validate_registry_diff(pre, commit, &before, &base, &reg_new)?;
+    let added_any = validate_registry_diff(pre, commit, &before, &base, &reg_new)?;
 
     // The closing check of V5: every entry of the new registry has to hold at
     // the next epoch. I1 and I2 are checked, not deduced — the rules above
@@ -858,6 +900,11 @@ pub fn validate_commit(pre: &GroupState<'_>, commit: &CommitFacts) -> Result<Reg
         epoch: pre.epoch + 1,
     };
     let after = roles(&post);
+    // The co-owner ceiling counts the seats `F` gives, not the role bytes: a
+    // link of the chain that is not the heir's holds no seat.
+    if added_any && after.co_owners().len() > MAX_CO_OWNERS {
+        return Err(Denial::TooManyCoOwners);
+    }
     if reg_new
         .entries()
         .iter()
@@ -892,14 +939,15 @@ fn only_the_registry_changed(gce: &GceFacts) -> Result<(), Denial> {
 }
 
 /// V5: what the committer may have changed between the cleaned-up registry
-/// and the one he installs.
+/// and the one he installs. Returns whether he added anything, which is when
+/// the ceilings apply.
 fn validate_registry_diff(
     pre: &GroupState<'_>,
     commit: &CommitFacts,
     before: &Roles,
     base: &Registry,
     reg_new: &Registry,
-) -> Result<(), Denial> {
+) -> Result<bool, Denial> {
     let committer = commit.committer_key;
     let root = before.root();
     let committer_is_root = root.is_some_and(|key| key == committer);
@@ -979,55 +1027,74 @@ fn validate_registry_diff(
 
     // The ceilings ride on additions only, so that a registry written by a
     // build with other ceilings can still be cleaned up.
+    // The co-owner ceiling needs the state after the commit and is checked
+    // by the caller.
     if added_any {
-        let heirs = reg_new
+        let links: Vec<&Entry> = reg_new
             .entries()
             .iter()
             .filter(|entry| entry.role == ROLE_BYTE_HEIR)
-            .count();
-        if heirs > 1 {
+            .collect();
+        if links.iter().enumerate().any(|(at, link)| {
+            links[at + 1..]
+                .iter()
+                .any(|o| o.issuer_key == link.issuer_key)
+        }) {
             return Err(Denial::TooManyHeirs);
         }
-        let co_owners = reg_new
-            .entries()
-            .iter()
-            .filter(|entry| matches!(entry.role_kind(), Some(EntryRole::Owner | EntryRole::Heir)))
-            .count();
-        if co_owners > MAX_CO_OWNERS {
-            return Err(Denial::TooManyCoOwners);
+        if links.len() > MAX_HEIR_CHAIN_DEPTH {
+            return Err(Denial::HeirChainTooDeep);
         }
         if reg_new.entries().len() > MAX_ROLE_REGISTRY_ENTRIES {
             return Err(Denial::TooManyEntries);
         }
     }
-    Ok(())
+    Ok(added_any)
 }
 
-/// The mechanical cleanup of design §5.2 (V3): entries whose subject is gone
-/// from the tree, and then the admins issued by co-owners dropped in that
-/// first step.
-pub fn cleanup(registry: &Registry, dead_keys: &BTreeSet<SigningKey>) -> Registry {
+/// The mechanical cleanup of design §5.2 (V3), over the leaves the commit
+/// leaves behind: entries whose subject has no leaf, and then the admins
+/// issued by co-owners dropped in that first step.
+///
+/// A heir entry whose subject is gone stays while the subject issued a heir
+/// entry that stays: the next link is verified against him (design §13.3,
+/// OQ3). Once nothing hangs off the chain, it goes link by link.
+pub fn cleanup(registry: &Registry, leaf_keys_post: &BTreeSet<SigningKey>) -> Registry {
+    let mut kept: Vec<Entry> = registry
+        .entries()
+        .iter()
+        .filter(|entry| entry.role == ROLE_BYTE_HEIR || leaf_keys_post.contains(&entry.subject_key))
+        .copied()
+        .collect();
+    loop {
+        let issuers: BTreeSet<SigningKey> = kept
+            .iter()
+            .filter(|entry| entry.role == ROLE_BYTE_HEIR)
+            .map(|entry| entry.issuer_key)
+            .collect();
+        let before = kept.len();
+        kept.retain(|entry| {
+            leaf_keys_post.contains(&entry.subject_key) || issuers.contains(&entry.subject_key)
+        });
+        if kept.len() == before {
+            break;
+        }
+    }
     let dropped_co_owners: Vec<SigningKey> = registry
         .entries()
         .iter()
-        .filter(|entry| dead_keys.contains(&entry.subject_key))
         .filter(|entry| matches!(entry.role_kind(), Some(EntryRole::Owner | EntryRole::Heir)))
+        .filter(|entry| !kept.contains(entry))
         .map(|entry| entry.subject_key)
         .collect();
-    let entries = registry
-        .entries()
-        .iter()
-        .filter(|entry| !dead_keys.contains(&entry.subject_key))
-        .filter(|entry| {
-            !(entry.role == ROLE_BYTE_ADMIN && dropped_co_owners.contains(&entry.issuer_key))
-        })
-        .copied()
-        .collect();
-    Registry { entries }
+    kept.retain(|entry| {
+        !(entry.role == ROLE_BYTE_ADMIN && dropped_co_owners.contains(&entry.issuer_key))
+    });
+    Registry { entries: kept }
 }
 
-/// Checks the owner's signature over an heir entry.
-fn heir_signature_holds(entry: &Entry, group_id: &[u8], owner_key: &SigningKey) -> bool {
+/// Checks the issuer's signature over an heir entry.
+fn heir_signature_holds(entry: &Entry, group_id: &[u8], issuer_key: &SigningKey) -> bool {
     let Some(signature) = entry.signature else {
         return false;
     };
@@ -1036,7 +1103,7 @@ fn heir_signature_holds(entry: &Entry, group_id: &[u8], owner_key: &SigningKey) 
         .verify_signature(
             SignatureScheme::ED25519,
             &entry.signed_message(group_id),
-            owner_key,
+            issuer_key,
             &signature,
         )
         .is_ok()

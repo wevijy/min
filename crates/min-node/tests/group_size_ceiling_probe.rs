@@ -13,6 +13,7 @@
 
 use min_identity::PrivateIdentity;
 use min_node::group_session::GroupRegistry;
+use min_ratchet::role_registry::{Entry, Registry, MAX_HEIR_CHAIN_DEPTH};
 
 /// Сколько добавлений проходит прогон. Больше обоих потолков носимой формы:
 /// рука обязана ПЕРЕЙТИ каждый из них, иначе «потолок не достигнут» и
@@ -29,7 +30,10 @@ struct Walk {
 /// Add `members` members to a fresh owned group, one at a time, and record
 /// the artifact sizes. Newcomers do **not** join: the probe measures what the
 /// owner emits, which is what the field has to carry.
-fn walk_group(members: usize) -> Walk {
+///
+/// With `heir_chain`, a chain of [`MAX_HEIR_CHAIN_DEPTH`] links ending at the
+/// first member is installed before the walk, so every Welcome carries it.
+fn walk_group(members: usize, heir_chain: bool) -> Walk {
     let owner = PrivateIdentity::generate();
     let mut owner_store = min_store::Store::open_in_memory().expect("store");
     let mut owner_reg = GroupRegistry::new();
@@ -43,6 +47,10 @@ fn walk_group(members: usize) -> Walk {
             1_000,
         )
         .expect("create_group");
+
+    if heir_chain {
+        install_heir_chain(&owner, &joiners[0], &mut owner_reg, gid.as_ref());
+    }
 
     let mut walk = Walk {
         welcome: Vec::with_capacity(members),
@@ -66,7 +74,61 @@ fn walk_group(members: usize) -> Walk {
         walk.welcome.push(out.welcome_bytes.len());
         walk.commit.push(out.commit_bytes.len());
     }
+    if heir_chain {
+        let session = owner_reg.session_mut(&gid).expect("group");
+        let roles = session.group_roles().expect("owned group");
+        // Справка об исполнении: цепочку несли все добавления, и F её читает.
+        assert_eq!(
+            roles.chain().len(),
+            MAX_HEIR_CHAIN_DEPTH,
+            "the chain survived the walk"
+        );
+        assert_eq!(
+            roles.heir().map(|link| link.subject_key),
+            Some(joiners[0].public().sign_pub_bytes()),
+        );
+    }
     walk
+}
+
+/// Owner → seven successors who never join → `tail`: each link signed by the
+/// key before it, as eight handovers of the root would leave them.
+fn install_heir_chain(
+    owner: &PrivateIdentity,
+    tail: &PrivateIdentity,
+    owner_reg: &mut GroupRegistry,
+    gid: &[u8],
+) {
+    let session = owner_reg.session_mut(gid).expect("group");
+    let group_id = session.group_id_bytes();
+    let since = session.current_epoch();
+    let successors: Vec<PrivateIdentity> = (1..MAX_HEIR_CHAIN_DEPTH)
+        .map(|_| PrivateIdentity::generate())
+        .collect();
+    let signers = std::iter::once(owner).chain(successors.iter());
+    let subjects = successors.iter().chain(std::iter::once(tail));
+    let links: Vec<Entry> = signers
+        .zip(subjects)
+        .map(|(issuer, subject)| {
+            let issuer_key = issuer.public().sign_pub_bytes();
+            let subject_key = subject.public().sign_pub_bytes();
+            let subject_dest = subject.public().hash();
+            let unsigned = Entry::heir(subject_key, subject_dest, since, issuer_key, [0u8; 64]);
+            let signature = issuer.sign(&unsigned.signed_message(&group_id));
+            Entry::heir(subject_key, subject_dest, since, issuer_key, signature)
+        })
+        .collect();
+    let registry = Registry::new(links).expect("distinct subjects");
+    session
+        .install_role_registry_for_test(&registry)
+        .expect("install");
+    // `tail` has no leaf yet, so F reads no heir until the first Add; the
+    // walk checks F once the tail is in the tree.
+    assert_eq!(
+        session.role_registry().map(|r| r.entries().len()),
+        Some(MAX_HEIR_CHAIN_DEPTH),
+        "control: the chain is installed",
+    );
 }
 
 /// The largest group size (owner included) whose Welcome is still `<= cap`,
@@ -86,7 +148,7 @@ fn ceiling_for(walk: &[usize], cap: u64) -> (usize, usize, usize) {
 #[test]
 #[ignore = "walks a group member by member; run by name"]
 fn probe_welcome_cap_group_size() {
-    let walk = walk_group(MEMBERS_WALKED);
+    let walk = walk_group(MEMBERS_WALKED, false);
     for (i, (w, c)) in walk.welcome.iter().zip(walk.commit.iter()).enumerate() {
         println!("n={:>3} welcome={:>6} commit={:>6}", i + 2, w, c);
     }
@@ -121,23 +183,74 @@ fn probe_welcome_cap_group_size() {
     // Пины: числа названы замером и краснеют, когда уезжают.
     assert_eq!(
         (n_single, at_single, over_single),
-        (34, 8027, 8238),
+        (35, 8168, 8377),
         "прежний потолок (cap одиночного пакета)",
     );
     assert_eq!(
         (n_w, at_w, over_w),
-        (160, 34_757, 34_968),
+        (161, 34_646, 34_855),
         "потолок носимого Welcome'а",
     );
     assert_eq!(
         (n_c, at_c, over_c),
-        (164, 14_286, 14_368),
+        (164, 14_282, 14_364),
         "потолок носимого Commit'а",
     );
     // Приговор задачи одним числом: сколько участников держит группа сегодня.
-    assert_eq!(n_w.min(n_c), 160, "потолок группы по носимой форме");
+    assert_eq!(n_w.min(n_c), 161, "потолок группы по носимой форме");
     assert!(
         n_w.min(n_c) > n_single * 4,
         "шаг 2 обязан поднять потолок кратно, а не на несколько членов",
     );
+}
+
+/// TASK-136: the same walk with a heir chain of the full depth in the group
+/// state. Each link rides in every Welcome, so the chain is paid in members:
+/// design §13.3 guessed about 1288 B and 6 members before this ran, and the
+/// walk measured 1289–1291 B and 6.
+#[test]
+#[ignore = "walks a group member by member; run by name"]
+fn probe_welcome_cap_group_size_with_a_heir_chain() {
+    let plain = walk_group(MEMBERS_WALKED, false);
+    let chained = walk_group(MEMBERS_WALKED, true);
+    println!(
+        "adds walked: {} and {}",
+        plain.welcome.len(),
+        chained.welcome.len()
+    );
+    assert_eq!(chained.welcome.len(), MEMBERS_WALKED);
+
+    let cost: Vec<i64> = plain
+        .welcome
+        .iter()
+        .zip(chained.welcome.iter())
+        .map(|(p, c)| *c as i64 - *p as i64)
+        .collect();
+    println!(
+        "CHAIN welcome cost min={} max={}",
+        cost.iter().min().expect("walked"),
+        cost.iter().max().expect("walked"),
+    );
+    let (n_plain, _, _) = ceiling_for(&plain.welcome, min_lxmf::MAX_WELCOME_CARRIED_BYTES);
+    let (n_w, at_w, over_w) = ceiling_for(&chained.welcome, min_lxmf::MAX_WELCOME_CARRIED_BYTES);
+    let (n_c, _, _) = ceiling_for(&chained.commit, min_lxmf::MAX_COMMIT_CARRIED_BYTES);
+    println!(
+        "CEILING chained welcome largest_n={n_w} at={at_w} next={over_w}; plain {n_plain}; \
+         chained commit {n_c}"
+    );
+    println!("CEILING chained group size = {}", n_w.min(n_c));
+
+    // Пины: числа названы замером и краснеют, когда уезжают.
+    assert_eq!(
+        (cost.iter().min().copied(), cost.iter().max().copied()),
+        (Some(1289), Some(1291)),
+        "цена цепочки в каждом Welcome'е",
+    );
+    assert_eq!(
+        (n_w, at_w, over_w),
+        (155, 34_681, 34_890),
+        "потолок Welcome'а с цепочкой"
+    );
+    assert_eq!(n_w.min(n_c), 155, "потолок группы с цепочкой");
+    assert_eq!(n_plain - n_w, 6, "цепочка стоит шести участников");
 }
