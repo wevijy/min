@@ -2494,142 +2494,50 @@ pub(super) async fn handle_command<T: Transport>(
             target_dest_hash,
             new_role,
         } => {
-            // GROUP-ROLES S4: admin-действие смены роли. actor=self —
-            // owner-pin покрывает owner (owner_dest_hash == наш LXMF dest),
-            // иначе локальная RoleTable. apply_role_change enforce'ит
-            // can()+иерархию+`new_role≤actor` и атомарно персистит blob V4;
-            // на reject/unknown-group — silent warn (MVP без RoleChangeFailed).
-            let actor_dest = lxmf_dest_hash_of(&me.public());
-            let actor_identity = me.public().hash();
-            // S6a: единый ts для self-apply и fan-out ⇒ все узлы сходятся к
-            // идентичному `(role, ts)` (LWW). Подписывается внутри
-            // build_role_change как LXMF-timestamp.
-            let now_f64 = clock.unix_secs_f64();
-            match state.group_registry.apply_role_change(
+            // TASK-139: a role change is a commit that installs the new role
+            // registry; members read the role off the group state, so it
+            // travels and retries exactly like any other commit.
+            let Some(role) = crate::roles::Role::from_u8(new_role) else {
+                warn!(new_role, "ChangeGroupRole: reserved role byte refused");
+                return;
+            };
+            match state.group_registry.change_role(
                 &group_id,
-                &actor_dest,
-                &actor_identity,
-                &target_dest_hash,
-                new_role,
-                now_f64,
+                target_dest_hash,
+                role,
                 &mut state.store,
             ) {
-                Ok(Some(applied)) => {
-                    // Self-view UI feedback сразу (как S3 receive-side).
-                    emit(
-                        events_tx,
-                        NodeEvent::GroupRoleChanged {
-                            group_id: group_id.clone(),
-                            target_dest_hash,
-                            new_role: applied.to_u8(),
-                        },
-                    );
-                    // Fan-out signed min:role_change оставшимся членам
-                    // (HIT-only opportunistic, mirror F8 mls_left).
-                    // `now_f64` (выше) = тот же ts, что в self-apply.
-                    //
-                    // `ROLE-CHANGE-FANOUT-NO-RESYNC`: рассылка была
-                    // ОДНОРАЗОВОЙ — промах пути забывался молча, и член,
-                    // бывший офлайн в момент повышения, не узнавал о нём
-                    // никогда. Запись в очередь повторов идёт ДО попытки
-                    // отправки и на каждого члена, а не только на промах:
-                    // opportunistic-отправка по известному пути теряется тоже,
-                    // и различить эти два исхода отправитель не может.
-                    let role_byte = applied.to_u8();
-                    let now_ms = clock.unix_ms_i64();
-                    for cred in state.group_registry.other_members_credentials(&group_id) {
-                        state.group_registry.record_outstanding(
-                            group_id.clone(),
-                            cred.clone(),
-                            crate::group_session::FanoutKind::RoleChange {
-                                target_dest: target_dest_hash,
-                                new_role: role_byte,
-                                ts: now_f64,
-                            },
-                            crate::group_session::ROLE_CHANGE_NEVER_EPOCH_ACKED,
-                            now_ms,
-                        );
-                        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                            state.path_table.destinations().find_map(|(d, entry)| {
-                                (entry.public_identity.sign_pub_bytes().as_slice()
-                                    == cred.as_slice())
-                                .then(|| (*d, entry.public_identity.clone()))
-                            });
-                        let Some((dest_hash, member_pub)) = resolved else {
-                            tracing::debug!(
-                                cred = %hex::encode(&cred),
-                                group = %hex::encode(&group_id),
-                                "GROUP-ROLES S4: role_change fan-out — no path, \
-                                 повтор ждёт в очереди",
-                            );
-                            continue;
-                        };
-                        let signed_lxmf = min_lxmf::build_role_change(
-                            me,
-                            dest_hash,
-                            now_f64,
-                            &group_id,
-                            &target_dest_hash,
-                            role_byte,
-                        );
-                        send_opportunistic(
-                            transport,
-                            me,
-                            dest_hash,
-                            &member_pub,
-                            &signed_lxmf,
-                            &mut state.blocked_sends,
+                Ok(Some(outcome)) => {
+                    for (dest, changed) in &outcome.role_changes {
+                        emit(
                             events_tx,
-                            &mut state.store,
-                            clock.unix_ms_i64(),
-                            Some(&mut MetaResourcePush::new(
-                                &state.ratchet_registry,
-                                &state.link_registry,
-                                &mut state.resource_links,
-                            )),
-                        )
-                        .await;
-                        tracing::debug!(
-                            peer = %hex::encode(dest_hash),
-                            group = %hex::encode(&group_id),
-                            target = %hex::encode(target_dest_hash),
-                            new_role = role_byte,
-                            "GROUP-ROLES S4: role_change fan-out sent opportunistic",
+                            NodeEvent::GroupRoleChanged {
+                                group_id: group_id.clone(),
+                                target_dest_hash: *dest,
+                                new_role: changed.to_u8(),
+                            },
                         );
                     }
-                    // Очередь повторов обязана пережить рестарт: «навсегда» из
-                    // записи бэклога живёт ровно столько, сколько узел помнит
-                    // о неразосланном (mirror add-member, node.rs).
-                    state.group_registry.persist_prejoin(me, &mut state.store);
-                    certify_appointed_admin(
+                    fan_out_group_commit(
                         clock,
                         &group_id,
-                        target_dest_hash,
-                        new_role,
+                        &outcome.commit_bytes,
+                        outcome.new_epoch,
+                        &outcome.fanout_targets,
                         me,
                         transport,
                         events_tx,
                         state,
                     )
                     .await;
+                    state.group_registry.persist_prejoin(me, &mut state.store);
                 }
                 Ok(None) => {
                     tracing::debug!(
                         group = %hex::encode(&group_id),
                         target = %hex::encode(target_dest_hash),
-                        "GROUP-ROLES S4: ChangeGroupRole no-op (target уже в этой роли)",
+                        "ChangeGroupRole no-op: the target already holds this role",
                     );
-                    certify_appointed_admin(
-                        clock,
-                        &group_id,
-                        target_dest_hash,
-                        new_role,
-                        me,
-                        transport,
-                        events_tx,
-                        state,
-                    )
-                    .await;
                 }
                 Err(reason) => {
                     warn!(
@@ -2637,39 +2545,7 @@ pub(super) async fn handle_command<T: Transport>(
                         target = %hex::encode(target_dest_hash),
                         new_role,
                         reason = ?reason,
-                        "GROUP-ROLES S4: ChangeGroupRole rejected (fail-closed)",
-                    );
-                }
-            }
-        }
-        NodeCommand::ConfirmGroupAdminCert {
-            group_id,
-            subject_dest_hash,
-        } => {
-            match state.group_registry.confirm_admin_cert(
-                &group_id,
-                subject_dest_hash,
-                &mut state.store,
-            ) {
-                Ok(cert) => {
-                    send_role_cert(
-                        clock,
-                        &group_id,
-                        subject_dest_hash,
-                        &cert,
-                        me,
-                        transport,
-                        events_tx,
-                        state,
-                    )
-                    .await;
-                }
-                Err(reason) => {
-                    warn!(
-                        group = %hex::encode(&group_id),
-                        subject = %hex::encode(subject_dest_hash),
-                        reason = ?reason,
-                        "M2: ConfirmGroupAdminCert refused",
+                        "ChangeGroupRole refused",
                     );
                 }
             }
@@ -2853,119 +2729,75 @@ async fn dispatch_member_block<T: Transport>(
     }
 }
 
-/// M2: on the owner's node, an appointment to Admin issues the admin's role
-/// certificate and delivers it. The owner's appointment of an admin who
-/// already holds the role counts too: it withdraws a pending U2
-/// confirmation, and without the certificate that admin would be left
-/// neither waiting nor certified. `issue_role_cert` refuses on any node but
-/// the owner's and for an admin who still waits for the owner's
-/// confirmation; both refusals are expected and only logged.
+/// Sends a group commit to each of `targets` and queues it for retry up to
+/// `new_epoch` — recorded before the send, since a lost opportunistic send
+/// and a missing path look the same to the sender.
 #[allow(clippy::too_many_arguments)]
-async fn certify_appointed_admin<T: Transport>(
+async fn fan_out_group_commit<T: Transport>(
     clock: Clock,
     group_id: &[u8],
-    subject_dest: [u8; ADDRESS_LEN],
-    new_role: u8,
+    commit_bytes: &[u8],
+    new_epoch: u64,
+    targets: &[Vec<u8>],
     me: &PrivateIdentity,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    if new_role != crate::roles::Role::Admin.to_u8() {
-        return;
-    }
-    match state.group_registry.issue_role_cert(group_id, subject_dest) {
-        Ok(cert) => {
-            send_role_cert(
-                clock,
-                group_id,
-                subject_dest,
-                &cert,
-                me,
-                transport,
-                events_tx,
-                state,
-            )
-            .await;
-        }
-        Err(reason) => {
-            tracing::debug!(
-                group = %hex::encode(group_id),
-                subject = %hex::encode(subject_dest),
-                reason = ?reason,
-                "M2: no role certificate issued for this appointment",
-            );
-        }
-    }
-}
-
-/// M2: deliver a role certificate to its subject over `min:role_cert`.
-///
-/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S4 follow-up (a): queued for
-/// retry like Welcome/Commit/RoleChange — a missing path or a lost packet no
-/// longer leaves the admin uncertified until the owner appoints or confirms
-/// him again; `on_group_pending`'s retry tick re-sends it (mirror the other
-/// `FanoutKind`s).
-#[allow(clippy::too_many_arguments)]
-async fn send_role_cert<T: Transport>(
-    clock: Clock,
-    group_id: &[u8],
-    subject_dest: [u8; ADDRESS_LEN],
-    cert: &[u8],
-    me: &PrivateIdentity,
-    transport: &T,
-    events_tx: &Option<EventSink>,
-    state: &mut NodeLoopState,
-) {
-    // Recorded BEFORE the send attempt, and even when there is no path yet:
-    // the retry tick re-resolves the path itself on every tick (mirror
-    // Welcome/Commit), so a subject who is offline right now still gets
-    // certified once they come back.
-    if let Some(target_cred) = state.group_registry.credential_of(group_id, subject_dest) {
+    let now_ms = clock.unix_ms_i64();
+    let now_f64 = clock.unix_secs_f64();
+    for cred in targets {
         state.group_registry.record_outstanding(
             group_id.to_vec(),
-            target_cred,
-            crate::group_session::FanoutKind::RoleCert(cert.to_vec()),
-            crate::group_session::ROLE_CHANGE_NEVER_EPOCH_ACKED,
+            cred.clone(),
+            crate::group_session::FanoutKind::Commit(commit_bytes.to_vec()),
+            new_epoch,
+            now_ms,
+        );
+        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
+            state.path_table.destinations().find_map(|(d, entry)| {
+                (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
+                    .then(|| (*d, entry.public_identity.clone()))
+            });
+        let Some((dest_hash, member_pub)) = resolved else {
+            tracing::debug!(
+                cred = %hex::encode(cred),
+                group = %hex::encode(group_id),
+                "group commit fan-out: no path, the retry queue holds it",
+            );
+            continue;
+        };
+        let signed_lxmf = match min_lxmf::build_mls_commit(me, dest_hash, now_f64, commit_bytes) {
+            Ok(w) => w,
+            Err(e) => {
+                crate::node::note_group_meta_refused(events_tx, group_id, &dest_hash, e);
+                continue;
+            }
+        };
+        send_opportunistic(
+            transport,
+            me,
+            dest_hash,
+            &member_pub,
+            &signed_lxmf,
+            &mut state.blocked_sends,
+            events_tx,
+            &mut state.store,
             clock.unix_ms_i64(),
+            Some(&mut MetaResourcePush::new(
+                &state.ratchet_registry,
+                &state.link_registry,
+                &mut state.resource_links,
+            )),
+        )
+        .await;
+        tracing::debug!(
+            peer = %hex::encode(dest_hash),
+            group = %hex::encode(group_id),
+            new_epoch,
+            "group commit fan-out: sent opportunistic",
         );
     }
-    let Some(subject_pub) = state
-        .path_table
-        .get(&subject_dest)
-        .map(|entry| entry.public_identity.clone())
-    else {
-        tracing::debug!(
-            group = %hex::encode(group_id),
-            subject = %hex::encode(subject_dest),
-            "M2: role_cert not sent now — no path to the subject, queued for retry",
-        );
-        return;
-    };
-    let signed_lxmf =
-        min_lxmf::build_role_cert(me, subject_dest, clock.unix_secs_f64(), group_id, cert);
-    send_opportunistic(
-        transport,
-        me,
-        subject_dest,
-        &subject_pub,
-        &signed_lxmf,
-        &mut state.blocked_sends,
-        events_tx,
-        &mut state.store,
-        clock.unix_ms_i64(),
-        Some(&mut MetaResourcePush::new(
-            &state.ratchet_registry,
-            &state.link_registry,
-            &mut state.resource_links,
-        )),
-    )
-    .await;
-    tracing::debug!(
-        group = %hex::encode(group_id),
-        subject = %hex::encode(subject_dest),
-        "M2: role_cert sent opportunistic",
-    );
 }
 
 /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: роли членов группы + её
@@ -3091,12 +2923,11 @@ mod roster_snapshot_tests {
     }
 
     /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: `my_invite_role` is the
-    /// owner for the binding's own node, `Member` for an admin by record
-    /// whose certificate has not landed yet (so the UI does not offer an
-    /// invite the node will refuse — `InviteCertMissing`), and the certified
-    /// role once it has.
+    /// owner for the binding's own node, and for anyone else the role the
+    /// group state gives them (TASK-139): Member until the promotion commit
+    /// lands, Admin once it has.
     #[test]
-    fn my_invite_role_reflects_the_certificate_not_just_the_role_record() {
+    fn my_invite_role_follows_the_group_state() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let alice_dest = lxmf_dest(&alice);
@@ -3128,38 +2959,32 @@ mod roster_snapshot_tests {
             "the binding's own node reads as Owner regardless of role_table",
         );
 
-        // Alice promotes Bob in both role tables, but his certificate has
-        // not arrived yet: the wire would refuse his invite.
-        for (reg, store) in [
-            (&mut alice_reg, &mut alice_store),
-            (&mut bob_reg, &mut bob_store),
-        ] {
-            reg.apply_role_change(
-                &gid,
-                &alice_dest,
-                &alice_dest,
-                &bob_dest,
-                Role::Admin.to_u8(),
-                2_000.0,
-                store,
-            )
-            .expect("owner promotes bob");
-        }
-        let (_, _, uncertified) = group_roles_snapshot(&bob_reg, &gid, &[]);
-        assert_eq!(
-            uncertified,
-            Role::Member.to_u8(),
-            "an admin by record without his certificate reads as Member here",
-        );
+        let (_, _, before) = group_roles_snapshot(&bob_reg, &gid, &[]);
+        assert_eq!(before, Role::Member.to_u8(), "no promotion yet");
 
-        let cert = alice_reg
-            .issue_role_cert(&gid, bob_dest)
-            .expect("owner certifies bob");
+        let promotion = alice_reg
+            .change_role(&gid, bob_dest, Role::Admin, &mut alice_store)
+            .expect("owner promotes bob")
+            .expect("the role changes");
+        let (_, _, not_landed) = group_roles_snapshot(&bob_reg, &gid, &[]);
+        assert_eq!(
+            not_landed,
+            Role::Member.to_u8(),
+            "the promotion has not reached bob's state yet",
+        );
         bob_reg
-            .accept_role_cert(&bob, &gid, &cert, &mut bob_store)
-            .expect("bob accepts his certificate");
-        let (_, _, certified) = group_roles_snapshot(&bob_reg, &gid, &[]);
-        assert_eq!(certified, Role::Admin.to_u8());
+            .apply_commit_for_group(
+                &bob,
+                &promotion.commit_bytes,
+                &alice_dest,
+                &alice.public().hash(),
+                &alice.public().sign_pub_bytes(),
+                &mut bob_store,
+            )
+            .expect("bob applies the promotion")
+            .expect("the commit lands");
+        let (_, _, promoted) = group_roles_snapshot(&bob_reg, &gid, &[]);
+        assert_eq!(promoted, Role::Admin.to_u8());
     }
 }
 
@@ -3438,35 +3263,29 @@ mod role_change_fanout_retry_tests {
             "справка об исполнении: арм дошёл до apply — роль применена локально",
         );
 
-        // M2 (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S4): promoting to Admin
-        // also puts the admin's role certificate on the air, and that
-        // fan-out is recorded the same way — one more outstanding entry
-        // (the cert to Bob) on top of the two RoleChange entries (one per
-        // existing member) the scene already covered.
+        // TASK-139: the promotion is one commit, fanned out to each of the
+        // two other members and recorded the same way as any other commit.
         assert_eq!(
             s.reg.outstanding_count(),
-            3,
-            "промах пути обязан оставить по записи на каждого из двух членов \
-             плюс сертификат нового админа",
+            2,
+            "промах пути обязан оставить по записи на каждого из двух членов",
         );
     }
 
     /// Вторая половина лечения: записанное действительно повторяется, и
-    /// повтор несёт ИСХОДНЫЙ `ts`. `apply_role_change` — LWW-регистр по
-    /// подписанному LXMF-timestamp'у, поэтому повтор со свежим `ts`
-    /// затирал бы более позднее решение другого админа.
+    /// повтор несёт ТОТ ЖЕ commit на той же epoch'е. A commit rebuilt on
+    /// retry would be a second commit for the same epoch, which the members
+    /// could not both apply.
     #[tokio::test]
-    async fn the_repeat_carries_the_original_timestamp_not_a_fresh_one() {
+    async fn the_repeat_carries_the_original_commit() {
         let mut s = build_scene();
-        let ts_before = Clock::real().unix_secs_f64();
         promote_bob_to_admin(&mut s).await;
-        let ts_after = Clock::real().unix_secs_f64();
 
         // Тики отсчитываются от реальных часов: `record_outstanding` кладёт
         // `last_sent_ms` от них же, и синтетический ноль дал бы «повторов нет»
         // по отрицательной дельте, а не по существу.
         let t_after_ms = Clock::real().unix_ms_i64();
-        let mut seen: Vec<f64> = Vec::new();
+        let mut seen: Vec<(u64, Vec<u8>)> = Vec::new();
         for tick in 1..=2 {
             let (retries, expired) = s
                 .reg
@@ -3474,40 +3293,19 @@ mod role_change_fanout_retry_tests {
             assert!(expired.is_empty(), "TTL ещё не вышел");
             assert_eq!(
                 retries.len(),
-                3,
+                2,
                 "справка об исполнении: тик #{tick} действительно вернул повторы",
             );
             for r in retries {
                 match r.kind {
-                    FanoutKind::RoleChange {
-                        target_dest,
-                        new_role,
-                        ts,
-                    } => {
-                        assert_eq!(target_dest, s.bob_dest);
-                        assert_eq!(new_role, Role::Admin.to_u8());
-                        seen.push(ts);
-                    }
-                    // M2: the cert retry has no per-message `ts` to compare —
-                    // the signed bytes are fixed at issuance and just resent
-                    // as-is; this test is only about RoleChange's LWW `ts`.
-                    FanoutKind::RoleCert(_) => {}
-                    other => panic!(
-                        "повтор смены роли обязан быть RoleChange или RoleCert, а не {other:?}"
-                    ),
+                    FanoutKind::Commit(bytes) => seen.push((r.target_epoch, bytes)),
+                    other => panic!("повтор смены роли обязан быть Commit, а не {other:?}"),
                 }
             }
         }
-
-        let first = seen[0];
         assert!(
-            (ts_before..=ts_after).contains(&first),
-            "ts повтора {first} обязан быть тем, что арм подписал в окне \
-             [{ts_before}, {ts_after}]",
-        );
-        assert!(
-            seen.iter().all(|t| *t == first),
-            "все четыре повтора обязаны нести ОДИН ts: {seen:?}",
+            seen.iter().all(|c| c == &seen[0]),
+            "все четыре повтора обязаны нести ОДИН commit на ОДНОЙ epoch'е",
         );
     }
 }

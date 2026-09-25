@@ -1412,32 +1412,6 @@ pub(super) async fn on_group_pending<T: Transport>(
                     clock.unix_ms_i64() as f64 / 1000.0,
                     c,
                 ),
-                // `ROLE-CHANGE-FANOUT-NO-RESYNC`: время повтора здесь НЕ
-                // берётся у часов. `apply_role_change` — LWW-регистр по
-                // подписанному LXMF-timestamp'у, и свежий ts у повтора
-                // затирал бы более позднее решение другого админа.
-                crate::group_session::FanoutKind::RoleChange {
-                    target_dest,
-                    new_role,
-                    ts,
-                } => Ok(min_lxmf::build_role_change(
-                    me,
-                    dest_hash,
-                    *ts,
-                    &retry.group_id,
-                    target_dest,
-                    *new_role,
-                )),
-                // M2: как и Welcome/Commit, сертификат едет опять как есть
-                // (owner-signed, envelope ts свежий — сами байты цельность
-                // не теряют).
-                crate::group_session::FanoutKind::RoleCert(cert) => Ok(min_lxmf::build_role_cert(
-                    me,
-                    dest_hash,
-                    clock.unix_ms_i64() as f64 / 1000.0,
-                    &retry.group_id,
-                    cert,
-                )),
             }
         };
         let signed_lxmf = match built {
@@ -1470,43 +1444,11 @@ pub(super) async fn on_group_pending<T: Transport>(
             kind = match retry.kind {
                 crate::group_session::FanoutKind::Welcome(_) => "welcome",
                 crate::group_session::FanoutKind::Commit(_) => "commit",
-                crate::group_session::FanoutKind::RoleChange { .. } => "role_change",
-                crate::group_session::FanoutKind::RoleCert(_) => "role_cert",
             },
             "F6 S3 retry: fan-out повтор",
         );
     }
     for expired in expired_fanouts {
-        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: истёкшая смена роли — не
-        // провалившееся ПРИГЛАШЕНИЕ. `GroupMemberInviteFailed` здесь
-        // соврал бы UI по разу на каждого члена группы.
-        if let crate::group_session::FanoutKind::RoleChange {
-            target_dest,
-            new_role,
-            ..
-        } = &expired.kind
-        {
-            tracing::debug!(
-                group = %hex::encode(&expired.group_id),
-                target = %hex::encode(target_dest),
-                new_role,
-                "GROUP-ROLES: повтор смены роли истёк по TTL, до члена \
-                 она так и не доехала",
-            );
-            continue;
-        }
-        // M2: истёкшая доставка role_cert — тоже не «приглашение», а
-        // sign_pub, лежащий в target_cred, — единственного адресата, а не
-        // приглашённого. `GroupMemberInviteFailed` здесь так же соврал бы.
-        if matches!(&expired.kind, crate::group_session::FanoutKind::RoleCert(_)) {
-            tracing::debug!(
-                group = %hex::encode(&expired.group_id),
-                cred = %hex::encode(&expired.target_cred),
-                "M2: повтор доставки role_cert истёк по TTL, до адресата \
-                 так и не доехал",
-            );
-            continue;
-        }
         // target_cred хранит sign_pub новых членов — для UI
         // mapping'а на dest_hash используем state.path_table. Если
         // path пропал → шлём всё-нули dest (UI отрисует как

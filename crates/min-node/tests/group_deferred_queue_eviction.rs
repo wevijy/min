@@ -1,13 +1,18 @@
 //! TASK-125 `GROUP-DEFERRED-QUEUE-EVICTED-BY-REFUSED-COMMITS`: a refused
 //! commit must not cost an honest one its place in the deferred queue.
 //!
-//! The queue (`ROLE-CHANGE-FANOUT-NO-RESYNC`) exists because a commit that
-//! the gate refuses may still be honest — the committer's promotion travels
-//! in its own packet and can arrive late. A deferred link is irreplaceable:
+//! The queue (`ROLE-CHANGE-FANOUT-NO-RESYNC`) holds a commit that does not
+//! apply yet but may still be honest. Since TASK-139 (C3) a promotion is
+//! itself a commit, so the only reason to wait is a missing earlier link: the
+//! promotion Carol lost is link 0 of the chain. A deferred link is irreplaceable:
 //! `process_message` has already eaten the epoch secret, so the bytes in the
 //! queue are the only copy. `DEFERRED_COMMITS_PER_GROUP_MAX` is 8 and the
 //! queue used to evict the oldest entry, whoever sent it; dedup is by exact
 //! bytes. Eight refused commits therefore pushed every honest link out.
+//!
+//! Since C3 a refused commit is dropped outright, so the defect arm below is
+//! green by construction; it stays as the guard that a refusal never takes a
+//! slot again.
 //!
 //! Pre-registration (written before the run, both readings named):
 //! * **control** — an honest chain of three deferred links reaches the group
@@ -25,7 +30,7 @@
 //! valid for the victim and reach the gate — where her role (Member) refuses
 //! them. Her client is modified only in that it builds a commit it has no
 //! right to build; `min-ratchet` is driven directly, the way
-//! `role_change_fanout_resync` drives Bob's uncertified Add.
+//! `group_roles_are_state` forces a plain member's Add.
 //!
 //! Прогон: `cargo test -p min-node --test group_deferred_queue_eviction`.
 
@@ -34,9 +39,6 @@ use min_node::group_session::{GroupRegistry, HandleCommitOut};
 use min_node::roles::Role;
 
 const T0: i64 = 1_000;
-/// LXMF timestamp of Bob's promotion — one number for both sides of the LWW
-/// register `apply_role_change` compares.
-const PROMOTION_TS: f64 = 100.0;
 /// How many refused commits the attacker sends. Equal to
 /// `DEFERRED_COMMITS_PER_GROUP_MAX`, which is what made the queue turn over
 /// completely.
@@ -133,17 +135,18 @@ fn owner_adds(owner: &mut Node, newcomer: &mut Node, appliers: &mut [&mut Node])
 /// falls three links behind; Mallory is removed while offline and keeps a
 /// session at Carol's epoch.
 struct Scene {
-    alice: Node,
     bob: Node,
     carol: Node,
     dave: Node,
     mallory: Node,
     gid: Vec<u8>,
-    /// The three links Carol is missing, in chain order.
+    /// Link 0: the owner's promotion of Bob, which Carol lost.
+    promotion: Wire,
+    /// The three links after it, in chain order.
     honest: Vec<Wire>,
     /// Carol's epoch while she is behind.
     epoch_behind: u64,
-    /// The group's epoch after the third link.
+    /// The group's epoch after the last link.
     epoch_ahead: u64,
 }
 
@@ -187,32 +190,24 @@ fn build_scene() -> Scene {
         );
     }
 
-    // Alice promotes Bob. Carol's copy of the `min:role_change` is lost — the
-    // fan-out is one-shot and opportunistic.
-    let alice_dest = alice.dest;
-    let alice_identity = alice.id.public().hash();
+    // Alice promotes Bob by commit. Carol's copy is lost, and so is
+    // Mallory's — the fan-out is one-shot and opportunistic.
     let bob_dest = bob.dest;
-    for node in [&mut alice, &mut bob] {
-        node.reg
-            .apply_role_change(
-                &gid,
-                &alice_dest,
-                &alice_identity,
-                &bob_dest,
-                Role::Admin.to_u8(),
-                PROMOTION_TS,
-                &mut node.store,
-            )
-            .expect("role_change accepted");
-    }
+    let promotion = alice
+        .reg
+        .change_role(&gid, bob_dest, Role::Admin, &mut alice.store)
+        .expect("the owner changes a role")
+        .expect("the role changed");
+    let promotion = wire(promotion.commit_bytes, &alice);
+    deliver(&mut bob, &promotion).expect("bob applies his promotion");
     assert_eq!(
         carol.reg.role_of(&gid, &bob_dest),
         Some(Role::Member),
         "scene control: Carol still takes Bob for a plain member",
     );
 
-    // Link 1: Admin Bob removes Dave. Carol refuses it — she does not know
-    // Bob's role. Mallory never applies it either, which is what leaves her
+    // Link 1: Admin Bob removes Dave. Carol cannot apply it — it sits one
+    // epoch above hers. Mallory never applies it either, which is what leaves her
     // session at Carol's epoch.
     bob.reg
         .learn_member_credentials(&gid, &[(dave.dest, dave.credential())], &mut bob.store)
@@ -239,8 +234,8 @@ fn build_scene() -> Scene {
     let epoch_ahead = alice.epoch(&gid);
     assert_eq!(
         epoch_ahead - epoch_behind,
-        3,
-        "proof of execution: the group moved three links, {epoch_behind} → {epoch_ahead}",
+        4,
+        "proof of execution: the group moved four links, {epoch_behind} → {epoch_ahead}",
     );
     assert_eq!(
         mallory.epoch(&gid),
@@ -249,24 +244,25 @@ fn build_scene() -> Scene {
     );
 
     Scene {
-        alice,
         bob,
         carol,
         dave,
         mallory,
         gid,
+        promotion,
         honest: vec![link1, link2, link3],
         epoch_behind,
         epoch_ahead,
     }
 }
 
-/// Carol receives the three links she is missing. None of them applies yet.
+/// Carol receives the three links after the promotion. None of them applies
+/// yet.
 fn carol_falls_behind(s: &mut Scene) {
     for (n, link) in s.honest.clone().iter().enumerate() {
         assert!(
             deliver(&mut s.carol, link).is_none(),
-            "link {} applied before the role arrived",
+            "link {} applied before the promotion arrived",
             n + 1,
         );
     }
@@ -282,29 +278,15 @@ fn carol_falls_behind(s: &mut Scene) {
     );
 }
 
-/// The promotion finally reaches Carol, and one more copy of the last link
-/// (a repeat fan-out — a routine event) drives the queue.
+/// The promotion finally reaches Carol, and applying it drives the queue.
 fn the_role_arrives_and_the_queue_is_driven(s: &mut Scene) {
-    let alice_identity = s.alice.id.public().hash();
-    s.carol
-        .reg
-        .apply_role_change(
-            &s.gid,
-            &s.alice.dest,
-            &alice_identity,
-            &s.bob.dest,
-            Role::Admin.to_u8(),
-            PROMOTION_TS,
-            &mut s.carol.store,
-        )
-        .expect("the late role_change is accepted");
+    let promotion = s.promotion.clone();
+    deliver(&mut s.carol, &promotion).expect("the late promotion applies");
     assert_eq!(
         s.carol.reg.role_of(&s.gid, &s.bob.dest),
         Some(Role::Admin),
         "control: the knowledge did arrive",
     );
-    let last = s.honest.last().expect("three links").clone();
-    deliver(&mut s.carol, &last);
 }
 
 /// The attacker mints `n` distinct commits she has no right to build, each at

@@ -76,7 +76,7 @@ fn blocking_strangers_does_not_grow_the_group_blob_without_bound() {
         "справка об исполнении: все {BLOCKS} блокировок дошли до тракта",
     );
 
-    let (blocked_len, _roles_len) = reg.lww_table_sizes(&gid).expect("группа на месте");
+    let blocked_len = reg.lww_table_size(&gid).expect("группа на месте");
     let blob_after = store
         .mls_group_load(&gid)
         .expect("load")

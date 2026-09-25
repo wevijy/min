@@ -1,18 +1,18 @@
-//! GROUP-ROLES S4 gate: **send-side `ChangeGroupRole` → wire `min:role_change`
-//! fan-out → receive-enforcement (S3)** через 2 ПОЛНЫХ `node_loop` поверх
-//! loopback-TCP. End-to-end доказательство: owner промоутит члена, signed
-//! `min:role_change` доезжает, welcomed-член авторизует (owner-pin) + применяет
-//! + персистит role_table (blob V4).
+//! GROUP-ROLES S4 gate, re-cut by TASK-139: **send-side `ChangeGroupRole` →
+//! role-registry commit fan-out → apply at the member** через 2 ПОЛНЫХ
+//! `node_loop` поверх loopback-TCP. End-to-end доказательство: owner
+//! промоутит члена, commit нового реестра доезжает, член применяет его через
+//! `V`, и роль, прочитанная `F`, переживает перезапуск.
 //!
 //! Сценарий:
 //! 1. Mutual discovery Alice↔Bob.
-//! 2. F4: Alice creates {Bob} → epoch=1, обе стороны в группе. На Bob'е
-//!    welcomed-role_table = {Alice→Owner}; Bob для себя = дефолт Member.
+//! 2. F4: Alice creates {Bob} → epoch=1, обе стороны в группе; реестр пуст,
+//!    Bob для себя — Member.
 //! 3. S4: Alice `ChangeGroupRole{gid, bob_dest, Admin}`.
-//!    - Alice: GroupRoleChanged (self-view, apply+persist локально).
-//!    - Alice fan-out'ит signed `min:role_change` Bob'у.
-//!    - Bob receive (S3): am_member_of=true → actor=Alice owner-pin → Owner →
-//!      can(PromoteDemote, Member) + Admin≤Owner → apply → GroupRoleChanged.
+//!    - Alice: GroupRoleChanged (self-view, commit смёрджен локально).
+//!    - Alice fan-out'ит commit Bob'у.
+//!    - Bob применяет commit (`V` пропускает запись владельца) →
+//!      GroupRoleChanged.
 //! 4. Asserts (после shutdown, reopen Bob's store + restore registry):
 //!    - Bob role_of(gid, bob_dest) == Admin (роль пережила wire+persist).
 

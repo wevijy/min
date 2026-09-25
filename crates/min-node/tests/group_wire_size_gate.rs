@@ -45,7 +45,6 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::group_session::GroupRegistry;
-use min_node::roles::Role;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
 use min_transport::{connect_persistent, serve};
@@ -490,55 +489,25 @@ fn welcome_and_commit_headroom_is_measured() {
 /// that silently would not be segmented once it grows. The headroom is thin
 /// enough to be worth a guard — `MAX_GROUP_ID_BYTES` alone is 64 B against a
 /// 16-byte group id here.
+///
+/// Since TASK-139 (C3) the certificate is a stand-in of the same length: the
+/// node no longer issues one, and the arm leaves with the message in C4.
 #[test]
 fn role_cert_message_rides_one_packet_with_a_measured_headroom() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let mut store = min_store::Store::open_in_memory().unwrap();
-    let mut bob_store = min_store::Store::open_in_memory().unwrap();
     let mut reg = GroupRegistry::new();
-    let mut bob_reg = GroupRegistry::new();
-    let dest = |id: &PrivateIdentity| {
-        Destination::single_input(&id.public(), "lxmf", &["delivery"])
-            .expect("single_input")
-            .hash
-    };
-    let owner_dest = dest(&alice);
-    let bob_dest = dest(&bob);
+    let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+        .expect("single_input")
+        .hash;
     let gid = reg
         .create_group(&alice, &[bob_dest], &mut store, 1_000)
         .expect("create_group");
-    // The certificate binds the subject's MLS leaf key, so the scene needs a
-    // real join and not a name on the roster.
-    let kp = bob_reg
-        .handle_kp_request(&bob, alice.public().hash(), 1_000)
-        .expect("kp_req");
-    let out = reg
-        .handle_kp_response(bob_dest, &kp, &mut store)
-        .expect("kp_resp")
-        .expect("Some(HandleKpRespOut)");
-    bob_reg
-        .handle_welcome(
-            &bob,
-            &out.welcome_bytes,
-            Some(alice.public().hash()),
-            &mut bob_store,
-        )
-        .expect("Bob joins");
-    reg.apply_role_change(
-        &gid,
-        &owner_dest,
-        &owner_dest,
-        &bob_dest,
-        Role::Admin.to_u8(),
-        10.0,
-        &mut store,
-    )
-    .expect("promotion by the owner")
-    .expect("the role changed");
-    let cert = reg
-        .issue_role_cert(&gid, bob_dest)
-        .expect("the owner certifies his admin");
+    // Since TASK-139 (C3) no node issues a certificate; the wire message is
+    // retired in C4. Its length is fixed, so a stand-in of that length
+    // measures the same frame.
+    let cert = [0xA5u8; min_lxmf::ROLE_CERT_LEN];
 
     let signed = min_lxmf::build_role_cert(&alice, bob_dest, 1_700_000_000.0, &gid, &cert);
     let envelope = min_crypto::encrypt(&bob.public(), &signed);

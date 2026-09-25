@@ -5654,21 +5654,19 @@ mod roster_invite_send_gates {
     }
 }
 
-/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: the owner's node delivers an
-/// admin's role certificate (`min:role_cert`), and the admin's node stores
-/// it through the production receive path.
+/// TASK-139: the owner's `ChangeGroupRole` puts a commit on the wire, and a
+/// member's node applies it through the production receive path.
 ///
 /// The owner's side runs the production command arm (`handle_command`) over
-/// a transport that keeps every frame. The admin's side takes the frames
-/// addressed to him through `handle_incoming_data` and
+/// a transport that keeps every frame. A member's side takes the frames
+/// addressed to it through `handle_incoming_data` and
 /// `handle_incoming_group_meta`, reassembling fragments on the way, as
-/// `node_loop` does. What the scenes measure is the admin's right to invite
-/// (`register_pending_invite`): it is refused until his certificate is
-/// stored. Each scene first asserts that the arm it measures ran (the owner's
-/// command changed his registry, or the admin's receive path decoded the
-/// frame), so a refusal reads as "no certificate", not as "nothing ran".
+/// `node_loop` does. What the scenes measure is the promoted member's right
+/// to invite (`register_pending_invite`), and the role the UI is told. Each
+/// scene first asserts that the arm it measures ran (the frames decoded), so
+/// a refusal reads as "no promotion", not as "nothing ran".
 #[cfg(test)]
-mod role_cert_delivery {
+mod role_change_delivery {
     use super::queue_rebuild_refuses_multi_file::minimal_state;
     use super::*;
     use crate::clock::Clock;
@@ -5681,9 +5679,6 @@ mod role_cert_delivery {
     use std::sync::{Arc, Mutex};
 
     const T0: i64 = 1_000;
-    /// Role changes applied straight to registries carry this timestamp; the
-    /// command arms sign with the real clock, which is always later.
-    const EARLY_TS: f64 = 100.0;
     const NEWCOMER: [u8; ADDRESS_LEN] = [0x44; ADDRESS_LEN];
 
     struct CaptureTransport {
@@ -5759,20 +5754,6 @@ mod role_cert_delivery {
                     announce_wire: None,
                 },
             );
-        }
-
-        fn appoint_admin(&mut self, gid: &[u8], actor: Actor, target: [u8; ADDRESS_LEN], ts: f64) {
-            self.reg
-                .apply_role_change(
-                    gid,
-                    &actor.0,
-                    &actor.1,
-                    &target,
-                    Role::Admin.to_u8(),
-                    ts,
-                    &mut self.store,
-                )
-                .expect("the appointment is authorized");
         }
 
         fn may_invite(&mut self, gid: &[u8]) -> bool {
@@ -5926,32 +5907,22 @@ mod role_cert_delivery {
         (alice, bob, carol, gid)
     }
 
-    /// Bob is Alice's admin; Bob appointed Carol, so on Alice's node Carol
-    /// waits for the owner's confirmation (decision U2).
-    fn carol_waits() -> (Peer, Peer, Peer, Vec<u8>) {
-        let (mut alice, mut bob, mut carol, gid) = group();
-        let by_alice = alice.actor();
-        let by_bob = bob.actor();
-        let bob_dest = bob.dest;
-        for peer in [&mut alice, &mut bob, &mut carol] {
-            peer.appoint_admin(&gid, by_alice, bob_dest, EARLY_TS);
-        }
-        let carol_dest = carol.dest;
-        for peer in [&mut alice, &mut carol] {
-            peer.appoint_admin(&gid, by_bob, carol_dest, EARLY_TS + 1.0);
-        }
-        assert_eq!(
-            alice.reg.pending_admin_certs(&gid),
-            vec![carol.dest],
-            "scene: Carol waits for Alice's confirmation"
-        );
-        assert!(!carol.may_invite(&gid), "scene: Carol holds no certificate");
-        (alice, bob, carol, gid)
+    fn told(received: &Received, gid: &[u8], dest: [u8; ADDRESS_LEN], role: Role) -> bool {
+        received.events.iter().any(|event| {
+            matches!(
+                event,
+                NodeEvent::GroupRoleChanged { group_id, target_dest_hash, new_role }
+                    if group_id == gid
+                        && *target_dest_hash == dest
+                        && *new_role == role.to_u8()
+            )
+        })
     }
 
     #[tokio::test]
-    async fn the_owners_promotion_delivers_the_certificate_the_admin_invites_with() {
-        let (mut alice, mut bob, _carol, gid) = group();
+    async fn the_owners_promotion_is_a_commit_every_member_applies() {
+        let (mut alice, mut bob, mut carol, gid) = group();
+        assert!(!bob.may_invite(&gid), "scene: Bob is a Member");
         let frames = alice
             .run(NodeCommand::ChangeGroupRole {
                 group_id: gid.clone(),
@@ -5959,104 +5930,47 @@ mod role_cert_delivery {
                 new_role: Role::Admin.to_u8(),
             })
             .await;
-        let received = bob.receive(&frames).await;
         assert_eq!(
-            bob.reg.role_of(&gid, &bob.dest),
+            alice.reg.role_of(&gid, &bob.dest),
             Some(Role::Admin),
-            "proof of execution: Bob's dispatcher took the owner's frames: {received:?}"
+            "proof of execution: the owner's arm committed the promotion"
         );
-        assert!(
-            bob.may_invite(&gid),
-            "Bob invites with the certificate the owner's node delivered: {received:?}"
-        );
+
+        let bob_dest = bob.dest;
+        for (name, peer) in [("bob", &mut bob), ("carol", &mut carol)] {
+            let received = peer.receive(&frames).await;
+            assert!(received.decoded > 0, "{name}: proof of execution");
+            assert_eq!(
+                peer.reg.role_of(&gid, &bob_dest),
+                Some(Role::Admin),
+                "{name} reads Bob's role off the applied commit: {received:?}"
+            );
+            assert!(
+                told(&received, &gid, bob_dest, Role::Admin),
+                "{name}'s UI is told Bob's new role: {received:?}"
+            );
+        }
+        assert!(bob.may_invite(&gid), "Bob invites as an admin");
     }
 
     #[tokio::test]
-    async fn the_owners_confirmation_delivers_the_certificate_of_an_admin_appointed_by_an_admin() {
-        let (mut alice, _bob, mut carol, gid) = carol_waits();
-        let frames = alice
-            .run(NodeCommand::ConfirmGroupAdminCert {
-                group_id: gid.clone(),
-                subject_dest_hash: carol.dest,
-            })
-            .await;
-        assert!(
-            alice.reg.pending_admin_certs(&gid).is_empty(),
-            "proof of execution: the owner's node confirmed Carol"
-        );
-        let received = carol.receive(&frames).await;
-        assert!(
-            carol.may_invite(&gid),
-            "Carol invites with the certificate the owner's confirmation delivered: {received:?}"
-        );
-    }
-
-    /// The owner appointing a waiting admin himself is his confirmation: the
-    /// wait is withdrawn, so the certificate must go out with it, or Carol
-    /// would be left neither waiting nor certified.
-    #[tokio::test]
-    async fn the_owners_own_appointment_of_a_waiting_admin_certifies_him() {
-        let (mut alice, _bob, mut carol, gid) = carol_waits();
-        let frames = alice
-            .run(NodeCommand::ChangeGroupRole {
-                group_id: gid.clone(),
-                target_dest_hash: carol.dest,
-                new_role: Role::Admin.to_u8(),
-            })
-            .await;
-        assert!(
-            alice.reg.pending_admin_certs(&gid).is_empty(),
-            "proof of execution: the owner's appointment withdrew the wait"
-        );
-        // Carol is already Admin on Alice's node, so the appointment is a
-        // same-role timestamp bump: no role change goes out, only the
-        // certificate can.
-        let received = carol.receive(&frames).await;
-        assert!(
-            carol.may_invite(&gid),
-            "Carol invites with the certificate the owner's appointment delivered: {received:?}"
-        );
-    }
-
-    /// Delivery order is not guaranteed: when the certificate lands before
-    /// the `min:role_change`, the latter is a no-op by LWW order, so the
-    /// certificate is the only place the admin's UI can learn his new role.
-    #[tokio::test]
-    async fn a_certificate_that_outruns_the_role_change_tells_the_ui_the_new_role() {
+    async fn the_owners_demotion_takes_the_invite_right_back() {
         let (mut alice, mut bob, _carol, gid) = group();
-        let by_alice = alice.actor();
-        alice.appoint_admin(&gid, by_alice, bob.dest, EARLY_TS);
-        let cert = alice
-            .reg
-            .issue_role_cert(&gid, bob.dest)
-            .expect("the owner certifies his admin");
-        let raw = min_lxmf::build_role_cert(&alice.id, bob.dest, EARLY_TS, &gid, &cert);
-        let (frame, _) =
-            crate::sender::build_datapacket_from_raw_lxmf(&bob.id.public(), bob.dest, &raw)
-                .expect("frame");
-        assert_eq!(
-            bob.reg.role_of(&gid, &bob.dest),
-            Some(Role::Member),
-            "scene: Bob has not heard of his promotion"
-        );
-
-        let received = bob.receive(&[frame]).await;
-
-        assert_eq!(received.decoded, 1, "proof of execution: the frame decoded");
-        let told = received.events.iter().any(|event| {
-            matches!(
-                event,
-                NodeEvent::GroupRoleChanged { group_id, target_dest_hash, new_role }
-                    if *group_id == gid
-                        && *target_dest_hash == bob.dest
-                        && *new_role == Role::Admin.to_u8()
-            )
-        });
-        assert!(
-            told,
-            "the UI learns Bob's role from his certificate: {received:?}"
-        );
-        assert!(bob.may_invite(&gid), "and Bob invites with it");
+        for role in [Role::Admin, Role::Member] {
+            let frames = alice
+                .run(NodeCommand::ChangeGroupRole {
+                    group_id: gid.clone(),
+                    target_dest_hash: bob.dest,
+                    new_role: role.to_u8(),
+                })
+                .await;
+            let received = bob.receive(&frames).await;
+            assert!(
+                told(&received, &gid, bob.dest, role),
+                "proof of execution: Bob applied the change to {role:?}: {received:?}"
+            );
+        }
+        assert!(!bob.may_invite(&gid), "a demoted admin invites no more");
     }
 }
 

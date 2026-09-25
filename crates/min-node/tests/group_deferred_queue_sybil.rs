@@ -9,8 +9,14 @@
 //! links in a row. "The busiest actor" therefore points straight at it as soon
 //! as the attackers are many and each holds a single entry. Each of them has to
 //! be a leaf of the victim's (stale) tree — only a gate refusal with reason
-//! `Role` takes a slot — but the number of distinct members is free to whoever
+//! `Role` took a slot — but the number of distinct members is free to whoever
 //! was in the group before the victim fell behind.
+//!
+//! **Since TASK-139 (C3) form 1 has no producer.** A promotion is itself a
+//! commit, so a refusal can no longer be overturned by knowledge arriving
+//! later and is dropped outright; the promotion Carol lost is link 0 of the
+//! chain, and every link after it waits on the epoch branch. The form-1 arm
+//! and the boundary arm stay, re-registered: the crowd takes no slot at all.
 //!
 //! **Form 2 — Sybil on the epoch branch.** The other producer of `Deferred` is
 //! a commit from a future epoch, and the epoch is read from the public header
@@ -55,17 +61,16 @@ use min_node::group_session::{
 use min_node::roles::Role;
 
 const T0: i64 = 1_000;
-/// LXMF timestamp of Bob's promotion — one number for both sides of the LWW
-/// register `apply_role_change` compares.
-const PROMOTION_TS: f64 = 100.0;
 /// How many distinct members each push a single refused commit. maintainer measured
 /// form 1 with eleven; eight is already enough for the arithmetic of a
 /// `DEFERRED_COMMITS_PER_GROUP_MAX` queue, so eleven leaves margin.
 const QUIET_ACTORS: usize = 11;
 /// How many forged future-epoch entries, each under its own fresh identity.
 const SYBIL: usize = 8;
-/// Links in the honest chain Carol is missing.
+/// Links in the honest chain after the promotion Carol is missing.
 const CHAIN: u64 = 3;
+/// How far Carol moves once she catches up: the promotion, then the chain.
+const CAUGHT_UP: u64 = CHAIN + 1;
 
 struct Node {
     id: PrivateIdentity,
@@ -162,17 +167,18 @@ fn owner_adds(owner: &mut Node, newcomer: &mut Node, appliers: &mut [&mut Node])
 /// falls three links behind. `quiet` are ordinary members who were in the group
 /// before Carol fell behind and hold a session at her epoch.
 struct Scene {
-    alice: Node,
     bob: Node,
     carol: Node,
     dave: Node,
     quiet: Vec<Node>,
     gid: Vec<u8>,
-    /// The three links Carol is missing, in chain order.
+    /// Link 0: the owner's promotion of Bob, which Carol lost.
+    promotion: Wire,
+    /// The three links after it, in chain order.
     honest: Vec<Wire>,
     /// Carol's epoch while she is behind.
     epoch_behind: u64,
-    /// The group's epoch after the third link.
+    /// The group's epoch after the last link.
     epoch_ahead: u64,
 }
 
@@ -224,32 +230,23 @@ fn build_scene(quiet_count: usize) -> Scene {
         );
     }
 
-    // Alice promotes Bob. Carol's copy of the `min:role_change` is lost — the
-    // fan-out is one-shot and opportunistic.
-    let alice_dest = alice.dest;
-    let alice_identity = alice.id.public().hash();
+    // Alice promotes Bob by commit. Carol's copy is lost, and so are the
+    // quiet members' — the fan-out is one-shot and opportunistic.
     let bob_dest = bob.dest;
-    for node in [&mut alice, &mut bob] {
-        node.reg
-            .apply_role_change(
-                &gid,
-                &alice_dest,
-                &alice_identity,
-                &bob_dest,
-                Role::Admin.to_u8(),
-                PROMOTION_TS,
-                &mut node.store,
-            )
-            .expect("role_change accepted");
-    }
+    let promotion = alice
+        .reg
+        .change_role(&gid, bob_dest, Role::Admin, &mut alice.store)
+        .expect("the owner changes a role")
+        .expect("the role changed");
+    let promotion = wire(promotion.commit_bytes, &alice);
+    deliver(&mut bob, &promotion).expect("bob applies his promotion");
     assert_eq!(
         carol.reg.role_of(&gid, &bob_dest),
         Some(Role::Member),
         "scene control: Carol still takes Bob for a plain member",
     );
 
-    // Link 1: Admin Bob removes Dave. Carol refuses it — she does not know
-    // Bob's role — so it reaches the queue through the GATE branch.
+    // Link 1: Admin Bob removes Dave. It sits one epoch above Carol's.
     bob.reg
         .learn_member_credentials(&gid, &[(dave.dest, dave.credential())], &mut bob.store)
         .expect("bob learns dave's credential");
@@ -260,8 +257,8 @@ fn build_scene(quiet_count: usize) -> Scene {
     let link1 = wire(remove_dave.commit_bytes, &bob);
     deliver(&mut alice, &link1).expect("the owner knows Bob's role and applies");
 
-    // Links 2 and 3 sit at epochs above Carol's, so they reach the queue
-    // through the EPOCH branch. The chain uses both producers.
+    // Links 2 and 3 sit higher still. Every link reaches the queue through
+    // the EPOCH branch — since C3 the only one.
     let remove_mallory = alice
         .reg
         .remove_member(&alice.id, &gid, mallory.dest, &mut alice.store)
@@ -275,29 +272,30 @@ fn build_scene(quiet_count: usize) -> Scene {
     let epoch_ahead = alice.epoch(&gid);
     assert_eq!(
         epoch_ahead - epoch_behind,
-        CHAIN,
-        "proof of execution: the group moved three links, {epoch_behind} → {epoch_ahead}",
+        CAUGHT_UP,
+        "proof of execution: the group moved four links, {epoch_behind} → {epoch_ahead}",
     );
 
     Scene {
-        alice,
         bob,
         carol,
         dave,
         quiet,
         gid,
+        promotion,
         honest: vec![link1, link2, link3],
         epoch_behind,
         epoch_ahead,
     }
 }
 
-/// Carol receives the three links she is missing. None of them applies yet.
+/// Carol receives the three links after the promotion. None of them applies
+/// yet.
 fn carol_falls_behind(s: &mut Scene) {
     for (n, link) in s.honest.clone().iter().enumerate() {
         assert!(
             deliver(&mut s.carol, link).is_none(),
-            "link {} applied before the role arrived",
+            "link {} applied before the promotion arrived",
             n + 1,
         );
     }
@@ -319,21 +317,10 @@ fn prefix(s: &mut Scene) -> u64 {
     s.carol.epoch(&s.gid) - s.epoch_behind
 }
 
-/// The promotion finally reaches Carol.
+/// The promotion finally reaches Carol, and applying it drives the queue.
 fn the_role_arrives(s: &mut Scene) {
-    let alice_identity = s.alice.id.public().hash();
-    s.carol
-        .reg
-        .apply_role_change(
-            &s.gid,
-            &s.alice.dest,
-            &alice_identity,
-            &s.bob.dest,
-            Role::Admin.to_u8(),
-            PROMOTION_TS,
-            &mut s.carol.store,
-        )
-        .expect("the late role_change is accepted");
+    let promotion = s.promotion.clone();
+    deliver(&mut s.carol, &promotion).expect("the late promotion applies");
     assert_eq!(
         s.carol.reg.role_of(&s.gid, &s.bob.dest),
         Some(Role::Admin),
@@ -341,18 +328,15 @@ fn the_role_arrives(s: &mut Scene) {
     );
 }
 
-/// The role arrives and one more copy of the last link (a repeat fan-out — a
-/// routine event) drives the queue.
+/// The promotion arrives; how far the queue carried Carol.
 fn surviving_prefix(s: &mut Scene) -> u64 {
     the_role_arrives(s);
-    let last = s.honest.last().expect("three links").clone();
-    deliver(&mut s.carol, &last);
     prefix(s)
 }
 
 /// Form 1. Each quiet member mints one commit it has no right to build, at the
 /// epoch its session sits on — the victim's. Every one of them reaches the gate
-/// and is refused by role, so every one of them takes a queue slot.
+/// and is refused by role; before C3 every one of them took a queue slot.
 fn quiet_burst(s: &mut Scene) -> Vec<Wire> {
     let label = s.dave.label();
     let mut out = Vec::with_capacity(s.quiet.len());
@@ -439,7 +423,7 @@ fn an_honest_chain_of_three_survives_a_crowded_but_silent_group() {
     carol_falls_behind(&mut s);
     assert_eq!(
         surviving_prefix(&mut s),
-        CHAIN,
+        CAUGHT_UP,
         "Carol caught up: {} → {}",
         s.epoch_behind,
         s.epoch_ahead,
@@ -452,7 +436,8 @@ fn an_honest_chain_of_three_survives_a_crowded_but_silent_group() {
 }
 
 /// Form 1: many quiet actors, one entry each, against a chain that is by
-/// construction a run by one committer.
+/// construction a run by one committer. Re-registered at C3: every refusal is
+/// dropped, the queue holds the chain and nothing else.
 #[test]
 fn many_quiet_actors_do_not_evict_the_honest_chain() {
     let mut s = build_scene(QUIET_ACTORS);
@@ -471,9 +456,9 @@ fn many_quiet_actors_do_not_evict_the_honest_chain() {
          {refused} of {QUIET_ACTORS}",
     );
     assert_eq!(
-        s.carol.reg.deferred_by_reason(),
-        (1 + QUIET_ACTORS as u64, CHAIN - 1),
-        "TASK-139 D5: link 1 and every forgery deferred by role, links 2-3 by epoch",
+        s.carol.reg.deferred_future_epoch_count(),
+        CHAIN,
+        "TASK-139 D5: the three links deferred by epoch, no forgery deferred at all",
     );
     assert_eq!(
         s.carol.epoch(&s.gid),
@@ -482,14 +467,13 @@ fn many_quiet_actors_do_not_evict_the_honest_chain() {
     );
     assert_eq!(
         s.carol.reg.deferred_count_for_group(&s.gid),
-        CHAIN as usize + DEFERRED_COMMITS_PER_EPOCH_MAX - 1,
-        "the three links are still there, and the crowd holds only what is left \
-         of the quota at Carol's own epoch",
+        CHAIN as usize,
+        "the three links are still there, and the crowd holds no slot",
     );
 
     assert_eq!(
         surviving_prefix(&mut s),
-        CHAIN,
+        CAUGHT_UP,
         "the honest chain survived {QUIET_ACTORS} quiet actors: Carol {} → {} (expected {})",
         s.epoch_behind,
         s.carol.epoch(&s.gid),
@@ -510,6 +494,9 @@ fn many_quiet_actors_do_not_evict_the_honest_chain() {
 /// in, so `got_in` is 3 and the queue stays at its cap; after the treatment
 /// `got_in` is 2 — link 1 is refused at the contested epoch (the named tail) —
 /// and the chain still reaches the group.
+///
+/// Re-registered at C3: the attacker's refusals are dropped, so he holds
+/// nothing, all three links get in, and the promotion alone unwinds them.
 #[test]
 fn an_attacker_who_fills_one_epoch_first_does_not_hold_the_whole_queue() {
     let mut s = build_scene(DEFERRED_COMMITS_PER_GROUP_MAX);
@@ -520,35 +507,32 @@ fn an_attacker_who_fills_one_epoch_first_does_not_hold_the_whole_queue() {
             "a forgery applied at the victim",
         );
     }
-    let held_by_the_attacker = s.carol.reg.deferred_count_for_group(&s.gid);
     assert_eq!(
-        held_by_the_attacker, DEFERRED_COMMITS_PER_EPOCH_MAX,
-        "proof of execution: {DEFERRED_COMMITS_PER_GROUP_MAX} forgeries at one epoch \
-         take that epoch's quota and no more",
+        burst.len(),
+        DEFERRED_COMMITS_PER_GROUP_MAX,
+        "proof of execution: a full queue's worth of forgeries reached the gate",
+    );
+    assert_eq!(
+        s.carol.reg.deferred_count_for_group(&s.gid),
+        0,
+        "the refused forgeries hold no slot at Carol's epoch",
     );
 
     for link in s.honest.clone().iter() {
         assert!(
             deliver(&mut s.carol, link).is_none(),
-            "a link applied before the role arrived",
+            "a link applied before the promotion arrived",
         );
     }
-    let got_in = s.carol.reg.deferred_count_for_group(&s.gid) - held_by_the_attacker;
+    let got_in = s.carol.reg.deferred_count_for_group(&s.gid);
     assert_eq!(
-        got_in,
-        CHAIN as usize - 1,
-        "the links above the contested epoch got in: {got_in} of {}",
-        CHAIN - 1,
+        got_in, CHAIN as usize,
+        "every link got in: {got_in} of {CHAIN}",
     );
 
-    // The contested link lands by another route: Carol learns Bob's role, so
-    // the re-sent link 1 no longer needs a queue slot at all.
-    the_role_arrives(&mut s);
-    let link1 = s.honest[0].clone();
-    deliver(&mut s.carol, &link1);
     assert_eq!(
-        prefix(&mut s),
-        CHAIN,
+        surviving_prefix(&mut s),
+        CAUGHT_UP,
         "the chain unwound once the contested link landed: Carol {} → {} (expected {})",
         s.epoch_behind,
         s.carol.epoch(&s.gid),
@@ -557,7 +541,7 @@ fn an_attacker_who_fills_one_epoch_first_does_not_hold_the_whole_queue() {
     assert_eq!(
         s.carol.reg.deferred_count_for_group(&s.gid),
         0,
-        "the attacker's entries went stale with Carol's epoch and left the queue",
+        "the queue unwound completely",
     );
 }
 
@@ -580,9 +564,9 @@ fn sybil_identities_on_the_epoch_branch_do_not_evict_the_honest_chain() {
         "proof of execution: no forged entry applied, {deferred_or_dropped} of {SYBIL}",
     );
     assert_eq!(
-        s.carol.reg.deferred_by_reason(),
-        (1, CHAIN - 1 + SYBIL as u64),
-        "TASK-139 D5: only link 1 deferred by role; links 2-3 and the burst by epoch",
+        s.carol.reg.deferred_future_epoch_count(),
+        CHAIN + SYBIL as u64,
+        "TASK-139 D5: the links and the burst deferred by epoch, the only reason left",
     );
     assert_eq!(
         s.carol.epoch(&s.gid),
@@ -592,7 +576,7 @@ fn sybil_identities_on_the_epoch_branch_do_not_evict_the_honest_chain() {
 
     assert_eq!(
         surviving_prefix(&mut s),
-        CHAIN,
+        CAUGHT_UP,
         "the honest chain survived {SYBIL} Sybil entries: Carol {} → {} (expected {})",
         s.epoch_behind,
         s.carol.epoch(&s.gid),
@@ -610,8 +594,8 @@ fn sybil_identities_on_the_epoch_branch_do_not_evict_the_honest_chain() {
 /// before minting each level, so none of the entries ever applies at Carol and
 /// `prefix` reads the chain alone.
 ///
-/// Pre-registration: the chain unwinds after the role arrives (`prefix ==
-/// CHAIN`) — the hole is closed; it does not (`prefix < CHAIN`) — open.
+/// Pre-registration: the chain unwinds after the promotion arrives (`prefix ==
+/// CAUGHT_UP`) — the hole is closed; it does not (`prefix < CAUGHT_UP`) — open.
 #[test]
 fn sybil_entries_spread_across_epochs_do_not_lock_the_honest_chain_out() {
     let levels = DEFERRED_COMMITS_PER_GROUP_MAX / DEFERRED_COMMITS_PER_EPOCH_MAX;
@@ -657,14 +641,14 @@ fn sybil_entries_spread_across_epochs_do_not_lock_the_honest_chain_out() {
     for link in s.honest.clone().iter() {
         assert!(
             deliver(&mut s.carol, link).is_none(),
-            "a link applied before the role arrived",
+            "a link applied before the promotion arrived",
         );
     }
     let got_in = s.carol.reg.deferred_count_for_group(&s.gid) - held;
 
     assert_eq!(
         surviving_prefix(&mut s),
-        CHAIN,
+        CAUGHT_UP,
         "the chain unwound despite {} entries on {levels} epochs held first \
          ({held} of them queued, {got_in} links got in): Carol {} → {} (expected {})",
         burst.len(),

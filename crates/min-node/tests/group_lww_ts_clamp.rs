@@ -1,18 +1,21 @@
-//! `ROLE-LWW-TS-ATTACKER-CHOSEN`: токен порядка LWW у `min:role_change` и
-//! `min:member_block` — это `timestamp` **самого отправителя**, и до правки
+//! `ROLE-LWW-TS-ATTACKER-CHOSEN`: токен порядка LWW у `min:member_block` —
+//! это `timestamp` **самого отправителя**, и до правки
 //! верхней границы у него не было ни одной (`finite_or_zero` в `min-lxmf`
 //! снимает только NaN/±Inf).
 //!
 //! Последствие: Admin ставит `ts = 1e18`, и никакое честное действие
-//! владельца — у того ts настоящее время — больше не доминирует. Понижение
-//! роли возвращает `Ok(None)` **без события**; блокировка адреса становится
-//! вечной, а `is_blocked_anywhere` глушит `kp_req` от него во всех группах.
+//! владельца — у того ts настоящее время — больше не доминирует. Блокировка
+//! адреса становится вечной, а `is_blocked_anywhere` глушит `kp_req` от него
+//! во всех группах.
+//!
+//! Ролевая рука снята на TASK-139 (C3): роль — часть MLS-состояния и меняется
+//! commit'ом, LWW-регистра и `min:role_change` у неё больше нет.
 //!
 //! Сцена идёт через настоящий приёмный путь (`handle_incoming_group_meta`),
 //! а не через реестр напрямую: потолок стоит именно на входе, и реестровый
 //! тест не заметил бы, если провязку однажды снимут.
 //!
-//! Обе руки красные без правки: владелец, действующий на 301-й секунде,
+//! Рука красная без правки: владелец, действующий на 301-й секунде,
 //! перебивает зажатый `now + MAX_TS_SKEW_SECS`, но не перебивает `1e18`.
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
@@ -76,7 +79,6 @@ fn seed_path(table: &mut PathTable, target_pub: &PublicIdentity, target_dest: [u
 struct Scene {
     alice: PrivateIdentity,
     bob: PrivateIdentity,
-    carol_dest: [u8; ADDRESS_LEN],
     alice_dest: [u8; ADDRESS_LEN],
     reg: GroupRegistry,
     store: min_store::Store,
@@ -113,18 +115,10 @@ fn make_scene() -> Scene {
     }
 
     // Alice (Owner) повышает Bob'а до Admin — обычным действием продукта.
-    let promoted = reg
-        .apply_role_change(
-            &gid,
-            &alice_dest,
-            &alice_dest,
-            &bob_dest,
-            Role::Admin.to_u8(),
-            1_000.0,
-            &mut store,
-        )
-        .expect("owner вправе повысить member'а");
-    assert_eq!(promoted, Some(Role::Admin));
+    reg.change_role(&gid, bob_dest, Role::Admin, &mut store)
+        .expect("owner вправе повысить member'а")
+        .expect("роль изменилась");
+    assert_eq!(reg.role_of(&gid, &bob_dest), Some(Role::Admin));
 
     let mut path = PathTable::new();
     seed_path(&mut path, &bob.public(), bob_dest);
@@ -133,7 +127,6 @@ fn make_scene() -> Scene {
     Scene {
         alice,
         bob,
-        carol_dest,
         alice_dest,
         reg,
         store,
@@ -160,55 +153,6 @@ async fn feed(scene: &mut Scene, wire: Vec<u8>, sender_pub: &PublicIdentity) {
     )
     .await;
     assert!(handled, "group-meta обработчик обязан поглотить сообщение");
-}
-
-#[tokio::test(start_paused = true)]
-async fn attacker_chosen_role_change_ts_is_clamped() {
-    let mut scene = make_scene();
-    let gid = scene.gid.clone();
-    let bob_pub = scene.bob.public();
-
-    // Bob (Admin) повышает Carol до Admin, поставив недостижимый ts.
-    let wire = min_lxmf::build_role_change(
-        &scene.bob,
-        scene.alice_dest,
-        ATTACKER_TS,
-        &gid,
-        &scene.carol_dest,
-        Role::Admin.to_u8(),
-    );
-    feed(&mut scene, wire, &bob_pub).await;
-
-    // Справка об исполнении: путь реально прошёл — роль в таблице изменилась.
-    assert_eq!(
-        scene.reg.role_of(&gid, &scene.carol_dest),
-        Some(Role::Admin),
-        "предпосылка сцены: admin-повышение применилось (иначе LWW не при чём)"
-    );
-
-    // Владелец понижает Carol обратно — настоящим (пусть и поздним) временем.
-    let demoted = scene
-        .reg
-        .apply_role_change(
-            &gid,
-            &scene.alice_dest,
-            &scene.alice_dest,
-            &scene.carol_dest,
-            Role::Member.to_u8(),
-            OWNER_ACTS_AT,
-            &mut scene.store,
-        )
-        .expect("owner вправе понижать admin'а");
-    assert_eq!(
-        demoted,
-        Some(Role::Member),
-        "понижение владельцем обязано доминировать: чужой ts зажат потолком"
-    );
-    assert_eq!(
-        scene.reg.role_of(&gid, &scene.carol_dest),
-        Some(Role::Member),
-        "роль вернулась средствами продукта, без правки хранилища"
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -260,46 +204,41 @@ async fn attacker_chosen_member_block_ts_is_clamped() {
     assert!(!scene.reg.is_blocked_anywhere(&victim));
 }
 
-/// Положительный контроль к обеим рукам: честный ts (в пределах потолка)
-/// зажатие не трогает — обычная LWW-семантика цела, и «зелёное» выше не
-/// объясняется тем, что приёмный путь перестал принимать что-либо вовсе.
+/// Положительный контроль: честный ts (в пределах потолка) зажатие не
+/// трогает — обычная LWW-семантика цела, и «зелёное» выше не объясняется тем,
+/// что приёмный путь перестал принимать что-либо вовсе.
 #[tokio::test(start_paused = true)]
 async fn honest_ts_within_skew_still_wins_over_older() {
     let mut scene = make_scene();
     let gid = scene.gid.clone();
     let bob_pub = scene.bob.public();
+    let victim = [0x77u8; ADDRESS_LEN];
     let honest_ts = NOW_SECS + MAX_TS_SKEW_SECS / 2.0;
 
-    let wire = min_lxmf::build_role_change(
+    let wire = min_lxmf::build_member_block(
         &scene.bob,
         scene.alice_dest,
         honest_ts,
         &gid,
-        &scene.carol_dest,
-        Role::Admin.to_u8(),
+        &victim,
+        /* blocked = */ true,
     );
     feed(&mut scene, wire, &bob_pub).await;
-    assert_eq!(
-        scene.reg.role_of(&gid, &scene.carol_dest),
-        Some(Role::Admin)
-    );
+    assert!(scene.reg.is_blocked(&gid, &victim));
 
     // Более старое действие владельца НЕ перебивает честный свежий ts.
     let stale = scene
         .reg
-        .apply_role_change(
+        .apply_member_block(
             &gid,
             &scene.alice_dest,
             &scene.alice_dest,
-            &scene.carol_dest,
-            Role::Member.to_u8(),
+            &victim,
+            /* blocked = */ false,
             honest_ts - 1.0,
             &mut scene.store,
         )
         .expect("authz проходит, решает LWW");
     assert_eq!(stale, None, "устаревшее действие остаётся no-op");
-    assert_eq!(
-        scene.reg.role_of(&gid, &scene.carol_dest),
-        Some(Role::Admin)
-    );
+    assert!(scene.reg.is_blocked(&gid, &victim));
 }

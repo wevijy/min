@@ -1453,6 +1453,16 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         new_epoch: out.new_epoch,
                     },
                 );
+                for (dest, role) in &out.role_changes {
+                    emit(
+                        tx,
+                        NodeEvent::GroupRoleChanged {
+                            group_id: out.group_id.clone(),
+                            target_dest_hash: *dest,
+                            new_role: role.to_u8(),
+                        },
+                    );
+                }
                 tracing::debug!(
                     source = %hex::encode(lxmf.source_hash),
                     group = %hex::encode(&out.group_id),
@@ -1791,80 +1801,14 @@ async fn dispatch_group_meta_fields<T: Transport>(
         return true;
     }
 
-    // (4d-bis) GROUP-ROLES S3: incoming min:role_change — verified signed
-    // admin-действие смены роли участника. Forge/authz-protection:
-    // (1) мы member группы (am_member_of); (2) sender path-attributable
-    // (source_resolved даёт LXMF dest для actor-role lookup); (3) сам
-    // can()+иерархия enforced внутри apply_role_change против локальной
-    // RoleTable (actor дефолт Member ⇒ непривилегированный/форж «я админ»
-    // дропается; reserved role-байт fail-closed). SEC-5 strip уже отбросил
-    // unverified на уровне from_parsed (role_change=None для !verified).
-    if let Some(ref rc) = lxmf.role_change {
-        let group_id = &rc.group_id;
-        if !group_registry.am_member_of(group_id) {
-            tracing::debug!(
-                source = %hex::encode(lxmf.source_hash),
-                group = %hex::encode(group_id),
-                "GROUP-ROLES S3: role_change для не-нашей группы — drop",
-            );
-            return true;
-        }
-        let Some((actor_dest, _)) = source_resolved.as_ref() else {
-            tracing::debug!(
-                source = %hex::encode(lxmf.source_hash),
-                group = %hex::encode(group_id),
-                "GROUP-ROLES S3: role_change без path для sender — drop (cannot attribute)",
-            );
-            return true;
-        };
-        match group_registry.apply_role_change(
-            group_id,
-            actor_dest,
-            &lxmf.source_hash,
-            &rc.target_dest_hash,
-            rc.new_role,
-            // S6a: подписанный LXMF-timestamp = LWW-токен (под Ed25519-подписью
-            // ⇒ relayer/replayer не подделает; convergence + replay-drop).
-            // ROLE-LWW-TS-ATTACKER-CHOSEN: токен выбирает сам отправитель, и
-            // без потолка `ts = 1e18` делал регистр неперебиваемым навсегда.
-            crate::group_session::clamp_lww_ts(lxmf.timestamp, now_f64),
-            store,
-        ) {
-            Ok(Some(applied)) => {
-                emit(
-                    tx,
-                    NodeEvent::GroupRoleChanged {
-                        group_id: group_id.clone(),
-                        target_dest_hash: rc.target_dest_hash,
-                        new_role: applied.to_u8(),
-                    },
-                );
-                tracing::debug!(
-                    source = %hex::encode(lxmf.source_hash),
-                    group = %hex::encode(group_id),
-                    target = %hex::encode(rc.target_dest_hash),
-                    new_role = applied.to_u8(),
-                    "GROUP-ROLES S3: role_change applied",
-                );
-            }
-            Ok(None) => {
-                tracing::debug!(
-                    group = %hex::encode(group_id),
-                    target = %hex::encode(rc.target_dest_hash),
-                    "GROUP-ROLES S3/S6a: role_change no-op (та же роль / stale-ts / replay — не доминирует)",
-                );
-            }
-            Err(reason) => {
-                tracing::warn!(
-                    source = %hex::encode(lxmf.source_hash),
-                    group = %hex::encode(group_id),
-                    target = %hex::encode(rc.target_dest_hash),
-                    new_role = rc.new_role,
-                    reason = ?reason,
-                    "GROUP-ROLES S3: role_change rejected — drop (fail-closed)",
-                );
-            }
-        }
+    // (4d-bis) TASK-139: `min:role_change` and `min:role_cert` are retired —
+    // a role now arrives inside a commit. A message still carrying either is
+    // consumed and dropped rather than shown as chat.
+    if lxmf.role_change.is_some() || lxmf.role_cert.is_some() {
+        tracing::debug!(
+            source = %hex::encode(lxmf.source_hash),
+            "TASK-139: retired role message — drop",
+        );
         return true;
     }
 
@@ -1946,57 +1890,6 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     blocked = mb.blocked,
                     reason = ?reason,
                     "GROUP-ROLES S6c: member_block rejected — drop (fail-closed)",
-                );
-            }
-        }
-        return true;
-    }
-
-    // (4d-quater) `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: incoming
-    // `min:role_cert`, our admin certificate from the owner's node. The sender
-    // does not authorize it: `accept_role_cert` stores it only if it verifies
-    // under the group's owner binding for our own leaf key and names our
-    // address. A certificate that lands before its `min:role_change` raises
-    // our role itself, and the role change is then an LWW no-op, so the UI
-    // learns the new role here.
-    if let Some(ref rc) = lxmf.role_cert {
-        let group_id = &rc.group_id;
-        if !group_registry.am_member_of(group_id) {
-            tracing::debug!(
-                source = %hex::encode(lxmf.source_hash),
-                group = %hex::encode(group_id),
-                "M2: role_cert for a group we are not in — drop",
-            );
-            return true;
-        }
-        let my_dest = lxmf_dest_hash_of(&me.public());
-        let before = group_registry.role_of(group_id, &my_dest);
-        match group_registry.accept_role_cert(me, group_id, &rc.cert, store) {
-            Ok(stored) => {
-                let after = group_registry.role_of(group_id, &my_dest);
-                if let Some(new_role) = after.filter(|role| Some(*role) != before) {
-                    emit(
-                        tx,
-                        NodeEvent::GroupRoleChanged {
-                            group_id: group_id.clone(),
-                            target_dest_hash: my_dest,
-                            new_role: new_role.to_u8(),
-                        },
-                    );
-                }
-                tracing::debug!(
-                    source = %hex::encode(lxmf.source_hash),
-                    group = %hex::encode(group_id),
-                    stored,
-                    "M2: role_cert accepted",
-                );
-            }
-            Err(reason) => {
-                tracing::warn!(
-                    source = %hex::encode(lxmf.source_hash),
-                    group = %hex::encode(group_id),
-                    reason = ?reason,
-                    "M2: role_cert rejected — drop (fail-closed)",
                 );
             }
         }

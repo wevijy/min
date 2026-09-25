@@ -19,7 +19,6 @@ use min_node::group_session::{
 use min_node::roles::Role;
 
 const T0: i64 = 1_000;
-const PROMOTION_TS: f64 = 100.0;
 
 struct Node {
     id: PrivateIdentity,
@@ -105,8 +104,8 @@ struct Scene {
 }
 
 /// Alice owns; Bob, Carol, Erin joined by her Welcomes; every member applied
-/// every commit. With `promote_bob_as`, Bob's role reaches all four nodes and
-/// Alice certifies him, as `ChangeGroupRole` does.
+/// every commit. With `promote_bob_as`, Alice changes Bob's role by commit, as
+/// `ChangeGroupRole` does, and the other three apply it.
 fn scene(promote_bob_as: Option<Role>) -> Scene {
     let mut alice = Node::new();
     let mut bob = Node::new();
@@ -131,31 +130,15 @@ fn scene(promote_bob_as: Option<Role>) -> Scene {
     apply(&mut carol, &add_erin.commit_bytes, &alice).expect("carol applies add-erin");
     join(&mut erin, &add_erin);
     if let Some(role) = promote_bob_as {
-        let (alice_dest, alice_identity) = (alice.dest, alice.id.public().hash());
-        let bob_dest = bob.dest;
-        for node in [&mut alice, &mut bob, &mut carol, &mut erin] {
-            node.reg
-                .apply_role_change(
-                    &gid,
-                    &alice_dest,
-                    &alice_identity,
-                    &bob_dest,
-                    role.to_u8(),
-                    PROMOTION_TS,
-                    &mut node.store,
-                )
-                .expect("role change accepted");
-        }
-        let cert = if role == Role::Owner {
-            alice.reg.issue_owner_cert(&gid, bob_dest)
-        } else {
-            alice.reg.issue_role_cert(&gid, bob_dest)
-        }
-        .expect("the owner certifies bob");
-        assert!(bob
+        let promotion = alice
             .reg
-            .accept_role_cert(&bob.id, &gid, &cert, &mut bob.store)
-            .expect("bob accepts his certificate"));
+            .change_role(&gid, bob.dest, role, &mut alice.store)
+            .expect("the owner changes a role")
+            .expect("the role changed")
+            .commit_bytes;
+        for node in [&mut bob, &mut carol, &mut erin] {
+            apply(node, &promotion, &alice).expect("a member applies the promotion");
+        }
     }
     Scene {
         alice,

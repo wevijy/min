@@ -475,10 +475,10 @@ pub enum NodeEvent {
     /// из списка активных. После эмита группа локально tombstone'нута
     /// (mirror `GroupLeft` self-action, но инициированная owner'ом).
     GroupKicked { group_id: Vec<u8> },
-    /// GROUP-ROLES S3: эмит после применённого incoming `min:role_change`
-    /// (verified actor с достаточными правами + иерархия прошли `can`;
-    /// роль `target_dest_hash` записана в blob V4 и заперсищена). UI
-    /// обновляет roster-бейдж участника. `new_role` — стабильный wire-байт
+    /// TASK-139: эмит на каждый dest, чью роль `F` читает иначе после
+    /// применённого (своего или чужого) commit'а — смены реестра ролей,
+    /// удаления с каскадом или размотанной им очереди. UI обновляет
+    /// roster-бейдж участника. `new_role` — стабильный wire-байт
     /// ([`crate::roles::Role::to_u8`]): 0=Owner/1=Admin/2=Member. Drop'нутые
     /// (форж/недостаточные права/reserved-байт) события сюда НЕ доходят.
     GroupRoleChanged {
@@ -1113,35 +1113,17 @@ pub enum NodeCommand {
         accept: bool,
     },
     /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).
-    /// node_loop вызывает [`crate::group_session::GroupRegistry::apply_role_change`]
-    /// с actor=self (owner-pin / локальная RoleTable авторизуют), при успехе
-    /// emit `GroupRoleChanged` + opportunistic fan-out signed `min:role_change`
-    /// каждому known оставшемуся члену через path_table (HIT-only, mirror
-    /// `LeaveGroup`/`RemoveGroupMember`). Reject (не-авторизован / reserved-байт
-    /// / unknown group) — silent warn без события. No-op (target уже в роли) —
-    /// без fan-out. `new_role` = `Role::to_u8` (0=Owner/1=Admin/2=Member).
-    ///
-    /// M2: on the owner's node an appointment to Admin also delivers the
-    /// admin's role certificate (`min:role_cert`), including the owner's own
-    /// appointment of an admin who already holds the role.
-    ///
-    /// **Граница S4:** receiver применит наш `role_change` лишь если в ЕГО
-    /// локальной RoleTable мы достаточно привилегированы (owner — всегда;
-    /// admin — только на узлах, уже знающих нас как admin). Полная синхро
-    /// role_table = S5 (anchor) / S6 (convergence).
+    /// TASK-139: node_loop вызывает
+    /// [`crate::group_session::GroupRegistry::change_role`] — GroupContextExtensions
+    /// commit с новым реестром ролей, — эмитит `GroupRoleChanged` на каждую
+    /// сменившуюся роль (снятый со-владелец уводит выданных им админов) и
+    /// рассылает commit оставшимся членам с очередью повторов, как любой
+    /// другой. Отказ — warn без события; no-op (target уже в роли) — без
+    /// рассылки. `new_role` = `Role::to_u8` (0=Owner/1=Admin/2=Member).
     ChangeGroupRole {
         group_id: Vec<u8>,
         target_dest_hash: [u8; ADDRESS_LEN],
         new_role: u8,
-    },
-    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2, decision U2: the group
-    /// owner confirms an admin appointed by another admin. The owner's node
-    /// signs that admin's role certificate, withdraws the wait and delivers
-    /// the certificate to him (`min:role_cert`). Refused with a warning on any
-    /// node but the owner's and for a subject who does not wait.
-    ConfirmGroupAdminCert {
-        group_id: Vec<u8>,
-        subject_dest_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-ROLES S7: запрос снимка ролей членов группы для UI-гидрации.
     /// node_loop читает `role_of` для каждого `dests`-элемента + `openness_of`

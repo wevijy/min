@@ -22,8 +22,8 @@ use min_node::group_session::{GroupRegistry, GroupRegistryError};
 use min_node::roles::{Action, Role};
 
 /// Сцена: Алиса создаёт группу, Боб вступает по Welcome'у владельца.
-/// Возвращает `group_id`. Боб после этого — рядовой `Member`: его
-/// `role_table` содержит только владельца.
+/// Возвращает `group_id`. Боб после этого — рядовой `Member`: реестр ролей
+/// группы пуст.
 fn alice_creates_group_and_bob_joins(
     alice: &PrivateIdentity,
     alice_reg: &mut GroupRegistry,
@@ -131,10 +131,10 @@ fn the_owner_still_starts_invites() {
 }
 
 #[test]
-fn an_admin_without_a_certificate_does_not_start_an_invite() {
-    // M2: the role alone no longer lets an admin invite. Members and the
-    // newcomer accept an Add only from the owner or from a leaf carrying the
-    // owner's certificate, so an admin without one would move his epoch alone.
+fn an_admin_starts_an_invite_once_his_promotion_lands() {
+    // TASK-139: the role is what the group state says, so Bob invites from
+    // the moment his own node has applied the owner's promotion commit, and
+    // not before.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
@@ -149,45 +149,29 @@ fn an_admin_without_a_certificate_does_not_start_an_invite() {
         &mut bob_reg,
         &mut bob_store,
     );
-    let bob_dest = lxmf_dest(&bob);
-    let owner_pin = lxmf_dest(&alice);
-    for (reg, store) in [
-        (&mut alice_reg, &mut alice_store),
-        (&mut bob_reg, &mut bob_store),
-    ] {
-        reg.apply_role_change(
-            &gid,
-            &owner_pin,
-            &owner_pin,
-            &bob_dest,
-            Role::Admin.to_u8(),
-            10.0,
-            store,
-        )
-        .expect("promotion by the owner")
-        .expect("the role changed");
-    }
+    let promotion = change_role(&mut alice_reg, &mut alice_store, &gid, &bob, Role::Admin);
 
     let carol = PrivateIdentity::generate();
     let err = bob_reg
         .register_pending_invite(&bob, &gid, carol.public().hash(), 2_000)
-        .expect_err("an admin without a certificate does not start an invite");
+        .expect_err("the promotion has not reached Bob's state");
     assert!(
-        matches!(err, GroupRegistryError::InviteCertMissing { .. }),
-        "the refusal must name the missing certificate, got: {err:?}"
+        matches!(
+            err,
+            GroupRegistryError::NotAuthorized {
+                action: Action::Invite,
+                actor_role: Role::Member,
+                ..
+            }
+        ),
+        "refused as a Member, got: {err:?}"
     );
     assert_eq!(bob_reg.pending_count(), 0, "refused before any side effect");
 
-    // Control: the owner's certificate is all that was missing.
-    let cert = alice_reg
-        .issue_role_cert(&gid, bob_dest)
-        .expect("the owner certifies an admin");
-    bob_reg
-        .accept_role_cert(&bob, &gid, &cert, &mut bob_store)
-        .expect("Bob accepts his certificate");
+    apply(&mut bob_reg, &bob, &mut bob_store, &promotion, &alice);
     bob_reg
         .register_pending_invite(&bob, &gid, carol.public().hash(), 2_000)
-        .expect("a certified admin starts the invite");
+        .expect("an admin starts the invite");
 }
 
 #[test]
@@ -216,33 +200,10 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
         &mut bob_store,
     );
 
-    // Владелец повышает Боба до Admin (актор — owner-pin сцены: Alice's LXMF
-    // dest, named by the owner binding).
+    // Владелец повышает Боба до Admin коммитом, и Боб его применяет.
     let bob_dest = lxmf_dest(&bob);
-    let owner_pin = lxmf_dest(&alice);
-    for (reg, store) in [
-        (&mut alice_reg, &mut alice_store),
-        (&mut bob_reg, &mut bob_store),
-    ] {
-        reg.apply_role_change(
-            &gid,
-            &owner_pin,
-            &owner_pin,
-            &bob_dest,
-            Role::Admin.to_u8(),
-            10.0,
-            store,
-        )
-        .expect("повышение от владельца")
-        .expect("роль изменилась");
-    }
-    // M2: inviting needs the owner's certificate, not the role alone.
-    let cert = alice_reg
-        .issue_role_cert(&gid, bob_dest)
-        .expect("the owner certifies an admin");
-    bob_reg
-        .accept_role_cert(&bob, &gid, &cert, &mut bob_store)
-        .expect("Bob accepts his certificate");
+    let promotion = change_role(&mut alice_reg, &mut alice_store, &gid, &bob, Role::Admin);
+    apply(&mut bob_reg, &bob, &mut bob_store, &promotion, &alice);
 
     // Админ зовёт Кэрол лично ⇒ её credential попадает в карту Боба.
     let carol_source: [u8; ADDRESS_LEN] = carol.public().hash();
@@ -252,28 +213,27 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
     let carol_kp = carol_reg
         .handle_kp_request(&carol, alice.public().hash(), 1_000)
         .expect("kp_req");
-    bob_reg
+    let add_carol = bob_reg
         .handle_kp_response(carol_source, &carol_kp, &mut bob_store)
         .expect("kp_resp")
         .expect("Some(HandleKpRespOut)");
+    // Alice applies the admin's Add, so the demotion below is built on the
+    // epoch Bob is at.
+    apply(
+        &mut alice_reg,
+        &alice,
+        &mut alice_store,
+        &add_carol.commit_bytes,
+        &bob,
+    );
     assert!(
         bob_reg.member_credential(&gid, &carol_source).is_some(),
         "сцена подразумевает известный credential — иначе упрёмся не в тот отказ"
     );
 
-    // Владелец понижает Боба обратно (ts строго новее — иначе LWW отбросит).
-    bob_reg
-        .apply_role_change(
-            &gid,
-            &owner_pin,
-            &owner_pin,
-            &bob_dest,
-            Role::Member.to_u8(),
-            20.0,
-            &mut bob_store,
-        )
-        .expect("понижение от владельца")
-        .expect("роль изменилась");
+    // Владелец понижает Боба обратно.
+    let demotion = change_role(&mut alice_reg, &mut alice_store, &gid, &bob, Role::Member);
+    apply(&mut bob_reg, &bob, &mut bob_store, &demotion, &alice);
     assert_eq!(bob_reg.role_of(&gid, &bob_dest), Some(Role::Member));
 
     let epoch_before = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
@@ -305,7 +265,42 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
     );
 }
 
-/// LXMF delivery-dest — тот же ключ, которым `role_table` адресует членов.
+/// The owner changes `member`'s role and returns the commit.
+fn change_role(
+    owner_reg: &mut GroupRegistry,
+    owner_store: &mut min_store::Store,
+    gid: &[u8],
+    member: &PrivateIdentity,
+    role: Role,
+) -> Vec<u8> {
+    owner_reg
+        .change_role(gid, lxmf_dest(member), role, owner_store)
+        .expect("the owner changes a role")
+        .expect("the role changed")
+        .commit_bytes
+}
+
+/// `me` applies `commit` from `actor` through the production gate.
+fn apply(
+    reg: &mut GroupRegistry,
+    me: &PrivateIdentity,
+    store: &mut min_store::Store,
+    commit: &[u8],
+    actor: &PrivateIdentity,
+) {
+    reg.apply_commit_for_group(
+        me,
+        commit,
+        &lxmf_dest(actor),
+        &actor.public().hash(),
+        &actor.public().sign_pub_bytes(),
+        store,
+    )
+    .expect("apply_commit_for_group")
+    .expect("the commit lands");
+}
+
+/// LXMF delivery-dest — тот же ключ, которым группа адресует членов.
 fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&id.public(), "lxmf", &["delivery"])
         .expect("single_input")

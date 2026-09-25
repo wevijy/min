@@ -38,26 +38,12 @@
 //!
 //! Red in the first row: the two-newcomer Welcome scene, then ignored, since
 //! fixed by `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`. The fresh-ts row adds
-//! exactly one red, `role_change_retry_keeps_its_original_ts`. The table was
-//! measured before M2, on the promotion scenes the two RoleChange tests used
-//! then; the arms have not been re-run against the demotion scenes below.
+//! exactly one red, `role_change_retry_keeps_its_original_ts`.
 //!
-//! **M2 certificates.** A promotion to Admin now also puts the admin's role
-//! certificate on the air (`min:role_cert`), and that certificate raises the
-//! target's role by itself — a second path to the same observable, which is
-//! what the two-checkpoint reading forbids. Both RoleChange scenes therefore
-//! drop a DEMOTION, which issues no certificate; each promotes the target
-//! losslessly first, to have an admin to demote.
-//!
-//! **Re-verified 2026-09-14** (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S4
-//! follow-up (b)): the dodge above was written ahead of M2 landing and never
-//! actually run against real M2 code until now. `cargo test -p min-sim
-//! --test outstanding_retry_sim role_change` on M2-landed `b1d95496`:
-//! `lost_role_change_is_applied_after_the_retry` and
-//! `role_change_retry_keeps_its_original_ts` both green, 2 of 2. The
-//! demotion-only design holds: certificate issuance only fires on
-//! promotion, so a demotion scene still has the retry as its one path to
-//! the observable.
+//! **Roles are commits now (TASK-139).** The two RoleChange scenes this file
+//! carried until then are gone with `min:role_change`: a role change is an
+//! MLS commit, and its lost fan-out is re-sent by the Commit consumer below.
+//! The table stays as it was measured.
 
 use min_node::config::Config;
 use min_node::group_session::OUTSTANDING_RETRY_MIN_MS;
@@ -89,9 +75,6 @@ const DELIVERY_SLACK_MS: u64 = 5 * LINK_LATENCY_MS;
 /// invitation order, and every `kp_resp` still leaves before the half-hop mark
 /// where the Welcome scenes arm the drop.
 const INVITE_STAGGER_MS: u64 = LINK_LATENCY_MS / 4;
-/// Role wire bytes (`Role::to_u8`).
-const ROLE_ADMIN: u8 = 1;
-const ROLE_MEMBER: u8 = 2;
 
 const OWNER: u32 = 0;
 
@@ -201,13 +184,6 @@ impl Scene {
             .iter()
             .find(|(who, _, ev)| *who == node && pick(ev))
             .map(|(_, at, _)| *at)
-    }
-
-    fn count_since(&self, node: u32, since_ms: u64, pick: impl Fn(&NodeEvent) -> bool) -> usize {
-        self.log
-            .iter()
-            .filter(|(who, at, ev)| *who == node && *at >= since_ms && pick(ev))
-            .count()
     }
 
     fn joined_at(&self, node: u32) -> Option<u64> {
@@ -503,163 +479,6 @@ fn lost_commit_is_applied_after_the_retry() {
             sent_at,
             before_retry,
             scene.first_at(remaining, applied),
-        );
-    });
-}
-
-/// RoleChange consumer, delivery half: the lost `min:role_change` arrives on
-/// the retry. Also the live control for the original-ts scene below — the same
-/// instrument (`GroupRoleChanged{Member}` on the target) firing.
-///
-/// The frame under test is a DEMOTION: see the M2 note in the module header.
-/// The promotion that gives the scene an admin to demote runs losslessly
-/// first, so its certificate is delivered long before the drop is armed.
-#[test]
-fn lost_role_change_is_applied_after_the_retry() {
-    block_on_paused(async {
-        let target = 1;
-        let mut scene = Scene::spawn(2);
-        let group_id = scene.form_group_and_ack(&[target]).await;
-        let target_dest_hash = scene.dest(target);
-        let to_admin = |ev: &NodeEvent| matches!(ev, NodeEvent::GroupRoleChanged { new_role, .. } if *new_role == ROLE_ADMIN);
-        let to_member = |ev: &NodeEvent| matches!(ev, NodeEvent::GroupRoleChanged { new_role, .. } if *new_role == ROLE_MEMBER);
-        scene
-            .command(
-                OWNER,
-                NodeCommand::ChangeGroupRole {
-                    group_id: group_id.clone(),
-                    target_dest_hash,
-                    new_role: ROLE_ADMIN,
-                },
-            )
-            .await;
-        scene.pump_until(ACT_AT_MS + 4 * LINK_LATENCY_MS).await;
-        assert!(
-            scene.first_at(target, to_admin).is_some(),
-            "precondition: the target became admin on a lossless link"
-        );
-        let demote_at = scene.run.net.now_ms();
-        let lost_before = scene.lost();
-
-        scene.run.net.drop_first_pkt_with_ctx(PktCtx::Lxmf);
-        scene
-            .command(
-                OWNER,
-                NodeCommand::ChangeGroupRole {
-                    group_id,
-                    target_dest_hash,
-                    new_role: ROLE_MEMBER,
-                },
-            )
-            .await;
-        scene.pump_until(demote_at + 4 * LINK_LATENCY_MS).await;
-        assert_eq!(
-            scene.lost() - lost_before,
-            1,
-            "the hook dropped exactly one frame"
-        );
-
-        scene.pump_until(demote_at + retry_min_ms() - 1).await;
-        let before_retry = scene.first_at(target, to_member);
-        scene
-            .pump_until(demote_at + retry_min_ms() + RETRY_TICK_PERIOD_MS + DELIVERY_SLACK_MS)
-            .await;
-        assert_recovered_by_retry(
-            "RoleChange",
-            demote_at,
-            before_retry,
-            scene.first_at(target, to_member),
-        );
-    });
-}
-
-/// RoleChange consumer, the unproven link: the retry carries the ORIGINAL
-/// signed ts. `apply_role_change` is a LWW register over that ts, so the ts is
-/// observable through a newer decision that must survive the retry.
-///
-/// The target is made admin first, losslessly. Member at `t1` is lost; Admin
-/// at `t2 > t1` is delivered (the target is admin already, so the register
-/// only bumps its ts and no event fires). Then only the Member entry becomes
-/// eligible for the retry tick. Original ts `t1 < t2` ⇒ no-op, the target
-/// never turns Member. A fresh ts at the tick `> t2` ⇒ the stale Member
-/// overwrites the newer Admin and the target emits `GroupRoleChanged{Member}`.
-/// The demotion is the lost frame for the reason in the module header: a
-/// promotion is carried by its certificate as well, and the scene needs the
-/// retry to be the only path.
-#[test]
-fn role_change_retry_keeps_its_original_ts() {
-    block_on_paused(async {
-        let target = 1;
-        let mut scene = Scene::spawn(2);
-        let group_id = scene.form_group_and_ack(&[target]).await;
-        let target_dest_hash = scene.dest(target);
-        let to_admin = |ev: &NodeEvent| matches!(ev, NodeEvent::GroupRoleChanged { new_role, .. } if *new_role == ROLE_ADMIN);
-        let to_member = |ev: &NodeEvent| matches!(ev, NodeEvent::GroupRoleChanged { new_role, .. } if *new_role == ROLE_MEMBER);
-        scene
-            .command(
-                OWNER,
-                NodeCommand::ChangeGroupRole {
-                    group_id: group_id.clone(),
-                    target_dest_hash,
-                    new_role: ROLE_ADMIN,
-                },
-            )
-            .await;
-        scene.pump_until(ACT_AT_MS + 4 * LINK_LATENCY_MS).await;
-        assert!(
-            scene.first_at(target, to_admin).is_some(),
-            "precondition: the target became admin on a lossless link"
-        );
-        let t1 = scene.run.net.now_ms();
-        let lost_before = scene.lost();
-
-        scene.run.net.drop_first_pkt_with_ctx(PktCtx::Lxmf);
-        scene
-            .command(
-                OWNER,
-                NodeCommand::ChangeGroupRole {
-                    group_id: group_id.clone(),
-                    target_dest_hash,
-                    new_role: ROLE_MEMBER,
-                },
-            )
-            .await;
-        // `t2` past the first tick after `t1`, so the Admin entry is not
-        // eligible on the tick that retries Member.
-        let t2 = t1 + 12 * LINK_LATENCY_MS;
-        scene.pump_until(t2).await;
-        assert_eq!(
-            scene.lost() - lost_before,
-            1,
-            "the hook dropped exactly one frame"
-        );
-        scene
-            .command(
-                OWNER,
-                NodeCommand::ChangeGroupRole {
-                    group_id,
-                    target_dest_hash,
-                    new_role: ROLE_ADMIN,
-                },
-            )
-            .await;
-
-        scene.pump_until(t1 + retry_min_ms() - 1).await;
-        let lxmf_before_retry = scene.lxmf_tx();
-        // Deadline stays before `t2 + RETRY`: only the Member entry retries.
-        let deadline = t1 + retry_min_ms() + RETRY_TICK_PERIOD_MS + DELIVERY_SLACK_MS;
-        assert!(deadline < t2 + retry_min_ms() + RETRY_TICK_PERIOD_MS);
-        scene.pump_until(deadline).await;
-        let retried_frames = scene.lxmf_tx() - lxmf_before_retry;
-        assert!(
-            retried_frames >= 1,
-            "proof of execution: no Lxmf frame left after the Member entry became eligible"
-        );
-        assert_eq!(
-            scene.count_since(target, t1, to_member),
-            0,
-            "the retried Member overwrote the newer Admin on the target — the retry \
-             was signed with a fresh ts, not the original one ({retried_frames} frames retried)"
         );
     });
 }

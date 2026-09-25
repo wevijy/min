@@ -2049,23 +2049,22 @@ pub enum NodeEvent {
     GroupKicked {
         group_id_hex: String,
     },
-    /// GROUP-ROLES S3: эмит на применённый incoming `min:role_change`. Роль
-    /// `target_dest_hash_hex` сменилась на `new_role` (0=Owner/1=Admin/
-    /// 2=Member). UI обновляет roster-бейдж участника. Drop'нутые (форж/
-    /// недостаточные права/reserved-байт) сюда не приходят.
+    /// TASK-139: роль `target_dest_hash_hex` по состоянию группы сменилась на
+    /// `new_role` (0=Owner/1=Admin/2=Member) после применённого commit'а.
+    /// UI обновляет roster-бейдж участника. Отвергнутые commit'ы сюда не
+    /// приходят.
     GroupRoleChanged {
         group_id_hex: String,
         target_dest_hash_hex: String,
         new_role: u8,
     },
     /// GROUP-ROLES S7: snapshot-ответ на [`NodeApi::request_group_roles`].
-    /// `members` — авторитетные роли запрошенных членов из persisted
-    /// RoleTable; `open` — openness группы (Member вправе инвайтить ⇔ open).
+    /// `members` — роли запрошенных членов, как их читает `F` над текущим
+    /// состоянием группы; `open` — openness группы (Member вправе инвайтить ⇔ open).
     /// `my_invite_role` (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5) — наша
     /// собственная invite-авторизованная роль ПРЯМО СЕЙЧАС (wire-байт,
-    /// 0=Owner/1=Admin/2=Member): admin по записи без своего сертификата
-    /// читается здесь как Member, потому что узел ему и откажет
-    /// (`InviteCertMissing`). UI гидрирует per-member бейджи и считает
+    /// 0=Owner/1=Admin/2=Member) — то, что `F` даёт ключу нашего листа
+    /// (TASK-139). UI гидрирует per-member бейджи и считает
     /// affordances (`GroupPerms.canInvite`) по нему, а не по `members[self]`.
     /// Unknown group ⇒ пустой `members` + `open=false` + `my_invite_role=2`.
     /// Live-дельты — `GroupRoleChanged`.
@@ -4962,12 +4961,11 @@ impl NodeApi {
     /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).
     /// `group_id_hex` — `Session::group_id_bytes` (hex); `target_dest_hash_hex`
     /// — LXMF dest-hash участника; `new_role` = `Role::to_u8`
-    /// (0=Owner/1=Admin/2=Member). node_loop авторизует через
-    /// `apply_role_change` (actor=self: owner-pin / локальная RoleTable), при
-    /// успехе персистит blob V4 + emit `GroupRoleChanged` + opportunistic
-    /// fan-out signed `min:role_change` оставшимся членам. На reject
-    /// (не-авторизован / reserved-байт / unknown group) — silent log без
-    /// события. См. `NodeCommand::ChangeGroupRole`.
+    /// (0=Owner/1=Admin/2=Member). TASK-139: node_loop строит commit нового
+    /// реестра ролей (`GroupRegistry::change_role`), при успехе emit
+    /// `GroupRoleChanged` и fan-out commit'а остальным членам. На reject
+    /// (не-авторизован / `V` отказал / reserved-байт / unknown group) — log
+    /// без события. См. `NodeCommand::ChangeGroupRole`.
     pub async fn change_group_role(
         &self,
         group_id_hex: String,

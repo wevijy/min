@@ -7,7 +7,7 @@
 //! - owner'ов Remove ⇒ применяется (positive control).
 //!
 //! Actor резолвится из LXMF source_hash (mirror `apply_member_block`):
-//! owner-pin → role_table → дефолт Member.
+//! owner-pin → роль из состояния группы (`F`, TASK-139) → дефолт Member.
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
@@ -15,7 +15,7 @@ use min_node::group_session::GroupRegistry;
 use min_node::roles::Role;
 
 /// LXMF delivery-dest владельца — тот самый ключ, который `create_group`
-/// кладёт в `owner_dest_hash` и в `role_table`.
+/// кладёт в `owner_dest_hash`.
 fn owner_dest_hash(me: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
         .expect("lxmf delivery destination")
@@ -223,6 +223,30 @@ fn owner_remove_commit_applied() {
     );
 }
 
+/// Alice promotes Bob to Admin with a commit, and Bob applies it: both
+/// nodes then read the same role off the same state (TASK-139).
+fn promote_bob(fx: &mut Fx) {
+    let bob_dest: [u8; ADDRESS_LEN] = fx.bob.public().hash();
+    let alice_dest = owner_dest_hash(&fx.alice);
+    let promotion = fx
+        .alice_reg
+        .change_role(&fx.gid, bob_dest, Role::Admin, &mut fx.alice_store)
+        .expect("owner вправе повысить member'а")
+        .expect("the role changes");
+    fx.bob_reg
+        .apply_commit_for_group(
+            &fx.bob,
+            &promotion.commit_bytes,
+            &alice_dest,
+            &alice_dest,
+            &fx.alice.public().sign_pub_bytes(),
+            &mut fx.bob_store,
+        )
+        .expect("apply ok")
+        .expect("bob applies the promotion");
+    assert_eq!(fx.bob_reg.role_of(&fx.gid, &bob_dest), Some(Role::Admin));
+}
+
 /// `GROUP-COMMIT-GATE-BLIND-TO-SELF-ROLE`: Admin строит commit, удаляющий
 /// Owner'а, и шлёт его **самому Owner'у**.
 ///
@@ -238,20 +262,7 @@ fn admin_remove_of_owner_rejected_on_owners_own_node() {
     let bob_dest: [u8; ADDRESS_LEN] = fx.bob.public().hash();
     let alice_owner_dest = owner_dest_hash(&fx.alice);
 
-    // Alice повышает Bob'а до Admin в своей role_table (актор = owner-pin).
-    let promoted = fx
-        .alice_reg
-        .apply_role_change(
-            &fx.gid,
-            &alice_owner_dest,
-            &alice_owner_dest,
-            &bob_dest,
-            Role::Admin.to_u8(),
-            3_000.0,
-            &mut fx.alice_store,
-        )
-        .expect("owner вправе повысить member'а");
-    assert_eq!(promoted, Some(Role::Admin));
+    promote_bob(&mut fx);
     assert_eq!(
         fx.alice_reg.role_of(&fx.gid, &bob_dest),
         Some(Role::Admin),
@@ -320,19 +331,8 @@ fn admin_remove_of_owner_rejected_on_owners_own_node() {
 fn admin_remove_of_member_applied_on_owner_node() {
     let mut fx = setup();
     let bob_dest: [u8; ADDRESS_LEN] = fx.bob.public().hash();
-    let alice_owner_dest = owner_dest_hash(&fx.alice);
 
-    fx.alice_reg
-        .apply_role_change(
-            &fx.gid,
-            &alice_owner_dest,
-            &alice_owner_dest,
-            &bob_dest,
-            Role::Admin.to_u8(),
-            3_000.0,
-            &mut fx.alice_store,
-        )
-        .expect("owner вправе повысить member'а");
+    promote_bob(&mut fx);
 
     // Bob (Admin) удаляет Carol (Member).
     let carol_cred = min_ratchet::Identity::from_min_identity(&fx.carol)
