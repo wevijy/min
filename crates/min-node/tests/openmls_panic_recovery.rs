@@ -93,6 +93,7 @@ fn registry_apply_commit_recovers_from_openmls_panic() {
             &[0u8; ADDRESS_LEN],
             &[0u8; ED25519_PUB_LEN],
             &mut store,
+            0,
         )
     }));
     assert!(

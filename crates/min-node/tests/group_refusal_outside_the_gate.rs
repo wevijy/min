@@ -87,6 +87,7 @@ fn deliver(to: &mut Node, w: &Wire) -> Result<Option<HandleCommitOut>, GroupRegi
         &w.sender_identity,
         &w.sender_sign_pub,
         &mut to.store,
+        T0,
     )
 }
 

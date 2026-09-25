@@ -2980,6 +2980,7 @@ mod roster_snapshot_tests {
                 &alice.public().hash(),
                 &alice.public().sign_pub_bytes(),
                 &mut bob_store,
+                1_000,
             )
             .expect("bob applies the promotion")
             .expect("the commit lands");

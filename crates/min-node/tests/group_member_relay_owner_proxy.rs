@@ -164,6 +164,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
             &alice_dest,
             &alice.public().sign_pub_bytes(),
             &mut bob_store,
+            0,
         )
         .unwrap()
         .unwrap();

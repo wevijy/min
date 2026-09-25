@@ -86,6 +86,7 @@ fn setup() -> Fx {
             &alice_dest,
             &alice.public().sign_pub_bytes(),
             &mut bob_store,
+            0,
         )
         .unwrap()
         .expect("owner add applied");
@@ -137,6 +138,7 @@ fn member_forged_remove_commit_rejected() {
             &carol_dest,
             &fx.carol.public().sign_pub_bytes(),
             &mut fx.bob_store,
+            0,
         )
         .expect("apply не должен ошибаться — тихий authz-drop");
     assert!(
@@ -178,6 +180,7 @@ fn member_forged_add_commit_rejected() {
             &carol_dest,
             &fx.carol.public().sign_pub_bytes(),
             &mut fx.bob_store,
+            0,
         )
         .expect("apply не должен ошибаться — тихий authz-drop");
     assert!(
@@ -212,6 +215,7 @@ fn owner_remove_commit_applied() {
             &alice_dest,
             &fx.alice.public().sign_pub_bytes(),
             &mut fx.bob_store,
+            0,
         )
         .expect("apply ok")
         .expect("owner remove авторизован ⇒ Some");
@@ -241,6 +245,7 @@ fn promote_bob(fx: &mut Fx) {
             &alice_dest,
             &fx.alice.public().sign_pub_bytes(),
             &mut fx.bob_store,
+            0,
         )
         .expect("apply ok")
         .expect("bob applies the promotion");
@@ -307,6 +312,7 @@ fn admin_remove_of_owner_rejected_on_owners_own_node() {
             &bob_dest,
             &fx.bob.public().sign_pub_bytes(),
             &mut fx.alice_store,
+            0,
         )
         .expect("apply не должен ошибаться — тихий authz-drop");
     assert!(
@@ -355,6 +361,7 @@ fn admin_remove_of_member_applied_on_owner_node() {
             &bob_dest,
             &fx.bob.public().sign_pub_bytes(),
             &mut fx.alice_store,
+            0,
         )
         .expect("apply ok")
         .expect("admin-remove Member'а авторизован ⇒ Some");

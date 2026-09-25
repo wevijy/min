@@ -57,6 +57,7 @@
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
 use min_node::group_session::{
     GroupRegistry, HandleCommitOut, DEFERRED_COMMITS_PER_EPOCH_MAX, DEFERRED_COMMITS_PER_GROUP_MAX,
+    DEFERRED_COMMIT_HOLD_MS,
 };
 use min_node::roles::Role;
 
@@ -128,6 +129,12 @@ fn wire(commit: Vec<u8>, sender: &Node) -> Wire {
 }
 
 fn deliver(to: &mut Node, w: &Wire) -> Option<HandleCommitOut> {
+    deliver_at(to, w, T0)
+}
+
+/// [`deliver`] at a named moment: the deferred queue's hold window
+/// (TASK-129) is the one thing here that reads the clock.
+fn deliver_at(to: &mut Node, w: &Wire, now_ms: i64) -> Option<HandleCommitOut> {
     to.reg
         .apply_commit_for_group(
             &to.id,
@@ -136,6 +143,7 @@ fn deliver(to: &mut Node, w: &Wire) -> Option<HandleCommitOut> {
             &w.sender_identity,
             &w.sender_sign_pub,
             &mut to.store,
+            now_ms,
         )
         .expect("apply_commit_for_group does not fail")
 }
@@ -176,6 +184,9 @@ struct Scene {
     promotion: Wire,
     /// The three links after it, in chain order.
     honest: Vec<Wire>,
+    /// Bob's session at link 1's epoch, before he builds link 1: whatever is
+    /// minted from it sits in the very bucket link 1 needs.
+    bob_at_link1: Vec<u8>,
     /// Carol's epoch while she is behind.
     epoch_behind: u64,
     /// The group's epoch after the last link.
@@ -246,6 +257,13 @@ fn build_scene(quiet_count: usize) -> Scene {
         "scene control: Carol still takes Bob for a plain member",
     );
 
+    let bob_at_link1 = bob
+        .reg
+        .session_mut(&gid)
+        .expect("bob's session")
+        .snapshot()
+        .expect("snapshot");
+
     // Link 1: Admin Bob removes Dave. It sits one epoch above Carol's.
     bob.reg
         .learn_member_credentials(&gid, &[(dave.dest, dave.credential())], &mut bob.store)
@@ -284,6 +302,7 @@ fn build_scene(quiet_count: usize) -> Scene {
         gid,
         promotion,
         honest: vec![link1, link2, link3],
+        bob_at_link1,
         epoch_behind,
         epoch_ahead,
     }
@@ -497,6 +516,10 @@ fn many_quiet_actors_do_not_evict_the_honest_chain() {
 ///
 /// Re-registered at C3: the attacker's refusals are dropped, so he holds
 /// nothing, all three links get in, and the promotion alone unwinds them.
+///
+/// The tail named above moved to the epoch branch, where a forgery still takes
+/// a slot; TASK-129 gave the queue a clock, and that tail is measured and
+/// closed by `an_attacker_holding_a_link_bucket_yields_it_after_the_window`.
 #[test]
 fn an_attacker_who_fills_one_epoch_first_does_not_hold_the_whole_queue() {
     let mut s = build_scene(DEFERRED_COMMITS_PER_GROUP_MAX);
@@ -655,5 +678,111 @@ fn sybil_entries_spread_across_epochs_do_not_lock_the_honest_chain_out() {
         s.epoch_behind,
         s.carol.epoch(&s.gid),
         s.epoch_ahead,
+    );
+}
+
+/// TASK-129: the attacker fills the bucket of link 1's epoch BEFORE the chain
+/// arrives, on the epoch branch, where the header is read unchecked. Link 1 is
+/// refused at the full bucket; links 2 and 3 get in above it.
+///
+/// Before TASK-129 nothing expired a deferred entry, so the attacker held the
+/// bucket until Carol reached its epoch by another route, and every re-send of
+/// link 1 was refused for as long as he did. Now an entry that has held its
+/// slot for [`DEFERRED_COMMIT_HOLD_MS`] yields it to a newcomer that finds no
+/// room.
+///
+/// Pre-registration: base tree (clock threaded, never read) — the re-send past
+/// the window is refused and the promotion unwinds only itself, `prefix == 1`;
+/// treated tree — the re-send takes a forgery's slot, `prefix == CAUGHT_UP`.
+/// The re-send inside the window is refused on both: the window is a hold,
+/// not a free-for-all.
+#[test]
+fn an_attacker_holding_a_link_bucket_yields_it_after_the_window() {
+    let mut s = build_scene(0);
+    let link1_epoch = s.epoch_behind + 1;
+    assert_eq!(
+        min_ratchet::peek_epoch(&s.honest[0].commit).expect("public header"),
+        link1_epoch,
+        "proof of execution: link 1 sits one epoch above Carol",
+    );
+
+    let label = s.carol.label();
+    let burst: Vec<Wire> = (0..DEFERRED_COMMITS_PER_EPOCH_MAX)
+        .map(|_| {
+            let mut session = min_ratchet::Session::from_snapshot(&s.bob_at_link1)
+                .expect("bob's session at link 1's epoch");
+            let commit = session
+                .remove_member_by_identity(label.as_slice())
+                .expect("a commit at link 1's epoch");
+            // A fresh sender: TASK-121 refuses it once Carol reaches the
+            // epoch, so the forgery never applies — it only holds the slot.
+            wire(commit, &Node::new())
+        })
+        .collect();
+    let distinct: std::collections::BTreeSet<&Vec<u8>> = burst.iter().map(|w| &w.commit).collect();
+    assert_eq!(
+        distinct.len(),
+        burst.len(),
+        "proof of execution: the forgeries are byte-distinct",
+    );
+    for w in &burst {
+        assert_eq!(
+            min_ratchet::peek_epoch(&w.commit).expect("public header"),
+            link1_epoch,
+            "proof of execution: every forgery is in link 1's bucket",
+        );
+        assert!(
+            deliver_at(&mut s.carol, w, T0).is_none(),
+            "a forgery applied"
+        );
+    }
+    assert_eq!(
+        s.carol.reg.deferred_count_for_group(&s.gid),
+        DEFERRED_COMMITS_PER_EPOCH_MAX,
+        "the attacker holds link 1's bucket",
+    );
+
+    for link in s.honest.clone().iter() {
+        assert!(
+            deliver_at(&mut s.carol, link, T0).is_none(),
+            "a link applied before the promotion arrived",
+        );
+    }
+    let held = DEFERRED_COMMITS_PER_EPOCH_MAX + CHAIN as usize - 1;
+    assert_eq!(
+        s.carol.reg.deferred_count_for_group(&s.gid),
+        held,
+        "link 1 is refused at the full bucket, links 2 and 3 get in",
+    );
+
+    // Inside the window the hold stands: the fan-out re-sends link 1 and the
+    // bucket still refuses it.
+    let link1 = s.honest[0].clone();
+    let inside = T0 + DEFERRED_COMMIT_HOLD_MS - 1;
+    assert!(deliver_at(&mut s.carol, &link1, inside).is_none());
+    assert_eq!(
+        s.carol.reg.deferred_count_for_group(&s.gid),
+        held,
+        "control: inside the window the re-sent link 1 is still refused",
+    );
+
+    // Past the window the oldest forgery yields its slot to the re-send.
+    let past = T0 + DEFERRED_COMMIT_HOLD_MS;
+    assert!(deliver_at(&mut s.carol, &link1, past).is_none());
+
+    let promotion = s.promotion.clone();
+    deliver_at(&mut s.carol, &promotion, past).expect("the late promotion applies");
+    assert_eq!(
+        prefix(&mut s),
+        CAUGHT_UP,
+        "the chain unwound once the forgery's hold ran out: Carol {} → {} (expected {})",
+        s.epoch_behind,
+        s.carol.epoch(&s.gid),
+        s.epoch_ahead,
+    );
+    assert_eq!(
+        s.carol.reg.deferred_count_for_group(&s.gid),
+        0,
+        "the queue unwound completely, the remaining forgery refused at its epoch",
     );
 }

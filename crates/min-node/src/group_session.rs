@@ -273,6 +273,21 @@ pub const DEFERRED_COMMITS_PER_GROUP_MAX: usize = 8;
 /// из трёх.
 pub const DEFERRED_COMMITS_PER_EPOCH_MAX: usize = 2;
 
+/// TASK-129: how long a deferred entry holds its slot before it yields it to a
+/// newcomer that finds no room — the queue's clock, modelled on the KeyPackage
+/// mint window (`handle_kp_request`).
+///
+/// Without it, whoever filled a bucket first held it until the victim reached
+/// that epoch by another route: an attacker who got there before the honest
+/// link kept every re-send of it out (`an_attacker_holding_a_link_bucket_…`).
+///
+/// Five fan-out retry periods: long enough that an honest entry is not bumped
+/// by the next packet, short enough that the owner's re-sends
+/// ([`OUTSTANDING_RETRY_MIN_MS`] apart until [`OUTSTANDING_EXPIRE_MS`]) keep
+/// arriving long after an attacker's hold has run out.
+pub const DEFERRED_COMMIT_HOLD_MS: i64 = 5 * OUTSTANDING_RETRY_MIN_MS;
+const _: () = assert!(DEFERRED_COMMIT_HOLD_MS + OUTSTANDING_RETRY_MIN_MS < OUTSTANDING_EXPIRE_MS);
+
 /// GROUP-FS F6 S3: TTL буферизованного app-msg'а. После этого срока
 /// `gc_expired_buffered` дропает сообщение даже если flush не был
 /// вызван (например, Commit потерян → буфер не очищается через flush).
@@ -469,6 +484,10 @@ struct DeferredCommit {
     /// подделанная эпоха уводит запись в чужую корзину, а не в корзину
     /// честного звена.
     epoch: u64,
+    /// TASK-129: when the entry took its slot. Set once on entry and never
+    /// refreshed — a re-send of the same bytes is deduplicated, so holding a
+    /// slot longer than [`DEFERRED_COMMIT_HOLD_MS`] costs a new string.
+    deferred_at_ms: i64,
 }
 
 /// TASK-126: есть ли в очереди место под запись на эпохе `epoch`. Два капа, и
@@ -498,12 +517,17 @@ fn has_room_for(queue: &VecDeque<DeferredCommit>, epoch: u64) -> bool {
 /// пришедшая первой, может потерять верхние звенья под записями атакующего в
 /// её же корзинах; вернуть их может только повтор fan-out'а после размотки
 /// нижних.
-fn make_room_for(queue: &mut VecDeque<DeferredCommit>, epoch: u64) -> bool {
+///
+/// TASK-129: a cap that still refuses yields to time — an entry that has held
+/// its slot for [`DEFERRED_COMMIT_HOLD_MS`] gives it up, the oldest first. A
+/// full bucket yields only its own entries, so a stale bucket never spends a
+/// slot of another epoch; a full queue yields any.
+fn make_room_for(queue: &mut VecDeque<DeferredCommit>, epoch: u64, now_ms: i64) -> bool {
     if has_room_for(queue, epoch) {
         return true;
     }
     if queue.iter().filter(|d| d.epoch == epoch).count() >= DEFERRED_COMMITS_PER_EPOCH_MAX {
-        return false;
+        return yield_held_past_window(queue, now_ms, |d| d.epoch == epoch);
     }
     let Some((farthest, farthest_epoch)) = queue
         .iter()
@@ -514,9 +538,32 @@ fn make_room_for(queue: &mut VecDeque<DeferredCommit>, epoch: u64) -> bool {
         return false;
     };
     if farthest_epoch <= epoch {
-        return false;
+        return yield_held_past_window(queue, now_ms, |_| true);
     }
     queue.remove(farthest);
+    true
+}
+
+/// TASK-129: drop the oldest entry among `in_scope` that has held its slot for
+/// at least [`DEFERRED_COMMIT_HOLD_MS`]. `false` — every such entry is still
+/// inside its window, and the newcomer is refused as before.
+fn yield_held_past_window(
+    queue: &mut VecDeque<DeferredCommit>,
+    now_ms: i64,
+    in_scope: impl Fn(&DeferredCommit) -> bool,
+) -> bool {
+    let Some(oldest) = queue
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| {
+            in_scope(d) && now_ms.saturating_sub(d.deferred_at_ms) >= DEFERRED_COMMIT_HOLD_MS
+        })
+        .min_by_key(|(_, d)| d.deferred_at_ms)
+        .map(|(i, _)| i)
+    else {
+        return false;
+    };
+    queue.remove(oldest);
     true
 }
 
@@ -3910,6 +3957,7 @@ impl GroupRegistry {
     /// TASK-121: `actor_sign_pub` is the LXMF sender's announce-verified
     /// Ed25519 key. A commit lands only when its MLS committer signed with
     /// that key, so the role read for the actor is the committer's own.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_commit_for_group(
         &mut self,
         // TASK-139: kept for the callers; the gate reads roles off the state.
@@ -3919,6 +3967,7 @@ impl GroupRegistry {
         actor_identity: &[u8; ADDRESS_LEN],
         actor_sign_pub: &[u8; ED25519_PUB_LEN],
         store: &mut min_store::Store,
+        now_ms: i64,
     ) -> Result<Option<HandleCommitOut>, GroupRegistryError> {
         let holders_pre = min_ratchet::peek_group_id(commit_bytes)
             .ok()
@@ -3942,6 +3991,7 @@ impl GroupRegistry {
                     actor_dest,
                     actor_identity,
                     actor_sign_pub,
+                    now_ms,
                 );
                 (group_id, None)
             }
@@ -4179,12 +4229,18 @@ impl GroupRegistry {
     /// ОДНОЙ эпохи занять всю очередь; звенья цепочки живут каждое в своей.
     /// Кого она запирает, а кого нет, — [`DEFERRED_COMMITS_PER_EPOCH_MAX`].
     ///
-    /// **Чего это не закрывает** (`an_attacker_who_fills_one_epoch_first`):
-    /// внутри корзины выигрывает пришедший первым, а срока у отложенной
-    /// записи нет. Атакующий, занявший корзину текущей эпохи ДО честного
-    /// звена, держит её, пока жертва не сойдёт с этой эпохи. Куплено при этом
-    /// то, что корзина одна: остальная очередь остаётся рабочей, и цепочка
-    /// разматывается, как только спорное звено ляжет другим путём.
+    /// TASK-129: внутри корзины по-прежнему выигрывает пришедший первым, но
+    /// теперь только на [`DEFERRED_COMMIT_HOLD_MS`]: запись, продержавшая
+    /// слот дольше окна, уступает его новоприбывшему (`make_room_for`).
+    /// Атакующий, занявший корзину ДО честного звена, держит её одно окно, а
+    /// не пока жертва не сойдёт с эпохи; повтор fan-out'а после окна ложится
+    /// (`an_attacker_holding_a_link_bucket_yields_it_after_the_window`).
+    ///
+    /// Цена и остаток (рассуждение, `UNCONFIRMED`): окно режет в обе
+    /// стороны — честная запись, прождавшая дольше окна, тоже уступает слот
+    /// под давлением и возвращается только повтором fan-out'а; атакующий,
+    /// который шлёт новую подделку в каждую освободившуюся корзину, выигрывает
+    /// гонку у повтора с каденсом [`OUTSTANDING_RETRY_MIN_MS`].
     fn defer_commit(
         &mut self,
         group_id: &[u8],
@@ -4192,6 +4248,7 @@ impl GroupRegistry {
         actor_dest: &[u8; ADDRESS_LEN],
         actor_identity: &[u8; ADDRESS_LEN],
         actor_sign_pub: &[u8; ED25519_PUB_LEN],
+        now_ms: i64,
     ) {
         // Fail-closed: эпоху не прочитали — квоту посчитать нечем, а слот
         // выдать по неизвестному ключу значит выдать его мимо квоты.
@@ -4202,7 +4259,7 @@ impl GroupRegistry {
         if queue.iter().any(|d| d.commit_bytes == commit_bytes) {
             return;
         }
-        if !make_room_for(queue, epoch) {
+        if !make_room_for(queue, epoch, now_ms) {
             return;
         }
         queue.push_back(DeferredCommit {
@@ -4211,6 +4268,7 @@ impl GroupRegistry {
             actor_identity: *actor_identity,
             actor_sign_pub: *actor_sign_pub,
             epoch,
+            deferred_at_ms: now_ms,
         });
     }
 
@@ -7170,6 +7228,7 @@ mod tests {
             actor_identity: [actor; ADDRESS_LEN],
             actor_sign_pub: [actor; ED25519_PUB_LEN],
             epoch,
+            deferred_at_ms: 0,
         };
         // A crowd of distinct actors fills epoch 7 to its quota.
         let crowded: VecDeque<DeferredCommit> = (0..DEFERRED_COMMITS_PER_EPOCH_MAX)
@@ -7199,6 +7258,74 @@ mod tests {
             !has_room_for(&spread, 999),
             "a full queue refuses even an epoch nobody has used",
         );
+    }
+
+    /// TASK-129: a full cap yields to time. The bucket gives up only its own
+    /// entries and only past [`DEFERRED_COMMIT_HOLD_MS`], the oldest first; a
+    /// full queue gives up any entry past the window.
+    #[test]
+    fn a_slot_held_past_the_window_yields_to_a_newcomer() {
+        let entry = |seq: u8, epoch: u64, at: i64| DeferredCommit {
+            commit_bytes: vec![seq],
+            actor_dest: [seq; ADDRESS_LEN],
+            actor_identity: [seq; ADDRESS_LEN],
+            actor_sign_pub: [seq; ED25519_PUB_LEN],
+            epoch,
+            deferred_at_ms: at,
+        };
+        let t0 = 1_000;
+        let bucket = || -> VecDeque<DeferredCommit> {
+            (0..DEFERRED_COMMITS_PER_EPOCH_MAX)
+                .map(|i| entry(i as u8, 7, t0 + i as i64))
+                .collect()
+        };
+
+        let mut young = bucket();
+        assert!(
+            !make_room_for(&mut young, 7, t0 + DEFERRED_COMMIT_HOLD_MS - 1),
+            "inside the window a full bucket refuses",
+        );
+        assert_eq!(young.len(), DEFERRED_COMMITS_PER_EPOCH_MAX);
+
+        let mut stale = bucket();
+        assert!(
+            make_room_for(&mut stale, 7, t0 + DEFERRED_COMMIT_HOLD_MS),
+            "past the window a full bucket yields",
+        );
+        assert_eq!(
+            stale.iter().map(|d| d.commit_bytes[0]).collect::<Vec<_>>(),
+            (1..DEFERRED_COMMITS_PER_EPOCH_MAX as u8).collect::<Vec<_>>(),
+            "the oldest entry yielded, and only it",
+        );
+
+        // A stale entry of ANOTHER epoch does not open a full bucket.
+        let mut other = bucket();
+        other.push_front(entry(0xEE, 8, 0));
+        assert!(
+            !make_room_for(&mut other, 7, t0 + DEFERRED_COMMIT_HOLD_MS - 1),
+            "a full bucket yields only its own entries",
+        );
+
+        // A full queue, bucket open, no farther entry: the stale one yields.
+        let mut full: VecDeque<DeferredCommit> = (0..DEFERRED_COMMITS_PER_GROUP_MAX)
+            .map(|i| {
+                entry(
+                    i as u8,
+                    i as u64 / DEFERRED_COMMITS_PER_EPOCH_MAX as u64,
+                    t0,
+                )
+            })
+            .collect();
+        let above = DEFERRED_COMMITS_PER_GROUP_MAX as u64;
+        assert!(
+            !make_room_for(&mut full, above, t0 + DEFERRED_COMMIT_HOLD_MS - 1),
+            "control: inside the window a full queue refuses an entry above all",
+        );
+        assert!(
+            make_room_for(&mut full, above, t0 + DEFERRED_COMMIT_HOLD_MS),
+            "past the window a full queue yields",
+        );
+        assert_eq!(full.len(), DEFERRED_COMMITS_PER_GROUP_MAX - 1);
     }
 
     // ===== GROUP-ROLES S6b: welcome-owner TOFU-pin =====

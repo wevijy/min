@@ -116,6 +116,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
             &alice_owner,
             &alice.public().sign_pub_bytes(),
             &mut bob_store,
+            0,
         )
         .expect("apply_commit")
         .expect("Some");
@@ -193,6 +194,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
             &alice_owner,
             &alice.public().sign_pub_bytes(),
             &mut bob_store,
+            0,
         )
         .unwrap()
         .unwrap();

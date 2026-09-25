@@ -5888,6 +5888,7 @@ mod role_change_delivery {
                 &alice_identity,
                 &alice.id.public().sign_pub_bytes(),
                 &mut bob.store,
+                0,
             )
             .expect("apply_commit_for_group")
             .expect("bob applies add-carol");

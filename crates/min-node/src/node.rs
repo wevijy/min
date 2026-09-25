@@ -1435,6 +1435,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 &lxmf.source_hash,
                 &sender_pub.sign_pub_bytes(),
                 store,
+                clock.unix_ms_i64(),
             ),
             None => {
                 tracing::debug!(

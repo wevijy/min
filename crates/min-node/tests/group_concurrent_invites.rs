@@ -168,6 +168,7 @@ fn replayed_welcome_does_not_roll_the_group_back() {
             &alice_dest,
             &alice.public().sign_pub_bytes(),
             &mut bob_store,
+            0,
         )
         .expect("Боб применяет commit");
     let epoch_now = bob_reg.session_mut(&gid).expect("сессия").current_epoch();

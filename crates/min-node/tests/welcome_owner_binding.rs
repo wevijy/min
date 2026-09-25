@@ -760,6 +760,7 @@ async fn owner_pin_does_not_drift_after_creator_removal() {
             &alice_dest,
             &alice.id.public().sign_pub_bytes(),
             &mut bob.store,
+            0,
         )
         .unwrap()
         .expect("scene: Bob applies Alice's Add of Carol");

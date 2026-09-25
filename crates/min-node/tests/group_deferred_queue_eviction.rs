@@ -104,6 +104,7 @@ fn deliver(to: &mut Node, w: &Wire) -> Option<HandleCommitOut> {
             &w.sender_identity,
             &w.sender_sign_pub,
             &mut to.store,
+            T0,
         )
         .expect("apply_commit_for_group does not fail")
 }

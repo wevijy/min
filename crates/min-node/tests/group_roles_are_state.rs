@@ -188,6 +188,7 @@ fn apply(member: &mut Node, commit: &[u8], actor: Actor) -> Option<HandleCommitO
             &actor.identity,
             &actor.sign_pub,
             &mut member.store,
+            T0,
         )
         .expect("apply_commit_for_group does not fail")
 }
@@ -342,6 +343,7 @@ fn a_demoted_admin_committing_from_the_state_before_his_demotion_strands_the_new
         &stale.identity,
         &stale.sign_pub,
         &mut alice.store,
+        T0,
     );
     assert!(
         refused.is_err(),
@@ -479,6 +481,7 @@ fn an_add_carrying_a_self_appointment_is_refused_by_members_and_strands_the_newc
             &bob_actor.identity,
             &bob_actor.sign_pub,
             &mut member.store,
+            T0,
         );
         assert!(
             !matches!(applied, Ok(Some(_))),

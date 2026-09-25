@@ -152,6 +152,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
                     &owner_dest,
                     &owner_sign,
                     &mut m.store,
+                    0,
                 )
                 .expect("apply commit")
                 .expect("commit обязан примениться у старого члена");
@@ -275,6 +276,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
                 &owner_dest,
                 &owner_sign,
                 &mut m.store,
+                0,
             )
             .expect("apply commit")
             .expect("новый Commit обязан примениться у КАЖДОГО");

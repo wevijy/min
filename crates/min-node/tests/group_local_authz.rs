@@ -295,6 +295,7 @@ fn apply(
         &actor.public().hash(),
         &actor.public().sign_pub_bytes(),
         store,
+        0,
     )
     .expect("apply_commit_for_group")
     .expect("the commit lands");
