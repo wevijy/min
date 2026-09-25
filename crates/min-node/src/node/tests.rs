@@ -5972,6 +5972,46 @@ mod role_change_delivery {
         }
         assert!(!bob.may_invite(&gid), "a demoted admin invites no more");
     }
+
+    /// T7 (characterizing): a node of an older build still sends a signed
+    /// `min:role_change`. The receiver decodes it, and the message changes
+    /// nothing: the role `F` reads, the epoch and the UI stay as they were.
+    /// Not a guard of the drop branch in `handle_incoming_group_meta`: with
+    /// that branch switched off the arm stays green (measured 2026-09-25),
+    /// because no consumer of the field is left to fall through to.
+    #[tokio::test]
+    async fn a_role_change_from_an_old_build_changes_nothing() {
+        let (alice, bob, mut carol, gid) = group();
+        let epoch_before = carol.reg.session_mut(&gid).expect("group").current_epoch();
+        let raw = min_lxmf::build_role_change(
+            &alice.id,
+            carol.dest,
+            1.0,
+            &gid,
+            &bob.dest,
+            Role::Admin.to_u8(),
+        );
+        let (frame, _) =
+            crate::sender::build_datapacket_from_raw_lxmf(&carol.id.public(), carol.dest, &raw)
+                .expect("frame");
+
+        let received = carol.receive(&[frame]).await;
+        assert_eq!(received.decoded, 1, "proof of execution: the frame decoded");
+        assert_eq!(
+            carol.reg.role_of(&gid, &bob.dest),
+            Some(Role::Member),
+            "the old message grants nothing: {received:?}"
+        );
+        assert_eq!(
+            carol.reg.session_mut(&gid).expect("group").current_epoch(),
+            epoch_before,
+            "and moves no epoch"
+        );
+        assert!(
+            received.events.is_empty(),
+            "and tells the UI nothing: {received:?}"
+        );
+    }
 }
 
 /// `RESOURCE-IDLE-BLIND-TO-UNTRACKED`: a handshake stage (WELCOME) rides an

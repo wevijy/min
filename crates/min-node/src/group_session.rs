@@ -4414,16 +4414,28 @@ impl GroupRegistry {
         let target_role = entry.effective_role(&target_dest, &target_dest);
         let binding_owner = entry.is_binding_owner();
         let pinned = entry.owner_dest_hash == Some(target_dest);
+        let my_key = SigningKey::try_from(entry.credential_pk.as_slice()).map_err(|_| {
+            GroupRegistryError::Registry("change_role: our credential is not a signing key".into())
+        })?;
+        // R10: a holder may drop his own entry — `V` lets anyone resign —
+        // though `can` never lets a role touch its own rank.
+        let resigning = new_role == Role::Member
+            && entry
+                .session
+                .role_registry()
+                .and_then(|registry| registry.get(&my_key).copied())
+                .is_some_and(|own| own.subject_dest == target_dest);
         let permitted = if binding_owner {
             !pinned
         } else {
-            can(
-                actor_role,
-                Action::PromoteDemote,
-                Some(target_role),
-                entry.ctx(),
-            ) && new_role.rank() <= actor_role.rank()
-                && new_role != Role::Owner
+            resigning
+                || can(
+                    actor_role,
+                    Action::PromoteDemote,
+                    Some(target_role),
+                    entry.ctx(),
+                ) && new_role.rank() <= actor_role.rank()
+                    && new_role != Role::Owner
         };
         if !permitted {
             return Err(GroupRegistryError::NotAuthorized {
@@ -4440,17 +4452,18 @@ impl GroupRegistry {
             group_id: hex::encode(group_id),
             member_dest_hash: hex::encode(target_dest),
         };
-        let target_key = SigningKey::try_from(
-            entry
-                .dest_hash_map
-                .get(&target_dest)
-                .ok_or_else(unknown)?
-                .as_slice(),
-        )
-        .map_err(|_| unknown())?;
-        let my_key = SigningKey::try_from(entry.credential_pk.as_slice()).map_err(|_| {
-            GroupRegistryError::Registry("change_role: our credential is not a signing key".into())
-        })?;
+        let target_key = if resigning {
+            my_key
+        } else {
+            SigningKey::try_from(
+                entry
+                    .dest_hash_map
+                    .get(&target_dest)
+                    .ok_or_else(unknown)?
+                    .as_slice(),
+            )
+            .map_err(|_| unknown())?
+        };
 
         let current = entry.session.role_registry().unwrap_or_default();
         let held = current.get(&target_key).copied();

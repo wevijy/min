@@ -41,6 +41,11 @@ const TEST_ONLY: &[(&str, &str)] = &[
         "TASK-122: models a modified client; Min exports no GroupInfo",
     ),
     (
+        "add_member_with_registry_for_test",
+        "TASK-139 arm T11c: models a modified client's Add plus registry \
+         rewrite in one commit; Min never builds one",
+    ),
+    (
         "join_by_external_commit_for_test",
         "TASK-122: models an outsider's external commit; Min builds none",
     ),

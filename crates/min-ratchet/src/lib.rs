@@ -2147,6 +2147,51 @@ impl Session {
         serialize_out(&out)
     }
 
+    /// TASK-139 arm T11c: an Add and a role-registry rewrite in one commit,
+    /// merged without `V` — the commit a modified client builds and no
+    /// member accepts (V6 forbids a GCE beside an Add).
+    pub fn add_member_with_registry_for_test(
+        &mut self,
+        keypackage_bytes: &[u8],
+        registry: &Registry,
+    ) -> Result<WelcomeArtifacts, RatchetError> {
+        let kp = self.validated_keypackage(keypackage_bytes)?;
+        let binding = self
+            .required_binding()?
+            .ok_or(RatchetError::MissingOwnerBinding)?;
+        let extensions = binding.group_context_extensions(registry)?;
+        let bundle = self
+            .group
+            .commit_builder()
+            .propose_adds([kp])
+            .propose_group_context_extensions(extensions)
+            .map_err(lib_err)?
+            .load_psks(self.identity.provider.storage())
+            .map_err(lib_err)?
+            .build(
+                self.identity.provider.rand(),
+                self.identity.provider.crypto(),
+                &self.identity.signer,
+                |_| true,
+            )
+            .map_err(lib_err)?
+            .stage_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        let welcome = bundle
+            .to_welcome_msg()
+            .ok_or(RatchetError::UnexpectedBody {
+                expected: "Welcome",
+            })?;
+        let commit = serialize_out(bundle.commit())?;
+        self.group
+            .merge_pending_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        Ok(WelcomeArtifacts {
+            welcome: serialize_out(&welcome)?,
+            commit,
+        })
+    }
+
     /// Joins by an external commit (`Sender::NewMemberCommit`) built from
     /// `group_info_bytes`; returns the joiner's session and the commit bytes
     /// the existing members receive.

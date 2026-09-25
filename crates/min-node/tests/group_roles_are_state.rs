@@ -37,6 +37,15 @@
 //!   newcomer agree on a delegated admin after the co-owner kick.
 //! - `GROUP-FABRICATED-IN-OWNERS-NAME`: the newcomer's pin (key and group),
 //!   carried over from the certificate-era file unchanged.
+//! - N4: five observers read one registry after the co-owner kick; N4b: an
+//!   admin the root appointed outlives it, and his removal lands everywhere.
+//! - T11c (characterizing): an Add carrying a self-appointment is refused by
+//!   members and strands the newcomer, who reads the forged registry.
+//! - R10: a co-owner resigns and the admins he appointed go with him.
+//! - R5: along random histories every member reads one epoch, one registry
+//!   and one `F`, and every entry holds under `F` (I1).
+//! - T7 (in `node/tests.rs`): a `min:role_change` from an old build changes
+//!   nothing.
 //!
 //! Run: `cargo test -p min-node --test group_roles_are_state`.
 
@@ -45,7 +54,7 @@ use min_node::group_session::{
     GroupRegistry, GroupRegistryError, HandleCommitOut, HandleKpRespOut, MemberBlockReject,
 };
 use min_node::roles::{Action, Role};
-use min_ratchet::role_registry::{Denial, Entry, Registry};
+use min_ratchet::role_registry::{Denial, Entry, EntryRole, Registry};
 use min_ratchet::RatchetError;
 
 const T0: i64 = 1_000;
@@ -409,6 +418,86 @@ fn an_add_by_a_demoted_admin_from_the_current_state_is_refused() {
     assert!(joined.is_err(), "the newcomer refuses a demoted admin");
 }
 
+/// T11c, characterizing, and not a defect: Bob's modified client puts the
+/// Add of Dave and a registry naming himself co-owner — "issued" by Alice's
+/// key, which no entry but the heir's is signed with — into one commit.
+/// Members refuse it (V6: no GCE beside an Add) and do not move. Dave cannot
+/// tell: he reads Bob as `Owner` off the Welcome and joins a branch where
+/// nobody but Bob is. What the state model promises the newcomer is the
+/// registry of the state he joins, not that the state is the group's.
+#[test]
+fn an_add_carrying_a_self_appointment_is_refused_by_members_and_strands_the_newcomer() {
+    let Scene {
+        mut alice,
+        mut bob,
+        mut carol,
+        gid,
+    } = scene();
+    // Bob is an admin, so the Add alone is his to make: the only thing the
+    // members can refuse on is the registry rewrite riding with it.
+    let promotion = change_role(&mut alice, &gid, bob.dest, Role::Admin);
+    for member in [&mut bob, &mut carol] {
+        apply(member, &promotion, alice.actor()).expect("the promotion lands");
+    }
+    let mut dave = Node::new();
+    let epoch = bob.epoch(&gid);
+    let alice_key = alice.key();
+    let bob_key = bob.key();
+    let mut entries: Vec<Entry> = registry_of(&mut bob, &gid)
+        .entries()
+        .iter()
+        .filter(|entry| entry.subject_key != bob_key)
+        .copied()
+        .collect();
+    entries.push(Entry {
+        subject_key: bob_key,
+        subject_dest: bob.dest,
+        role: EntryRole::Owner.to_u8(),
+        since: epoch,
+        issuer_key: alice_key,
+        signature: None,
+    });
+    let forged = Registry::new(entries).expect("a well-formed registry");
+    let dave_kp = dave
+        .reg
+        .handle_kp_request(&dave.id, bob.dest, T0)
+        .expect("kp_req");
+    let combo = bob
+        .reg
+        .session_mut(&gid)
+        .expect("bob's session")
+        .add_member_with_registry_for_test(&dave_kp, &forged)
+        .expect("the modified client builds the commit");
+
+    let bob_actor = bob.actor();
+    for (name, member) in [("alice", &mut alice), ("carol", &mut carol)] {
+        let applied = member.reg.apply_commit_for_group(
+            &member.id,
+            &combo.commit,
+            &bob_actor.dest,
+            &bob_actor.identity,
+            &bob_actor.sign_pub,
+            &mut member.store,
+        );
+        assert!(
+            !matches!(applied, Ok(Some(_))),
+            "{name} applied the combined commit"
+        );
+        assert_eq!(member.epoch(&gid), epoch, "{name} moved");
+        assert_eq!(member.reg.role_of(&gid, &bob.dest), Some(Role::Admin));
+    }
+
+    dave.reg
+        .handle_welcome(&dave.id, &combo.welcome, None, &mut dave.store)
+        .expect("the newcomer cannot tell and joins");
+    assert_eq!(dave.reg.role_of(&gid, &bob.dest), Some(Role::Owner));
+    assert_eq!(
+        dave.epoch(&gid),
+        epoch + 1,
+        "a branch the members are not on"
+    );
+}
+
 /// T13: Dave scanned Bob's QR. Carol, an admin too, invites him first and is
 /// refused; Bob's Welcome is accepted. Erin, unpinned, takes Carol's Welcome,
 /// so the refusal is the pin and not the Welcome.
@@ -746,6 +835,18 @@ struct Kicked {
 }
 
 fn co_owner_kicked() -> Kicked {
+    kicked_with_dave_appointed_by(Appointer::CoOwner)
+}
+
+/// Who appoints Dave in the kick scene: Bob, the co-owner who is then
+/// removed (N4), or Alice, the root (N4b).
+#[derive(Clone, Copy)]
+enum Appointer {
+    CoOwner,
+    Root,
+}
+
+fn kicked_with_dave_appointed_by(appointer: Appointer) -> Kicked {
     let Scene {
         mut alice,
         mut bob,
@@ -762,9 +863,25 @@ fn co_owner_kicked() -> Kicked {
         apply(member, &add_dave.commit_bytes, bob.actor()).expect("members apply bob's add");
     }
     join(&mut dave, &add_dave);
-    let delegation = change_role(&mut bob, &gid, dave.dest, Role::Admin);
-    for member in [&mut alice, &mut carol, &mut dave] {
-        apply(member, &delegation, bob.actor()).expect("the appointment lands");
+    match appointer {
+        Appointer::CoOwner => {
+            let delegation = change_role(&mut bob, &gid, dave.dest, Role::Admin);
+            for member in [&mut alice, &mut carol, &mut dave] {
+                apply(member, &delegation, bob.actor()).expect("the appointment lands");
+            }
+        }
+        Appointer::Root => {
+            // What an announce of Dave's teaches Alice's node in production.
+            let dave_key = dave.key().to_vec();
+            alice
+                .reg
+                .learn_member_credentials(&gid, &[(dave.dest, dave_key)], &mut alice.store)
+                .expect("learn_member_credentials");
+            let delegation = change_role(&mut alice, &gid, dave.dest, Role::Admin);
+            for member in [&mut bob, &mut carol, &mut dave] {
+                apply(member, &delegation, alice.actor()).expect("the appointment lands");
+            }
+        }
     }
     let mut eve = Node::new();
     let add_eve = invite(&mut dave, &mut eve, &gid);
@@ -775,7 +892,7 @@ fn co_owner_kicked() -> Kicked {
     assert_eq!(
         carol.reg.role_of(&gid, &dave.dest),
         Some(Role::Admin),
-        "scene control: Dave is Bob's admin",
+        "scene control: Dave is an admin",
     );
 
     let kick = alice
@@ -847,6 +964,332 @@ fn old_and_new_members_agree_on_a_delegated_admin_after_the_co_owner_kick() {
         "the old member and the newcomer disagree on the delegated admin",
     );
     assert_eq!(frank.epoch(&gid), carol.epoch(&gid));
+}
+
+/// Frank joins by the owner's Welcome after the kick; the kick scene's four
+/// members plus him are the five observers of N4 and N4b.
+fn five_observers_after_the_kick(kicked: Kicked) -> ([Node; 5], Vec<u8>) {
+    let Kicked {
+        mut alice,
+        bob: _,
+        mut carol,
+        mut dave,
+        mut eve,
+        gid,
+    } = kicked;
+    let mut frank = Node::new();
+    let add_frank = invite(&mut alice, &mut frank, &gid);
+    for member in [&mut carol, &mut dave, &mut eve] {
+        apply(member, &add_frank.commit_bytes, alice.actor())
+            .expect("members apply the owner's add");
+    }
+    join(&mut frank, &add_frank);
+    ([alice, carol, dave, eve, frank], gid)
+}
+
+fn registry_of(node: &mut Node, gid: &[u8]) -> Registry {
+    node.reg
+        .session_mut(gid)
+        .expect("session")
+        .role_registry()
+        .expect("an owned group")
+}
+
+/// N4: after the co-owner kick, five observers — the remover, an old member,
+/// the delegate himself, a member who joined through the delegate and a
+/// newcomer after the kick — read one registry, and in it Dave is a Member.
+/// Under certificates these were 4 against 1.
+#[test]
+fn five_observers_read_one_registry_after_the_co_owner_kick() {
+    let (mut observers, gid) =
+        five_observers_after_the_kick(kicked_with_dave_appointed_by(Appointer::CoOwner));
+    let dave = observers[2].dest;
+    let reference = registry_of(&mut observers[0], &gid);
+    let epoch = observers[0].epoch(&gid);
+    for (index, node) in observers.iter_mut().enumerate() {
+        assert_eq!(registry_of(node, &gid), reference, "observer {index}");
+        assert_eq!(node.epoch(&gid), epoch, "observer {index}");
+        assert_eq!(
+            node.reg.role_of(&gid, &dave),
+            Some(Role::Member),
+            "observer {index}"
+        );
+    }
+}
+
+/// N4b: Dave appointed by the root outlives the co-owner's kick at all five
+/// observers, the newcomer included, and his Remove of Eve is applied by
+/// every one of them. Under certificates Carol read Dave `Admin`, Frank
+/// `Member`, and the Remove forked the newcomer.
+#[test]
+fn an_admin_appointed_by_the_root_outlives_the_co_owner_kick_everywhere() {
+    let (observers, gid) =
+        five_observers_after_the_kick(kicked_with_dave_appointed_by(Appointer::Root));
+    let [mut alice, mut carol, mut dave, eve, mut frank] = observers;
+    let dave_dest = dave.dest;
+    for (name, node) in [
+        ("alice", &mut alice),
+        ("carol", &mut carol),
+        ("dave", &mut dave),
+        ("frank", &mut frank),
+    ] {
+        assert_eq!(
+            node.reg.role_of(&gid, &dave_dest),
+            Some(Role::Admin),
+            "{name}"
+        );
+    }
+    let removal = dave
+        .reg
+        .remove_member(&dave.id, &gid, eve.dest, &mut dave.store)
+        .expect("an admin removes a member");
+    let epoch = dave.epoch(&gid);
+    for (name, node) in [
+        ("alice", &mut alice),
+        ("carol", &mut carol),
+        ("frank", &mut frank),
+    ] {
+        apply(node, &removal.commit_bytes, dave.actor())
+            .unwrap_or_else(|| panic!("{name} applies the admin's remove"));
+        assert_eq!(node.epoch(&gid), epoch, "{name}");
+    }
+}
+
+/// R10: a co-owner resigns — his own registry entry goes by a commit of
+/// his own, and the admin he appointed goes with it. Every member applies
+/// it, and Bob and Dave are `Member` at every one.
+#[test]
+fn a_co_owner_resigns_and_takes_his_admins_along() {
+    let Scene {
+        mut alice,
+        mut bob,
+        mut carol,
+        gid,
+    } = scene();
+    let promotion = change_role(&mut alice, &gid, bob.dest, Role::Owner);
+    for member in [&mut bob, &mut carol] {
+        apply(member, &promotion, alice.actor()).expect("the co-owner seat lands");
+    }
+    let mut dave = Node::new();
+    let add_dave = invite(&mut bob, &mut dave, &gid);
+    for member in [&mut alice, &mut carol] {
+        apply(member, &add_dave.commit_bytes, bob.actor()).expect("members apply bob's add");
+    }
+    join(&mut dave, &add_dave);
+    let delegation = change_role(&mut bob, &gid, dave.dest, Role::Admin);
+    for member in [&mut alice, &mut carol, &mut dave] {
+        apply(member, &delegation, bob.actor()).expect("the appointment lands");
+    }
+
+    let bob_dest = bob.dest;
+    let dave_dest = dave.dest;
+    let resignation = change_role(&mut bob, &gid, bob_dest, Role::Member);
+    for member in [&mut alice, &mut carol, &mut dave] {
+        apply(member, &resignation, bob.actor()).expect("members apply the resignation");
+    }
+    let epoch = bob.epoch(&gid);
+    for (name, node) in [
+        ("alice", &mut alice),
+        ("bob", &mut bob),
+        ("carol", &mut carol),
+        ("dave", &mut dave),
+    ] {
+        assert_eq!(node.epoch(&gid), epoch, "{name}");
+        assert_eq!(
+            node.reg.role_of(&gid, &bob_dest),
+            Some(Role::Member),
+            "{name}"
+        );
+        assert_eq!(
+            node.reg.role_of(&gid, &dave_dest),
+            Some(Role::Member),
+            "{name}"
+        );
+    }
+}
+
+/// R5 scale, fixed before the run (plan §11): seeds × steps.
+const R5_SEEDS: u64 = 200;
+const R5_STEPS: usize = 30;
+/// Members at most, so that the scene stays at the plan's five-ish nodes.
+const R5_MAX_MEMBERS: usize = 6;
+
+/// xorshift64: deterministic per seed, no dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % bound as u64) as usize
+    }
+}
+
+/// Every member learns every member's address-to-key pair, as announces
+/// teach a node in production.
+fn announce_all(members: &mut [Node], gid: &[u8]) {
+    let pairs: Vec<([u8; ADDRESS_LEN], Vec<u8>)> = members
+        .iter()
+        .map(|node| (node.dest, node.key().to_vec()))
+        .collect();
+    for node in members.iter_mut() {
+        node.reg
+            .learn_member_credentials(gid, &pairs, &mut node.store)
+            .expect("learn_member_credentials");
+    }
+}
+
+/// Apply `commit` by `actor_index` at every other member; each must take it.
+fn apply_everywhere(members: &mut [Node], actor_index: usize, commit: &[u8], at: &str) {
+    let actor = members[actor_index].actor();
+    for (index, node) in members.iter_mut().enumerate() {
+        if index != actor_index {
+            assert!(
+                apply(node, commit, actor).is_some(),
+                "{at}: member {index} refused a commit its author's V accepted"
+            );
+        }
+    }
+}
+
+/// The R5 invariant: one epoch, one registry and one `F` at every member,
+/// and every entry of the registry holds (I1).
+fn assert_one_state(members: &mut [Node], gid: &[u8], at: &str) {
+    let dests: Vec<[u8; ADDRESS_LEN]> = members.iter().map(|node| node.dest).collect();
+    let epoch = members[0].epoch(gid);
+    let registry = registry_of(&mut members[0], gid);
+    let roles: Vec<Option<Role>> = dests
+        .iter()
+        .map(|dest| members[0].reg.role_of(gid, dest))
+        .collect();
+    for (index, node) in members.iter_mut().enumerate() {
+        assert_eq!(node.epoch(gid), epoch, "{at}: epoch at member {index}");
+        assert_eq!(
+            registry_of(node, gid),
+            registry,
+            "{at}: registry at member {index}"
+        );
+        let mine: Vec<Option<Role>> = dests
+            .iter()
+            .map(|dest| node.reg.role_of(gid, dest))
+            .collect();
+        assert_eq!(mine, roles, "{at}: F at member {index}");
+    }
+    for entry in registry.entries() {
+        assert_ne!(
+            members[0].reg.role_of(gid, &entry.subject_dest),
+            Some(Role::Member),
+            "{at}: I1, an entry that does not hold: {entry:?}"
+        );
+    }
+}
+
+/// R5: random sequences of appoint, demote, resign, remove and invite over
+/// one group. After every commit all members, the latest newcomer among
+/// them, read one `F`, and I1 holds. Threshold: zero divergences; one means
+/// the design or the instrument is wrong, to be taken apart before any fix.
+/// Key change with cleanup is not a node command; its `V` arms are
+/// `k3_v8_*` in `min-ratchet`.
+#[test]
+#[allow(clippy::print_stderr)] // the step counts are the reading, printed on green too
+fn every_member_reads_one_role_state_along_random_histories() {
+    const KINDS: [&str; 6] = ["admin", "co-owner", "demote", "resign", "remove", "invite"];
+    let mut done = [0usize; KINDS.len()];
+    let mut refused = 0usize;
+    for seed in 0..R5_SEEDS {
+        let mut rng = Rng::new(seed);
+        let Scene {
+            alice,
+            bob,
+            carol,
+            gid,
+        } = scene();
+        let mut members = vec![alice, bob, carol];
+        announce_all(&mut members, &gid);
+        for step in 0..R5_STEPS {
+            let at = format!("seed {seed} step {step}");
+            let kind = rng.below(KINDS.len());
+            let actor = rng.below(members.len());
+            let target = rng.below(members.len());
+            let target_dest = members[target].dest;
+            let commit = match KINDS[kind] {
+                "admin" | "co-owner" | "demote" | "resign" => {
+                    let (target_dest, role) = match KINDS[kind] {
+                        "admin" => (target_dest, Role::Admin),
+                        "co-owner" => (target_dest, Role::Owner),
+                        "demote" => (target_dest, Role::Member),
+                        _ => (members[actor].dest, Role::Member),
+                    };
+                    let node = &mut members[actor];
+                    match node
+                        .reg
+                        .change_role(&gid, target_dest, role, &mut node.store)
+                    {
+                        Ok(Some(outcome)) => Some(outcome.commit_bytes),
+                        _ => None,
+                    }
+                }
+                "remove" if members.len() > 2 && actor != target => {
+                    let node = &mut members[actor];
+                    match node
+                        .reg
+                        .remove_member(&node.id, &gid, target_dest, &mut node.store)
+                    {
+                        Ok(outcome) => {
+                            let commit = outcome.commit_bytes;
+                            let removed = members.remove(target);
+                            let actor = if target < actor { actor - 1 } else { actor };
+                            apply_everywhere(&mut members, actor, &commit, &at);
+                            drop(removed);
+                            done[kind] += 1;
+                            assert_one_state(&mut members, &gid, &at);
+                            continue;
+                        }
+                        Err(_) => None,
+                    }
+                }
+                "invite" if members.len() < R5_MAX_MEMBERS => {
+                    let mut newcomer = Node::new();
+                    let inviter = &mut members[actor];
+                    if inviter
+                        .reg
+                        .register_pending_invite(&inviter.id, &gid, newcomer.dest, T0)
+                        .is_err()
+                    {
+                        None
+                    } else {
+                        let out = kp_round(inviter, &mut newcomer);
+                        apply_everywhere(&mut members, actor, &out.commit_bytes, &at);
+                        join(&mut newcomer, &out);
+                        members.push(newcomer);
+                        announce_all(&mut members, &gid);
+                        done[kind] += 1;
+                        assert_one_state(&mut members, &gid, &at);
+                        continue;
+                    }
+                }
+                _ => None,
+            };
+            let Some(commit) = commit else {
+                refused += 1;
+                continue;
+            };
+            apply_everywhere(&mut members, actor, &commit, &at);
+            done[kind] += 1;
+            assert_one_state(&mut members, &gid, &at);
+        }
+    }
+    // Proof of execution: every kind of step committed at least once, and
+    // the refusals are counted rather than read as nothing having run.
+    eprintln!("R5: committed {done:?} of {KINDS:?}, refused or skipped {refused}");
+    for (kind, count) in KINDS.iter().zip(done) {
+        assert!(count > 0, "R5: no {kind} step ever committed");
+    }
 }
 
 /// Was red under `#[ignore]` since `93ce984f`: the binding's address is not
