@@ -1,21 +1,22 @@
-//! GROUP-ROLES S1 — ролевая модель прав группы/канала (Path 2: roles travel
-//! as signed admin meta-LXMF, not as an MLS extension, so no epoch churn).
+//! Ролевая модель прав группы/канала: чистая политика авторизации [`Role`],
+//! [`Action`], [`can`]; этот модуль I/O не делает.
 //!
-//! Чистая политика авторизации: [`Role`], [`Action`], [`can`]. Носитель ролей —
-//! per-group [`RoleTable`] в group-entry blob V4 (codec в `group_session.rs`);
-//! этот модуль I/O не делает. Подпись + wire-доставка `min:role_change` =
-//! слайсы S2-S4, enforcement в receive-handler = S3.
+//! Роль — функция `F` состояния группы: её даёт реестр ролей в расширении
+//! GroupContext `0xFF50` (`min_ratchet::role_registry`), а меняет только
+//! GCE-commit, который члены проверяют (`V`) до слияния (TASK-139,
+//! `plans/group-role-certs-v2.md`). Владелец — ключ owner-binding; кого нет
+//! ни там, ни в реестре, `F` читает как `Member`.
 //!
 //! Контекст:
 //! - RFC 9750: MLS не несёт авторизации — роли строятся на app-layer.
 //! - Прецедент модели — SimpleX Chat: owner/admin/member + иерархия «действие
-//!   применимо лишь к роли ≤ своей»; стартовую роль новичку назначает invite-
-//!   source (TOFU, слайс S5).
+//!   применимо лишь к роли ≤ своей».
 
 /// Роль участника в группе.
 ///
-/// **Дискриминанты стабильны** — пишутся в blob V4 ([`Role::to_u8`]) и в wire
-/// `min:role_change` (S2). НЕ переупорядочивать и НЕ менять значения.
+/// **Дискриминанты стабильны** — читаются из legacy blob V4–V7
+/// ([`Role::to_u8`]) и идут байтом через FFI (`ChangeGroupRole`,
+/// `GroupRoleChanged`). НЕ переупорядочивать и НЕ менять значения.
 /// `3` (Moderator) и `4` (Observer) зарезервированы под расширение SimpleX-
 /// набора; в MVP не используются (decided 2026-06-13: только owner/admin/member).
 ///

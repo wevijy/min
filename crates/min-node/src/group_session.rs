@@ -945,7 +945,7 @@ pub struct RoleChangeOutcome {
 pub enum MemberBlockReject {
     /// `group_id` неизвестен локально (мы не члены).
     UnknownGroup,
-    /// Актор (по локальной `RoleTable`, дефолт Member) не вправе блокировать
+    /// Актор (роль по `F`, дефолт Member) не вправе блокировать
     /// `target` при данной иерархии (`can(actor, Kick, target)` = `false`).
     NotAuthorized,
     /// CAS-persist blob V6 не удался (версия разъехалась / store-ошибка).

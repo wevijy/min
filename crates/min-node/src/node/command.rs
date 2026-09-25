@@ -2552,7 +2552,7 @@ pub(super) async fn handle_command<T: Transport>(
         }
         NodeCommand::RequestGroupRoles { group_id, dests } => {
             // GROUP-ROLES S7: snapshot ролей для UI-гидрации. `role_of`
-            // авторитетен (persisted RoleTable, переживает рестарт). Unknown
+            // авторитетен (`F` над состоянием группы, переживает рестарт). Unknown
             // group ⇒ role_of=None для всех ⇒ пустой `members`. `openness_of`
             // даёт invite-policy Member (Open ⇒ можно). Command→event (без
             // oneshot: NodeCommand=Clone). Live-дельты — отдельным GroupRoleChanged.
@@ -2606,12 +2606,12 @@ pub(super) async fn handle_command<T: Transport>(
 }
 
 /// GROUP-ROLES S6c: local admin-block/unblock как
-/// signed действие. actor=self (owner-pin / локальная RoleTable);
+/// signed действие. actor=self (owner-pin / роль по `F`);
 /// `apply_member_block` enforce'ит `can(actor, Kick, target)`+иерархию и
 /// атомарно персистит blob V6 (LWW по подписанному ts). При реальной смене
 /// состояния — emit ack-event (`GroupMemberBlocked`/`GroupMemberUnblocked`,
 /// `inserted`/`removed`=true) + opportunistic fan-out signed `min:member_block`
-/// оставшимся членам (HIT-only, mirror role_change S4). На reject/unknown —
+/// оставшимся членам (HIT-only). На reject/unknown —
 /// silent warn; no-op (уже в этом state / stale-ts) — ack без fan-out.
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_member_block<T: Transport>(

@@ -487,7 +487,7 @@ pub enum NodeEvent {
         new_role: u8,
     },
     /// GROUP-ROLES S7: snapshot-ответ на [`NodeCommand::RequestGroupRoles`] —
-    /// авторитетные роли запрошенных членов из persisted RoleTable +
+    /// авторитетные роли запрошенных членов (`F` над состоянием группы) +
     /// openness группы. UI (Android) гидрирует per-member бейджи и считает
     /// affordances через [`crate::roles::can`]. `members`: пары
     /// (dest_hash, role-wire-байт 0=Owner/1=Admin/2=Member). Unknown
@@ -1388,8 +1388,8 @@ pub struct LxmfOutcome {
     pub ss_taken: bool,
     /// GROUP-ROLES S6c: `Some(MemberBlockRef)` ⇒ verified signed
     /// `min:member_block` (admin-block/unblock, синк между узлами).
-    /// node.rs проверяет `can(actor, Kick, target)`+иерархию против локальной
-    /// `RoleTable`, LWW по подписанному ts; при успехе apply+persist+emit
+    /// node.rs проверяет `can(actor, Kick, target)`+иерархию против ролей,
+    /// которые даёт `F`, LWW по подписанному ts; при успехе apply+persist+emit
     /// `GroupMemberBlocked`/`GroupMemberUnblocked`, иначе fail-closed drop.
     /// SEC-5 strip: unverified ⇒ `None`.
     pub member_block: Option<min_lxmf::MemberBlockRef>,
