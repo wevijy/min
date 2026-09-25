@@ -691,7 +691,11 @@ pub struct NodeContext {
 /// `GROUP-BURST-SORTS-RECIPIENTS`: половинки единого пакета повтора, общие для
 /// всей группы — `(welcome_bytes, commit_bytes, адрес новичка)`. Собираются в
 /// тике `F6 S3` из очереди outstanding'ов, а не из хранилища.
-type RetryBurstParts = (Vec<u8>, Vec<u8>, [u8; ADDRESS_LEN]);
+type RetryBurstParts = (
+    std::sync::Arc<[u8]>,
+    std::sync::Arc<[u8]>,
+    [u8; ADDRESS_LEN],
+);
 
 /// Приём Welcome'а: dedup → join (owner binding, F1a, TOFU-пин) → `GroupCreated`.
 ///
@@ -1141,45 +1145,13 @@ async fn dispatch_group_meta_fields<T: Transport>(
         match group_registry.handle_kp_response(*sender_dest, kp_bytes, store) {
             Ok(Some(out)) => {
                 let new_member_dest = sender_dest;
-                // `GROUP-SIZE-CEILING-IS-SILENT`: сверка длины Welcome'а
-                // осталась здесь не как страж wire'а — им теперь владеет
-                // сборщик (`min_lxmf::build_mls_*` отвечает названным
-                // отказом), — а как ВЫБОР ПУТИ: влезает ⇒ залп добавления,
-                // не влезает ⇒ новичка пригласить нечем, и остаётся только
-                // разослать Commit существующим. Пользователю об этом
-                // говорит `GroupMemberInviteFailed`, а не лог.
-                //
-                // Commit-fan-out при этом НЕ отменяем: add_member уже провёл
-                // epoch, и не разослать Commit значило бы увести owner'а от
-                // всех остальных, а не только от новичка. Парная сверка длины
-                // Commit'а, стоявшая здесь до 2026-09-21, снята: она была
-                // копией правила сборщика и только писала warn, после чего
-                // отправка всё равно уходила с вырезанным полем.
-                let welcome_fits =
-                    (out.welcome_bytes.len() as u64) <= min_lxmf::MAX_WELCOME_CARRIED_BYTES;
-                if !welcome_fits {
-                    emit(
-                        tx,
-                        NodeEvent::GroupMemberInviteFailed {
-                            group_id: out.group_id.clone(),
-                            member_source_hash: *new_member_dest,
-                            reason: format!(
-                                "welcome too large: {} B > {} B cap",
-                                out.welcome_bytes.len(),
-                                min_lxmf::MAX_WELCOME_CARRIED_BYTES
-                            ),
-                        },
-                    );
-                    note_group_meta_refused(
-                        tx,
-                        &out.group_id,
-                        new_member_dest,
-                        min_lxmf::GroupMetaTooLarge::Welcome {
-                            len: out.welcome_bytes.len(),
-                            cap: min_lxmf::MAX_WELCOME_CARRIED_BYTES,
-                        },
-                    );
-                }
+                // `GROUP-SIZE-CEILING-IS-SILENT`: an Add whose Welcome or
+                // Commit is over its carrier never gets here — the registry
+                // refuses it before the commit merges (`InviteTooLarge`,
+                // below). The branch that sent a Commit alone for an
+                // over-cap Welcome is gone with it: past TASK-142 the Commit
+                // binds first, and sent after the merge it left the owner
+                // alone on the new epoch.
                 // GROUP-FS F6 S2: адресаты залпа — existing-члены (snapshot ДО
                 // add_member: без self и без нового). Path-miss для конкретного
                 // члена ⇒ silent drop (он застрянет на старой epoch'е и не
@@ -1203,118 +1175,71 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         resolved
                     })
                     .collect();
-                if welcome_fits {
-                    // GROUP-BURST-SORTS-RECIPIENTS: один и тот же пакет ВСЕМ
-                    // получателям залпа. Раньше новичку уезжал `min:mls_welcome`,
-                    // а каждому старому члену `min:mls_commit` + отдельный
-                    // `min:mls_welcome_relay` — релей на пути читал роль адресата
-                    // по числу пакетов (1 против 2) и по их длинам, не расшифровав
-                    // ни байта. Теперь payload один: Welcome + Commit +
-                    // relay-target в одном поле-тройке. Роль различает получатель
-                    // (по `target_dest_hash`), а не наблюдатель.
-                    //
-                    // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: no owner field rides
-                    // the burst. The Welcome names its owner in its GroupContext
-                    // (owner binding), which saves the 2108 B anchor and leaves
-                    // nothing recipient- or owner-specific in the payload.
-                    let mut burst_targets: Vec<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-                        Vec::with_capacity(existing_targets.len() + 1);
-                    if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
-                        burst_targets.push((*recipient_dest, recipient_pub.clone()));
-                    } else {
-                        tracing::debug!(
-                            source = %hex::encode(lxmf.source_hash),
-                            "GROUP-FS F4: kp_resp processed но no path для welcome — drop",
-                        );
-                    }
-                    burst_targets.extend(existing_targets.iter().cloned());
-                    // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: растянуть залп во
-                    // времени вместо одного синхронного broadcast всем
-                    // адресатам разом — см. `GROUP_BURST_FANOUT_PACING`.
-                    for (i, (dest_hash, member_pub)) in burst_targets.iter().enumerate() {
-                        if i > 0 {
-                            tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
-                        }
-                        let signed_lxmf = match min_lxmf::build_mls_add_burst(
-                            me,
-                            *dest_hash,
-                            now_f64,
-                            new_member_dest,
-                            &out.welcome_bytes,
-                            &out.group_id,
-                            &out.commit_bytes,
-                        ) {
-                            Ok(w) => w,
-                            Err(e) => {
-                                note_group_meta_refused(tx, &out.group_id, dest_hash, e);
-                                continue;
-                            }
-                        };
-                        send_opportunistic(
-                            transport,
-                            me,
-                            *dest_hash,
-                            member_pub,
-                            &signed_lxmf,
-                            blocked_sends,
-                            tx,
-                            store,
-                            clock.unix_ms_i64(),
-                            push.as_deref_mut(),
-                        )
-                        .await;
-                        tracing::debug!(
-                            peer = %hex::encode(dest_hash),
-                            group = %hex::encode(&out.group_id),
-                            new_epoch = out.new_epoch,
-                            "F6 add-burst: один пакет залпа отправлен opportunistic",
-                        );
-                    }
+                // GROUP-BURST-SORTS-RECIPIENTS: один и тот же пакет ВСЕМ
+                // получателям залпа. Раньше новичку уезжал `min:mls_welcome`,
+                // а каждому старому члену `min:mls_commit` + отдельный
+                // `min:mls_welcome_relay` — релей на пути читал роль адресата
+                // по числу пакетов (1 против 2) и по их длинам, не расшифровав
+                // ни байта. Теперь payload один: Welcome + Commit +
+                // relay-target в одном поле-тройке. Роль различает получатель
+                // (по `target_dest_hash`), а не наблюдатель.
+                //
+                // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: no owner field rides
+                // the burst. The Welcome names its owner in its GroupContext
+                // (owner binding), which saves the 2108 B anchor and leaves
+                // nothing recipient- or owner-specific in the payload.
+                let mut burst_targets: Vec<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
+                    Vec::with_capacity(existing_targets.len() + 1);
+                if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
+                    burst_targets.push((*recipient_dest, recipient_pub.clone()));
                 } else {
-                    // Welcome за cap'ом: invite уже отменён выше
-                    // (`GroupMemberInviteFailed`), слать его нечего. Но epoch
-                    // add_member уже продвинул, поэтому Commit старым членам
-                    // всё равно уходит — иначе owner уедет от всех сразу, а не
-                    // только от новичка. Залпа тут нет: сортировать нечего.
-                    // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: тот же класс залпа
-                    // (один пакет всем существующим членам разом), тот же
-                    // пейсинг между адресатами.
-                    for (i, (dest_hash, member_pub)) in existing_targets.iter().enumerate() {
-                        if i > 0 {
-                            tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
-                        }
-                        let signed_lxmf = match min_lxmf::build_mls_commit(
-                            me,
-                            *dest_hash,
-                            now_f64,
-                            &out.commit_bytes,
-                        ) {
-                            Ok(w) => w,
-                            Err(e) => {
-                                note_group_meta_refused(tx, &out.group_id, dest_hash, e);
-                                continue;
-                            }
-                        };
-                        send_opportunistic(
-                            transport,
-                            me,
-                            *dest_hash,
-                            member_pub,
-                            &signed_lxmf,
-                            blocked_sends,
-                            tx,
-                            store,
-                            clock.unix_ms_i64(),
-                            push.as_deref_mut(),
-                        )
-                        .await;
-                        tracing::debug!(
-                            peer = %hex::encode(dest_hash),
-                            group = %hex::encode(&out.group_id),
-                            new_epoch = out.new_epoch,
-                            "F6 commit fan-out (welcome за cap'ом): sent opportunistic",
-                        );
+                    tracing::debug!(
+                        source = %hex::encode(lxmf.source_hash),
+                        "GROUP-FS F4: kp_resp processed но no path для welcome — drop",
+                    );
+                }
+                burst_targets.extend(existing_targets.iter().cloned());
+                // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: растянуть залп во
+                // времени вместо одного синхронного broadcast всем
+                // адресатам разом — см. `GROUP_BURST_FANOUT_PACING`.
+                for (i, (dest_hash, member_pub)) in burst_targets.iter().enumerate() {
+                    if i > 0 {
+                        tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
                     }
+                    let signed_lxmf = match min_lxmf::build_mls_add_burst(
+                        me,
+                        *dest_hash,
+                        now_f64,
+                        new_member_dest,
+                        &out.welcome_bytes,
+                        &out.group_id,
+                        &out.commit_bytes,
+                    ) {
+                        Ok(w) => w,
+                        Err(e) => {
+                            note_group_meta_refused(tx, &out.group_id, dest_hash, e);
+                            continue;
+                        }
+                    };
+                    send_opportunistic(
+                        transport,
+                        me,
+                        *dest_hash,
+                        member_pub,
+                        &signed_lxmf,
+                        blocked_sends,
+                        tx,
+                        store,
+                        clock.unix_ms_i64(),
+                        push.as_deref_mut(),
+                    )
+                    .await;
+                    tracing::debug!(
+                        peer = %hex::encode(dest_hash),
+                        group = %hex::encode(&out.group_id),
+                        new_epoch = out.new_epoch,
+                        "F6 add-burst: один пакет залпа отправлен opportunistic",
+                    );
                 }
                 // GROUP-FS F6 S3: записать outstanding fan-out'ы
                 // (1× Welcome к новому члену + N× Commit к existing).
@@ -1324,15 +1249,17 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 group_registry.record_outstanding(
                     out.group_id.clone(),
                     out.new_member_credential.clone(),
-                    crate::group_session::FanoutKind::Welcome(out.welcome_bytes.clone()),
+                    crate::group_session::FanoutKind::Welcome(out.welcome_bytes.as_slice().into()),
                     out.new_epoch,
                     now_ms,
                 );
+                // One shared payload for every existing member, not a copy each.
+                let commit: std::sync::Arc<[u8]> = out.commit_bytes.as_slice().into();
                 for cred in &out.existing_members_credentials {
                     group_registry.record_outstanding(
                         out.group_id.clone(),
                         cred.clone(),
-                        crate::group_session::FanoutKind::Commit(out.commit_bytes.clone()),
+                        crate::group_session::FanoutKind::Commit(commit.clone()),
                         out.new_epoch,
                         now_ms,
                     );
@@ -1362,6 +1289,21 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     peer = %hex::encode(lxmf.source_hash),
                     "GROUP-FS F4: kp_resp without pending-invite — silent drop",
                 );
+            }
+            Err(crate::group_session::GroupRegistryError::InviteTooLarge { group_id, refused }) => {
+                let (kind, len, cap) = match refused {
+                    min_lxmf::GroupMetaTooLarge::Welcome { len, cap } => ("welcome", len, cap),
+                    min_lxmf::GroupMetaTooLarge::Commit { len, cap } => ("commit", len, cap),
+                };
+                emit(
+                    tx,
+                    NodeEvent::GroupMemberInviteFailed {
+                        group_id: group_id.clone(),
+                        member_source_hash: *sender_dest,
+                        reason: format!("{kind} too large: {len} B > {cap} B cap"),
+                    },
+                );
+                note_group_meta_refused(tx, &group_id, sender_dest, refused);
             }
             Err(e) => warn!(error = ?e, "handle_kp_response failed"),
         }
@@ -10113,16 +10055,16 @@ async fn drive_blocked_sends<T: Transport>(
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: накладные LXMF-обвязки одного
 /// фрагмента нарезки над самим чанком — всё, что
 /// [`min_lxmf::build_group_meta_frag`] дописывает вокруг `chunk`, в ХУДШЕМ
-/// случае: `index`/`total` со значением `>= 128` стоят в msgpack'е по два
-/// байта вместо одного, и нарезка из 200 частей иначе вылезла бы за бюджет
-/// ровно на последних сорока фрагментах.
+/// случае: `index`/`total` в msgpack'е стоят байт до 127, два до 255 и три
+/// от 256 (`GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`), и длинная нарезка
+/// иначе вылезла бы за бюджет ровно на своих последних фрагментах.
 ///
 /// Число снято прибором, а не выведено: `build_group_meta_frag` с чанком
-/// 1/100/200 Б даёт 165 Б накладных при малых `index`/`total` и 167 при
-/// больших (замер 2026-09-02). Пинит его
+/// 1/100/200 Б даёт 165 Б накладных при малых `index`/`total`, 167 при
+/// `u8`-больших (замер 2026-09-02) и 169 при `index`/`total` от 256. Пинит его
 /// `tests/wire_group_meta_budget.rs::group_meta_frag_chunk_is_the_exact_boundary`
 /// — не повтором арифметики, а сборкой настоящего пакета на границе.
-const GROUP_META_FRAG_LXMF_OVERHEAD: usize = 167;
+const GROUP_META_FRAG_LXMF_OVERHEAD: usize = 169;
 
 /// Сколько байт исходного signed-wire несёт один фрагмент. Считается из
 /// бюджета originator'а, а не пишется литералом: смена ширины адреса или
@@ -10140,8 +10082,9 @@ const _: () = assert!(GROUP_META_FRAG_CHUNK_BYTES > 0);
 const _: () =
     assert!(GROUP_META_FRAG_CHUNK_BYTES as u64 <= min_lxmf::MAX_GROUP_META_FRAG_CHUNK_BYTES);
 
-/// `index`/`total` — `u8`, значит частей не больше 255.
-pub const MAX_GROUP_META_FRAG_PARTS: usize = u8::MAX as usize;
+/// Потолок частей одной нарезки — тот же, что режет приёмный декодер
+/// ([`min_lxmf::MAX_GROUP_META_FRAG_PARTS`]).
+pub const MAX_GROUP_META_FRAG_PARTS: usize = min_lxmf::MAX_GROUP_META_FRAG_PARTS as usize;
 
 /// `GROUP-SIZE-CEILING-IS-SILENT`: потолки НОСИМОГО Welcome'а и Commit'а
 /// обязаны помещаться в то, что способен увезти сегментированный носитель.
@@ -10291,8 +10234,8 @@ fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
 /// бандла и дособранная после, склеивается без разрыва.
 ///
 /// ⚠️ Цена, названная явно: `GroupRegistry::frag_bufs` теперь наполняется и
-/// НЕпроверенным отправителем. Его потолок — `MAX_FRAG_BUFS` = 64 буфера по
-/// ≤ 255 частей ≤ `MAX_GROUP_META_FRAG_CHUNK_BYTES`, то есть до ~8 МБ против
+/// НЕпроверенным отправителем. Его потолок — `MAX_FRAG_PARTS_DECLARED` =
+/// 64 × 255 объявленных частей ≤ `MAX_GROUP_META_FRAG_CHUNK_BYTES`, то есть до ~8 МБ против
 /// `MAX_HELD_BYTES` = 1 МБ у очереди удержания. Сузить его — вопрос к линии
 /// A5/DoS-капов, а не к этой правке: константа живёт в `group_session.rs`.
 fn absorb_frag_before_hold(
@@ -10469,16 +10412,17 @@ async fn send_group_meta_segmented<T: Transport>(
     });
     let total = n_data + usize::from(parity.is_some());
     if total == 0 || total > MAX_GROUP_META_FRAG_PARTS {
-        // Явный отказ, а не молчаливое обрезание: 255 частей — это 53 040 Б
-        // исходного wire, и сообщение крупнее означает, что где-то выше
-        // сняли cap, а не что нарезке не повезло.
+        // Явный отказ, а не молчаливое обрезание: потолок частей вмещает
+        // залп на обоих носимых cap'ах (const assert выше), и сообщение
+        // крупнее означает, что где-то выше сняли cap, а не что нарезке не
+        // повезло.
         tracing::warn!(
             dest_hash = %hex::encode(dest_hash),
             len = signed_lxmf.len(),
             parts = total,
             cap = MAX_GROUP_META_FRAG_PARTS,
             "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: групповая мета не режется — \
-             частей больше, чем вмещает индекс фрагмента"
+             частей больше потолка нарезки"
         );
         return None;
     }
@@ -10502,8 +10446,8 @@ async fn send_group_meta_segmented<T: Transport>(
             dest_hash,
             timestamp,
             &blob_id,
-            index as u8,
-            total as u8,
+            index as u16,
+            total as u16,
             chunk,
         );
         let envelope = min_crypto::encrypt(recipient_pub, &frag);

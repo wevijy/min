@@ -58,7 +58,7 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) member_block: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], bool)>,
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: `(blob_id, index, total,
     /// chunk)` — один фрагмент нарезки.
-    pub(crate) group_meta_frag: Option<(&'a [u8; GROUP_META_FRAG_ID_LEN], u8, u8, &'a [u8])>,
+    pub(crate) group_meta_frag: Option<(&'a [u8; GROUP_META_FRAG_ID_LEN], u16, u16, &'a [u8])>,
     /// `META-PADDING-POLICY`: сколько байт набивки положить в
     /// [`MIN_PAD_KEY`]. `0` ⇒ ключа нет вовсе, байты payload'а
     /// байт-идентичны прежним (все golden'ы держатся на этом).
@@ -251,10 +251,11 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: cap чанка при encode'е
     // (mirror cap при decode'е) + структурная валидность (index<total,
     // total>=1, чанк непустой) — mirror decode-side гейта.
-    let frag: Option<(&[u8; GROUP_META_FRAG_ID_LEN], u8, u8, &[u8])> =
+    let frag: Option<(&[u8; GROUP_META_FRAG_ID_LEN], u16, u16, &[u8])> =
         group_meta_frag.filter(|(_, index, total, chunk)| {
             *total > 0
                 && index < total
+                && *total <= MAX_GROUP_META_FRAG_PARTS
                 && !chunk.is_empty()
                 && (chunk.len() as u64) <= MAX_GROUP_META_FRAG_CHUNK_BYTES
         });

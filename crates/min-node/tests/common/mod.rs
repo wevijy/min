@@ -274,7 +274,7 @@ pub fn group_meta_messages(
         [u8; min_identity::ADDRESS_LEN],
         [u8; min_lxmf::GROUP_META_FRAG_ID_LEN],
     );
-    let mut bufs: HashMap<FragKey, (u8, BTreeMap<u8, Vec<u8>>)> = HashMap::new();
+    let mut bufs: HashMap<FragKey, (u16, BTreeMap<u16, Vec<u8>>)> = HashMap::new();
     let mut out: Vec<Vec<u8>> = Vec::new();
 
     for frame in frames {
@@ -302,7 +302,7 @@ pub fn group_meta_messages(
         // расходились. Потерянную часть этот сборщик по паритету НЕ чинит —
         // намеренно, иначе потеря в тесте перестала бы краснеть.
         let n_data = min_node::group_session::data_parts(slot.0);
-        if (0..n_data).all(|i| slot.1.contains_key(&(i as u8))) {
+        if (0..n_data).all(|i| slot.1.contains_key(&(i as u16))) {
             let (_, chunks) = bufs.remove(&key).expect("только что вставлен");
             out.push(
                 chunks

@@ -18,7 +18,7 @@ use min_ratchet::role_registry::{Entry, Registry, MAX_HEIR_CHAIN_DEPTH};
 /// Сколько добавлений проходит прогон. Больше обоих потолков носимой формы:
 /// рука обязана ПЕРЕЙТИ каждый из них, иначе «потолок не достигнут» и
 /// «потолка нет» выглядят одинаково.
-const MEMBERS_WALKED: usize = 170;
+const MEMBERS_WALKED: usize = 700;
 
 /// One walk of the scene: `welcome[i]` / `commit[i]` are the artifacts the
 /// owner produced when adding the (i + 2)-th member (owner included).
@@ -188,16 +188,18 @@ fn probe_welcome_cap_group_size() {
     );
     assert_eq!(
         (n_w, at_w, over_w),
-        (161, 34_646, 34_855),
+        (621, 130_922, 131_131),
         "потолок носимого Welcome'а",
     );
     assert_eq!(
         (n_c, at_c, over_c),
-        (164, 14_282, 14_364),
+        (588, 49_126, 49_208),
         "потолок носимого Commit'а",
     );
     // Приговор задачи одним числом: сколько участников держит группа сегодня.
-    assert_eq!(n_w.min(n_c), 161, "потолок группы по носимой форме");
+    // `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX` (2026-09-25): стену держит
+    // Commit, а не Welcome и не индекс фрагмента.
+    assert_eq!(n_w.min(n_c), 588, "потолок группы по носимой форме");
     assert!(
         n_w.min(n_c) > n_single * 4,
         "шаг 2 обязан поднять потолок кратно, а не на несколько членов",
@@ -248,9 +250,11 @@ fn probe_welcome_cap_group_size_with_a_heir_chain() {
     );
     assert_eq!(
         (n_w, at_w, over_w),
-        (155, 34_681, 34_890),
+        (615, 130_957, 131_166),
         "потолок Welcome'а с цепочкой"
     );
-    assert_eq!(n_w.min(n_c), 155, "потолок группы с цепочкой");
+    // С поднятыми cap'ами группу держит Commit, и цепочка, которую везёт
+    // только Welcome, потолок группы больше не двигает.
+    assert_eq!(n_w.min(n_c), 588, "потолок группы с цепочкой");
     assert_eq!(n_plain - n_w, 6, "цепочка стоит шести участников");
 }

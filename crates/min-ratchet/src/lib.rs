@@ -156,6 +156,15 @@ pub enum RatchetError {
     /// final — the same commit refused now is refused on every later read.
     #[error("role registry: {0}")]
     RegistryDenied(#[from] role_registry::Denial),
+    /// [`Session::add_member_within`]: the Add's Welcome or Commit is over
+    /// what the caller can carry. The commit was cleared, not merged, so the
+    /// group is still at its epoch: an Add nobody can receive must not move
+    /// the committer alone.
+    #[error("add over the carrier: welcome {welcome_len} B, commit {commit_len} B")]
+    AddTooLarge {
+        welcome_len: usize,
+        commit_len: usize,
+    },
 }
 
 /// HUNT-C2: сводка того, ЧТО входящий commit сделает с составом группы, для
@@ -985,6 +994,19 @@ impl Session {
         &mut self,
         keypackage_bytes: &[u8],
     ) -> Result<WelcomeArtifacts, RatchetError> {
+        self.add_member_within(keypackage_bytes, usize::MAX, usize::MAX)
+    }
+
+    /// [`Session::add_member`], but the commit is merged only if the Welcome
+    /// and the Commit fit `max_welcome` and `max_commit` bytes. Otherwise
+    /// the pending commit is cleared and [`RatchetError::AddTooLarge`]
+    /// names both lengths; the epoch does not move.
+    pub fn add_member_within(
+        &mut self,
+        keypackage_bytes: &[u8],
+        max_welcome: usize,
+        max_commit: usize,
+    ) -> Result<WelcomeArtifacts, RatchetError> {
         let kp = self.validated_keypackage(keypackage_bytes)?;
         let (commit_out, welcome_out, _group_info) = self
             .group
@@ -994,13 +1016,23 @@ impl Session {
                 core::slice::from_ref(&kp),
             )
             .map_err(lib_err)?;
+        let artifacts = WelcomeArtifacts {
+            welcome: serialize_out(&welcome_out)?,
+            commit: serialize_out(&commit_out)?,
+        };
+        if artifacts.welcome.len() > max_welcome || artifacts.commit.len() > max_commit {
+            self.group
+                .clear_pending_commit(self.identity.provider.storage())
+                .map_err(lib_err)?;
+            return Err(RatchetError::AddTooLarge {
+                welcome_len: artifacts.welcome.len(),
+                commit_len: artifacts.commit.len(),
+            });
+        }
         self.group
             .merge_pending_commit(&self.identity.provider)
             .map_err(lib_err)?;
-        Ok(WelcomeArtifacts {
-            welcome: serialize_out(&welcome_out)?,
-            commit: serialize_out(&commit_out)?,
-        })
+        Ok(artifacts)
     }
 
     /// A KeyPackage about to be added: validated by openmls and, in an owned

@@ -31,6 +31,7 @@
 
 use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 
 use min_identity::PrivateIdentity;
 use min_ratchet::role_registry::{EffectiveRole, Entry, EntryRole, Registry, SigningKey};
@@ -364,6 +365,21 @@ pub enum GroupRegistryError {
         actor_role: Role,
         target_role: Option<Role>,
     },
+    /// `GROUP-SIZE-CEILING-IS-SILENT`, Commit side: the Add would not fit its
+    /// carrier, so it was refused before the commit merged. A normal refusal
+    /// the inviter has to be told about, hence a variant and not a string.
+    ///
+    /// Before this, an over-cap Commit was refused only by the sender after
+    /// the owner's epoch had moved: no member could follow, and the owner
+    /// was left alone on the new epoch without a word.
+    #[error(
+        "приглашение в группу {} не влезает в носитель: {refused}",
+        hex::encode(group_id)
+    )]
+    InviteTooLarge {
+        group_id: Vec<u8>,
+        refused: min_lxmf::GroupMetaTooLarge,
+    },
 }
 
 /// Результат обработки incoming `min:kp_resp`. На success — caller строит
@@ -399,10 +415,14 @@ pub struct HandleKpRespOut {
 ///
 /// TASK-139: the two role variants (`RoleChange`, `RoleCert`) are gone — a
 /// role now travels inside a commit, and a commit rides `Commit`.
+///
+/// The payload is shared: one invite's Commit goes to every existing member,
+/// so each of their queue rows holds the same `Arc`, not a copy. A copy per
+/// row made the queue — and its sealed snapshot — grow as n × commit(n).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FanoutKind {
-    Welcome(Vec<u8>),
-    Commit(Vec<u8>),
+    Welcome(Arc<[u8]>),
+    Commit(Arc<[u8]>),
 }
 
 impl FanoutKind {
@@ -1857,6 +1877,23 @@ impl Default for InvitePromptLimits {
 /// лечимого дефекта.
 const PREJOIN_BLOB_MAGIC_V3: &[u8] = b"min-gp-v3\0";
 
+/// v4 changes only the outstanding section: each group's distinct payloads
+/// are written once in a table, and a queue row names its payload by index.
+/// In v3 every row carried its own copy, so one Commit fanned out to n
+/// members was written n times. A v3 snapshot is still read — the sections
+/// are the same, so reading it is not reading half of something else.
+const PREJOIN_BLOB_MAGIC_V4: &[u8] = b"min-gp-v4\0";
+
+/// On-disk layout of the outstanding section; the rest of the snapshot is
+/// the same in both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PrejoinFormat {
+    /// Payload inline in every row.
+    V3,
+    /// Payload table per group, rows reference it by `u32` index.
+    V4,
+}
+
 /// Курсор чтения снимка. Отдельный тип, потому что полей семь и ручная
 /// арифметика `p += …` на каждом из них — это ровно тот класс, где срез
 /// уезжает молча (`WIDTH-DRIFT`: компилятор срезовую арифметику не видит).
@@ -1988,8 +2025,18 @@ struct PrejoinSnapshot {
 }
 
 fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
-    let mut out = Vec::with_capacity(PREJOIN_BLOB_MAGIC_V3.len() + 512);
-    out.extend_from_slice(PREJOIN_BLOB_MAGIC_V3);
+    encode_prejoin_blob_as(snap, PrejoinFormat::V4)
+}
+
+/// The format is a parameter only so that tests can write the v3 snapshot
+/// that a node upgraded from it will read; production writes v4.
+fn encode_prejoin_blob_as(snap: &PrejoinSnapshot, format: PrejoinFormat) -> Vec<u8> {
+    let magic = match format {
+        PrejoinFormat::V3 => PREJOIN_BLOB_MAGIC_V3,
+        PrejoinFormat::V4 => PREJOIN_BLOB_MAGIC_V4,
+    };
+    let mut out = Vec::with_capacity(magic.len() + 512);
+    out.extend_from_slice(magic);
 
     match snap.identity_state.as_deref() {
         Some(state) => {
@@ -2017,17 +2064,29 @@ fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
     put_count(&mut out, snap.outstanding_fanouts.len());
     for (group_id, queue) in &snap.outstanding_fanouts {
         put_blob(&mut out, group_id);
+        let table = fanout_payload_table(queue);
+        if format == PrejoinFormat::V4 {
+            put_count(&mut out, table.len());
+            for payload in &table {
+                put_blob(&mut out, payload);
+            }
+        }
         put_count(&mut out, queue.len());
         for f in queue {
             put_blob(&mut out, &f.target_cred);
-            match &f.kind {
-                FanoutKind::Welcome(b) => {
-                    out.push(FANOUT_TAG_WELCOME);
-                    put_blob(&mut out, b);
-                }
-                FanoutKind::Commit(b) => {
-                    out.push(FANOUT_TAG_COMMIT);
-                    put_blob(&mut out, b);
+            let (tag, payload) = match &f.kind {
+                FanoutKind::Welcome(b) => (FANOUT_TAG_WELCOME, b),
+                FanoutKind::Commit(b) => (FANOUT_TAG_COMMIT, b),
+            };
+            out.push(tag);
+            match format {
+                PrejoinFormat::V3 => put_blob(&mut out, payload),
+                PrejoinFormat::V4 => {
+                    let index = table
+                        .iter()
+                        .position(|t| same_payload(t, payload))
+                        .expect("prejoin: the table was built from this queue");
+                    put_count(&mut out, index);
                 }
             }
             out.extend_from_slice(&f.target_epoch.to_be_bytes());
@@ -2076,13 +2135,40 @@ fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
     out
 }
 
+/// Distinct payloads of one group's queue, in first-seen order.
+fn fanout_payload_table(queue: &[OutstandingFanout]) -> Vec<&Arc<[u8]>> {
+    let mut table: Vec<&Arc<[u8]>> = Vec::new();
+    for f in queue {
+        let payload = match &f.kind {
+            FanoutKind::Welcome(b) | FanoutKind::Commit(b) => b,
+        };
+        if !table.iter().any(|t| same_payload(t, payload)) {
+            table.push(payload);
+        }
+    }
+    table
+}
+
+/// Pointer first: rows of one invite share the `Arc`, so the byte compare
+/// runs only between payloads that really differ, and stops at the length.
+fn same_payload(a: &Arc<[u8]>, b: &Arc<[u8]>) -> bool {
+    Arc::ptr_eq(a, b) || a == b
+}
+
 fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryError> {
     let mut cur = Cursor::new(blob);
-    if cur.take(PREJOIN_BLOB_MAGIC_V3.len())? != PREJOIN_BLOB_MAGIC_V3 {
+    // Both magics have one length; the assert keeps the single `take` honest.
+    const _: () = assert!(PREJOIN_BLOB_MAGIC_V3.len() == PREJOIN_BLOB_MAGIC_V4.len());
+    let magic = cur.take(PREJOIN_BLOB_MAGIC_V4.len())?;
+    let format = if magic == PREJOIN_BLOB_MAGIC_V4 {
+        PrejoinFormat::V4
+    } else if magic == PREJOIN_BLOB_MAGIC_V3 {
+        PrejoinFormat::V3
+    } else {
         return Err(GroupRegistryError::Registry(
             "prejoin blob: чужая магия — снимок не наш либо другой версии".into(),
         ));
-    }
+    };
 
     let identity_state = match cur.u8()? {
         0 => None,
@@ -2130,12 +2216,34 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
     let mut outstanding_fanouts = Vec::with_capacity(n);
     for _ in 0..n {
         let group_id = cur.blob()?;
+        let table: Vec<Arc<[u8]>> = match format {
+            PrejoinFormat::V3 => Vec::new(),
+            PrejoinFormat::V4 => {
+                let t = cur.count()?;
+                let mut table = Vec::with_capacity(t);
+                for _ in 0..t {
+                    table.push(Arc::from(cur.blob()?));
+                }
+                table
+            }
+        };
         let m = cur.count()?;
         let mut queue = Vec::with_capacity(m);
         for _ in 0..m {
             let target_cred = cur.blob()?;
             let tag = cur.u8()?;
-            let payload = cur.blob()?;
+            let payload: Arc<[u8]> = match format {
+                PrejoinFormat::V3 => Arc::from(cur.blob()?),
+                PrejoinFormat::V4 => {
+                    let index = cur.u32()? as usize;
+                    table.get(index).cloned().ok_or_else(|| {
+                        GroupRegistryError::Registry(format!(
+                            "prejoin blob: ссылка на payload {index} при таблице из {}",
+                            table.len()
+                        ))
+                    })?
+                }
+            };
             let kind = match tag {
                 FANOUT_TAG_WELCOME => Some(FanoutKind::Welcome(payload)),
                 FANOUT_TAG_COMMIT => Some(FanoutKind::Commit(payload)),
@@ -2390,7 +2498,7 @@ pub struct GroupRegistry {
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: незавершённая сборка одной
 /// нарезки. `chunks[i] = Some(..)` ⇔ фрагмент `i` уже получен.
 struct FragBuf {
-    total: u8,
+    total: u16,
     chunks: Vec<Option<Vec<u8>>>,
     /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: момент первого фрагмента этой
     /// нарезки. TTL считается от него, а не от последнего фрагмента — иначе
@@ -2407,6 +2515,18 @@ struct FragBuf {
 /// у которого хватает пути, повторит нарезку на следующем tick'е ретрая.
 const MAX_FRAG_BUFS: usize = 64;
 
+/// `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`: потолок частей, ОБЪЯВЛЕННЫХ
+/// всеми незавершёнными нарезками вместе (сумма `total`).
+///
+/// Пока индекс был `u8`, память сборщика держал сам тип: 64 буфера по ≤ 255
+/// частей. С `u16` одна нарезка вправе объявить до
+/// [`min_lxmf::MAX_GROUP_META_FRAG_PARTS`] частей, и без этого потолка
+/// посторонний, заполнив 64 буфера, заказал бы вчетверо больше прежнего.
+/// Число равно прежнему худшему случаю — поднятие индекса не поднимает
+/// память, а перераспределяет её: меньше одновременных нарезок, зато каждая
+/// длиннее. Пин — `record_fragment_refuses_past_the_declared_parts_budget`.
+const MAX_FRAG_PARTS_DECLARED: usize = MAX_FRAG_BUFS * u8::MAX as usize;
+
 /// `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: несёт ли нарезка паритетную часть.
 ///
 /// Отправитель добавляет паритет, только когда частей данных две и больше,
@@ -2415,7 +2535,7 @@ const MAX_FRAG_BUFS: usize = 64;
 /// паритета, и читать её надо по-старому, иначе половина чужого сообщения
 /// молча уехала бы в «избыточность». Пин — тест
 /// `a_total_of_two_is_read_as_two_data_chunks`.
-fn has_parity(total: u8) -> bool {
+fn has_parity(total: u16) -> bool {
     total >= 3
 }
 
@@ -2426,7 +2546,7 @@ fn has_parity(total: u8) -> bool {
 /// появился паритет, он разошёлся с этим — склеивал паритет в данные, и
 /// `group_control_apply_ack` краснел на `BadSignature`. Пересчитывать правило
 /// у себя тестам нельзя.
-pub fn data_parts(total: u8) -> usize {
+pub fn data_parts(total: u16) -> usize {
     if has_parity(total) {
         total as usize - 1
     } else {
@@ -2502,10 +2622,10 @@ impl GroupRegistry {
     ) -> Option<Vec<u8>> {
         let key = (source_hash, frag.blob_id);
         if !self.frag_bufs.contains_key(&key) {
-            if self.frag_bufs.len() >= MAX_FRAG_BUFS {
+            if !self.frag_buf_has_room(frag.total) {
                 self.gc_expired_frag_bufs(now_ms);
             }
-            if self.frag_bufs.len() >= MAX_FRAG_BUFS {
+            if !self.frag_buf_has_room(frag.total) {
                 return None;
             }
         }
@@ -3501,7 +3621,40 @@ impl GroupRegistry {
         // → N+1 от текущей epoch'и).
         // TASK-139: the committer's authority is the registry every member
         // and the newcomer read; the leaf carries nothing for it.
-        let WelcomeArtifacts { welcome, commit } = entry.session.add_member(kp_bytes)?;
+        //
+        // The size check runs before the merge: an Add whose Welcome or
+        // Commit the carrier refuses must not move our epoch (see
+        // `GroupRegistryError::InviteTooLarge`).
+        let welcome_cap = min_lxmf::MAX_WELCOME_CARRIED_BYTES;
+        let commit_cap = min_lxmf::MAX_COMMIT_CARRIED_BYTES;
+        let added = entry.session.add_member_within(
+            kp_bytes,
+            usize::try_from(welcome_cap).unwrap_or(usize::MAX),
+            usize::try_from(commit_cap).unwrap_or(usize::MAX),
+        );
+        let WelcomeArtifacts { welcome, commit } = match added {
+            Err(RatchetError::AddTooLarge {
+                welcome_len,
+                commit_len,
+            }) => {
+                let refused = if welcome_len as u64 > welcome_cap {
+                    min_lxmf::GroupMetaTooLarge::Welcome {
+                        len: welcome_len,
+                        cap: welcome_cap,
+                    }
+                } else {
+                    min_lxmf::GroupMetaTooLarge::Commit {
+                        len: commit_len,
+                        cap: commit_cap,
+                    }
+                };
+                return Err(GroupRegistryError::InviteTooLarge {
+                    group_id: pending.group_id,
+                    refused,
+                });
+            }
+            other => other?,
+        };
         let new_epoch = entry.session.current_epoch();
 
         // F6 S3: cred нового члена = set-diff (after_add \ before_add).
@@ -5229,6 +5382,15 @@ impl GroupRegistry {
         before - self.frag_bufs.len()
     }
 
+    /// Хватает ли места под новую нарезку из `total` частей: и по числу
+    /// буферов ([`MAX_FRAG_BUFS`]), и по сумме объявленных частей
+    /// ([`MAX_FRAG_PARTS_DECLARED`]).
+    fn frag_buf_has_room(&self, total: u16) -> bool {
+        let declared: usize = self.frag_bufs.values().map(|b| usize::from(b.total)).sum();
+        self.frag_bufs.len() < MAX_FRAG_BUFS
+            && declared + usize::from(total) <= MAX_FRAG_PARTS_DECLARED
+    }
+
     /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: количество незавершённых
     /// нарезок (тесты+диагностика).
     pub fn frag_bufs_count(&self) -> usize {
@@ -5514,7 +5676,7 @@ mod tests {
     // ===== GROUP-FS F6 S3 unit tests =====
 
     fn dummy_outstanding_kind() -> FanoutKind {
-        FanoutKind::Welcome(b"opaque-welcome-bytes".to_vec())
+        FanoutKind::Welcome(b"opaque-welcome-bytes".as_slice().into())
     }
 
     #[test]
@@ -5579,8 +5741,8 @@ mod tests {
     /// `node_loop`, где под рукой один только group_id.
     #[test]
     fn only_an_invitation_rides_the_add_burst() {
-        assert!(FanoutKind::Welcome(vec![1]).rides_the_add_burst());
-        assert!(FanoutKind::Commit(vec![2]).rides_the_add_burst());
+        assert!(FanoutKind::Welcome(vec![1].into()).rides_the_add_burst());
+        assert!(FanoutKind::Commit(vec![2].into()).rides_the_add_burst());
     }
 
     #[test]
@@ -5879,8 +6041,73 @@ mod tests {
         assert_eq!(reg.frag_bufs_count(), 0);
     }
 
+    /// `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`: длинные нарезки упираются
+    /// в сумму объявленных частей раньше, чем в число буферов, — память
+    /// сборщика не выросла вместе с индексом.
+    #[test]
+    fn record_fragment_refuses_past_the_declared_parts_budget() {
+        let max_total = min_lxmf::MAX_GROUP_META_FRAG_PARTS;
+        let fit = MAX_FRAG_PARTS_DECLARED / usize::from(max_total);
+        assert!(fit < MAX_FRAG_BUFS, "the scene must hit parts, not buffers");
+        let mut reg = GroupRegistry::new();
+        let source = [7u8; ADDRESS_LEN];
+        let cut = |i: usize, total: u16| {
+            let mut blob_id = [0u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
+            blob_id.copy_from_slice(&(i as u64).to_be_bytes());
+            min_lxmf::GroupMetaFragRef {
+                blob_id,
+                index: 0,
+                total,
+                chunk: vec![0xAA],
+            }
+        };
+        for i in 0..fit {
+            assert!(reg
+                .record_fragment(source, &cut(i, max_total), 1_000)
+                .is_none());
+        }
+        // Execution proof: every long cut above was admitted, not refused.
+        assert_eq!(reg.frag_bufs_count(), fit);
+
+        reg.record_fragment(source, &cut(fit, max_total), 1_000);
+        assert_eq!(reg.frag_bufs_count(), fit, "one more long cut is refused");
+
+        // Control: the refusal is the parts budget, not the buffer count — a
+        // short cut still fits in what is left.
+        let left = MAX_FRAG_PARTS_DECLARED - fit * usize::from(max_total);
+        assert!(left >= 2);
+        reg.record_fragment(source, &cut(fit + 1, 2), 1_000);
+        assert_eq!(reg.frag_bufs_count(), fit + 1);
+
+        // After the TTL the stale cuts make room again.
+        reg.record_fragment(source, &cut(fit + 2, max_total), 1_000 + FRAG_BUF_TTL_MS);
+        assert_eq!(reg.frag_bufs_count(), 1);
+    }
+
+    /// A cut longer than 255 parts reassembles, and its parity still repairs
+    /// one lost data part — the path the `u8` index made unreachable.
+    #[test]
+    fn a_cut_past_255_parts_reassembles_with_one_part_lost() {
+        let n_data: u16 = 400;
+        let total = n_data + 1;
+        let chunks: Vec<Vec<u8>> = (0..n_data)
+            .map(|i| vec![(i % 251) as u8, (i / 251) as u8, 0x5A])
+            .collect();
+        let refs: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
+        let parity = parity_of(&refs, 3);
+        let mut reg = GroupRegistry::new();
+        let source = [3u8; ADDRESS_LEN];
+        let lost = 300u16;
+        for i in (0..n_data).filter(|i| *i != lost) {
+            let out = reg.record_fragment(source, &frag(i, total, &chunks[usize::from(i)]), 1_000);
+            assert!(out.is_none(), "part {i} alone does not complete the cut");
+        }
+        let out = reg.record_fragment(source, &frag(n_data, total, &parity), 1_000);
+        assert_eq!(out, Some(chunks.concat()), "parity repaired part {lost}");
+    }
+
     /// Хелпер для тестов паритета: один фрагмент нарезки.
-    fn frag(index: u8, total: u8, chunk: &[u8]) -> min_lxmf::GroupMetaFragRef {
+    fn frag(index: u16, total: u16, chunk: &[u8]) -> min_lxmf::GroupMetaFragRef {
         min_lxmf::GroupMetaFragRef {
             blob_id: [0x5Au8; min_lxmf::GROUP_META_FRAG_ID_LEN],
             index,
@@ -7596,14 +7823,14 @@ mod tests {
                 vec![
                     OutstandingFanout {
                         target_cred: vec![0xC1; 32],
-                        kind: FanoutKind::Welcome(vec![0xE1; 8]),
+                        kind: FanoutKind::Welcome(vec![0xE1; 8].into()),
                         target_epoch: u64::MAX,
                         last_sent_ms: 1,
                         expires_at_ms: 2,
                     },
                     OutstandingFanout {
                         target_cred: vec![0xC2; 32],
-                        kind: FanoutKind::Commit(vec![]),
+                        kind: FanoutKind::Commit(Vec::new().into()),
                         target_epoch: 0,
                         last_sent_ms: i64::MIN,
                         expires_at_ms: i64::MAX,
@@ -7668,7 +7895,7 @@ mod tests {
         let (gid, queue) = &back.outstanding_fanouts[0];
         assert_eq!(gid, &vec![7, 7]);
         assert_eq!(queue.len(), 2);
-        assert!(matches!(&queue[0].kind, FanoutKind::Welcome(b) if b == &vec![0xE1; 8]));
+        assert!(matches!(&queue[0].kind, FanoutKind::Welcome(b) if b[..] == [0xE1; 8]));
         assert!(matches!(&queue[1].kind, FanoutKind::Commit(b) if b.is_empty()));
         assert_eq!(queue[0].target_epoch, u64::MAX);
         assert_eq!(queue[1].last_sent_ms, i64::MIN);
@@ -7694,7 +7921,8 @@ mod tests {
     #[test]
     fn prejoin_blob_drops_retired_role_fanouts() {
         let snap = populated_snapshot();
-        let blob = encode_prejoin_blob(&snap);
+        // Retired rows exist only in snapshots written before v4.
+        let blob = encode_prejoin_blob_as(&snap, PrejoinFormat::V3);
         let cred = [0xC2u8; 32];
         let at = blob
             .windows(cred.len())
@@ -7722,6 +7950,91 @@ mod tests {
         }
     }
 
+    /// A node upgraded from a v3 snapshot keeps its queue: the format
+    /// changed, the sections did not.
+    #[test]
+    fn prejoin_blob_reads_v3() {
+        let snap = populated_snapshot();
+        let v3 = encode_prejoin_blob_as(&snap, PrejoinFormat::V3);
+        assert_eq!(&v3[..PREJOIN_BLOB_MAGIC_V3.len()], PREJOIN_BLOB_MAGIC_V3);
+        let back = decode_prejoin_blob(&v3).expect("decode v3");
+        let (_, queue) = &back.outstanding_fanouts[0];
+        let (_, want) = &snap.outstanding_fanouts[0];
+        assert_eq!(queue.len(), want.len());
+        for (got, want) in queue.iter().zip(want) {
+            assert_eq!(got.kind, want.kind);
+            assert_eq!(got.target_cred, want.target_cred);
+        }
+        assert_eq!(back.unverified_owner_groups, snap.unverified_owner_groups);
+    }
+
+    /// One invite's Commit goes to every existing member. v3 wrote it once
+    /// per row, so the snapshot grew as n × commit(n); v4 writes it once and
+    /// the rows come back sharing one `Arc`.
+    #[test]
+    fn prejoin_blob_writes_a_shared_commit_once() {
+        const TARGETS: usize = 50;
+        const COMMIT_LEN: usize = 4096;
+        let commit: Arc<[u8]> = vec![0xCC; COMMIT_LEN].into();
+        let queue: Vec<OutstandingFanout> = (0..TARGETS)
+            .map(|i| OutstandingFanout {
+                target_cred: vec![i as u8; 32],
+                kind: FanoutKind::Commit(commit.clone()),
+                target_epoch: 3,
+                last_sent_ms: 0,
+                expires_at_ms: 1,
+            })
+            .collect();
+        let snap = PrejoinSnapshot {
+            outstanding_fanouts: vec![(vec![1], queue)],
+            ..PrejoinSnapshot::default()
+        };
+
+        let v4 = encode_prejoin_blob(&snap);
+        let v3 = encode_prejoin_blob_as(&snap, PrejoinFormat::V3);
+        // Control: the old format does carry n copies, so the bound below
+        // is a statement about v4 and not about a small commit.
+        assert!(v3.len() > TARGETS * COMMIT_LEN, "v3: {} bytes", v3.len());
+        assert!(
+            v4.len() < 2 * COMMIT_LEN,
+            "v4 must hold the commit once, got {} bytes for {TARGETS} rows",
+            v4.len()
+        );
+
+        let back = decode_prejoin_blob(&v4).expect("decode v4");
+        let (_, rows) = &back.outstanding_fanouts[0];
+        assert_eq!(rows.len(), TARGETS);
+        let FanoutKind::Commit(first) = &rows[0].kind else {
+            panic!("row 0 must be a Commit");
+        };
+        assert_eq!(first[..], commit[..]);
+        assert!(rows.iter().all(|r| match &r.kind {
+            FanoutKind::Commit(b) => Arc::ptr_eq(b, first),
+            FanoutKind::Welcome(_) => false,
+        }));
+    }
+
+    #[test]
+    fn prejoin_blob_rejects_payload_index_past_the_table() {
+        let snap = populated_snapshot();
+        let mut blob = encode_prejoin_blob(&snap);
+        // The Commit row is the second one and names payload 1 of 2.
+        let cred = [0xC2u8; 32];
+        let at = blob
+            .windows(cred.len())
+            .position(|w| w == cred)
+            .expect("the commit row's target_cred")
+            + cred.len()
+            + 1;
+        assert_eq!(blob[at..at + 4], 1u32.to_be_bytes(), "control: index 1");
+        blob[at..at + 4].copy_from_slice(&2u32.to_be_bytes());
+        let err = match decode_prejoin_blob(&blob) {
+            Err(e) => e,
+            Ok(_) => panic!("an index past the table must be rejected"),
+        };
+        assert!(format!("{err}").contains("payload 2"), "{err}");
+    }
+
     #[test]
     fn empty_prejoin_blob_roundtrips() {
         let back = decode_prejoin_blob(&encode_prejoin_blob(&PrejoinSnapshot::default()))
@@ -7741,14 +8054,19 @@ mod tests {
     fn prejoin_blob_rejects_truncation_at_every_length() {
         // Обрыв на ЛЮБОЙ длине обязан быть ошибкой, а не половиной снимка:
         // частично разобранный снимок молча потерял бы приглашения.
-        let blob = encode_prejoin_blob(&populated_snapshot());
-        for cut in 0..blob.len() {
+        for format in [PrejoinFormat::V3, PrejoinFormat::V4] {
+            let blob = encode_prejoin_blob_as(&populated_snapshot(), format);
+            for cut in 0..blob.len() {
+                assert!(
+                    decode_prejoin_blob(&blob[..cut]).is_err(),
+                    "{format:?}: обрыв на {cut} байтах разобрался как валидный снимок"
+                );
+            }
             assert!(
-                decode_prejoin_blob(&blob[..cut]).is_err(),
-                "обрыв на {cut} байтах разобрался как валидный снимок"
+                decode_prejoin_blob(&blob).is_ok(),
+                "{format:?}: целый — разбирается"
             );
         }
-        assert!(decode_prejoin_blob(&blob).is_ok(), "целый — разбирается");
     }
 
     #[test]
@@ -7768,7 +8086,7 @@ mod tests {
     fn prejoin_blob_rejects_inflated_count() {
         let mut blob = encode_prejoin_blob(&PrejoinSnapshot::default());
         // Первая секция после магии и флага identity — счётчик pending_invites.
-        let at = PREJOIN_BLOB_MAGIC_V3.len() + 1;
+        let at = PREJOIN_BLOB_MAGIC_V4.len() + 1;
         blob[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
         let err = match decode_prejoin_blob(&blob) {
             Err(e) => e,

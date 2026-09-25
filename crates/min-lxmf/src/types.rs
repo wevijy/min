@@ -258,8 +258,8 @@ pub struct GroupAckRef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupMetaFragRef {
     pub blob_id: [u8; GROUP_META_FRAG_ID_LEN],
-    pub index: u8,
-    pub total: u8,
+    pub index: u16,
+    pub total: u16,
     pub chunk: Vec<u8>,
 }
 

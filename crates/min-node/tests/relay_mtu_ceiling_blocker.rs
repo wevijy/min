@@ -187,8 +187,8 @@ fn the_measured_length_decomposes_without_remainder() {
 /// производит — фрагмент нарезки проходит релей с запасом.
 ///
 /// Меряется САМЫЙ ДЛИННЫЙ фрагмент, а не средний: `index`/`total` от 128
-/// стоят в msgpack'е на байт дороже каждый, поэтому нарезка из двух сотен
-/// частей вылезла бы за бюджет только на последних сорока.
+/// стоят в msgpack'е на байт дороже каждый и от 256 — ещё на байт, поэтому
+/// длинная нарезка вылезла бы за бюджет только на своих последних частях.
 ///
 /// Справка об исполнении обязательна: собранный wire разбирается обратно и
 /// обязан оказаться `min:group_meta_frag` с теми же `index`/`total`/длиной
@@ -206,8 +206,8 @@ fn group_meta_fragment_now_fits_the_relay_ceiling() {
         dest,
         1_700_000_000.0,
         &blob_id,
-        254,
-        255,
+        min_lxmf::MAX_GROUP_META_FRAG_PARTS - 2,
+        min_lxmf::MAX_GROUP_META_FRAG_PARTS - 1,
         &vec![0x55u8; chunk_len],
     );
 
@@ -217,7 +217,11 @@ fn group_meta_fragment_now_fits_the_relay_ceiling() {
         .expect("построен обязан быть именно `min:group_meta_frag`");
     assert_eq!(
         (frag.index, frag.total, frag.chunk.len()),
-        (254, 255, chunk_len),
+        (
+            min_lxmf::MAX_GROUP_META_FRAG_PARTS - 2,
+            min_lxmf::MAX_GROUP_META_FRAG_PARTS - 1,
+            chunk_len
+        ),
         "разобрался не тот фрагмент, что строился",
     );
 

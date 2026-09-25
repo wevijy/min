@@ -532,3 +532,51 @@ fn commit_auth_info_removed_others_excludes_self_removed_only() {
         "ушедший сам исключён, удалённый чужой волей остался"
     );
 }
+
+/// `add_member_within`: an Add over the caller's carrier is cleared, not
+/// merged. The epoch and the member list stay, the same KeyPackage then adds
+/// under a cap that fits, and the member who was already in follows it.
+#[test]
+fn add_over_the_carrier_is_refused_before_the_merge() {
+    let alice_id = Identity::new(b"alice").expect("alice");
+    let bob_id = Identity::new(b"bob").expect("bob");
+    let charlie_id = Identity::new(b"charlie").expect("charlie");
+    let bob_kp = bob_id.keypackage().expect("bob kp");
+    let charlie_kp = charlie_id.keypackage().expect("charlie kp");
+
+    let mut alice = Session::create_group(alice_id).expect("alice group");
+    let add_bob = alice.add_member(&bob_kp).expect("invite bob");
+    let mut bob = Session::join_from_welcome(bob_id, &add_bob.welcome).expect("bob joins");
+    let epoch_before = alice.current_epoch();
+    let members_before = alice.other_members_credentials();
+
+    // A one-byte commit cap: no real Commit fits it.
+    match alice.add_member_within(&charlie_kp, usize::MAX, 1) {
+        Err(RatchetError::AddTooLarge {
+            welcome_len,
+            commit_len,
+        }) => assert!(welcome_len > 0 && commit_len > 1, "both lengths named"),
+        Err(other) => panic!("expected AddTooLarge, got {other:?}"),
+        Ok(_) => panic!("a commit over the cap must be refused"),
+    }
+    assert_eq!(
+        alice.current_epoch(),
+        epoch_before,
+        "a refused add leaves the epoch"
+    );
+    assert_eq!(
+        alice.other_members_credentials(),
+        members_before,
+        "and the members"
+    );
+
+    // Control: the pending commit is gone, so the next add is a clean one.
+    let add_charlie = alice
+        .add_member_within(&charlie_kp, usize::MAX, usize::MAX)
+        .expect("the same KeyPackage adds under a cap that fits");
+    assert_eq!(alice.current_epoch(), epoch_before + 1);
+    bob.apply_commit(&add_charlie.commit)
+        .expect("bob follows the add that did merge");
+    let ct = alice.encrypt(b"after").expect("alice encrypts");
+    assert_eq!(bob.decrypt(&ct).expect("bob decrypts"), b"after");
+}

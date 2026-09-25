@@ -712,8 +712,8 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
             fx.bob_dest,
             6.0,
             &blob_id,
-            index as u8,
-            total as u8,
+            index as u16,
+            total as u16,
             chunk,
         );
         let parsed = min_lxmf::parse(&frag_wire).expect("parse fragment");

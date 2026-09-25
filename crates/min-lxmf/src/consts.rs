@@ -266,12 +266,15 @@ pub const MAX_WELCOME_BYTES: u64 = 8192;
 ///
 /// Величина выбрана не круглой ради круглости: вместе с
 /// [`MAX_COMMIT_CARRIED_BYTES`] она обязана уложиться в то, что способен
-/// увезти сегментированный носитель (255 фрагментов минус паритет), потому
-/// что залп добавления несёт Welcome и Commit ОДНИМ сообщением. Держит это
+/// увезти сегментированный носитель ([`MAX_GROUP_META_FRAG_PARTS`] частей
+/// минус паритет), потому что залп добавления несёт Welcome и Commit ОДНИМ
+/// сообщением. `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX` поднял оба cap'а
+/// вместе с потолком частей; группу какого размера они держат, называет
+/// `probe_welcome_cap_group_size` замером, а не этот комментарий. Держит это
 /// утверждение не арифметика в комментарии, а
 /// `min-node/tests/wire_group_meta_budget.rs::carried_caps_fit_the_segmented_carrier`
 /// — он собирает настоящий залп на обоих cap'ах и считает его части.
-pub const MAX_WELCOME_CARRIED_BYTES: u64 = 34816;
+pub const MAX_WELCOME_CARRIED_BYTES: u64 = 128 * 1024;
 
 /// GROUP-FS F6: MLS Commit — `bin` сериализованного `MlsMessageOut`
 /// (`Session::add_member().commit` / `Session::remove_member_by_identity().commit`
@@ -339,7 +342,7 @@ pub const MAX_COMMIT_BYTES: u64 = 8192;
 /// ровно потому, что Commit растёт медленнее Welcome'а (замер
 /// `probe_welcome_cap_group_size`: ≈82 Б на члена против ≈211), и оба
 /// обязаны уместиться в один залп.
-pub const MAX_COMMIT_CARRIED_BYTES: u64 = 14336;
+pub const MAX_COMMIT_CARRIED_BYTES: u64 = 48 * 1024;
 
 /// GROUP-FS F6 S4: Welcome-relay — owner шлёт существующим членам пары
 /// `[target_dest_hash, welcome_bytes]`. Получатель (current-epoch member
@@ -393,6 +396,18 @@ pub const GROUP_META_FRAG_ID_LEN: usize = 8;
 /// режет ощутимо меньше, cap здесь — защита декодера от adversarial-
 /// огромного значения, не бюджет отправителя.
 pub const MAX_GROUP_META_FRAG_CHUNK_BYTES: u64 = 512;
+
+/// `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`: the most parts one
+/// [`MIN_GROUP_META_FRAG_KEY`] cut may declare, parity included.
+///
+/// `index`/`total` are msgpack `uint` on the wire and always were; the old
+/// `u8` in the types capped a cut at 255 parts and, as a side effect, capped
+/// what a stranger could make the reassembler allocate for one cut. This
+/// constant is that bound named, so widening the type to `u16` does not
+/// silently raise it to 65 535. Decode refuses a larger `total`, encode
+/// mirrors it. The aggregate budget across cuts lives in the reassembler
+/// (`group_session.rs`).
+pub const MAX_GROUP_META_FRAG_PARTS: u16 = 1024;
 
 /// Cap длины цитаты при ENCODE (символы, char-safe — не рвём UTF-8).
 /// UX: достаточно для превью; защита от раздувания wire.

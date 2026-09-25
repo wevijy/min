@@ -175,10 +175,10 @@ fn resource_parts_per_class_are_measured() {
 // ---------------------------------------------------------------------------
 
 /// Полный wire ОДНОГО фрагмента нарезки с чанком `chunk_len`.
-/// `index`/`total` — вход, а не константа: в msgpack'е значение `>= 128`
-/// стоит два байта вместо одного, и нарезка из двух сотен частей иначе
-/// вылезла бы за бюджет только на последних сорока фрагментах.
-fn frag_wire_len(chunk_len: usize, index: u8, total: u8) -> usize {
+/// `index`/`total` — вход, а не константа: в msgpack'е значение стоит байт
+/// до 127, два до 255 и три от 256, и длинная нарезка иначе вылезла бы за
+/// бюджет только на своих последних фрагментах.
+fn frag_wire_len(chunk_len: usize, index: u16, total: u16) -> usize {
     let sender = PrivateIdentity::generate();
     let recipient = PrivateIdentity::generate();
     let dest = lxmf_dest(&recipient.public());
@@ -213,17 +213,19 @@ fn group_meta_frag_overhead_is_measured() {
         "накладные фрагмента не зависят от длины чанка внутри класса"
     );
 
-    // Тот же чанк, но `index`/`total` за 127: ровно два байта дороже.
-    let hi = frag_wire_len(200, 254, 255) - 200;
+    // Тот же чанк, но `index`/`total` за 127 и за 255: по байту на каждое
+    // поле за каждый переход класса.
+    let mid = frag_wire_len(200, 254, 255) - 200;
+    let hi = frag_wire_len(200, 1022, 1023) - 200;
     assert_eq!(
-        (lo_big, hi),
-        (265, 267),
-        "накладные фрагмента на проводе: малые / большие index+total",
+        (lo_big, mid, hi),
+        (265, 267, 269),
+        "накладные фрагмента на проводе: малые / u8-большие / u16 index+total",
     );
     // Из них 100 Б — заголовок пакета и конверт, остальное LXMF-обвязка.
     assert_eq!(
         hi - mtu::HEADER_MINSIZE_SINGLE - mtu::SINGLE_ENVELOPE_OVERHEAD,
-        167,
+        169,
         "LXMF-обвязка фрагмента (число, из которого выведен чанк)",
     );
 }
@@ -238,11 +240,12 @@ fn group_meta_frag_overhead_is_measured() {
 #[test]
 fn group_meta_frag_chunk_is_the_exact_boundary() {
     let chunk = min_node::GROUP_META_FRAG_CHUNK_BYTES;
-    assert_eq!(chunk, 208, "чанк нарезки (замер 2026-09-02)");
+    assert_eq!(chunk, 206, "чанк нарезки (замер 2026-09-25, u16-индекс)");
 
     // Худший случай индексации — им и меряем: он же и самый длинный.
-    let at = frag_wire_len(chunk, 254, 255);
-    let over = frag_wire_len(chunk + 1, 254, 255);
+    let last = min_lxmf::MAX_GROUP_META_FRAG_PARTS;
+    let at = frag_wire_len(chunk, last - 2, last - 1);
+    let over = frag_wire_len(chunk + 1, last - 2, last - 1);
     assert_eq!(
         at,
         mtu::ORIGINATOR_WIRE_MAX,
@@ -268,10 +271,10 @@ fn group_meta_frag_chunk_is_the_exact_boundary() {
         (10, 7),
         "частей нарезки: Welcome@6 / Commit@6",
     );
-    // Потолок индекса — `u8`; замеренные классы от него на порядок.
+    // Замеренные классы от потолка частей на два порядка.
     assert!(
-        parts_needed(w6, chunk) < 255,
-        "нарезка обязана укладываться в 255 частей",
+        parts_needed(w6, chunk) < min_node::MAX_GROUP_META_FRAG_PARTS,
+        "нарезка обязана укладываться в потолок частей",
     );
 }
 
@@ -316,7 +319,8 @@ fn carried_caps_fit_the_segmented_carrier() {
         overhead,
         parts_needed(signed.len(), min_node::GROUP_META_FRAG_CHUNK_BYTES) + 1,
     );
-    assert_eq!(overhead, 218, "накладные залпа над Welcome+Commit (замер)");
+    // 220, а не 218: Welcome на потолке длиннее 65 535 Б и стоит в bin32.
+    assert_eq!(overhead, 220, "накладные залпа над Welcome+Commit (замер)");
 
     // Одна часть уходит под паритет — её и добавляем к данным.
     let parts = parts_needed(signed.len(), min_node::GROUP_META_FRAG_CHUNK_BYTES) + 1;
@@ -330,7 +334,7 @@ fn carried_caps_fit_the_segmented_carrier() {
     // до этой строки выглядели одинаково.
     assert_eq!(
         (parts, min_node::MAX_GROUP_META_FRAG_PARTS - parts),
-        (239, 16),
+        (877, 147),
         "частей у залпа на потолках и запас до потолка индекса",
     );
 }

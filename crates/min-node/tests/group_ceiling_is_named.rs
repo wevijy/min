@@ -13,6 +13,16 @@
 //! **Отрицательный контроль встроен в ту же руку**: до потолка обе величины
 //! обязаны стоять на нуле. Без него ненулевая дельта у 35-го добавления
 //! могла бы означать фоновый шум сцены, а не пройденный гейт.
+//!
+//! TASK-142 raised the carried ceiling from 160 to 588 members, and the arm
+//! left the gate: 170 adds took 44.7 s in debug. Hence `#[ignore]` and a run
+//! by name, 96 s in release on 2026-09-25:
+//! `cargo test --release -p min-node --test group_ceiling_is_named -- --ignored`.
+//!
+//! Past TASK-142 the Commit binds first, not the Welcome. The refusal now
+//! comes before the commit merges, so a refused add also leaves the member
+//! count where it was — the arm checks that as well: sent after the merge,
+//! the over-cap Commit left the owner alone on a new epoch.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -79,10 +89,10 @@ fn kp_resp_outcome(sender: &PrivateIdentity, to: [u8; ADDRESS_LEN], kp: &[u8]) -
 
 /// What the n-th add produced: whether the sender was told the invite failed,
 /// and how far the over-cap counter moved on that one add.
-/// Сколько добавлений проводит рука. Больше потолка носимой формы
-/// (`probe_welcome_cap_group_size`: 160 участников), иначе «отказа нет» и
-/// «до отказа не дошли» выглядят одинаково.
-const ADDS_WALKED: usize = 170;
+/// Сколько добавлений проводит рука. Больше потолка носимой формы (588
+/// участников по Commit'у, 621 по Welcome'у, замер 2026-09-25), иначе
+/// «отказа нет» и «до отказа не дошли» выглядят одинаково.
+const ADDS_WALKED: usize = 640;
 
 struct Round {
     members_before: usize,
@@ -91,6 +101,7 @@ struct Round {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
+#[ignore = "walks past the ~620-member ceiling; run by name in --release"]
 async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
     let owner = PrivateIdentity::generate();
     let owner_dest = lxmf_dest(&owner);
@@ -107,6 +118,7 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
         .expect("create_group");
 
     let mut rounds: Vec<Round> = Vec::with_capacity(joiners.len());
+    let mut members = 0usize;
     for (i, m) in joiners.iter().enumerate() {
         let src = lxmf_dest(m);
         if i > 0 {
@@ -143,17 +155,22 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
                 invite_failed = Some(reason);
             }
         }
+        let refused = invite_failed.is_some();
         rounds.push(Round {
-            members_before: i + 1,
+            members_before: members + 1,
             invite_failed,
             refused_delta: metrics.group_meta_refused_over_cap.load(Ordering::Relaxed) - before,
         });
-        // Справка об исполнении: реестр обязан РАСТИ, иначе рука меряет
-        // отказ, до которого сцена так и не дошла.
+        // Справка об исполнении: принятое добавление обязано РАСТИТЬ реестр,
+        // иначе рука меряет отказ, до которого сцена так и не дошла. Отказанное
+        // обязано оставить его как был: отказ случился до merge'а.
+        if !refused {
+            members += 1;
+        }
         assert_eq!(
             owner_reg.other_members_credentials(&gid).len(),
-            i + 1,
-            "добавление {i} не дошло до реестра — сцена не та, что меряется"
+            members,
+            "добавление {i} (отказ: {refused}): реестр не совпал со счётом принятых"
         );
     }
 
@@ -174,9 +191,9 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
     //    пользователю нечего.
     let reason = first_refusal.invite_failed.as_deref().unwrap();
     assert!(
-        reason.contains("welcome too large")
-            && reason.contains(&format!("{}", min_lxmf::MAX_WELCOME_CARRIED_BYTES)),
-        "reason обязан называть cap: {reason}"
+        reason.contains("commit too large")
+            && reason.contains(&format!("{}", min_lxmf::MAX_COMMIT_CARRIED_BYTES)),
+        "reason обязан называть cap, и первым упирается Commit: {reason}"
     );
 
     // 2. Счётчик движется ровно на тех добавлениях, где отказ, и стоит на
@@ -192,10 +209,9 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
 
     // 3. Отрицательный контроль: до потолка ни одного отказа. Сцена реальная
     //    (настоящие MLS-артефакты), поэтому число не назначается, а
-    //    проверяется на порядок — группа обязана держать десятки, а не
-    //    единицы.
+    //    проверяется на порядок — группа обязана держать сотни.
     assert!(
-        first_refusal.members_before >= 150,
+        first_refusal.members_before >= 550,
         "потолок уехал вниз: первый отказ уже на {} членах",
         first_refusal.members_before
     );

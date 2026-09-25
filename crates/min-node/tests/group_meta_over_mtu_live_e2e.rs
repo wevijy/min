@@ -128,8 +128,8 @@ fn fast_announce_config() -> Config {
 fn group_meta_fragments(
     frames: &[Vec<u8>],
     recipient: &PrivateIdentity,
-) -> std::collections::HashMap<[u8; 8], (u8, std::collections::HashSet<u8>)> {
-    let mut out: std::collections::HashMap<[u8; 8], (u8, std::collections::HashSet<u8>)> =
+) -> std::collections::HashMap<[u8; 8], (u16, std::collections::HashSet<u16>)> {
+    let mut out: std::collections::HashMap<[u8; 8], (u16, std::collections::HashSet<u16>)> =
         std::collections::HashMap::new();
     for f in frames {
         let Some(IncomingPacket::Data(d)) = try_parse_packet(f) else {

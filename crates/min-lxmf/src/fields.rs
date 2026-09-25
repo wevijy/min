@@ -293,7 +293,8 @@ pub(crate) fn parse_welcome_relay_slice(bytes: &[u8], cap: u64) -> Option<Welcom
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: `[bin blob_id(8), uint index,
 /// uint total, bin chunk]` → [`GroupMetaFragRef`]. Любой структурный сбой ⇒
-/// `None` (forward-compat). `total==0` либо `index>=total` ⇒ `None`
+/// `None` (forward-compat). `total==0`, `index>=total` либо `total` сверх
+/// [`MAX_GROUP_META_FRAG_PARTS`] ⇒ `None`
 /// (malformed — приёмник не сможет ни собрать нарезку, ни отличить дубликат
 /// от последнего чанка).
 pub(crate) fn parse_group_meta_frag_slice(bytes: &[u8]) -> Option<GroupMetaFragRef> {
@@ -306,9 +307,9 @@ pub(crate) fn parse_group_meta_frag_slice(bytes: &[u8]) -> Option<GroupMetaFragR
         return None;
     }
     let blob_id = read_exact_bin::<GROUP_META_FRAG_ID_LEN>(&mut c)?;
-    let index = u8::try_from(rmp::decode::read_int::<u64, _>(&mut c).ok()?).ok()?;
-    let total = u8::try_from(rmp::decode::read_int::<u64, _>(&mut c).ok()?).ok()?;
-    if total == 0 || index >= total {
+    let index = u16::try_from(rmp::decode::read_int::<u64, _>(&mut c).ok()?).ok()?;
+    let total = u16::try_from(rmp::decode::read_int::<u64, _>(&mut c).ok()?).ok()?;
+    if total == 0 || index >= total || total > MAX_GROUP_META_FRAG_PARTS {
         return None;
     }
     let chunk = read_capped_nonempty(&mut c, MAX_GROUP_META_FRAG_CHUNK_BYTES)?;

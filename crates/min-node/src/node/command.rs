@@ -2121,11 +2121,12 @@ pub(super) async fn handle_command<T: Transport>(
             }
 
             // S3 retry queue: Commit к оставшимся, target_epoch = new_epoch.
+            let commit: std::sync::Arc<[u8]> = outcome.commit_bytes.as_slice().into();
             for cred in &outcome.fanout_targets {
                 state.group_registry.record_outstanding(
                     group_id.clone(),
                     cred.clone(),
-                    crate::group_session::FanoutKind::Commit(outcome.commit_bytes.clone()),
+                    crate::group_session::FanoutKind::Commit(commit.clone()),
                     outcome.new_epoch,
                     now_ms,
                 );
@@ -2746,11 +2747,12 @@ async fn fan_out_group_commit<T: Transport>(
 ) {
     let now_ms = clock.unix_ms_i64();
     let now_f64 = clock.unix_secs_f64();
+    let commit: std::sync::Arc<[u8]> = commit_bytes.into();
     for cred in targets {
         state.group_registry.record_outstanding(
             group_id.to_vec(),
             cred.clone(),
-            crate::group_session::FanoutKind::Commit(commit_bytes.to_vec()),
+            crate::group_session::FanoutKind::Commit(commit.clone()),
             new_epoch,
             now_ms,
         );
@@ -3286,7 +3288,7 @@ mod role_change_fanout_retry_tests {
         // `last_sent_ms` от них же, и синтетический ноль дал бы «повторов нет»
         // по отрицательной дельте, а не по существу.
         let t_after_ms = Clock::real().unix_ms_i64();
-        let mut seen: Vec<(u64, Vec<u8>)> = Vec::new();
+        let mut seen: Vec<(u64, std::sync::Arc<[u8]>)> = Vec::new();
         for tick in 1..=2 {
             let (retries, expired) = s
                 .reg

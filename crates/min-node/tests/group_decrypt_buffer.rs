@@ -207,7 +207,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
     alice_reg.record_outstanding(
         gid.clone(),
         out_c.new_member_credential.clone(),
-        min_node::group_session::FanoutKind::Welcome(out_c.welcome_bytes.clone()),
+        min_node::group_session::FanoutKind::Welcome(out_c.welcome_bytes.as_slice().into()),
         out_c.new_epoch,
         1_000,
     );
@@ -215,7 +215,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         alice_reg.record_outstanding(
             gid.clone(),
             cred.clone(),
-            min_node::group_session::FanoutKind::Commit(out_c.commit_bytes.clone()),
+            min_node::group_session::FanoutKind::Commit(out_c.commit_bytes.as_slice().into()),
             out_c.new_epoch,
             1_000,
         );

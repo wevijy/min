@@ -2800,6 +2800,72 @@ fn group_meta_frag_index_ge_total_dropped_at_decode() {
     assert!(m.group_meta_frag.is_none());
 }
 
+/// `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`: index and total were always
+/// msgpack `uint` on the wire; only the Rust type stopped them at 255. A
+/// fragment past that index must now survive the round trip.
+#[test]
+fn group_meta_frag_index_past_u8_roundtrips() {
+    let alice = PrivateIdentity::generate();
+    let bob_dest = [3u8; DESTINATION_LEN];
+    let blob_id = [7u8; GROUP_META_FRAG_ID_LEN];
+    let total = MAX_GROUP_META_FRAG_PARTS;
+    let wire = build_group_meta_frag(&alice, bob_dest, 1.0, &blob_id, 300, total, b"chunk");
+    let m = parse(&wire).expect("parse");
+    let frag = m
+        .group_meta_frag
+        .expect("a fragment past index 255 is kept");
+    assert_eq!((frag.index, frag.total), (300, total));
+}
+
+/// The part cap is the reassembler's memory bound, so a declared total past
+/// it is refused on decode no matter how it was encoded.
+#[test]
+fn group_meta_frag_total_past_the_part_cap_dropped_at_decode() {
+    let frag_wire = |total: u64| {
+        let mut f = Vec::new();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut f, 1).unwrap();
+        rmp::encode::write_str(&mut f, "min:group_meta_frag").unwrap();
+        rmp::encode::write_array_len(&mut f, 4).unwrap();
+        rmp::encode::write_bin(&mut f, &[1u8; GROUP_META_FRAG_ID_LEN]).unwrap();
+        rmp::encode::write_uint(&mut f, 0).unwrap(); // index
+        rmp::encode::write_uint(&mut f, total).unwrap();
+        rmp::encode::write_bin(&mut f, b"chunk").unwrap();
+        wire_with_fields(b"", &f)
+    };
+    let cap = u64::from(MAX_GROUP_META_FRAG_PARTS);
+    // Control: the cap itself is accepted, so the refusal below is the cap's.
+    let at = parse(&frag_wire(cap)).expect("parse");
+    assert_eq!(
+        at.group_meta_frag.map(|f| f.total),
+        Some(MAX_GROUP_META_FRAG_PARTS)
+    );
+    for over in [cap + 1, u64::from(u16::MAX) + 1] {
+        let m = parse(&frag_wire(over)).expect("parse must not fail");
+        assert!(m.group_meta_frag.is_none(), "total {over} past the cap");
+    }
+}
+
+/// Encode mirrors the decode cap: a builder asked for more parts writes no
+/// fragment key at all.
+#[test]
+fn group_meta_frag_total_past_the_part_cap_dropped_at_encode() {
+    let alice = PrivateIdentity::generate();
+    let bob_dest = [3u8; DESTINATION_LEN];
+    let blob_id = [0u8; GROUP_META_FRAG_ID_LEN];
+    let wire = build_group_meta_frag(
+        &alice,
+        bob_dest,
+        1.0,
+        &blob_id,
+        0,
+        MAX_GROUP_META_FRAG_PARTS + 1,
+        b"chunk",
+    );
+    assert!(parse(&wire).expect("parse").group_meta_frag.is_none());
+}
+
 #[test]
 fn no_group_meta_frag_key_byte_identical_to_pre_fragmentation() {
     // Regression: builders без group_meta_frag остаются byte-id — ключ НЕ

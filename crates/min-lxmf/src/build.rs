@@ -695,8 +695,8 @@ pub fn build_group_meta_frag(
     destination_hash: [u8; DESTINATION_LEN],
     timestamp: f64,
     blob_id: &[u8; GROUP_META_FRAG_ID_LEN],
-    index: u8,
-    total: u8,
+    index: u16,
+    total: u16,
     chunk: &[u8],
 ) -> Vec<u8> {
     let payload = encode_payload(EncodePayloadArgs {
