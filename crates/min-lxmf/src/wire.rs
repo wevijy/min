@@ -158,11 +158,9 @@ fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfE
         nofwd: p.fields.nofwd,
         avatar: p.fields.avatar,
         ss_taken: p.fields.ss_taken,
-        role_change: p.fields.role_change,
         member_block: p.fields.member_block,
         group_meta_frag: p.fields.group_meta_frag,
         roster_invite_blob: p.fields.roster_invite_blob,
-        role_cert: p.fields.role_cert,
         group_ack: p.fields.group_ack,
     })
 }

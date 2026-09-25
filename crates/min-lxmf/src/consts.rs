@@ -303,22 +303,9 @@ pub(crate) const MIN_MLS_LEFT_KEY: &str = "min:mls_left";
 /// случайный пир не может «выкинуть» нас одним ack-only-LXMF.
 pub(crate) const MIN_MLS_KICKED_KEY: &str = "min:mls_kicked";
 
-/// GROUP-ROLES S2 (Min-extension): signed admin-действие смены роли участника.
-/// Носитель Path 2 (signed meta-LXMF, not an MLS commit). Форма —
-/// msgpack `array[bin group_id, bin target_dest_hash(24), uint new_role]`
-/// (зеркало `min:mls_welcome_relay` array-pair). `new_role` едет СЫРЫМ
-/// `u8` (wire-байт `Role::to_u8`: Owner=0/Admin=1/Member=2); этот слой не
-/// знает `Role` (нет dep на min-node) — конверсия + fail-closed на
-/// неизвестный/reserved байт = receive-handler S3 (`node.rs`). Reserved-байт
-/// (3=Moderator/4=Observer) ПРОХОДИТ codec (forward-compat), S3 дропает.
-/// Verified-only: SEC-5 strip в `from_parsed` (S3) — актор = `source_hash`,
-/// подпись неявно проверена. `min:` namespace ⇒ python-LXMF игнорит (red-line
-/// «wire = RNS/LXMF compat» цел).
-pub(crate) const MIN_ROLE_CHANGE_KEY: &str = "min:role_change";
-
 /// GROUP-ROLES S6c (Min-extension): signed admin-action блокировки участника
 /// группы — этим ключом закрыт F10-admin-block-sync. Синхронизирует блок между узлами
-/// поверх той же signed-meta машины, что `min:role_change`. Форма — msgpack
+/// поверх signed-meta машины. Форма — msgpack
 /// `array[bin group_id, bin target_dest_hash(24), bool blocked]` (`true`=block,
 /// `false`=unblock). LWW-ordering = подписанный LXMF-timestamp (как S6a
 /// role-конвергенция) ⇒ wire несёт только состояние, не ts. Authz (актор
@@ -469,21 +456,6 @@ pub(crate) const MIN_ROST_INVITE_KEY: &str = "min:rost_inv";
 /// (`min_store::roster_invite`); rounded up for headroom. min-node guards the
 /// pair with a longest-name invite that must survive build and parse.
 pub const MAX_ROSTER_INVITE_BYTES: u64 = 2560;
-
-/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2 (Min-extension): the group
-/// owner's node delivers an admin's role certificate to that admin. Form —
-/// msgpack `array[bin group_id, bin cert]`, the certificate exactly
-/// [`ROLE_CERT_LEN`] bytes. The certificate is opaque here: min-node verifies
-/// it under the group's owner binding for the receiver's own leaf key, so the
-/// sender is not what authorizes it. Stripped for an unverified sender in
-/// `from_parsed` all the same (SEC-5). `min:` namespace ⇒ python-LXMF ignores
-/// it.
-pub(crate) const MIN_ROLE_CERT_KEY: &str = "min:role_cert";
-
-/// Length of a role certificate carried by `min:role_cert`. The format lives
-/// in `min_ratchet::role_cert`, which min-lxmf does not depend on; min-node
-/// ties the two lengths with a compile-time assert.
-pub const ROLE_CERT_LEN: usize = 106;
 
 /// `GROUP-CONTROL-NO-APPLY-ACK` (Min-extension): a member confirms it
 /// decrypted and applied a Welcome or Commit, unicast straight back to

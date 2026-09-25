@@ -1801,17 +1801,6 @@ async fn dispatch_group_meta_fields<T: Transport>(
         return true;
     }
 
-    // (4d-bis) TASK-139: `min:role_change` and `min:role_cert` are retired —
-    // a role now arrives inside a commit. A message still carrying either is
-    // consumed and dropped rather than shown as chat.
-    if lxmf.role_change.is_some() || lxmf.role_cert.is_some() {
-        tracing::debug!(
-            source = %hex::encode(lxmf.source_hash),
-            "TASK-139: retired role message — drop",
-        );
-        return true;
-    }
-
     // (4d-ter) GROUP-ROLES S6c: incoming min:member_block — verified signed
     // admin-block/unblock участника. Forge/authz-
     // protection mirror role_change: (1) мы member группы; (2) sender path-
@@ -10145,9 +10134,6 @@ pub const GROUP_META_FRAG_CHUNK_BYTES: usize = min_packet::mtu::ORIGINATOR_WIRE_
 // Накладные выше сняты в bin8-режиме msgpack'а (чанк < 256 Б); при чанке
 // от 256 Б они на байт больше, и константа стала бы враньём молча.
 const _: () = assert!(GROUP_META_FRAG_CHUNK_BYTES < 256);
-// M2: min-lxmf carries the role certificate as exactly `ROLE_CERT_LEN` bytes
-// without depending on min-ratchet, where the format lives.
-const _: () = assert!(min_lxmf::ROLE_CERT_LEN == min_ratchet::role_cert::ROLE_CERT_LEN);
 const _: () = assert!(GROUP_META_FRAG_CHUNK_BYTES > 0);
 // Приёмный декодер режет чанк своим cap'ом — отправитель обязан быть под ним.
 const _: () =
@@ -10264,9 +10250,7 @@ fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
         || m.mls_left.is_some()
         || m.mls_kicked.is_some()
         || m.qr_invite_token.is_some()
-        || m.role_change.is_some()
         || m.member_block.is_some()
-        || m.role_cert.is_some()
         || m.group_ack.is_some()
 }
 

@@ -1,9 +1,9 @@
 //! `GROUP-DELEGATED-CERT-DANGLES-AFTER-CO-OWNER-KICK`: group roles as a
 //! GroupContext extension (`plans/group-role-certs-v2.md`, format v2).
 //!
-//! A role certificate lives in its holder's own leaf, so removing the leaf
-//! that issued it leaves every certificate it signed dangling: the members
-//! disagree about who is an admin, and the disagreement is not repairable
+//! Format v1 kept a role certificate in its holder's own leaf, so removing
+//! the leaf that issued it left every certificate it signed dangling: the members
+//! disagreed about who is an admin, and the disagreement was not repairable
 //! without a shared state. Format v2 moves the assignments into one
 //! GroupContext extension (`0xFF50`) that every member holds byte for byte,
 //! and turns the two questions into pure functions of that state:
@@ -62,7 +62,7 @@ pub type Dest = [u8; ADDRESS_LEN];
 
 /// GroupContext extension type carrying the role registry (RFC 9420 §17.3
 /// private-use range). `0xFF4F` is deliberately skipped: it is the "foreign
-/// leaf extension" constant of `role_cert_leaf.rs`, and that test keeps its
+/// leaf extension" constant of `leaf_extensions_v0.rs`, and that test keeps its
 /// meaning only while the value stays unused.
 pub const ROLE_REGISTRY_EXTENSION_TYPE: u16 = 0xFF50;
 

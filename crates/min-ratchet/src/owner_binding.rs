@@ -25,13 +25,6 @@ use crate::{lib_err, RatchetError};
 /// private-use range `0xFF00..=0xFFFF`).
 pub const OWNER_BINDING_EXTENSION_TYPE: u16 = 0xFF4D;
 
-/// LeafNode extension type reserved for owner-signed role certificates (M2).
-///
-/// Advertised in every leaf's capabilities from M1 on: a leaf may carry an
-/// extension only if its own capabilities list the type, so advertising it
-/// now spares M2 a second hard cutover.
-pub const ROLE_CERT_EXTENSION_TYPE: u16 = 0xFF4E;
-
 /// The only binding version this build reads or writes.
 pub const OWNER_BINDING_VERSION: u8 = 1;
 
@@ -97,7 +90,7 @@ impl OwnerBinding {
     /// only be rewritten later if the required capabilities name it now, and
     /// [`leaf_capabilities`] has to advertise the same types.
     ///
-    /// `0xFF4E` is deliberately **not** required: C4 takes it out of the
+    /// `0xFF4E` is deliberately **not** required: C4 took it out of the
     /// leaves, and a required capability cannot be dropped without one more
     /// cutover commit.
     pub(crate) fn group_context_extensions(
@@ -145,16 +138,13 @@ pub(crate) fn require_credential_is_signature_key(
     }
 }
 
-/// Capabilities of every leaf this build creates: all three extension types,
-/// so a KeyPackage can join an owned group (valn0502, valn1415), carry a role
-/// certificate, and satisfy the required capabilities the registry needs.
-///
-/// `0xFF4E` stays until C4, because the node still places certificates.
+/// Capabilities of every leaf this build creates: both GroupContext extension
+/// types, so a KeyPackage can join an owned group (valn0502, valn1415) and
+/// satisfy the required capabilities the registry needs.
 pub(crate) fn leaf_capabilities() -> Capabilities {
     Capabilities::builder()
         .extensions(vec![
             ExtensionType::Unknown(OWNER_BINDING_EXTENSION_TYPE),
-            ExtensionType::Unknown(ROLE_CERT_EXTENSION_TYPE),
             ExtensionType::Unknown(ROLE_REGISTRY_EXTENSION_TYPE),
         ])
         .build()

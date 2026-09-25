@@ -11,7 +11,7 @@
 
 #![allow(dead_code)]
 
-use min_ratchet::owner_binding::{OWNER_BINDING_EXTENSION_TYPE, ROLE_CERT_EXTENSION_TYPE};
+use min_ratchet::owner_binding::OWNER_BINDING_EXTENSION_TYPE;
 use min_ratchet::role_registry::{Registry, ROLE_REGISTRY_EXTENSION_TYPE};
 use min_ratchet::BASELINE_CIPHERSUITE;
 use openmls::prelude::{
@@ -32,11 +32,8 @@ use tls_codec::{Deserialize as _, Serialize as _};
 /// Every extension type a leaf of an owned group advertises from C2 on. The
 /// registry type is not optional: the GroupContext requires it, so a leaf
 /// without it cannot join (valn0502, valn1415).
-pub const M1_EXTENSION_TYPES: [u16; 3] = [
-    OWNER_BINDING_EXTENSION_TYPE,
-    ROLE_CERT_EXTENSION_TYPE,
-    ROLE_REGISTRY_EXTENSION_TYPE,
-];
+pub const M1_EXTENSION_TYPES: [u16; 2] =
+    [OWNER_BINDING_EXTENSION_TYPE, ROLE_REGISTRY_EXTENSION_TYPE];
 
 /// A group participant driven through raw `openmls`.
 pub struct RawMember {
@@ -570,11 +567,6 @@ pub fn binding_extensions(payload: Vec<u8>) -> Vec<Extension> {
         )),
         Extension::Unknown(OWNER_BINDING_EXTENSION_TYPE, UnknownExtension(payload)),
     ]
-}
-
-/// A role-certificate leaf extension with an arbitrary payload.
-pub fn role_cert_extension(payload: Vec<u8>) -> Extension {
-    Extension::Unknown(ROLE_CERT_EXTENSION_TYPE, UnknownExtension(payload))
 }
 
 fn capabilities(extension_types: &[u16]) -> Capabilities {

@@ -2,7 +2,7 @@
 //! group every leaf's credential content must equal its own signature key.
 //!
 //! The node matches members by credential bytes (`CommitAuthInfo::removed`,
-//! the Remove gate) while the binding and future role certificates name
+//! the Remove gate) while the binding and the role registry name
 //! signature keys. A leaf whose credential carries someone else's key would
 //! read as that someone to the gate. `openmls` has no Authentication Service
 //! of its own, so the check is ours: at join (the Welcome signer's leaf), in

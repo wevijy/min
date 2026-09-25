@@ -3,7 +3,8 @@ package org.min.android
 /**
  * GROUP-ROLES S7: чистая UI-сторона матрицы прав.
  * Решает ТОЛЬКО какие affordances показать — авторитетная проверка
- * остаётся в Rust `roles::can` + `apply_role_change` (fail-closed). Поэтому
+ * остаётся в Rust: роль читается из состояния группы (реестр ролей MLS), и
+ * узел проверяет действие по нему (fail-closed). Поэтому
  * лёгкая over-permissiveness здесь безопасна: запрещённое действие Rust
  * молча отклонит (no event), UI просто не должен предлагать заведомо
  * бессмысленное.
@@ -47,18 +48,13 @@ object GroupPerms {
 
     /**
      * Вправе ли [self] приглашать в группу с данной [open]-политикой.
-     * Owner — всегда; Admin — только если [hasCertificate]:
-     * `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2 авторизует Add/Welcome
-     * owner-подписанным сертификатом в MLS-листе admin'а, а не локальной
-     * записью роли — admin, повышенный, но ещё без своего сертификата
-     * (например ждущий owner-подтверждения по U2), сегодня получил бы
-     * отказ Rust'а (`InviteCertMissing`) молча, если бы кнопка была
-     * показана. Member — только в open-группе (closed ⇒ ✗), сертификат
-     * членам не нужен.
+     * Owner и Admin — всегда: роль берётся из реестра в состоянии группы,
+     * одинакового у всех участников. Member — только в open-группе
+     * (closed ⇒ ✗).
      */
-    fun canInvite(self: GroupRole, open: Boolean, hasCertificate: Boolean): Boolean = when (self) {
+    fun canInvite(self: GroupRole, open: Boolean): Boolean = when (self) {
         GroupRole.Owner -> true
-        GroupRole.Admin -> hasCertificate
+        GroupRole.Admin -> true
         GroupRole.Member -> open
     }
 }

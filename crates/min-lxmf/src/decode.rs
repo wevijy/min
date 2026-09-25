@@ -68,7 +68,6 @@ pub(crate) struct MinFields {
     pub(crate) nofwd: Option<bool>,
     pub(crate) avatar: Option<Vec<u8>>,
     pub(crate) ss_taken: bool,
-    pub(crate) role_change: Option<RoleChangeRef>,
     pub(crate) member_block: Option<MemberBlockRef>,
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: один фрагмент нарезки
     /// (`min:group_meta_frag`).
@@ -76,9 +75,6 @@ pub(crate) struct MinFields {
     /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: invite blob pushed by a roster
     /// owner (`min:rost_inv`).
     pub(crate) roster_invite_blob: Option<Vec<u8>>,
-    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: an admin's role certificate
-    /// delivered by the group owner's node (`min:role_cert`).
-    pub(crate) role_cert: Option<RoleCertRef>,
     /// `GROUP-CONTROL-NO-APPLY-ACK`: a member's confirmation that it applied
     /// a Welcome/Commit at some epoch (`min:group_ack`).
     pub(crate) group_ack: Option<GroupAckRef>,
@@ -352,16 +348,12 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
         } else if key == MIN_SS_TAKEN_KEY.as_bytes() {
             // SCRSEC-2 уведомление: ожидаем bool true (mirror min:typing).
             out.ss_taken = parse_bool_slice(val).unwrap_or(false);
-        } else if key == MIN_ROLE_CHANGE_KEY.as_bytes() {
-            out.role_change = parse_role_change_slice(val);
         } else if key == MIN_MEMBER_BLOCK_KEY.as_bytes() {
             out.member_block = parse_member_block_slice(val);
         } else if key == MIN_GROUP_META_FRAG_KEY.as_bytes() {
             out.group_meta_frag = parse_group_meta_frag_slice(val);
         } else if key == MIN_ROST_INVITE_KEY.as_bytes() {
             out.roster_invite_blob = parse_roster_invite_slice(val);
-        } else if key == MIN_ROLE_CERT_KEY.as_bytes() {
-            out.role_cert = parse_role_cert_slice(val);
         } else if key == MIN_GROUP_ACK_KEY.as_bytes() {
             out.group_ack = parse_group_ack_slice(val);
         }

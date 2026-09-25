@@ -54,8 +54,6 @@ pub(crate) struct EncodePayloadArgs<'a> {
     /// MSGR-PROFILE: микро-аватар (WebP, ≤ [`MAX_AVATAR_BYTES`]).
     pub(crate) avatar: Option<&'a [u8]>,
     pub(crate) ss_taken: bool,
-    /// GROUP-ROLES S2: `(group_id, target_dest_hash, new_role u8)`.
-    pub(crate) role_change: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], u8)>,
     /// GROUP-ROLES S6c: `(group_id, target_dest_hash, blocked)`.
     pub(crate) member_block: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], bool)>,
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: `(blob_id, index, total,
@@ -70,9 +68,6 @@ pub(crate) struct EncodePayloadArgs<'a> {
     /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: invite blob (`MRI1`) a roster
     /// owner pushes to a known contact instead of a QR code or share link.
     pub(crate) roster_invite_blob: Option<&'a [u8]>,
-    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: `(group_id, cert)` — an
-    /// admin's role certificate the group owner's node delivers to that admin.
-    pub(crate) role_cert: Option<(&'a [u8], &'a [u8])>,
     /// `GROUP-CONTROL-NO-APPLY-ACK`: `(group_id, epoch)` — a member's
     /// confirmation that it applied a Welcome/Commit.
     pub(crate) group_ack: Option<(&'a [u8], u64)>,
@@ -81,8 +76,8 @@ pub(crate) struct EncodePayloadArgs<'a> {
 /// Значение мета-ключа `fields[0xFD]` в стадированном виде.
 ///
 /// Инвентарь форм снят с прежней секции записи и покрывает её без остатка:
-/// скаляры плюс четыре массивных ключа (`mls_app_msg` — пара;
-/// `mls_welcome_relay`, `role_change`, `member_block` — тройки).
+/// скаляры плюс массивные ключи (`mls_app_msg` — пара;
+/// `mls_welcome_relay`, `member_block` — тройки).
 pub(crate) enum MetaVal<'a> {
     Uint(u64),
     F64(f64),
@@ -146,12 +141,10 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         nofwd,
         avatar,
         ss_taken,
-        role_change,
         member_block,
         delivery_ack,
         group_meta_frag,
         roster_invite_blob,
-        role_cert,
         group_ack,
         pad_len,
     } = args;
@@ -247,17 +240,13 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // GROUP-FS F10 S4: qr_invite_token — фикс 32 байта. Любая другая длина ⇒
     // молча НЕ выписываем (sender-баг = wire-degradation; не сильный crash).
     let qr_tok: Option<&[u8]> = qr_invite_token.filter(|t| t.len() == QR_INVITE_TOKEN_LEN);
-    // GROUP-ROLES S2: role_change — group_id непустой ≤ MAX_GROUP_ID_BYTES
-    // (target длина гарантирована типом; new_role — любой u8, семантику
-    // проверяет S3). Невалид ⇒ молча НЕ выписываем (forward-compat).
-    let role_chg: Option<(&[u8], &[u8; DESTINATION_LEN], u8)> =
-        role_change.filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
-    // GROUP-ROLES S6c: member_block — те же cap'ы, что role_change (group_id
-    // непустой ≤ MAX_GROUP_ID_BYTES; target гарантирован типом; blocked — bool).
+    // GROUP-ROLES S6c: member_block — group_id непустой ≤ MAX_GROUP_ID_BYTES
+    // (target гарантирован типом; blocked — bool). Невалид ⇒ молча НЕ
+    // выписываем (forward-compat).
     let mb_chg: Option<(&[u8], &[u8; DESTINATION_LEN], bool)> =
         member_block.filter(|(g, _, _)| !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES);
     // MSGR-PROFILE: единственное из мета-полей, чей предикат был написан
-    // дважды — в счётчике и в блоке записи. Свёрнут в локаль, как остальные 28.
+    // дважды — в счётчике и в блоке записи. Свёрнут в локаль, как остальные.
     let av: Option<&[u8]> = avatar.filter(|a| a.len() <= MAX_AVATAR_BYTES);
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: cap чанка при encode'е
     // (mirror cap при decode'е) + структурная валидность (index<total,
@@ -273,11 +262,6 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // mirroring the cap on decode.
     let rost_invite: Option<&[u8]> =
         roster_invite_blob.filter(|b| !b.is_empty() && (b.len() as u64) <= MAX_ROSTER_INVITE_BYTES);
-    // M2 role certificate: group id non-empty and capped, certificate exactly
-    // ROLE_CERT_LEN, mirroring decode.
-    let role_cert: Option<(&[u8], &[u8])> = role_cert.filter(|(g, c)| {
-        !g.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES && c.len() == ROLE_CERT_LEN
-    });
     // GROUP-CONTROL-NO-APPLY-ACK: group id non-empty and capped, mirroring
     // decode. `epoch` is any `u64` — no structural constraint to mirror.
     let group_ack: Option<(&[u8], u64)> =
@@ -373,16 +357,6 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     if ss_taken {
         meta.push((MIN_SS_TAKEN_KEY, MetaVal::Bool(true)));
     }
-    if let Some((g, target, role)) = role_chg {
-        meta.push((
-            MIN_ROLE_CHANGE_KEY,
-            MetaVal::Arr(vec![
-                MetaVal::Bin(g),
-                MetaVal::Bin(target),
-                MetaVal::Uint(u64::from(role)),
-            ]),
-        ));
-    }
     if let Some((g, target, blocked)) = mb_chg {
         meta.push((
             MIN_MEMBER_BLOCK_KEY,
@@ -415,12 +389,6 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(b) = rost_invite {
         meta.push((MIN_ROST_INVITE_KEY, MetaVal::Bin(b)));
-    }
-    if let Some((group_id, cert)) = role_cert {
-        meta.push((
-            MIN_ROLE_CERT_KEY,
-            MetaVal::Arr(vec![MetaVal::Bin(group_id), MetaVal::Bin(cert)]),
-        ));
     }
     if let Some((group_id, epoch)) = group_ack {
         meta.push((

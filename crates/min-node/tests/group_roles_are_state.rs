@@ -47,8 +47,6 @@
 //!   bypassed is refused by members too. Red without the R10 resign branch.
 //! - R5: along random histories every member reads one epoch, one registry
 //!   and one `F`, and every entry holds under `F` (I1).
-//! - T7 (in `node/tests.rs`): a `min:role_change` from an old build changes
-//!   nothing.
 //!
 //! Run: `cargo test -p min-node --test group_roles_are_state`.
 

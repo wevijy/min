@@ -16,15 +16,14 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{extensions_with_registry, role_cert_extension, RawMember, M1_EXTENSION_TYPES};
+use common::{extensions_with_registry, RawMember, M1_EXTENSION_TYPES};
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
-use min_ratchet::owner_binding::{
-    OwnerBinding, OWNER_BINDING_EXTENSION_TYPE, ROLE_CERT_EXTENSION_TYPE,
-};
-use min_ratchet::role_cert::CertRole;
+use min_ratchet::owner_binding::{OwnerBinding, OWNER_BINDING_EXTENSION_TYPE};
 use min_ratchet::role_registry::{CommitFacts, Denial, EffectiveRole, Entry, Registry, SigningKey};
 use min_ratchet::{CommitAuthInfo, Identity, RatchetError, Session};
-use openmls::prelude::{Extension, ExtensionType, RequiredCapabilitiesExtension};
+use openmls::prelude::{
+    CredentialType, Extension, ExtensionType, RequiredCapabilitiesExtension, UnknownExtension,
+};
 
 const ALICE_DEST: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
 const BOB_DEST: [u8; ADDRESS_LEN] = [0xB0; ADDRESS_LEN];
@@ -331,16 +330,21 @@ fn a_leaf_blob_and_an_unissued_entry_give_no_role() {
     let (mut owner, mut joined) = owned_group(&alice, &[&bob]);
     let mut bob_session = joined.remove(0);
 
-    // Rob is a modified client: he puts a certificate blob in his own leaf.
+    // Rob is a modified client: he puts a blob of the retired role
+    // certificate type in his own leaf.
     let mut rob = RawMember::honest();
     let add_rob = owner
         .add_member(&rob.keypackage(&M1_EXTENSION_TYPES))
         .expect("add rob");
     all_apply(&mut [&mut bob_session], &add_rob.commit);
     rob.join(&add_rob.welcome);
+    const RETIRED_ROLE_CERT_TYPE: u16 = 0xFF4E;
     let blob = rob.self_update_with_leaf_extensions(
-        &M1_EXTENSION_TYPES,
-        vec![role_cert_extension(vec![0xFF; 97])],
+        &[OWNER_BINDING_EXTENSION_TYPE, 0xFF50, RETIRED_ROLE_CERT_TYPE],
+        vec![Extension::Unknown(
+            RETIRED_ROLE_CERT_TYPE,
+            UnknownExtension(vec![0xFF; 97]),
+        )],
     );
     let mut refused = 0;
     for member in [&mut owner, &mut bob_session] {
@@ -450,54 +454,6 @@ fn an_update_path_leaf_with_an_unknown_extension_is_refused() {
         owner.current_epoch(),
         before + 1,
         "control: the epoch moved"
-    );
-}
-
-/// V0 "as today": the v1 certificate the node still places keeps working.
-///
-/// This is the only leaf extension a commit may carry until C4, and it is the
-/// only one that reaches the registry rules at all — every other type is
-/// refused earlier, by the certificate check `require_commit_leaves_valid`
-/// runs. So `new_leaf_extensions` must come out EMPTY here, and the commit
-/// must land: a build that emptied the transitional allow list early would
-/// break the path the node is still on.
-#[test]
-fn a_leaf_carrying_the_v1_certificate_still_lands() {
-    let alice = PrivateIdentity::generate();
-    let bob = PrivateIdentity::generate();
-    let carol = PrivateIdentity::generate();
-    let (mut owner, mut joined) = owned_group(&alice, &[&bob, &carol]);
-    let mut bob_session = joined.remove(0);
-    let mut carol_session = joined.remove(0);
-
-    let cert = owner
-        .sign_role_cert(&key_of(&bob), BOB_DEST, CertRole::Admin, 10.0)
-        .expect("the owner signs Bob's certificate");
-    let dave = identity(&PrivateIdentity::generate());
-    let add = bob_session
-        .add_member_with_role_cert(&dave.keypackage().expect("kp"), &cert)
-        .expect("bob adds with his certificate in his leaf");
-
-    let mut seen: Option<CommitFacts> = None;
-    let before = owner.current_epoch();
-    owner
-        .apply_commit_gated(&add.commit, open(&mut seen))
-        .expect("a leaf carrying the v1 certificate lands");
-    assert_eq!(owner.current_epoch(), before + 1, "the epoch moved");
-    let facts = seen.expect("the gate saw the commit");
-    assert!(
-        facts.new_leaf_extensions.is_empty(),
-        "0xFF4E is the one type C2 tolerates, so V0 must see nothing: {:?}",
-        facts.new_leaf_extensions
-    );
-    carol_session
-        .apply_commit_gated(&add.commit, |_| true)
-        .expect("carol applies it too");
-    let (_, provenance) = Session::join_owned_group(dave, &add.welcome).expect("dave joins");
-    assert_eq!(
-        provenance.leaf_certs.len(),
-        1,
-        "control: the certificate really is in the tree, so the scan had something to find"
     );
 }
 
@@ -880,11 +836,10 @@ fn a_gce_commit_touching_anything_but_the_registry_is_refused() {
     widened[0] = Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
         &[
             ExtensionType::Unknown(OWNER_BINDING_EXTENSION_TYPE),
-            ExtensionType::Unknown(ROLE_CERT_EXTENSION_TYPE),
             ExtensionType::Unknown(0xFF50),
         ],
         &[],
-        &[],
+        &[CredentialType::Basic],
     ));
     let widened = mallory.commit(&[], &[], Some(widened));
     assert_eq!(
@@ -953,9 +908,7 @@ fn a_keypackage_without_the_registry_capability_is_refused_at_the_adder() {
     let (mut owner, _) = owned_group(&alice, &[]);
     let stranger = RawMember::honest();
 
-    let outcome = owner.add_member(
-        &stranger.keypackage(&[OWNER_BINDING_EXTENSION_TYPE, ROLE_CERT_EXTENSION_TYPE]),
-    );
+    let outcome = owner.add_member(&stranger.keypackage(&[OWNER_BINDING_EXTENSION_TYPE]));
     let refusal = outcome.err().map(|e| e.to_string());
     assert!(
         refusal.is_some(),

@@ -56,7 +56,11 @@ const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 /// leaf advertises a third extension type. Measured on this scene — Welcome
 /// 1192 → 1214 B (+22 = 16 B fixed plus 2 B per leaf, n = 3) and Commit
 /// 869 → 873 B (+4) — which is the design's own table to the byte.
-const OWNER_BURST_WIRE_B: usize = 2405;
+///
+/// C4 took the role-certificate type `0xFF4E` out of the leaf capabilities,
+/// 2 B per leaf: Welcome 1214 → 1208 B (n = 3) and Commit 873 → 869 B (the
+/// two leaves it carries), 10 B in all.
+const OWNER_BURST_WIRE_B: usize = 2395;
 
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,

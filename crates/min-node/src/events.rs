@@ -1386,14 +1386,6 @@ pub struct LxmfOutcome {
     /// node.rs эмитит `ScreenshotTaken`, НЕ inbox_insert. SEC-5 strip:
     /// unverified ⇒ `false` (нельзя форжем приписать пиру скриншот).
     pub ss_taken: bool,
-    /// GROUP-ROLES S3: `Some(RoleChangeRef)` ⇒ verified signed `min:role_change`
-    /// (admin-действие смены роли). node.rs (`handle_incoming_group_meta`)
-    /// проверяет `can(actor, PromoteDemote, target)` + иерархию против локальной
-    /// `RoleTable` и при успехе apply+persist+emit `GroupRoleChanged`, иначе
-    /// fail-closed drop. SEC-5 strip: unverified ⇒ `None` (подпись актора —
-    /// предпосылка авторизации; нельзя форжем повысить себя). `new_role` —
-    /// сырой wire-байт; `Role::from_u8` + reserved-fail-closed = S3-handler.
-    pub role_change: Option<min_lxmf::RoleChangeRef>,
     /// GROUP-ROLES S6c: `Some(MemberBlockRef)` ⇒ verified signed
     /// `min:member_block` (admin-block/unblock, синк между узлами).
     /// node.rs проверяет `can(actor, Kick, target)`+иерархию против локальной
@@ -1420,12 +1412,6 @@ pub struct LxmfOutcome {
     /// can silently plant a roster on us. SEC-5 strip: unverified ⇒ `None`
     /// (mirror `min:qr_invite`).
     pub roster_invite_blob: Option<Vec<u8>>,
-    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: `Some` ⇒ the group owner's
-    /// node delivered an admin's role certificate (`min:role_cert`). The
-    /// certificate authenticates itself: the receive handler stores it only if
-    /// it verifies under the group's owner binding for our own leaf key.
-    /// SEC-5 strip: unverified ⇒ `None` all the same.
-    pub role_cert: Option<min_lxmf::RoleCertRef>,
     /// `GROUP-CONTROL-NO-APPLY-ACK`: `Some` ⇒ a member confirms it applied
     /// a Welcome/Commit at some epoch (`min:group_ack`), unicast to
     /// whoever delivered it. The receive handler resolves the acker's MLS
@@ -1506,11 +1492,9 @@ impl LxmfOutcome {
                 nofwd: lxmf.nofwd,
                 avatar: lxmf.avatar,
                 ss_taken: lxmf.ss_taken,
-                role_change: lxmf.role_change,
                 member_block: lxmf.member_block,
                 group_meta_frag: lxmf.group_meta_frag,
                 roster_invite_blob: lxmf.roster_invite_blob,
-                role_cert: lxmf.role_cert,
                 group_ack: lxmf.group_ack,
                 resource_rhash_hex: None,
                 via_relay: false,
@@ -1552,11 +1536,9 @@ impl LxmfOutcome {
                 nofwd: None,
                 avatar: None,
                 ss_taken: false,
-                role_change: None,
                 member_block: None,
                 group_meta_frag: None,
                 roster_invite_blob: None,
-                role_cert: None,
                 group_ack: None,
                 resource_rhash_hex: None,
                 via_relay: false,

@@ -33,7 +33,6 @@ use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use min_identity::PrivateIdentity;
-use min_ratchet::role_cert::ROLE_CERT_LEN;
 use min_ratchet::role_registry::{EffectiveRole, Entry, EntryRole, Registry, SigningKey};
 use min_ratchet::{Identity, RatchetError, Session, WelcomeArtifacts};
 
@@ -1021,10 +1020,14 @@ const ENTRY_BLOB_MAGIC_V5: &[u8] = b"min-ge-v5\0";
 /// (`b""`) валиден во всех версиях.
 const ENTRY_BLOB_MAGIC_V6: &[u8] = b"min-ge-v6\0";
 
+/// Length of the role certificate a V7 blob may carry. The format left with
+/// C4; the persisted layout still has to be read past it.
+const V7_ROLE_CERT_LEN: usize = 106;
+
 /// M2: V7 appends the certificate state after the role table.
 ///
 /// V7 layout: the V6 layout up to the role entries, then `own_present(u8) |
-/// [own certificate (ROLE_CERT_LEN) if own_present==1] | n_pending(u32) |
+/// [own certificate (V7_ROLE_CERT_LEN) if own_present==1] | n_pending(u32) |
 /// pending_entries([u8; ADDRESS_LEN])* | session_len(u32) | session_blob`.
 /// Read by skipping the certificate state: TASK-139 has nothing left to put
 /// it in.
@@ -1075,7 +1078,7 @@ fn skip_cert_state(blob: &[u8], mut p: usize) -> Result<usize, GroupRegistryErro
     p += 1;
     match own_present {
         0 => {}
-        1 => p += ROLE_CERT_LEN,
+        1 => p += V7_ROLE_CERT_LEN,
         other => {
             return Err(GroupRegistryError::Registry(format!(
                 "decode_entry_blob v7: bad own_present flag {other}"
@@ -4065,15 +4068,16 @@ impl GroupRegistry {
             // раньше гейта, не только позже. Под откатом те же байты ложатся,
             // без отката не ложатся никогда.
             //
-            // Счёт рассмотренного: у `RatchetError` 14 вариантов, 11 из них
-            // достижимы из `apply_commit_gated`, и 9 — на `process_message`
-            // или позже (`Library`, `MissingOwnerBinding`,
-            // `MalformedOwnerBinding`, `CredentialNotSignatureKey`,
-            // `MalformedRoleCert`, `InvalidRoleCert`,
-            // `ForbiddenLeafExtension`, `UnsupportedContent`,
-            // `Unauthorized`). Откатывался ровно один. Два оставшихся
-            // (`Codec`, `UnexpectedBody`) поднимаются до `process_message`,
-            // и для них откат — no-op, а не лишнее действие.
+            // Счёт рассмотренного — все варианты `RatchetError` (пересчёт
+            // 2026-09-25). На `process_message` или позже из
+            // `apply_commit_gated` поднимаются `Library`,
+            // `MissingOwnerBinding`, `MalformedOwnerBinding`,
+            // `CredentialNotSignatureKey`, `ForbiddenLeafExtension`,
+            // `RegistryDenied`, `UnsupportedContent` и `Unauthorized`.
+            // Откатывался ровно один. `Codec` и `UnexpectedBody` поднимаются
+            // до `process_message`, и для них откат — no-op, а не лишнее
+            // действие; `DegenerateX` и `OfflineEnvelope` отсюда не
+            // достижимы.
             //
             // Не удался откат ⇒ повторить байты нечем, честнее забыть.
             let rolled_back = match Session::from_snapshot(&pre_gate) {
@@ -6153,7 +6157,7 @@ mod tests {
         v7.push(Role::Admin.to_u8());
         v7.extend_from_slice(&1_700_000_000.5f64.to_bits().to_le_bytes());
         v7.push(1); // own certificate present
-        v7.extend_from_slice(&[0x5A; ROLE_CERT_LEN]);
+        v7.extend_from_slice(&[0x5A; V7_ROLE_CERT_LEN]);
         v7.extend_from_slice(&2u32.to_be_bytes()); // n_pending=2
         v7.extend_from_slice(&[0x31; ADDRESS_LEN]);
         v7.extend_from_slice(&[0x32; ADDRESS_LEN]);
@@ -6991,7 +6995,6 @@ mod tests {
             self_removed: Vec::new(),
             committer_signature_key: vec![1; 32],
             touches_gce,
-            committer_cert: None,
             sender_is_member: true,
             proposals_on_allow_list: true,
             facts: None,
@@ -7035,7 +7038,6 @@ mod tests {
                 self_removed: Vec::new(),
                 committer_signature_key: vec![1; 32],
                 touches_gce: false,
-                committer_cert: None,
                 sender_is_member,
                 proposals_on_allow_list,
                 facts: None,
@@ -7089,7 +7091,6 @@ mod tests {
                 self_removed: Vec::new(),
                 committer_signature_key: vec![1; 32],
                 touches_gce: false,
-                committer_cert: None,
                 sender_is_member: true,
                 proposals_on_allow_list: true,
                 facts: None,

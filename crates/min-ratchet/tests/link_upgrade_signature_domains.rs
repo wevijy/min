@@ -185,20 +185,6 @@ const SITES: &[Site] = &[
     ),
     site(
         "min-ratchet/src/lib.rs",
-        Sign,
-        "sign_role_cert",
-        Some(12),
-        "role certificate (owner)",
-    ),
-    site(
-        "min-ratchet/src/lib.rs",
-        Sign,
-        "sign_delegated_role_cert",
-        Some(12),
-        "role certificate (delegated)",
-    ),
-    site(
-        "min-ratchet/src/lib.rs",
         SignKeyBytes,
         "from_min_identity",
         Some(13),
@@ -315,6 +301,9 @@ const SITES: &[Site] = &[
 
 /// Ed25519 formats of the identity key after the upgrade (§3.3).
 const IDENTITY_ED25519_FORMATS: u8 = 16;
+/// Formats of the table no production call signs any more. 12, role
+/// certificates, left with C4 (TASK-140); its label is not to be reused.
+const RETIRED_ED25519_FORMATS: [u8; 1] = [12];
 /// ML-DSA sites of the identity key after the upgrade (§3.3).
 const IDENTITY_MLDSA_SITES: usize = 4;
 
@@ -751,7 +740,10 @@ fn u15_the_table_counts_16_ed25519_formats_and_4_mldsa_sites() {
         .collect();
     ed25519.sort_unstable();
     ed25519.dedup();
-    assert_eq!(ed25519, (1..=IDENTITY_ED25519_FORMATS).collect::<Vec<_>>());
+    let live: Vec<u8> = (1..=IDENTITY_ED25519_FORMATS)
+        .filter(|format| !RETIRED_ED25519_FORMATS.contains(format))
+        .collect();
+    assert_eq!(ed25519, live);
 
     let mldsa: Vec<u8> = SITES
         .iter()

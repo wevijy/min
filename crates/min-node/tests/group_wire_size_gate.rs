@@ -45,6 +45,7 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::group_session::GroupRegistry;
+use min_node::roles::Role;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
 use min_transport::{connect_persistent, serve};
@@ -395,9 +396,12 @@ fn short_group_text_is_422_bytes_on_the_wire() {
 /// для v2 при n = 6 (1915 и 1155). Прирост против базы — +28 Б Welcome
 /// (16 Б постоянно плюс 2 Б на лист) и +4 Б Commit; тот же прирост на n = 3
 /// меряет пин `OWNER_BURST_WIRE_B` в `welcome_owner_binding.rs` (+26 Б на
-/// проводе). `0xFF4E` остаётся до C4, и байт на лист он не добавляет.
-const WELCOME_6_B: usize = 1915;
-const COMMIT_6_B: usize = 1155;
+/// проводе).
+///
+/// C4 убрал `0xFF4E` из capabilities листа. Замер 2026-09-25: **1903 / 1151
+/// Б** — минус 2 Б на лист: 6 листов в Welcome, 2 в Commit.
+const WELCOME_6_B: usize = 1903;
+const COMMIT_6_B: usize = 1151;
 
 /// Инструмент, а не проверка арифметики: пинит ЗАМЕРЕННЫЙ запас Welcome и
 /// Commit до cap'ов поля. Пока запас есть, `GROUP-WIRE-NO-SIZE-GATE` для
@@ -471,65 +475,89 @@ fn welcome_and_commit_headroom_is_measured() {
     );
 }
 
-/// M2: the admin role certificate is the one piece of group meta that DOES
-/// ride a single packet — measured, not assumed.
+/// R6 (`plans/group-role-certs-v2.md` §11): a role lives in the GroupContext
+/// registry, so a full registry rides every registry commit and every
+/// Welcome. Measured at the registry cap `MAX_ROLE_REGISTRY_ENTRIES` = 16
+/// (two co-owners, fourteen admins) in a group of the root plus 17 members:
+/// the largest registry commit the node builds, and the Welcome of the next
+/// member against the same group with an empty registry.
 ///
-/// The counterfactual arm that drops `role_cert` from
-/// `is_segmentable_group_meta` (WD) stayed green in `cargo test -p min-node
-/// --lib`, and that scope cannot explain why: its capture transport swallows
-/// a frame of any size, so `ensure_relayable` — the only gate that opens the
-/// branch where the class list is consulted — never fails there. This is the
-/// instrument that can, measuring the same three steps `send_opportunistic`
-/// measures: signed LXMF -> `min_crypto::encrypt` -> `DataPacket::to_bytes()`.
-///
-/// The answer is 371 B against a 475 B budget, so the entry is not today's
-/// delivery path for a certificate. It stays anyway, and this test says with
-/// how much room: the list is a MIRROR of the fields
-/// `dispatch_group_meta_fields` reads, and a field missing from it is a field
-/// that silently would not be segmented once it grows. The headroom is thin
-/// enough to be worth a guard — `MAX_GROUP_ID_BYTES` alone is 64 B against a
-/// 16-byte group id here.
-///
-/// Since TASK-139 (C3) the certificate is a stand-in of the same length: the
-/// node no longer issues one, and the arm leaves with the message in C4.
+/// Measured 2026-09-25: the full registry adds 1553 B to the Welcome
+/// (6309 against 4756), the figure §7.2 derived for it on bare openmls.
+/// Pinned, not bounded: a moved number is a changed registry encoding, and
+/// what it costs is read here before the pin is bumped.
 #[test]
-fn role_cert_message_rides_one_packet_with_a_measured_headroom() {
-    let alice = PrivateIdentity::generate();
-    let bob = PrivateIdentity::generate();
-    let mut store = min_store::Store::open_in_memory().unwrap();
-    let mut reg = GroupRegistry::new();
-    let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
-        .expect("single_input")
-        .hash;
-    let gid = reg
-        .create_group(&alice, &[bob_dest], &mut store, 1_000)
-        .expect("create_group");
-    // Since TASK-139 (C3) no node issues a certificate; the wire message is
-    // retired in C4. Its length is fixed, so a stand-in of that length
-    // measures the same frame.
-    let cert = [0xA5u8; min_lxmf::ROLE_CERT_LEN];
-
-    let signed = min_lxmf::build_role_cert(&alice, bob_dest, 1_700_000_000.0, &gid, &cert);
-    let envelope = min_crypto::encrypt(&bob.public(), &signed);
-    let wire_len = min_packet::DataPacket::new(bob_dest, envelope, min_packet::CONTEXT_NONE)
-        .to_bytes()
-        .len();
-
-    let budget = min_packet::mtu::ORIGINATOR_WIRE_MAX;
-    assert_eq!(
-        (gid.len(), cert.len()),
-        (16, min_lxmf::ROLE_CERT_LEN),
-        "the measurement below is about THIS shape of certificate message"
+fn a_full_role_registry_rides_under_the_single_packet_caps() {
+    let full = registry_scene(16);
+    let empty = registry_scene(0);
+    println!(
+        "k=16: largest registry commit {} B, next Welcome {} B; k=0: next Welcome {} B",
+        full.largest_registry_commit, full.next_welcome, empty.next_welcome
     );
     assert_eq!(
-        wire_len, 371,
-        "the certificate message on the wire moved (budget {budget} B); re-read what it means for \
-         `is_segmentable_group_meta` instead of bumping the number"
+        (
+            full.largest_registry_commit,
+            full.next_welcome,
+            empty.next_welcome
+        ),
+        (3607, 6309, 4756),
+        "the measured sizes moved off the pin"
     );
     assert!(
-        wire_len <= budget,
-        "a certificate no longer fits one packet ({wire_len} B against {budget} B) — from here the \
-         `role_cert` entry in `is_segmentable_group_meta` is the delivery path, and the counterfactual \
-         arm that removes it must go red"
+        (full.largest_registry_commit as u64) < min_lxmf::MAX_COMMIT_BYTES,
+        "a full registry commit reached the single-packet cap {}",
+        min_lxmf::MAX_COMMIT_BYTES
     );
+    assert!(
+        (full.next_welcome as u64) < min_lxmf::MAX_WELCOME_BYTES,
+        "a Welcome carrying a full registry reached the single-packet cap {}",
+        min_lxmf::MAX_WELCOME_BYTES
+    );
+}
+
+struct RegistrySizes {
+    largest_registry_commit: usize,
+    next_welcome: usize,
+}
+
+/// The root adds 17 members, appoints `appointed` of them (the first two
+/// co-owners, the rest admins), then adds one more member.
+fn registry_scene(appointed: usize) -> RegistrySizes {
+    let alice = PrivateIdentity::generate();
+    let mut store = min_store::Store::open_in_memory().unwrap();
+    let mut reg = GroupRegistry::new();
+    let members: Vec<PrivateIdentity> = (0..18).map(|_| PrivateIdentity::generate()).collect();
+    let gid = reg
+        .create_group(&alice, &[members[0].public().hash()], &mut store, 1_000)
+        .expect("create_group");
+    let add = |reg: &mut GroupRegistry, store: &mut min_store::Store, i: usize| {
+        let dest = members[i].public().hash();
+        if i > 0 {
+            reg.register_pending_invite(&alice, &gid, dest, 2_000)
+                .expect("pending invite");
+        }
+        let kp = GroupRegistry::new()
+            .handle_kp_request(&members[i], alice.public().hash(), 1_000)
+            .expect("kp_req");
+        reg.handle_kp_response(dest, &kp, store)
+            .expect("kp_resp")
+            .expect("pending invite matched")
+    };
+    for i in 0..17 {
+        add(&mut reg, &mut store, i);
+    }
+    let mut largest_registry_commit = 0;
+    for (i, m) in members.iter().take(appointed).enumerate() {
+        let role = if i < 2 { Role::Owner } else { Role::Admin };
+        let out = reg
+            .change_role(&gid, m.public().hash(), role, &mut store)
+            .expect("the root may appoint")
+            .expect("the role changed");
+        largest_registry_commit = largest_registry_commit.max(out.commit_bytes.len());
+    }
+    let next_welcome = add(&mut reg, &mut store, 17).welcome_bytes.len();
+    RegistrySizes {
+        largest_registry_commit,
+        next_welcome,
+    }
 }

@@ -2142,182 +2142,6 @@ fn no_mls_kicked_key_byte_identical_to_pre_f9() {
     }
 }
 
-// ===== GROUP-ROLES S2 unit tests: min:role_change =====
-
-#[test]
-fn build_role_change_roundtrip_and_signed() {
-    let alice = PrivateIdentity::generate(); // актор (owner/admin)
-    let dest = [5u8; DESTINATION_LEN]; // адресат fan-out'а
-    let target = [0x11u8; DESTINATION_LEN]; // чью роль меняют
-    let gid = b"sample-mls-group-id-bytes".to_vec();
-    let w = build_role_change(&alice, dest, 7.0, &gid, &target, 1 /* Admin */);
-    let m = parse(&w).expect("parse");
-    let rc = m.role_change.clone().expect("role_change parsed");
-    assert_eq!(rc.group_id, gid);
-    assert_eq!(rc.target_dest_hash, target);
-    assert_eq!(rc.new_role, 1);
-    assert!(m.title.is_empty() && m.content.is_empty());
-    assert!(
-        m.mls_kicked.is_none(),
-        "role_change не должен спутаться с kicked"
-    );
-    verify(&m, &alice.public(), &w).expect("signature verifies");
-}
-
-#[test]
-fn role_change_golden_bytes() {
-    // Golden: байт-точная форма meta-фрагмента role_change. Пинит
-    // fixstr-ключ, array(3), bin8-framing и — главное — new_role как
-    // positive-fixint (0x02 Member), НЕ строку. Ожидаемые байты выписаны
-    // независимо (литерал),
-    // не через encode_payload ⇒ non-circular.
-    let alice = PrivateIdentity::generate();
-    let dest = [5u8; DESTINATION_LEN];
-    let target = [0xABu8; DESTINATION_LEN];
-    let w = build_role_change(&alice, dest, 1.0, b"gid8", &target, 2 /* Member */);
-    let mut expected = vec![
-        0xAF, // fixstr len 15
-        b'm',
-        b'i',
-        b'n',
-        b':',
-        b'r',
-        b'o',
-        b'l',
-        b'e',
-        b'_',
-        b'c',
-        b'h',
-        b'a',
-        b'n',
-        b'g',
-        b'e',
-        0x93, // array len 3
-        0xC4,
-        0x04,
-        b'g',
-        b'i',
-        b'd',
-        b'8', // bin8(4) group_id
-        0xC4,
-        DESTINATION_LEN as u8, // bin8 target_dest_hash
-    ];
-    expected.extend_from_slice(&target);
-    expected.push(0x02); // positive fixint new_role=2 (Member), НЕ str
-    assert!(
-        w.windows(expected.len()).any(|s| s == expected.as_slice()),
-        "golden byte-exact role_change-фрагмент не найден в wire"
-    );
-}
-
-#[test]
-fn build_role_change_oversize_gid_dropped_at_encode() {
-    let alice = PrivateIdentity::generate();
-    let dest = [5u8; DESTINATION_LEN];
-    let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
-    let w = build_role_change(&alice, dest, 1.0, &huge, &[1u8; DESTINATION_LEN], 1);
-    let m = parse(&w).expect("parse");
-    assert!(m.role_change.is_none(), "oversize gid → encode drop");
-    assert!(!w.windows(15).any(|s| s == b"min:role_change"));
-}
-
-#[test]
-fn build_role_change_empty_gid_dropped_at_encode() {
-    let alice = PrivateIdentity::generate();
-    let dest = [5u8; DESTINATION_LEN];
-    let w = build_role_change(&alice, dest, 1.0, &[], &[1u8; DESTINATION_LEN], 1);
-    let m = parse(&w).expect("parse");
-    assert!(m.role_change.is_none(), "empty gid → encode drop");
-}
-
-#[test]
-fn role_change_reserved_role_byte_passthrough_at_decode() {
-    // Forward-compat: reserved/неизвестный role-байт (3=Moderator) ПРОХОДИТ
-    // codec как сырой u8 — fail-closed остаётся на S3 (Role::from_u8).
-    let mut f = Vec::new();
-    rmp::encode::write_map_len(&mut f, 1).unwrap();
-    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
-    rmp::encode::write_map_len(&mut f, 1).unwrap();
-    rmp::encode::write_str(&mut f, "min:role_change").unwrap();
-    rmp::encode::write_array_len(&mut f, 3).unwrap();
-    rmp::encode::write_bin(&mut f, b"gid").unwrap();
-    rmp::encode::write_bin(&mut f, &[7u8; DESTINATION_LEN]).unwrap();
-    rmp::encode::write_uint(&mut f, 3).unwrap(); // reserved
-    let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не падает");
-    assert_eq!(m.role_change.expect("present").new_role, 3);
-}
-
-#[test]
-fn role_change_bad_target_length_dropped_at_decode() {
-    // target=8 байт вместо 16 ⇒ малформ ⇒ None.
-    let mut f = Vec::new();
-    rmp::encode::write_map_len(&mut f, 1).unwrap();
-    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
-    rmp::encode::write_map_len(&mut f, 1).unwrap();
-    rmp::encode::write_str(&mut f, "min:role_change").unwrap();
-    rmp::encode::write_array_len(&mut f, 3).unwrap();
-    rmp::encode::write_bin(&mut f, b"gid").unwrap();
-    rmp::encode::write_bin(&mut f, &[0u8; 8]).unwrap(); // bad len!
-    rmp::encode::write_uint(&mut f, 1).unwrap();
-    let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse");
-    assert!(m.role_change.is_none(), "bad target len → None");
-}
-
-#[test]
-fn role_change_oversize_gid_dropped_at_decode() {
-    // Adversarial: sender проигнорировал cap.
-    let mut f = Vec::new();
-    rmp::encode::write_map_len(&mut f, 1).unwrap();
-    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
-    rmp::encode::write_map_len(&mut f, 1).unwrap();
-    rmp::encode::write_str(&mut f, "min:role_change").unwrap();
-    rmp::encode::write_array_len(&mut f, 3).unwrap();
-    let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
-    rmp::encode::write_bin(&mut f, &huge).unwrap();
-    rmp::encode::write_bin(&mut f, &[1u8; DESTINATION_LEN]).unwrap();
-    rmp::encode::write_uint(&mut f, 1).unwrap();
-    let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не падает");
-    assert!(m.role_change.is_none());
-}
-
-#[test]
-fn role_change_role_too_big_dropped_at_decode() {
-    // new_role не влезает в u8 (300) ⇒ None (forward-compat).
-    let mut f = Vec::new();
-    rmp::encode::write_map_len(&mut f, 1).unwrap();
-    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
-    rmp::encode::write_map_len(&mut f, 1).unwrap();
-    rmp::encode::write_str(&mut f, "min:role_change").unwrap();
-    rmp::encode::write_array_len(&mut f, 3).unwrap();
-    rmp::encode::write_bin(&mut f, b"gid").unwrap();
-    rmp::encode::write_bin(&mut f, &[1u8; DESTINATION_LEN]).unwrap();
-    rmp::encode::write_uint(&mut f, 300).unwrap();
-    let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не падает");
-    assert!(m.role_change.is_none(), "role > 255 → None");
-}
-
-#[test]
-fn no_role_change_key_byte_identical() {
-    // Regression: role_change-ключ добавляется ТОЛЬКО когда set; прежние
-    // builders без role_change → wire НЕ содержит min:role_change.
-    let alice = PrivateIdentity::generate();
-    let dest = [3u8; DESTINATION_LEN];
-    let plain = build(&alice, dest, 1.0, b"hi");
-    let with_ttl = build_with_ttl(&alice, dest, 1.0, b"hi", Some(60));
-    let kicked = build_mls_kicked(&alice, dest, 1.0, b"gid");
-    let typing = build_typing(&alice, dest, 1.0);
-    for w in [&plain, &with_ttl, &kicked, &typing] {
-        assert!(
-            !w.windows(15).any(|s| s == b"min:role_change"),
-            "wire НЕ должен содержать min:role_change"
-        );
-    }
-}
-
 // ===== GROUP-ROLES S6c unit tests: min:member_block =====
 
 #[test]
@@ -2334,10 +2158,6 @@ fn build_member_block_roundtrip_and_signed() {
     assert_eq!(mb.target_dest_hash, target);
     assert!(mb.blocked);
     assert!(m.title.is_empty() && m.content.is_empty());
-    assert!(
-        m.role_change.is_none(),
-        "member_block не путается с role_change"
-    );
     verify(&m, &alice.public(), &w).expect("signature verifies");
     // unblock=false тоже round-trip'ит (один ключ выражает оба).
     let w2 = build_member_block(&alice, dest, 8.0, &gid, &target, false);
@@ -2474,8 +2294,7 @@ fn no_member_block_key_byte_identical() {
     let dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, dest, 1.0, b"hi");
     let kicked = build_mls_kicked(&alice, dest, 1.0, b"gid");
-    let role = build_role_change(&alice, dest, 1.0, b"gid", &[1u8; DESTINATION_LEN], 1);
-    for w in [&plain, &kicked, &role] {
+    for w in [&plain, &kicked] {
         assert!(
             !w.windows(16).any(|s| s == b"min:member_block"),
             "wire НЕ должен содержать min:member_block"
@@ -2998,145 +2817,6 @@ fn no_group_meta_frag_key_byte_identical_to_pre_fragmentation() {
     }
 }
 
-// ===== GROUP-BURST-ANCHOR-FROM-RATCHET-TREE M2: min:role_cert =====
-
-/// A certificate-shaped byte string: the codec treats it as opaque, so any
-/// `ROLE_CERT_LEN` bytes stand in for an owner-signed certificate.
-fn sample_cert(fill: u8) -> [u8; ROLE_CERT_LEN] {
-    [fill; ROLE_CERT_LEN]
-}
-
-/// The fields map `{0xFD: {"min:role_cert": [gid, cert]}}` with raw parts,
-/// for decode arms that break one part the encoder would never write.
-fn role_cert_fields(gid: &[u8], cert: &[u8]) -> Vec<u8> {
-    let mut f = Vec::new();
-    rmp::encode::write_map_len(&mut f, 1).unwrap();
-    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
-    rmp::encode::write_map_len(&mut f, 1).unwrap();
-    rmp::encode::write_str(&mut f, "min:role_cert").unwrap();
-    rmp::encode::write_array_len(&mut f, 2).unwrap();
-    rmp::encode::write_bin(&mut f, gid).unwrap();
-    rmp::encode::write_bin(&mut f, cert).unwrap();
-    f
-}
-
-#[test]
-fn build_role_cert_roundtrip_and_signed() {
-    let alice = PrivateIdentity::generate(); // the group owner
-    let dest = [5u8; DESTINATION_LEN]; // the admin the certificate is for
-    let gid = b"sample-mls-group-id-bytes".to_vec();
-    let cert = sample_cert(0x4E);
-    let w = build_role_cert(&alice, dest, 7.0, &gid, &cert);
-    let m = parse(&w).expect("parse");
-    let rc = m.role_cert.clone().expect("role_cert parsed");
-    assert_eq!(rc.group_id, gid);
-    assert_eq!(rc.cert, cert);
-    assert!(m.title.is_empty() && m.content.is_empty());
-    assert!(
-        m.role_change.is_none() && m.member_block.is_none(),
-        "role_cert is not mistaken for another group key"
-    );
-    verify(&m, &alice.public(), &w).expect("signature verifies");
-}
-
-#[test]
-fn role_cert_golden_bytes() {
-    // Golden: the exact meta fragment. Pins the fixstr key, array(2), and the
-    // certificate as bin8 of exactly ROLE_CERT_LEN bytes. Literal, non-circular.
-    let alice = PrivateIdentity::generate();
-    let dest = [5u8; DESTINATION_LEN];
-    let cert = sample_cert(0xAB);
-    let w = build_role_cert(&alice, dest, 1.0, b"gid8", &cert);
-    // "min:role_cert" is 13 characters => fixstr 0xAD (0xA0 | 13).
-    let mut expected = vec![
-        0xAD, b'm', b'i', b'n', b':', b'r', b'o', b'l', b'e', b'_', b'c', b'e', b'r', b't',
-        0x92, // array len 2
-        0xC4, 0x04, b'g', b'i', b'd', b'8', // bin8(4) group_id
-        0xC4, 0x6A, // bin8(106) certificate
-    ];
-    assert_eq!(
-        ROLE_CERT_LEN, 0x6A,
-        "the golden pins a 106-byte certificate"
-    );
-    expected.extend_from_slice(&cert);
-    assert!(
-        w.windows(expected.len()).any(|s| s == expected.as_slice()),
-        "role_cert meta fragment must match the golden bytes"
-    );
-}
-
-#[test]
-fn build_role_cert_wrong_length_dropped_at_encode() {
-    let alice = PrivateIdentity::generate();
-    let dest = [5u8; DESTINATION_LEN];
-    for len in [ROLE_CERT_LEN - 1, ROLE_CERT_LEN + 1] {
-        let w = build_role_cert(&alice, dest, 1.0, b"gid", &vec![1u8; len]);
-        let m = parse(&w).expect("parse");
-        assert!(
-            m.role_cert.is_none(),
-            "{len}-byte certificate => not written"
-        );
-        assert!(
-            !w.windows(13).any(|s| s == b"min:role_cert"),
-            "{len}-byte certificate => no key on the wire"
-        );
-    }
-}
-
-#[test]
-fn build_role_cert_empty_or_oversize_gid_dropped_at_encode() {
-    let alice = PrivateIdentity::generate();
-    let dest = [5u8; DESTINATION_LEN];
-    let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
-    for (label, gid) in [("empty", &[][..]), ("oversize", &huge[..])] {
-        let w = build_role_cert(&alice, dest, 1.0, gid, &sample_cert(1));
-        let m = parse(&w).expect("parse");
-        assert!(m.role_cert.is_none(), "{label} group_id => not written");
-        assert!(
-            !w.windows(13).any(|s| s == b"min:role_cert"),
-            "{label} group_id => no key on the wire"
-        );
-    }
-}
-
-#[test]
-fn role_cert_wrong_length_dropped_at_decode() {
-    // Adversarial: a sender that ignored the exact length.
-    for len in [ROLE_CERT_LEN - 1, ROLE_CERT_LEN + 1] {
-        let wire = wire_with_fields(b"", &role_cert_fields(b"gid", &vec![1u8; len]));
-        let m = parse(&wire).expect("parse does not fail");
-        assert!(m.role_cert.is_none(), "{len}-byte certificate => None");
-    }
-    // Control: the same frame with the exact length decodes.
-    let wire = wire_with_fields(b"", &role_cert_fields(b"gid", &sample_cert(1)));
-    assert!(parse(&wire).expect("parse").role_cert.is_some());
-}
-
-#[test]
-fn role_cert_oversize_gid_dropped_at_decode() {
-    let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
-    let wire = wire_with_fields(b"", &role_cert_fields(&huge, &sample_cert(1)));
-    let m = parse(&wire).expect("parse does not fail");
-    assert!(m.role_cert.is_none());
-}
-
-#[test]
-fn no_role_cert_key_byte_identical() {
-    // Regression: the key is written only when set; other builders stay
-    // byte-identical and carry no min:role_cert.
-    let alice = PrivateIdentity::generate();
-    let dest = [3u8; DESTINATION_LEN];
-    let plain = build(&alice, dest, 1.0, b"hi");
-    let role = build_role_change(&alice, dest, 1.0, b"gid", &[1u8; DESTINATION_LEN], 1);
-    let block = build_member_block(&alice, dest, 1.0, b"gid", &[1u8; DESTINATION_LEN], true);
-    for w in [&plain, &role, &block] {
-        assert!(
-            !w.windows(13).any(|s| s == b"min:role_cert"),
-            "the wire must not carry min:role_cert"
-        );
-    }
-}
-
 // ===== GROUP-CONTROL-NO-APPLY-ACK: min:group_ack =====
 
 /// The fields map `{0xFD: {"min:group_ack": [gid, epoch]}}` with raw parts,
@@ -3168,7 +2848,7 @@ fn build_group_ack_roundtrip_and_signed() {
         "applied, epoch=N and nothing else"
     );
     assert!(
-        m.role_change.is_none() && m.member_block.is_none() && m.role_cert.is_none(),
+        m.member_block.is_none(),
         "group_ack is not mistaken for another group key"
     );
     verify(&m, &alice.public(), &w).expect("signature verifies");
@@ -3205,8 +2885,8 @@ fn no_group_ack_key_byte_identical() {
     let alice = PrivateIdentity::generate();
     let dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, dest, 1.0, b"hi");
-    let cert = build_role_cert(&alice, dest, 1.0, b"gid", &sample_cert(1));
-    for w in [&plain, &cert] {
+    let block = build_member_block(&alice, dest, 1.0, b"gid", &[1u8; DESTINATION_LEN], true);
+    for w in [&plain, &block] {
         assert!(
             !w.windows(14).any(|s| s == b"min:group_ack"),
             "the wire must not carry min:group_ack"

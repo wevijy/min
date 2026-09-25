@@ -20,8 +20,8 @@ use common::RawMember;
 use min_identity::{PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
 use min_ratchet::owner_binding::{
     OwnerBinding, OWNER_BINDING_EXTENSION_TYPE, OWNER_BINDING_LEN, OWNER_BINDING_VERSION,
-    ROLE_CERT_EXTENSION_TYPE,
 };
+use min_ratchet::role_registry::ROLE_REGISTRY_EXTENSION_TYPE;
 use min_ratchet::{Identity, RatchetError, Session};
 use openmls::prelude::{ExtensionType, KeyPackageIn, ProtocolVersion};
 use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -77,7 +77,7 @@ fn binding_codec_round_trips_and_is_strict() {
 }
 
 #[test]
-fn keypackage_advertises_binding_and_role_cert_types() {
+fn keypackage_advertises_the_binding_and_registry_types_only() {
     let me = PrivateIdentity::generate();
     let kp_bytes = identity(&me).keypackage().expect("keypackage");
     let provider = OpenMlsRustCrypto::default();
@@ -87,12 +87,18 @@ fn keypackage_advertises_binding_and_role_cert_types() {
         .expect("keypackage validates");
     let advertised = kp.leaf_node().capabilities().extensions();
 
-    for ext in [OWNER_BINDING_EXTENSION_TYPE, ROLE_CERT_EXTENSION_TYPE] {
+    for ext in [OWNER_BINDING_EXTENSION_TYPE, ROLE_REGISTRY_EXTENSION_TYPE] {
         assert!(
             advertised.contains(&ExtensionType::Unknown(ext)),
             "KeyPackage must advertise extension type {ext:#06X}, advertised {advertised:?}"
         );
     }
+    // C4: the retired role-certificate type is not advertised, so a leaf of
+    // this build cannot carry it at all.
+    assert!(
+        !advertised.contains(&ExtensionType::Unknown(0xFF4E)),
+        "advertised {advertised:?}"
+    );
 }
 
 /// T4: fail-closed. Arm first — a Welcome for a group without binding is

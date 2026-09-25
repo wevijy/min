@@ -771,31 +771,8 @@ pub fn build_mls_kicked(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
-/// GROUP-ROLES S2: signed смена роли — owner/admin шлёт каждому члену группы
-/// (fan-out caller per-member, mirror `build_mls_kicked`). `fields[0xFD]=
-/// {"min:role_change": [<group_id>, <target_dest_hash>, <new_role u8>]}`.
-/// Title/content пустые. `new_role` = `Role::to_u8` (0/1/2). `group_id`
-/// пустой/оверсайз ⇒ молча НЕ выписывается (forward-compat; target гарантирован
-/// типом). Receiver (S3) verify'ит подпись (актор = source_hash), проверяет
-/// `can(actor, PromoteDemote, target)` + иерархию `new_role ≤ actor`, иначе drop.
-pub fn build_role_change(
-    source: &PrivateIdentity,
-    destination_hash: [u8; DESTINATION_LEN],
-    timestamp: f64,
-    group_id: &[u8],
-    target_dest_hash: &[u8; DESTINATION_LEN],
-    new_role: u8,
-) -> Vec<u8> {
-    let payload = encode_payload(EncodePayloadArgs {
-        timestamp,
-        role_change: Some((group_id, target_dest_hash, new_role)),
-        ..Default::default()
-    });
-    assemble_signed_wire(source, destination_hash, &payload)
-}
-
 /// GROUP-ROLES S6c: signed admin-block — owner/admin шлёт каждому члену группы
-/// (fan-out caller per-member, mirror [`build_role_change`]). `fields[0xFD]=
+/// (fan-out caller per-member, mirror `build_mls_kicked`). `fields[0xFD]=
 /// {"min:member_block": [<group_id>, <target_dest_hash>, <blocked bool>]}`.
 /// Title/content пустые. `blocked` — `true`=block, `false`=unblock. `group_id`
 /// пустой/оверсайз ⇒ молча НЕ выписывается (forward-compat; target гарантирован
@@ -812,27 +789,6 @@ pub fn build_member_block(
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         member_block: Some((group_id, target_dest_hash, blocked)),
-        ..Default::default()
-    });
-    assemble_signed_wire(source, destination_hash, &payload)
-}
-
-/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: the group owner's node delivers
-/// an admin's role certificate to that admin.
-/// `fields[0xFD]={"min:role_cert": [group_id, cert]}`; title and content are
-/// empty. A certificate that is not exactly [`ROLE_CERT_LEN`] bytes, or an
-/// empty or oversize group id, is silently not written (a sender bug), the
-/// same way the other group meta builders drop malformed input.
-pub fn build_role_cert(
-    source: &PrivateIdentity,
-    destination_hash: [u8; DESTINATION_LEN],
-    timestamp: f64,
-    group_id: &[u8],
-    cert: &[u8],
-) -> Vec<u8> {
-    let payload = encode_payload(EncodePayloadArgs {
-        timestamp,
-        role_cert: Some((group_id, cert)),
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)

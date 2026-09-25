@@ -321,16 +321,6 @@ data class NodeUiState(
      */
     val groupOpen: Map<String, Boolean> = emptyMap(),
     /**
-     * `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: group-id-hex → наша
-     * собственная invite-авторизованная роль прямо сейчас
-     * (`GroupRolesSnapshot.myInviteRole`) — admin по записи без своего
-     * сертификата читается здесь как `Member`, потому что узел ему и
-     * откажет (`InviteCertMissing`). [GroupPerms.canInvite] читает это, а
-     * не [groupMemberRoles] своей записи, иначе кнопка предлагала бы
-     * заведомо отклоняемое приглашение. Default `Member` до загрузки.
-     */
-    val groupMyInviteRole: Map<String, GroupRole> = emptyMap(),
-    /**
      * A-S1-S4b: активный prompt о рассинхронизации MLS-сессии (из
      * `NodeEvent.SessionDesyncDetected`). UI показывает глобальный диалог
      * «Сессия рассинхронизирована — сбросить?»; по Reset зовётся
@@ -954,7 +944,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * GROUP-ROLES S7: admin-действие promote/demote участника. Rust авторизует
-     * через `apply_role_change` (fail-closed) + fan-out signed `min:role_change`;
+     * по реестру ролей (fail-closed) и коммитит новый реестр в группу;
      * self-view придёт обратно `GroupRoleChanged`. Reject — silent (no event).
      */
     fun changeGroupRole(groupIdHex: String, targetDestHashHex: String, newRole: GroupRole) {
@@ -2068,8 +2058,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     st.copy(
                         groupMemberRoles = st.groupMemberRoles + (gid to roleMap),
                         groupOpen = st.groupOpen + (gid to ev.open),
-                        groupMyInviteRole = st.groupMyInviteRole +
-                            (gid to GroupRole.fromU8(ev.myInviteRole)),
                     )
                 }
                 val me = myDestHashHex?.lowercase()
@@ -2077,7 +2065,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             }
             is NodeEvent.GroupRoleChanged -> {
                 // GROUP-ROLES S3/S4: инкрементальная дельта роли участника
-                // (применённый signed min:role_change). Обновляем карту; если
+                // (применённый коммит реестра ролей). Обновляем карту; если
                 // сменилась НАША роль — пишем в GroupStore + refreshGroups
                 // (главный экран показывает свою роль на group-чипе).
                 val gid = ev.groupIdHex.lowercase()

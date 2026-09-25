@@ -130,24 +130,6 @@ pub(crate) fn parse_roster_invite_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     parse_capped_bin(bytes, MAX_ROSTER_INVITE_BYTES, true)
 }
 
-/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: `[bin group_id, bin cert]` →
-/// [`RoleCertRef`]. Any structural fault ⇒ `None` (forward-compat, parse does
-/// not fail). `group_id` non-empty ≤ [`MAX_GROUP_ID_BYTES`]; the certificate
-/// exactly [`ROLE_CERT_LEN`] bytes.
-pub(crate) fn parse_role_cert_slice(bytes: &[u8]) -> Option<RoleCertRef> {
-    // declared-span gate (group_id + certificate + msgpack headers).
-    if bytes.len() as u64 > MAX_GROUP_ID_BYTES + ROLE_CERT_LEN as u64 + 32 {
-        return None;
-    }
-    let mut c = Cursor::new(bytes);
-    if rmp::decode::read_array_len(&mut c).ok()? != 2 {
-        return None;
-    }
-    let group_id = read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?;
-    let cert = read_exact_bin::<ROLE_CERT_LEN>(&mut c)?;
-    Some(RoleCertRef { group_id, cert })
-}
-
 /// `GROUP-CONTROL-NO-APPLY-ACK`: `[bin group_id, uint epoch]` →
 /// [`GroupAckRef`]. Any structural fault ⇒ `None` (forward-compat, parse
 /// does not fail). `group_id` non-empty ≤ [`MAX_GROUP_ID_BYTES`]; `epoch`
@@ -187,8 +169,8 @@ pub(crate) fn parse_mls_kicked_slice(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// Прочитать из курсора msgpack-bin/str, непустой и не длиннее `cap`.
 ///
-/// Общий шаг четырёх групповых парсеров (`role_change`, `member_block`,
-/// `group_msg`, `welcome_relay`): у всех `group_id`/`ciphertext`/`welcome`
+/// Общий шаг групповых парсеров (`member_block`, `group_msg`,
+/// `welcome_relay`): у всех `group_id`/`ciphertext`/`welcome`
 /// читаются ровно так. Порядок полей у них РАЗНЫЙ, поэтому общий «пролог»
 /// им не подходит — общими оказались именно эти два примитива.
 pub(crate) fn read_capped_nonempty(c: &mut Cursor<&[u8]>, cap: u64) -> Option<Vec<u8>> {
@@ -208,32 +190,6 @@ pub(crate) fn read_exact_bin<const N: usize>(c: &mut Cursor<&[u8]>) -> Option<[u
     let mut out = [0u8; N];
     out.copy_from_slice(&raw);
     Some(out)
-}
-
-/// GROUP-ROLES S2: `[bin group_id, bin target_dest_hash(24), uint new_role]`
-/// → [`RoleChangeRef`]. Любой структурный сбой ⇒ `None` (forward-compat,
-/// parse не падает). Cap'ы: `group_id` непустой ≤ [`MAX_GROUP_ID_BYTES`];
-/// `target` ровно [`DESTINATION_LEN`] байт; `new_role` влезает в `u8`
-/// (uint вне 0..=255 / отрицательный ⇒ `None`). **`new_role` НЕ валидируется
-/// по `Role`** — codec не знает семантику; reserved/неизвестный байт проходит,
-/// fail-closed на S3 (`Role::from_u8`).
-pub(crate) fn parse_role_change_slice(bytes: &[u8]) -> Option<RoleChangeRef> {
-    // declared-span gate (group_id + target + role uint + msgpack headers).
-    if bytes.len() as u64 > MAX_GROUP_ID_BYTES + DESTINATION_LEN as u64 + 32 {
-        return None;
-    }
-    let mut c = Cursor::new(bytes);
-    if rmp::decode::read_array_len(&mut c).ok()? != 3 {
-        return None;
-    }
-    let group_id = read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?;
-    let target_dest_hash = read_exact_bin::<DESTINATION_LEN>(&mut c)?;
-    let new_role = u8::try_from(rmp::decode::read_int::<u64, _>(&mut c).ok()?).ok()?;
-    Some(RoleChangeRef {
-        group_id,
-        target_dest_hash,
-        new_role,
-    })
 }
 
 /// GROUP-ROLES S6c: `[bin group_id, bin target_dest_hash(24), bool blocked]`

@@ -1,6 +1,6 @@
 //! `GROUP-META-SIZE-CLASS-VISIBLE` — the missing half (a): what a GABARIT-
-//! SIZED (short) group-meta control message — a `min:role_change` or
-//! `min:member_block` — would cost if forced onto Resource, against the
+//! SIZED (short) group-meta control message — a `min:member_block` (C4
+//! retired `min:role_change`, the other class measured here) — would cost if forced onto Resource, against the
 //! current single-packet path it actually takes today.
 //!
 //! # Why this can't be measured by running the node loop
@@ -27,9 +27,8 @@
 //!
 //! # Methodology
 //!
-//! * Real wire bytes, not synthetic ones: `min_lxmf::build_role_change` /
-//!   `build_member_block`, same as `node/command.rs:2494` /
-//!   `node/command.rs:2739` build for the real fan-out.
+//! * Real wire bytes, not synthetic ones: `min_lxmf::build_member_block`,
+//!   same as `node/command.rs:2739` builds for the real fan-out.
 //! * 5 payload variants per message class (varying `group_id`, target,
 //!   role/blocked, timestamp) — not RNG seeds: this drive loop is
 //!   deterministic (no simulated loss/jitter), so variance here checks
@@ -157,30 +156,6 @@ struct Case {
     signed_lxmf: Vec<u8>,
 }
 
-fn role_change_cases() -> Vec<Case> {
-    let alice = PrivateIdentity::generate();
-    let bob_dest = lxmf_dest(&PrivateIdentity::generate());
-    (0u8..5)
-        .map(|i| {
-            let group_id = [0x40u8 + i; 16];
-            let target = [0x07u8 + i; ADDRESS_LEN];
-            let role = 1 + (i % 3); // Member/Admin/Owner byte range, mirrors roles.rs
-            let signed_lxmf = min_lxmf::build_role_change(
-                &alice,
-                bob_dest,
-                1_700_000_000.0 + i as f64,
-                &group_id,
-                &target,
-                role,
-            );
-            Case {
-                label: "role_change",
-                signed_lxmf,
-            }
-        })
-        .collect()
-}
-
 fn member_block_cases() -> Vec<Case> {
     let alice = PrivateIdentity::generate();
     let bob_dest = lxmf_dest(&PrivateIdentity::generate());
@@ -219,7 +194,7 @@ fn main() {
 
     let mut all_frame_counts: Vec<usize> = Vec::new();
 
-    for case in role_change_cases().into_iter().chain(member_block_cases()) {
+    for case in member_block_cases() {
         let recipient = PrivateIdentity::generate();
         let dest = lxmf_dest(&recipient);
         let (single_packet_wire, _) = min_node::sender::build_datapacket_from_raw_lxmf(
@@ -281,7 +256,7 @@ fn main() {
     let max = all_frame_counts.iter().max().unwrap();
     println!(
         "  кадров Resource на короткую мету: min={min} max={max} (n={} прогонов — \
-         role_change + member_block, по 5 вариантов каждый; сравнение всюду \
+         member_block, 5 вариантов; сравнение всюду \
          против 1 кадра/пакета)",
         all_frame_counts.len(),
     );

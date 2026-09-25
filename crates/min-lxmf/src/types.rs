@@ -207,12 +207,6 @@ pub struct LxmfMessage {
     /// (boolean-marker, mirror `typing`). Empty content/title. Receiver emit'ит
     /// `ScreenshotTaken`, НЕ inbox_insert. Forward-compat: нет/не bool ⇒ `false`.
     pub ss_taken: bool,
-    /// GROUP-ROLES S2: `Some(RoleChangeRef)` ⇒ signed admin-действие смены
-    /// роли (`min:role_change`). Empty content/title. `new_role` — сырой
-    /// wire-байт; семантику (`Role::from_u8` + иерархия `can`) + verified-only
-    /// strip применяет receive-handler S3 (`node.rs`). `None` для обычных
-    /// сообщений / не-Min / малформ (forward-compat: parse не падает).
-    pub role_change: Option<RoleChangeRef>,
     /// GROUP-ROLES S6c: `Some(MemberBlockRef)` ⇒ signed admin-block-действие
     /// (`min:member_block`). Empty content/title.
     /// Authz + LWW по подписанному ts применяет receive-handler (`node.rs`);
@@ -235,27 +229,12 @@ pub struct LxmfMessage {
     /// receive handler); stripped for unverified senders in `from_parsed`.
     /// `None` for ordinary, non-Min and malformed messages.
     pub roster_invite_blob: Option<Vec<u8>>,
-    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: `Some(RoleCertRef)` ⇒ the
-    /// group owner's node delivered an admin's role certificate
-    /// (`min:role_cert`). Empty content/title. Opaque here; min-node verifies
-    /// it for its own leaf key. Stripped for unverified senders in
-    /// `from_parsed`. `None` for ordinary, non-Min and malformed messages.
-    pub role_cert: Option<RoleCertRef>,
     /// `GROUP-CONTROL-NO-APPLY-ACK`: `Some(GroupAckRef)` ⇒ a member confirms
     /// it applied a Welcome/Commit at `epoch` (`min:group_ack`). Empty
     /// content/title. Unicast to whoever delivered that Welcome/Commit;
     /// the receive handler clears only that target's outstanding retry
     /// entry. `None` for ordinary, non-Min and malformed messages.
     pub group_ack: Option<GroupAckRef>,
-}
-
-/// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: the pair `(group_id, cert)` from
-/// `fields[0xFD]["min:role_cert"]`. Caps by construction: `group_id` non-empty
-/// and at most [`MAX_GROUP_ID_BYTES`], `cert` exactly [`ROLE_CERT_LEN`] bytes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RoleCertRef {
-    pub group_id: Vec<u8>,
-    pub cert: [u8; ROLE_CERT_LEN],
 }
 
 /// `GROUP-CONTROL-NO-APPLY-ACK`: the pair `(group_id, epoch)` from
@@ -299,21 +278,6 @@ pub struct WelcomeRelayRef {
     pub target_dest_hash: [u8; DESTINATION_LEN],
     pub welcome_bytes: Vec<u8>,
     pub group_id: Vec<u8>,
-}
-
-/// GROUP-ROLES S2: тройка `(group_id, target_dest_hash, new_role)` из
-/// `fields[0xFD]["min:role_change"]`. Носитель signed admin-действия смены
-/// роли (Path 2). `new_role` — СЫРОЙ wire-байт (`Role::to_u8`), НЕ
-/// валидируется здесь: codec-слой не знает семантику `Role` (нет dep на
-/// min-node), reserved/неизвестный байт проходит forward-compat и
-/// fail-closed'ится в receive-handler S3. Cap'ы by construction parse:
-/// `group_id` непустой ≤ [`MAX_GROUP_ID_BYTES`], `target` ровно
-/// [`DESTINATION_LEN`] байт.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RoleChangeRef {
-    pub group_id: Vec<u8>,
-    pub target_dest_hash: [u8; DESTINATION_LEN],
-    pub new_role: u8,
 }
 
 /// GROUP-ROLES S6c: тройка `(group_id, target_dest_hash, blocked)` из

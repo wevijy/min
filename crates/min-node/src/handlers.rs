@@ -576,7 +576,6 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.avatar.is_some()
         || lxmf.ss_taken
         // Roster: членство и модерация.
-        || lxmf.role_change.is_some()
         || lxmf.member_block.is_some()
         || lxmf.roster_leave.is_some()
         || lxmf.roster_remove.is_some()
@@ -592,7 +591,6 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.mls_left.is_some()
         || lxmf.mls_kicked.is_some()
         || lxmf.qr_invite_token.is_some()
-        || lxmf.role_cert.is_some()
 }
 
 /// Обработать входящий DATA-пакет (single destination).
@@ -2702,56 +2700,8 @@ mod channel_post_tests {
         );
     }
 
-    /// GROUP-ROLES FT-net regression (v11): signed `min:role_change` fan-out
-    /// летит на личный delivery-dest каждого члена (пустой content/title).
-    /// Тот же инвариант, что screen-policy/ss_taken — meta-LXMF не засоряет
-    /// inbox (иначе «пустые сообщения» на каждый role-change).
-    #[test]
-    fn role_change_not_inserted_into_inbox() {
-        let alice = PrivateIdentity::generate();
-        let bob = PrivateIdentity::generate();
-        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-
-        let store = min_store::Store::open_in_memory().unwrap();
-        let mut table = PathTable::new();
-        table.record(&make_announce(&alice), alice.public());
-
-        let group_id = [0x42u8; 16];
-        let target = [0x07u8; ADDRESS_LEN];
-        let raw = min_lxmf::build_role_change(&alice, bob_lxmf.hash, 1.0, &group_id, &target, 1);
-        let (wire, _) =
-            crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
-                .unwrap();
-        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
-
-        let outcome = handle_incoming_data(
-            Clock::real(),
-            &data,
-            &bob,
-            &bob_lxmf.hash,
-            None,
-            &table,
-            Some(&store),
-            true,
-            &no_stamp_gate(),
-            &mut NonceTracker::new(),
-        );
-        let lxmf = outcome.lxmf.expect("lxmf разобран");
-        assert!(lxmf.verified, "Alice known via PathTable → verified");
-        assert!(
-            lxmf.role_change.is_some(),
-            "role_change сохранён для consume"
-        );
-        let inbox = store.inbox_list(10).unwrap();
-        assert!(
-            inbox.is_empty(),
-            "role_change НЕ должен попадать в inbox; got {} строк",
-            inbox.len()
-        );
-    }
-
-    /// GROUP-ROLES FT-net regression (v11): signed `min:member_block` —
-    /// зеркало role_change (admin-block fan-out, пустой meta-LXMF).
+    /// GROUP-ROLES FT-net regression (v11): signed `min:member_block`
+    /// (admin-block fan-out, пустой meta-LXMF) не попадает в inbox.
     #[test]
     fn member_block_not_inserted_into_inbox() {
         let alice = PrivateIdentity::generate();
@@ -3314,62 +3264,6 @@ mod channel_post_tests {
             "a {}-byte invite must fit MAX_ROSTER_INVITE_BYTES ({})",
             blob.len(),
             min_lxmf::MAX_ROSTER_INVITE_BYTES,
-        );
-    }
-
-    /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` M2: the owner's node delivers an
-    /// admin's role certificate as an empty-body meta message. It must not land
-    /// in the 1-1 history as an empty bubble. Proof of execution: the outcome
-    /// still carries the certificate, so it is kept for the group dispatcher
-    /// and only the inbox was skipped.
-    #[test]
-    fn role_cert_not_inserted_into_inbox() {
-        let alice = PrivateIdentity::generate(); // the group owner
-        let bob = PrivateIdentity::generate(); // the admin
-        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-        let store = min_store::Store::open_in_memory().unwrap();
-        let mut table = PathTable::new();
-        table.record(&make_announce(&alice), alice.public());
-        let cert = [0x4Eu8; min_lxmf::ROLE_CERT_LEN];
-        let raw = min_lxmf::build_role_cert(&alice, bob_lxmf.hash, 1_750_000_000.5, b"gid", &cert);
-
-        let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
-            .expect("parsed");
-        assert!(out.verified, "scene: the owner is verified");
-        let kept = out
-            .role_cert
-            .as_ref()
-            .expect("the certificate is kept for consume");
-        assert_eq!(kept.cert, cert);
-        assert_eq!(
-            store.inbox_list(10).unwrap().len(),
-            0,
-            "a certificate meta message must not create an inbox row",
-        );
-    }
-
-    /// SEC-5: a certificate field from a sender whose signature does not verify
-    /// is stripped before it can reach the dispatcher. The control arm is the
-    /// test above: the same wire from a correctly-bound sender keeps it.
-    #[test]
-    fn role_cert_is_stripped_for_unverified_sender() {
-        let alice = PrivateIdentity::generate();
-        let impostor = PrivateIdentity::generate();
-        let bob = PrivateIdentity::generate();
-        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-        let store = min_store::Store::open_in_memory().unwrap();
-        let mut table = PathTable::new();
-        table.record(&make_announce(&alice), impostor.public());
-        let cert = [0x4Eu8; min_lxmf::ROLE_CERT_LEN];
-        let raw = min_lxmf::build_role_cert(&alice, bob_lxmf.hash, 1_750_000_000.5, b"gid", &cert);
-
-        let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
-            .expect("parsed");
-        assert!(!out.verified, "scene: signature must not verify");
-        assert!(!out.needs_bundle, "scene: must not take the A5 hold branch");
-        assert!(
-            out.role_cert.is_none(),
-            "SEC-5: unverified sender's certificate field must be stripped",
         );
     }
 }

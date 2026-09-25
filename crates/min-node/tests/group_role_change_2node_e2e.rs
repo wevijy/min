@@ -188,7 +188,7 @@ async fn role_change_2node_loopback_bob_promoted_to_admin() {
     })
     .await;
 
-    // 3b. Bob: GroupRoleChanged (S3 receive — incoming min:role_change applied).
+    // 3b. Bob: GroupRoleChanged (the registry commit applied).
     wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupRoleChanged {
             group_id,
