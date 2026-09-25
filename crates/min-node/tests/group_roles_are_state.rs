@@ -42,6 +42,9 @@
 //! - T11c (characterizing): an Add carrying a self-appointment is refused by
 //!   members and strands the newcomer, who reads the forged registry.
 //! - R10: a co-owner resigns and the admins he appointed go with him.
+//! - N1/N1b/R9: for every actor, target and role change or kick, the local
+//!   gate agrees with the members; a refused change committed with the gate
+//!   bypassed is refused by members too. Red without the R10 resign branch.
 //! - R5: along random histories every member reads one epoch, one registry
 //!   and one `F`, and every entry holds under `F` (I1).
 //! - T7 (in `node/tests.rs`): a `min:role_change` from an old build changes
@@ -1187,6 +1190,200 @@ fn assert_one_state(members: &mut [Node], gid: &[u8], at: &str) {
             "{at}: I1, an entry that does not hold: {entry:?}"
         );
     }
+}
+
+/// The N1 scene: Alice is the root; Bob and Carol are co-owners, Dave an
+/// admin Bob appointed, Eve an admin Alice appointed, Frank a member.
+fn n1_scene() -> (Vec<Node>, Vec<u8>) {
+    let Scene {
+        alice,
+        bob,
+        carol,
+        gid,
+    } = scene();
+    let mut members = vec![alice, bob, carol];
+    for _ in 0..3 {
+        let mut newcomer = Node::new();
+        let out = invite(&mut members[0], &mut newcomer, &gid);
+        apply_everywhere(&mut members, 0, &out.commit_bytes, "n1 scene");
+        join(&mut newcomer, &out);
+        members.push(newcomer);
+    }
+    announce_all(&mut members, &gid);
+    for (actor, target, role) in [
+        (0, 1, Role::Owner),
+        (0, 2, Role::Owner),
+        (1, 3, Role::Admin),
+        (0, 4, Role::Admin),
+    ] {
+        let target_dest = members[target].dest;
+        let commit = change_role(&mut members[actor], &gid, target_dest, role);
+        apply_everywhere(&mut members, actor, &commit, "n1 scene");
+    }
+    (members, gid)
+}
+
+/// The registry `actor` would install to give `target` the role `role`,
+/// built the way `change_role` builds it, with no gate in front.
+fn wanted_registry(
+    members: &mut [Node],
+    gid: &[u8],
+    actor: usize,
+    target: usize,
+    role: Role,
+) -> Registry {
+    let (actor_key, target_key, target_dest) = (
+        members[actor].key(),
+        members[target].key(),
+        members[target].dest,
+    );
+    let since = members[actor].epoch(gid);
+    let current = registry_of(&mut members[actor], gid);
+    let was_co_owner = current
+        .get(&target_key)
+        .is_some_and(|held| held.role_kind() == Some(EntryRole::Owner));
+    let mut entries: Vec<Entry> = current
+        .entries()
+        .iter()
+        .filter(|kept| kept.subject_key != target_key)
+        .filter(|kept| {
+            !(was_co_owner
+                && kept.role_kind() == Some(EntryRole::Admin)
+                && kept.issuer_key == target_key)
+        })
+        .copied()
+        .collect();
+    match role {
+        Role::Owner => entries.push(Entry::co_owner(target_key, target_dest, since, actor_key)),
+        Role::Admin => entries.push(Entry::admin(target_key, target_dest, since, actor_key)),
+        Role::Member => {}
+    }
+    Registry::new(entries).expect("syntax holds")
+}
+
+/// Each member other than `actor` and `skip` applies `commit`: `Some(true)`
+/// when all take it, `Some(false)` when all refuse, `None` when they split.
+fn members_verdict(members: &mut [Node], actor: usize, skip: usize, commit: &[u8]) -> Option<bool> {
+    let author = members[actor].actor();
+    let verdicts: Vec<bool> = members
+        .iter_mut()
+        .enumerate()
+        .filter(|(index, _)| *index != actor && *index != skip)
+        .map(|(_, node)| apply(node, commit, author).is_some())
+        .collect();
+    if verdicts.iter().all(|taken| *taken) {
+        Some(true)
+    } else if verdicts.iter().all(|taken| !*taken) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// N1, N1b and R9 as one matrix: for every actor, target and requested
+/// role, and for every kick, the node's local gate agrees with the members.
+/// A change the gate lets out must land everywhere (else a fork), and a
+/// change the gate refuses is committed with the gate bypassed: members
+/// taking it means the gate refuses what the group allows — the class R10
+/// found. `V`'s own refusal of the committer's commit is not a divergence;
+/// it is counted. Threshold: zero divergences of either kind.
+#[test]
+#[allow(clippy::print_stderr)] // the cell counts are the reading, printed on green too
+fn the_local_gate_agrees_with_the_members_on_every_role_change_and_kick() {
+    const NAMES: [&str; 6] = [
+        "root",
+        "co-owner",
+        "co-owner",
+        "bob's admin",
+        "root's admin",
+        "member",
+    ];
+    // [gate lets out, gate refuses and members refuse, V refuses the author, no-op]
+    let mut cells = [0usize; 4];
+    let mut divergences: Vec<String> = Vec::new();
+    for actor in 0..NAMES.len() {
+        for target in 0..NAMES.len() {
+            for action in [
+                Some(Role::Owner),
+                Some(Role::Admin),
+                Some(Role::Member),
+                None,
+            ] {
+                if action.is_none() && actor == target {
+                    continue;
+                }
+                let cell = format!("{} -> {} {action:?}", NAMES[actor], NAMES[target]);
+                let (mut members, gid) = n1_scene();
+                let target_dest = members[target].dest;
+                let node = &mut members[actor];
+                let gated = match action {
+                    Some(role) => node
+                        .reg
+                        .change_role(&gid, target_dest, role, &mut node.store)
+                        .map(|out| out.map(|out| out.commit_bytes)),
+                    None => node
+                        .reg
+                        .remove_member(&node.id, &gid, target_dest, &mut node.store)
+                        .map(|out| Some(out.commit_bytes)),
+                };
+                let skip = if action.is_none() { target } else { actor };
+                match gated {
+                    Ok(None) => cells[3] += 1,
+                    Ok(Some(commit)) => {
+                        cells[0] += 1;
+                        if members_verdict(&mut members, actor, skip, &commit) != Some(true) {
+                            divergences
+                                .push(format!("{cell}: the gate let out what members refuse"));
+                        }
+                    }
+                    Err(GroupRegistryError::Ratchet(RatchetError::RegistryDenied(_))) => {
+                        cells[2] += 1;
+                    }
+                    Err(refused) => {
+                        let bypassed = match action {
+                            Some(role) => {
+                                let wanted =
+                                    wanted_registry(&mut members, &gid, actor, target, role);
+                                if wanted == registry_of(&mut members[actor], &gid) {
+                                    cells[3] += 1;
+                                    continue;
+                                }
+                                members[actor]
+                                    .reg
+                                    .session_mut(&gid)
+                                    .expect("session")
+                                    .commit_role_registry(&wanted)
+                            }
+                            None => {
+                                let target_key = members[target].key();
+                                members[actor]
+                                    .reg
+                                    .session_mut(&gid)
+                                    .expect("session")
+                                    .remove_member_by_identity(&target_key)
+                            }
+                        };
+                        let Ok(commit) = bypassed else {
+                            cells[1] += 1;
+                            continue;
+                        };
+                        match members_verdict(&mut members, actor, skip, &commit) {
+                            Some(false) => cells[1] += 1,
+                            taken => divergences.push(format!(
+                                "{cell}: the gate refused ({refused:?}) what members take ({taken:?})"
+                            )),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("N1: [let out, refused by both, V refused author, no-op] = {cells:?}");
+    assert!(
+        cells[0] > 0 && cells[1] > 0,
+        "proof of execution: both sides of the gate ran"
+    );
+    assert!(divergences.is_empty(), "{divergences:#?}");
 }
 
 /// R5: random sequences of appoint, demote, resign, remove and invite over
