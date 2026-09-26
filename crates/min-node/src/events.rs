@@ -633,6 +633,19 @@ pub enum NodeEvent {
         destination_hash: [u8; ADDRESS_LEN],
         reason: String,
     },
+    /// `CHANNEL-S3`: the propagation node `node` took the post
+    /// [`NodeCommand::ArchiveChannelPost`] uploaded (or held it already).
+    ChannelPostArchived {
+        destination_hash: [u8; ADDRESS_LEN],
+        node: [u8; ADDRESS_LEN],
+    },
+    /// `CHANNEL-S3`: the upload did not reach the archive, or the node
+    /// refused it; `reason` says which.
+    ChannelArchiveFailed {
+        destination_hash: [u8; ADDRESS_LEN],
+        node: [u8; ADDRESS_LEN],
+        reason: String,
+    },
 }
 
 /// `CHANNEL-S2`: a pulled post that verified, with the envelope it came in.
@@ -1258,10 +1271,24 @@ pub enum NodeCommand {
     /// `CHANNEL-S2`: pull the posts of the channel of `card` (bytes of a
     /// verified card) past `cursor`. Answered by
     /// [`NodeEvent::ChannelPostsPulled`] or [`NodeEvent::ChannelPullFailed`].
+    ///
+    /// `from`: `CHANNEL-S3` — the `lxmf.propagation` address of a node that
+    /// archives the channel; `None` pulls from the host.
     PullChannelPosts {
         destination_hash: [u8; ADDRESS_LEN],
         card: Vec<u8>,
         cursor: crate::channel_post::Cursor,
+        from: Option<[u8; ADDRESS_LEN]>,
+    },
+    /// `CHANNEL-S3` (TASK-158): upload `post` of a channel hosted here to the
+    /// archive of the propagation node `node` (its `lxmf.propagation`
+    /// address), paying the stamp price the node announced. Answered by
+    /// [`NodeEvent::ChannelPostArchived`] or
+    /// [`NodeEvent::ChannelArchiveFailed`].
+    ArchiveChannelPost {
+        destination_hash: [u8; ADDRESS_LEN],
+        node: [u8; ADDRESS_LEN],
+        post: Vec<u8>,
     },
 }
 

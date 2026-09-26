@@ -2,7 +2,9 @@
 //! `CHANNEL-S1` (TASK-156), network half: hosting a channel and fetching its
 //! card (`plans/channel-discovery.md` §2.1–2.2). `CHANNEL-S2` (TASK-157):
 //! the host keeps the channel's posts and serves them after a reader's
-//! cursor on [`POSTS_PATH`]; nothing is pushed (§2.3–2.4).
+//! cursor on [`POSTS_PATH`]; nothing is pushed (§2.3–2.4). `CHANNEL-S3`
+//! (TASK-158): the host uploads posts to a propagation node's archive, which
+//! answers the same two requests on its `lxmf.propagation` Links.
 //!
 //! The host announces the channel's `min.channel` address under the channel
 //! key with a `0x04` pointer, answers a Link to it with the same key and
@@ -15,6 +17,7 @@
 //! the address it goes to is plain in the LR already.
 
 use super::*;
+use crate::channel_archive::{self, Verdict};
 use crate::channel_card::{self, ChannelCard, FetchExpectation};
 use crate::channel_post::{self, Cursor, POSTS_PATH};
 use std::collections::VecDeque;
@@ -56,21 +59,35 @@ struct HostedChannel {
 /// What a fetch Link is for.
 enum Purpose {
     Card(FetchExpectation),
-    /// Posts after `cursor` (encoded), checked against `card`.
+    /// Posts past a cursor, checked against `card`; `request` is the
+    /// encoded channel ‖ cursor.
     Posts {
         card: Box<ChannelCard>,
-        cursor: Vec<u8>,
+        request: Vec<u8>,
+    },
+    /// An upload to the archive of `node`, answered by a verdict.
+    Archive {
+        node: [u8; ADDRESS_LEN],
+        upload: Vec<u8>,
     },
 }
 
+/// What goes out once the Link is up.
+enum Ask {
+    Request(PathHash, Vec<u8>),
+    Upload(Vec<u8>),
+}
+
 impl Purpose {
-    fn request(&self) -> (PathHash, Option<Vec<u8>>) {
+    fn ask(&self, channel: &[u8; ADDRESS_LEN]) -> Ask {
         match self {
-            Purpose::Card(_) => (card_path_hash(), None),
-            Purpose::Posts { cursor, .. } => (posts_path_hash(), Some(cursor.clone())),
+            Purpose::Card(_) => Ask::Request(card_path_hash(), channel.to_vec()),
+            Purpose::Posts { request, .. } => Ask::Request(posts_path_hash(), request.clone()),
+            Purpose::Archive { upload, .. } => Ask::Upload(upload.clone()),
         }
     }
 
+    /// Uploads are never merged: each carries its own post.
     fn same_kind(&self, other: &Purpose) -> bool {
         matches!(
             (self, other),
@@ -87,6 +104,11 @@ fn fetch_failed(channel: [u8; ADDRESS_LEN], purpose: &Purpose, reason: String) -
         },
         Purpose::Posts { .. } => NodeEvent::ChannelPullFailed {
             destination_hash: channel,
+            reason,
+        },
+        Purpose::Archive { node, .. } => NodeEvent::ChannelArchiveFailed {
+            destination_hash: channel,
+            node: *node,
             reason,
         },
     }
@@ -324,6 +346,7 @@ pub(super) async fn fetch<T: Transport>(
     };
     start(
         channel,
+        channel,
         link_key,
         Purpose::Card(expect),
         transport,
@@ -333,13 +356,15 @@ pub(super) async fn fetch<T: Transport>(
     .await;
 }
 
-/// `NodeCommand::PullChannelPosts`: open a Link to the channel of `card` and
-/// ask for the posts after `cursor`. The card names the Link key, so no
-/// announce is needed.
+/// `NodeCommand::PullChannelPosts`: open a Link to the channel of `card`, or
+/// to the archive `from`, and ask for the posts after `cursor`. The card
+/// names the host's Link key, so no announce of the channel is needed; an
+/// archive's key comes from its announce.
 pub(super) async fn pull<T: Transport>(
     channel: [u8; ADDRESS_LEN],
     card: &[u8],
     cursor: &Cursor,
+    from: Option<[u8; ADDRESS_LEN]>,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -360,19 +385,93 @@ pub(super) async fn pull<T: Transport>(
     if card.destination().hash != channel {
         return fail("the card is of another channel".into());
     }
-    let Some(cursor) = channel_post::encode_cursor(cursor) else {
+    let Some(request) = channel_post::encode_posts_request(&channel, cursor) else {
         return fail("the cursor is too long".into());
     };
-    let link_key = card.channel.to_bytes();
+    let (target, link_key) = match from {
+        None => (channel, card.channel.to_bytes()),
+        Some(node) => match state.path_table.get(&node) {
+            Some(entry) => (node, entry.public_identity.to_bytes()),
+            None => return fail("no announce of the archive node".into()),
+        },
+    };
     let purpose = Purpose::Posts {
         card: Box::new(card),
-        cursor,
+        request,
     };
-    start(channel, link_key, purpose, transport, events_tx, state).await;
+    start(
+        channel, target, link_key, purpose, transport, events_tx, state,
+    )
+    .await;
 }
 
+/// `NodeCommand::ArchiveChannelPost`: upload a post of a hosted channel to
+/// the archive of `node`, stamped at the price the node announced (our own
+/// `stamp_cost` when it announced none).
+pub(super) async fn archive<T: Transport>(
+    channel: [u8; ADDRESS_LEN],
+    node: [u8; ADDRESS_LEN],
+    post: Vec<u8>,
+    propagation: &crate::config::PropagationConfig,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let fail = |reason: String| {
+        warn!(%reason, "CHANNEL-S3: post not archived");
+        emit(
+            events_tx,
+            NodeEvent::ChannelArchiveFailed {
+                destination_hash: channel,
+                node,
+                reason,
+            },
+        );
+    };
+    let Some(hosted) = state.channels.hosted.get(&channel) else {
+        return fail("the channel is not hosted here".into());
+    };
+    if let Err(e) = channel_post::verify_post(&post, &hosted.parsed) {
+        return fail(e.to_string());
+    }
+    let body = channel_archive::upload_body(&hosted.card, &post);
+    let Some(entry) = state.path_table.get(&node) else {
+        return fail("no announce of the archive node".into());
+    };
+    let link_key = entry.public_identity.to_bytes();
+    let announced = crate::pn_announce::decode(&entry.app_data);
+    if announced.as_ref().is_some_and(|pn| !pn.enabled) {
+        return fail("the node keeps no mail".into());
+    }
+    let cost = announced.map_or(propagation.stamp_cost, |pn| pn.stamp_cost);
+    // A cost from a stranger's announce: above the ceiling the stamp search
+    // would not end (see the offline upload in `node.rs`).
+    if cost > crate::config::MAX_ACCEPTED_STAMP_COST {
+        return fail(format!("the node asks for stamp cost {cost}"));
+    }
+    let material = crate::stamp::envelope_stamp_material(&body);
+    let stamp = match tokio::task::spawn_blocking(move || {
+        crate::stamp::generate_envelope_stamp(&material, cost)
+    })
+    .await
+    {
+        Ok(stamp) => stamp,
+        Err(e) => return fail(format!("stamp work failed: {e}")),
+    };
+    let mut upload = body;
+    upload.extend_from_slice(&stamp);
+    let purpose = Purpose::Archive { node, upload };
+    start(
+        channel, node, link_key, purpose, transport, events_tx, state,
+    )
+    .await;
+}
+
+/// Open a Link to `target` (the channel, or an archive node) for `purpose`.
+#[allow(clippy::too_many_arguments)]
 async fn start<T: Transport>(
     channel: [u8; ADDRESS_LEN],
+    target: [u8; ADDRESS_LEN],
     link_key: [u8; 64],
     purpose: Purpose,
     transport: &T,
@@ -399,7 +498,7 @@ async fn start<T: Transport>(
         );
         return;
     }
-    let built = crate::link_initiator::build_direct_link_request(channel, link_key);
+    let built = crate::link_initiator::build_direct_link_request(target, link_key);
     let link_id = built.pending.expected_link_id;
     let lr_wire = built.lr.to_bytes();
     transport.broadcast(lr_wire.clone()).await;
@@ -480,17 +579,46 @@ pub(super) async fn on_link_proof<T: Transport>(
     state.resource_links.entry(link_id).or_insert_with(|| {
         ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator)
     });
-    let (path_hash, data) = fetch.purpose.request();
-    let (pkt, _) = link_state::build_request_packet(
-        link_id,
-        &dk,
-        crate::events::LinkRole::Initiator.tx_dir(),
-        clock.unix_secs_f64(),
-        path_hash,
-        data,
-    );
-    let req_wire = pkt.to_bytes();
-    transport.broadcast(req_wire.clone()).await;
+    let req_wire = match fetch.purpose.ask(&fetch.channel) {
+        Ask::Request(path_hash, data) => {
+            let (pkt, _) = link_state::build_request_packet(
+                link_id,
+                &dk,
+                crate::events::LinkRole::Initiator.tx_dir(),
+                clock.unix_secs_f64(),
+                path_hash,
+                Some(data),
+            );
+            pkt.to_bytes()
+        }
+        // The advertisement goes once; the Resource's own ARQ carries the
+        // parts, and a lost advertisement ends in the fetch timeout.
+        Ask::Upload(upload) => {
+            let Some(rctx) = state.resource_links.get_mut(&link_id) else {
+                return;
+            };
+            rctx.set_rtt(state.link_registry.rtt(&link_id));
+            match rctx.start_send_untracked(&upload, &random4(), &random4()) {
+                Ok(Some((ctx, payload))) => {
+                    let pkt = DataPacket::new_for_link(link_id, payload, ctx);
+                    transport.broadcast(pkt.to_bytes()).await;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    emit(
+                        events_tx,
+                        fetch_failed(fetch.channel, &fetch.purpose, e.to_string()),
+                    );
+                    close(link_id, transport, events_tx, state).await;
+                    return;
+                }
+            }
+            Vec::new()
+        }
+    };
+    if !req_wire.is_empty() {
+        transport.broadcast(req_wire.clone()).await;
+    }
     fetch.phase = FetchPhase::AwaitingAnswer {
         req_wire,
         last_req_sent: tokio::time::Instant::now(),
@@ -501,100 +629,218 @@ pub(super) async fn on_link_proof<T: Transport>(
 }
 
 /// A REQUEST on a Link. `true`: it was a card or posts request on a channel
-/// Link, and handled here.
+/// Link, or on a Link to this node's archive (`archive`: this node is a
+/// propagation node and the Link came to its `lxmf.propagation`), and handled
+/// here.
 pub(super) async fn on_request<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     req: &min_packet::request::Request,
+    archive: bool,
     transport: &T,
     state: &mut NodeLoopState,
 ) -> bool {
-    let Some(link_state::LinkTargetKind::Channel { dest }) =
-        state.link_registry.get(&link_id).map(|s| s.target_kind)
-    else {
-        return false;
-    };
     if req.path_hash != card_path_hash() && req.path_hash != posts_path_hash() {
         return false;
     }
-    let Some(hosted) = state.channels.hosted.get(&dest) else {
-        debug!(channel = %hex::encode(dest), "CHANNEL-S1: request to a channel no longer hosted");
-        return true;
+    let answer = match state.link_registry.get(&link_id).map(|s| s.target_kind) {
+        Some(link_state::LinkTargetKind::Channel { dest }) => {
+            let Some(hosted) = state.channels.hosted.get(&dest) else {
+                debug!(channel = %hex::encode(dest), "CHANNEL-S1: request to a channel no longer hosted");
+                return true;
+            };
+            host_answer(hosted, req)
+        }
+        Some(link_state::LinkTargetKind::Propagation) if archive => {
+            archive_answer(&state.store, req)
+        }
+        _ => return false,
     };
-    let answer = if req.path_hash == card_path_hash() {
-        hosted.card.clone()
-    } else {
-        let Some(cursor) = req.data.as_deref().and_then(channel_post::decode_cursor) else {
-            debug!(link_id = %hex::encode(link_id), "CHANNEL-S2: malformed cursor");
-            return true;
-        };
-        channel_post::encode_bundle(
-            hosted
-                .posts
-                .iter()
-                .filter(|post| {
-                    channel_post::post_position(post)
-                        .is_some_and(|(p, seq)| !channel_post::cursor_covers(&cursor, &p, seq))
-                })
-                .map(Vec::as_slice),
-        )
+    let Some(answer) = answer else {
+        debug!(link_id = %hex::encode(link_id), "CHANNEL-S2: request not answered");
+        return true;
     };
     if !state.channels.served.insert((link_id, req.path_hash)) {
         debug!(link_id = %hex::encode(link_id), "CHANNEL-S1: already served on this Link");
         return true;
     }
-    let Some(rctx) = state.resource_links.get_mut(&link_id) else {
-        return true;
-    };
-    rctx.set_rtt(state.link_registry.rtt(&link_id));
-    match rctx.start_send_untracked(&answer, &random4(), &random4()) {
-        Ok(Some((ctx, payload))) => {
-            let pkt = DataPacket::new_for_link(link_id, payload, ctx);
-            transport.broadcast(pkt.to_bytes()).await;
-            info!(
-                channel = %hex::encode(dest),
-                link_id = %hex::encode(link_id),
-                bytes = answer.len(),
-                "CHANNEL-S1: answer served"
-            );
-        }
-        // Queued behind another transfer on this Link.
-        Ok(None) => {}
-        Err(e) => {
-            state.channels.served.remove(&(link_id, req.path_hash));
-            warn!(error = %e, "CHANNEL-S1: answer start_send failed");
-        }
+    if !send_resource(link_id, &answer, transport, state).await {
+        state.channels.served.remove(&(link_id, req.path_hash));
     }
     true
 }
 
+/// A hosted channel's answer: its card, or its posts past the cursor.
+fn host_answer(hosted: &HostedChannel, req: &min_packet::request::Request) -> Option<Vec<u8>> {
+    if req.path_hash == card_path_hash() {
+        return Some(hosted.card.clone());
+    }
+    let (channel, cursor) = req
+        .data
+        .as_deref()
+        .and_then(channel_post::decode_posts_request)?;
+    (channel == hosted.dest.hash).then(|| bundle_after(hosted.posts.iter(), &cursor))
+}
+
+/// The archive's answer: the stored card, or the stored posts past the
+/// cursor. The request names the channel.
+fn archive_answer(store: &min_store::Store, req: &min_packet::request::Request) -> Option<Vec<u8>> {
+    let data = req.data.as_deref()?;
+    if req.path_hash == card_path_hash() {
+        let channel: [u8; ADDRESS_LEN] = data.try_into().ok()?;
+        return store.channel_archive_card(&channel).ok().flatten();
+    }
+    let (channel, cursor) = channel_post::decode_posts_request(data)?;
+    let posts = store.channel_archive_posts(&channel).ok()?;
+    Some(bundle_after(posts.iter(), &cursor))
+}
+
+fn bundle_after<'a>(posts: impl Iterator<Item = &'a Vec<u8>>, cursor: &Cursor) -> Vec<u8> {
+    channel_post::encode_bundle(
+        posts
+            .filter(|post| {
+                channel_post::post_position(post)
+                    .is_some_and(|(p, seq)| !channel_post::cursor_covers(cursor, &p, seq))
+            })
+            .map(Vec::as_slice),
+    )
+}
+
+/// Start `bytes` as a Resource on `link_id`. `false` when it could not start.
+async fn send_resource<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    bytes: &[u8],
+    transport: &T,
+    state: &mut NodeLoopState,
+) -> bool {
+    let Some(rctx) = state.resource_links.get_mut(&link_id) else {
+        return false;
+    };
+    rctx.set_rtt(state.link_registry.rtt(&link_id));
+    match rctx.start_send_untracked(bytes, &random4(), &random4()) {
+        Ok(Some((ctx, payload))) => {
+            let pkt = DataPacket::new_for_link(link_id, payload, ctx);
+            transport.broadcast(pkt.to_bytes()).await;
+            info!(
+                link_id = %hex::encode(link_id),
+                bytes = bytes.len(),
+                "CHANNEL-S1: answer served"
+            );
+            true
+        }
+        // Queued behind another transfer on this Link.
+        Ok(None) => true,
+        Err(e) => {
+            warn!(error = %e, "CHANNEL-S1: answer start_send failed");
+            false
+        }
+    }
+}
+
 /// A Resource completed on a Link. Returns it back unless it belongs to a
-/// channel Link: the card or posts we fetch, or anything a reader pushes to a
-/// hosted channel, which is dropped.
+/// channel Link — the card, posts or verdict we fetch, or anything a reader
+/// pushes to a hosted channel, which is dropped — or is an archive upload to
+/// this propagation node, answered with a verdict.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_resource<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     raw: Vec<u8>,
+    config: &Config,
+    propagation_gate: &crate::propagation::PropagationGate,
+    clock: Clock,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> Option<Vec<u8>> {
     let Some(fetch) = state.channels.fetches.remove(&link_id) else {
-        let on_channel_link = matches!(
-            state.link_registry.get(&link_id).map(|s| s.target_kind),
-            Some(link_state::LinkTargetKind::Channel { .. })
-        );
-        if on_channel_link {
-            debug!(link_id = %hex::encode(link_id), "CHANNEL-S1: Resource pushed to a channel — drop");
-            return None;
+        match state.link_registry.get(&link_id).map(|s| s.target_kind) {
+            Some(link_state::LinkTargetKind::Channel { .. }) => {
+                debug!(link_id = %hex::encode(link_id), "CHANNEL-S1: Resource pushed to a channel — drop");
+                return None;
+            }
+            Some(link_state::LinkTargetKind::Propagation)
+                if config.propagation.enabled && channel_archive::is_upload(&raw) =>
+            {
+                archive_upload(
+                    link_id,
+                    &raw,
+                    config,
+                    propagation_gate,
+                    clock,
+                    transport,
+                    state,
+                )
+                .await;
+                return None;
+            }
+            _ => return Some(raw),
         }
-        return Some(raw);
     };
     let channel = fetch.channel;
     match &fetch.purpose {
         Purpose::Card(expect) => card_arrived(channel, raw, expect, events_tx),
         Purpose::Posts { card, .. } => posts_arrived(channel, &raw, card, events_tx),
+        Purpose::Archive { node, .. } => verdict_arrived(channel, *node, &raw, events_tx),
     }
     close(link_id, transport, events_tx, state).await;
     None
+}
+
+/// Node side of an upload: check, archive, answer with a verdict.
+async fn archive_upload<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    raw: &[u8],
+    config: &Config,
+    propagation_gate: &crate::propagation::PropagationGate,
+    clock: Clock,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let (policy, _) = propagation_gate.for_link_uploader(
+        state.link_registry.verified_identity(&link_id),
+        state.link_registry.classic_peer_core(&link_id),
+    );
+    let verdict = channel_archive::ingest_upload(
+        &state.store,
+        raw,
+        clock.unix_ms_i64(),
+        policy,
+        config.propagation.archive_bytes_per_channel,
+        &mut propagation_gate.stamp_work(),
+    );
+    info!(link_id = %hex::encode(link_id), ?verdict, "CHANNEL-S3: archive upload");
+    send_resource(
+        link_id,
+        &channel_archive::encode_verdict(verdict),
+        transport,
+        state,
+    )
+    .await;
+}
+
+fn verdict_arrived(
+    channel: [u8; ADDRESS_LEN],
+    node: [u8; ADDRESS_LEN],
+    raw: &[u8],
+    events_tx: &Option<EventSink>,
+) {
+    let event = match channel_archive::decode_verdict(raw) {
+        Some(Verdict::Accepted | Verdict::Duplicate) => NodeEvent::ChannelPostArchived {
+            destination_hash: channel,
+            node,
+        },
+        Some(Verdict::Refused(why)) => NodeEvent::ChannelArchiveFailed {
+            destination_hash: channel,
+            node,
+            reason: why.to_string(),
+        },
+        None => NodeEvent::ChannelArchiveFailed {
+            destination_hash: channel,
+            node,
+            reason: "not a verdict".into(),
+        },
+    };
+    info!(channel = %hex::encode(channel), ?event, "CHANNEL-S3: archive verdict");
+    emit(events_tx, event);
 }
 
 fn card_arrived(
@@ -718,7 +964,10 @@ pub(super) async fn on_tick<T: Transport>(
                     .resource_links
                     .get(link_id)
                     .is_some_and(|r| r.incoming_parts().1 > 0);
-                if !adv_arrived && lr_retransmit_due(now, *last_req_sent, *attempts) {
+                if !req_wire.is_empty()
+                    && !adv_arrived
+                    && lr_retransmit_due(now, *last_req_sent, *attempts)
+                {
                     transport.broadcast(req_wire.clone()).await;
                     *attempts += 1;
                     *last_req_sent = now;

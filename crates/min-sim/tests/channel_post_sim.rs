@@ -198,6 +198,7 @@ async fn pull(
             destination_hash: channel,
             card: card.to_vec(),
             cursor,
+            from: None,
         })
         .await
         .unwrap();

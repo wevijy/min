@@ -23,6 +23,7 @@ use rusqlite::Connection;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+pub mod channel_archive;
 mod cipher;
 pub(crate) mod contact;
 pub(crate) mod editdel;
@@ -226,7 +227,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 33;
+pub const LATEST_SCHEMA_VERSION: i64 = 34;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -469,6 +470,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         33,
         include_str!("migrations/0033_propagation_peer_cursor.sql"),
     ),
+    (34, include_str!("migrations/0034_channel_archive.sql")),
 ];
 
 /// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым

@@ -854,6 +854,8 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::ChannelPostRefused { .. } => (Band::Reliable, "ChannelPostRefused"),
         NodeEvent::ChannelPostsPulled { .. } => (Band::Reliable, "ChannelPostsPulled"),
         NodeEvent::ChannelPullFailed { .. } => (Band::Reliable, "ChannelPullFailed"),
+        NodeEvent::ChannelPostArchived { .. } => (Band::Reliable, "ChannelPostArchived"),
+        NodeEvent::ChannelArchiveFailed { .. } => (Band::Reliable, "ChannelArchiveFailed"),
     }
 }
 

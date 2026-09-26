@@ -232,12 +232,32 @@ pub(super) async fn on_command<T: Transport>(
         destination_hash,
         card,
         cursor,
+        from,
     } = command
     {
         super::channel::pull(
             destination_hash,
             &card,
             &cursor,
+            from,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+        return;
+    }
+    if let NodeCommand::ArchiveChannelPost {
+        destination_hash,
+        node,
+        post,
+    } = command
+    {
+        super::channel::archive(
+            destination_hash,
+            node,
+            post,
+            &config.propagation,
             transport,
             events_tx,
             state,
@@ -2650,7 +2670,8 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::HostChannel { .. }
         | NodeCommand::FetchChannelCard { .. }
         | NodeCommand::PublishChannelPost { .. }
-        | NodeCommand::PullChannelPosts { .. } => {
+        | NodeCommand::PullChannelPosts { .. }
+        | NodeCommand::ArchiveChannelPost { .. } => {
             warn!("a channel command reached handle_command — the on_command intercept is lost");
         }
     }

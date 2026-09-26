@@ -22,9 +22,10 @@
 //!                LABEL_POST ‖ SHA-256(every byte above)
 //! ```
 //!
-//! # Cursor (request data of [`POSTS_PATH`])
+//! # Posts request (request data of [`POSTS_PATH`])
 //!
-//! `u8 count`, then `count × (publisher hash, u64 last seq seen)`.
+//! Channel address, `u8 count`, then `count × (publisher hash, u64 last seq
+//! seen)`: the cursor.
 //!
 //! # Bundle (the Resource answering it)
 //!
@@ -120,9 +121,17 @@ pub fn seal_post(
     Ok(post)
 }
 
-/// Verify a post of `card`'s channel and decrypt it. Never panics: the bytes
-/// come from the network.
-pub fn open_post(bytes: &[u8], card: &ChannelCard) -> Result<ChannelPost, PostError> {
+/// A post whose header parsed and whose signature verified; the body is
+/// still sealed.
+struct Verified<'a> {
+    header: &'a [u8],
+    sealed: &'a [u8],
+    publisher: [u8; ADDRESS_LEN],
+    seq: u64,
+    created_at: u64,
+}
+
+fn verify<'a>(bytes: &'a [u8], card: &ChannelCard) -> Result<Verified<'a>, PostError> {
     let signed_len = bytes
         .len()
         .checked_sub(HYBRID_SIG_LEN)
@@ -159,14 +168,37 @@ pub fn open_post(bytes: &[u8], card: &ChannelCard) -> Result<ChannelPost, PostEr
     if !verify_hybrid(publisher, &signed(signed_part), signature) {
         return Err(PostError::BadSignature);
     }
-    let key = card.content_key.ok_or(PostError::NoContentKey)?;
-    let body = aead::open(&key, header, sealed).map_err(|_| PostError::Decrypt)?;
-    Ok(ChannelPost {
+    Ok(Verified {
+        header,
+        sealed,
         publisher: publisher_hash,
         seq,
         created_at,
+    })
+}
+
+/// Verify a post of `card`'s channel and decrypt it. Never panics: the bytes
+/// come from the network.
+pub fn open_post(bytes: &[u8], card: &ChannelCard) -> Result<ChannelPost, PostError> {
+    let post = verify(bytes, card)?;
+    let key = card.content_key.ok_or(PostError::NoContentKey)?;
+    let body = aead::open(&key, post.header, post.sealed).map_err(|_| PostError::Decrypt)?;
+    Ok(ChannelPost {
+        publisher: post.publisher,
+        seq: post.seq,
+        created_at: post.created_at,
         body,
     })
+}
+
+/// Verify the signature of a post of `card`'s channel without opening it:
+/// what an archive checks, holding no content key. Returns the publisher and
+/// seq.
+pub fn verify_post(
+    bytes: &[u8],
+    card: &ChannelCard,
+) -> Result<([u8; ADDRESS_LEN], u64), PostError> {
+    verify(bytes, card).map(|post| (post.publisher, post.seq))
 }
 
 /// Publisher and seq of a post, unverified: what a host files it under.
@@ -226,6 +258,23 @@ pub fn decode_cursor(bytes: &[u8]) -> Option<Cursor> {
             })
             .collect(),
     )
+}
+
+/// Request data of [`POSTS_PATH`]: the channel address, then the cursor. The
+/// host and an archive read the same request. `None` above
+/// [`MAX_CURSOR_ENTRIES`].
+pub fn encode_posts_request(channel: &[u8; ADDRESS_LEN], cursor: &Cursor) -> Option<Vec<u8>> {
+    let mut out = channel.to_vec();
+    out.extend_from_slice(&encode_cursor(cursor)?);
+    Some(out)
+}
+
+pub fn decode_posts_request(bytes: &[u8]) -> Option<([u8; ADDRESS_LEN], Cursor)> {
+    if bytes.len() < ADDRESS_LEN {
+        return None;
+    }
+    let (channel, cursor) = bytes.split_at(ADDRESS_LEN);
+    Some((channel.try_into().ok()?, decode_cursor(cursor)?))
 }
 
 /// Bundle the posts in order until [`MAX_BUNDLE_BYTES`]; `more` is set when

@@ -645,6 +645,12 @@ pub struct PropagationConfig {
     /// **Нода:** потолок на ОДНОГО получателя. Флуд в один адрес вытесняет
     /// только его собственную очередь, а не чужие. У LXMF такого нет.
     pub max_queue_bytes_per_dest: i64,
+    /// **Нода:** `CHANNEL-S3` — потолок архива ОДНОГО канала в байтах постов.
+    /// Сверх него вытесняются самые старые посты канала. `0` = без потолка.
+    pub archive_bytes_per_channel: i64,
+    /// **Нода:** сколько секунд пост канала живёт в архиве; GC на тике
+    /// очереди.
+    pub archive_ttl_secs: u64,
     /// Hex (48 симв = `ADDRESS_LEN` = 24 байта) destination-hash propagation-ноды, КУДА
     /// клиент пушит LXMF для оффлайн-получателя (Шаг 4.5 Phase 3 client-side).
     /// `None` = клиент не использует propagation (fail как раньше).
@@ -742,6 +748,11 @@ pub const DEFAULT_MAX_CONCURRENT_DELIVERIES: usize = 4;
 /// троттл (`throttle_after_rejects` > 0); сам троттл по умолчанию выключен.
 pub const DEFAULT_THROTTLE_SECS: u64 = 60;
 
+/// `CHANNEL-S3`: архив канала на ноде по умолчанию — 1 МиБ постов.
+pub const DEFAULT_ARCHIVE_BYTES_PER_CHANNEL: i64 = 1024 * 1024;
+/// `CHANNEL-S3`: срок поста в архиве по умолчанию — 30 дней, как у очереди.
+pub const DEFAULT_ARCHIVE_TTL_SECS: u64 = 30 * 24 * 3600;
+
 impl Default for PropagationConfig {
     fn default() -> Self {
         Self {
@@ -754,6 +765,8 @@ impl Default for PropagationConfig {
             upload_auth: UploadAuth::default(),
             max_queue_bytes: DEFAULT_MAX_QUEUE_BYTES,
             max_queue_bytes_per_dest: DEFAULT_MAX_QUEUE_BYTES_PER_DEST,
+            archive_bytes_per_channel: DEFAULT_ARCHIVE_BYTES_PER_CHANNEL,
+            archive_ttl_secs: DEFAULT_ARCHIVE_TTL_SECS,
             node_dest_hex: None,
             peers: Vec::new(),
             max_concurrent_deliveries: DEFAULT_MAX_CONCURRENT_DELIVERIES,

@@ -154,7 +154,19 @@ pub(super) async fn on_resource_data<T: Transport>(
     }
     // `CHANNEL-S1`: a channel Link carries its card and nothing else.
     let completed = match r.completed_lxmf.take() {
-        Some(raw) => super::channel::on_resource(link_id, raw, transport, events_tx, state).await,
+        Some(raw) => {
+            super::channel::on_resource(
+                link_id,
+                raw,
+                config,
+                propagation_gate,
+                clock,
+                transport,
+                events_tx,
+                state,
+            )
+            .await
+        }
         None => None,
     };
     if let Some(raw) = completed {

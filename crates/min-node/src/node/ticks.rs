@@ -268,6 +268,15 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
             Ok(_) => {}
             Err(e) => warn!(error = %e, "propagation_gc failed"),
         }
+        // `CHANNEL-S3`: the channel archive's TTL, same tick.
+        let archive_ttl_ms =
+            i64::try_from(config.propagation.archive_ttl_secs.saturating_mul(1000))
+                .unwrap_or(i64::MAX);
+        match state.store.channel_archive_gc(now, archive_ttl_ms) {
+            Ok(n) if n > 0 => tracing::debug!(removed = n, "channel archive GC"),
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "channel_archive_gc failed"),
+        }
         // `PROP-SEEN-TABLE`: the seen table's own GC, same tick.
         match state.store.propagation_seen_gc(now, SEEN_TTL_MS) {
             Ok(n) if n > 0 => {
