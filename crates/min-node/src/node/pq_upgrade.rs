@@ -322,9 +322,17 @@ pub(super) async fn start_on_proved_link<T: Transport>(
 
     let needs_bundle = matches!(key, lu::ResponderKey::NeedsBundle { .. });
     let supported = state.link_pq.settings.accepted;
+    // §17.2: a leg without a claim shows the ticket this responder issued on
+    // an earlier upgrade, if one is alive.
+    let ticket = if claim {
+        None
+    } else {
+        state.link_pq.held.get(&dest, now).copied()
+    };
     let me = Arc::clone(me);
-    let started = tokio::task::spawn_blocking(move || {
-        lu::initiator_start(tb, supported, key, &me, &my_dest, claim)
+    let started = tokio::task::spawn_blocking(move || match ticket {
+        Some(ticket) => lu::initiator_start_with_ticket(tb, supported, key, &me, &my_dest, ticket),
+        None => lu::initiator_start(tb, supported, key, &me, &my_dest, claim),
     })
     .await;
     let resp = match started {
@@ -765,7 +773,7 @@ async fn on_await_done<T: Transport>(
         match lu::initiator_on_m4(done, &plain) {
             Ok(lu::DoneStep::Upgraded(outcome)) => {
                 let peer = outcome.peer.address;
-                if !switch(link_id, &outcome.base, outcome.peer, state) {
+                if !switch(link_id, &outcome.base, outcome.peer, clock.now(), state) {
                     return;
                 }
                 note(events_tx, LinkPqCounter::UpgradeOk);
@@ -962,12 +970,25 @@ async fn on_m1<T: Transport>(
         Some((lu::ClaimVerdict::Bad, _)) => note(events_tx, LinkPqCounter::ClaimBad),
         _ => {}
     }
-    let budget = budget_of(claim, state.link_pq.settings.separate_peer_budget);
-    if !state.link_pq.take_budget(budget, neighbour, clock.now()) {
-        let reason = match budget {
-            Budget::Anon => LinkPqFailure::BudgetAnon,
-            Budget::Peer(_) => LinkPqFailure::BudgetPeer,
-        };
+    let now = clock.now();
+    // §17.2: a ticket this node issued names a known initiator; any other is
+    // counted and falls to the anonymous budget, like a missing one.
+    let known = parsed.ticket().and_then(|ticket| {
+        let addr = state.link_pq.issued.get(ticket, now).copied();
+        note(
+            events_tx,
+            match addr {
+                Some(_) => LinkPqCounter::TicketKnown,
+                None => LinkPqCounter::TicketUnknown,
+            },
+        );
+        addr
+    });
+    let budget = match known {
+        Some(addr) => Budget::Known(addr),
+        None => budget_of(claim, state.link_pq.settings.separate_peer_budget),
+    };
+    if let Err(reason) = state.link_pq.take_budget(budget, neighbour, now) {
         fail(link_id, reason, transport, events_tx, state).await;
         return;
     }
@@ -1172,7 +1193,7 @@ async fn on_m3<T: Transport>(
         Ok(Ok((outcome, m4))) => {
             let peer = outcome.peer.address;
             let identity = outcome.peer.identity.clone();
-            if !switch(link_id, &outcome.base, outcome.peer, state) {
+            if !switch(link_id, &outcome.base, outcome.peer, clock.now(), state) {
                 return;
             }
             send_0x13(transport, link_id, &m4, state).await;
@@ -1297,14 +1318,17 @@ fn switch(
     link_id: [u8; 16],
     base: &[u8; 64],
     peer: lu::VerifiedPeer,
+    now: std::time::Instant,
     state: &mut NodeLoopState,
 ) -> bool {
     let Some(role) = state.link_registry.get(&link_id).map(|s| s.role) else {
         return false;
     };
+    let peer_addr = peer.address;
     if !state.link_registry.upgrade(&link_id, base, peer) {
         return false;
     }
+    state.link_pq.note_lane_ticket(role, base, peer_addr, now);
     let mut rctx = ResourceLinkContext::new(*base, link_id, role);
     rctx.set_rtt(state.link_registry.rtt(&link_id));
     if let Some(old) = state.resource_links.insert(link_id, rctx) {

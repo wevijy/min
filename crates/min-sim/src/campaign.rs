@@ -249,6 +249,20 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         sum(|s| s.link_pq_failed_budget_peer),
     );
     put(
+        "pq.failed_budget_known",
+        sum(|s| s.link_pq_failed_budget_known),
+    );
+    put(
+        "pq.failed_budget_anon_global",
+        sum(|s| s.link_pq_failed_budget_anon_global),
+    );
+    put(
+        "pq.failed_budget_known_global",
+        sum(|s| s.link_pq_failed_budget_known_global),
+    );
+    put("pq.ticket_unknown", sum(|s| s.link_pq_ticket_unknown));
+    put("pq.ticket_known", sum(|s| s.link_pq_ticket_known));
+    put(
         "pq.classic_ratchet_drop",
         sum(|s| s.link_pq_classic_ratchet_drop),
     );

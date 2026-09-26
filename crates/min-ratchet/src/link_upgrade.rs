@@ -128,6 +128,10 @@ const M1_BUNDLE_AT: usize = M1_VERSIONS_AT + VERSIONS_LEN;
 pub const M1_LEN: usize = M1_BUNDLE_AT + PQXDH_BUNDLE_WIRE_LEN;
 /// M1 with a peer claim: plus `claim_addr ‖ σ_claim`.
 pub const M1_WITH_CLAIM_LEN: usize = M1_LEN + PEER_CLAIM_LEN;
+/// A lane ticket: what a past upgrade left both ends (§17.2).
+pub const LANE_TICKET_LEN: usize = 16;
+/// M1 with a lane ticket: plus the ticket.
+pub const M1_WITH_TICKET_LEN: usize = M1_LEN + LANE_TICKET_LEN;
 
 const M2_RESPONSE_AT: usize = HEADER_LEN;
 const M2_FLAGS_AT: usize = M2_RESPONSE_AT + PQXDH_RESPONSE_WIRE_LEN;
@@ -154,12 +158,15 @@ pub const M4_V1_LEN: usize = HEADER_LEN;
 pub const M1_FLAG_WANT_RESPONDER_PART_A: u8 = 1 << 0;
 /// M1 bit 1: the message carries a signed peer claim (§6.4).
 pub const M1_FLAG_PEER_CLAIM: u8 = 1 << 1;
+/// M1 bit 2: the message carries a lane ticket (§17.2). Never with a claim.
+pub const M1_FLAG_LANE_TICKET: u8 = 1 << 2;
 /// M2 bit 0: the responder's part A is attached; must match the request.
 pub const M2_FLAG_PART_A_ATTACHED: u8 = 1 << 0;
 /// Bits 0–3 of every flags byte are critical: an unknown one is a codec error.
 /// Bits 4–7 are ignorable: skipped, but part of the transcript (§3.2).
 pub const FLAGS_CRITICAL_MASK: u8 = 0x0F;
-const M1_KNOWN_CRITICAL: u8 = M1_FLAG_WANT_RESPONDER_PART_A | M1_FLAG_PEER_CLAIM;
+const M1_KNOWN_CRITICAL: u8 =
+    M1_FLAG_WANT_RESPONDER_PART_A | M1_FLAG_PEER_CLAIM | M1_FLAG_LANE_TICKET;
 const M2_V1_KNOWN_CRITICAL: u8 = M2_FLAG_PART_A_ATTACHED;
 const M3_V1_KNOWN_CRITICAL: u8 = 0;
 
@@ -179,6 +186,8 @@ pub const LABEL_PEER_CLAIM: &[u8; SIGNED_LABEL_LEN] = b"min-link-pq-upgrade-v1/p
 pub const HS_INITIATOR_INFO: &[u8] = b"min-link-pq-upgrade-v1/hs-initiator";
 /// HKDF `info` of `base'`, the new Link base.
 pub const LINK_BASE_INFO: &[u8] = b"min-link-pq-upgrade-v1/link-base";
+/// HKDF `info` of the lane ticket (§17.2).
+pub const LANE_TICKET_INFO: &[u8] = b"min-link-pq-upgrade-v1/lane-ticket";
 /// Length of `k_hs`.
 pub const K_HS_LEN: usize = 32;
 
@@ -217,6 +226,26 @@ pub const LINK_PQ_ANON_BUDGET_WINDOW: Duration = Duration::from_secs(1);
 pub const LINK_PQ_PEER_BUDGET_PER_WINDOW: u32 = 2;
 /// Window of [`LINK_PQ_PEER_BUDGET_PER_WINDOW`].
 pub const LINK_PQ_PEER_BUDGET_WINDOW: Duration = Duration::from_secs(60);
+/// M1 without a known ticket, over every neighbour, per
+/// [`LINK_PQ_ANON_BUDGET_WINDOW`] (§17.3): 32 M1 at p95 2.36 ms each is
+/// about 7.5 % of a host core; on a phone `UNCONFIRMED`.
+pub const LINK_PQ_ANON_GLOBAL_PER_WINDOW: u32 = 32;
+/// M1 with a known lane ticket, per proved initiator address and window.
+/// Measured (§17.4 item 4): a PN draining 48 envelopes to one recipient over
+/// loopback peaked at 8, 10 and 11 M1 in a second; 8 refused it 4–6 times.
+pub const LINK_PQ_KNOWN_BUDGET_PER_WINDOW: u32 = 16;
+/// M1 with a known lane ticket, over every initiator, per
+/// [`LINK_PQ_KNOWN_BUDGET_WINDOW`] (§17.3): a ticket costs one anonymous
+/// upgrade, so without this ceiling many identities would each bring their
+/// own lane past [`LINK_PQ_ANON_GLOBAL_PER_WINDOW`]. 64 M1 at p95 2.36 ms is
+/// about 15 % of a host core; on a phone `UNCONFIRMED`.
+pub const LINK_PQ_KNOWN_GLOBAL_PER_WINDOW: u32 = 64;
+/// Window of [`LINK_PQ_KNOWN_BUDGET_PER_WINDOW`].
+pub const LINK_PQ_KNOWN_BUDGET_WINDOW: Duration = Duration::from_secs(1);
+/// How long a lane ticket stays valid after the upgrade that issued it.
+pub const LANE_TICKET_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Tickets each end keeps; past it the expired go first, then the oldest.
+pub const LANE_TICKETS_MAX: usize = 4096;
 /// How long an upgraded Link is kept before a new Link and a new upgrade (Q3).
 pub const LINK_PQ_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -390,11 +419,19 @@ pub fn m1_len(with_claim: bool) -> usize {
     }
 }
 
-/// Whether an announced `m1_len` is one of the two M1 lengths (admission, §3.2
-/// item 2). Not a codec check: a wrong value is `announce_not_admitted`.
+/// Whether an announced `m1_len` is one of the three M1 lengths (admission,
+/// §3.2 item 2, §17.2). Not a codec check: a wrong value is
+/// `announce_not_admitted`.
 pub fn is_m1_len(len: u16) -> bool {
     let len = usize::from(len);
-    len == M1_LEN || len == M1_WITH_CLAIM_LEN
+    len == M1_LEN || len == M1_WITH_CLAIM_LEN || len == M1_WITH_TICKET_LEN
+}
+
+/// The lane ticket both ends derive from `base'` after an upgrade (§17.2).
+/// One-way: showing it under the classical layer of a later Link reveals
+/// nothing of `base'`.
+pub fn lane_ticket(base: &[u8; SESSION_KEY_LEN_AES256]) -> [u8; LANE_TICKET_LEN] {
+    *derive_array::<LANE_TICKET_LEN>(base, None, LANE_TICKET_INFO)
 }
 
 /// Length of M2 of `version`; `None` for a version this codec does not know.
@@ -804,6 +841,7 @@ pub struct ParsedM1 {
     supported: VersionSet,
     bundle: InitiatorBundle,
     claim: Option<PeerClaim>,
+    ticket: Option<[u8; LANE_TICKET_LEN]>,
 }
 
 impl ParsedM1 {
@@ -815,6 +853,11 @@ impl ParsedM1 {
     /// The peer claim, if the initiator made one.
     pub fn claim(&self) -> Option<&PeerClaim> {
         self.claim.as_ref()
+    }
+
+    /// The lane ticket, if the initiator showed one (§17.2).
+    pub fn ticket(&self) -> Option<&[u8; LANE_TICKET_LEN]> {
+        self.ticket.as_ref()
     }
 
     /// Whether the initiator asked for the responder's part A.
@@ -829,6 +872,7 @@ impl std::fmt::Debug for ParsedM1 {
             .field("flags", &self.flags)
             .field("supported", &self.supported)
             .field("claim", &self.claim)
+            .field("ticket", &self.ticket.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -838,8 +882,9 @@ fn encode_m1(
     supported: VersionSet,
     bundle: &InitiatorBundle,
     claim: Option<&PeerClaim>,
+    ticket: Option<&[u8; LANE_TICKET_LEN]>,
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(m1_len(claim.is_some()));
+    let mut out = Vec::with_capacity(M1_WITH_CLAIM_LEN);
     out.extend_from_slice(&encode_header(LINK_PQ_NEGOTIATION_VER, MSG_UPG_INIT));
     out.push(flags);
     out.push(supported.bits());
@@ -847,6 +892,9 @@ fn encode_m1(
     if let Some(claim) = claim {
         out.extend_from_slice(&claim.addr);
         out.extend_from_slice(&claim.signature);
+    }
+    if let Some(ticket) = ticket {
+        out.extend_from_slice(ticket);
     }
     out
 }
@@ -871,7 +919,18 @@ pub fn parse_m1(bytes: &[u8]) -> Result<ParsedM1, CodecError> {
     let flags = bytes[M1_FLAGS_AT];
     check_critical(flags, M1_KNOWN_CRITICAL, WHAT)?;
     let with_claim = flags & M1_FLAG_PEER_CLAIM != 0;
-    exact_len(bytes, WHAT, m1_len(with_claim))?;
+    let with_ticket = flags & M1_FLAG_LANE_TICKET != 0;
+    if with_claim && with_ticket {
+        return Err(CodecError::Malformed {
+            what: "M1 with both a claim and a ticket",
+        });
+    }
+    let expected = if with_ticket {
+        M1_WITH_TICKET_LEN
+    } else {
+        m1_len(with_claim)
+    };
+    exact_len(bytes, WHAT, expected)?;
     let bundle = InitiatorBundle::from_wire_bytes(&bytes[M1_BUNDLE_AT..M1_LEN]).map_err(|_| {
         CodecError::Malformed {
             what: "M1 initiator bundle",
@@ -884,12 +943,18 @@ pub fn parse_m1(bytes: &[u8]) -> Result<ParsedM1, CodecError> {
         signature.copy_from_slice(&bytes[M1_LEN + ADDRESS_LEN..]);
         PeerClaim { addr, signature }
     });
+    let ticket = with_ticket.then(|| {
+        let mut ticket = [0u8; LANE_TICKET_LEN];
+        ticket.copy_from_slice(&bytes[M1_LEN..]);
+        ticket
+    });
     Ok(ParsedM1 {
         raw: bytes.to_vec(),
         flags,
         supported: VersionSet::from_bits(bytes[M1_VERSIONS_AT]),
         bundle,
         claim,
+        ticket,
     })
 }
 
@@ -1172,7 +1237,7 @@ impl InitiatorAwaitResp {
 
     /// `m1_len` of ANNOUNCE.
     pub fn m1_len(&self) -> u16 {
-        u16::try_from(self.m1.len()).expect("M1 is at most M1_WITH_CLAIM_LEN")
+        u16::try_from(self.m1.len()).expect("M1 is at most M1_WITH_CLAIM_LEN, the longest")
     }
 
     /// Lengths an M2 advertisement may have: the union over the versions I
@@ -1249,6 +1314,31 @@ pub fn initiator_start(
     my_dest: &Destination,
     claim: bool,
 ) -> Result<InitiatorAwaitResp, UpgradeError> {
+    start_m1(tb, supported, responder, me, my_dest, claim, None)
+}
+
+/// [`initiator_start`] without a claim, showing the lane ticket a past
+/// upgrade with this responder left (§17.2).
+pub fn initiator_start_with_ticket(
+    tb: Tb,
+    supported: VersionSet,
+    responder: ResponderKey,
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+    ticket: [u8; LANE_TICKET_LEN],
+) -> Result<InitiatorAwaitResp, UpgradeError> {
+    start_m1(tb, supported, responder, me, my_dest, false, Some(ticket))
+}
+
+fn start_m1(
+    tb: Tb,
+    supported: VersionSet,
+    responder: ResponderKey,
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+    claim: bool,
+    ticket: Option<[u8; LANE_TICKET_LEN]>,
+) -> Result<InitiatorAwaitResp, UpgradeError> {
     let supported = supported.intersect(LINK_PQ_KNOWN_VERSIONS);
     if supported == VersionSet::EMPTY {
         return Err(UpgradeError::NoCommonVersion);
@@ -1280,7 +1370,10 @@ pub fn initiator_start(
     if claim.is_some() {
         flags |= M1_FLAG_PEER_CLAIM;
     }
-    let m1 = encode_m1(flags, supported, &bundle, claim.as_ref());
+    if ticket.is_some() {
+        flags |= M1_FLAG_LANE_TICKET;
+    }
+    let m1 = encode_m1(flags, supported, &bundle, claim.as_ref(), ticket.as_ref());
     let ctx = upgrade_context(&tb, &m1);
     Ok(InitiatorAwaitResp {
         tb,
@@ -2416,16 +2509,16 @@ mod tests {
     fn u10_unknown_critical_bits_are_codec_errors() {
         let s = scene();
         let st = s.start(Key::Bound, false);
-        for bit in [UNKNOWN_CRITICAL_BIT, UNKNOWN_CRITICAL_BIT << 1] {
-            let m1 = with_byte(st.m1(), M1_FLAGS_AT, bit);
-            assert_eq!(
-                parse_m1(&m1).unwrap_err(),
-                CodecError::UnknownCriticalFlags {
-                    what: "M1",
-                    bits: bit
-                }
-            );
-        }
+        // M1 bit 2 is the lane ticket (§17.2); bit 3 is the one left.
+        let bit = UNKNOWN_CRITICAL_BIT << 1;
+        let m1 = with_byte(st.m1(), M1_FLAGS_AT, bit);
+        assert_eq!(
+            parse_m1(&m1).unwrap_err(),
+            CodecError::UnknownCriticalFlags {
+                what: "M1",
+                bits: bit
+            }
+        );
 
         // M2 correctly signed by R.
         let up = up_to_m2(&s, Key::Bound, false);
@@ -3271,5 +3364,69 @@ mod tests {
             ),
             Ok(M2_V1_LEN)
         );
+    }
+
+    // ───────────────────────── §17.2, the lane ticket ─────────────────────────
+
+    const TICKET: [u8; LANE_TICKET_LEN] = [0x5a; LANE_TICKET_LEN];
+
+    fn start_with_ticket(s: &Scene) -> InitiatorAwaitResp {
+        initiator_start_with_ticket(
+            s.tb.clone(),
+            LINK_PQ_KNOWN_VERSIONS,
+            s.responder_key(Key::Bound),
+            &s.i.id,
+            &s.i.delivery,
+            TICKET,
+        )
+        .expect("an honest start with a ticket")
+    }
+
+    #[test]
+    fn m1_with_a_ticket_has_the_third_length_and_carries_it() {
+        let s = scene();
+        let st = start_with_ticket(&s);
+        assert_eq!(usize::from(st.m1_len()), M1_WITH_TICKET_LEN);
+        assert!(is_m1_len(st.m1_len()));
+        let m1 = parse_m1(st.m1()).expect("M1 with a ticket parses");
+        assert_eq!(m1.ticket(), Some(&TICKET));
+        assert!(m1.claim().is_none());
+        let plain = parse_m1(s.start(Key::Bound, false).m1()).expect("M1 parses");
+        assert!(plain.ticket().is_none());
+    }
+
+    #[test]
+    fn m1_ticket_flag_without_its_tail_or_with_a_claim_is_refused() {
+        let s = scene();
+        let mut short = s.start(Key::Bound, false).m1().to_vec();
+        short[M1_FLAGS_AT] |= M1_FLAG_LANE_TICKET;
+        assert!(matches!(
+            parse_m1(&short),
+            Err(CodecError::BadLength { .. })
+        ));
+        let mut both = s.start(Key::Bound, true).m1().to_vec();
+        both[M1_FLAGS_AT] |= M1_FLAG_LANE_TICKET;
+        assert!(matches!(parse_m1(&both), Err(CodecError::Malformed { .. })));
+    }
+
+    /// Both ends derive the same ticket from `base'`, and it differs from
+    /// one upgrade to the next.
+    #[test]
+    fn both_ends_derive_the_same_ticket_after_an_upgrade() {
+        let s = scene();
+        let st = start_with_ticket(&s);
+        let m1 = parse_m1(st.m1()).expect("M1 parses");
+        let (r_fin, m2) = s.respond_on(&s.tb, &m1);
+        let (i_done, m3) = s.on_m2(st, &m2).expect("an honest M2 passes");
+        let (i_out, r_out) = finish(UpToM3 {
+            m1: m1.raw.clone(),
+            m2,
+            m3,
+            i_done,
+            r_fin,
+        });
+        assert_eq!(lane_ticket(&i_out.base), lane_ticket(&r_out.base));
+        let (other, _) = finish(up_to_m3(&s, Key::Bound, false));
+        assert_ne!(lane_ticket(&i_out.base), lane_ticket(&other.base));
     }
 }

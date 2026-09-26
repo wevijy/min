@@ -635,6 +635,12 @@ pub struct Metrics {
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_failed_budget_peer: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_budget_known: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_budget_anon_global: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_budget_known_global: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_failed_link_closed: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_responder_key_inline: AtomicU64,
@@ -642,6 +648,10 @@ pub struct Metrics {
     pub link_pq_peer_unknown: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_claim_unverifiable: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_ticket_unknown: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_ticket_known: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_claim_bad: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
@@ -833,10 +843,19 @@ impl Metrics {
                 .load(Ordering::Relaxed),
             link_pq_failed_budget_anon: self.link_pq_failed_budget_anon.load(Ordering::Relaxed),
             link_pq_failed_budget_peer: self.link_pq_failed_budget_peer.load(Ordering::Relaxed),
+            link_pq_failed_budget_known: self.link_pq_failed_budget_known.load(Ordering::Relaxed),
+            link_pq_failed_budget_anon_global: self
+                .link_pq_failed_budget_anon_global
+                .load(Ordering::Relaxed),
+            link_pq_failed_budget_known_global: self
+                .link_pq_failed_budget_known_global
+                .load(Ordering::Relaxed),
             link_pq_failed_link_closed: self.link_pq_failed_link_closed.load(Ordering::Relaxed),
             link_pq_responder_key_inline: self.link_pq_responder_key_inline.load(Ordering::Relaxed),
             link_pq_peer_unknown: self.link_pq_peer_unknown.load(Ordering::Relaxed),
             link_pq_claim_unverifiable: self.link_pq_claim_unverifiable.load(Ordering::Relaxed),
+            link_pq_ticket_unknown: self.link_pq_ticket_unknown.load(Ordering::Relaxed),
+            link_pq_ticket_known: self.link_pq_ticket_known.load(Ordering::Relaxed),
             link_pq_claim_bad: self.link_pq_claim_bad.load(Ordering::Relaxed),
             link_pq_quarantine_drops: self.link_pq_quarantine_drops.load(Ordering::Relaxed),
             link_pq_unopened_after_switch: self
@@ -1058,10 +1077,15 @@ pub struct MetricsSnapshot {
     pub link_pq_failed_degenerate_x25519: u64,
     pub link_pq_failed_budget_anon: u64,
     pub link_pq_failed_budget_peer: u64,
+    pub link_pq_failed_budget_known: u64,
+    pub link_pq_failed_budget_anon_global: u64,
+    pub link_pq_failed_budget_known_global: u64,
     pub link_pq_failed_link_closed: u64,
     pub link_pq_responder_key_inline: u64,
     pub link_pq_peer_unknown: u64,
     pub link_pq_claim_unverifiable: u64,
+    pub link_pq_ticket_unknown: u64,
+    pub link_pq_ticket_known: u64,
     pub link_pq_claim_bad: u64,
     pub link_pq_quarantine_drops: u64,
     pub link_pq_unopened_after_switch: u64,

@@ -727,6 +727,17 @@ impl ScriptedLink {
             claim,
         )
         .expect("M1 builds");
+        self.i_announce_built(node, frames, resp, within).await
+    }
+
+    /// I0 for an M1 the arm built itself.
+    async fn i_announce_built(
+        &mut self,
+        node: &Node,
+        frames: &mut Frames,
+        resp: lu::InitiatorAwaitResp,
+        within: Duration,
+    ) -> (lu::InitiatorAwaitResp, Option<u16>) {
         self.send(node, CTX, &lu::encode_announce(resp.m1_len()))
             .await;
         let ack = match self.next_of(frames, within, CTX).await {
@@ -1862,13 +1873,14 @@ async fn fire(attempt: &mut Attempt, node: &Node, frames: &mut Frames, m1: &[u8]
     }
 }
 
-/// The rest of a fired attempt: M2, M3, M4.
+/// The rest of a fired attempt: M2, M3, M4. `Ok` is the `base'` it
+/// switched to.
 async fn finish(
     attempt: Attempt,
     node: &Node,
     frames: &mut Frames,
     who: &Client,
-) -> Result<(), String> {
+) -> Result<[u8; 64], String> {
     let Attempt { mut link, resp } = attempt;
     let m2 = loop {
         match link.pump(node, frames, WAIT, &[]).await {
@@ -1883,7 +1895,8 @@ async fn finish(
     let base = *link.base.clone();
     let (done, m3) =
         lu::initiator_on_m2(resp, &m2, &who.me, &base).map_err(|e| format!("M2 refused: {e}"))?;
-    link.i_m3_m4(node, frames, done, &m3).await
+    link.i_m3_m4(node, frames, done, &m3).await?;
+    Ok(*link.key)
 }
 
 // ───────────────────────────── scripted I arms ──────────────────────────────
@@ -2361,6 +2374,215 @@ async fn n9_flood_from_one_neighbour_leaves_another_its_quota() {
     // Every attempt was admitted; the budget is spent later, at M1.
     assert_eq!(m.link_pq_upgrade_started, attempts.len() as u64);
     r.stop();
+}
+
+// ───────────────── §17: the known initiator's lane (TASK-147) ────────────────
+
+/// A scripted I upgrades once to `node` on its delivery destination; the
+/// ticket both ends derive from that `base'` (§17.2).
+async fn known_ticket(
+    node: &Node,
+    frames: &mut Frames,
+    who: &Client,
+    me_at: TransportAddr,
+) -> [u8; lu::LANE_TICKET_LEN] {
+    let dest = node.propagation_dest();
+    let mut link = ScriptedLink::initiate(node, frames, dest, me_at).await;
+    link.i_upgrade(node, frames, &who.me, &who.delivery, false, bound_key(node))
+        .await
+        .expect("the first upgrade finishes");
+    lu::lane_ticket(&link.key)
+}
+
+/// [`prepare_attempt`] for an M1 that shows `ticket` instead of a claim.
+async fn prepare_attempt_with_ticket(
+    node: &Node,
+    frames: &mut Frames,
+    who: &Client,
+    ticket: [u8; lu::LANE_TICKET_LEN],
+    me_at: TransportAddr,
+) -> Attempt {
+    let dest = node.propagation_dest();
+    let mut link = ScriptedLink::initiate(node, frames, dest, me_at).await;
+    let resp = lu::initiator_start_with_ticket(
+        link.tb.clone(),
+        lu::LINK_PQ_KNOWN_VERSIONS,
+        bound_key(node),
+        &who.me,
+        &who.delivery,
+        ticket,
+    )
+    .expect("M1 builds");
+    let (resp, ack) = link.i_announce_built(node, frames, resp, WAIT).await;
+    assert_eq!(ack, Some(resp.m1_len()), "the ANNOUNCE was admitted");
+    Attempt { link, resp }
+}
+
+/// Fires every attempt with its own M1, in order. The answers mean
+/// something only if every M1 fell into one budget window, so the scene
+/// asserts that too.
+async fn fire_all(attempts: &mut [Attempt], node: &Node, frames: &mut Frames) -> Vec<Answer> {
+    let started = Instant::now();
+    let mut answers = Vec::new();
+    for attempt in attempts.iter_mut() {
+        answers.push(fire_own(attempt, node, frames).await);
+    }
+    let window = started.elapsed();
+    assert!(
+        window < lu::LINK_PQ_ANON_BUDGET_WINDOW,
+        "the scene outran the budget window: {window:?}"
+    );
+    answers
+}
+
+/// §17.4 item 1: a neighbour spends its anonymous quota, and an initiator R
+/// issued a ticket to still upgrades through the same neighbour; the
+/// anonymous control right after it is refused. Counterfactual: R that
+/// ignores the ticket refuses the known initiator with `budget_anon`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n27_a_known_initiator_passes_its_neighbours_flood() {
+    let (known, anon) = (Client::new(), Client::new());
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let ticket = known_ticket(&r, &mut frames, &known, addr(0x23)).await;
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut attempts = Vec::new();
+    for _ in 0..quota {
+        attempts.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    }
+    attempts.push(prepare_attempt_with_ticket(&r, &mut frames, &known, ticket, addr(0x21)).await);
+    attempts.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    let answers = fire_all(&mut attempts, &r, &mut frames).await;
+    assert!(answers[..quota].iter().all(|a| *a == Answer::Responded));
+    assert_eq!(answers[quota], Answer::Responded, "the known initiator");
+    assert_eq!(answers[quota + 1], Answer::Closed, "the anonymous control");
+    let base = finish(attempts.remove(quota), &r, &mut frames, &known)
+        .await
+        .expect("the known initiator upgrades");
+    let (_, peer) = r.upgraded().await;
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(peer, known.delivery.hash);
+    assert_eq!(m.link_pq_ticket_known, 1);
+    assert_eq!(m.link_pq_failed_budget_anon, 1);
+    assert_eq!(
+        (m.link_pq_failed_budget_known, m.link_pq_ticket_unknown),
+        (0, 0)
+    );
+    assert_ne!(lu::lane_ticket(&base), ticket, "each upgrade issues anew");
+    r.stop();
+}
+
+/// §17.4 item 2: a ticket R never issued is counted and costs the anonymous
+/// quota like no ticket at all — it is not a failure. The forged M1 is
+/// answered; the quota after it holds one fewer, so the last is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n27_a_forged_ticket_spends_the_anonymous_quota() {
+    let anon = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
+    let mut attempts = vec![
+        prepare_attempt_with_ticket(
+            &r,
+            &mut frames,
+            &anon,
+            [0xab; lu::LANE_TICKET_LEN],
+            addr(0x21),
+        )
+        .await,
+    ];
+    for _ in 0..quota {
+        attempts.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
+    }
+    let answers = fire_all(&mut attempts, &r, &mut frames).await;
+    assert!(answers[..quota].iter().all(|a| *a == Answer::Responded));
+    assert_eq!(answers[quota], Answer::Closed);
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_ticket_unknown, 1);
+    assert_eq!(m.link_pq_ticket_known, 0);
+    assert_eq!(m.link_pq_failed_budget_anon, 1);
+    r.stop();
+}
+
+/// §17.4 item 3: hops each inside their own quota still meet the node-wide
+/// ceiling. The ceiling's worth is answered (control); the next M1, from a
+/// fresh hop, is refused with `budget_anon_global`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n27_the_anonymous_ceiling_holds_across_neighbours() {
+    let anon = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW;
+    let ceiling = lu::LINK_PQ_ANON_GLOBAL_PER_WINDOW as usize;
+    let mut attempts = Vec::new();
+    for hop in 0..lu::LINK_PQ_ANON_GLOBAL_PER_WINDOW / quota {
+        for _ in 0..quota {
+            let at = addr(0x30 + hop as u8);
+            attempts.push(prepare_attempt(&r, &mut frames, &anon, false, at).await);
+        }
+    }
+    attempts.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x3f)).await);
+    let answers = fire_all(&mut attempts, &r, &mut frames).await;
+    assert!(answers[..ceiling].iter().all(|a| *a == Answer::Responded));
+    assert_eq!(answers[ceiling], Answer::Closed);
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_failed_budget_anon_global, 1);
+    assert_eq!(m.link_pq_failed_budget_anon, 0);
+    r.stop();
+}
+
+/// §17.4 item 4: the known lane has a quota of its own. One ticket shown
+/// more times than it holds in one window is refused with `budget_known`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n27_a_known_initiator_spends_its_own_quota() {
+    let known = Client::new();
+    let mut r = responder_node(&[], |_| {}, |_| {});
+    let mut frames = Frames::of(&mut r);
+    let ticket = known_ticket(&r, &mut frames, &known, addr(0x23)).await;
+    let quota = lu::LINK_PQ_KNOWN_BUDGET_PER_WINDOW as usize;
+    let mut attempts = Vec::new();
+    for _ in 0..=quota {
+        attempts
+            .push(prepare_attempt_with_ticket(&r, &mut frames, &known, ticket, addr(0x21)).await);
+    }
+    let answers = fire_all(&mut attempts, &r, &mut frames).await;
+    assert!(answers[..quota].iter().all(|a| *a == Answer::Responded));
+    assert_eq!(answers[quota], Answer::Closed);
+    r.barrier().await;
+    let m = r.snapshot();
+    assert_eq!(m.link_pq_failed_budget_known, 1);
+    assert_eq!(m.link_pq_failed_budget_anon, 0);
+    assert_eq!(m.link_pq_ticket_known, quota as u64 + 1);
+    r.stop();
+}
+
+/// §17.2, the node as I: after one upgrade on the client leg, its next Link
+/// to the same responder shows the ticket R issued, and R knows it.
+/// Counterfactual: an I that does not look its tickets up leaves R's
+/// `ticket_known` at zero in the second round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n27_the_node_shows_its_ticket_on_the_next_upgrade() {
+    let mut p = Pair::start(|_| {}, |_| {}, |_, _| Act::Pass);
+    for round in 1..=2u64 {
+        p.i.commands
+            .send(NodeCommand::OpenPqLink {
+                dest_hash: p.r_dest,
+                leg: PqLeg::Client,
+            })
+            .await
+            .expect("I alive");
+        let (link_i, _) = p.i.upgraded().await;
+        let (link_r, _) = p.r.upgraded().await;
+        assert_eq!(link_i, link_r, "one Link");
+        let (_, mr) = p.settle().await;
+        assert_eq!(mr.link_pq_upgrade_ok, round);
+        assert_eq!(mr.link_pq_ticket_known, round - 1, "round {round}");
+        assert_eq!(mr.link_pq_ticket_unknown, 0);
+    }
+    p.stop();
 }
 
 /// N10: the switch. R's proof of M3 goes out under `base_classic` before M4;
@@ -3872,6 +4094,43 @@ async fn s2_a_recipient_without_the_upgrade_gets_nothing_and_backs_off() {
         .count();
     assert_eq!(received, 0, "Bob received nothing");
     assert_eq!(s.queue_left().await, stored, "every envelope kept");
+}
+
+/// §17.4 item 4: a PN draining a queue twelve delivery caps long to one
+/// recipient never runs out of that recipient's known lane. After the first
+/// round the PN holds a ticket, so its later M1s spend the known quota; the
+/// reading is that no budget refusal of any lane shows at Bob and every
+/// envelope arrives. Proof of execution: Bob counted known tickets, so the
+/// known lane carried traffic at all. Counterfactual 2026-09-26: a quota of
+/// 8 refused the PN 4–6 times in three of three runs on 24 envelopes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n27_a_pn_draining_a_long_queue_stays_within_the_known_quota() {
+    let cap = min_node::config::DEFAULT_MAX_CONCURRENT_DELIVERIES;
+    let stored = 12 * cap;
+    let mut s = PnScene::start(stored, true);
+    let mut received = 0;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while received < stored {
+        assert!(Instant::now() < deadline, "{received} of {stored} arrived");
+        received += s
+            .bob
+            .drain_events()
+            .into_iter()
+            .filter(|ev| matches!(ev, NodeEvent::LxmfReceived { .. }))
+            .count();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let m = s.bob.snapshot();
+    assert!(
+        m.link_pq_ticket_known > 0,
+        "the known lane carried traffic; {} upgrades",
+        m.link_pq_upgrade_ok
+    );
+    assert_eq!(m.link_pq_failed_budget_known, 0);
+    assert_eq!(m.link_pq_failed_budget_anon, 0);
+    assert_eq!(m.link_pq_failed_budget_anon_global, 0);
+    assert_eq!(m.link_pq_failed_budget_known_global, 0);
+    assert_eq!(s.queue_left().await, 0, "delete-on-proof");
 }
 
 // ──────── LINK-PQ-DELIVERY-LEGS step 3: chat and restore (§16.5, §16.6) ────────

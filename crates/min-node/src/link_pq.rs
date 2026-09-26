@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use min_identity::{Destination, ADDRESS_LEN};
 use min_ratchet::link_upgrade::{
     ClaimVerdict, InitiatorAwaitDone, InitiatorAwaitResp, ResponderAwaitFin, ResponderKey,
-    UpgradeError, VersionSet, LINK_PQ_ANON_BUDGET_PER_WINDOW, LINK_PQ_ANON_BUDGET_WINDOW,
+    UpgradeError, VersionSet, LANE_TICKETS_MAX, LANE_TICKET_LEN, LANE_TICKET_TTL,
+    LINK_PQ_ANON_BUDGET_PER_WINDOW, LINK_PQ_ANON_BUDGET_WINDOW, LINK_PQ_ANON_GLOBAL_PER_WINDOW,
+    LINK_PQ_KNOWN_BUDGET_PER_WINDOW, LINK_PQ_KNOWN_BUDGET_WINDOW, LINK_PQ_KNOWN_GLOBAL_PER_WINDOW,
     LINK_PQ_PEER_BUDGET_PER_WINDOW, LINK_PQ_PEER_BUDGET_WINDOW, LINK_PQ_UPGRADE_DEADLINE,
 };
 use min_transport::TransportAddr;
@@ -45,6 +47,14 @@ pub enum LinkPqFailure {
     BudgetAnon,
     /// R: the budget of the claimed peer is spent.
     BudgetPeer,
+    /// R: the budget of the initiator a lane ticket named is spent (§17.3).
+    BudgetKnown,
+    /// R: the previous hop had budget left, the node-wide anonymous ceiling
+    /// did not (§17.3).
+    BudgetAnonGlobal,
+    /// R: the named initiator had budget left, the node-wide ceiling of
+    /// known lanes did not (§17.3).
+    BudgetKnownGlobal,
     /// The Link died under the upgrade — the peer's `LINKCLOSE`, the
     /// watchdog, or an eviction. §6.2 names no counter for it; without one
     /// I would learn of R's refusal only at its own deadline.
@@ -99,6 +109,11 @@ pub enum LinkPqCounter {
     ClaimUnverifiable,
     /// R: a peer claim the proved identity did not sign (revision 6).
     ClaimBad,
+    /// R: a lane ticket it did not issue, or one past its lifetime (§17.2);
+    /// the M1 falls to the anonymous budget.
+    TicketUnknown,
+    /// R: a lane ticket it issued; the M1 spends the known budget (§17.2).
+    TicketKnown,
     /// A packet the quarantine refused (§3.6 I2).
     QuarantineDrop,
     /// A packet on an upgraded Link that `base'` does not open (§5.3 item 4).
@@ -210,13 +225,72 @@ impl<K: Hash + Eq + Clone> SlidingBudget<K> {
     }
 }
 
-/// Which budget an M1 spends (§6.4, revision 6).
+/// Which budget an M1 spends (§6.4, revision 6, §17.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Budget {
-    /// No claim, an unverifiable one or a bad one: the previous hop's.
+    /// No claim, an unverifiable one or a bad one: the previous hop's, then
+    /// the node-wide ceiling.
     Anon,
     /// A claim the proved identity of this address signed.
     Peer([u8; ADDRESS_LEN]),
+    /// A lane ticket this node issued to the initiator at this address.
+    Known([u8; ADDRESS_LEN]),
+}
+
+/// A map whose entries live `LANE_TICKET_TTL` and at most `LANE_TICKETS_MAX`
+/// of them at once; memory only, so a restart forgets it (§17.2).
+#[derive(Debug)]
+pub struct ExpiringMap<K, V> {
+    entries: HashMap<K, (V, Instant)>,
+}
+
+impl<K: Hash + Eq + Clone, V> Default for ExpiringMap<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl<K: Hash + Eq + Clone, V> ExpiringMap<K, V> {
+    /// Keep `value` under `key` until `now + LANE_TICKET_TTL`. At the ceiling
+    /// the expired entries go first, then the one closest to expiry.
+    pub fn insert(&mut self, key: K, value: V, now: Instant) {
+        if self.entries.len() >= LANE_TICKETS_MAX && !self.entries.contains_key(&key) {
+            self.entries.retain(|_, (_, until)| *until > now);
+            if self.entries.len() >= LANE_TICKETS_MAX {
+                let oldest = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, (_, until))| *until)
+                    .map(|(k, _)| k.clone());
+                if let Some(oldest) = oldest {
+                    self.entries.remove(&oldest);
+                }
+            }
+        }
+        self.entries.insert(key, (value, now + LANE_TICKET_TTL));
+    }
+
+    /// The live value under `key`; an expired one is dropped.
+    pub fn get(&mut self, key: &K, now: Instant) -> Option<&V> {
+        if self
+            .entries
+            .get(key)
+            .is_some_and(|(_, until)| *until <= now)
+        {
+            self.entries.remove(key);
+        }
+        self.entries.get(key).map(|(value, _)| value)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 /// R1.2: the budget a claim leads to. `Unverifiable` and `Bad` both stay
@@ -407,7 +481,14 @@ pub struct LinkPqEngine {
     pub pending: HashMap<[u8; 16], PendingPqLink>,
     pub flights: HashMap<[u8; 16], Flight>,
     anon: SlidingBudget<AnonKey>,
+    anon_global: SlidingBudget<()>,
     peer: SlidingBudget<[u8; ADDRESS_LEN]>,
+    known: SlidingBudget<[u8; ADDRESS_LEN]>,
+    known_global: SlidingBudget<()>,
+    /// R: tickets it issued, to the proved address of the initiator (§17.2).
+    pub issued: ExpiringMap<[u8; LANE_TICKET_LEN], [u8; ADDRESS_LEN]>,
+    /// I: the ticket each responder issued to it, by the responder's address.
+    pub held: ExpiringMap<[u8; ADDRESS_LEN], [u8; LANE_TICKET_LEN]>,
 }
 
 impl LinkPqEngine {
@@ -417,7 +498,18 @@ impl LinkPqEngine {
             pending: HashMap::new(),
             flights: HashMap::new(),
             anon: SlidingBudget::new(LINK_PQ_ANON_BUDGET_PER_WINDOW, LINK_PQ_ANON_BUDGET_WINDOW),
+            anon_global: SlidingBudget::new(
+                LINK_PQ_ANON_GLOBAL_PER_WINDOW,
+                LINK_PQ_ANON_BUDGET_WINDOW,
+            ),
             peer: SlidingBudget::new(LINK_PQ_PEER_BUDGET_PER_WINDOW, LINK_PQ_PEER_BUDGET_WINDOW),
+            known: SlidingBudget::new(LINK_PQ_KNOWN_BUDGET_PER_WINDOW, LINK_PQ_KNOWN_BUDGET_WINDOW),
+            known_global: SlidingBudget::new(
+                LINK_PQ_KNOWN_GLOBAL_PER_WINDOW,
+                LINK_PQ_KNOWN_BUDGET_WINDOW,
+            ),
+            issued: ExpiringMap::default(),
+            held: ExpiringMap::default(),
         }
     }
 
@@ -426,17 +518,59 @@ impl LinkPqEngine {
         self.settings.accepted != VersionSet::EMPTY
     }
 
-    /// Spend one M1 of `budget`; `neighbour` keys the anonymous one, a TCP
-    /// neighbour by its host ([`AnonKey`]).
+    /// Spend one M1 of `budget`, or name the budget that refused it.
+    /// `neighbour` keys the anonymous one, a TCP neighbour by its host
+    /// ([`AnonKey`]); a take it grants then spends the node-wide ceiling, so
+    /// one flooding hop spends at most its own quota of that too (§17.3).
+    /// A known initiator spends its own quota, then the known lanes' ceiling.
     pub fn take_budget(
         &mut self,
         budget: Budget,
         neighbour: Option<TransportAddr>,
         now: Instant,
-    ) -> bool {
-        match budget {
-            Budget::Anon => self.anon.try_take(&AnonKey::of(neighbour), now),
-            Budget::Peer(addr) => self.peer.try_take(&addr, now),
+    ) -> Result<(), LinkPqFailure> {
+        let (taken, refusal) = match budget {
+            Budget::Anon => {
+                if !self.anon.try_take(&AnonKey::of(neighbour), now) {
+                    return Err(LinkPqFailure::BudgetAnon);
+                }
+                (
+                    self.anon_global.try_take(&(), now),
+                    LinkPqFailure::BudgetAnonGlobal,
+                )
+            }
+            Budget::Peer(addr) => (self.peer.try_take(&addr, now), LinkPqFailure::BudgetPeer),
+            Budget::Known(addr) => {
+                if !self.known.try_take(&addr, now) {
+                    return Err(LinkPqFailure::BudgetKnown);
+                }
+                (
+                    self.known_global.try_take(&(), now),
+                    LinkPqFailure::BudgetKnownGlobal,
+                )
+            }
+        };
+        if taken {
+            Ok(())
+        } else {
+            Err(refusal)
+        }
+    }
+
+    /// Both ends after a switch to `base` (§17.2): R keeps the ticket it
+    /// issued to the initiator at `peer`, I keeps the one responder `peer`
+    /// issued to it.
+    pub fn note_lane_ticket(
+        &mut self,
+        role: crate::link_state::LinkRole,
+        base: &[u8; 64],
+        peer: [u8; ADDRESS_LEN],
+        now: Instant,
+    ) {
+        let ticket = min_ratchet::link_upgrade::lane_ticket(base);
+        match role {
+            crate::link_state::LinkRole::Responder => self.issued.insert(ticket, peer, now),
+            crate::link_state::LinkRole::Initiator => self.held.insert(peer, ticket, now),
         }
     }
 }
@@ -531,15 +665,15 @@ mod tests {
         let mut engine = engine();
         let now = Instant::now();
         for _ in 0..LINK_PQ_ANON_BUDGET_PER_WINDOW {
-            assert!(engine.take_budget(Budget::Anon, hop(1), now));
+            assert!(engine.take_budget(Budget::Anon, hop(1), now).is_ok());
         }
-        assert!(!engine.take_budget(Budget::Anon, hop(1), now));
+        assert!(engine.take_budget(Budget::Anon, hop(1), now).is_err());
         for _ in 0..LINK_PQ_ANON_BUDGET_PER_WINDOW {
-            assert!(engine.take_budget(Budget::Anon, hop(2), now));
+            assert!(engine.take_budget(Budget::Anon, hop(2), now).is_ok());
         }
         // The window slides: a full window later hop 1 has its budget back.
         let later = now + LINK_PQ_ANON_BUDGET_WINDOW;
-        assert!(engine.take_budget(Budget::Anon, hop(1), later));
+        assert!(engine.take_budget(Budget::Anon, hop(1), later).is_ok());
     }
 
     fn tcp(addr: &str) -> Option<TransportAddr> {
@@ -552,10 +686,10 @@ mod tests {
         let mut engine = engine();
         let now = Instant::now();
         for _ in 0..LINK_PQ_ANON_BUDGET_PER_WINDOW {
-            assert!(engine.take_budget(Budget::Anon, from, now));
+            assert!(engine.take_budget(Budget::Anon, from, now).is_ok());
         }
-        assert!(!engine.take_budget(Budget::Anon, from, now));
-        engine.take_budget(Budget::Anon, other, now)
+        assert!(engine.take_budget(Budget::Anon, from, now).is_err());
+        engine.take_budget(Budget::Anon, other, now).is_ok()
     }
 
     /// TASK-145: the source port is the sender's to choose, so a TCP hop is
@@ -608,13 +742,15 @@ mod tests {
     fn peer_budget_is_separate_from_the_anonymous_one() {
         let mut engine = engine();
         let now = Instant::now();
-        while engine.take_budget(Budget::Anon, hop(1), now) {}
+        while engine.take_budget(Budget::Anon, hop(1), now).is_ok() {}
         let p = [0x50; ADDRESS_LEN];
         for _ in 0..LINK_PQ_PEER_BUDGET_PER_WINDOW {
-            assert!(engine.take_budget(Budget::Peer(p), hop(1), now));
+            assert!(engine.take_budget(Budget::Peer(p), hop(1), now).is_ok());
         }
-        assert!(!engine.take_budget(Budget::Peer(p), hop(1), now));
-        assert!(engine.take_budget(Budget::Peer([0x51; ADDRESS_LEN]), hop(1), now));
+        assert!(engine.take_budget(Budget::Peer(p), hop(1), now).is_err());
+        assert!(engine
+            .take_budget(Budget::Peer([0x51; ADDRESS_LEN]), hop(1), now)
+            .is_ok());
     }
 
     /// Revision 6: a bad claim is anonymous, like an unverifiable one; only a
@@ -637,6 +773,122 @@ mod tests {
             budget_of(Some((ClaimVerdict::Verified, p)), false),
             Budget::Anon
         );
+    }
+
+    /// §17.3: many hops, each inside its own quota, still meet the
+    /// node-wide ceiling. Control: the ceiling's worth passes; the next M1,
+    /// from a fresh hop with its whole quota, is refused by the ceiling.
+    #[test]
+    fn the_anonymous_ceiling_holds_across_neighbours() {
+        let mut engine = engine();
+        let now = Instant::now();
+        let hops = LINK_PQ_ANON_GLOBAL_PER_WINDOW / LINK_PQ_ANON_BUDGET_PER_WINDOW;
+        for h in 0..hops {
+            for _ in 0..LINK_PQ_ANON_BUDGET_PER_WINDOW {
+                assert!(engine.take_budget(Budget::Anon, hop(h as u16), now).is_ok());
+            }
+        }
+        assert_eq!(
+            engine.take_budget(Budget::Anon, hop(0xffff), now),
+            Err(LinkPqFailure::BudgetAnonGlobal)
+        );
+        // The neighbour's own refusal is still named as its own.
+        assert_eq!(
+            engine.take_budget(Budget::Anon, hop(0), now),
+            Err(LinkPqFailure::BudgetAnon)
+        );
+        let later = now + LINK_PQ_ANON_BUDGET_WINDOW;
+        assert!(engine.take_budget(Budget::Anon, hop(0xffff), later).is_ok());
+    }
+
+    /// §17.3: a known initiator spends its own budget, untouched by an
+    /// anonymous flood, and runs out of it on its own.
+    #[test]
+    fn the_known_budget_is_its_own_axis() {
+        let mut engine = engine();
+        let now = Instant::now();
+        while engine.take_budget(Budget::Anon, hop(1), now).is_ok() {}
+        let k = [0x60; ADDRESS_LEN];
+        for _ in 0..LINK_PQ_KNOWN_BUDGET_PER_WINDOW {
+            assert!(engine.take_budget(Budget::Known(k), hop(1), now).is_ok());
+        }
+        assert_eq!(
+            engine.take_budget(Budget::Known(k), hop(1), now),
+            Err(LinkPqFailure::BudgetKnown)
+        );
+        assert!(engine
+            .take_budget(Budget::Known([0x61; ADDRESS_LEN]), hop(1), now)
+            .is_ok());
+    }
+
+    /// §17.3: many known initiators, each inside its own quota, still meet
+    /// the known lanes' ceiling — a ticket costs one anonymous upgrade, so
+    /// identities are cheap. Control: the ceiling's worth passes.
+    #[test]
+    fn the_known_ceiling_holds_across_initiators() {
+        let mut engine = engine();
+        let now = Instant::now();
+        let initiators = LINK_PQ_KNOWN_GLOBAL_PER_WINDOW / LINK_PQ_KNOWN_BUDGET_PER_WINDOW;
+        for i in 0..initiators {
+            for _ in 0..LINK_PQ_KNOWN_BUDGET_PER_WINDOW {
+                let addr = [i as u8; ADDRESS_LEN];
+                assert!(engine.take_budget(Budget::Known(addr), hop(1), now).is_ok());
+            }
+        }
+        let fresh = Budget::Known([0xee; ADDRESS_LEN]);
+        assert_eq!(
+            engine.take_budget(fresh, hop(1), now),
+            Err(LinkPqFailure::BudgetKnownGlobal)
+        );
+        assert_eq!(
+            engine.take_budget(Budget::Known([0; ADDRESS_LEN]), hop(1), now),
+            Err(LinkPqFailure::BudgetKnown)
+        );
+        assert!(engine.take_budget(Budget::Anon, hop(1), now).is_ok());
+        let later = now + LINK_PQ_KNOWN_BUDGET_WINDOW;
+        assert!(engine.take_budget(fresh, hop(1), later).is_ok());
+    }
+
+    /// §17.2: R and I file the same ticket under what each will look it up
+    /// by — R by the ticket, I by the responder's address.
+    #[test]
+    fn both_roles_file_the_ticket_of_one_base() {
+        use crate::link_state::LinkRole;
+        let mut engine = engine();
+        let now = Instant::now();
+        let base = [7u8; 64];
+        let (i_addr, r_addr) = ([0x70; ADDRESS_LEN], [0x71; ADDRESS_LEN]);
+        engine.note_lane_ticket(LinkRole::Responder, &base, i_addr, now);
+        engine.note_lane_ticket(LinkRole::Initiator, &base, r_addr, now);
+        let ticket = *engine.held.get(&r_addr, now).expect("I holds a ticket");
+        assert_eq!(engine.issued.get(&ticket, now), Some(&i_addr));
+        assert_eq!(ticket, min_ratchet::link_upgrade::lane_ticket(&base));
+    }
+
+    /// §17.2: a ticket lives its lifetime and no longer; the map never holds
+    /// more than its ceiling, and at the ceiling the oldest goes first.
+    #[test]
+    fn tickets_expire_and_the_map_is_bounded() {
+        let mut map: ExpiringMap<u32, u32> = ExpiringMap::default();
+        let now = Instant::now();
+        map.insert(0, 0, now);
+        assert_eq!(
+            map.get(&0, now + LANE_TICKET_TTL - Duration::from_secs(1)),
+            Some(&0)
+        );
+        assert_eq!(map.get(&0, now + LANE_TICKET_TTL), None);
+        assert!(map.is_empty(), "an expired entry is dropped on read");
+
+        for k in 0..LANE_TICKETS_MAX as u32 {
+            map.insert(k, k, now + Duration::from_millis(u64::from(k)));
+        }
+        assert_eq!(map.len(), LANE_TICKETS_MAX);
+        let last = now + Duration::from_secs(10);
+        map.insert(u32::MAX, 1, last);
+        assert_eq!(map.len(), LANE_TICKETS_MAX);
+        assert_eq!(map.get(&0, last), None, "the oldest was evicted");
+        assert_eq!(map.get(&1, last), Some(&1));
+        assert_eq!(map.get(&u32::MAX, last), Some(&1));
     }
 
     #[test]
