@@ -365,6 +365,19 @@ pub(super) async fn on_announce<T: Transport>(
                 },
             );
         }
+        // `CHANNEL-S1`: a channel is not a contact, so no `AnnounceReceived`.
+        if let Some(pointer) = crate::channel_card::decode_pointer(&outcome.app_data) {
+            emit(
+                events_tx,
+                NodeEvent::ChannelAnnounced {
+                    destination_hash: outcome.destination_hash,
+                    kind: pointer.kind,
+                    card_hash: pointer.card_hash,
+                    name: pointer.name,
+                },
+            );
+            return;
+        }
         emit(
             events_tx,
             NodeEvent::AnnounceReceived {

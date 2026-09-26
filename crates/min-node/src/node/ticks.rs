@@ -680,6 +680,8 @@ pub(super) async fn on_announce_tick<T: Transport>(
             }
         }
     }
+    // `CHANNEL-S1`: hosted channels ride the same tick and the same limiter.
+    super::channel::announce(None, clock, transport, events_tx, state).await;
 }
 
 /// `kp_req_retry_tick`: retries kp_req for open invites and pulls missing PQ bundles of group
@@ -963,6 +965,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             );
         }
     }
+    super::channel::on_tick(now, transport, events_tx, state).await;
     // ANNOUNCE-A3b: подтяжка бандла не уложилась в
     // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
     // доехал). Одно окно на обе фазы: наружу это один

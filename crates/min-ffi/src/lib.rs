@@ -2272,6 +2272,12 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::LinkPqUpgraded { .. }
         | CoreEvent::LinkPqUpgradeFailed { .. }
         | CoreEvent::LinkPqInboundUpgradeFailed { .. } => return None,
+        // `CHANNEL-S1`: channels reach the app with the discovery UI (S4).
+        CoreEvent::ChannelAnnounced { .. }
+        | CoreEvent::ChannelCardFetched { .. }
+        | CoreEvent::ChannelCardFailed { .. }
+        | CoreEvent::ChannelHosted { .. }
+        | CoreEvent::ChannelHostRefused { .. } => return None,
         CoreEvent::AnnounceReceived {
             destination_hash,
             identity_hash,

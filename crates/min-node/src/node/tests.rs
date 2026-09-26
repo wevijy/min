@@ -147,6 +147,7 @@ mod queue1_blocked_send_drops {
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
             client_legs: Default::default(),
+            channels: Default::default(),
         }
     }
 
@@ -713,6 +714,7 @@ mod node_helper_tests {
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
             client_legs: Default::default(),
+            channels: Default::default(),
         }
     }
 
@@ -4129,6 +4131,7 @@ mod delivery_tick_establish_tests {
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
             client_legs: Default::default(),
+            channels: Default::default(),
         }
     }
 
@@ -4475,6 +4478,7 @@ mod prekey_rotation_tick_tests {
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
             client_legs: Default::default(),
+            channels: Default::default(),
         }
     }
 
@@ -4775,6 +4779,7 @@ mod queue_rebuild_refuses_multi_file {
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
             client_legs: Default::default(),
+            channels: Default::default(),
         }
     }
 

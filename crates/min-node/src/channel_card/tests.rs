@@ -190,3 +190,75 @@ fn labels_are_distinct_and_outside_the_upgrade_prefix() {
         assert!(!label.starts_with(b"min-link-pq-upgrade-v1/"));
     }
 }
+
+fn expectation(key: &PrivateIdentity, bytes: &[u8]) -> FetchExpectation {
+    FetchExpectation {
+        channel_hash: channel_destination(&key.public()).hash,
+        link_key: key.public().to_bytes(),
+        card_hash: card_hash(bytes),
+    }
+}
+
+#[test]
+fn a_fetched_card_is_accepted_when_everything_matches() {
+    let key = PrivateIdentity::generate();
+    let bytes = sign_card(&key, &draft(None)).unwrap();
+    let card = accept_fetched(&bytes, &expectation(&key, &bytes)).unwrap();
+    assert_eq!(card.name, "Новости района");
+}
+
+/// Acceptance of S1: a card with one byte altered fails the signature check
+/// even when the pointer names exactly those bytes (a host serving what it
+/// announced, but not what the channel key signed).
+#[test]
+fn an_altered_card_under_its_own_pointer_fails_the_signature() {
+    let key = PrivateIdentity::generate();
+    let bytes = sign_card(&key, &draft(None)).unwrap();
+    let mut expect = expectation(&key, &bytes);
+    // `issued_at` sits right after magic and kind; the last byte is the
+    // channel signature itself.
+    for at in [CARD_MAGIC.len() + 1, bytes.len() - 1] {
+        let mut bad = bytes.clone();
+        bad[at] ^= 0x01;
+        expect.card_hash = card_hash(&bad);
+        assert_eq!(
+            accept_fetched(&bad, &expect),
+            Err(FetchError::Card(CardError::BadChannelSignature)),
+            "byte {at}"
+        );
+    }
+}
+
+#[test]
+fn a_card_other_than_the_pointer_named_is_refused() {
+    let key = PrivateIdentity::generate();
+    let old = sign_card(&key, &draft(None)).unwrap();
+    let new = sign_card(
+        &key,
+        &CardDraft {
+            issued_at: 1_790_000_001,
+            ..draft(None)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        accept_fetched(&new, &expectation(&key, &old)),
+        Err(FetchError::HashMismatch)
+    );
+}
+
+/// A valid card of another channel: refused by the key that answered the Link,
+/// and, if that key is the other channel's too, by the address.
+#[test]
+fn a_valid_card_of_another_channel_is_refused() {
+    let ours = PrivateIdentity::generate();
+    let theirs = PrivateIdentity::generate();
+    let bytes = sign_card(&theirs, &draft(None)).unwrap();
+    let mut expect = expectation(&ours, &bytes);
+    assert_eq!(accept_fetched(&bytes, &expect), Err(FetchError::WrongKey));
+    expect.link_key = theirs.public().to_bytes();
+    assert_eq!(
+        accept_fetched(&bytes, &expect),
+        Err(FetchError::WrongAddress)
+    );
+}

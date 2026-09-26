@@ -1685,14 +1685,52 @@ pub async fn handle_incoming_link_request<T: Transport>(
     from: TransportAddr,
     link_registry: &mut LinkRegistry,
 ) -> Option<LinkOutcome> {
+    handle_incoming_link_request_for(
+        clock,
+        lr,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest,
+        None,
+        transport,
+        from,
+        link_registry,
+    )
+    .await
+}
+
+/// [`handle_incoming_link_request`] that may also answer for a hosted channel:
+/// `channel_key` is the key of the `min.channel` address `lr` names, when this
+/// node hosts it (`CHANNEL-S1`, TASK-156).
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_incoming_link_request_for<T: Transport>(
+    clock: Clock,
+    lr: &LinkRequest,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    my_propagation_dest: Option<&Destination>,
+    channel_key: Option<&PrivateIdentity>,
+    transport: &T,
+    from: TransportAddr,
+    link_registry: &mut LinkRegistry,
+) -> Option<LinkOutcome> {
     // Шаг 4.5 Phase 2b: LR может быть к delivery- или propagation-destination
     // (один identity-keypair, разные name_hash). Тегируем сессию для dispatch
     // link-data. Тот же `me` для DH/подписи LP — RNS допускает несколько
     // destination'ов на одну identity.
-    let target_kind = if lr.destination_hash == my_lxmf_dest.hash {
-        link_state::LinkTargetKind::Delivery
+    // `CHANNEL-S1`: a hosted channel answers with its own key; the caller
+    // passes it only for a channel address of this node.
+    let (target_kind, me) = if lr.destination_hash == my_lxmf_dest.hash {
+        (link_state::LinkTargetKind::Delivery, me)
     } else if my_propagation_dest.is_some_and(|d| d.hash == lr.destination_hash) {
-        link_state::LinkTargetKind::Propagation
+        (link_state::LinkTargetKind::Propagation, me)
+    } else if let Some(channel_key) = channel_key {
+        (
+            link_state::LinkTargetKind::Channel {
+                dest: lr.destination_hash,
+            },
+            channel_key,
+        )
     } else {
         tracing::debug!(
             target_hash = %hex::encode(lr.destination_hash),

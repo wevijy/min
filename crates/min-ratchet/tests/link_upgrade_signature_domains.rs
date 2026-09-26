@@ -98,7 +98,7 @@ const SITES: &[Site] = &[
     site(
         "min-node/src/handlers.rs",
         Sign,
-        "handle_incoming_link_request",
+        "handle_incoming_link_request_for",
         Some(1),
         "LP",
     ),

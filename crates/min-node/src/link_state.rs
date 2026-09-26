@@ -125,6 +125,12 @@ pub enum LinkTargetKind {
     #[default]
     Delivery,
     Propagation,
+    /// `CHANNEL-S1` (TASK-156): a Link to a hosted `min.channel` address, or
+    /// one we opened to fetch its card. Carries the address, since the
+    /// channel key, not the node identity, answers for it.
+    Channel {
+        dest: [u8; min_identity::ADDRESS_LEN],
+    },
 }
 
 /// `LINK-PQ-UPGRADE` §3.6: the stage of an upgrade in flight. The I stages

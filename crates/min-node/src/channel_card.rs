@@ -43,8 +43,8 @@
 //! ```
 
 use min_identity::{
-    mldsa_verify, Destination, PrivateIdentity, PublicIdentity, ED25519_SIG_LEN, HYBRID_PUBLIC_LEN,
-    ML_DSA_65_SIG_LEN,
+    mldsa_verify, Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, ED25519_SIG_LEN,
+    HYBRID_PUBLIC_LEN, ML_DSA_65_SIG_LEN,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -288,6 +288,51 @@ pub fn decode_pointer(app_data: &[u8]) -> Option<CardPointer> {
 /// format ([`crate::profile::decode`]).
 pub fn is_channel_app_data(app_data: &[u8]) -> bool {
     app_data.first() == Some(&CHANNEL_APP_DATA_TAG)
+}
+
+/// Why a fetched card was refused.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum FetchError {
+    #[error("card hash differs from the announce pointer")]
+    HashMismatch,
+    #[error(transparent)]
+    Card(#[from] CardError),
+    #[error("card key is not the key that answered the Link")]
+    WrongKey,
+    #[error("card key does not hash to the fetched address")]
+    WrongAddress,
+}
+
+/// What a card fetched over a Link must match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchExpectation {
+    /// The `min.channel` address the Link was opened to.
+    pub channel_hash: [u8; ADDRESS_LEN],
+    /// Core public key (X25519 ‖ Ed25519) that signed the Link proof, taken
+    /// from the announce.
+    pub link_key: [u8; 64],
+    /// `card_hash` of the announce pointer.
+    pub card_hash: [u8; HASH_LEN],
+}
+
+/// Accept a card fetched over a Link.
+///
+/// An announce carries only the core half of a key, so it proves neither the
+/// address nor the card. The card does: its hybrid key must be the one that
+/// answered the Link and must hash to the address the Link went to, and the
+/// bytes must be the ones the pointer named.
+pub fn accept_fetched(bytes: &[u8], expect: &FetchExpectation) -> Result<ChannelCard, FetchError> {
+    if card_hash(bytes) != expect.card_hash {
+        return Err(FetchError::HashMismatch);
+    }
+    let card = verify_card(bytes)?;
+    if card.channel.to_bytes() != expect.link_key {
+        return Err(FetchError::WrongKey);
+    }
+    if card.destination().hash != expect.channel_hash {
+        return Err(FetchError::WrongAddress);
+    }
+    Ok(card)
 }
 
 // One signing site per format: U15 pins them

@@ -580,6 +580,32 @@ pub enum NodeEvent {
         stamp_cost: u32,
         name: String,
     },
+    /// `CHANNEL-S1`: a channel announced itself with a pointer to its card.
+    /// Nothing in it is checked yet: [`NodeCommand::FetchChannelCard`] with
+    /// this `card_hash` fetches the card that proves it. Emitted instead of
+    /// [`NodeEvent::AnnounceReceived`], a channel is not a contact.
+    ChannelAnnounced {
+        destination_hash: [u8; ADDRESS_LEN],
+        kind: crate::channel_card::ChannelKind,
+        card_hash: [u8; 32],
+        name: String,
+    },
+    /// `CHANNEL-S1`: the card of `destination_hash` fetched and verified
+    /// ([`crate::channel_card::accept_fetched`]); `card` is its bytes.
+    ChannelCardFetched {
+        destination_hash: [u8; ADDRESS_LEN],
+        card: Vec<u8>,
+    },
+    /// `CHANNEL-S1`: a card fetch ended without a verified card.
+    ChannelCardFailed {
+        destination_hash: [u8; ADDRESS_LEN],
+        reason: String,
+    },
+    /// `CHANNEL-S1`: [`NodeCommand::HostChannel`] took the channel; it is
+    /// announced from now on.
+    ChannelHosted { destination_hash: [u8; ADDRESS_LEN] },
+    /// `CHANNEL-S1`: [`NodeCommand::HostChannel`] refused the card.
+    ChannelHostRefused { reason: String },
 }
 
 /// `PKT-F10d` **G1**: состояние клиентского синка с propagation-нодой.
@@ -1171,6 +1197,22 @@ pub enum NodeCommand {
     /// [`NodeEvent::PropagationSyncState`], тела — обычными
     /// [`NodeEvent::LxmfReceived`].
     SyncPropagation,
+    /// `CHANNEL-S1` (TASK-156): host a channel — announce its `min.channel`
+    /// address under `key` and serve `card` (a [`crate::channel_card::sign_card`]
+    /// result of the same key) over Links to it. Answered by
+    /// [`NodeEvent::ChannelHosted`] or [`NodeEvent::ChannelHostRefused`];
+    /// hosting lasts until the node stops.
+    HostChannel {
+        key: std::sync::Arc<min_identity::PrivateIdentity>,
+        card: Vec<u8>,
+    },
+    /// `CHANNEL-S1`: fetch and verify the card a [`NodeEvent::ChannelAnnounced`]
+    /// pointed at. Answered by [`NodeEvent::ChannelCardFetched`] or
+    /// [`NodeEvent::ChannelCardFailed`].
+    FetchChannelCard {
+        destination_hash: [u8; ADDRESS_LEN],
+        card_hash: [u8; 32],
+    },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был

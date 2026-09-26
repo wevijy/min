@@ -29,6 +29,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         &state.pending_ratchet_links,
         &state.bundle_pulls,
         &state.link_pq.pending,
+        &state.channels,
     ) {
         if let Some(sink) = events_tx.as_ref() {
             sink.note_link_proof_verify_rejected();
@@ -238,6 +239,8 @@ pub(super) async fn on_link_proof<T: Transport>(
                 }
             }
         }
+    } else if state.channels.awaits_card(&lp.link_id) {
+        super::channel::on_link_proof(&lp, clock, transport, events_tx, state).await;
     } else {
         tracing::debug!(?from, "LP без pending match, игнор");
     }

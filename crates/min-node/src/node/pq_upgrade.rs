@@ -602,6 +602,10 @@ async fn on_announce<T: Transport>(
         upgrade_destination: match session.target_kind {
             link_state::LinkTargetKind::Propagation => my_propagation_dest.is_some(),
             link_state::LinkTargetKind::Delivery => true,
+            // `CHANNEL-S1`: a card fetch carries only public, hybrid-signed
+            // bytes, and the address is plain in the LR — an upgrade would
+            // hide nothing, so the channel key has no M2 to sign.
+            link_state::LinkTargetKind::Channel { .. } => false,
         },
         enabled: state.link_pq.enabled(),
         has_tb: session.pq.tb.is_some(),
@@ -1006,7 +1010,7 @@ async fn on_m1<T: Transport>(
             &[crate::prop_peer::DELIVERY_ASPECT],
         )
         .ok(),
-        None => None,
+        Some(link_state::LinkTargetKind::Channel { .. }) | None => None,
     };
     let Some(my_dest) = my_dest else {
         error!("LINK-PQ-UPGRADE: an admitted upgrade without the destination the LR named");

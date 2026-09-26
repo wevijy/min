@@ -242,7 +242,10 @@ pub(super) async fn on_link_data<T: Transport>(
     if let Some((link_id, request_id, req)) = ld_outcome.request.as_ref() {
         let is_prop_link = state.link_registry.get(link_id).map(|s| s.target_kind)
             == Some(link_state::LinkTargetKind::Propagation);
-        if config.propagation.enabled
+        // `CHANNEL-S1`: the card of a hosted channel.
+        if super::channel::on_request(*link_id, req, transport, state).await {
+            // Answered by the channel module.
+        } else if config.propagation.enabled
             && is_prop_link
             && req.path_hash == crate::propagation_sync::sync_path_hash()
         {

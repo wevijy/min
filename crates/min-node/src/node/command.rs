@@ -205,6 +205,19 @@ pub(super) async fn on_command<T: Transport>(
         }
         return;
     }
+    // `CHANNEL-S1`: both need loop-local state and the transport.
+    if let NodeCommand::HostChannel { key, card } = command {
+        super::channel::host(key, card, clock, transport, events_tx, state).await;
+        return;
+    }
+    if let NodeCommand::FetchChannelCard {
+        destination_hash,
+        card_hash,
+    } = command
+    {
+        super::channel::fetch(destination_hash, card_hash, transport, events_tx, state).await;
+        return;
+    }
     // MSGR-PROFILE: обновить self-статус → пересобрать
     // state.announce_app_data (mirror SetBackgroundDelivery: loop-local,
     // перехват до god-сигнатуры handle_command). Следующий
@@ -2606,6 +2619,10 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::SendToPeer { .. } => {
             warn!("SendToPeer reached handle_command — the on_command intercept is lost");
         }
+        // `CHANNEL-S1`: intercepted in `on_command`.
+        NodeCommand::HostChannel { .. } | NodeCommand::FetchChannelCard { .. } => {
+            warn!("a channel command reached handle_command — the on_command intercept is lost");
+        }
     }
 }
 
@@ -3232,6 +3249,7 @@ mod role_change_fanout_retry_tests {
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
             client_legs: Default::default(),
+            channels: Default::default(),
         };
 
         handle_command(

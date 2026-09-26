@@ -50,6 +50,7 @@ use crate::sender::build_lxmf_datapacket;
 use min_packet::ProofKind;
 use min_ratchet::pq_bundle::PqBundleWant;
 
+mod channel;
 mod client_channel;
 mod command;
 mod event_sink;
@@ -3306,10 +3307,14 @@ fn lp_matches_pending_handshake(
     pending_ratchet_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     bundle_pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     pending_pq_links: &HashMap<[u8; min_packet::LINK_ID_LEN], crate::link_pq::PendingPqLink>,
+    channels: &channel::Channels,
 ) -> bool {
     let verifies = |pending: &crate::link_initiator::PendingLink| {
         crate::link_initiator::complete_initiated_link(pending, lp).is_some()
     };
+    if let Some(verified) = channels.lp_matches(lp) {
+        return verified;
+    }
     if let Some(pq) = pending_pq_links.get(&lp.link_id) {
         return verifies(&pq.link);
     }
@@ -3408,6 +3413,8 @@ struct NodeLoopState {
     /// `LINK-PQ-ALL-LEGS`: the client legs waiting for their Links to become
     /// post-quantum — what each one will do, and nothing it may do before.
     client_legs: crate::client_channel::ClientLegs,
+    /// `CHANNEL-S1`: hosted channels and card fetches.
+    channels: channel::Channels,
 }
 
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
@@ -4061,6 +4068,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         peer_rounds: Default::default(),
         peer_origins: Default::default(),
         client_legs: Default::default(),
+        channels: Default::default(),
     };
 
     drain_awaiting_transport_at_startup(
@@ -4305,7 +4313,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                         let ours = a.destination_hash == my_lxmf_dest.hash
                             || my_propagation_dest
                                 .as_ref()
-                                .is_some_and(|d| d.hash == a.destination_hash);
+                                .is_some_and(|d| d.hash == a.destination_hash)
+                            || state.channels.hosts(&a.destination_hash);
                         if ours {
                             tracing::debug!(
                                 ?from,

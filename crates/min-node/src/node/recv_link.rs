@@ -231,7 +231,8 @@ pub(super) async fn on_link_request<T: Transport>(
     let addressed_to_us = lr.destination_hash == my_lxmf_dest.hash
         || my_propagation_dest
             .as_ref()
-            .is_some_and(|d| d.hash == lr.destination_hash);
+            .is_some_and(|d| d.hash == lr.destination_hash)
+        || state.channels.hosts(&lr.destination_hash);
     if !addressed_to_us {
         tracing::debug!(?from,
                                     target_hash = %hex::encode(
@@ -362,12 +363,15 @@ pub(super) async fn on_link_request<T: Transport>(
         }
         return;
     }
-    if let Some(outcome) = handle_incoming_link_request(
+    // `CHANNEL-S1`: a restore marker names a chat, never a channel, so only
+    // the vanilla LR may reach a hosted channel.
+    if let Some(outcome) = crate::handlers::handle_incoming_link_request_for(
         clock,
         &lr,
         me,
         my_lxmf_dest,
         my_propagation_dest.as_ref(),
+        state.channels.key_for(&lr.destination_hash),
         transport,
         from,
         &mut state.link_registry,

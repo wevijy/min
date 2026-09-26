@@ -842,6 +842,14 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // periodically — a dropped one is refreshed by the node's next announce,
         // not lost for good.
         NodeEvent::PropagationNodeAnnounced { .. } => (Band::Droppable, "PropagationNodeAnnounced"),
+        // Droppable for the same reason: the channel announces again.
+        NodeEvent::ChannelAnnounced { .. } => (Band::Droppable, "ChannelAnnounced"),
+        // Reliable: each answers a command of our own (at most
+        // `MAX_CARD_FETCHES` fetches in flight), and nothing asks again.
+        NodeEvent::ChannelCardFetched { .. } => (Band::Reliable, "ChannelCardFetched"),
+        NodeEvent::ChannelCardFailed { .. } => (Band::Reliable, "ChannelCardFailed"),
+        NodeEvent::ChannelHosted { .. } => (Band::Reliable, "ChannelHosted"),
+        NodeEvent::ChannelHostRefused { .. } => (Band::Reliable, "ChannelHostRefused"),
     }
 }
 

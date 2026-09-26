@@ -152,7 +152,12 @@ pub(super) async fn on_resource_data<T: Transport>(
             "Receiver gave up on the transfer",
         );
     }
-    if let Some(raw) = r.completed_lxmf {
+    // `CHANNEL-S1`: a channel Link carries its card and nothing else.
+    let completed = match r.completed_lxmf.take() {
+        Some(raw) => super::channel::on_resource(link_id, raw, transport, events_tx, state).await,
+        None => None,
+    };
+    if let Some(raw) = completed {
         // ANNOUNCE-A3b: ответ на наш запрос
         // PQ-бандла — не LXMF и не конверт.
         // Решает КОНТЕКСТ, а не содержимое:
