@@ -1396,6 +1396,14 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         new_epoch: out.new_epoch,
                     },
                 );
+                if out.vouched {
+                    emit(
+                        tx,
+                        NodeEvent::GroupLivenessConfirmed {
+                            group_id: out.group_id.clone(),
+                        },
+                    );
+                }
                 for (dest, role) in &out.role_changes {
                     emit(
                         tx,
@@ -1438,10 +1446,15 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 // закрывает app-msg-before-commit ordering на mesh-релее.
                 let buffered = group_registry.flush_buffered_for_group(&out.group_id);
                 if !buffered.is_empty() {
+                    // TASK-3: the senders these messages prove alive.
+                    let mut senders: Vec<Vec<u8>> = Vec::new();
                     if let Some(session) = group_registry.session_mut(&out.group_id) {
                         let mut redelivered = 0;
                         for b in buffered {
-                            if let Ok(plaintext) = session.decrypt(&b.ciphertext) {
+                            if let Ok((plaintext, sender_cred)) =
+                                session.decrypt_with_sender(&b.ciphertext)
+                            {
+                                senders.push(sender_cred);
                                 // F5-group-history-ffi: persist на тот же ts что emit
                                 // (lxmf.received_at_ms у нас нет в buffered — используем
                                 // текущий тик; buffered-redeliver ≠ оригинальный приём
@@ -1477,6 +1490,9 @@ async fn dispatch_group_meta_fields<T: Transport>(
                             group = %hex::encode(&out.group_id),
                             "GROUP-FS F6: session gone after apply_commit; skipping redeliver"
                         );
+                    }
+                    for sender_cred in &senders {
+                        note_group_sender(group_registry, &out.group_id, sender_cred, store, tx);
                     }
                 }
             }
@@ -1939,6 +1955,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         "GROUP-FS F6 S3: outstanding fan-out'ы ack'нуты (app-msg)",
                     );
                 }
+                note_group_sender(group_registry, &app.group_id, &sender_cred, store, tx);
                 // F5-group-history-ffi: persist incoming до emit (lxmf
                 // timestamp как ts — единый для отправителя/нас, mirror
                 // 1:1 inbox.received_at_ms).
@@ -2029,6 +2046,32 @@ async fn dispatch_group_meta_fields<T: Transport>(
     }
 
     false
+}
+
+/// TASK-3: a group message from `sender_cred` decrypted. The first one
+/// from a member other than the inviter confirms a group we joined; the
+/// UI hears it once through `GroupLivenessConfirmed`.
+fn note_group_sender(
+    group_registry: &mut crate::group_session::GroupRegistry,
+    group_id: &[u8],
+    sender_cred: &[u8],
+    store: &mut min_store::Store,
+    tx: &Option<EventSink>,
+) {
+    match group_registry.note_app_sender(group_id, sender_cred, store) {
+        Ok(true) => emit(
+            tx,
+            NodeEvent::GroupLivenessConfirmed {
+                group_id: group_id.to_vec(),
+            },
+        ),
+        Ok(false) => {}
+        Err(e) => warn!(
+            group = %hex::encode(group_id),
+            error = ?e,
+            "TASK-3: persisting the group confirmation failed",
+        ),
+    }
 }
 
 fn emit_lxmf_or_apply_receipt(

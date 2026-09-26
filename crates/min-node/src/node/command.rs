@@ -2559,6 +2559,7 @@ pub(super) async fn handle_command<T: Transport>(
             // oneshot: NodeCommand=Clone). Live-дельты — отдельным GroupRoleChanged.
             let (members, open, my_invite_role) =
                 group_roles_snapshot(&state.group_registry, &group_id, &dests);
+            let only_inviter_vouches = state.group_registry.only_inviter_vouches(&group_id);
             emit(
                 events_tx,
                 NodeEvent::GroupRolesSnapshot {
@@ -2566,6 +2567,7 @@ pub(super) async fn handle_command<T: Transport>(
                     members,
                     open,
                     my_invite_role,
+                    only_inviter_vouches,
                 },
             );
         }

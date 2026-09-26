@@ -475,6 +475,10 @@ pub enum NodeEvent {
     /// из списка активных. После эмита группа локально tombstone'нута
     /// (mirror `GroupLeft` self-action, но инициированная owner'ом).
     GroupKicked { group_id: Vec<u8> },
+    /// TASK-3: a member other than the inviter confirmed the group we
+    /// joined — a group message or a commit from another leaf. Emitted once;
+    /// the UI drops the "only the inviter has confirmed" banner for good.
+    GroupLivenessConfirmed { group_id: Vec<u8> },
     /// TASK-139: эмит на каждый dest, чью роль `F` читает иначе после
     /// применённого (своего или чужого) commit'а — смены реестра ролей,
     /// удаления с каскадом или размотанной им очереди. UI обновляет
@@ -503,6 +507,12 @@ pub enum NodeEvent {
         /// `Member` — UI greys the invite affordance instead of offering one
         /// the node will refuse.
         my_invite_role: u8,
+        /// TASK-3: only the inviter has confirmed the epoch we joined at
+        /// ([`GroupRegistry::only_inviter_vouches`]). `false` for an unknown
+        /// group.
+        ///
+        /// [`GroupRegistry::only_inviter_vouches`]: crate::group_session::GroupRegistry::only_inviter_vouches
+        only_inviter_vouches: bool,
     },
     /// GROUP-FS F10 S1: ack-эмит после успешного `BlockGroupMember`.
     /// UI добавляет dest_hash в local blocklist. После рестарта приложения

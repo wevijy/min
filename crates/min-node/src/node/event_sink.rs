@@ -751,6 +751,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::RosterInviteReceived { .. } => (Band::Reliable, "RosterInviteReceived"),
         NodeEvent::GroupMemberRemoved { .. } => (Band::Reliable, "GroupMemberRemoved"),
         NodeEvent::GroupKicked { .. } => (Band::Reliable, "GroupKicked"),
+        // Reliable: sent once, and the banner it drops would otherwise stay
+        // until the chat asks for a fresh roles snapshot.
+        NodeEvent::GroupLivenessConfirmed { .. } => (Band::Reliable, "GroupLivenessConfirmed"),
         NodeEvent::GroupMemberBlockedReject { .. } => (Band::Reliable, "GroupMemberBlockedReject"),
         // Reliable — дельта меняет ЗЕРКАЛО состава группы у потребителя,
         // а переспросить состав ему негде: снимка наружу нет у состава

@@ -633,6 +633,9 @@ pub struct HandleCommitOut {
     /// commit (and the deferred commits it unlocked) than before, with its
     /// new role. The caller emits `GroupRoleChanged` for each.
     pub role_changes: Vec<([u8; ADDRESS_LEN], Role)>,
+    /// TASK-3: a commit from someone other than the inviter confirmed the
+    /// group for the first time. The caller emits `GroupLivenessConfirmed`.
+    pub vouched: bool,
 }
 
 /// TASK-139: the dests whose role differs between two
@@ -718,6 +721,14 @@ struct GroupEntry {
     /// `Closed` (текущее поведение invite owner-driven). Флип open↔closed —
     /// будущий слайс (open question §8 дизайн-дока). Persisted в blob V4.
     openness: Openness,
+    /// TASK-3: the inviter's credential while nobody else has confirmed the
+    /// epoch we joined at. A newcomer invited by a dishonest inviter can sit
+    /// in a fork only the inviter shares; a group message or commit from
+    /// any other leaf proves the group is alive and clears this for good.
+    /// No timer: silence for days is normal in an offline mesh. `None` for
+    /// the creator, for a join into a group of two, and once cleared.
+    /// Persisted in blob V9.
+    sole_voucher: Option<Vec<u8>>,
 }
 
 /// TASK-139: the node role `F` gives a key or a dest.
@@ -837,6 +848,7 @@ fn persist_entry(
         &entry.blocked,
         entry.owner_dest_hash,
         entry.openness,
+        entry.sole_voucher.as_deref(),
     );
     entry.persisted_version = store
         .mls_group_save_cas(
@@ -1110,11 +1122,16 @@ const ENTRY_BLOB_MAGIC_V7: &[u8] = b"min-ge-v7\0";
 /// their roles and certificates discarded.
 const ENTRY_BLOB_MAGIC_V8: &[u8] = b"min-ge-v8\0";
 
-// The V6, V7 and V8 layouts share one decoder branch that skips the magic
+/// TASK-3: V9 is V8 plus the sole voucher right after openness:
+/// `voucher_present(u8) | [voucher_len(u32) | voucher] if voucher_present==1`.
+const ENTRY_BLOB_MAGIC_V9: &[u8] = b"min-ge-v9\0";
+
+// The V6 through V9 layouts share one decoder branch that skips the magic
 // by the V6 length.
 const _: () = assert!(
     ENTRY_BLOB_MAGIC_V6.len() == ENTRY_BLOB_MAGIC_V7.len()
         && ENTRY_BLOB_MAGIC_V6.len() == ENTRY_BLOB_MAGIC_V8.len()
+        && ENTRY_BLOB_MAGIC_V6.len() == ENTRY_BLOB_MAGIC_V9.len()
 );
 
 /// TASK-139: steps over `count` legacy role entries of `rec_len` bytes each.
@@ -1168,9 +1185,10 @@ fn encode_entry_blob(
     blocked: &BlockTable,
     owner_dest_hash: Option<[u8; ADDRESS_LEN]>,
     openness: Openness,
+    sole_voucher: Option<&[u8]>,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(
-        ENTRY_BLOB_MAGIC_V8.len()
+        ENTRY_BLOB_MAGIC_V9.len()
             + 4
             + map.len() * 64
             + 4
@@ -1178,10 +1196,13 @@ fn encode_entry_blob(
             + 1
             + ADDRESS_LEN
             + 1
+            + 1
+            + 4
+            + sole_voucher.map_or(0, <[u8]>::len)
             + 4
             + session_blob.len(),
     );
-    out.extend_from_slice(ENTRY_BLOB_MAGIC_V8);
+    out.extend_from_slice(ENTRY_BLOB_MAGIC_V9);
     let n = u32::try_from(map.len()).expect("map.len fits u32 (group bounded)");
     out.extend_from_slice(&n.to_be_bytes());
     // Детерминированный порядок (test-stability + reproducible blob): sort
@@ -1216,6 +1237,16 @@ fn encode_entry_blob(
     }
     // GROUP-ROLES S1 (V4): openness. TASK-139 (V8): no role table after it.
     out.push(openness.to_u8());
+    // TASK-3 (V9): the sole voucher.
+    match sole_voucher {
+        Some(voucher) => {
+            out.push(1u8);
+            let vl = u32::try_from(voucher.len()).expect("credential bytes fit u32");
+            out.extend_from_slice(&vl.to_be_bytes());
+            out.extend_from_slice(voucher);
+        }
+        None => out.push(0u8),
+    }
     let sl = u32::try_from(session_blob.len()).expect("session blob fits u32");
     out.extend_from_slice(&sl.to_be_bytes());
     out.extend_from_slice(session_blob);
@@ -1231,6 +1262,7 @@ type DecodedEntryBlob = (
     BlockTable,
     Option<[u8; ADDRESS_LEN]>,
     Openness,
+    Option<Vec<u8>>,
 );
 
 /// Зеркало [`encode_entry_blob`]. Используется production restart-restore
@@ -1258,7 +1290,9 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
     // M2: V7 is V6 plus the certificate state before the session blob.
     // TASK-139: V8 is V6 without the role table.
     let v7 = blob.starts_with(ENTRY_BLOB_MAGIC_V7);
-    let v8 = blob.starts_with(ENTRY_BLOB_MAGIC_V8);
+    // TASK-3: V9 is V8 plus the sole voucher.
+    let v9 = blob.starts_with(ENTRY_BLOB_MAGIC_V9);
+    let v8 = v9 || blob.starts_with(ENTRY_BLOB_MAGIC_V8);
     if v7 || v8 || blob.starts_with(ENTRY_BLOB_MAGIC_V6) {
         let mut p = ENTRY_BLOB_MAGIC_V6.len();
         let n = read_u32(blob, p)? as usize;
@@ -1344,6 +1378,34 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ))
         })?;
         p += 1;
+        let mut sole_voucher = None;
+        if v9 {
+            let present = *blob.get(p).ok_or_else(|| {
+                GroupRegistryError::Registry(
+                    "decode_entry_blob v9: truncated voucher_present".into(),
+                )
+            })?;
+            p += 1;
+            match present {
+                0 => {}
+                1 => {
+                    let vl = read_u32(blob, p)? as usize;
+                    p += 4;
+                    let voucher = blob.get(p..p.saturating_add(vl)).ok_or_else(|| {
+                        GroupRegistryError::Registry(
+                            "decode_entry_blob v9: truncated voucher".into(),
+                        )
+                    })?;
+                    sole_voucher = Some(voucher.to_vec());
+                    p += vl;
+                }
+                other => {
+                    return Err(GroupRegistryError::Registry(format!(
+                        "decode_entry_blob v9: bad voucher_present flag {other}"
+                    )));
+                }
+            }
+        }
         if !v8 {
             let nr = read_u32(blob, p)? as usize;
             p = skip_role_entries(blob, p + 4, nr, ENTRY_TABLE_REC_LEN, "v6/v7")?;
@@ -1359,7 +1421,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ));
         }
         let session_blob = blob[p..p + sl].to_vec();
-        return Ok((session_blob, map, blocked, owner, openness));
+        return Ok((session_blob, map, blocked, owner, openness, sole_voucher));
     }
 
     // V5 (legacy, GROUP-ROLES S6a; S6c: blocked мигрируем (true, 0.0)): V4 +
@@ -1461,6 +1523,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             migrate_blocked_set(blocked),
             owner,
             openness,
+            None,
         ));
     }
 
@@ -1562,6 +1625,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             migrate_blocked_set(blocked),
             owner,
             openness,
+            None,
         ));
     }
 
@@ -1649,6 +1713,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             migrate_blocked_set(blocked),
             owner,
             Openness::Closed,
+            None,
         ));
     }
 
@@ -1708,6 +1773,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             migrate_blocked_set(blocked),
             None,
             Openness::Closed,
+            None,
         ));
     }
 
@@ -1746,7 +1812,14 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ));
         }
         let session_blob = blob[p..p + sl].to_vec();
-        return Ok((session_blob, map, BlockTable::new(), None, Openness::Closed));
+        return Ok((
+            session_blob,
+            map,
+            BlockTable::new(),
+            None,
+            Openness::Closed,
+            None,
+        ));
     }
 
     // Legacy F4–F6 raw Session::snapshot (без магии).
@@ -1756,6 +1829,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         BlockTable::new(),
         None,
         Openness::Closed,
+        None,
     ))
 }
 
@@ -3165,7 +3239,7 @@ impl GroupRegistry {
             if row.blob.is_empty() {
                 continue;
             }
-            let (session_blob, dest_hash_map, blocked, owner_dest_hash, openness) =
+            let (session_blob, dest_hash_map, blocked, owner_dest_hash, openness, sole_voucher) =
                 match decode_entry_blob(&row.blob) {
                     Ok(t) => t,
                     Err(e) => {
@@ -3197,6 +3271,7 @@ impl GroupRegistry {
                     blocked,
                     owner_dest_hash,
                     openness,
+                    sole_voucher,
                 },
             );
             restored += 1;
@@ -3428,6 +3503,7 @@ impl GroupRegistry {
             &blocked,
             Some(owner_dest_hash),
             openness,
+            None,
         );
         let new_version = store
             .mls_group_save_cas(
@@ -3451,6 +3527,7 @@ impl GroupRegistry {
                 blocked,
                 owner_dest_hash: Some(owner_dest_hash),
                 openness,
+                sole_voucher: None,
             },
         );
 
@@ -3684,6 +3761,7 @@ impl GroupRegistry {
             &entry.blocked,
             entry.owner_dest_hash,
             entry.openness,
+            entry.sole_voucher.as_deref(),
         );
         let new_version = store
             .mls_group_save_cas(
@@ -3890,12 +3968,21 @@ impl GroupRegistry {
         let blocked: BlockTable = BlockTable::new();
         // GROUP-ROLES S1: openness=Closed дефолт.
         let openness = Openness::Closed;
+        // TASK-3: until another leaf confirms this epoch, only the inviter
+        // vouches for the group. A group of the inviter and us has nobody
+        // else who could, so there is nothing to wait for.
+        let sole_voucher = session
+            .other_members_credentials()
+            .iter()
+            .any(|cred| cred.as_slice() != signer)
+            .then(|| signer.to_vec());
         let blob = encode_entry_blob(
             &session_blob,
             &dest_hash_map,
             &blocked,
             Some(owner_dest),
             openness,
+            sole_voucher.as_deref(),
         );
 
         // F9: rejoin-aware save. Если row уже есть (мы ранее покидали группу
@@ -3933,6 +4020,7 @@ impl GroupRegistry {
                 blocked,
                 owner_dest_hash: Some(owner_dest),
                 openness,
+                sole_voucher,
             },
         );
         // GROUP-ROLES S6b: the join consumed the QR pin (one-shot, mirror of
@@ -4122,10 +4210,11 @@ impl GroupRegistry {
         store: &mut min_store::Store,
         now_ms: i64,
     ) -> Result<Option<HandleCommitOut>, GroupRegistryError> {
-        let holders_pre = min_ratchet::peek_group_id(commit_bytes)
+        let entry_pre = min_ratchet::peek_group_id(commit_bytes)
             .ok()
-            .and_then(|group_id| self.groups.get(&group_id))
-            .map(GroupEntry::role_holders);
+            .and_then(|group_id| self.groups.get(&group_id));
+        let holders_pre = entry_pre.map(GroupEntry::role_holders);
+        let unvouched_pre = entry_pre.is_some_and(|entry| entry.sole_voucher.is_some());
         let step = self.apply_commit_once(
             commit_bytes,
             actor_dest,
@@ -4160,6 +4249,7 @@ impl GroupRegistry {
         if let (Some(out), Some(pre)) = (out.as_mut(), holders_pre.as_ref()) {
             if let Some(entry) = self.groups.get(&out.group_id) {
                 out.role_changes = role_diff(pre, &entry.role_holders());
+                out.vouched = unvouched_pre && entry.sole_voucher.is_none();
             }
         }
         Ok(out)
@@ -4324,6 +4414,15 @@ impl GroupRegistry {
             return Ok(CommitStep::Dropped);
         }
         let new_epoch = entry.session.current_epoch();
+        // TASK-3: a commit that landed is signed by its committer
+        // (TASK-121), so any committer but the inviter confirms the group.
+        if entry
+            .sole_voucher
+            .as_deref()
+            .is_some_and(|voucher| voucher != actor_sign_pub.as_slice())
+        {
+            entry.sole_voucher = None;
+        }
 
         let session_blob = entry.session.snapshot()?;
         let blob = encode_entry_blob(
@@ -4332,6 +4431,7 @@ impl GroupRegistry {
             &entry.blocked,
             entry.owner_dest_hash,
             entry.openness,
+            entry.sole_voucher.as_deref(),
         );
         let new_version = store
             .mls_group_save_cas(
@@ -4349,6 +4449,7 @@ impl GroupRegistry {
             group_id,
             new_epoch,
             role_changes: Vec::new(),
+            vouched: false,
         }))
     }
 
@@ -4583,6 +4684,7 @@ impl GroupRegistry {
             &entry.blocked,
             entry.owner_dest_hash,
             entry.openness,
+            entry.sole_voucher.as_deref(),
         );
         let new_version = store
             .mls_group_save_cas(
@@ -4740,6 +4842,37 @@ impl GroupRegistry {
     /// The role our own invite is authorized with right now: what `F` gives
     /// our leaf key (the binding's key outside an owned group). Unknown
     /// group ⇒ `None`. Read-only, for UI affordances.
+    /// TASK-3: whether only the inviter has confirmed the epoch we joined
+    /// at. `false` for an unknown group.
+    pub fn only_inviter_vouches(&self, group_id: &[u8]) -> bool {
+        self.groups
+            .get(group_id)
+            .is_some_and(|entry| entry.sole_voucher.is_some())
+    }
+
+    /// TASK-3: an application message from `sender_cred` decrypted in
+    /// `group_id`. A sender other than the inviter and us confirms the
+    /// group; returns `true` when that happened just now.
+    pub fn note_app_sender(
+        &mut self,
+        group_id: &[u8],
+        sender_cred: &[u8],
+        store: &mut min_store::Store,
+    ) -> Result<bool, GroupRegistryError> {
+        let Some(entry) = self.groups.get_mut(group_id) else {
+            return Ok(false);
+        };
+        let Some(voucher) = entry.sole_voucher.as_deref() else {
+            return Ok(false);
+        };
+        if sender_cred == voucher || sender_cred == entry.credential_pk.as_slice() {
+            return Ok(false);
+        }
+        entry.sole_voucher = None;
+        persist_entry(entry, group_id, store)?;
+        Ok(true)
+    }
+
     pub fn own_invite_role(&self, group_id: &[u8]) -> Option<Role> {
         Some(self.groups.get(group_id)?.own_invite_role())
     }
@@ -4848,6 +4981,7 @@ impl GroupRegistry {
             &entry.blocked,
             entry.owner_dest_hash,
             entry.openness,
+            entry.sole_voucher.as_deref(),
         );
         let new_version = store
             .mls_group_save_cas(
@@ -5018,6 +5152,7 @@ impl GroupRegistry {
             &entry.blocked,
             entry.owner_dest_hash,
             entry.openness,
+            entry.sole_voucher.as_deref(),
         );
         let new_version = store
             .mls_group_save_cas(
@@ -6268,8 +6403,9 @@ mod tests {
             &BlockTable::new(),
             None,
             Openness::Closed,
+            None,
         );
-        let (sb, m, b, o, _op) = decode_entry_blob(&blob).expect("decode");
+        let (sb, m, b, o, _op, _) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 2);
         assert_eq!(m.get(&[1u8; ADDRESS_LEN]), Some(&vec![0xAA; 32]));
@@ -6287,8 +6423,9 @@ mod tests {
             &BlockTable::new(),
             None,
             Openness::Closed,
+            None,
         );
-        let (sb, m, b, o, _op) = decode_entry_blob(&blob).expect("decode");
+        let (sb, m, b, o, _op, _) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert!(m.is_empty());
         assert!(b.is_empty());
@@ -6301,7 +6438,7 @@ mod tests {
         // вернуть raw как session_blob, map=empty (carry-friendly без
         // forced миграции дев-state'ов).
         let legacy = b"legacy-raw-session-without-magic";
-        let (sb, m, b, o, _op) = decode_entry_blob(legacy).expect("legacy fallback");
+        let (sb, m, b, o, _op, _) = decode_entry_blob(legacy).expect("legacy fallback");
         assert_eq!(sb, legacy);
         assert!(m.is_empty());
         assert!(b.is_empty());
@@ -6328,12 +6465,12 @@ mod tests {
         blocked.insert([9u8; ADDRESS_LEN], (true, 5.0));
         blocked.insert([3u8; ADDRESS_LEN], (true, 7.0));
         let session_stub = b"v4-snapshot";
-        let blob = encode_entry_blob(session_stub, &map, &blocked, None, Openness::Closed);
+        let blob = encode_entry_blob(session_stub, &map, &blocked, None, Openness::Closed, None);
         assert!(
-            blob.starts_with(ENTRY_BLOB_MAGIC_V8),
-            "encode writes the V8 magic (TASK-139)"
+            blob.starts_with(ENTRY_BLOB_MAGIC_V9),
+            "encode writes the V9 magic (TASK-3)"
         );
-        let (sb, m, b, _o, _op) = decode_entry_blob(&blob).expect("decode");
+        let (sb, m, b, _o, _op, _) = decode_entry_blob(&blob).expect("decode");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 1);
         assert_eq!(b.len(), 2);
@@ -6359,7 +6496,7 @@ mod tests {
         let session_stub = b"v1-snapshot-bytes";
         v1.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v1.extend_from_slice(session_stub);
-        let (sb, m, b, o, _op) = decode_entry_blob(&v1).expect("decode v1");
+        let (sb, m, b, o, _op, _) = decode_entry_blob(&v1).expect("decode v1");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 1);
         assert!(b.is_empty(), "v1 blocked = empty by definition");
@@ -6379,9 +6516,10 @@ mod tests {
             &BlockTable::new(),
             owner,
             Openness::Closed,
+            None,
         );
-        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V8));
-        let (sb, _m, _b, o, _op) = decode_entry_blob(&blob).expect("decode v8");
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V9));
+        let (sb, _m, _b, o, _op, _) = decode_entry_blob(&blob).expect("decode v9");
         assert_eq!(sb, session_stub);
         assert_eq!(o, owner, "owner_dest_hash round-trip");
     }
@@ -6395,7 +6533,7 @@ mod tests {
         let session_stub = b"v2-snapshot";
         v2.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v2.extend_from_slice(session_stub);
-        let (sb, _m, _b, o, _op) = decode_entry_blob(&v2).expect("decode v2");
+        let (sb, _m, _b, o, _op, _) = decode_entry_blob(&v2).expect("decode v2");
         assert_eq!(sb, session_stub);
         assert!(o.is_none(), "V2 ⇒ owner=None (legacy fail-closed)");
     }
@@ -6413,13 +6551,64 @@ mod tests {
             &BlockTable::new(),
             Some([0x10; ADDRESS_LEN]),
             Openness::Open,
+            None,
         );
-        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V8));
-        let (sb, m, _b, o, op) = decode_entry_blob(&blob).expect("decode v8");
+        assert!(blob.starts_with(ENTRY_BLOB_MAGIC_V9));
+        let (sb, m, _b, o, op, _) = decode_entry_blob(&blob).expect("decode v9");
         assert_eq!(sb, session_stub);
         assert_eq!(m, map);
         assert_eq!(o, Some([0x10; ADDRESS_LEN]));
         assert_eq!(op, Openness::Open, "openness round-trip");
+    }
+
+    /// TASK-3: the sole voucher round-trips through V9, a V8 blob decodes
+    /// without one, and no strict prefix of a V9 blob decodes.
+    #[test]
+    fn entry_blob_v9_carries_the_sole_voucher() {
+        let session_stub = b"v9-snapshot";
+        let voucher = [0x44u8; 32];
+        let v9 = encode_entry_blob(
+            session_stub,
+            &HashMap::new(),
+            &BlockTable::new(),
+            Some([0x10; ADDRESS_LEN]),
+            Openness::Closed,
+            Some(&voucher),
+        );
+        let (sb, _m, _b, o, _op, sole) = decode_entry_blob(&v9).expect("decode v9");
+        assert_eq!(sb, session_stub);
+        assert_eq!(o, Some([0x10; ADDRESS_LEN]));
+        assert_eq!(
+            sole.as_deref(),
+            Some(voucher.as_slice()),
+            "voucher round-trip"
+        );
+
+        let decoded_truncations: Vec<usize> = (ENTRY_BLOB_MAGIC_V9.len()..v9.len())
+            .filter(|len| decode_entry_blob(&v9[..*len]).is_ok())
+            .collect();
+        assert!(
+            decoded_truncations.is_empty(),
+            "v9 blob prefixes of these lengths decoded: {decoded_truncations:?}",
+        );
+
+        // A V8 blob is the V9 layout with no voucher byte.
+        let none = encode_entry_blob(
+            session_stub,
+            &HashMap::new(),
+            &BlockTable::new(),
+            Some([0x10; ADDRESS_LEN]),
+            Openness::Closed,
+            None,
+        );
+        let tail = 4 + session_stub.len();
+        let mut v8 = ENTRY_BLOB_MAGIC_V8.to_vec();
+        v8.extend_from_slice(&none[ENTRY_BLOB_MAGIC_V9.len()..none.len() - tail - 1]);
+        v8.extend_from_slice(&none[none.len() - tail..]);
+        let (sb, _m, _b, o, _op, sole) = decode_entry_blob(&v8).expect("decode v8");
+        assert_eq!(sb, session_stub);
+        assert_eq!(o, Some([0x10; ADDRESS_LEN]));
+        assert!(sole.is_none(), "V8 carries no voucher");
     }
 
     /// TASK-139: a V7 blob decodes with its role table and certificate state
@@ -6433,10 +6622,13 @@ mod tests {
             &BlockTable::new(),
             Some([0x10; ADDRESS_LEN]),
             Openness::Open,
+            None,
         );
+        // The encoder writes V9: drop its empty voucher byte to get the V8
+        // prefix V7 shares.
         let tail = 4 + session_stub.len();
         let mut v7 = ENTRY_BLOB_MAGIC_V7.to_vec();
-        v7.extend_from_slice(&v8[ENTRY_BLOB_MAGIC_V8.len()..v8.len() - tail]);
+        v7.extend_from_slice(&v8[ENTRY_BLOB_MAGIC_V9.len()..v8.len() - tail - 1]);
         v7.extend_from_slice(&1u32.to_be_bytes()); // n_roles=1
         v7.extend_from_slice(&[0x21; ADDRESS_LEN]);
         v7.push(Role::Admin.to_u8());
@@ -6448,7 +6640,7 @@ mod tests {
         v7.extend_from_slice(&[0x32; ADDRESS_LEN]);
         v7.extend_from_slice(&v8[v8.len() - tail..]);
 
-        let (sb, _m, _b, o, op) = decode_entry_blob(&v7).expect("decode v7");
+        let (sb, _m, _b, o, op, _) = decode_entry_blob(&v7).expect("decode v7");
         assert_eq!(sb, session_stub);
         assert_eq!(o, Some([0x10; ADDRESS_LEN]));
         assert_eq!(op, Openness::Open);
@@ -6483,7 +6675,7 @@ mod tests {
         v3.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v3.extend_from_slice(session_stub);
 
-        let (sb, m, _b, o, op) = decode_entry_blob(&v3).expect("decode v3");
+        let (sb, m, _b, o, op, _) = decode_entry_blob(&v3).expect("decode v3");
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 2);
         assert_eq!(o, Some(owner));
@@ -6508,7 +6700,7 @@ mod tests {
         v4.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
         v4.extend_from_slice(session_stub);
 
-        let (sb, _m, _b, _o, _op) = decode_entry_blob(&v4).expect("decode v4 fwd");
+        let (sb, _m, _b, _o, _op, _) = decode_entry_blob(&v4).expect("decode v4 fwd");
         assert_eq!(sb, session_stub);
     }
 
@@ -6579,7 +6771,7 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        let (_, _, blocked, _, _) = decode_entry_blob(&row.blob).expect("decode row");
+        let (_, _, blocked, _, _, _) = decode_entry_blob(&row.blob).expect("decode row");
         assert_eq!(
             blocked.get(&target).map(|(b, _)| *b),
             Some(true),
@@ -6602,7 +6794,7 @@ mod tests {
         assert!(!reg.is_blocked(&gid, &target));
 
         let row2 = store.mls_group_load(&gid).unwrap().unwrap();
-        let (_, _, blocked2, _, _) = decode_entry_blob(&row2.blob).expect("decode row2");
+        let (_, _, blocked2, _, _, _) = decode_entry_blob(&row2.blob).expect("decode row2");
         assert_eq!(
             blocked2.get(&target).map(|(b, _)| *b),
             Some(false),
@@ -7020,12 +7212,12 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        // TASK-139: encode writes the V8 magic (no role table).
+        // TASK-3: encode writes the V9 magic (V8 plus the sole voucher).
         assert!(
-            row.blob.starts_with(ENTRY_BLOB_MAGIC_V8),
-            "the blob starts with ENTRY_BLOB_MAGIC_V8"
+            row.blob.starts_with(ENTRY_BLOB_MAGIC_V9),
+            "the blob starts with ENTRY_BLOB_MAGIC_V9"
         );
-        let (_, map, _, _, _) = decode_entry_blob(&row.blob).expect("decode");
+        let (_, map, _, _, _, _) = decode_entry_blob(&row.blob).expect("decode");
         assert_eq!(map.len(), 1, "alice persist'нула ровно 1 entry (bob)");
         assert!(map.contains_key(&bob_dest), "bob_dest → credential");
         // Roles come from the group state: bob is a Member, alice the Owner.

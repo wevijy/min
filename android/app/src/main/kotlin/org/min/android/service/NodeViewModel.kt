@@ -321,6 +321,12 @@ data class NodeUiState(
      */
     val groupOpen: Map<String, Boolean> = emptyMap(),
     /**
+     * TASK-3: group-id-hex → only the inviter has confirmed the epoch we
+     * joined at. From `GroupRolesSnapshot`; `GroupLivenessConfirmed` drops
+     * it for good. The group chat shows a banner while it holds.
+     */
+    val groupOnlyInviterVouches: Map<String, Boolean> = emptyMap(),
+    /**
      * A-S1-S4b: активный prompt о рассинхронизации MLS-сессии (из
      * `NodeEvent.SessionDesyncDetected`). UI показывает глобальный диалог
      * «Сессия рассинхронизирована — сбросить?»; по Reset зовётся
@@ -1971,6 +1977,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     ev.memberIdentityHashHex,
                 )
             }
+            is NodeEvent.GroupLivenessConfirmed -> {
+                // TASK-3: a member other than the inviter confirmed the
+                // group — the banner goes for good.
+                val gid = ev.groupIdHex.lowercase()
+                _state.update { st ->
+                    st.copy(groupOnlyInviterVouches = st.groupOnlyInviterVouches - gid)
+                }
+            }
             is NodeEvent.GroupKicked -> {
                 // F9 S3: нас выкинули из группы (min:mls_kicked от owner'а).
                 // Rust уже сделал leave_group tombstone (blob=&[], prev=true);
@@ -2058,6 +2072,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     st.copy(
                         groupMemberRoles = st.groupMemberRoles + (gid to roleMap),
                         groupOpen = st.groupOpen + (gid to ev.open),
+                        groupOnlyInviterVouches =
+                            st.groupOnlyInviterVouches + (gid to ev.onlyInviterVouches),
                     )
                 }
                 val me = myDestHashHex?.lowercase()

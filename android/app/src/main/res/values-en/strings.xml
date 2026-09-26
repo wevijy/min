@@ -517,6 +517,7 @@
     <string name="group_members_actions">Member actions</string>
     <string name="group_members_set_role">Set role: %1$s</string>
     <string name="group_chat_rejoin_banner">You\'re back in this group. New messages since %1$s</string>
+    <string name="group_chat_only_inviter_banner">So far only the person who invited you has confirmed this group</string>
     <string name="group_chat_block_member">Block</string>
     <string name="group_chat_unblock_member">Unblock</string>
     <string name="group_chat_invite_qr">Show invite QR</string>

@@ -2049,6 +2049,12 @@ pub enum NodeEvent {
     GroupKicked {
         group_id_hex: String,
     },
+    /// TASK-3: a member other than the inviter confirmed the group we
+    /// joined. Sent once; the UI drops the "only the inviter has confirmed"
+    /// banner for good.
+    GroupLivenessConfirmed {
+        group_id_hex: String,
+    },
     /// TASK-139: роль `target_dest_hash_hex` по состоянию группы сменилась на
     /// `new_role` (0=Owner/1=Admin/2=Member) после применённого commit'а.
     /// UI обновляет roster-бейдж участника. Отвергнутые commit'ы сюда не
@@ -2073,6 +2079,9 @@ pub enum NodeEvent {
         members: Vec<GroupMemberRole>,
         open: bool,
         my_invite_role: u8,
+        /// TASK-3: only the inviter has confirmed the epoch we joined at —
+        /// the chat shows the banner while this holds.
+        only_inviter_vouches: bool,
     },
     /// GROUP-FS F10 S1: ack после `block_group_member`. UI добавляет
     /// `member_dest_hash_hex` в локальный blocklist (incremental cache).
@@ -2504,6 +2513,9 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::GroupKicked { group_id } => NodeEvent::GroupKicked {
             group_id_hex: hex::encode(&group_id),
         },
+        CoreEvent::GroupLivenessConfirmed { group_id } => NodeEvent::GroupLivenessConfirmed {
+            group_id_hex: hex::encode(&group_id),
+        },
         CoreEvent::GroupRoleChanged {
             group_id,
             target_dest_hash,
@@ -2518,6 +2530,7 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             members,
             open,
             my_invite_role,
+            only_inviter_vouches,
         } => NodeEvent::GroupRolesSnapshot {
             group_id_hex: hex::encode(&group_id),
             members: members
@@ -2529,6 +2542,7 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
                 .collect(),
             open,
             my_invite_role,
+            only_inviter_vouches,
         },
         CoreEvent::GroupMemberBlocked {
             group_id,
