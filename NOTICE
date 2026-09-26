@@ -29,7 +29,7 @@ any platform this project targets. Verified against the full 345-package
 Cargo.lock graph on 2026-09-15 via `cargo license`; no ISC-licensed crate is
 currently in the tree, unlike an earlier revision of this paragraph.)
 
-Two dependencies where the crate's own licence does not describe what is
+Dependencies where the crate's own licence does not describe what is
 actually shipped, because they vendor C source that is statically linked into
 libmin_ffi.so:
 
@@ -42,9 +42,19 @@ libmin_ffi.so:
     Redistributed under the 3-clause BSD licence; see the full text in
     zstd-sys/zstd/LICENSE in the crate source.
 
-  libsqlite3-sys bundles the SQLite amalgamation. SQLite itself is in the
-  Public Domain; the crate's "MIT" covers the Rust bindings only. See the
-  rusqlite entry below.
+  libsqlite3-sys bundles the SQLCipher amalgamation (feature
+  "bundled-sqlcipher"): SQLite, which is in the Public Domain, plus Zetetic's
+  encryption layer under a 3-clause BSD licence. The crate's "MIT" covers the
+  Rust bindings only. See the rusqlite entry below.
+
+    Copyright (c) 2008-2020 Zetetic LLC. All rights reserved.
+    Redistributed under the 3-clause BSD licence; see the full text in
+    libsqlite3-sys/sqlcipher/LICENSE in the crate source.
+
+  openssl-src (Android builds only) vendors OpenSSL 3, which SQLCipher uses
+  for its page cipher; OpenSSL 3 is licensed Apache-2.0. The crate's
+  "MIT/Apache-2.0" covers the build scripts. Host builds link the system
+  libcrypto instead and ship none of it.
 
 This distinction is not something `cargo deny check licenses` can make: it
 reads crate metadata, not vendored sources. On `*-sys` crates its answer is
@@ -65,7 +75,7 @@ Direct dependencies and their licenses:
   Runtime and tooling
     tokio, tokio-util, bytes                   MIT
     tracing, tracing-subscriber                MIT
-    rusqlite (bundled SQLite)                  MIT / SQLite is Public Domain
+    rusqlite (bundled SQLCipher)               MIT / SQLite Public Domain, SQLCipher BSD-3-Clause
     rmp (MessagePack)                          MIT
     zstd, zstd-safe (bundled libzstd)          MIT / libzstd is BSD-3-Clause
     bzip2, libbz2-rs-sys                       bzip2-1.0.6 (BSD-style)
@@ -266,6 +276,8 @@ of this section for zstd-sys and libsqlite3-sys.
   openmls_memory_storage 0.5.0 -- MIT
   openmls_rust_crypto 0.5.1 -- MIT
   openmls_traits 0.5.0 -- MIT
+  openssl-src 300.6.1+3.6.3 -- Apache-2.0 OR MIT (vendors OpenSSL 3, Apache-2.0)
+  openssl-sys 0.9.117 -- MIT
   option-ext 0.2.0 -- MPL-2.0
   p256 0.13.2 -- Apache-2.0 OR MIT
   p384 0.13.1 -- Apache-2.0 OR MIT

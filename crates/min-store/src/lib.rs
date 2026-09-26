@@ -22,6 +22,7 @@ use rusqlite::Connection;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+mod cipher;
 pub(crate) mod contact;
 pub(crate) mod editdel;
 pub(crate) mod ephemeral;
@@ -108,11 +109,19 @@ pub(crate) fn check_attach_size(blob: Option<&[u8]>) -> Result<()> {
 /// `VACUUM INTO` уважает блокировки SQLite ⇒ корректен при живом writer'е
 /// (прямой `fs::read` мог захватить torn-state посреди транзакции узла —
 /// backup с битой БД). Временный файл кладётся рядом и удаляется сразу.
-pub fn db_snapshot_bytes(db_path: &Path) -> Result<Vec<u8>> {
+///
+/// META-1: `dek` keys the SQLCipher connection. A database the node has not
+/// opened since the upgrade is still plaintext and is read without a key;
+/// [`Store::open`] encrypts it on restore.
+pub fn db_snapshot_bytes(db_path: &Path, dek: Option<&[u8; 32]>) -> Result<Vec<u8>> {
+    let plaintext = cipher::is_plaintext_db(db_path)?;
     let conn = Connection::open_with_flags(
         db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    if let (Some(d), false) = (dek, plaintext) {
+        cipher::apply_key(&conn, d)?;
+    }
     let tmp = db_path.with_extension("export-tmp");
     let _ = std::fs::remove_file(&tmp);
     conn.execute("VACUUM INTO ?1", rusqlite::params![tmp.to_string_lossy()])?;
@@ -525,7 +534,13 @@ impl Store {
     /// identity, разный HKDF-домен); `None` → legacy plaintext.
     pub fn open(path: impl AsRef<Path>, dek: Option<[u8; 32]>) -> Result<Self> {
         let path = path.as_ref();
+        if let Some(d) = dek.as_ref() {
+            cipher::ensure_encrypted(path, d)?;
+        }
         let conn = Connection::open(path)?;
+        if let Some(d) = dek.as_ref() {
+            cipher::apply_key(&conn, d)?;
+        }
         harden_db_file_mode(path)?;
         Self::configure(&conn)?;
         let mut store = Self {

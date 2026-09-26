@@ -755,7 +755,8 @@ pub fn backup_export(
     // fs::read при живом узле мог отдать torn-state mid-transaction
     // (backup с битой/неполной БД).
     let db = if db_path.exists() {
-        min_store::db_snapshot_bytes(&db_path).map_err(|e| FfiError::Io(e.to_string()))?
+        min_store::db_snapshot_bytes(&db_path, Some(&dek))
+            .map_err(|e| FfiError::Io(e.to_string()))?
     } else {
         Vec::new()
     };

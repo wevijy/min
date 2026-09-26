@@ -904,10 +904,12 @@ mod tests {
             let s = Store::open(&path, Some(dek())).unwrap();
             s.inbox_insert([1; ADDRESS_LEN], None, b"x", 1).unwrap();
         }
-        {
-            let s = Store::open(&path, Some([0x11; 32])).unwrap(); // чужой DEK
-            assert!(matches!(s.inbox_list(10).unwrap_err(), StoreError::Decrypt));
-        }
+        // META-1: a foreign DEK no longer opens the SQLCipher file at all;
+        // the loud Decrypt now comes from Store::open, before any column.
+        assert!(matches!(
+            Store::open(&path, Some([0x11; 32])),
+            Err(StoreError::Decrypt)
+        ));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1408,18 +1410,19 @@ mod tests {
                 "тот же отказ на ленивой загрузке вложения"
             );
         }
+        let _ = std::fs::remove_file(&path);
         // (б) контроль: без DEK (pre-SEC-1 режим) passthrough сохранён.
+        // META-1: the keyed file above is SQLCipher-encrypted and does not
+        // open without its key, so the control runs on a plain database.
         {
             let store = Store::open(&path, None).unwrap();
-            // image_type was sealed under the DEK above (META-1); without the
-            // key it is not text, and reading it is a loud Decrypt.
-            assert!(matches!(
-                store.inbox_list(10).unwrap_err(),
-                StoreError::Decrypt
-            ));
+            let id = store.inbox_insert(peer, Some(b"t"), b"body", 700).unwrap();
             store
                 .conn
-                .execute("UPDATE inbox SET image_type = NULL", [])
+                .execute(
+                    "UPDATE inbox SET edit_content = ?1 WHERE id = ?2",
+                    params![&b"forged-plaintext"[..], id],
+                )
                 .unwrap();
             let list = store.inbox_list(10).unwrap();
             assert_eq!(

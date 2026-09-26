@@ -2863,13 +2863,15 @@ mod tests {
             s.outbox_insert_with_send_id("s", [1; ADDRESS_LEN], b"x", None, b"c", 1)
                 .unwrap()
         };
-        {
-            let s = Store::open(&path, Some([0x99; 32])).unwrap();
-            assert!(matches!(
-                s.outbox_get(id).unwrap_err(),
-                crate::StoreError::Decrypt
-            ));
-        }
+        // META-1: a foreign DEK no longer opens the SQLCipher file at all;
+        // the loud Decrypt now comes from Store::open, before any column.
+        assert!(matches!(
+            Store::open(&path, Some([0x99; 32])),
+            Err(crate::StoreError::Decrypt)
+        ));
+        // The row itself is intact under the right key.
+        let s = Store::open(&path, Some(dek())).unwrap();
+        assert_eq!(s.outbox_get(id).unwrap().unwrap().payload, b"x");
         let _ = std::fs::remove_file(&path);
     }
 
