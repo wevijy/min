@@ -7,7 +7,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Шаг 4.5 Phase 5: `config.toml` writer для Rust-FFI propagation-настройки.
+ * Шаг 4.5 Phase 5 → META-1: `config.toml` writer для Rust-FFI (только релей).
  * Чистая логика — без Android-зависимостей (plain JVM).
  *
  * WIDTH-DRIFT S2: адреса ноды строятся из [AddressWidth] через [addrHex] —
@@ -16,26 +16,15 @@ import java.io.File
  */
 class NodeConfigTest {
 
+    /**
+     * META-1: хеш узла доставки в открытый файл не пишется — он идёт в ядро
+     * через FFI. Прежняя сигнатура `toml(hex, relay)` писала его
+     * `[propagation] node_dest_hex`; секции больше нет ни при каком вводе.
+     */
     @Test
-    fun blank_or_null_hex_yields_empty_toml() {
-        assertEquals("", NodeConfig.toml(null, relayForwarding = false))
-        assertEquals("", NodeConfig.toml("", relayForwarding = false))
-        assertEquals("", NodeConfig.toml("   ", relayForwarding = false))
-    }
-
-    @Test
-    fun hex_yields_propagation_section() {
-        val hex = addrHex()
-        val out = NodeConfig.toml(hex, relayForwarding = false)
-        assertTrue(out.contains("[propagation]"))
-        assertTrue(out.contains("node_dest_hex = \"$hex\""))
-    }
-
-    @Test
-    fun hex_is_trimmed() {
-        val out = NodeConfig.toml("  deadbeef  ", relayForwarding = false)
-        assertTrue(out.contains("node_dest_hex = \"deadbeef\""))
-        assertFalse(out.contains(" deadbeef "))
+    fun propagation_hash_is_never_written() {
+        assertFalse(NodeConfig.toml(relayForwarding = true).contains("propagation"))
+        assertFalse(NodeConfig.toml(relayForwarding = false).contains("propagation"))
     }
 
     /**
@@ -47,14 +36,7 @@ class NodeConfigTest {
      */
     @Test
     fun toml_matches_rust_contract() {
-        assertEquals(
-            "[transport]\nmode = \"on\"\n",
-            NodeConfig.toml(null, relayForwarding = true),
-        )
-        assertEquals(
-            "[propagation]\nnode_dest_hex = \"aabb\"\n\n[transport]\nmode = \"on\"\n",
-            NodeConfig.toml("aabb", relayForwarding = true),
-        )
+        assertEquals("[transport]\nmode = \"on\"\n", NodeConfig.toml(relayForwarding = true))
     }
 
     /**
@@ -62,22 +44,8 @@ class NodeConfigTest {
      * и так `Off`. Пустой файл обязан означать ровно «все дефолты».
      */
     @Test
-    fun relay_off_writes_no_transport_section() {
-        assertEquals("", NodeConfig.toml(null, relayForwarding = false))
-        assertFalse(NodeConfig.toml(addrHex(), relayForwarding = false).contains("[transport]"))
-    }
-
-    /**
-     * Файл переписывается целиком, поэтому две настройки обязаны уживаться:
-     * запись одной не смеет стирать другую. Это и есть причина, по которой
-     * обе приходят одним вызовом.
-     */
-    @Test
-    fun two_settings_coexist_in_one_file() {
-        val hex = addrHex()
-        val out = NodeConfig.toml(hex, relayForwarding = true)
-        assertTrue(out.contains("node_dest_hex = \"$hex\""))
-        assertTrue(out.contains("mode = \"on\""))
+    fun relay_off_writes_empty_file() {
+        assertEquals("", NodeConfig.toml(relayForwarding = false))
     }
 
     @Test
@@ -99,15 +67,15 @@ class NodeConfigTest {
             it
         }
         try {
-            val hex = addrHex("aabbccddeeff00112233445566778899")
-            NodeConfig.write(dir, hex, relayForwarding = true)
             val f = File(dir, NodeConfig.FILE_NAME)
-            assertTrue(f.exists())
-            assertTrue(f.readText().contains(hex))
+            // Legacy file from before META-1 carries the hash; a write drops it.
+            f.writeText("[propagation]\nnode_dest_hex = \"${addrHex()}\"\n")
+            NodeConfig.write(dir, relayForwarding = true)
+            assertFalse(f.readText().contains("node_dest_hex"))
             assertTrue(f.readText().contains("[transport]"))
 
             // Очистка настроек → файл перезаписан пустым (Rust defaults).
-            NodeConfig.write(dir, null, relayForwarding = false)
+            NodeConfig.write(dir, relayForwarding = false)
             assertEquals("", f.readText())
         } finally {
             dir.deleteRecursively()

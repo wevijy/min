@@ -107,4 +107,37 @@ class SealedPrefsDisciplineTest {
             found,
         )
     }
+
+    /**
+     * META-1: the scalars in `MinApp.SEALED_PREF_KEYS` live in the same raw
+     * `min_prefs` as the unsealed toggles, so nothing stops a new
+     * `prefs.getString(KEY_PROP_NODE, null)` from reading ciphertext or
+     * writing the value back in the clear. The raw form takes two arguments
+     * (`getString(key, default)`, `putString(key, value)`); the sealing view
+     * reads with one and writes through a variable key.
+     */
+    @Test
+    fun sealed_scalar_keys_are_never_touched_raw() {
+        val files = mainSources()
+        val minApp = files.single { it.name == "MinApp.kt" }.readText()
+        val block = minApp.substringAfter("val SEALED_PREF_KEYS = setOf(", "")
+            .substringBefore(")")
+        val names = Regex("""KEY_\w+""").findAll(block).map { it.value }.toList()
+        // Counter of what was considered: an empty list means the parser lost
+        // the declaration, not that there is nothing to guard.
+        assertEquals("SEALED_PREF_KEYS не разобран: $names", 6, names.size)
+
+        val raw = Regex(
+            """\.(?:getString|putString)\(\s*(?:MinApp\.)?(?:${names.joinToString("|")})\s*,""",
+        )
+        val hits = mutableListOf<String>()
+        for (file in files) {
+            val text = file.readText()
+            for (m in raw.findAll(text)) {
+                val line = text.substring(0, m.range.first).count { it == '\n' } + 1
+                hits += "${file.path}:$line"
+            }
+        }
+        assertEquals("сырое обращение к запечатанному ключу: $hits", emptyList<String>(), hits)
+    }
 }

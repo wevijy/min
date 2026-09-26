@@ -259,8 +259,15 @@ class AppLockVault(
         /** Переживает [forgotPinReset]: «PIN сброшен без доказательства владения». */
         const val KEY_PIN_LOST = "applock_pin_lost"
 
-        /** Боевой [LockStore] поверх [SharedPreferences] (атомарный edit). */
-        fun sharedStore(prefs: SharedPreferences): LockStore = object : LockStore {
+        /**
+         * Боевой [LockStore] поверх [SharedPreferences] (атомарный edit).
+         * META-1: keys in [MinApp.SEALED_PREF_KEYS] are sealed by
+         * [SealingLockStore]; the app-lock keys pass through unchanged.
+         */
+        fun sharedStore(prefs: SharedPreferences): LockStore =
+            SealingLockStore(rawStore(prefs), PrefSealer, MinApp.SEALED_PREF_KEYS)
+
+        private fun rawStore(prefs: SharedPreferences): LockStore = object : LockStore {
             override fun string(key: String): String? = prefs.getString(key, null)
             override fun bool(key: String): Boolean = prefs.getBoolean(key, false)
             override fun int(key: String): Int = prefs.getInt(key, 0)

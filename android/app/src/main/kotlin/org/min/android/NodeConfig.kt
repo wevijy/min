@@ -7,9 +7,11 @@ import java.io.File
  * load_or_default`) при каждом `start_*`. Путь = `<filesDir>/config.toml`
  * (тот же, что `NodeApi(filesDir.absolutePath)`).
  *
- * Шаг 4.5 Phase 5: пользователь задаёт propagation-ноду → пишем
- * `[propagation] node_dest_hex`. Единица 10: тоггл «передавать чужие
- * сообщения» → `[transport] mode`. Остальные секции опциональны
+ * Единица 10: тоггл «передавать чужие сообщения» → `[transport] mode`.
+ * META-1: хеш propagation-ноды (Шаг 4.5 Phase 5) сюда больше НЕ пишется —
+ * файл лежит на диске открытым, а хеш выдаёт, чей узел доставки у
+ * пользователя; он запечатан в prefs и идёт в ядро через FFI
+ * (`NodeApi.setPropagationNodeHex`). Остальные секции опциональны
  * (`#[serde(default)]` на Rust-стороне) → минимальный TOML корректен.
  * Полный rebuild файла из текущих настроек покрывает и установку, и
  * очистку (ничего не задано → пустой файл → Rust defaults).
@@ -35,27 +37,12 @@ object NodeConfig {
      * [NodeConfigTest.toml_matches_rust_contract] и Rust-тест
      * `config::tests::android_writer_toml_parses`.
      */
-    fun toml(propagationNodeHex: String?, relayForwarding: Boolean): String {
-        val hex = propagationNodeHex?.trim().orEmpty()
-        return buildString {
-            // hex — публичный destination-hash (не секрет). Rust `node_dest()`
-            // defensive: невалидный/неверная длина → None (propagation off).
-            // Кавычки безопасны: hex ∈ [0-9a-fA-F], экранирование не требуется.
-            if (hex.isNotEmpty()) {
-                appendLine("[propagation]")
-                appendLine("node_dest_hex = \"$hex\"")
-            }
-            if (relayForwarding) {
-                if (isNotEmpty()) appendLine()
-                appendLine("[transport]")
-                appendLine("mode = \"on\"")
-            }
-        }
-    }
+    fun toml(relayForwarding: Boolean): String =
+        if (relayForwarding) "[transport]\nmode = \"on\"\n" else ""
 
     /** Перезаписать `<filesDir>/config.toml` из настроек (idempotent). */
-    fun write(filesDir: File, propagationNodeHex: String?, relayForwarding: Boolean) {
-        File(filesDir, FILE_NAME).writeText(toml(propagationNodeHex, relayForwarding))
+    fun write(filesDir: File, relayForwarding: Boolean) {
+        File(filesDir, FILE_NAME).writeText(toml(relayForwarding))
     }
 
     /**

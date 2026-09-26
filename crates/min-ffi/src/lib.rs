@@ -2838,6 +2838,11 @@ pub struct NodeApi {
     /// вовсе. Sync-`Mutex` (не tokio) — пишется из `spawn_blocking`-плеча и
     /// читается синхронным геттером, `await` под lock'ом не берётся.
     config_fallback: std::sync::Mutex<Option<ConfigFallback>>,
+    /// META-1: delivery (propagation) node hash handed over by the app, laid
+    /// over `config.toml` in [`Self::prepare_node`]. Android keeps the hash
+    /// sealed in prefs instead of the plaintext file; `None` = no override,
+    /// the file decides (CLI).
+    propagation_node_hex: std::sync::Mutex<Option<String>>,
 }
 
 /// `FFI-CONFIG-ERRORS-SWALLOWED`: причина, по которой узел работает не на том
@@ -3007,6 +3012,7 @@ impl NodeApi {
             ble_outbound: Mutex::new(None),
             metrics: Arc::new(Metrics::default()),
             config_fallback: std::sync::Mutex::new(None),
+            propagation_node_hex: std::sync::Mutex::new(None),
         });
         // `FFI-CONFIG-ERRORS-SWALLOWED`: прочитать конфиг СРАЗУ, а не ждать
         // первого `start_*`. Иначе у экрана нет ответа на «применились ли мои
@@ -3043,6 +3049,18 @@ impl NodeApi {
             // которого строка заведена.
             Err(poisoned) => poisoned.into_inner().clone(),
         }
+    }
+
+    /// META-1: set the delivery (propagation) node hash, overriding
+    /// `[propagation] node_dest_hex` of `config.toml`. Blank turns the
+    /// offline leg off; `None` drops the override. Applied on the next
+    /// `start_*`.
+    pub fn set_propagation_node_hex(&self, hex: Option<String>) {
+        let mut guard = match self.propagation_node_hex.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = hex;
     }
 
     /// PROD-OBS-CRASH Part 2: snapshot счётчиков rx/tx/dropped/spooled
@@ -5961,7 +5979,20 @@ impl NodeApi {
         // `FFI-CONFIG-ERRORS-SWALLOWED`: запоминаем ПОСЛЕ join'а — в замыкании
         // `self` нет по построению (оно `move` и переживает воркер).
         self.remember_config_fallback(fallback);
-        Ok((me, store, config))
+        Ok((me, store, self.with_app_overrides(config)))
+    }
+
+    /// META-1: lay the app-held settings over the loaded `config.toml`.
+    fn with_app_overrides(&self, mut config: min_node::config::Config) -> min_node::config::Config {
+        let hex = match self.propagation_node_hex.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        if let Some(hex) = hex {
+            let hex = hex.trim();
+            config.propagation.node_dest_hex = (!hex.is_empty()).then(|| hex.to_string());
+        }
+        config
     }
 
     /// SEC-9: получить байт-копию текущего DEK для передачи в
@@ -7142,7 +7173,39 @@ mod event_channel_closed_tests {
             ble_outbound: Mutex::new(None),
             metrics: Arc::new(Metrics::default()),
             config_fallback: std::sync::Mutex::new(None),
+            propagation_node_hex: std::sync::Mutex::new(None),
         }
+    }
+
+    /// META-1: the delivery node hash from the app overrides `config.toml`,
+    /// blank turns it off, and no override leaves the file's value (CLI).
+    #[test]
+    fn propagation_node_hex_overrides_config_file() {
+        let from_file = || min_node::config::Config {
+            propagation: min_node::config::PropagationConfig {
+                node_dest_hex: Some("aa".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let api = bare_api();
+        let hex_of = |api: &NodeApi| {
+            api.with_app_overrides(from_file())
+                .propagation
+                .node_dest_hex
+        };
+
+        assert_eq!(
+            hex_of(&api).as_deref(),
+            Some("aa"),
+            "no override: file decides"
+        );
+        api.set_propagation_node_hex(Some("  bb ".into()));
+        assert_eq!(hex_of(&api).as_deref(), Some("bb"));
+        api.set_propagation_node_hex(Some("  ".into()));
+        assert_eq!(hex_of(&api), None, "blank turns the offline leg off");
+        api.set_propagation_node_hex(None);
+        assert_eq!(hex_of(&api).as_deref(), Some("aa"));
     }
 
     /// Красная рука. Утверждает ИСПОЛНЕНИЕ перехода: `recv_event` обязана

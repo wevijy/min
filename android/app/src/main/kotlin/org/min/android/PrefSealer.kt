@@ -16,14 +16,11 @@ import timber.log.Timber
  * книгу** (`contact.<hash>` → человеческий alias). Это соц-граф: связка
  * dest-hash ↔ имя де-анонимизирует сетевую метадату при offline-доступе.
  *
- * **Scope v1 — только адресная книга.** Скаляры `last_node_address`/
- * `propagation_node_hex` НЕ запечатываются: код-автор задокументировал их
- * как «публичный адрес (не секрет) → plain prefs» ([MinApp.propagationNodeHex]).
- * Counter-argument (network-public ≠ at-rest-safe: plaintext на диске даёт
- * device↔address attribution forensic-доступу) оставлен открытым
- * developer-решением, не флипается молча. `active_identity` тоже
- * skip — имя identity и так утекает именем файла `<name>.identity` в
- * `filesDir`; sealing prefs-копии при незапечатанном имени файла = театр.
+ * **Scope v1 — адресная книга; META-1 (2026-09-26) добавил скаляры**
+ * [MinApp.SEALED_PREF_KEYS]: адреса узлов и имя активной личности. Довод
+ * «публичный адрес не секрет» отвергнут решением автора 2026-09-25: на диске
+ * он даёт forensic-доступу связку устройство↔узел. Довод «имя личности и так
+ * видно в имени файла» устарел с SEC-13 (имена файлов солёные).
  *
  * Крипто-схема — дословно [IdentityDek] (proven on-device), но **отдельный
  * Keystore-alias** (key-isolation: компрометация/wipe одного домена не
@@ -69,27 +66,76 @@ class SealingContactPrefs(
 
     override fun getString(key: String): String? {
         val raw = inner.getString(key) ?: return null
-        if (raw.startsWith(SENTINEL)) {
+        if (raw.startsWith(PREF_SEAL_SENTINEL)) {
             // Запечатано (актуальное или битое). unseal→null = corrupt →
             // log+treat-missing (контакт станет hex-заглушкой, книга жива).
-            return sealer.unseal(raw.removePrefix(SENTINEL))
+            return sealer.unseal(raw.removePrefix(PREF_SEAL_SENTINEL))
         }
         // Legacy plaintext (до SEC-1c): отдать как есть И тут же
         // переписать запечатанным — one-time прозрачная миграция на
         // чтении (как SEC-1 Tier-1 S2). Тихо ломается только этот путь —
         // покрыт явным тестом.
-        inner.putString(key, SENTINEL + sealer.seal(raw))
+        inner.putString(key, PREF_SEAL_SENTINEL + sealer.seal(raw))
         return raw
     }
 
     override fun putString(key: String, value: String) {
-        inner.putString(key, SENTINEL + sealer.seal(value))
+        inner.putString(key, PREF_SEAL_SENTINEL + sealer.seal(value))
     }
 
     override fun remove(key: String) = inner.remove(key)
+}
 
-    private companion object {
-        const val SENTINEL = "s1c:"
+/**
+ * Prefix marking a sealed pref value. Shared by [SealingContactPrefs] and
+ * [SealingLockStore]: both decorators write the same `min_prefs` file, so
+ * a value written by one must read back through the other.
+ */
+internal const val PREF_SEAL_SENTINEL = "s1c:"
+
+/**
+ * META-1: [LockStore] decorator that seals the string values of [sealedKeys]
+ * and passes every other key through. [BackupRestore] writes
+ * `active_identity` through a [LockStore] (one atomic commit with the
+ * onboarding flags), so sealing only in [MinApp]'s accessors would leave that
+ * path writing plaintext.
+ *
+ * Read policy mirrors [SealingContactPrefs]: legacy plaintext is returned and
+ * resealed at once; a sealed value that fails to open reads as missing.
+ */
+class SealingLockStore(
+    private val inner: LockStore,
+    private val sealer: ValueSealer,
+    private val sealedKeys: Set<String>,
+) : LockStore {
+
+    override fun string(key: String): String? {
+        val raw = inner.string(key) ?: return null
+        if (key !in sealedKeys) return raw
+        if (raw.startsWith(PREF_SEAL_SENTINEL)) {
+            return sealer.unseal(raw.removePrefix(PREF_SEAL_SENTINEL))
+        }
+        inner.write(strings = mapOf(key to PREF_SEAL_SENTINEL + sealer.seal(raw)))
+        return raw
+    }
+
+    override fun bool(key: String): Boolean = inner.bool(key)
+
+    override fun int(key: String): Int = inner.int(key)
+
+    override fun write(
+        strings: Map<String, String?>,
+        bools: Map<String, Boolean>,
+        ints: Map<String, Int>,
+    ) {
+        val sealed = strings.mapValues { (key, value) ->
+            if (value != null && key in sealedKeys) {
+                PREF_SEAL_SENTINEL + sealer.seal(value)
+            } else {
+                value
+            }
+        }
+        inner.write(sealed, bools, ints)
     }
 }
 

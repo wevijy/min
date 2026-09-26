@@ -83,7 +83,39 @@ class MinApp : Application() {
         // FGS только когда есть что гонять: до онбординга / без identity узла
         // нет — не показываем idle-нотификацию и не создаём Service впустую.
         // После онбординга Service поднимает MainActivity.onOnboardingComplete().
+        migrateSealedPrefs()
         if (canRunNode()) startNodeService()
+    }
+
+    /**
+     * META-1: seal legacy plaintext of [SEALED_PREF_KEYS] now rather than on
+     * the first read of each key — a key nobody reads would otherwise stay
+     * open on disk. Also rewrites `config.toml`, which before META-1 carried
+     * the delivery node hash (`[propagation] node_dest_hex`).
+     */
+    private fun migrateSealedPrefs() {
+        SEALED_PREF_KEYS.forEach { scalarPrefs.getString(it) }
+        NodeConfig.write(filesDir, relayForwarding)
+    }
+
+    /** META-1: sealing view of [prefs] for the [SEALED_PREF_KEYS] scalars. */
+    private val scalarPrefs: ContactPrefs by lazy {
+        SealingContactPrefs(
+            object : ContactPrefs {
+                override fun getString(key: String): String? = prefs.getString(key, null)
+                override fun putString(key: String, value: String) {
+                    prefs.edit().putString(key, value).apply()
+                }
+                override fun remove(key: String) {
+                    prefs.edit().remove(key).apply()
+                }
+            },
+            PrefSealer,
+        )
+    }
+
+    private fun putSealed(key: String, value: String?) {
+        if (value == null) scalarPrefs.remove(key) else scalarPrefs.putString(key, value)
     }
 
     /**
@@ -125,7 +157,12 @@ class MinApp : Application() {
                 // байт до возврата ⇒ безопасно занулить сразу после.
                 val dek = IdentityDek.getOrCreate(this)
                 try {
-                    NodeApi(filesDir.absolutePath, dek).also { _nodeApi = it }
+                    NodeApi(filesDir.absolutePath, dek).also {
+                        // META-1: the delivery node hash reaches the core here,
+                        // before any `start_*`, instead of via `config.toml`.
+                        it.setPropagationNodeHex(propagationNodeHex)
+                        _nodeApi = it
+                    }
                 } finally {
                     dek.fill(0)
                 }
@@ -215,12 +252,12 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDED, value).apply()
 
     var activeIdentity: String?
-        get() = prefs.getString(KEY_ACTIVE_ID, null)
-        set(value) = prefs.edit().putString(KEY_ACTIVE_ID, value).apply()
+        get() = scalarPrefs.getString(KEY_ACTIVE_ID)
+        set(value) = putSealed(KEY_ACTIVE_ID, value)
 
     var lastNodeAddress: String?
-        get() = prefs.getString(KEY_LAST_ADDR, null)
-        set(value) = prefs.edit().putString(KEY_LAST_ADDR, value).apply()
+        get() = scalarPrefs.getString(KEY_LAST_ADDR)
+        set(value) = putSealed(KEY_LAST_ADDR, value)
 
     /**
      * NET-RENDEZVOUS item 3: `id` из ссылки `min://node?…`, с которым сейчас
@@ -231,21 +268,20 @@ class MinApp : Application() {
      * fail-closed проверка ушла бы не на тот адрес.
      */
     var lastNodeExpectIdHex: String?
-        get() = prefs.getString(KEY_LAST_NODE_EXPECT_ID, null)
-        set(value) = prefs.edit().putString(KEY_LAST_NODE_EXPECT_ID, value).apply()
+        get() = scalarPrefs.getString(KEY_LAST_NODE_EXPECT_ID)
+        set(value) = putSealed(KEY_LAST_NODE_EXPECT_ID, value)
 
     /**
-     * Hex destination-hash propagation-ноды (Шаг 4.5 Phase 5). Публичный
-     * адрес (не секрет) → plain prefs как [lastNodeAddress]. Сеттер сразу
-     * перезаписывает `<filesDir>/config.toml` (`[propagation] node_dest_hex`)
-     * — FFI читает его свежим на каждом `start_*`; пусто → файл пустой →
-     * Rust defaults (propagation off).
+     * Hex destination-hash propagation-ноды (Шаг 4.5 Phase 5). META-1: sealed
+     * in prefs and handed to the core through `set_propagation_node_hex`, not
+     * written to `config.toml` — the file sits on disk in the clear. The core
+     * applies it on the next `start_*`; blank → propagation off.
      */
     var propagationNodeHex: String?
-        get() = prefs.getString(KEY_PROP_NODE, null)
+        get() = scalarPrefs.getString(KEY_PROP_NODE)
         set(value) {
-            prefs.edit().putString(KEY_PROP_NODE, value).apply()
-            NodeConfig.write(filesDir, value, relayForwarding)
+            putSealed(KEY_PROP_NODE, value)
+            _nodeApi?.setPropagationNodeHex(value)
         }
 
     /**
@@ -270,7 +306,7 @@ class MinApp : Application() {
         get() = prefs.getBoolean(KEY_RELAY_FORWARDING, false)
         set(value) {
             prefs.edit().putBoolean(KEY_RELAY_FORWARDING, value).apply()
-            NodeConfig.write(filesDir, propagationNodeHex, value)
+            NodeConfig.write(filesDir, value)
         }
 
     /**
@@ -493,11 +529,10 @@ class MinApp : Application() {
      * legacy single [lastNodeAddress], чтобы старые установки не теряли узел.
      */
     var nodeAddresses: List<String>
-        get() = prefs.getString(KEY_NODE_ADDRS, null)
+        get() = scalarPrefs.getString(KEY_NODE_ADDRS)
             ?.split('\n')?.filter { it.isNotBlank() }
             ?: listOfNotNull(lastNodeAddress?.takeIf { it.isNotBlank() })
-        set(value) = prefs.edit()
-            .putString(KEY_NODE_ADDRS, value.joinToString("\n")).apply()
+        set(value) = putSealed(KEY_NODE_ADDRS, value.joinToString("\n"))
 
     /**
      * TASK-148: saved nodes (entries of [nodeAddresses], as typed) the TCP
@@ -507,11 +542,10 @@ class MinApp : Application() {
      * whose endpoint it is, or the bare `host:port` itself.
      */
     var activeNodes: List<String>
-        get() = prefs.getString(KEY_ACTIVE_NODES, null)
+        get() = scalarPrefs.getString(KEY_ACTIVE_NODES)
             ?.split('\n')?.filter { it.isNotBlank() }
             ?: legacyActiveNode()
-        set(value) = prefs.edit()
-            .putString(KEY_ACTIVE_NODES, value.joinToString("\n")).apply()
+        set(value) = putSealed(KEY_ACTIVE_NODES, value.joinToString("\n"))
 
     private fun legacyActiveNode(): List<String> {
         val ep = lastNodeAddress?.takeIf { tcpOn && it.isNotBlank() } ?: return emptyList()
@@ -538,6 +572,20 @@ class MinApp : Application() {
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
         const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
         const val KEY_ACTIVE_NODES = "active_nodes" // TASK-148 (newline list)
+
+        /**
+         * META-1: string prefs sealed at rest by [PrefSealer] — node
+         * addresses and the active identity name. Read and written only
+         * through [scalarPrefs] or [AppLockVault.sharedStore].
+         */
+        val SEALED_PREF_KEYS = setOf(
+            KEY_ACTIVE_ID,
+            KEY_LAST_ADDR,
+            KEY_LAST_NODE_EXPECT_ID,
+            KEY_PROP_NODE,
+            KEY_NODE_ADDRS,
+            KEY_ACTIVE_NODES,
+        )
         // MSGR-DELIVERY: ключ "relay_nodes" удалён вместе с UI-секцией
         // «Ретрансляторы» (2026-07-25). Осиротевшее значение в prefs безвредно;
         // `propagationNodeHex` и config.toml-backing целы — ими по-прежнему
