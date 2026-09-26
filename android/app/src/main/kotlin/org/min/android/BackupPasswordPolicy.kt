@@ -17,23 +17,70 @@ package org.min.android
  * подсказка зовёт набирать СЛОВА, а требование классов **снимается с
  * длины 20** ([MIN_LEN_WAIVES_CLASSES]) — порог отсекает трёхсловные фразы
  * (~16 символов) и пропускает четырёхсловные. Зеркалит Rust-guard
- * `min_ffi::ensure_strong_backup_passphrase`. zxcvbn НЕ тянем.
+ * `min_ffi::ensure_strong_backup_passphrase`. zxcvbn НЕ тянем; частое
+ * слово, добитое цифрами до пола, отвергается по [COMMON_ROOTS].
  */
 object BackupPasswordPolicy {
     const val MIN_LEN = 12
     private const val MIN_CLASSES = 2
     private const val MIN_LEN_WAIVES_CLASSES = 20
 
+    /**
+     * Most common password roots: letters of the password, lowercased and
+     * stripped of digits and symbols, equal to one of these are refused.
+     * Mirrors Rust `BACKUP_PASS_COMMON_ROOTS`; a unit test compares them.
+     */
+    val COMMON_ROOTS = listOf(
+        "password",
+        "passwd",
+        "pass",
+        "qwerty",
+        "qwertyuiop",
+        "asdfgh",
+        "asdfghjkl",
+        "zxcvbnm",
+        "qazwsx",
+        "abc",
+        "abcdef",
+        "admin",
+        "administrator",
+        "letmein",
+        "welcome",
+        "iloveyou",
+        "monkey",
+        "dragon",
+        "master",
+        "login",
+        "secret",
+        "sunshine",
+        "princess",
+        "football",
+        "shadow",
+        "superman",
+        "trustno",
+        "gfhjkm",
+        "ghbdtn",
+        "пароль",
+        "йцукен",
+        "йцукенгшщзхъ",
+        "фывапролджэ",
+        "привет",
+        "любовь",
+        "солнышко",
+    )
+
     private fun classesOf(pw: String): Int {
         var lower = false
         var upper = false
         var digit = false
         var other = false
+        // Same classes as the Rust guard: Unicode case, ASCII digit, and
+        // anything neither letter nor digit (a space included) is a symbol.
         for (c in pw) when {
-            c in 'a'..'z' -> lower = true
-            c in 'A'..'Z' -> upper = true
+            c.isLowerCase() -> lower = true
+            c.isUpperCase() -> upper = true
             c in '0'..'9' -> digit = true
-            else -> other = true
+            !c.isLetterOrDigit() -> other = true
         }
         return listOf(lower, upper, digit, other).count { it }
     }
@@ -41,5 +88,6 @@ object BackupPasswordPolicy {
     /** `true` = пароль удовлетворяет политике #3 (длина И разнообразие). */
     fun isValid(pw: String): Boolean =
         pw.length >= MIN_LEN &&
-            (classesOf(pw) >= MIN_CLASSES || pw.length >= MIN_LEN_WAIVES_CLASSES)
+            (classesOf(pw) >= MIN_CLASSES || pw.length >= MIN_LEN_WAIVES_CLASSES) &&
+            pw.filter { it.isLetter() }.lowercase() !in COMMON_ROOTS
 }

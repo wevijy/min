@@ -335,6 +335,49 @@ const BACKUP_PASS_MIN_CLASSES: usize = 2;
 /// набирается одними строчными и правилу классов не удовлетворяет, хотя
 /// стойка. Число из замера — см. `ensure_strong_backup_passphrase`.
 const BACKUP_PASS_LEN_WAIVES_CLASSES: usize = 20;
+/// Most common password roots (`BACKUP-PASS-NO-DICTIONARY-CHECK`): a
+/// passphrase whose letters, lowercased and stripped of digits and symbols,
+/// are exactly one of these is a leaked-list word padded up to the floor.
+/// Mirrored by Kotlin's `BackupPasswordPolicy.COMMON_ROOTS`; a JVM test
+/// compares the two lists. Leetspeak (`Passw0rd`) is not covered.
+const BACKUP_PASS_COMMON_ROOTS: &[&str] = &[
+    "password",
+    "passwd",
+    "pass",
+    "qwerty",
+    "qwertyuiop",
+    "asdfgh",
+    "asdfghjkl",
+    "zxcvbnm",
+    "qazwsx",
+    "abc",
+    "abcdef",
+    "admin",
+    "administrator",
+    "letmein",
+    "welcome",
+    "iloveyou",
+    "monkey",
+    "dragon",
+    "master",
+    "login",
+    "secret",
+    "sunshine",
+    "princess",
+    "football",
+    "shadow",
+    "superman",
+    "trustno",
+    "gfhjkm",
+    "ghbdtn",
+    "пароль",
+    "йцукен",
+    "йцукенгшщзхъ",
+    "фывапролджэ",
+    "привет",
+    "любовь",
+    "солнышко",
+];
 /// Кап имени identity в bundle (anti-DoS на decode: HMAC уже валиден,
 /// но дешёвая страховка от сюрприза-аллокации на битом-но-валидном blob).
 const BACKUP_NAME_MAX: usize = 256;
@@ -466,8 +509,9 @@ fn validate_identity_name(name: &str) -> Result<(), FfiError> {
 /// правилу не удовлетворяет и была бы отвергнута — а стоит 191 год против
 /// 10 минут у пароля, который правило пропускает. Порог 20 взят из той же
 /// таблицы: он отсекает трёхсловные фразы (~16 символов, 7 дней) и
-/// пропускает четырёхсловные. Словарный оценщик (zxcvbn) НЕ тянем —
-/// отдельный предмет, заведён строкой.
+/// пропускает четырёхсловные. Словарный оценщик (zxcvbn) НЕ тянем; вместо
+/// него отвергается частое слово, добитое цифрами и символами до пола
+/// (`BACKUP_PASS_COMMON_ROOTS`).
 ///
 /// Обратное направление (есть файл и пароль, нет мнемоники) упирается в
 /// 2^128 и от этой политики не зависит.
@@ -476,9 +520,9 @@ fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
     let lower = p.chars().any(|c| c.is_lowercase());
     let upper = p.chars().any(|c| c.is_uppercase());
     let digit = p.chars().any(|c| c.is_ascii_digit());
-    let symbol = p
-        .chars()
-        .any(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    // A space is a symbol: the UI hint invites spaced words, and Kotlin's
+    // `BackupPasswordPolicy` counts it the same way.
+    let symbol = p.chars().any(|c| !c.is_alphanumeric());
     let classes = [lower, upper, digit, symbol]
         .into_iter()
         .filter(|present| *present)
@@ -490,6 +534,16 @@ fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
             "backup passphrase too weak: need >=12 chars and >=2 of \
              {lowercase, uppercase, digit, symbol}, or >=20 chars"
                 .into(),
+        ));
+    }
+    let root: String = p
+        .chars()
+        .filter(|c| c.is_alphabetic())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if BACKUP_PASS_COMMON_ROOTS.contains(&root.as_str()) {
+        return Err(FfiError::InvalidArgument(
+            "backup passphrase too weak: a common word padded with digits or symbols".into(),
         ));
     }
     Ok(())
@@ -6253,6 +6307,36 @@ mod backup_tests {
         // Длина считается по символам (Unicode), не по байтам.
         assert!(ensure_strong_backup_passphrase("Пароль1!Пароль").is_ok());
         assert!(ensure_strong_backup_passphrase("Пароль12").is_err());
+        // Classes are Unicode-aware and a space is a symbol, as in Kotlin:
+        // Cyrillic lowercase is still lowercase, not a second class.
+        assert!(ensure_strong_backup_passphrase("abcdefпароль").is_err());
+        assert!(ensure_strong_backup_passphrase("Парольпароль").is_ok());
+        assert!(ensure_strong_backup_passphrase("horse battery clip").is_ok());
+    }
+
+    /// `BACKUP-PASS-NO-DICTIONARY-CHECK`: a common word padded with digits
+    /// and symbols up to the floor is refused. The arms mirror Kotlin's
+    /// `BackupPasswordPolicyTest::decorated_common_word_is_rejected`.
+    #[test]
+    fn backup_passphrase_rejects_decorated_common_word() {
+        for weak in [
+            "Password1234",
+            "Пароль12345!",
+            "qwerty123456",
+            "!!Iloveyou2026",
+            "gfhjkm123456",
+        ] {
+            assert!(ensure_strong_backup_passphrase(weak).is_err(), "{weak}");
+        }
+        // The root must be the whole word, not a part of a longer phrase.
+        for fine in [
+            "password manager 2026",
+            "S3cure-Backup-Pass!2026",
+            "Пароль1!Пароль",
+            "horse battery clip",
+        ] {
+            assert!(ensure_strong_backup_passphrase(fine).is_ok(), "{fine}");
+        }
     }
 
     #[test]

@@ -39,6 +39,14 @@ class BackupPasswordPolicyTest {
     }
 
     @Test
+    fun cyrillic_lowercase_is_lowercase_not_a_second_class() {
+        // Mirrors the Rust floor arm: the UI must not accept what the core
+        // guard then refuses at export.
+        assertFalse(BackupPasswordPolicy.isValid("abcdefпароль"))
+        assertTrue(BackupPasswordPolicy.isValid("Парольпароль"))
+    }
+
+    @Test
     fun previous_policy_rejects_would_now_pass() {
         // Ослабление с ≥14/≥3 — осознанное и проверяемое.
         assertTrue(BackupPasswordPolicy.isValid("Abc1!Abc1!Abc")) // 13 символов
@@ -46,36 +54,43 @@ class BackupPasswordPolicyTest {
     }
 
     /**
-     * `BACKUP-PASS-NO-DICTIONARY-CHECK` — посылка строки закреплена замером, а
-     * её ИМЕННОЙ пример из строки бэклога опровергнут.
-     *
-     * Отсутствие словарной проверки подтверждается положительно: словарное
-     * слово с суффиксом длиной ≥12 проходит. А вот «Пароль123!», которым
-     * строка бэклога иллюстрирована, `isValid` отвергает — и не за
-     * словарность, а за ДЛИНУ: в нём 10 символов при пороге 12. Слабым его
-     * проходит счётчик классов, не политика целиком. Разница существенна:
-     * читатель, взявший пример на веру, чинил бы не тот механизм.
-     *
-     * Строка отложена решением автора на post-v1 (`c6a8181`), поэтому здесь
-     * фиксируется ФАКТ, а не лечение: словарной проверки нет, и тест обязан
-     * покраснеть, когда её заведут, — вместе с решением, что делать с
-     * порогом.
+     * `BACKUP-PASS-NO-DICTIONARY-CHECK`: a common word padded with digits
+     * and symbols up to the floor is refused. «Пароль123!» itself is still
+     * refused by LENGTH (10 < 12), not by the dictionary. The arms mirror
+     * Rust's `min_ffi::tests::backup_passphrase_rejects_decorated_common_word`.
      */
     @Test
-    fun there_is_no_dictionary_check() {
-        assertEquals("замер длины примера из бэклога", 10, "Пароль123!".length)
-        assertFalse(
-            "«Пароль123!» отвергается ДЛИНОЙ (10 < ${BackupPasswordPolicy.MIN_LEN}), не словарём",
-            BackupPasswordPolicy.isValid("Пароль123!"),
-        )
-        // Тот же словарный корень, тот же суффикс, но длина добрана — проходит.
-        assertTrue(
-            "словарной проверки нет: слово с суффиксом на 12 символах проходит",
-            BackupPasswordPolicy.isValid("Пароль12345!"),
-        )
-        assertTrue(
-            "и латиницей тоже — самая частая форма из утечек",
-            BackupPasswordPolicy.isValid("Password1234"),
-        )
+    fun decorated_common_word_is_rejected() {
+        assertEquals("length of the backlog example", 10, "Пароль123!".length)
+        assertFalse(BackupPasswordPolicy.isValid("Пароль123!"))
+        for (weak in listOf(
+            "Password1234",
+            "Пароль12345!",
+            "qwerty123456",
+            "!!Iloveyou2026",
+            "gfhjkm123456",
+        )) {
+            assertFalse(weak, BackupPasswordPolicy.isValid(weak))
+        }
+        // The root must be the whole word, not a part of a longer phrase.
+        for (fine in listOf(
+            "password manager 2026",
+            "S3cure-Backup-Pass!2026",
+            "Пароль1!Пароль",
+            "horse battery clip",
+        )) {
+            assertTrue(fine, BackupPasswordPolicy.isValid(fine))
+        }
+    }
+
+    @Test
+    fun common_roots_match_the_rust_guard() {
+        // Two copies of one list drift silently; the Rust side holds the
+        // same list in `BACKUP_PASS_COMMON_ROOTS`.
+        val rust = java.io.File("../../crates/min-ffi/src/lib.rs").readText()
+        val block = rust.substringAfter("const BACKUP_PASS_COMMON_ROOTS: &[&str] = &[")
+            .substringBefore("];")
+        val rustRoots = Regex("\"([^\"]+)\"").findAll(block).map { it.groupValues[1] }.toList()
+        assertEquals(rustRoots, BackupPasswordPolicy.COMMON_ROOTS)
     }
 }
