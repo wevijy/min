@@ -856,6 +856,8 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::ChannelPullFailed { .. } => (Band::Reliable, "ChannelPullFailed"),
         NodeEvent::ChannelPostArchived { .. } => (Band::Reliable, "ChannelPostArchived"),
         NodeEvent::ChannelArchiveFailed { .. } => (Band::Reliable, "ChannelArchiveFailed"),
+        NodeEvent::ChannelCatalogFetched { .. } => (Band::Reliable, "ChannelCatalogFetched"),
+        NodeEvent::ChannelCatalogFailed { .. } => (Band::Reliable, "ChannelCatalogFailed"),
     }
 }
 

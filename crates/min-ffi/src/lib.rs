@@ -1735,6 +1735,27 @@ pub struct ChannelPostInfo {
     pub pending: bool,
 }
 
+/// `CHANNEL-S4` (TASK-159): a channel this node found — heard, read from a
+/// propagation node's catalog, or introduced by a link.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DiscoveredChannelInfo {
+    pub channel_hex: String,
+    /// `true` for a private channel. Authoritative only with `has_card`: an
+    /// introduced channel is recorded before its card arrives.
+    pub is_private: bool,
+    pub card_hash_hex: String,
+    /// Empty until an announce or the card names the channel.
+    pub name: String,
+    /// A person handed the channel over (a link or QR).
+    pub introduced: bool,
+    pub heard_at_ms: i64,
+    /// The card of `card_hash_hex` is fetched and verified.
+    pub has_card: bool,
+    /// `lxmf.delivery` address of the owner the card binds, to match against
+    /// contacts; `None` for a channel on its own key.
+    pub owner_lxmf_hex: Option<String>,
+}
+
 /// FFI-уровневое событие. Аналог `min_node::NodeEvent` с UTF-8 lossy
 /// decoded строками вместо `Vec<u8>` (Kotlin work с `String` приятнее).
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -2233,6 +2254,13 @@ pub enum NodeEvent {
         /// Имя узла для UI. Может быть пустым.
         name: String,
     },
+    /// `CHANNEL-S4` (TASK-159): the found channels changed — an announce,
+    /// a verified card or a catalog; re-read `channels_discovered`.
+    ChannelDiscoveryChanged,
+    /// `CHANNEL-S4`: a card or catalog fetch failed; `reason` is for the log.
+    ChannelDiscoveryFailed {
+        reason: String,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -2272,11 +2300,17 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::LinkPqUpgraded { .. }
         | CoreEvent::LinkPqUpgradeFailed { .. }
         | CoreEvent::LinkPqInboundUpgradeFailed { .. } => return None,
-        // `CHANNEL-S1`: channels reach the app with the discovery UI (S4).
+        // `CHANNEL-S4`: the node has recorded what it found; the app re-reads
+        // the list.
         CoreEvent::ChannelAnnounced { .. }
         | CoreEvent::ChannelCardFetched { .. }
-        | CoreEvent::ChannelCardFailed { .. }
-        | CoreEvent::ChannelHosted { .. }
+        | CoreEvent::ChannelCatalogFetched { .. } => NodeEvent::ChannelDiscoveryChanged,
+        CoreEvent::ChannelCardFailed { reason, .. }
+        | CoreEvent::ChannelCatalogFailed { reason, .. } => {
+            NodeEvent::ChannelDiscoveryFailed { reason }
+        }
+        // Hosting, posts and the archive reach the app with S5–S8.
+        CoreEvent::ChannelHosted { .. }
         | CoreEvent::ChannelHostRefused { .. }
         | CoreEvent::ChannelPostPublished { .. }
         | CoreEvent::ChannelPostRefused { .. }
@@ -2704,6 +2738,30 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
 #[cfg(test)]
 mod convert_core_event_propagation_node_tests {
     use super::*;
+
+    /// `CHANNEL-S4`: a catalog and a failed fetch reach the app; hosting
+    /// events do not yet.
+    #[test]
+    fn channel_discovery_events_reach_the_app() {
+        let node = [0x22u8; ADDRESS_LEN];
+        let fetched = convert_core_event(CoreEvent::ChannelCatalogFetched {
+            node,
+            channels: vec![node],
+            rejected: 0,
+        });
+        assert!(matches!(fetched, Some(NodeEvent::ChannelDiscoveryChanged)));
+        let failed = convert_core_event(CoreEvent::ChannelCatalogFailed {
+            node,
+            reason: "timeout".into(),
+        });
+        assert!(
+            matches!(failed, Some(NodeEvent::ChannelDiscoveryFailed { reason }) if reason == "timeout")
+        );
+        let hosted = convert_core_event(CoreEvent::ChannelHosted {
+            destination_hash: node,
+        });
+        assert!(hosted.is_none());
+    }
 
     #[test]
     fn pn_announce_converts_with_all_fields_and_hex_hash() {
@@ -3710,6 +3768,83 @@ impl NodeApi {
                 pending: r.pending_send_id.is_some(),
             })
             .collect())
+    }
+
+    /// `CHANNEL-S4` (TASK-159): the channels this node found, the most
+    /// recently heard first. Whether one is a stranger is the app's call,
+    /// against its contacts.
+    pub fn channels_discovered(
+        &self,
+        identity: String,
+    ) -> Result<Vec<DiscoveredChannelInfo>, FfiError> {
+        let store = self.open_store(&identity)?;
+        let rows = store
+            .channel_discovered_list()
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| DiscoveredChannelInfo {
+                channel_hex: hex::encode(r.channel),
+                is_private: min_node::channel_card::ChannelKind::from_byte(r.kind)
+                    == Some(min_node::channel_card::ChannelKind::Private),
+                card_hash_hex: hex::encode(r.card_hash),
+                name: r.name,
+                introduced: r.introduced,
+                heard_at_ms: r.heard_at_ms,
+                has_card: r.card.is_some(),
+                owner_lxmf_hex: r.owner_lxmf.map(hex::encode),
+            })
+            .collect())
+    }
+
+    /// `CHANNEL-S4`: a channel handed over by a link or QR
+    /// (`min://channel?a=&c=`). It is recorded as introduced — never a
+    /// stranger — and its card is fetched once an announce gave a path.
+    pub async fn channel_introduce(
+        &self,
+        identity: String,
+        channel_hex: String,
+        card_hash_hex: String,
+    ) -> Result<(), FfiError> {
+        let channel = parse_dest_hash(&channel_hex)?;
+        let card_hash = parse_card_hash(&card_hash_hex)?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        self.open_store(&identity)?
+            .channel_discovered_introduce(
+                &channel,
+                min_node::channel_card::ChannelKind::Public.to_byte(),
+                &card_hash,
+                now_ms,
+            )
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        self.channel_fetch_card(channel_hex, card_hash_hex).await
+    }
+
+    /// `CHANNEL-S4`: fetch and verify the card a found channel points at.
+    /// Answered by `ChannelDiscoveryChanged` or `ChannelDiscoveryFailed`.
+    pub async fn channel_fetch_card(
+        &self,
+        channel_hex: String,
+        card_hash_hex: String,
+    ) -> Result<(), FfiError> {
+        let destination_hash = parse_dest_hash(&channel_hex)?;
+        let card_hash = parse_card_hash(&card_hash_hex)?;
+        self.dispatch_command(CoreCommand::FetchChannelCard {
+            destination_hash,
+            card_hash,
+        })
+        .await
+    }
+
+    /// `CHANNEL-S4`: ask a propagation node (its `lxmf.propagation` hex) for
+    /// the channels it archives. Answered by `ChannelDiscoveryChanged` or
+    /// `ChannelDiscoveryFailed`.
+    pub async fn channel_fetch_catalog(&self, node_hex: String) -> Result<(), FfiError> {
+        let node = parse_dest_hash(&node_hex)?;
+        self.dispatch_command(CoreCommand::FetchChannelCatalog { node })
+            .await
     }
 
     /// A-S4-group-wire S3 (D4): owner блокирует автора в канале (per-roster
@@ -6124,6 +6259,14 @@ fn parse_dest_hash(hex_str: &str) -> Result<[u8; ADDRESS_LEN], FfiError> {
     Ok(out)
 }
 
+/// `CHANNEL-S4`: a card hash in hex, [`min_store::channel_discovered::CARD_HASH_LEN`] bytes.
+fn parse_card_hash(hex_str: &str) -> Result<[u8; 32], FfiError> {
+    hex::decode(hex_str.trim())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| FfiError::InvalidArgument("card hash must be 64 hex chars".into()))
+}
+
 /// Шаг 6 S3: валидировать сырой BLE peer-id (Kotlin шлёт `Vec<u8>`) —
 /// ровно [`ADDRESS_LEN`] байт identity-hash (D2).
 fn ble_peer_id(bytes: &[u8]) -> Result<[u8; ADDRESS_LEN], FfiError> {
@@ -7350,7 +7493,14 @@ mod store_open_boundary_tests {
     /// в её теле). Снято прибором (`direct_store_open_site_count_is_pinned`
     /// сам и есть прибор) — 31 из устной прикидки не сошлось с ним же с
     /// первого раза (спутаны два разных grep-паттерна), поправлено по замеру.
-    const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 31;
+    ///
+    /// 2026-09-26, CHANNEL-S4: +2, `channels_discovered` (read) and
+    /// `channel_introduce` (write). `NodeLoopState` holds no mirror of
+    /// `channel_discovered`: the loop writes the table straight through
+    /// (`recv_announce`, `node/channel.rs::record_found`), and neither of its
+    /// upserts touches `introduced`, the only column the FFI write sets on a
+    /// known row — no field to go stale, no lost update.
+    const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 33;
 
     /// Продакшен-текст файла БЕЗ этого модуля — см. `SELF_MARKER`.
     fn production_source() -> &'static str {

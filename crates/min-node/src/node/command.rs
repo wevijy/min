@@ -265,6 +265,11 @@ pub(super) async fn on_command<T: Transport>(
         .await;
         return;
     }
+    // `CHANNEL-S4`: the same loop-local state.
+    if let NodeCommand::FetchChannelCatalog { node } = command {
+        super::channel::fetch_catalog(node, transport, events_tx, state).await;
+        return;
+    }
     // MSGR-PROFILE: обновить self-статус → пересобрать
     // state.announce_app_data (mirror SetBackgroundDelivery: loop-local,
     // перехват до god-сигнатуры handle_command). Следующий
@@ -2671,7 +2676,8 @@ pub(super) async fn handle_command<T: Transport>(
         | NodeCommand::FetchChannelCard { .. }
         | NodeCommand::PublishChannelPost { .. }
         | NodeCommand::PullChannelPosts { .. }
-        | NodeCommand::ArchiveChannelPost { .. } => {
+        | NodeCommand::ArchiveChannelPost { .. }
+        | NodeCommand::FetchChannelCatalog { .. } => {
             warn!("a channel command reached handle_command — the on_command intercept is lost");
         }
     }

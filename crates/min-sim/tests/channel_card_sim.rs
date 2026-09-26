@@ -2,7 +2,12 @@
 //! CHANNEL-S1 (TASK-156) acceptance: B hears the announce of a channel A hosts
 //! and fetches its card over a Link to `min.channel`. The counterfactual arm
 //! asks for a card A does not serve; the hash check must refuse what arrives.
+//!
+//! CHANNEL-S4 (TASK-159): B records what it found in its store — the heard
+//! pointer without a card, then the fetched card with its owner's LXMF
+//! address; a card without an owner leaves the address empty.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +32,7 @@ struct Node {
     join: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
 
-fn spawn_node(name: &str, iface: min_sim::SimInterface) -> Node {
+fn spawn_node(name: &str, iface: min_sim::SimInterface, store: Store) -> Node {
     let me = PrivateIdentity::generate();
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
     let mut config = Config::default();
@@ -41,7 +46,7 @@ fn spawn_node(name: &str, iface: min_sim::SimInterface) -> Node {
         me,
         my_lxmf_dest,
         my_propagation_dest: None,
-        store: Store::open_in_memory().unwrap(),
+        store,
         seconds: 0,
         config,
         events_tx: Some(min_node::EventSink::test(ev_tx)),
@@ -57,7 +62,19 @@ fn spawn_node(name: &str, iface: min_sim::SimInterface) -> Node {
     }
 }
 
+/// A store in a file B's test reads back after the node stopped.
+fn file_store(tag: &str) -> (Store, PathBuf) {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("channel-card-{tag}-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    (Store::open(&path, None).unwrap(), path)
+}
+
 fn spawn_pair() -> (min_sim::SimNet, Node, Node) {
+    spawn_pair_with(Store::open_in_memory().unwrap())
+}
+
+fn spawn_pair_with(store_b: Store) -> (min_sim::SimNet, Node, Node) {
     let scenario = Scenario {
         seed: 156,
         nodes: 2,
@@ -86,8 +103,8 @@ fn spawn_pair() -> (min_sim::SimNet, Node, Node) {
     let iface_a = ifaces.pop().unwrap();
     (
         net,
-        spawn_node("alice", iface_a),
-        spawn_node("bob", iface_b),
+        spawn_node("alice", iface_a, Store::open_in_memory().unwrap()),
+        spawn_node("bob", iface_b, store_b),
     )
 }
 
@@ -119,6 +136,14 @@ async fn wait_for<R>(
 /// A hosts a channel; B hears its pointer. Returns the channel address and
 /// the card A serves.
 async fn host_and_hear(a: &mut Node, b: &mut Node) -> ([u8; ADDRESS_LEN], Vec<u8>) {
+    host_and_hear_owned(a, b, None).await
+}
+
+async fn host_and_hear_owned(
+    a: &mut Node,
+    b: &mut Node,
+    owner: Option<&PrivateIdentity>,
+) -> ([u8; ADDRESS_LEN], Vec<u8>) {
     let key = PrivateIdentity::generate();
     let card = sign_card(
         &key,
@@ -130,7 +155,7 @@ async fn host_and_hear(a: &mut Node, b: &mut Node) -> ([u8; ADDRESS_LEN], Vec<u8
             content_key: Some([7; CONTENT_KEY_LEN]),
             publishers_version: 1,
             publishers: &[],
-            owner: None,
+            owner,
         },
     )
     .unwrap();
@@ -217,4 +242,60 @@ async fn a_card_the_pointer_did_not_name_is_refused() {
         ),
     }
     shutdown([a, b]).await;
+}
+
+/// What B's store holds about `channel` after the node stopped: whether the
+/// card is there, and the owner address.
+type Found = (bool, Option<[u8; ADDRESS_LEN]>);
+
+fn found_in(path: &PathBuf, channel: [u8; ADDRESS_LEN]) -> Vec<Found> {
+    let store = Store::open(path, None).unwrap();
+    store
+        .channel_discovered_list()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.channel == channel)
+        .map(|row| (row.card.is_some(), row.owner_lxmf))
+        .collect()
+}
+
+/// S4 arm: B stores the heard pointer, then the card with the owner's
+/// `lxmf.delivery` address; `owner: None` is the counterfactual.
+async fn found_after_fetch(tag: &str, owner: Option<&PrivateIdentity>) -> (Vec<Found>, Vec<Found>) {
+    let (store_b, path) = file_store(tag);
+    let (_net, mut a, mut b) = spawn_pair_with(store_b);
+    let (channel, card) = host_and_hear_owned(&mut a, &mut b, owner).await;
+    // A second store handle sees what the node committed.
+    let heard = found_in(&path, channel);
+    match fetch(&mut b, channel, card_hash(&card)).await {
+        Outcome::Fetched(_) => {}
+        Outcome::Failed(reason) => panic!("fetch failed: {reason}"),
+    }
+    shutdown([a, b]).await;
+    let fetched = found_in(&path, channel);
+    let _ = std::fs::remove_file(&path);
+    (heard, fetched)
+}
+
+#[tokio::test(start_paused = true)]
+async fn b_records_the_heard_channel_and_then_its_card_with_the_owner() {
+    let owner = PrivateIdentity::generate();
+    let owner_lxmf = Destination::single_input(&owner.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let (heard, fetched) = found_after_fetch("owned", Some(&owner)).await;
+    assert_eq!(
+        heard,
+        [(false, None)],
+        "the pointer is recorded, no card yet"
+    );
+    assert_eq!(fetched, [(true, Some(owner_lxmf))]);
+}
+
+/// Counterfactual: a channel on its own key binds no owner.
+#[tokio::test(start_paused = true)]
+async fn a_card_without_an_owner_records_no_owner_address() {
+    let (heard, fetched) = found_after_fetch("ownerless", None).await;
+    assert_eq!(heard, [(false, None)]);
+    assert_eq!(fetched, [(true, None)]);
 }

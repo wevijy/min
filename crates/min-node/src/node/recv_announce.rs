@@ -367,6 +367,17 @@ pub(super) async fn on_announce<T: Transport>(
         }
         // `CHANNEL-S1`: a channel is not a contact, so no `AnnounceReceived`.
         if let Some(pointer) = crate::channel_card::decode_pointer(&outcome.app_data) {
+            // `CHANNEL-S4`: kept in the found list; the pointer proves
+            // nothing, the card fetched later does.
+            if let Err(e) = state.store.channel_discovered_heard(
+                &outcome.destination_hash,
+                pointer.kind.to_byte(),
+                &pointer.card_hash,
+                &pointer.name,
+                clock.unix_ms_i64(),
+            ) {
+                warn!(error = %e, "CHANNEL-S4: found channel not recorded");
+            }
             emit(
                 events_tx,
                 NodeEvent::ChannelAnnounced {

@@ -8,9 +8,14 @@
 //! - quota: at a quota of two posts' bytes a third upload pushes out the
 //!   first; the counterfactual arm without a quota keeps all three.
 //!
+//! CHANNEL-S4 (TASK-159): B asks P for its catalog and finds A's channel
+//! with a verified card, recorded in B's store; the counterfactual arm, with
+//! nothing archived, finds none and records nothing.
+//!
 //! The third arm (an unpaid upload is refused) is a unit test of the node
 //! side, `channel_archive::tests`: a command cannot produce a zero stamp.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,6 +52,7 @@ fn spawn_node(
     name: &str,
     iface: min_sim::SimInterface,
     archive_quota: Option<i64>,
+    store: Store,
 ) -> (Node, [u8; ADDRESS_LEN]) {
     let me = PrivateIdentity::generate();
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
@@ -69,7 +75,7 @@ fn spawn_node(
         me,
         my_lxmf_dest,
         my_propagation_dest: archive_quota.map(|_| my_propagation_dest),
-        store: Store::open_in_memory().unwrap(),
+        store,
         seconds: 0,
         config,
         events_tx: Some(min_node::EventSink::test(ev_tx)),
@@ -88,6 +94,10 @@ fn spawn_node(
 
 /// A (0) — P (1, the archive) — B (2). Returns the nodes and P's address.
 fn spawn_line(quota: i64) -> (min_sim::SimNet, Vec<Node>, [u8; ADDRESS_LEN]) {
+    spawn_line_with(quota, Store::open_in_memory().unwrap())
+}
+
+fn spawn_line_with(quota: i64, store_b: Store) -> (min_sim::SimNet, Vec<Node>, [u8; ADDRESS_LEN]) {
     let scenario = Scenario {
         seed: 158,
         nodes: 3,
@@ -113,9 +123,10 @@ fn spawn_line(quota: i64) -> (min_sim::SimNet, Vec<Node>, [u8; ADDRESS_LEN]) {
     };
     let (net, ifaces) = scenario.build().expect("valid Line scenario");
     let mut ifaces = ifaces.into_iter();
-    let (a, _) = spawn_node("alice", ifaces.next().unwrap(), None);
-    let (p, archive) = spawn_node("pn", ifaces.next().unwrap(), Some(quota));
-    let (b, _) = spawn_node("bob", ifaces.next().unwrap(), None);
+    let memory = || Store::open_in_memory().unwrap();
+    let (a, _) = spawn_node("alice", ifaces.next().unwrap(), None, memory());
+    let (p, archive) = spawn_node("pn", ifaces.next().unwrap(), Some(quota), memory());
+    let (b, _) = spawn_node("bob", ifaces.next().unwrap(), None, store_b);
     (net, vec![a, p, b], archive)
 }
 
@@ -330,4 +341,74 @@ async fn the_quota_pushes_out_the_oldest_post() {
 #[tokio::test(start_paused = true)]
 async fn without_a_quota_all_posts_stay() {
     assert_eq!(archive_three_posts(0).await, [body(1), body(2), body(3)]);
+}
+
+/// Channels in the catalog B fetched from P, and B's stored rows that hold a
+/// card, after `archived` posts of A's channel went to P.
+async fn catalog_after(
+    archived: u8,
+) -> (
+    Vec<[u8; ADDRESS_LEN]>,
+    Vec<[u8; ADDRESS_LEN]>,
+    [u8; ADDRESS_LEN],
+) {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "channel-catalog-{archived}-{}.db",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let (_net, mut nodes, archive) = spawn_line_with(0, Store::open(&path, None).unwrap());
+    settle().await;
+    let key = Arc::new(PrivateIdentity::generate());
+    let card = card(&key);
+    let channel = host(&mut nodes[0], &key, &card).await;
+    for n in 1..=archived {
+        publish_and_archive(&mut nodes[0], channel, &key, archive, &body(n)).await;
+    }
+    let b = &mut nodes[2];
+    b.cmd_tx
+        .send(NodeCommand::FetchChannelCatalog { node: archive })
+        .await
+        .unwrap();
+    let catalog = wait_for(&mut b.ev_rx, "catalog outcome", |e| match e {
+        NodeEvent::ChannelCatalogFetched {
+            node,
+            channels,
+            rejected,
+        } if node == archive => {
+            assert_eq!(rejected, 0);
+            Some(channels)
+        }
+        NodeEvent::ChannelCatalogFailed { reason, .. } => panic!("catalog failed: {reason}"),
+        _ => None,
+    })
+    .await;
+    shutdown(nodes).await;
+    let with_card = Store::open(&path, None)
+        .unwrap()
+        .channel_discovered_list()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.card.is_some())
+        .map(|row| row.channel)
+        .collect();
+    let _ = std::fs::remove_file(&path);
+    (catalog, with_card, channel)
+}
+
+/// S4 arm «catalog»: B finds A's channel on P and stores its verified card.
+#[tokio::test(start_paused = true)]
+async fn a_reader_finds_the_channel_in_the_catalog() {
+    let (catalog, with_card, channel) = catalog_after(1).await;
+    assert_eq!(catalog, [channel]);
+    assert_eq!(with_card, [channel]);
+}
+
+/// Counterfactual: with nothing archived the catalog is empty, and B holds
+/// no card of the channel.
+#[tokio::test(start_paused = true)]
+async fn an_empty_archive_lists_no_channel() {
+    let (catalog, with_card, _) = catalog_after(0).await;
+    assert!(catalog.is_empty(), "{catalog:?}");
+    assert!(with_card.is_empty(), "{with_card:?}");
 }

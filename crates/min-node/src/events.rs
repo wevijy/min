@@ -646,6 +646,19 @@ pub enum NodeEvent {
         node: [u8; ADDRESS_LEN],
         reason: String,
     },
+    /// `CHANNEL-S4` (TASK-159): the catalog of the propagation node `node`
+    /// arrived; `channels` are the ones whose cards verified, each recorded
+    /// as found. `rejected` counts the cards that did not.
+    ChannelCatalogFetched {
+        node: [u8; ADDRESS_LEN],
+        channels: Vec<[u8; ADDRESS_LEN]>,
+        rejected: usize,
+    },
+    /// `CHANNEL-S4`: a catalog fetch ended without a catalog.
+    ChannelCatalogFailed {
+        node: [u8; ADDRESS_LEN],
+        reason: String,
+    },
 }
 
 /// `CHANNEL-S2`: a pulled post that verified, with the envelope it came in.
@@ -1290,6 +1303,11 @@ pub enum NodeCommand {
         node: [u8; ADDRESS_LEN],
         post: Vec<u8>,
     },
+    /// `CHANNEL-S4` (TASK-159): ask the propagation node `node` (its
+    /// `lxmf.propagation` address) for the cards of the channels it archives.
+    /// Answered by [`NodeEvent::ChannelCatalogFetched`] or
+    /// [`NodeEvent::ChannelCatalogFailed`].
+    FetchChannelCatalog { node: [u8; ADDRESS_LEN] },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был

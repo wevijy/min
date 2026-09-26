@@ -124,6 +124,16 @@ impl Store {
             .optional()?)
     }
 
+    /// Every archived card, the most recently stored first, capped at `limit`
+    /// (the catalog a reader asks for).
+    pub fn channel_archive_cards(&self, limit: usize) -> Result<Vec<Vec<u8>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT card FROM channel_archive_cards ORDER BY stored_at_ms DESC, channel LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| r.get::<_, Vec<u8>>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Drop posts and cards stored before `now_ms - ttl_ms`. Returns the
     /// number of posts removed.
     pub fn channel_archive_gc(&self, now_ms: i64, ttl_ms: i64) -> Result<usize> {
@@ -214,6 +224,33 @@ mod tests {
             store.channel_archive_card(&CHANNEL).unwrap().as_deref(),
             Some(b"new".as_slice())
         );
+    }
+
+    #[test]
+    fn the_catalog_lists_every_channel_once_under_the_limit() {
+        let store = Store::open_in_memory().unwrap();
+        put(&store, 1, b"a", 0, 0);
+        put(&store, 2, b"b", 1, 0);
+        let other = [3; ADDRESS_LEN];
+        store
+            .channel_archive_put(
+                &ArchivedPost {
+                    channel: &other,
+                    card: b"other",
+                    card_issued_at: 1,
+                    publisher: &PUBLISHER,
+                    seq: 1,
+                    post: b"c",
+                },
+                2,
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            store.channel_archive_cards(16).unwrap(),
+            [b"other".to_vec(), b"card".to_vec()]
+        );
+        assert_eq!(store.channel_archive_cards(1).unwrap().len(), 1);
     }
 
     #[test]

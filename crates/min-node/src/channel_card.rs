@@ -103,14 +103,16 @@ pub enum ChannelKind {
 }
 
 impl ChannelKind {
-    fn to_byte(self) -> u8 {
+    /// The kind byte of the card format.
+    pub fn to_byte(self) -> u8 {
         match self {
             ChannelKind::Public => KIND_PUBLIC,
             ChannelKind::Private => KIND_PRIVATE,
         }
     }
 
-    fn from_byte(byte: u8) -> Option<Self> {
+    /// The kind of a card-format byte; `None` for an unknown one.
+    pub fn from_byte(byte: u8) -> Option<Self> {
         match byte {
             KIND_PUBLIC => Some(ChannelKind::Public),
             KIND_PRIVATE => Some(ChannelKind::Private),

@@ -5,6 +5,9 @@
 //! cursor on [`POSTS_PATH`]; nothing is pushed (§2.3–2.4). `CHANNEL-S3`
 //! (TASK-158): the host uploads posts to a propagation node's archive, which
 //! answers the same two requests on its `lxmf.propagation` Links.
+//! `CHANNEL-S4` (TASK-159): every channel heard, fetched or read from a
+//! catalog is recorded as found; a propagation node answers [`CATALOG_PATH`]
+//! with the cards of the channels it archives.
 //!
 //! The host announces the channel's `min.channel` address under the channel
 //! key with a `0x04` pointer, answers a Link to it with the same key and
@@ -33,6 +36,10 @@ pub(super) const MAX_CARD_FETCHES: usize = 16;
 pub(super) const MAX_POSTS_PER_CHANNEL: usize = 1024;
 /// Request path of the card.
 pub const CARD_PATH: &[u8] = b"/card";
+/// Request path of a propagation node's catalog.
+pub const CATALOG_PATH: &[u8] = b"/catalog";
+/// Cards one catalog answer carries at most.
+pub(super) const MAX_CATALOG_CARDS: usize = 64;
 
 type PathHash = [u8; min_packet::request::TRUNCATED_HASH_LEN];
 
@@ -42,6 +49,10 @@ fn card_path_hash() -> PathHash {
 
 fn posts_path_hash() -> PathHash {
     min_packet::request::truncated_hash(POSTS_PATH)
+}
+
+fn catalog_path_hash() -> PathHash {
+    min_packet::request::truncated_hash(CATALOG_PATH)
 }
 
 struct HostedChannel {
@@ -70,6 +81,8 @@ enum Purpose {
         node: [u8; ADDRESS_LEN],
         upload: Vec<u8>,
     },
+    /// The catalog of a propagation node; the fetch's `channel` is the node.
+    Catalog,
 }
 
 /// What goes out once the Link is up.
@@ -84,6 +97,7 @@ impl Purpose {
             Purpose::Card(_) => Ask::Request(card_path_hash(), channel.to_vec()),
             Purpose::Posts { request, .. } => Ask::Request(posts_path_hash(), request.clone()),
             Purpose::Archive { upload, .. } => Ask::Upload(upload.clone()),
+            Purpose::Catalog => Ask::Request(catalog_path_hash(), Vec::new()),
         }
     }
 
@@ -91,7 +105,9 @@ impl Purpose {
     fn same_kind(&self, other: &Purpose) -> bool {
         matches!(
             (self, other),
-            (Purpose::Card(_), Purpose::Card(_)) | (Purpose::Posts { .. }, Purpose::Posts { .. })
+            (Purpose::Card(_), Purpose::Card(_))
+                | (Purpose::Posts { .. }, Purpose::Posts { .. })
+                | (Purpose::Catalog, Purpose::Catalog)
         )
     }
 }
@@ -109,6 +125,10 @@ fn fetch_failed(channel: [u8; ADDRESS_LEN], purpose: &Purpose, reason: String) -
         Purpose::Archive { node, .. } => NodeEvent::ChannelArchiveFailed {
             destination_hash: channel,
             node: *node,
+            reason,
+        },
+        Purpose::Catalog => NodeEvent::ChannelCatalogFailed {
+            node: channel,
             reason,
         },
     }
@@ -467,6 +487,40 @@ pub(super) async fn archive<T: Transport>(
     .await;
 }
 
+/// `NodeCommand::FetchChannelCatalog`: open a Link to the propagation node
+/// `node` and ask for the cards it archives.
+pub(super) async fn fetch_catalog<T: Transport>(
+    node: [u8; ADDRESS_LEN],
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(link_key) = state
+        .path_table
+        .get(&node)
+        .map(|e| e.public_identity.to_bytes())
+    else {
+        emit(
+            events_tx,
+            NodeEvent::ChannelCatalogFailed {
+                node,
+                reason: "no announce of the node".into(),
+            },
+        );
+        return;
+    };
+    start(
+        node,
+        node,
+        link_key,
+        Purpose::Catalog,
+        transport,
+        events_tx,
+        state,
+    )
+    .await;
+}
+
 /// Open a Link to `target` (the channel, or an archive node) for `purpose`.
 #[allow(clippy::too_many_arguments)]
 async fn start<T: Transport>(
@@ -639,7 +693,7 @@ pub(super) async fn on_request<T: Transport>(
     transport: &T,
     state: &mut NodeLoopState,
 ) -> bool {
-    if req.path_hash != card_path_hash() && req.path_hash != posts_path_hash() {
+    if ![card_path_hash(), posts_path_hash(), catalog_path_hash()].contains(&req.path_hash) {
         return false;
     }
     let answer = match state.link_registry.get(&link_id).map(|s| s.target_kind) {
@@ -669,10 +723,14 @@ pub(super) async fn on_request<T: Transport>(
     true
 }
 
-/// A hosted channel's answer: its card, or its posts past the cursor.
+/// A hosted channel's answer: its card, or its posts past the cursor. A
+/// channel has no catalog.
 fn host_answer(hosted: &HostedChannel, req: &min_packet::request::Request) -> Option<Vec<u8>> {
     if req.path_hash == card_path_hash() {
         return Some(hosted.card.clone());
+    }
+    if req.path_hash == catalog_path_hash() {
+        return None;
     }
     let (channel, cursor) = req
         .data
@@ -681,9 +739,13 @@ fn host_answer(hosted: &HostedChannel, req: &min_packet::request::Request) -> Op
     (channel == hosted.dest.hash).then(|| bundle_after(hosted.posts.iter(), &cursor))
 }
 
-/// The archive's answer: the stored card, or the stored posts past the
-/// cursor. The request names the channel.
+/// The archive's answer: the catalog, the stored card, or the stored posts
+/// past the cursor. The card and posts requests name the channel.
 fn archive_answer(store: &min_store::Store, req: &min_packet::request::Request) -> Option<Vec<u8>> {
+    if req.path_hash == catalog_path_hash() {
+        let cards = store.channel_archive_cards(MAX_CATALOG_CARDS).ok()?;
+        return Some(channel_post::encode_bundle(cards.iter().map(Vec::as_slice)));
+    }
     let data = req.data.as_deref()?;
     if req.path_hash == card_path_hash() {
         let channel: [u8; ADDRESS_LEN] = data.try_into().ok()?;
@@ -776,8 +838,10 @@ pub(super) async fn on_resource<T: Transport>(
         }
     };
     let channel = fetch.channel;
+    let now_ms = clock.unix_ms_i64();
     match &fetch.purpose {
-        Purpose::Card(expect) => card_arrived(channel, raw, expect, events_tx),
+        Purpose::Card(expect) => card_arrived(channel, raw, expect, now_ms, events_tx, state),
+        Purpose::Catalog => catalog_arrived(channel, &raw, now_ms, events_tx, state),
         Purpose::Posts { card, .. } => posts_arrived(channel, &raw, card, events_tx),
         Purpose::Archive { node, .. } => verdict_arrived(channel, *node, &raw, events_tx),
     }
@@ -843,11 +907,81 @@ fn verdict_arrived(
     emit(events_tx, event);
 }
 
+/// Record a verified card as found (`CHANNEL-S4`).
+fn record_found(card: &ChannelCard, raw: &[u8], now_ms: i64, state: &NodeLoopState) {
+    let channel = card.destination().hash;
+    let card_hash = channel_card::card_hash(raw);
+    let owner_lxmf = card.owner.as_ref().and_then(|owner| {
+        Destination::single_input(owner, "lxmf", &["delivery"])
+            .ok()
+            .map(|d| d.hash)
+    });
+    let entry = min_store::channel_discovered::VerifiedCard {
+        channel: &channel,
+        kind: card.kind.to_byte(),
+        card_hash: &card_hash,
+        name: &card.name,
+        card: raw,
+        owner_lxmf: owner_lxmf.as_ref(),
+    };
+    if let Err(e) = state.store.channel_discovered_card(&entry, now_ms) {
+        warn!(channel = %hex::encode(channel), error = %e, "CHANNEL-S4: found card not recorded");
+    }
+}
+
+/// A catalog from the propagation node `node`: each card is checked here,
+/// the node is trusted with nothing but availability.
+fn catalog_arrived(
+    node: [u8; ADDRESS_LEN],
+    raw: &[u8],
+    now_ms: i64,
+    events_tx: &Option<EventSink>,
+    state: &NodeLoopState,
+) {
+    let Some((cards, _more)) = channel_post::decode_bundle(raw) else {
+        emit(
+            events_tx,
+            NodeEvent::ChannelCatalogFailed {
+                node,
+                reason: "not a card bundle".into(),
+            },
+        );
+        return;
+    };
+    let mut channels = Vec::new();
+    let mut rejected = 0;
+    for raw_card in &cards {
+        match channel_card::verify_card(raw_card) {
+            Ok(card) => {
+                record_found(&card, raw_card, now_ms, state);
+                channels.push(card.destination().hash);
+            }
+            Err(_) => rejected += 1,
+        }
+    }
+    info!(
+        node = %hex::encode(node),
+        accepted = channels.len(),
+        rejected,
+        "CHANNEL-S4: catalog fetched"
+    );
+    emit(
+        events_tx,
+        NodeEvent::ChannelCatalogFetched {
+            node,
+            channels,
+            rejected,
+        },
+    );
+}
+
 fn card_arrived(
     channel: [u8; ADDRESS_LEN],
     raw: Vec<u8>,
     expect: &FetchExpectation,
+    now_ms: i64,
     events_tx: &Option<EventSink>,
+    state: &NodeLoopState,
 ) {
     match channel_card::accept_fetched(&raw, expect) {
         Ok(card) => {
@@ -856,6 +990,7 @@ fn card_arrived(
                 name = %card.name,
                 "CHANNEL-S1: card verified"
             );
+            record_found(&card, &raw, now_ms, state);
             emit(
                 events_tx,
                 NodeEvent::ChannelCardFetched {
