@@ -22,25 +22,25 @@ use rusqlite::Connection;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-pub mod contact;
-pub mod editdel;
-pub mod ephemeral;
-pub mod group_inbox;
-pub mod group_prejoin;
-pub mod hold_spool;
+pub(crate) mod contact;
+pub(crate) mod editdel;
+pub(crate) mod ephemeral;
+pub(crate) mod group_inbox;
+pub(crate) mod group_prejoin;
+pub(crate) mod hold_spool;
 pub mod inbox;
 pub mod known_dest;
-pub mod mls_groups;
+pub(crate) mod mls_groups;
 pub mod mls_state;
-pub mod nonce_journal;
+pub(crate) mod nonce_journal;
 pub mod outbox;
 pub mod own_prekeys;
-pub mod proof;
+pub(crate) mod proof;
 pub mod propagation;
 pub mod retry;
 pub mod roster;
 pub mod roster_invite;
-pub mod search;
+pub(crate) mod search;
 
 #[derive(Debug, Error)]
 pub enum StoreError {

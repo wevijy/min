@@ -7,8 +7,8 @@
 pub mod auto_iface;
 pub mod ble;
 pub mod ifac;
-pub mod iface;
-pub mod multi;
+pub(crate) mod iface;
+pub(crate) mod multi;
 pub mod preauth_frag;
 pub mod preauth_guard;
 pub mod tcp_client;

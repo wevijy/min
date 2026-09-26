@@ -529,10 +529,12 @@ impl PeerOrigins {
 
     /// How many origins are remembered — the execution proof of an arm that
     /// reads a zero out of [`Self::is_from`].
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.of.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.of.is_empty()
     }

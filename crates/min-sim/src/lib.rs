@@ -153,17 +153,17 @@
 
 pub mod campaign;
 mod clock;
-pub mod geo;
-pub mod harness;
+pub(crate) mod geo;
+pub(crate) mod harness;
 mod interface;
 mod link;
-pub mod medium;
+pub(crate) mod medium;
 mod net;
 mod presets;
 mod report;
 pub mod runner;
 mod scenario;
-pub mod scenario_file;
+pub(crate) mod scenario_file;
 pub mod trace;
 
 pub use campaign::{Aggregate, CampaignJson, CampaignPoint, SeedRun, CAMPAIGN_SCHEMA_VERSION};

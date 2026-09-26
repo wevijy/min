@@ -10,15 +10,15 @@
 
 pub mod announce;
 pub mod channel;
-pub mod data;
+pub(crate) mod data;
 pub mod hdlc;
-pub mod header;
+pub(crate) mod header;
 pub mod identify;
 pub mod link;
 pub mod lrrtt;
 pub mod mtu;
 pub mod path;
-pub mod proof;
+pub(crate) mod proof;
 pub mod request;
 pub mod resource;
 
