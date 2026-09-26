@@ -75,14 +75,15 @@ pub struct AttachmentRow {
 /// между `query_row` и decrypt — общий для inbox/outbox get_attachment.
 pub(crate) struct SealedAttach {
     pub image_bytes: Option<Vec<u8>>,
-    pub image_type: Option<String>,
+    pub image_type: Option<Vec<u8>>,
     pub file_name: Option<Vec<u8>>,
     pub file_bytes: Option<Vec<u8>>,
 }
 
 impl Store {
     /// Расшифровать sealed blob-колонки вложения (image_bytes/file_name/
-    /// file_bytes); image_type plain. Re-seal на диск не делаем (read-only).
+    /// file_bytes) и image_type (META-1, legacy plain passes through).
+    /// Re-seal на диск не делаем (read-only).
     /// Колонки post-SEC-1 ⇒ незапечатанное отвергается
     /// (`STORE-ACCEPTS-UNSEALED-BLOBS`).
     pub(crate) fn open_attachment(&self, s: SealedAttach) -> Result<AttachmentRow> {
@@ -100,7 +101,7 @@ impl Store {
         };
         Ok(AttachmentRow {
             image_bytes,
-            image_type: s.image_type,
+            image_type: self.open_text(s.image_type)?,
             file_name,
             file_bytes,
         })
@@ -117,15 +118,15 @@ struct RawInbox {
     read: bool,
     reply_quote: Option<Vec<u8>>,
     lxmf_timestamp_f64: Option<f64>,
-    reaction_mine_emoji: Option<String>,
+    reaction_mine_emoji: Option<Vec<u8>>,
     reaction_mine_at_ms: Option<i64>,
-    reaction_theirs_emoji: Option<String>,
+    reaction_theirs_emoji: Option<Vec<u8>>,
     reaction_theirs_at_ms: Option<i64>,
     edit_content: Option<Vec<u8>>,
     edit_at_ms: Option<i64>,
     deleted_at_ms: Option<i64>,
     image_bytes: Option<Vec<u8>>,
-    image_type: Option<String>,
+    image_type: Option<Vec<u8>>,
     file_name: Option<Vec<u8>>,
     file_bytes: Option<Vec<u8>>,
     image_size: Option<i64>,
@@ -227,6 +228,7 @@ impl Store {
         } else {
             (None, None, None, None)
         };
+        let sealed_img_t = self.seal_text(img_t)?;
         let sealed_img: Option<Vec<u8>> = match img_b {
             Some(b) => Some(self.seal_col(b)?),
             None => None,
@@ -253,7 +255,7 @@ impl Store {
                 sealed_quote,
                 a.lxmf_timestamp_f64,
                 sealed_img,
-                img_t,
+                sealed_img_t,
                 sealed_fname,
                 sealed_fbytes,
                 a.msg_hash.map(|h| &h[..]),
@@ -293,16 +295,18 @@ impl Store {
         // Размеры через length() — дёшево, без чтения blob в память.
         let sql = if load_bytes {
             "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
-                    reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, \
+                    CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
+                    CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
-                    image_type, file_name, length(image_bytes), length(file_bytes), \
+                    CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
                     image_bytes, file_bytes \
              FROM inbox ORDER BY received_at_ms DESC LIMIT ?1"
         } else {
             "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
-                    reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, \
+                    CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
+                    CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
-                    image_type, file_name, length(image_bytes), length(file_bytes) \
+                    CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes) \
              FROM inbox ORDER BY received_at_ms DESC LIMIT ?1"
         };
         let raw: Vec<RawInbox> = {
@@ -388,7 +392,7 @@ impl Store {
             };
             // MSGR-ATTACH/FILE persist (v17): sealed-колонки unseal'ятся как
             // edit_content — и так же требуют печати (post-SEC-1 колонки).
-            // image_type plain TEXT (не sealed). re-seal на диск не делаем.
+            // image_type и реакции sealed как TEXT-колонки (META-1).
             let image_bytes = match &r.image_bytes {
                 Some(b) => Some(self.open_col_sealed_only(b)?),
                 None => None,
@@ -410,15 +414,15 @@ impl Store {
                 read: r.read,
                 reply_quote,
                 lxmf_timestamp_f64: r.lxmf_timestamp_f64,
-                reaction_mine_emoji: r.reaction_mine_emoji,
+                reaction_mine_emoji: self.open_text(r.reaction_mine_emoji)?,
                 reaction_mine_at_ms: r.reaction_mine_at_ms,
-                reaction_theirs_emoji: r.reaction_theirs_emoji,
+                reaction_theirs_emoji: self.open_text(r.reaction_theirs_emoji)?,
                 reaction_theirs_at_ms: r.reaction_theirs_at_ms,
                 edit_content,
                 edit_at_ms: r.edit_at_ms,
                 deleted_at_ms: r.deleted_at_ms,
                 image_bytes,
-                image_type: r.image_type,
+                image_type: self.open_text(r.image_type)?,
                 file_name,
                 file_bytes,
                 image_size: r.image_size.map(|n| n as u32),
@@ -442,7 +446,7 @@ impl Store {
         let sealed = self
             .conn
             .query_row(
-                "SELECT image_bytes, image_type, file_name, file_bytes FROM inbox \
+                "SELECT image_bytes, CAST(image_type AS BLOB), file_name, file_bytes FROM inbox \
                  WHERE from_hash = ?1 AND lxmf_timestamp_f64 = ?2 LIMIT 1",
                 params![&peer_hash[..], lxmf_ts],
                 |r| {
@@ -465,7 +469,7 @@ impl Store {
     /// post-`inbox_insert` (no-ripple сеттер, mirror `inbox_set_reply_quote`).
     /// Receiver вызывает с `lxmf.image`/`lxmf.files.first()`. SEC-1 Tier-2:
     /// `image_bytes`/`file_name`/`file_bytes` sealed под device-DEK;
-    /// `image_type` plain. SEC-9: locked-Store ⇒ seal_col вернёт Err(Locked).
+    /// `image_type` тоже (META-1). SEC-9: locked-Store ⇒ seal_col вернёт Err(Locked).
     /// Все `None` = no-op-friendly (просто запишет NULL). Несуществующий id = no-op.
     pub fn inbox_set_attachment(
         &self,
@@ -491,10 +495,11 @@ impl Store {
             Some(b) => Some(self.seal_col(b)?),
             None => None,
         };
+        let s_type = self.seal_text(image_type)?;
         self.conn.execute(
             "UPDATE inbox SET image_bytes = ?1, image_type = ?2, file_name = ?3, file_bytes = ?4 \
              WHERE id = ?5",
-            params![s_img, image_type, s_fname, s_fbytes, id],
+            params![s_img, s_type, s_fname, s_fbytes, id],
         )?;
         Ok(())
     }
@@ -604,6 +609,7 @@ impl Store {
         } else {
             (Some(emoji), Some(now_ms))
         };
+        let emoji_val = self.seal_text(emoji_val)?;
         // SQL формируется из enum-маппа (whitelist колонок), НЕ из user-
         // input — injection невозможен (только две константных пары).
         let sql = format!(
@@ -1094,7 +1100,8 @@ mod tests {
     #[test]
     fn inbox_attachment_sealed_at_rest() {
         // SEC-1 Tier-2: байты картинки/файла + имя = ciphertext на диске;
-        // image_type ("png") — plain (format-тег, не чувствителен).
+        // image_type sealed too since META-1 (checked in
+        // `inbox_reactions_and_image_type_sealed_at_rest`).
         let path = tmpdb();
         {
             let store = Store::open(&path, Some(dek())).unwrap();
@@ -1123,15 +1130,6 @@ mod tests {
                 "image_bytes sealed"
             );
             assert!(!raw_img.windows(12).any(|w| w == b"secret-image"));
-            let raw_type: String = store
-                .conn
-                .query_row(
-                    "SELECT image_type FROM inbox WHERE id=?1",
-                    params![id],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(raw_type, "png", "image_type plain на диске");
             // list расшифровывает byte-exact.
             let row = &store.inbox_list(1).unwrap()[0];
             assert_eq!(row.image_bytes.as_deref(), Some(&b"secret-image"[..]));
@@ -1413,12 +1411,107 @@ mod tests {
         // (б) контроль: без DEK (pre-SEC-1 режим) passthrough сохранён.
         {
             let store = Store::open(&path, None).unwrap();
+            // image_type was sealed under the DEK above (META-1); without the
+            // key it is not text, and reading it is a loud Decrypt.
+            assert!(matches!(
+                store.inbox_list(10).unwrap_err(),
+                StoreError::Decrypt
+            ));
+            store
+                .conn
+                .execute("UPDATE inbox SET image_type = NULL", [])
+                .unwrap();
             let list = store.inbox_list(10).unwrap();
             assert_eq!(
                 list[0].edit_content.as_deref(),
                 Some(&b"forged-plaintext"[..]),
                 "legacy-режим без DEK читает колонки как есть"
             );
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// META-1 item 2: reactions and the image MIME tag are content, not
+    /// query keys, so they are sealed at rest like the text they annotate.
+    fn raw_cell(store: &Store, col: &str, id: i64) -> (String, Vec<u8>) {
+        store
+            .conn
+            .query_row(
+                &format!("SELECT typeof({col}), CAST({col} AS BLOB) FROM inbox WHERE id=?1"),
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn inbox_reactions_and_image_type_sealed_at_rest() {
+        let path = tmpdb();
+        {
+            let store = Store::open(&path, Some(dek())).unwrap();
+            let alice = [0xAA; ADDRESS_LEN];
+            let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
+            store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
+            store
+                .inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000)
+                .unwrap();
+            store
+                .inbox_set_reaction(alice, 1.5, ReactionSide::Theirs, "❤️", 3_000)
+                .unwrap();
+            store
+                .inbox_set_attachment(id, Some(b"img"), Some("png"), None, None)
+                .unwrap();
+            for col in ["reaction_mine_emoji", "reaction_theirs_emoji", "image_type"] {
+                let (kind, bytes) = raw_cell(&store, col, id);
+                assert_eq!(kind, "blob", "{col} stored as a sealed blob");
+                assert!(min_crypto::at_rest::is_sealed(&bytes), "{col} sealed");
+            }
+            let row = &store.inbox_list(1).unwrap()[0];
+            assert_eq!(row.reaction_mine_emoji.as_deref(), Some("👍"));
+            assert_eq!(row.reaction_theirs_emoji.as_deref(), Some("❤️"));
+            assert_eq!(row.image_type.as_deref(), Some("png"));
+            let lite = &store.inbox_list_lite(1).unwrap()[0];
+            assert_eq!(lite.image_type.as_deref(), Some("png"));
+            let att = store.inbox_get_attachment(alice, 1.5).unwrap().unwrap();
+            assert_eq!(att.image_type.as_deref(), Some("png"));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn legacy_plain_reactions_and_image_type_resealed_on_open_with_dek() {
+        // Rows written before META-1 hold these columns as plain TEXT.
+        let path = tmpdb();
+        let alice = [0xAA; ADDRESS_LEN];
+        let id = {
+            let store = Store::open(&path, Some(dek())).unwrap();
+            let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
+            store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
+            store
+                .conn
+                .execute(
+                    "UPDATE inbox SET reaction_mine_emoji = '👍', \
+                     reaction_theirs_emoji = '❤️', image_type = 'png' WHERE id = ?1",
+                    params![id],
+                )
+                .unwrap();
+            // Before the reopen the legacy text still reads back as is.
+            let row = &store.inbox_list(1).unwrap()[0];
+            assert_eq!(row.reaction_mine_emoji.as_deref(), Some("👍"));
+            assert_eq!(row.image_type.as_deref(), Some("png"));
+            id
+        };
+        {
+            let store = Store::open(&path, Some(dek())).unwrap();
+            for col in ["reaction_mine_emoji", "reaction_theirs_emoji", "image_type"] {
+                let (kind, bytes) = raw_cell(&store, col, id);
+                assert_eq!(kind, "blob", "{col} resealed on open");
+                assert!(min_crypto::at_rest::is_sealed(&bytes), "{col} sealed");
+            }
+            let row = &store.inbox_list(1).unwrap()[0];
+            assert_eq!(row.reaction_mine_emoji.as_deref(), Some("👍"));
+            assert_eq!(row.reaction_theirs_emoji.as_deref(), Some("❤️"));
+            assert_eq!(row.image_type.as_deref(), Some("png"));
         }
         let _ = std::fs::remove_file(&path);
     }

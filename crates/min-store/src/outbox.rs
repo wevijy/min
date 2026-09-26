@@ -33,9 +33,9 @@ use crate::{ReactionSide, Result, Store};
 /// `length(image_bytes/file_bytes)` вместо blob'ов и остаётся отдельным.
 const OUTBOX_COLS: &str = "id, dest_hash, payload, status, attempts, created_at_ms, \
     next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, \
-    read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, \
-    reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_bytes, image_type, \
-    file_name, file_bytes, expires_at_ms, waiting_peer_since_ms, payload_kind";
+    read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
+    CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, \
+    deleted_at_ms, image_bytes, CAST(image_type AS BLOB), file_name, file_bytes, expires_at_ms, waiting_peer_since_ms, payload_kind";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -399,6 +399,7 @@ impl Store {
         } else {
             (None, None, None, None)
         };
+        let sealed_img_t = self.seal_text(img_t)?;
         let sealed_img: Option<Vec<u8>> = match img_b {
             Some(b) => Some(self.seal_col(b)?),
             None => None,
@@ -427,7 +428,7 @@ impl Store {
                 sealed_quote,
                 a.lxmf_timestamp_f64,
                 sealed_img,
-                img_t,
+                sealed_img_t,
                 sealed_fname,
                 sealed_fbytes,
                 status.as_str(),
@@ -500,7 +501,7 @@ impl Store {
     /// post-`outbox_insert_with_send_id` (no-ripple, mirror
     /// `outbox_set_reply_quote`). Send-path вызывает с `cmd.image`/
     /// `cmd.files.first()`. SEC-1 Tier-2: `image_bytes`/`file_name`/
-    /// `file_bytes` sealed; `image_type` plain. SEC-9: locked ⇒ Err(Locked).
+    /// `file_bytes` sealed; `image_type` тоже (META-1). SEC-9: locked ⇒ Err(Locked).
     /// Несуществующий id = no-op.
     pub fn outbox_set_attachment(
         &self,
@@ -529,7 +530,7 @@ impl Store {
         self.conn.execute(
             "UPDATE outbox SET image_bytes = ?1, image_type = ?2, file_name = ?3, file_bytes = ?4 \
              WHERE id = ?5",
-            params![s_img, image_type, s_fname, s_fbytes, id],
+            params![s_img, self.seal_text(image_type)?, s_fname, s_fbytes, id],
         )?;
         Ok(())
     }
@@ -595,6 +596,7 @@ impl Store {
         } else {
             (Some(emoji), Some(now_ms))
         };
+        let emoji_val = self.seal_text(emoji_val)?;
         let sql = format!(
             "UPDATE outbox SET {emoji_col} = ?3, {at_col} = ?4 \
              WHERE dest_hash = ?1 AND lxmf_timestamp_f64 = ?2"
@@ -1182,9 +1184,9 @@ impl Store {
                 reply_quote,
                 lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
                 read_at_ms: raw.read_at_ms,
-                reaction_mine_emoji: raw.reaction_mine_emoji,
+                reaction_mine_emoji: crate::open_text_with(dek, raw.reaction_mine_emoji)?,
                 reaction_mine_at_ms: raw.reaction_mine_at_ms,
-                reaction_theirs_emoji: raw.reaction_theirs_emoji,
+                reaction_theirs_emoji: crate::open_text_with(dek, raw.reaction_theirs_emoji)?,
                 reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
                 // MSGR-EDITDEL (v12): outbox_claim_due — pending → in-flight
                 // path, edit/deleted state не релевантен (отправляем оригинал).
@@ -1363,7 +1365,7 @@ impl Store {
             // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — см. `outbox_list`.
             let mut stmt = self.conn.prepare(
                 "SELECT * FROM ( \
-                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, reaction_mine_emoji, reaction_mine_at_ms, reaction_theirs_emoji, reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, image_type, file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind \
+                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind \
                  FROM outbox \
                  WHERE content IS NOT NULL \
                  ORDER BY created_at_ms DESC, id DESC \
@@ -1419,7 +1421,7 @@ impl Store {
         let sealed = self
             .conn
             .query_row(
-                "SELECT image_bytes, image_type, file_name, file_bytes FROM outbox \
+                "SELECT image_bytes, CAST(image_type AS BLOB), file_name, file_bytes FROM outbox \
                  WHERE dest_hash = ?1 AND lxmf_timestamp_f64 = ?2 LIMIT 1",
                 params![&dest_hash[..], lxmf_ts],
                 |r| {
@@ -1514,15 +1516,15 @@ impl Store {
                 reply_quote,
                 lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
                 read_at_ms: raw.read_at_ms,
-                reaction_mine_emoji: raw.reaction_mine_emoji,
+                reaction_mine_emoji: self.open_text(raw.reaction_mine_emoji)?,
                 reaction_mine_at_ms: raw.reaction_mine_at_ms,
-                reaction_theirs_emoji: raw.reaction_theirs_emoji,
+                reaction_theirs_emoji: self.open_text(raw.reaction_theirs_emoji)?,
                 reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
                 edit_content,
                 edit_at_ms: raw.edit_at_ms,
                 deleted_at_ms: raw.deleted_at_ms,
                 image_bytes,
-                image_type: raw.image_type,
+                image_type: self.open_text(raw.image_type)?,
                 file_name,
                 file_bytes,
                 image_size,
@@ -1594,15 +1596,15 @@ struct RawOutbox {
     reply_quote: Option<Vec<u8>>,
     lxmf_timestamp_f64: Option<f64>,
     read_at_ms: Option<i64>,
-    reaction_mine_emoji: Option<String>,
+    reaction_mine_emoji: Option<Vec<u8>>,
     reaction_mine_at_ms: Option<i64>,
-    reaction_theirs_emoji: Option<String>,
+    reaction_theirs_emoji: Option<Vec<u8>>,
     reaction_theirs_at_ms: Option<i64>,
     edit_content: Option<Vec<u8>>,
     edit_at_ms: Option<i64>,
     deleted_at_ms: Option<i64>,
     image_bytes: Option<Vec<u8>>,
-    image_type: Option<String>,
+    image_type: Option<Vec<u8>>,
     file_name: Option<Vec<u8>>,
     file_bytes: Option<Vec<u8>>,
     /// PROD-ANDROID-ATTACH-RAM: `length(image_bytes)`/`length(file_bytes)` —
@@ -2999,7 +3001,8 @@ mod tests {
                 s.outbox_list(10).unwrap()[0].image_bytes.as_deref(),
                 Some(&b"my-image"[..])
             );
-            // На диске image_bytes — ciphertext, image_type — plain.
+            // На диске image_bytes — ciphertext; image_type и реакция тоже
+            // (META-1).
             let raw_img: Vec<u8> = s
                 .conn
                 .query_row(
@@ -3010,6 +3013,33 @@ mod tests {
                 .unwrap();
             assert!(min_crypto::at_rest::is_sealed(&raw_img));
             assert!(!raw_img.windows(8).any(|w| w == b"my-image"));
+            s.outbox_set_lxmf_timestamp(id, 1.5).unwrap();
+            s.outbox_set_reaction([1; ADDRESS_LEN], 1.5, ReactionSide::Theirs, "👍", 2_000)
+                .unwrap();
+            for col in ["image_type", "reaction_theirs_emoji"] {
+                let (kind, raw): (String, Vec<u8>) = s
+                    .conn
+                    .query_row(
+                        &format!(
+                            "SELECT typeof({col}), CAST({col} AS BLOB) FROM outbox WHERE id=?1"
+                        ),
+                        params![id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                assert_eq!(kind, "blob", "{col} sealed blob");
+                assert!(min_crypto::at_rest::is_sealed(&raw), "{col} sealed");
+            }
+            let e = s.outbox_get(id).unwrap().unwrap();
+            assert_eq!(e.reaction_theirs_emoji.as_deref(), Some("👍"));
+            let lite = &s.outbox_list_lite(10).unwrap()[0];
+            assert_eq!(lite.image_type.as_deref(), Some("jpg"));
+            assert_eq!(lite.reaction_theirs_emoji.as_deref(), Some("👍"));
+            let att = s
+                .outbox_get_attachment([1; ADDRESS_LEN], 1.5)
+                .unwrap()
+                .unwrap();
+            assert_eq!(att.image_type.as_deref(), Some("jpg"));
         }
         let _ = std::fs::remove_file(&path);
     }

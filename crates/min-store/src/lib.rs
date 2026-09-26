@@ -493,6 +493,32 @@ fn harden_db_file_mode(_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// [`Store::open_text`] for callers holding `&mut self.conn` (a transaction),
+/// mirroring [`open_with`].
+pub(crate) fn open_text_with(
+    dek: Option<&[u8; 32]>,
+    stored: Option<Vec<u8>>,
+) -> Result<Option<String>> {
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let plain = open_with(dek, &stored)?.0;
+    String::from_utf8(plain)
+        .map(Some)
+        .map_err(|_| StoreError::Decrypt)
+}
+
+/// META-1: `TEXT` columns sealed by [`Store::seal_text`]. Table and column
+/// names are interpolated into SQL, so they live only in this whitelist.
+const TEXT_SEALED_COLS: [(&str, &str); 6] = [
+    ("inbox", "reaction_mine_emoji"),
+    ("inbox", "reaction_theirs_emoji"),
+    ("inbox", "image_type"),
+    ("outbox", "reaction_mine_emoji"),
+    ("outbox", "reaction_theirs_emoji"),
+    ("outbox", "image_type"),
+];
+
 impl Store {
     /// Открыть/создать БД по пути, прогнать миграции. `dek=Some` →
     /// чувствительные BLOB-колонки sealed at-rest (тот же device-DEK, что
@@ -508,6 +534,9 @@ impl Store {
             locked: false,
         };
         store.migrate()?;
+        if store.dek.is_some() {
+            store.reseal_plain_text_cols()?;
+        }
         Ok(store)
     }
 
@@ -570,6 +599,50 @@ impl Store {
             return Err(StoreError::Locked);
         }
         open_with(self.dek.as_deref(), stored)
+    }
+
+    /// META-1: seal a short TEXT column (reaction emoji, image MIME tag).
+    /// The sealed value is a BLOB inside a `TEXT`-typed column; readers
+    /// select it with `CAST(col AS BLOB)` and decode via [`Store::open_text`].
+    pub(crate) fn seal_text(&self, plain: Option<&str>) -> Result<Option<Vec<u8>>> {
+        plain.map(|p| self.seal_col(p.as_bytes())).transpose()
+    }
+
+    /// META-1: open a column written by [`Store::seal_text`]. Plain text left
+    /// by rows written before META-1 passes through ([`Store::open_col`]);
+    /// [`Store::reseal_plain_text_cols`] migrates it when a DEK is present.
+    pub(crate) fn open_text(&self, stored: Option<Vec<u8>>) -> Result<Option<String>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        open_text_with(self.dek.as_deref(), stored)
+    }
+
+    /// META-1: seal every unsealed value in the [`TEXT_SEALED_COLS`] columns.
+    /// Runs on each keyed open: the cells are a few bytes, and a value the
+    /// store wrote without a DEK (`DekState::Absent`) is unsealed too, so the
+    /// check is `is_sealed` on the bytes rather than `typeof(...) = 'text'`.
+    fn reseal_plain_text_cols(&self) -> Result<()> {
+        for (table, col) in TEXT_SEALED_COLS {
+            let plain: Vec<(i64, Vec<u8>)> = {
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT id, CAST({col} AS BLOB) FROM {table} WHERE {col} IS NOT NULL"
+                ))?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<(i64, Vec<u8>)>>>()?;
+                rows.into_iter()
+                    .filter(|(_, v)| !min_crypto::at_rest::is_sealed(v))
+                    .collect()
+            };
+            for (id, value) in plain {
+                self.conn.execute(
+                    &format!("UPDATE {table} SET {col} = ?1 WHERE id = ?2"),
+                    rusqlite::params![self.seal_col(&value)?, id],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Распечатать колонку, заведённую ПОСЛЕ SEC-1 (`STORE-ACCEPTS-UNSEALED-
