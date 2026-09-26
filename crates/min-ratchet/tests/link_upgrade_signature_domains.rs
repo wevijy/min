@@ -4,9 +4,11 @@
 //!
 //! Every production call that signs with the identity key is listed in
 //! [`SITES`] with the row of the design's format table it produces. After the
-//! upgrade the table has 16 Ed25519 formats and 4 ML-DSA sites; the three new
-//! formats are 64 bytes, `label(32) ‖ hash(32)` under the prefix
-//! `min-link-pq-upgrade-v1/`, which no older format starts with. A signing
+//! upgrade the table grew by three formats, 64 bytes each, `label(32) ‖
+//! hash(32)` under the prefix `min-link-pq-upgrade-v1/`, which no older format
+//! starts with; the channel owner binding (format 17) follows the same shape
+//! under `min-channel-card-v1/`. The counts live in `IDENTITY_ED25519_FORMATS`
+//! and `IDENTITY_MLDSA_SITES`. A signing
 //! call without an entry turns this red, and its author has to name the format
 //! and check it against that table; an entry without a call turns it red too.
 //!
@@ -226,7 +228,35 @@ const SITES: &[Site] = &[
         Some(16),
         "σ_claim",
     ),
+    site(
+        "min-node/src/channel_card.rs",
+        Sign,
+        "sign_as_owner",
+        Some(17),
+        "channel owner binding",
+    ),
+    site(
+        "min-node/src/channel_card.rs",
+        MldsaSign,
+        "sign_as_owner",
+        Some(17),
+        "channel owner binding",
+    ),
     // Not formats of the identity key.
+    site(
+        "min-node/src/channel_card.rs",
+        Sign,
+        "sign_as_channel",
+        None,
+        "the channel key signs its card, not the personal identity",
+    ),
+    site(
+        "min-node/src/channel_card.rs",
+        MldsaSign,
+        "sign_as_channel",
+        None,
+        "the channel key signs its card, not the personal identity",
+    ),
     site(
         "min-identity/src/lib.rs",
         Sign,
@@ -300,13 +330,15 @@ const SITES: &[Site] = &[
     ),
 ];
 
-/// Ed25519 formats of the identity key after the upgrade (§3.3).
-const IDENTITY_ED25519_FORMATS: u8 = 16;
+/// Ed25519 formats of the identity key (§3.3): 16 after the upgrade, 17 with
+/// the channel owner binding (TASK-156).
+const IDENTITY_ED25519_FORMATS: u8 = 17;
 /// Formats of the table no production call signs any more. 12, role
 /// certificates, left with C4 (TASK-140); its label is not to be reused.
 const RETIRED_ED25519_FORMATS: [u8; 1] = [12];
-/// ML-DSA sites of the identity key after the upgrade (§3.3).
-const IDENTITY_MLDSA_SITES: usize = 4;
+/// ML-DSA sites of the identity key (§3.3): 4 after the upgrade, 5 with the
+/// channel owner binding.
+const IDENTITY_MLDSA_SITES: usize = 5;
 
 // ─────────────────────────────────── scanner ──────────────────────────────────
 
@@ -733,7 +765,7 @@ fn u15_every_identity_signer_is_a_pinned_format() {
 }
 
 #[test]
-fn u15_the_table_counts_16_ed25519_formats_and_4_mldsa_sites() {
+fn u15_the_table_counts_ed25519_formats_and_mldsa_sites() {
     let mut ed25519: Vec<u8> = SITES
         .iter()
         .filter(|s| s.call != MldsaSign)

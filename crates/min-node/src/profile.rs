@@ -139,6 +139,10 @@ pub fn decode(app_data: &[u8]) -> Profile {
     if crate::pn_announce::is_pn_app_data(app_data) {
         return Profile::default();
     }
+    // A channel pointer (tag `0x04`) is not a profile either.
+    if crate::channel_card::is_channel_app_data(app_data) {
+        return Profile::default();
+    }
     match app_data[0] {
         PROFILE_V2 => {
             if let Some(p) = decode_v2(&app_data[1..]) {

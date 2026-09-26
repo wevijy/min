@@ -16,6 +16,7 @@ pub use min_lxmf::MAX_AVATAR_BYTES;
 pub mod announce_hold;
 pub mod announce_rate;
 pub(crate) mod blocking;
+pub mod channel_card;
 pub mod client_channel;
 pub mod clock;
 pub mod config;
