@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! NET-RENDEZVOUS item 2 (§3.8.4 п.6): `min-cli run --server --expect-id`
 //! опирается на [`resolve_via_path_request_with_retries`] — тот же механизм,
 //! которым `min send --to` без `--to-pub` уже резолвит публичный ключ

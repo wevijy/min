@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Integration test: полная цепочка Шага 2d **без сетевого слоя**.
 //!
 //! Alice строит LXMF → Token-шифрует → DataPacket → wire bytes.

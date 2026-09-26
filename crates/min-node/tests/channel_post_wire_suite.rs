@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S4-group-wire S2 golden + canary: запинить, что канальный путь
 //! (модель A — `min:channel` fan-out / owner-relay) наследует ту же
 //! WIRE-CRYPTO-2 suite (XChaCha20-Poly1305, suite-tag `0x02`), что и

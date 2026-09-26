@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `METRICS-MIRROR-HAS-NO-GATE`: `Metrics` и `MetricsSnapshot` зеркалят друг
 //! друга вручную, а `snapshot()` перечисляет поля по одному без `..Default`.
 //!

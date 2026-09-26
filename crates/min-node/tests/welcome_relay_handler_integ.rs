@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F6 S5a: direct-call integ test для S4 receiver welcome_relay
 //! arm. Mock transport ловит broadcasts; Bob (как existing group member)
 //! получает welcome_relay → форвардит `min:mls_welcome` к target.

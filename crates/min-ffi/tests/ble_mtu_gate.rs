@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `BLE-FFI-MTU-UNVALIDATED-PANIC-ABORT`: FFI-граница пропускала GATT-MTU
 //! соседа внутрь, не посмотрев на него.
 //!

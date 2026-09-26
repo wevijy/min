@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PREKEY-ROTATION` S1: собственный офлайн-ключевой материал перестаёт
 //! выводиться из identity-seed'а.
 //!

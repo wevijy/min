@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-OFFER-WIRE`: two propagation nodes, peers of each other, and the
 //! question the offer phase exists to ask — "do you already have this?"
 //!

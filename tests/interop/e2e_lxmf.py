@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """End-to-end stack-уровень: Rust Alice строит LXMF→Token→DataPacket, Python Bob
 парсит DataPacket → decrypt → парсит LXMF → verify Ed25519. Без сетевого слоя.
 

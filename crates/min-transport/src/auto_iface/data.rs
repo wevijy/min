@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Data plane: unicast IPv6 UDP socket на порту `DEFAULT_DATA_PORT (42671)`.
 //!
 //! В отличие от TCP-транспорта (Шаг 3a), Reticulum packet'ы здесь идут **без HDLC-обвязки** —

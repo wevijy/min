@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Hold for announces refused by the per-source limiter
 //! (`ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`).
 //!

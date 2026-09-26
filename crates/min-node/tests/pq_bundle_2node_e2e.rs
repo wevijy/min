@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! ANNOUNCE-A3b capstone: **два полных `node_loop`'а подтягивают PQ-бандл по
 //! Link'у и привязывают его к адресу.**
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SIM-INTERFACE-NO-DROPPED-FRAMES`: the group-meta fragment retry of
 //! `min-node` (`GROUP_META_FRAG_SEND_RETRIES`) executed end to end in the
 //! simulator.

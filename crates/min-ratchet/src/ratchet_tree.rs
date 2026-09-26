@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Leaves of an exported ratchet tree, read back field by field (RFC 9420
 //! §7.2, §7.8).
 //!

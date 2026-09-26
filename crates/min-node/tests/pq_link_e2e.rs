@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! S6-A capstone: весь PQ-Link pipeline в композиции, детерминированно
 //! (без сокетов/async). Доказывает, что A1 (фрагментер) + A2 (guard +
 //! cookie) + A3 (transcript-KDF) + A4a (PQ-LR/LP wire) + A4b (handshake

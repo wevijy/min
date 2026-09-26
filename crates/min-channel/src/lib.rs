@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `min-channel` — надёжная двунаправленная доставка сообщений поверх Link
 //! (RNS `Channel`). Reference: `python-rns/RNS/Channel.py`.
 //!

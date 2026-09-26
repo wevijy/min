@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: the owner pushes a signed invite
 //! blob straight to a known contact, bypassing the out-of-band QR/share.
 //!

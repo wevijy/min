@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SEC-1-P1b-WELCOME-ANCHOR-STRIP`: a group member passes himself off as the
 //! owner.
 //!

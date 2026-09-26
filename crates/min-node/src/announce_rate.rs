@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Per-process announce rate-limiter.
 //!
 //! Reference: `Reticulum.py::ANNOUNCE_CAP = 2.0` — потолок ширины канала, выделенной

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` T5: a member who rewrites the owner
 //! binding with a GroupContextExtensions commit must not reach merge.
 //!

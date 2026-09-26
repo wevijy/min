@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Сверка identity hash и destination hash из Rust min-identity с reference python-rns.
 
 Принимает на stdin вывод `cargo run -p min-identity --example dump_identity` (формат KEY=VALUE).

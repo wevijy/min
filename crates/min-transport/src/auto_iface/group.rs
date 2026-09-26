@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Pure-function ядро AutoInterface: вычисление multicast group address и peering hash.
 //!
 //! Все функции детерминированные — без сокетов, без I/O — поэтому unit-тестируются

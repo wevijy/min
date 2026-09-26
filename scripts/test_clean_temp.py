@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Tests for clean-temp.py — the safety property first.
 
 Run: python3 -m unittest discover -s scripts -p 'test_*.py'

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `nonce_journal` — persist слой для in-memory `NonceCache` (C-S3, SEC-8).
 //!
 //! Async-batched writer (C-S3c) пуллит nonce'ы из mpsc-канала, буферизует и

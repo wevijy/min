@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Interop тест Token-шифрования: round-trip Rust ↔ Python через RNS.Identity.
 
 Запуск через bash-обёртку: Python генерирует priv-bytes для двух сторон,

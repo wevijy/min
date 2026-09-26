@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Заголовок Reticulum-пакета: 1 байт flags + 1 байт hops + 24 байта dest_hash
 //! (`min_identity::ADDRESS_LEN`; у RNS — 16) + 1 байт context
 //! для HEADER_1 (нормальный режим, без transport-relay).

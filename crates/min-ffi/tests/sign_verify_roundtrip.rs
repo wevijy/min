@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SEC-BLE: end-to-end roundtrip of the Ed25519 auth helpers.
 //!
 //! The helpers are symmetric primitives; the protocol that uses them became

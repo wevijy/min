@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-META-CLEAR-LXMF`: **что о группе узнаёт релей, не имея ни одного
 //! ключа.**
 //!

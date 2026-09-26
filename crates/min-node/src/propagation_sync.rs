@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PKT-F10d` **G1**: offer/want между клиентом и propagation-нодой.
 //!
 //! Порт `LXMPeer.MESSAGE_GET_PATH` (`/get`, `LXMF/LXMPeer.py:16`) и

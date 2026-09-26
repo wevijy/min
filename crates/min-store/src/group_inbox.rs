@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F5 cross-restart: история application-сообщений группы
 //! (incoming + outgoing). Mirror 1:1 [`crate::inbox`]/[`crate::outbox`]
 //! sealing-pattern'а (Tier-2 device-DEK sealed `plaintext`-колонка),

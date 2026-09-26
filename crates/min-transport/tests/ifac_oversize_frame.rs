@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFAC-OVERSIZE-FRAME-PANICS-HKDF` — удалённая паника ДО аутентификации.
 //!
 //! Обе стороны IFAC-обёртки заказывают HKDF-поток длиной с сам кадр, а

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SIM-2 P2 S1: прогон одного сценария «под ключ» — от [`LoadedScenario`] до
 //! [`SummaryJson`].
 //!

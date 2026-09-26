@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S1-persist-startup-wiring S3a: pure-functional decision-layer для
 //! responder-стороны restore-LR. Безопасная политика wire-молчания при
 //! отсутствии match'а (по решению/advisor 2026-05-28).

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Shared helpers for `min-ratchet` integration tests.
 //!
 //! [`RawMember`] is a group participant driven through `openmls` directly,

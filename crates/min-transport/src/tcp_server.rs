@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! TCP-сервер с HDLC-кадрированием. Listen-сторона peer-to-peer Min.
 //!
 //! Reference RNS `TCPServerInterface`: один listener, каждый incoming TCP — это

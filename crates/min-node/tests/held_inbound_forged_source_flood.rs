@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE` — красно-зелёная пара.
 //!
 //! Запись подана с ярлыком `UNCONFIRMED`: «заполнение карты одним плечом

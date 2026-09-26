@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `LINK-PQ-UPGRADE`: the node's side of the post-quantum upgrade inside an
 //! established Link (`plans/link-pq-upgrade.md`). The protocol itself — codec,
 //! transcript, checks — is `min_ratchet::link_upgrade`; this module holds what

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Peer table: in-memory state пиров услышанных через [`DiscoveryEvent::PeerAlive`].
 //!
 //! Pure logic — без сокетов, без I/O, без tokio. Это позволяет unit-тестировать

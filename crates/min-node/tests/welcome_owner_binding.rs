@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`, stage M1: a newcomer learns the
 //! group owner from the owner binding (`0xFF4D`) in the GroupContext of the
 //! Welcome, and from nothing a carrier puts on the wire.

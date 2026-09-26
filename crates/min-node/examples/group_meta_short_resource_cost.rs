@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-META-SIZE-CLASS-VISIBLE` — the missing half (a): what a GABARIT-
 //! SIZED (short) group-meta control message — a `min:member_block` (C4
 //! retired `min:role_change`, the other class measured here) — would cost if forced onto Resource, against the

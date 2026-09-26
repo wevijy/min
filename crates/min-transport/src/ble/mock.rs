@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `mock_ble_pair` — два связанных [`BleTransportHandle`] поверх
 //! tokio-mpsc, имитирующих GATT-чанк-трубу (Шаг 6 S2, D8).
 //!

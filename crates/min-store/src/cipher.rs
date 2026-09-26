@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! META-1: whole-file encryption of `messages.db` with SQLCipher.
 //!
 //! Column sealing (`seal_col`) hides content but leaves who-and-when in the

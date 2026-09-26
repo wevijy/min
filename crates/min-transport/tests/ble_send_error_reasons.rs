@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `BLE-SEND-ERROR-REASON-LOST`: три разные причины отказа отправки
 //! возвращались вызывающему одним `ErrorKind::BrokenPipe` с текстом
 //! «BLE outbound закрыт».

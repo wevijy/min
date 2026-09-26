@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `RESOURCE-HMU-RESERVE-UNBOUNDED` (TASK-119): the hashmap-update (HMU) tail
 //! of `RESOURCE-RESERVE-UNBOUNDED`. Two halves, measured separately, because
 //! each candidate fix closes only one of them:

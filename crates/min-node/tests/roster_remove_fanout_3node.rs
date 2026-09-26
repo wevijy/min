@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `ROSTER-REMOVE-NO-FANOUT` gate: исключение члена из roster'а должно
 //! доезжать до **остальных** членов, а не только до исключённого.
 //!

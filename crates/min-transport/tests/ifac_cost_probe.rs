@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFAC-AMPLIFIER` — замер ДО кода, пересчёт от актуального потолка кадра.
 //!
 //! Реконструирует метод замера 2026-08-23 (guard-cost vs full-verify-cost

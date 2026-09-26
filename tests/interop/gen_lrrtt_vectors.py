@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """LRRTT payload golden-vector generator — авторитетный ground-truth из
 РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг C2/S3 slice S3a (Link RTT-measurement
 wire-payload).

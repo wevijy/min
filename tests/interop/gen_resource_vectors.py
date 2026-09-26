@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """ResourceAdvertisement golden-vector generator — авторитетный
 ground-truth из РЕАЛЬНОГО установленного python-rns (1.2.5+).
 RNS-Шаг RES slice R1 — wire-codec cross-test fixture (keystone).

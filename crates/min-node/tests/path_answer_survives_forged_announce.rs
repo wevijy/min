@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PATH-ANSWER-CANCELLED-BY-UNVERIFIED-ANNOUNCE` — приёмка: отложенный ответ
 //! на чужой `PathRequest` снимает только визитка, прошедшая `verify()`.
 //!

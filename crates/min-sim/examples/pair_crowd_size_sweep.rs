@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SIM-PAIR-VS-CROWD-CONTENTION`: crowd-SIZE sweep on top of
 //! `pair_delivery_under_crowd.toml` / `pair_delivery_under_crowd_probe.rs`.
 //!

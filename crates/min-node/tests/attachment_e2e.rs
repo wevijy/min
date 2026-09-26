@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PKT-F12-mtu-policy` (было: PQ-BODY-1 P1b fail-closed gate): крупное 1-1
 //! вложение **доезжает** — Resource'ом поверх secure-Link'а. Прежде этот файл
 //! фиксировал ровно обратное: `Resource-over-secure-Link = carry`, и крупное

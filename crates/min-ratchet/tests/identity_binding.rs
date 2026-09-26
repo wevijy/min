@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S4a: identity-binding между `min-identity::PrivateIdentity` и MLS
 //! BasicCredential.
 //!

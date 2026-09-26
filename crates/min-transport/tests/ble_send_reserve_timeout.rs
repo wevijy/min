@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `BLE-SEND-RESERVE-TIMEOUT-MULTIPLIES-PER-FRAGMENT`: докблок `send_packet_to`
 //! обещал «зависнуть нельзя — каждое ожидание ограничено `SEND_ENQUEUE_TIMEOUT`».
 //! Ограничено было КАЖДОЕ, а не вызов: `timeout` стоял внутри цикла

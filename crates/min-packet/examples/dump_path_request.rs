@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Сгенерировать path-request bytes детерминированно из pinned input'ов
 //! для cross-test'а с `tests/interop/verify_path_request.py`.
 //!

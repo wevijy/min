@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-META-SIZE-CLASS-VISIBLE` — half (b): what it costs, per group
 //! participant, to raise the secure 1-1 session `push_group_meta_via_resource`
 //! requires (`RatchetRegistry::established_link_id`, `node.rs:10169`) before

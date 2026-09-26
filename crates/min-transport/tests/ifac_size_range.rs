@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFAC-SIZE-CONFIG-UNDERFLOW`: размер IFAC-токена приезжает из конфига в
 //! БИТАХ и делится на 8 без верхней границы (`min-node/src/config.rs`
 //! `InterfaceConfig::ifac_size_bytes`, `Some(bits) if bits >= 8 => bits / 8`).

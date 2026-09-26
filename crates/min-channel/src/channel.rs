@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Channel receive-машина (slice S2a). Транскрипт `python-rns/RNS/
 //! Channel.py` — номера строк в комментариях = реальный upstream-источник.
 //!

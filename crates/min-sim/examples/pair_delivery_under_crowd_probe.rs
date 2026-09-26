@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SIM-PAIR-VS-CROWD-CONTENTION`: три контрфактные руки на ОДНОМ сценарии
 //! (`pair_delivery_under_crowd.toml`) — established-пара (0,1) шлёт LXMF друг
 //! другу весь прогон на общем BLE-эфире, пока толпа (2..13) бутстрапится

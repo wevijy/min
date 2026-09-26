@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! HDLC-кадрирование для байтовых потоков (TCP/serial).
 //!
 //! Стандартный HDLC:

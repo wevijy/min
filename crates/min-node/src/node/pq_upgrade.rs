@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `LINK-PQ-UPGRADE` (`plans/link-pq-upgrade.md`): the node glue of the
 //! post-quantum upgrade inside an established Link. The checks are
 //! `min_ratchet::link_upgrade`; the engine state (stage crypto, pending

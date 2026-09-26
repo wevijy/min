@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Публичные конструкторы LXMF-сообщений — тонкие обёртки над единым
 //! seam'ом [`crate::encode::encode_payload`].
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Identity-уровень encrypt/decrypt: ephemeral X25519 ECDH + XChaCha20-Poly1305
 //! AEAD (WIRE-CRYPTO-2 S3, hard cutover — RNS-compat НЕ держим).
 //!

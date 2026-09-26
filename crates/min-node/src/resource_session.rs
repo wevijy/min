@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Resource↔Link coupling (R4a). Per-Link Resource-сессии +
 //! context-router. Зеркало sans-io: работает на УЖЕ расшифрованном
 //! plaintext (caller сделал `token.decrypt`, как `handlers.rs`),

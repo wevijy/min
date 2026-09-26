@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Propagation node ingestion (Шаг 4.5 Phase 2a).
 //!
 //! Pure-логика приёма пачки LXMF от клиента в propagation-очередь. Wiring в

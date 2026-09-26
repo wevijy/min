@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-SIZE-CEILING-IS-SILENT` шаг 2: группа, собранная ЗА прежним
 //! потолком, работает.
 //!

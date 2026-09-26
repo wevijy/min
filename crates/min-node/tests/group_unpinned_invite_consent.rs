@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation nobody pinned asks
 //! before it joins, and asking may not be turned into a denial of service.
 //!

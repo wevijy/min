@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! IFAC cross-test — byte-exact против golden из РЕАЛЬНОГО python-rns 1.2.5.
 //!
 //! Источник векторов: `tests/interop/ifac_vectors.json` (committed `577c9e2`),

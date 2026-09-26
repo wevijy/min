@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — ЗАМЕР №4: **есть ли у чужого
 //! кадра структурный признак, доступный узлу БЕЗ секрета сегмента.**
 //! Лечения здесь нет.

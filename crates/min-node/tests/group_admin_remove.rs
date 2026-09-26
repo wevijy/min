@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: удаление участника отказывает НЕ молча,
 //! и вступивший больше не приходит в группу с полностью пустой картой
 //! `dest_hash → credential`.

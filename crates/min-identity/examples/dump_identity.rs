@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Сгенерировать identity и destination, вывести в stdout в формате для interop-теста.
 //!
 //! Запуск: `cargo run -p min-identity --example dump_identity -- --app min --aspect chat`

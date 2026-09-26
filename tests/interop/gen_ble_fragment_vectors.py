@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """BLE-фрагментация golden-vector generator — ground-truth из исходника
 `torlando-tech/ble-reticulum` (MIT), Шаг 6 S1.
 

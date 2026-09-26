@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SIM-1 S2 — multi-node топологии поверх harness'а: relay-доставка через
 //! цепочку, звезда all-to-one, разрыв/восстановление ребра.
 //!

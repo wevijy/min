@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Схема и парсер TOML-конфига Min.
 //!
 //! Путь до файла резолвит caller (CLI — XDG, Android — `Context.getFilesDir()`).

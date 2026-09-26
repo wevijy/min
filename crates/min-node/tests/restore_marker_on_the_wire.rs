@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `RESTORE-MARKER-BROADCASTS-MLS-EPOCH-IN-CLEAR` — прибор к `UNCONFIRMED`,
 //! ПЕРЕВЁРНУТЫЙ после лечения (волна 4, рука N, RESTORE-MARKER-UNLINKABLE).
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! PKT-F11 wire red-line: подпись **штампованного** LXMF-сообщения обязана
 //! проверяться байт-в-байт так же, как в РЕАЛЬНОМ python-LXMF 0.9.8.
 //!

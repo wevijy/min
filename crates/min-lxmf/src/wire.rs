@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Wire-кадр: подпись, сборка, разбор, верификация, transient-id.
 
 use std::borrow::Cow;

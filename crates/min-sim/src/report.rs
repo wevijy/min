@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Отчёты о прогоне симулятора: транспортные метрики, перцентили, e2e-workload.
 
 /// Метрики одного прогона `SimNet` (снимок через [`crate::SimNet::report`]).

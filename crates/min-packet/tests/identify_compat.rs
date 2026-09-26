@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! G7 LINK_IDENTIFY payload cross-test — byte-exact против golden из
 //! РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг 6.5 G7 (gap-G7, interop с
 //! Sideband/Columba после G8).

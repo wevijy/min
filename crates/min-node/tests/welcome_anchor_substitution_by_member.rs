@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 3 and
 //! `MLS-WELCOME-RELAY-UNVERIFIED`: can an ordinary member who carries a
 //! newcomer's Welcome make himself the group owner?

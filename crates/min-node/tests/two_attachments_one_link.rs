@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `RESOURCE-PROOF-DROPS-WHOLE-LINK-CONTEXT` — приёмка: proof одной передачи
 //! закрывает ЕЁ, а не Resource-контекст всего Link'а.
 //!

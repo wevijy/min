@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST` — снятие `UNCONFIRMED` строки.
 //!
 //! Строка утверждала последствие («другой `msg_hash`»), но помечала его

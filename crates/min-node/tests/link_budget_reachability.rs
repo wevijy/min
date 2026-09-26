@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `LINK-BUDGET-PRODUCT` — прибор ДОСТИЖИМОСТИ: сколько из
 //! `MAX_RESPONDER_LINKS` непрошеных сессий противник реально доводит до
 //! `accept` через **боевой** путь узла — реестр, handshake, вытеснение.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """LXMF `fields[0xFD]` ephemeral-TTL golden-vector generator — авторитетный
 ground-truth из РЕАЛЬНОГО установленного python-LXMF 0.9.8 (MSGR-EPHEMERAL E2).
 

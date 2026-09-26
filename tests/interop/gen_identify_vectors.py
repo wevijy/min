@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """G7 LINK_IDENTIFY proof_data golden-vector generator — авторитетный
 ground-truth из РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг 6.5 G7 (gap-G7).
 

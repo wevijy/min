@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
 import androidx.test.ext.junit.runners.AndroidJUnit4

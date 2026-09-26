@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PATH-REQUEST-RELAY-NOT-RATE-LIMITED` — сцена усиления эфира
 //! ретрансляцией `PathRequest`.
 //!

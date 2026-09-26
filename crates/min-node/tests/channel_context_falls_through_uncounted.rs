@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `PKT-F13-channel-unwired` — прибор к утверждению записи.
 //!
 //! Запись говорит: «приёмного арма для `CHANNEL_CONTEXT` в `min-node` нет ⇒

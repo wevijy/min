@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! IFAC Slice 3c — end-to-end через РЕАЛЬНЫЕ loopback-сокеты.
 //!
 //! Прогоняет полный transport-стек (`serve` ↔ `TcpAnnounceClient`):

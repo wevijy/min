@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! C-S1a (wire-revision): external wrapper для Token (anti-downgrade, future-proof).
 //!
 //! Wire-layout (decision

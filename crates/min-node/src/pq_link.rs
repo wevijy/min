@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! PQ-Link handshake compute (S6-A4b) — чистые функции, зеркало
 //! classical [`crate::link_initiator`] / [`crate::handlers::
 //! handle_incoming_link_request`], но session-key = hybrid X25519+ML-KEM-1024.

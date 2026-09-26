@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Stateless anti-amplification cookie для pre-auth PQ Link-handshake
 //! (S6-A, слайс A2).
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `A5-HOLD-NOT-DURABLE-ACROSS-RESTART` — долговечное зеркало придержанных
 //! очередей (миграция 0027).
 //!

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Every `mod X;` must have its file IN THE GIT INDEX, not merely on disk.
 
 Why this exists: `git commit -- <path>` only commits the paths you name, so a

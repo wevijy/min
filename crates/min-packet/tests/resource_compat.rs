@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! RES R1 wire red-line: Rust `min-packet::resource::ResourceAdvertisement`
 //! `pack(segment)` обязан давать байт-в-байт тот же umsgpack-вывод, что
 //! `ResourceAdvertisement.pack` РЕАЛЬНОГО python-rns 1.2.5

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! AutoInterface: IPv6 link-local multicast peer discovery + UDP data plane.
 //!
 //! Wire-compat с reference `RNS/Interfaces/AutoInterface.py`. Шаг 3d MVP покрывает:

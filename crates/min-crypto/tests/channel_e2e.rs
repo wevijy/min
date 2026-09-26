@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! S-CH4: pure-Rust e2e тонкого клина «Каналы» (read-only broadcast).
 //!
 //! Связывает S-CH2 (`Destination::group_input` + `GroupSecret`) и S-CH3

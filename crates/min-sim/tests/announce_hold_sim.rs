@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`: a flood through a shared
 //! neighbour must not cost a new destination its only announce.
 //!

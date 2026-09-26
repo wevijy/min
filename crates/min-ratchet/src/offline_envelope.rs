@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! PQ-BODY-1 P3-B.4: офлайн пост-квантовый конверт (ver=3) для store-and-forward
 //! доставки приватного 1-1 тела, когда получатель офлайн (нет живого secure-Link).
 //!

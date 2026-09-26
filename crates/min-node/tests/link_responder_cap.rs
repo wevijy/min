@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `LINK-COUNT-UNCAPPED`: у числа непрошеных Link-сессий не было потолка.
 //!
 //! `LinkRegistry` — голый `HashMap`, а снимал сессию только watchdog, через

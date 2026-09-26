@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! ROSTER R-S2 — invite-codec для роста (share-string roster'а).
 //!
 //! Binary wire (caller выбирает текстовое представление: hex/base32/base64 — для

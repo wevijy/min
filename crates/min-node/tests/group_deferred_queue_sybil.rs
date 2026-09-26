@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! TASK-126 `GROUP-DEFERRED-QUEUE-STILL-LOSES-THE-CHAIN`: the two forms in
 //! which a flood still costs an honest chain its place in the deferred queue.
 //!

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """CVE-проверка Android-зависимостей по базе OSV.
 
 Читает разрешённый граф из `android/**/gradle.lockfile`, а не список прямых

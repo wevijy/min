@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Страж второй половины различителя pre-auth фрагмента.
 //!
 //! После `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` маркер `PREAUTH_FRAG_MARKER`

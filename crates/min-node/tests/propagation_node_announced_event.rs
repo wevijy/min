@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-ACK-MVP`: an announce carrying a `pn_announce` visiting card must emit
 //! `NodeEvent::PropagationNodeAnnounced` RIGHT NEXT TO the existing
 //! `AnnounceReceived` (not instead of it); a plain announce (no PN tag) must

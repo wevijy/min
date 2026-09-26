@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! WIRE-CRYPTO-2 S2 — AEAD-примитив wire-слоя: XChaCha20-Poly1305.
 //!
 //! Единая точка nonce/suite/AAD-дисциплины (P0-B, advisor-frozen 2026-06-23).

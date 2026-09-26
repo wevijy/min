@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `TCP-ACCEPT-LOOP-OUTLIVES-STOP`: the tasks `serve` spawns must end with
 //! their `ServerHandle`.
 //!

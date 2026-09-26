@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `RNS-C2-S4a` hardening: bz2 red-line на ГРАНИЦАХ и на плохо-сжимаемых
 //! телах.
 //!

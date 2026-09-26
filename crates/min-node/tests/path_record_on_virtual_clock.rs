@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SIM-PATHTABLE-REAL-CLOCK`: отметка `last_seen` в path-таблице обязана
 //! лежать на той же шкале, что и `PathTable::gc`.
 //!

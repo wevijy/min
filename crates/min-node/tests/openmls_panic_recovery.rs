@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SEC-1 P0: openmls 0.8.1 содержит `debug_assert!(false, ...)` в
 //! `private_message_in.rs:136` на failed AEAD-decrypt. Crafted PrivateMessage
 //! с битым AEAD-тегом панику­ет debug-сборку в `process_message`. Без

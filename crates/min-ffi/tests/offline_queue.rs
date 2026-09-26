@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: сообщение, сочинённое при
 //! выключенных транспортах.
 //!

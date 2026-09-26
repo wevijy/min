@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Шаг 6 S2.5: G9 tunnel-table — anti-loop при dual-transport relay.
 //!
 //! Проверяет на границе `MultiTransport::broadcast_except`

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` — красная рука: **самый большой
 //! meta-пакет проекта меряется и сверяется с потолком одного кадра.**
 //!

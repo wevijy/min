@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `RELAY-DOES-NOT-CHECK-MTU`: композиция [`Transport::mtu`] по плечам.
 //!
 //! Метод заведён как шов для решения о дропе на релее (сегодня оно меряет

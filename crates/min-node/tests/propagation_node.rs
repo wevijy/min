@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Шаг 4.5 Phase 2b — propagation NODE ingestion path.
 //!
 //! Тестирует реальный dispatch `handle_incoming_link_data` по `target_kind`

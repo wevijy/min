@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR` — красная рука.
 //!
 //! Запись говорит: «сломана посылка, а не вывод». Обоснование residual'а

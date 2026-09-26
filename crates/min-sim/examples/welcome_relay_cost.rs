@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `WELCOME-RELAY-COST`: базовое плечо цены сужения релеев Welcome.
 //!
 //! # Вопрос

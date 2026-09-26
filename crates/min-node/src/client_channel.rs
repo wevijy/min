@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `LINK-PQ-ALL-LEGS` (`plans/link-pq-upgrade.md` §8, decision of
 //! 2026-09-19 in §14.2): what a client leg does once its Link is
 //! post-quantum, and the fact that it does nothing before that.

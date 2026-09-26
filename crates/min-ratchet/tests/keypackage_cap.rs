@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `KP-MINT-UNBOUNDED` gate: чеканка KeyPackage'ей ограничена сверху, и
 //! ограничение это настоящее — вытесненный KeyPackage перестаёт работать.
 //!

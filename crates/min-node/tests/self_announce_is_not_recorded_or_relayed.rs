@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SELF-ANNOUNCE-RECORDED-AND-RELAYED` — приёмка: визитка о СВОЁМ адресе не
 //! попадает ни в таблицу путей, ни в эфир.
 //!

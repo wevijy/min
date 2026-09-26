@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! base-1 golden: BIP39 12-словные векторы — byte-exact против ВНЕШНИХ
 //! эталонных Trezor/BIP39-spec векторов (128-бит, passphrase-less encoding).
 //! Non-circular: вход (entropy↔phrase) закреплён внешним источником, не нашим

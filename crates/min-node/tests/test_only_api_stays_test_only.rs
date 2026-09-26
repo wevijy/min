@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-META-CAP-DEAD-BUILDERS` + `MIN-CRYPTO-GROUP-API-DEAD`: живой
 //! публичный API, которым продакшн не пользуется, обязан оставаться
 //! тест-инструментом — и это должно проверяться, а не подразумеваться.

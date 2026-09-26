@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! S4b wire red-line: Rust `RawChannelWriter::write_chunk` в петле
 //! `BufferedWriter` обязан эмитить байт-в-байт те же `StreamData
 //! Message` (через S1-golden `.to_bytes()`) и тот же `processed`,

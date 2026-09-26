@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-CONTROL-NO-APPLY-ACK`: a member who decrypts+applies a Welcome or
 //! Commit unicasts `min:group_ack` straight back to whoever delivered it
 //! (decision 2026-09-14, a1) — not the group owner separately, not the

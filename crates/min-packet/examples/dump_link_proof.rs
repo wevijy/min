@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Сгенерировать полный LRPROOF-пакет детерминированно из pinned ключей.
 //!
 //! Симулирует responder-side handshake:

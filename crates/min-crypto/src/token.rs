@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Token: AES-CBC + HMAC-SHA256 envelope.
 //!
 //! Длина derived key определяет режим:

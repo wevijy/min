@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! MSGR-EDITDEL (Batch A / B1) — Edit + Delete сообщений с LWW семантикой.
 //!
 //! Author редактирует/удаляет своё сообщение → meta-msg к получателю → recipient

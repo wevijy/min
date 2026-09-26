@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! WIRE-CRYPTO-2 S1 — crypto-suite tag (SEC-12 crypto-agility, hard cutover).
 //!
 //! Каждый AEAD-конверт wire-слоя (Identity-envelope / Link-session / GROUP-PSK /

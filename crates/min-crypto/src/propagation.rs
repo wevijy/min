@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SEC-3 propagation envelope — **outer-слой (роутинг), без криптографии**.
 //!
 //! Wire-формат (единственный живой — PQ-конверт `ver=3`, PQ-BODY-1 P3):

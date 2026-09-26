@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! LXMF minimal wire-format. Reference: `LXMF/LXMessage.py::pack`/`unpack`.
 //!
 //! Wire bytes:

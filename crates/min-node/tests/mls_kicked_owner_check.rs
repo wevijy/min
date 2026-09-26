@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SEC-1 P1: `min:mls_kicked`-handler в `node.rs` (арм `(4d)`
 //! `handle_incoming_group_meta`) обязан проверить, что
 //! `lxmf.source_hash == owner_dest_hash` группы. До SEC-1 P1 любой verified

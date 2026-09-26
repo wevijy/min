@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `BLE-HANDLE-PEER-MAP-UNCAPPED`: карта `peers` в `BleTransportHandle` росла
 //! на каждый `PeerConnected` без потолка и без вытеснения, а ключом ей служит
 //! **заявленный** соседом identity-hash.

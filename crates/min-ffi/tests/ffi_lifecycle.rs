@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Lifecycle тест Phase 2: start_listen → внешний TCP-client шлёт announce →
 //! recv_event → stop → restart.
 //!

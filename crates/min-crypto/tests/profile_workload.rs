@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `CRYPTO-PROFILE-WORKLOAD-IS-BLIND`: нагрузка, ДОКАЗАННО крипто-связанная.
 //!
 //! Прежний прибор (`cargo test -p min-ratchet`, wall всего прогона) дал

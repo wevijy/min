@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Generic pre-auth fragmenter — транспорт-агностичный codec для
 //! фрагментации PQ Link-handshake (S6-A, слайс A1).
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Виртуальные часы симулятора.
 //!
 //! Опираются на `tokio::time::Instant`. Под `#[tokio::test(start_paused = true)]`

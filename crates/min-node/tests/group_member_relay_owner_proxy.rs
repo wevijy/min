@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Welcome relay through an ordinary member: the newcomer records the real
 //! owner, not the relayer (`owner-sig-welcome-relay`).
 //!

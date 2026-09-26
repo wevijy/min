@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-META-LONG-CUT-VS-OUTBOUND-QUEUE` (TASK-152): does a long group-meta
 //! cut overflow a relay's per-peer TCP queue?
 //!

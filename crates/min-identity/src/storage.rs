@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Сохранение и загрузка `PrivateIdentity` в файл.
 //!
 //! Формат файла — 64 байта `X25519_priv (32) || Ed25519_priv (32)`, идентичен

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `WELCOME-ANCHOR-LEAF0-ASSUMPTION`: замер посылки, а НЕ её починка.
 //!
 //! Since `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` no production check relies on

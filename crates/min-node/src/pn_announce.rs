@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PKT-F10d` **G6**: announce propagation-ноды несёт её собственные поля,
 //! а не профиль пользователя.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PKT-F10b-UPLOAD-REJECT-SILENT`: **отказ в заливке доезжает до клиента.**
 //!
 //! Коды отказа у `/get` появились раньше (`PKT-F10d` G1, `SyncStatus`), но у

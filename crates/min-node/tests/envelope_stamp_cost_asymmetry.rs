@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY` — приборы к строке.
 //!
 //! Строка подана с замером, но у того замера названа **граница**: мерилась

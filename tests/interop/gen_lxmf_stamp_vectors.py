@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """LXMF propagation-stamp golden-vector generator — авторитетный ground-truth
 из РЕАЛЬНОГО установленного python-LXMF 0.9.8 (SEC-2 unblock, user-authorized).
 

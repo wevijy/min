@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Обработчики входящих пакетов и helpers для построения self-announce.
 //!
 //! Извлечено из `min-cli/src/main.rs` при выделении `min-node` (Stage 4).

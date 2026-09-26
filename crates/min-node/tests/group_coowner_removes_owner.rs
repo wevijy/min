@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! TASK-121 `GROUP-COOWNER-REMOVES-OWNER`: a co-owner must not remove the
 //! owner the binding names.
 //!

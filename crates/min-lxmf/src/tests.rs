@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Тесты крейта — вынесены при разбиении `lib.rs` на модули.
 
 use super::*;

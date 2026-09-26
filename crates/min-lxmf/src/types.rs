@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Типы сообщения и его ссылочных полей плюс `LxmfError`.
 
 use thiserror::Error;

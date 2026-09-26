@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SEC-1 F8 hardening: `min:mls_left`-handler в `node.rs` (арм `(4c)`
 //! `handle_incoming_group_meta`) обязан
 //! отбросить hint от узла, который **не** числится текущим членом группы.

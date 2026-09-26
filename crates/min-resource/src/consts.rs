@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Запиненные якоря и state-machine-константы `Resource`.
 //!
 //! Все значения выведены из `python-rns/RNS/Resource.py` (1.2.5)

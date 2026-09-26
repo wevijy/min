@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Design V0: a leaf of an owned group carries no extension at all — the
 //! allowed list is empty. Roles live in the GroupContext registry, so a leaf
 //! has nothing to carry, and a leaf that carries something inflates every

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! PQ-BODY-1 **P2-A**: propagation upload leg switched single-packet →
 //! **Link+Resource**. Доказывает, что крупный (multi-part) SEC-3 envelope
 //! заливается на propagation-ноду через direct-Link + Resource-нарезку, а

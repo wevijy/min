@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! BLE-фрагментация codec cross-test — byte-exact против golden из
 //! РЕАЛЬНОГО исходника `torlando-tech/ble-reticulum` (MIT). Шаг 6 S1.
 //!

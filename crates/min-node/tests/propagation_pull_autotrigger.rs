@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`: клиент подтягивает свою почту с
 //! propagation-ноды САМ, без единой явной команды `SyncPropagation`.
 //!

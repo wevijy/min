@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Wire-формат Reticulum-пакетов и HDLC-кадрирование для TCP-транспорта.
 //!
 //! Шаг 1b покрывает только тип пакета `ANNOUNCE` без ratchet и без поддержки

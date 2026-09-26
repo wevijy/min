@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Pure-logic helpers для `transport-mode = on` relay-логики.
 //!
 //! Reference: `RNS/Transport.py::transport_outgoing` (~строки 1100-1200).

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `RESTORE-MARKER-BROADCASTS-MLS-EPOCH-IN-CLEAR` (P2).
 //!
 //! Красная рука ДО фикса: `restore_marker` в restore-LR был детерминированной

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `Iface` — статический enum-диспетчер над конкретными транспортами.
 //!
 //! Шаг 6 (S0): подготовка multi-iface. `trait Transport` объявлен

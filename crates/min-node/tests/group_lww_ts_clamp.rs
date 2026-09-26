@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `ROLE-LWW-TS-ATTACKER-CHOSEN`: токен порядка LWW у `min:member_block` —
 //! это `timestamp` **самого отправителя**, и до правки
 //! верхней границы у него не было ни одной (`finite_or_zero` в `min-lxmf`

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Cross-test path-request wire-format Rust min-packet ↔ reference python-rns 1.2.5.
 
 Принимает на stdin вывод `cargo run -p min-packet --example dump_path_request`.

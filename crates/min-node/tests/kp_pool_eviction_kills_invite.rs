@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: чужой поток `min:kp_req` не имеет
 //! права убивать уже висящее приглашение.
 //!

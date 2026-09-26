@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! PKCS#7 padding для AES-CBC (16-байтовый блок).
 
 const BLOCK: usize = 16;

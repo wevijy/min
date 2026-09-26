@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F12 wire-codec golden: byte-exact round-trip
 //! `min:mls_welcome` поверх **РЕАЛЬНОГО MLS Welcome** через
 //! `Session::add_member()`. Mirror commit_lxmf_golden / welcome_relay_golden

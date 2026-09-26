@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `TRANSPORT-BATTERY-AWARE` — proves the two real relay-gate call sites
 //! (`node::node_loop`'s main receive arm and
 //! `node::recv_announce::on_held_announce_release`) actually consult

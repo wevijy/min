@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! IDEXPORT #3-S2 — integration: export → parse → apply на нативном
 //! таргете. Доказывает **AND-gate** (открывает только пара «пароль +
 //! мнемоника»; ни один фактор в одиночку не открывает), инвариант

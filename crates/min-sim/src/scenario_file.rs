@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! S4: TOML-описание сценария → [`Scenario`]. Схема версионируется
 //! (`schema_version = 1`), незнакомые поля — ошибка (`deny_unknown_fields`).
 //!

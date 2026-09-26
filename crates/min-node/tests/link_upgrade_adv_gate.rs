@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! U19 of `LINK-PQ-UPGRADE` (`plans/link-pq-upgrade.md` §3.2 item 3, §12) on
 //! real Resource advertisements: the sans-io gate of
 //! `min_ratchet::link_upgrade` against what `min-resource` actually builds.

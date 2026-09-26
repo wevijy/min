@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `BLE-OUTBOUND-QUEUE-SHARED-PEER-CONTROLLED-MTU`: очередь «ядро → радио» одна
 //! на всех пиров, а сколько мест в ней займёт ОДИН пакет, задаёт объявленный
 //! соседом GATT-MTU.

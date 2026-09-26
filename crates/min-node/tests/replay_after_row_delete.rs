@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `DELIV-REPLAY-AFTER-ROW-DELETE`: доставленное сообщение НЕ приходит заново
 //! после того, как строка `inbox` удалена.
 //!

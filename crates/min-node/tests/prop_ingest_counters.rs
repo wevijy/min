@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-SYNC-INSTRUMENT`, шаг 1: счётчики приёма конверта на ноде.
 //!
 //! У `ingest_propagation_envelope` три прод-входа: Resource по Link'у

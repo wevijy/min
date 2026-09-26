@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-SYNC-INSTRUMENT`: structural gates of the layer-3 scenes
 //! (`plans/prop-peer-sync.md` §3.3, §3.4, §6.0).
 //!

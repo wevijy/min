@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! S4a wire red-line: Rust `bzip2` (libbz2 через `bzip2-sys`)
 //! `compress_chunk` обязан давать байт-в-байт тот же выход, что
 //! `bz2.compress` РЕАЛЬНОГО python-rns runtime (`RNS/Buffer.py:243`);

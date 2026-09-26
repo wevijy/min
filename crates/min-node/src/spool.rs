@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! FT-net4 bug-2/7: sealed inbound spool — codec + seal-to-self.
 //!
 //! Когда DEK залочен (app в фоне), входящее LXMF уже расшифровано в RAM

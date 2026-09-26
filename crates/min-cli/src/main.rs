@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `min` — CLI для Min (privacy-first mesh-мессенджер).
 //!
 //! Subcommands:

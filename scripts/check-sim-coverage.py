@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Сверяет нулевые клетки `docs/sim-coverage-matrix.md` с живым замером.
 
 Зачем этот файл существует. Таблица покрытия была снята 2026-08-02, три недели

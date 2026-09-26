@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET` — приёмка ведра ответов на
 //! `PathRequest`.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Supervisor: связывает [`DiscoveryHandle`] с [`PeerTable`], шлёт реверс-announce'ы.
 //!
 //! Запускает одну координирующую async task:

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Генератор byte-exact bz2 golden-векторов для RNS Buffer (Шаг S4a).
 
 Источник истины — РЕАЛЬНЫЙ python-rns runtime: тот самый вызов, что

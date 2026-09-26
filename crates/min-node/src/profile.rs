@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! MSGR-PROFILE wire-codec: сериализация self-профиля (display-name + status
 //! + PQ-BODY-1 B.3 офлайн ML-KEM пре-ключ) в announce `app_data`.
 //!

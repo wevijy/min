@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Disk-backed snapshot для `PathTable` (G16 из gap-analysis).
 //!
 //! При старте: загрузить весь снепшот в in-RAM `PathTable`.

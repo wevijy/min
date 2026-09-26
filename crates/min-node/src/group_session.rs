@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F4: per-узел registry MLS-групп + pending-invite state-machine.
 //!
 //! В отличие от [`crate::ratchet_session::RatchetRegistry`] (1:1 PQXDH/MLS

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-SYNC-DRIVER` (`plans/prop-peer-sync.md` steps 7–10): side A of
 //! the sync between propagation nodes — the rules, without a transport.
 //!

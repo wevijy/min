@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # e2e AutoInterface (Шаг 3d) на одной машине через network namespaces.
 #
 # Создаёт две `ip netns` (ns_a/ns_b), соединённые veth-парой. У каждой стороны

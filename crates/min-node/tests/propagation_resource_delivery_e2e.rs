@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! PQ-BODY-1 **P2-A.2**: propagation **delivery** leg switched single-packet →
 //! **Link+Resource** с **delete-on-proof**. Доказывает полный round-trip:
 //! propagation-нода C, имея хранимый opaque-конверт для офлайн-получателя B,

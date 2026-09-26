@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Inbox — входящие сообщения, прошедшие decrypt + LXMF parse.
 
 use min_identity::ADDRESS_LEN;

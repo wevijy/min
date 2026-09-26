@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S2 integration: PQXDH hybrid secret → ExternalPsk → MLS group key schedule.
 //!
 //! Сценарий «настоящий PQ-выигрыш в hybrid»: Alice и Bob проводят PQXDH

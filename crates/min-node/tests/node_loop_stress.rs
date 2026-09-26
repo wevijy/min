@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! DEBT-4 — concurrency stress harness для `node_loop`.
 //!
 //! Precondition перед Шагом 4.5 Phase 2 (расширение loop'а

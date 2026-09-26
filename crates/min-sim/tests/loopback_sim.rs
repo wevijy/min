@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SIM-1 S1 — детерминированный 2-node loopback через `SimNet`.
 //!
 //! Повторяет сценарий "Стенда-А"/`path_request_answer_2node.rs` (A и B

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `min-ffi` — UniFFI bindings для `min-node`.
 //!
 //! Phase 1: identity API (sync).

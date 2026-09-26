@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! TASK-127 `GROUP-REFUSAL-OUTSIDE-THE-GATE-EATS-THE-EPOCH`: a commit refused
 //! by something other than the authorization gate must leave the session where
 //! it found it.

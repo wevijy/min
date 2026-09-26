@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Password-based KDF — Argon2id с параметрами OWASP mobile-минимума.
 //!
 //! Единственное объявление параметров и единственная реализация деривации.

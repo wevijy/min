@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PREKEY-ROTATION` S1: приёмка ротации офлайн-пре-ключей.
 //!
 //! The criterion follows the 2026-08-06 decisions listed in the module doc of

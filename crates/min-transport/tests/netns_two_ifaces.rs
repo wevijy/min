@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: a node on two interfaces, measured on a
 //! live kernel rather than argued from the socket API.
 //!

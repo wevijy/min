@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `RELAY-HOP-GATES-OBSERVED-THREE-WAYS` — приёмка единственности способа.
 //!
 //! Гейт `hops >= MAX_HOPS` стоит в `relay.rs` шесть раз

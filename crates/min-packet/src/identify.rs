@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! G7 LINK_IDENTIFY payload-codec (RNS Шаг 6.5).
 //!
 //! Reference: `python-rns/RNS/Link.py:459-475` — `Link.identify(identity)`:

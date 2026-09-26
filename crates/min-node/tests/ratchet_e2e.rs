@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S4c2 load-bearing gate: **secure session (PQXDH→MLS) через два
 //! ПОЛНЫХ `node_loop` поверх РЕАЛЬНЫХ loopback-TCP сокетов.**
 //!

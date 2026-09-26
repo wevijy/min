@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! ROSTER R-S3 — FFI surface integration: create / accept / list / members /
 //! delete на нативном таргете (Kotlin-сторона = отдельная фаза).
 

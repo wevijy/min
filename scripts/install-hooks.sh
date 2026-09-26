@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Point git at the versioned hooks in .githooks/.
 # One command, and it survives clones because the hooks live in the repo.
 set -euo pipefail

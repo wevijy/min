@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
 /** Роль текущего юзера в MLS-группе. UI-soft policy (MLS сам ролей не знает). */

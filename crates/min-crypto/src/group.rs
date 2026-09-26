@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP/канал симметричный секрет (PSK) — AEAD-ключ для GROUP-destination.
 //!
 //! WIRE-CRYPTO-2 S5 (2026-06-23): payload канала/группы шифруется

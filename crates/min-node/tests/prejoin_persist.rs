@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `F4-PREJOIN-STATE-NOT-PERSISTED`: pre-join состояние узла обязано пережить
 //! рестарт процесса.
 //!

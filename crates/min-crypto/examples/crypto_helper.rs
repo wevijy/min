@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! CLI-помощник для interop-тестов Шага 2b.
 //!
 //! Subcommands:

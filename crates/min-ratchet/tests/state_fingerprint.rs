@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S1-persist-startup-wiring S1: `Session::state_fingerprint` —
 //! drift-detection между двумя пирами для restore-LR.
 //!

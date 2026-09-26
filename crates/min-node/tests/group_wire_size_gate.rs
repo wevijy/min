@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-WIRE-NO-SIZE-GATE`: групповой трафик **на реальной длине**.
 //!
 //! Все остальные групповые тесты шлют «hello mesh» — короткий текст, который

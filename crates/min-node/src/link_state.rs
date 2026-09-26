@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Link session state machine: keepalive + STALE + teardown + GC.
 //!
 //! Pure logic — без сокетов, без I/O, без tokio. Caller вызывает `apply_inbound`

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! S6-A4c capstone, flipped by `LINK-PQ-UPGRADE` (§10, Q2): **two full
 //! `node_loop`s, and the pre-auth PQ `LinkRequest` goes unanswered.**
 //!

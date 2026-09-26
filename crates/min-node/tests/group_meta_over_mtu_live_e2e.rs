@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` — **приёмка лечения** на живой
 //! сцене: групповая мета больше не уходит одним кадром за MTU, а режется на
 //! фрагменты `min:group_meta_frag`, и это снято числом, а не выведено из

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` — приёмка наблюдаемости четырёх
 //! молчавших гейтов.
 //!

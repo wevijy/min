@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F6 S2 load-bearing gate: **add-to-existing-group через 3
 //! ПОЛНЫХ `node_loop` поверх loopback-TCP**, с MIN-доказательством
 //! commit fan-out HIT-only.

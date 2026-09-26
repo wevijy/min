@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! События, эмитируемые `node_loop` наверх caller'у (CLI или FFI), плюс команды
 //! в обратную сторону (`NodeCommand`).
 //!

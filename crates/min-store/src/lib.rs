@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `min-store` — disk persistence для Outbox, Inbox, PROOF reverse-index и
 //! `known_destinations` cache (Шаг 3f).
 //!

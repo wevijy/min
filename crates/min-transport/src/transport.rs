@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Абстракция транспорта для `min-node::node_loop`.
 //!
 //! Объединяет [`tcp_server::ServerHandle`] и [`auto_iface::AutoInterfaceHandle`]

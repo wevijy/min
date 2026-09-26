@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Шаг 6 S2 load-bearing gate: **два ПОЛНЫХ `node_loop` обмениваются
 //! реальным Reticulum-трафиком поверх BLE-транспорта.**
 //!

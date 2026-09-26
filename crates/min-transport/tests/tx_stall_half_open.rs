@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `F12-TX-STALL-UNBOUNDED-AWAIT` gate: broadcast не имеет права вставать
 //! навсегда из-за одного пира, который перестал читать.
 //!

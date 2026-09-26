@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Min Android dev-loop helper (Phase 4e).
 #
 #   ./scripts/min-android-devloop.sh build            — debug APK

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F10 S3 gate: **admin-block через 2 ПОЛНЫХ `node_loop` поверх
 //! loopback-TCP**, end-to-end доказательство block→reject→unblock→add flow.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Handlers for the `Proof` and `PathRequest` packets of `node_loop`'s `transport.recv()` arm.
 //!
 //! Moved out of `node.rs` (`NODE-LOOP-IS-THE-ONLY-HUB`, phase 2). The dispatch

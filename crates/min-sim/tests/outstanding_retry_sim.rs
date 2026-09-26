@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `OUTSTANDING-RETRY-TICK-NEVER-EXECUTED`: the group fan-out retry arm of
 //! `node_loop` (`tick_outstanding` → re-send) driven end to end, per consumer.
 //!

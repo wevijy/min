@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! BIP39 мнемоника ↔ entropy и детерминированная деривация identity-
 //! seed'ов (модель A: identity выводится из seed, а не генерируется случайно).
 //!

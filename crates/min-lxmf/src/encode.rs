@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Кодирование payload'а: аргументы, стадирование мета-ключей, запись.
 
 #[allow(unused_imports)]

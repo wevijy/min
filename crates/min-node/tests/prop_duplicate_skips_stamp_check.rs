@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-ENVELOPE-SINGLE-PACKET-SKIPS-REPLAY-GATE`: повтор конверта не платит
 //! за PoW-проверку.
 //!

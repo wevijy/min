@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES` — ЗАМЕР ПОСЫЛКИ (лечения здесь нет).
 //!
 //! Вопрос один: достижим ли на боевом пути релея случай, когда

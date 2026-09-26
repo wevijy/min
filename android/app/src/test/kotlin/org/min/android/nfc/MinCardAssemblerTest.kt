@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package org.min.android.nfc
 
 import org.junit.Assert.assertArrayEquals

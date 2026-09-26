@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! PKT-F9b: **сцена офлайн-плеча propagation** — и её контрфакты.
 //!
 //! Что было до неё: `harness.rs` ставил всем узлам `my_propagation_dest = None`,

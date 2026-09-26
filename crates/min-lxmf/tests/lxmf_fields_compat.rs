@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! MSGR-EPHEMERAL E2 wire red-line: Rust `min-lxmf` `fields[0xFD]=
 //! {"min:ttl_s":u32}` кодек обязан совпадать байт-в-байт с РЕАЛЬНЫМ
 //! python-LXMF 0.9.8 (`RNS.vendor.umsgpack`, `LXMessage.py:2`).

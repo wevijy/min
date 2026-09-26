@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Channel/Buffer wire-codec (RNS-Шаг C2, slice S1): framing `Envelope` +
 //! `StreamDataMessage`. Reliable-delivery state-machine (rings/window/retry)
 //! — slice S2, отдельный crate, НЕ здесь.

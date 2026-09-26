@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Разбор payload'а и извлечение Min-расширений из `fields[0xFD]`.
 
 use std::io::Cursor;

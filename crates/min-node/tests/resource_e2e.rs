@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! RES-R4a load-bearing gate: **2-node Resource transfer поверх
 //! РЕАЛЬНЫХ loopback-TCP сокетов** (зеркало `ifac_e2e` shape,
 //! advisor-предписанный гейт). Прогоняет полный стек:

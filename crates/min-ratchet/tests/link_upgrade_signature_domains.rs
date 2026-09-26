@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! U15 of `LINK-PQ-UPGRADE` (`plans/link-pq-upgrade.md` §3.3, §12): the
 //! signature domains of the long-term identity key, pinned.
 //!

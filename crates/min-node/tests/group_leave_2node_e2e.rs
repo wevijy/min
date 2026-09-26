@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F8 S2 gate: **leave-group через 2 ПОЛНЫХ `node_loop` поверх
 //! loopback-TCP**, с MIN-доказательством `min:mls_left` UI hint'а.
 //!

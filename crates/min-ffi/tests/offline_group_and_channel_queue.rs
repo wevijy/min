@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`, лечение: пост, сочинённый при
 //! выключенных транспортах, переживает отказ и уезжает, когда сеть вернулась.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `RES-OUTGOING-NOT-SERIALIZED` измерение (не постоянный регресс-тест):
 //! прямая цена head-of-line blocking на `ResourceLinkContext`, если один
 //! Link когда-либо несёт ОБА — большую tracked-передачу (тело/вложение) и

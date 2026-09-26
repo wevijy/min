@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-ROLE-IS-A-FUNCTION-OF-STATE` (TASK-139, stage C3): a role is what
 //! `F` reads off the group's MLS state, and it changes only by a commit that
 //! installs a new role registry. Every member, old or new, reads the same

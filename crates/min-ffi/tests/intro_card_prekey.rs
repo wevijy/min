@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PREKEY-ROTATION` S2: the intro card's part B carries this identity's
 //! persisted offline prekey slot — the same sidecar the node loads at boot —
 //! and not the key derived from the identity seed.

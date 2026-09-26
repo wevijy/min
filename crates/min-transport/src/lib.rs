@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! TCP-транспорт с HDLC-кадрированием поверх tokio.
 //!
 //! - `tcp_client` — наш узел подключается к удалённому серверу (rnsd или другой Min-инстанс).

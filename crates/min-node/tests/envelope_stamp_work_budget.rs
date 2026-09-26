@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY` — красно-зелёная пара к
 //! лечению, а не к находке.
 //!

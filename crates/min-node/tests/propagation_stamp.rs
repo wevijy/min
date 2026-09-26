@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PKT-F10b`: оплата входа в propagation-очередь, проверенная на РЕАЛЬНОМ
 //! пути приёма — `handle_incoming_link_data` по Link'у с `target_kind =
 //! Propagation`.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` T7 (design R6): inside an owned
 //! group every leaf's credential content must equal its own signature key.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-SYNC-DRIVER` (`plans/prop-peer-sync.md` steps 7–10): the node
 //! half of side A. The rules and the round state are [`crate::peer_sync`];
 //! here are the things that need a clock, a store and a transport.

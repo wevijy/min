@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Interop тест Data-пакета: Rust строит DataPacket с зашифрованным envelope,
 Python через RNS.Identity.decrypt извлекает plaintext.
 """

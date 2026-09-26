@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-ADMIN-REMOVE-NO-CRED-MAP`, вторая половина: отказ удаления обязан
 //! доходить до UI, а не оседать в `warn!` на устройстве.
 //!

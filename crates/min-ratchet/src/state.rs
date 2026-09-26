@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S1-persistence-shim · кодек snapshot'а MLS-state.
 //!
 //! Сериализует/десериализует `openmls_memory_storage::MemoryStorage::values`

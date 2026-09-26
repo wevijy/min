@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F6 S4 wire-codec golden: byte-exact round-trip
 //! `min:mls_welcome_relay` поверх **РЕАЛЬНОГО MLS Welcome** через
 //! `Session::add_member`. Synthetic-bytes golden живёт в

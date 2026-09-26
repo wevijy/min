@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PREKEY-NO-USER-SURFACE` + `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`:
 //! **что видно СНАРУЖИ, пока письмо ждёт адресата, и ПОЧЕМУ оно ждёт.**
 //!

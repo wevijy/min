@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! NonceCache — in-memory защита от replay-атак на decrypt-путь.
 //!
 //! Реализует C-S3 (SEC-8). Ключ — 32-байт

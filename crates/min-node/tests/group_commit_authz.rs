@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! HUNT-C2: authz-гейт на входящие MLS-commit'ы (`apply_commit_for_group`).
 //!
 //! MLS сам ролей не несёт (RFC 9750) — `process_message` подтверждает лишь

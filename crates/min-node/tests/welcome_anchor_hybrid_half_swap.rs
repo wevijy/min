@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! R1: hybrid half-swap of the owner identity carried next to a relayed
 //! Welcome.
 //!

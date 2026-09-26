@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! LRRTT (Link Round-Trip-Time measurement) payload-codec (RNS-Шаг S3a).
 //!
 //! Reference: `python-rns/RNS/Link.py:440-442` — после установления Link

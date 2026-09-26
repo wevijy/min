@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F6 S5: 5-node scale-validation gate.
 //!
 //! **Scope (advisor-санкц., narrow):** доказать что F6 fan-out

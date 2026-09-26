@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Криптографическая identity и destination-адресация Reticulum-протокола.
 //!
 //! Реализация по `python-rns` (markqvist) как референс. Beechat-кода не используется.

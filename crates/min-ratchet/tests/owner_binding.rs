@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`, stage M1: the owner binding lives
 //! in the GroupContext (`0xFF4D`), every KeyPackage advertises the binding and
 //! role-certificate extension types, and a joiner reads owner and signer from

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Сгенерировать LINK_REQUEST-пакет детерминированно из pinned ключей, вывести
 //! в stdout как KEY=VALUE. Используется `tests/interop/verify_link_request.py`
 //! для byte-roundtrip сравнения с reference RNS 1.2.5.

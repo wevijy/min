@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Propagation queue — store-and-forward для оффлайн-получателей (Шаг 4.5 MVP).
 //!
 //! MVP-scope: client→single-node delivery + client-pull. Node-to-node peering

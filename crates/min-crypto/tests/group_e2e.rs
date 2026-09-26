@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! S-GRP1: pure-Rust e2e «дешёвого пути» групп — МНОГОАВТОРСКОЕ
 //! сообщение на статическом PSK (без forward secrecy). FS для реальных
 //! групп поставлена отдельно — MLS в `min-ratchet`, и этот путь в

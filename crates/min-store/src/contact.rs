@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Contact-delete S1-Store: атомарный hard-wipe всех per-peer-1:1
 //! записей по `peer_hash` (`ADDRESS_LEN` = 24B dest_hash).
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `MLS-WELCOME-RELAY-UNVERIFIED`: свидетель, а не лечение.
 //!
 //! Строка помечена `🔒 design` — «нужен дизайн, а не правка», и правка здесь

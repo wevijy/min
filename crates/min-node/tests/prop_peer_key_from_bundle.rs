@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-KEY-FROM-BUNDLE` (F7, decision 2026-09-19): a node proves a
 //! propagation node's key by pulling part A of its PQ bundle **from its
 //! propagation address**, bound against the address named in its config.

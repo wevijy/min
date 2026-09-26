@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S4-group-wire S1 golden + canary: запинить, что групповой MLS-путь
 //! (`min:mls_*` + app-msg) едет на wire под WIRE-CRYPTO-2 suite
 //! (XChaCha20-Poly1305, suite-tag `0x02`) и что downgrade/tamper режется

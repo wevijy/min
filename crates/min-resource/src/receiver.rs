@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Receiver state-machine Resource (sans-io). Транскрипт
 //! `python-rns/RNS/Resource.py` приёмной стороны:
 //! `accept` (`:166-243`) → `hashmap_update` (`:492-503`) →

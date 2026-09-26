@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SIM-LINK-LIFECYCLE-SCENE` + `PKT-F6b`: жизненный цикл Link'а на проводе.
 //!
 //! Чего не хватало. Замер `SIM-COVERAGE-MATRIX` (2026-08-02, разбор —

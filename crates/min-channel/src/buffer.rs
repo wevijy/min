@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! RNS `Buffer` — bz2 chunk-примитивы (RNS-Шаг S4a).
 //!
 //! Reference: `python-rns/RNS/Buffer.py`:

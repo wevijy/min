@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `RATCHET-TX-CANCEL-PANICS-ON-STOP`: awaiting the node loop's
 //! `spawn_blocking` work.
 //!

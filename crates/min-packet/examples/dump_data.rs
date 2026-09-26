@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Сгенерировать DataPacket к заданному recipient'у, вывести в stdout как KEY=VALUE.
 //!
 //! Запуск:

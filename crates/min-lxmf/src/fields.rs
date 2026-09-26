@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Парсеры отдельных значений `min:`-ключей.
 
 use std::io::Cursor;

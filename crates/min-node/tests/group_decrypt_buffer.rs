@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F6 S3 integration: app-msg-before-commit ordering.
 //!
 //! Сценарий (retry-очередь decrypt'а): на mesh-релее

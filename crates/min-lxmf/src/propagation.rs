@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Батч propagation-очереди.
 
 #[cfg(test)]

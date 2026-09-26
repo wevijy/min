@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Запуск reference Python rnsd с изолированной конфигурацией для interop smoke-test
 # Шага 1c. Слушает на 127.0.0.1:4242 как TCPServerInterface, без transport-mode
 # (мы не релей) и без dynamic_mtu (workaround Issue #92 совместимости MTU).

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # IFAC Slice 4 — операционная interop-верификация против ЖИВОГО python-rnsd.
 #
 # НЕ повтор wire-red-line (он закрыт Slice 1: 5 golden byte-exact vs python-rns).

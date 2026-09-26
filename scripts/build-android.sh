@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Build min-ffi cdylib for Android targets via cargo-ndk.
 #
 # Usage:

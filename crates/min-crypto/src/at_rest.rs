@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SEC-1 at-rest envelope: запечатать произвольный секрет под 32-байтовый
 //! device-DEK. AES-256-CBC + HMAC-SHA256 (encrypt-then-MAC) через
 //! [`crate::token::Token`] (RNS-Token-семантика) — DRY, без новой крипто и

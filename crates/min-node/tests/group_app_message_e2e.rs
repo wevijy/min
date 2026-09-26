@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F5 load-bearing gate: **application-сообщение группы
 //! end-to-end через два ПОЛНЫХ `node_loop` поверх РЕАЛЬНЫХ loopback-TCP
 //! сокетов.**

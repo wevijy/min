@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Харнес S2: спавн N реальных `node_loop` поверх [`SimNet`] + исполнение
 //! [`Workload`] + сбор [`RunReport`].
 //!

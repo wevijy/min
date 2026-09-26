@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S4c1: mock-byte-exchange полного PQXDH→MLS handshake'а.
 //!
 //! Проверяет protocol изолированно — без транспорта, без min-node:

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F10 S4 gate: **QR-invite acceptance end-to-end через 2 ПОЛНЫХ
 //! `node_loop` поверх loopback-TCP**, доказывает что scanner получает
 //! Welcome через token-based invite-flow.

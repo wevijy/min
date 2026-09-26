@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! In-memory path table: `destination_hash → PublicIdentity` плюс meta.
 //!
 //! Заполняется из принятых `AnnouncePacket` — после `verify()` мы сохраняем

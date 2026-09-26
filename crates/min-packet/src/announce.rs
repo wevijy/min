@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Announce-пакет Reticulum.
 //!
 //! ANNOUNCE-A5 (слим-announce): периодическая визитка несёт только то, что

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Golden-векторы RNS `RawChannelWriter` (Шаг S4b).
 
 Источник истины — РЕАЛЬНЫЙ python-rns `RNS.Buffer.RawChannelWriter`:

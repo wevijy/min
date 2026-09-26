@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Сообщения Channel'а. Reference: `Channel.py::MessageBase` (`MSGTYPE`
 //! class-var + `pack()` + `unpack(raw)`).
 //!

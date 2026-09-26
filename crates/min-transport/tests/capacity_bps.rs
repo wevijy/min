@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `ANNOUNCE-CAP-BANDWIDTH`: полоса интерфейса как ответ транспорта.
 //!
 //! Бюджет лимитера announce'ов — процент от полосы, и до появления

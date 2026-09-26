@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! IFAC — Interface Authentication Codes (Reticulum Шаг 4).
 //!
 //! Чистый byte-exact порт reference-реализации python-rns 1.2.5:

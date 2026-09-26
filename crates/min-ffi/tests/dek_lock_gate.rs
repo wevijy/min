@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT` — после `lock_dek()` открытие
 //! `messages.db` обязано ОТКАЗАТЬ, а не уйти в passthrough.
 //!

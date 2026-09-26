@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Каждое поле `MetricsSnapshot` обязано быть названо хотя бы одним `assert`'ом.
 
 Зачем. Счётчик проходит три стадии — объявлен, инкрементируется, попадает в

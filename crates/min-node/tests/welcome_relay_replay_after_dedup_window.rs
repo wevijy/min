@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `MLS-WELCOME-RELAY-UNVERIFIED` — последняя непокрытая рука.
 //!
 //! `welcome_anchor_substitution_by_member.rs` закрыл дизайн-вопрос замером:

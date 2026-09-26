@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-ENVELOPE-SINGLE-PACKET-SKIPS-REPLAY-GATE` — прибор к остатку строки.
 //!
 //! Несущую половину записи («дедуп стоит ПОСЛЕ проверки штампа, поэтому на

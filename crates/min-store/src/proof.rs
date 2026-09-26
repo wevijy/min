@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! PROOF outgoing index — reverse-lookup `packet_hash → outbox_id` для matching
 //! входящих PROOF-пакетов (RNS `packet_type = 0x03`) с нашими исходящими сообщениями.
 //!

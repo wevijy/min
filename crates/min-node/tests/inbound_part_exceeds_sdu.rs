@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `INBOUND-MTU-UNENFORCED` — красно-зелёная пара по остатку строки.
 //!
 //! Что запись уже установила замером 2026-08-31 (разрыв 148.4×) и что здесь

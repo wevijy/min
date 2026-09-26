@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-META-JUNK-INBOX`: групповая мета не должна оседать пустой
 //! строкой в 1-1 inbox'е.
 //!

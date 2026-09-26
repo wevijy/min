@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Buffer bz2 EDGE golden-vector generator — RNS-C2-S4a hardening.
 
 Дополняет `tests/interop/buffer_vectors.json`, который покрывает только

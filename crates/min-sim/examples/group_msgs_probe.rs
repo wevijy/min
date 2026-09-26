@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Measurement probe: `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO` and
 //! `GROUP-BURST-OVERFLOWS-RADIO-QUEUE` on `scenarios/group_air_cost.toml`.
 //!

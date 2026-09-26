@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! ПРИЁМКА лечения `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`: preauth-фрагмент
 //! переживает свой собственный IFAC-сегмент.
 //!

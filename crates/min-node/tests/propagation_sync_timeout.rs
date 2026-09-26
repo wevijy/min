@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-NODE-KEY-TOFU` (`LINK-PQ-ALL-LEGS`): **клиент не забирает почту у
 //! узла, чей адрес не выводится из его ML-DSA-ключа** — и говорит об этом
 //! вслух, а не висит.

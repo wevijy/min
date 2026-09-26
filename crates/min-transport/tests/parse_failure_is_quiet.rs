@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PARSE-FAILURE-WARNS-PER-PACKET` — гашение кадра говорит один раз, а не N.
 //!
 //! Замер, которым строка заведена: 2000 негодных кадров на боевом

@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `SPOOL-FLOOD-GUARD-COUNTS-ROWS-NOT-BYTES` — прибор к `UNCONFIRMED` записи
 //! и красно-зелёная пара к её лечению.
 //!

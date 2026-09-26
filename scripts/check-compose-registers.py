@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Every dex method must stay clear of ART's per-method register ceiling.
 
 Why this exists: `FT-QR-STARTCHAT-CRASH` (closed 2026-06-29) was a

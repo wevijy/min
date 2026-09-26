@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Reference-client тест: full Reticulum клиент через RNS API подключается к rnsd,
 делает announce, шлёт encrypted packet к recipient'у. Сравнить с поведением `min send`.
 """

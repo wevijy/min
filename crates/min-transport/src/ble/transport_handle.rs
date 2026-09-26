@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `BleTransportHandle` — channel-driven `Transport` для BLE (Шаг 6 S2).
 //!
 //! BLE-радио живёт на Kotlin-стороне (S3 FFI / `MockBleTransport`) —

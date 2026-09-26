@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Resource wire-codec (RNS-Шаг RES). Reference: `python-rns/RNS/Resource.py`.
 //!
 //! `Resource` передаёт произвольный объём данных поверх Link: нарезка на

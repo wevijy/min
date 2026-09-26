@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F9 S3 gate: **kicked-side notif через 2 ПОЛНЫХ `node_loop` поверх
 //! loopback-TCP**, end-to-end доказательство min:mls_kicked wire + receiver
 //! tombstone-leave + GroupKicked event.

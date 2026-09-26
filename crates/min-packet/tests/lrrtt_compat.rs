@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! LRRTT payload cross-test — byte-exact против golden из РЕАЛЬНОГО
 //! python-rns 1.2.5. RNS-Шаг S3a.
 //!

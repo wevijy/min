@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-OFFER-WIRE` (`plans/prop-peer-sync.md` steps 5–6): the `/offer`
 //! codec — side A asks "which of these do you want", side B answers with a
 //! bitmask.

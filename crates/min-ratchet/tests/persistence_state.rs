@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S1-persistence-shim · S1: snapshot serialize/restore поверх openmls
 //! MemoryStorage. Format: magic `b"mls-snap-v1\0"` + label + sign_pub_key +
 //! map. Rollback-protection (version counter) живёт на min-store слое в S2.

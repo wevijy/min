@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-SYNC-ABSENT`, слой 2: что узел помнит про соседнюю
 //! propagation-ноду и когда перестаёт к ней ходить.
 //!

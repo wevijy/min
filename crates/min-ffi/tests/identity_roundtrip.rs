@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Integration-тесты identity surface FFI на нативном таргете.
 //! Kotlin-сторона тестируется отдельно (Phase 4).
 

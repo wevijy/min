@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! IDEXPORT трек **#1** — recovery-password. Запечатывает 32-байтовый
 //! device-DEK под паролём, чтобы пользователь мог **выйти из аккаунта**
 //! (Keystore-обёртка DEK стирается) и **войти обратно по паролю**.

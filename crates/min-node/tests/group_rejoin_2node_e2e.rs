@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F9 S2 gate: **rejoin через 2 ПОЛНЫХ `node_loop` поверх
 //! loopback-TCP**, с end-to-end доказательством group_id preservation +
 //! sticky `previous_membership=true` после leave→rejoin цикла.

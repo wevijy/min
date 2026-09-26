@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SIM-1 S1b: инжектируемый источник времени узла.
 //!
 //! Узел не должен звать `std::time::Instant::now()` / `SystemTime::now()`

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Outbound **direct-Link initiator** (R4a-pre). Порт проверенного
 //! flow `min-cli::link_initiator` в min-node как переиспользуемые
 //! чистые функции. Симметрия responder'а = `handlers.rs::

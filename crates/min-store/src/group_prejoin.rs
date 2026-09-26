@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `F4-PREJOIN-STATE-NOT-PERSISTED`: снимок pre-join состояния `GroupRegistry`
 //! (sealed под Tier-2 DEK + отдельный HKDF-домен) с monotonic version.
 //!

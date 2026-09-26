@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """GROUP-destination crypto golden-vector generator — авторитетный
 ground-truth из РЕАЛЬНОГО установленного python-rns (1.2.5+). Шаг 7
 (Каналы/Группы) тонкий клин S-CH1 — wire-crit cross-test fixture.

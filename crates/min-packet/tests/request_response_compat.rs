@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! G8 REQUEST/RESPONSE payload cross-test — byte-exact против golden из
 //! РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг 6.5 G8 (gap-G8; закрывает
 //! PROP-WIRE-COMPAT — interop с Sideband/Columba propagation-нодами).

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! RES R1b wire red-line: Resource hash-algo
 //! (`min_resource::hash`) обязан давать байт-в-байт те же значения,
 //! что РЕАЛЬНЫЙ python-rns `RNS.Identity` поверх

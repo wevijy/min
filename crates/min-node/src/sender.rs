@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Pure-logic билдер исходящего LXMF DataPacket'а.
 //!
 //! Извлечён из `min-cli::send` (там логика осталась — CLI работает one-shot

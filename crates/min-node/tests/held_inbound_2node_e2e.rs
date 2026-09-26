@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `A5-OPPORTUNISTIC-HOLD-LIMITS`: **придержанное входящее дожидается визитки
 //! отправителя.**
 //!

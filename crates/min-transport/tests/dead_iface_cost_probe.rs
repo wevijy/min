@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `F12-stale-socket-cleanup` — measurement before code: what does a dead
 //! interface cost `MultiTransport::broadcast`?
 //!

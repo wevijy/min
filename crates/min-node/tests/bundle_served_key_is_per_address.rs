@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-KEY-FROM-BUNDLE` tail, closed by `PROP-PEER-SYNC-DRIVER`: the
 //! dedup of "this bundle was already served on this Link" is keyed by the
 //! **address** as well as by the Link and the part.

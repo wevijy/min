@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `min-node` — application-layer ядро Min.
 //!
 //! Содержит pure-logic модули (rate-limiter, relay, link state machine, config)

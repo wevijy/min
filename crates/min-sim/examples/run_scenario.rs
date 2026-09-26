@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! S4 scenario-runner: TOML-сценарий → прогон в виртуальном времени →
 //! `summary.json` + `trace.ndjson` (контракт `min_sim::trace`).
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SIM-FIND-4: дубликат LinkRequest (flood в петлевой топологии) НЕ должен
 //! ре-ключить responder-сессию. Ожидание: идемпотентность — повторный LR с тем
 //! же link_id ре-шлёт байт-идентичный LP, derived_key не меняется, initiator

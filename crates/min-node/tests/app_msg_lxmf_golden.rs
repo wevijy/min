@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F5 golden round-trip: реальный MLS ciphertext из
 //! `min_ratchet::Session::encrypt()` едет туда-обратно через
 //! `min_lxmf::build_mls_app_msg` / `parse` byte-в-byte.

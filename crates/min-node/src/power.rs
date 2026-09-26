@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `TRANSPORT-BATTERY-AWARE`: gentle-relay power gate.
 //!
 //! Pure-logic, sans-io (mirrors `relay.rs`): no sockets, no tokio, no FFI.

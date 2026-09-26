@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Сгенерировать announce-пакет детерминированно по seed'ам, вывести в stdout как KEY=VALUE.
 //!
 //! Запуск:

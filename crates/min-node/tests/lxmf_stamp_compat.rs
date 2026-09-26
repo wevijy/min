@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! LXMF propagation-stamp cross-test — byte-exact против golden из РЕАЛЬНОГО
 //! python-LXMF 0.9.8 (SEC-2). Источник: `tests/interop/lxmf_stamp_vectors.json`
 //! (committed; `gen_lxmf_stamp_vectors.py`, algo verbatim LXStamper.py:49-96,

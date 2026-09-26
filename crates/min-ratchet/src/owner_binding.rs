@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`: the group owner, bound inside the
 //! MLS GroupContext.
 //!

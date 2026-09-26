@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Sweep the debris that a test run leaves in the system temp directory.
 
 Why this exists, measured rather than assumed: one `scripts/gate.sh rust` on

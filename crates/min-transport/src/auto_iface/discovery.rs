@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Discovery socket: IPv6 multicast peer detection через peering hash.
 //!
 //! `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: every adopted interface is served at

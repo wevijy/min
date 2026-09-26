@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Сверка announce-bytes из Rust min-packet с reference python-rns.
 
 Принимает на stdin вывод `cargo run -p min-packet --example dump_announce` (KEY=VALUE).

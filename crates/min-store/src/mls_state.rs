@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S1-persist S2: MLS-state snapshot persistence (sealed под Tier-2 DEK +
 //! отдельный HKDF domain) с monotonic version counter.
 //!

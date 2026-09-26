@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-BURST-OVERFLOWS-RADIO-QUEUE`: the add-burst fan-out
 //! (`node.rs::dispatch_group_meta_fields`) must not send its packet to every
 //! recipient of one burst in the same virtual instant.

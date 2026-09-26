@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S4c2: `RatchetRegistry` — оркестрация PQXDH→MLS handshake'ов и
 //! app-message encrypt/decrypt поверх direct-Link (sans-io).
 //!

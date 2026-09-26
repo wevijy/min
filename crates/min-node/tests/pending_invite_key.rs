@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PENDING-INVITE-KEYED-BY-PEER-ONLY`: два приглашения одному адресу в разные
 //! группы обязаны сосуществовать.
 //!

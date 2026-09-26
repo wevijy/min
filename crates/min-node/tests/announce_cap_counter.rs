@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `ANNOUNCE-CAP-HIT-NOT-COUNTED`: полосовой кап собственных визиток стал
 //! виден в метриках.
 //!

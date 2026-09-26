@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `FFI-OPEN-STORE-CREATES-ON-READ` — `store_path` не звал
 //! `validate_identity_name` (в отличие от `identity_file_path`/`seed_file_path`),
 //! поэтому читающий FFI-вызов с сепаратором в имени заводил каталог и полную

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! TASK-125 `GROUP-DEFERRED-QUEUE-EVICTED-BY-REFUSED-COMMITS`: a refused
 //! commit must not cost an honest one its place in the deferred queue.
 //!

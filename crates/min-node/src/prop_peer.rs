@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-SYNC-ABSENT`, слой 2: состояние соседней propagation-ноды.
 //!
 //! Слой 1 ([`crate::config::PropagationConfig::peers`]) даёт сырой список

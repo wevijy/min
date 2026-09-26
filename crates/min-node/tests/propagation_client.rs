@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Шаг 4.5 Phase 3 Slice 2 + **PQ-BODY-1 P1b fail-closed граница**.
 //!
 //! ДО P1b: client-side NoPath для 1-1 → propagation fallback (X25519-envelope

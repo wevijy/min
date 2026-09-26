@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! LXMF propagation-stamp PoW-валидатор (SEC-2 анти-спам).
 //!
 //! Чистый byte-exact порт reference python-LXMF 0.9.8:

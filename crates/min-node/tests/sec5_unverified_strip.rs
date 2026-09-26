@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SEC-5: при `verified=false` plaintext-поля LxmfOutcome (content/title/
 //! reply_quote/image/files) НЕ пробрасываются наверх caller'у. Сохраняется
 //! только metadata (source_hash/timestamp/verified=false) — caller видит

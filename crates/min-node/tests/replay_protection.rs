@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! C-S3d (SEC-8): hook replay-rejection в `handle_incoming_link_data`.
 //!
 //! Captured-replay = byte-identical DataPacket посылается дважды. Первый

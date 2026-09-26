@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Крипто-примитивы Min. WIRE-CRYPTO-2 cutover: wire-конверты (identity /
 //! propagation / …) — XChaCha20-Poly1305 AEAD ([`aead`]) под suite-tag ([`suite`]);
 //! HKDF-SHA256 для derived keys. RNS-совместимость на wire НЕ держится (hard

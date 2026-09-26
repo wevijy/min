@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S2: PQXDH hybrid handshake (X25519 + ML-KEM-1024).
 //!
 //! Производит общий 32-байтный секрет, который инжектится в MLS как ExternalPsk

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Единый event-loop `node_loop<T: Transport>` для всех транспортов.
 //!
 //! Заменяет дублированные `run_server` (TCP) и `run_auto` (AutoInterface multicast)

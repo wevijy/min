@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `min-resource` — передача произвольного объёма данных поверх Link
 //! (RNS `Resource`: chunked transfer, hashmap, advertisement, proof,
 //! сегментация). Reference: `python-rns/RNS/Resource.py` (1.2.5).

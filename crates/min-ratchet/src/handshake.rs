@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S4c1: state-machine PQXDH→MLS handshake между двумя пирами (1:1).
 //!
 //! Внутри-крейтный sans-io слой: принимает байты, отдаёт байты + готовый

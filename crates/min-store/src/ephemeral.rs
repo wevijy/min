@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! MSGR-EPHEMERAL — sweep «исчезающих» сообщений (slice E1a).
 //!
 //! `expires_at_ms` (schema v5, миграция 0005) — абсолютный unix-ms;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Data-пакет Reticulum к SINGLE destination.
 //!
 //! Wire-format (HEADER_1, BROADCAST, SINGLE, DATA, без ratchet):

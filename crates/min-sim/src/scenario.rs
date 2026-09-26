@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `Scenario` — RORO-дескриптор одного прогона симулятора.
 
 use std::collections::HashMap;

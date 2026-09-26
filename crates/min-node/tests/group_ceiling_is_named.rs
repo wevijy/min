@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-SIZE-CEILING-IS-SILENT` шаг 1: группа, переросшая поле-носитель,
 //! обязана сказать об этом отправителю.
 //!

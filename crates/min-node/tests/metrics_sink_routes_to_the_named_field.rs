@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A hand-written routing table must land on the field it names.
 //!
 //! `EventSink::note_link_pq_n` maps every `LinkPqCounter` arm onto an atomic

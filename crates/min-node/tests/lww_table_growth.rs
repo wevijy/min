@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: LWW-таблицы группы не растут
 //! без границы.
 //!

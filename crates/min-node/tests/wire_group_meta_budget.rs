@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-WIRE-RESOURCE-CUT` — вторая половина базы: Welcome и Commit.
 //!
 //! `welcome_and_commit_headroom_is_measured` меряет размер MLS-АРТЕФАКТА

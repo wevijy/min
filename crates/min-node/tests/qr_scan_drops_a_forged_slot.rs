@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-FABRICATED-IN-OWNERS-NAME`, вторая половина (S-a) — рука Q7.
 //!
 //! ## Что ломается без лечения

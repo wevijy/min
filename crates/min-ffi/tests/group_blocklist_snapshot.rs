@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: a group's admin blocklist across a node
 //! restart, seen from the FFI surface the Android app uses.
 //!

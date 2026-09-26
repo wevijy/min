@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! G8 REQUEST/RESPONSE payload-codec (RNS Шаг 6.5).
 //!
 //! Reference:

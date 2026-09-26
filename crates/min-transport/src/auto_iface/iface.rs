@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Поиск собственного link-local адреса + ifindex для заданного `ifname`.
 //!
 //! Под капотом — crate `if-addrs` (cross-platform обёртка над `getifaddrs(3)` на POSIX

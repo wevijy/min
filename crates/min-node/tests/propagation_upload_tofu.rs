@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-NODE-KEY-TOFU`, the upload half: **the client does not upload an
 //! envelope to a storage node whose address does not derive from its ML-DSA
 //! key** — and names the reason instead of trying.

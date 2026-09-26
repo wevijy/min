@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — тот же прибор, теперь приёмка.
 //!
 //! Прибор строился как ЗАМЕР: узел БЕЗ IFAC-сегмента получает кадр соседа

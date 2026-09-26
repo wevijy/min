@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Кросс-чек: identity-файл от `min identity-create` читается reference RNS,
 hash совпадает с тем, что показал `min identity-show`.
 

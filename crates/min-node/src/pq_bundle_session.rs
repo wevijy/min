@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! ANNOUNCE-A3b: подтяжка PQ-бандла пира по установленному Link'у.
 //!
 //! A3a дал кодек и самопроверку бандла (`min_ratchet::pq_bundle`), но ни одного

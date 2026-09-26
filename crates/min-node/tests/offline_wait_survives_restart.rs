@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `OFFLINE-WAIT-NOT-DURABLE`: **«письмо ждёт адресата» переживает рестарт.**
 //!
 //! Соседняя сцена `offline_wait_user_surface` доказала, что состояние вообще

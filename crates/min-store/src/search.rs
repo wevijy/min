@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! MSGR-SEARCH — локальный полнотекстовый поиск по расшифрованным телам
 //! сообщений (decode-on-query над Tier-2 sealed inbox/outbox).
 //!

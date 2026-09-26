@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `KP-RESP-CREDENTIAL-NOT-BOUND-TO-SENDER`: `min:kp_resp` вклеивает в группу
 //! лист **только своего отправителя**.
 //!

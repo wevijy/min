@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `FFI-SEC13-NAME-LEAKS-TO-LOG` — SEC-13 убирает человекочитаемое имя
 //! identity из имён файлов; лог не имеет права возвращать его обратно.
 //!

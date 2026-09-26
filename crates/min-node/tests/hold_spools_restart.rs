@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: **придержанное переживает рестарт
 //! узла — обе очереди.**
 //!

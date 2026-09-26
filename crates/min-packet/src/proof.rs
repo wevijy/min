@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! PROOF-пакет (packet_type = 3) — receipt о доставке для ранее отправленного
 //! DATA-пакета. Шаг 3f, Task #41a.
 //!

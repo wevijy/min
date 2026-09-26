@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F12 plan-line 139 gate: «member-relay при offline-owner».
 //!
 //! Scope: после полной установки группы owner уходит offline; non-owner

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! HKDF-SHA256, эквивалентный `RNS/Cryptography/HKDF.py` по семантике.
 //!
 //! - `salt = None | empty` → 32 байта нулей.

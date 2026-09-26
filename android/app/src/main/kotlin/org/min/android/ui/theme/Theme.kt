@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme

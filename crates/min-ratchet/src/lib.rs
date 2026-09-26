@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Forward-secrecy ratchet (A-track, slice A-S1).
 //!
 //! Тонкий sans-io фасад над [`openmls`] 0.8: 1:1 (MLS-of-2) и групповые

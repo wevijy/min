@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F3 golden round-trip: реальный MLS KeyPackage из
 //! `min_ratchet::Identity::keypackage()` едет туда-обратно через
 //! `min_lxmf::build_kp_response` / `parse` byte-в-byte.

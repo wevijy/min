@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SIM-OPPORTUNISTIC-SCENE`: страж красной линии «нет тихого отката 1-1 в
 //! открытый текст».
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Root build script — версии плагинов пинятся здесь, применяются в модулях.
 // Отклонения от blueprint-таблицы (задокументированы внутри, как и NDK r29):
 //   AGP 8.7.2 (не 8.5.0)  — официальная поддержка compileSdk 35 без suppress-флага.

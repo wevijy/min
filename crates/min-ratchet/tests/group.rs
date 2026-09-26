@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S3: групповая ratchet-сессия N>2 + remove с проверкой forward-secrecy.
 //!
 //! Цели:

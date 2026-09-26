@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SimNet` — граф узлов симулятора + доставка пакетов по [`crate::LinkModel`].
 
 use std::collections::HashMap;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Adaptive retry policy для Outbox.
 //!
 //! Pure-функция: на вход — счётчик неуспешных попыток, на выход — Duration до

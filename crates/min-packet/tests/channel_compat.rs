@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Channel/Buffer codec cross-test — byte-exact против golden из РЕАЛЬНОГО
 //! python-rns 1.2.5. RNS-Шаг C2 slice S1.
 //!

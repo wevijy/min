@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-PQ-CHANNEL` (`plans/prop-peer-sync.md` §6.0 F6): the one
 //! boundary the sync uses to reach another propagation node.
 //!

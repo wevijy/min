@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! ROSTER R-S1 — owner-managed roster primitive (под MSGR-CHANNEL/GROUP collapse).
 //!
 //! Хранит roster'ы (owned + joined) и их членов. Policy решает кто может

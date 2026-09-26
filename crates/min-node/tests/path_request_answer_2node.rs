@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! FT-1 — 2-node loopback integ-test для PathRequest-answer + ResolveContact.
 //!
 //! ## Что проверяем

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES` — приёмка разведения причин.
 //!
 //! Ветка «не ретранслируем» на пути релея отвечала сразу на два вопроса:

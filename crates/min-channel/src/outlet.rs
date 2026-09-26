@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Транспортный seam Channel'а. Reference: `Channel.py::ChannelOutletBase`
 //! (помечен upstream'ом *"DEPRECATED: created for testing; eventually
 //! Channel will use Link directly"* — т.е. логика Channel намеренно

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Outbox — исходящие сообщения с tracking'ом доставки.
 //!
 //! Состояния:

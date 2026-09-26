@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFACE-AUTO-CARRY-2b`: сцена настоящей смены `ifindex` под работающим узлом.
 //!
 //! Сцена живёт в собственном network namespace: `unshare -Urn` даёт root

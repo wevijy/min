@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `WELCOME-DEDUP-GC-NEVER-CALLED`: дедуп-окно Welcome'ов росло на всё время
 //! жизни процесса.
 //!

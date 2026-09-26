@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! BLE-фрагментация — clean-room порт `ble-reticulum` `BLEFragmentation`
 //! (MIT) на Rust. Шаг 6 S1.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Обработка `NodeCommand` — команд, приходящих в узел снаружи.
 //!
 //! Moved out of `node.rs`. Visibility is widened only for `on_command`, called

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F6: pre-parse group_id из commit bytes БЕЗ provider state.
 //! Receiver-side router использует это чтобы направить incoming
 //! `min:mls_commit` в правильную `Session` среди нескольких групп.

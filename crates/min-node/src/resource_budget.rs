@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `LINK-BUDGET-PRODUCT`: глобальный потолок объявленных байт входящих
 //! Resource'ов **поверх** per-Link `MAX_INCOMING_BYTES`.
 //!

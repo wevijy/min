@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Хеш-примитивы Resource (транскрипт `python-rns/RNS/Resource.py`).
 //!
 //! Все — `full_hash`/`truncated_hash` (`min_identity`, R0) поверх

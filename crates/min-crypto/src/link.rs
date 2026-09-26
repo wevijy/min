@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Link layer session key derivation.
 //!
 //! Reference: `RNS/Link.py::handshake` (строки 353-368).

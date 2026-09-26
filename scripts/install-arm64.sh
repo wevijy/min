@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Repack the debug APK to arm64-v8a only, then install on a USB device.
 #
 # Why: the build pipeline (gradle syncNativeLibs -> build-android.sh all) packs

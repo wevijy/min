@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Path-request: PLAIN-data пакет (без шифрования) для запроса пути до destination.
 //!
 //! Wire-format (HEADER_1, BROADCAST, PLAIN, DATA, без context_flag):

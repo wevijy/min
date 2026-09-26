@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SimInterface` — реализация `min_transport::Transport` поверх [`crate::SimNet`].
 
 use std::io;

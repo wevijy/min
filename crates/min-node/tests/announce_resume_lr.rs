@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SIM-FIND-9: announce вернувшегося peer'а немедленно ре-шлёт in-flight LR
 //! (вместо ожидания `RATCHET_LINK_TTL`-fallback'а ≈ 9.3s). Harness — mirror
 //! `node_loop_stress.rs` (`MemoryTransport` + `spawn_node`), но broadcast'ы

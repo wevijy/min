@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` — СТРАЖ закрытой дыры.
 //!
 //! **Чем файл был.** Замером №2: прибор №1

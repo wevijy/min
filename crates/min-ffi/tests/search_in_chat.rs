@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Единица 13 (поиск внутри чата): проверяем ровно провязку FFI-слоя —
 //! что `peer_hash_hex` доходит до Store и что путь read-only, как у
 //! `history`/`search_messages` (узел не запущен ни в одном тесте).

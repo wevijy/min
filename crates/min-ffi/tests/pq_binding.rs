@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `ONBOARD-PQ-BOUND-NOT-IN-UI`: `is_pq_bound()` жил только внутри Rust —
 //! UI не мог показать, подтянут ли PQ-ключ пира.
 //!

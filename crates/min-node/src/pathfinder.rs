@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Path-request resolver: отправить path-request, дождаться path-response (announce
 //! от relay), вернуть `PublicIdentity` адресата.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F6 S1 golden round-trip: реальный MLS Commit из
 //! `min_ratchet::Session::add_member()` едет туда-обратно через
 //! `min_lxmf::build_mls_commit` / `parse` byte-в-byte.

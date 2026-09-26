@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Шаг 6 S6a relay-механизм + **SIM-FIND-1 multi-hop secure 1-1**: релей
 //! (BLE+Wi-Fi dual-transport) форвардит announce/path кросс-iface (взаимное
 //! path-обучение A↔C через B), И **после SIM-FIND-1** форвардит также

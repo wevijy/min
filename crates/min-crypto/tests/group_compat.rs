@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-destination crypto cross-test — byte-exact против golden из
 //! РЕАЛЬНОГО python-rns 1.2.5. Шаг 7 (Каналы/Группы) тонкий клин S-CH1.
 //!

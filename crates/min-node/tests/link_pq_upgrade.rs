@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `LINK-PQ-UPGRADE` commit 2: the node arms of `plans/link-pq-upgrade.md`
 //! §12. Every arm's outcome and control were written down before the code, in
 //! the notes of task 115; the numbering here is that table's.

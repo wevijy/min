@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: пост в канал, в roster-группу
 //! и в MLS-группу, сочинённый при выключенных транспортах.
 //!

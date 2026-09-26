@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! msgpack-примитивы: пропуск значения, толерантное чтение f64/bin/str.
 
 use std::io::Cursor;

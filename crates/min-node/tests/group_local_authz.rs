@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-REMOVE-NO-LOCAL-AUTHZ`: сторона, которая **начинает** действие,
 //! спрашивает права у той же матрицы [`can`], что и получатели.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Хук сборки UniFFI.
 //!
 //! В proc-macro режиме (без `.udl`) `uniffi_build::generate_scaffolding` НЕ

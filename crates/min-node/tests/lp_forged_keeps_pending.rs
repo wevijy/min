@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `LP-FORGED-DROPS-PENDING-HANDSHAKE`: подделанный `LinkProof` НЕ снимает
 //! pending-запись инициатора.
 //!

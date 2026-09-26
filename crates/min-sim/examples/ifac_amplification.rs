@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — ЗАМЕР №3 (коэффициент
 //! размножения по мешу). **Лечения здесь нет и быть не должно.**
 //!

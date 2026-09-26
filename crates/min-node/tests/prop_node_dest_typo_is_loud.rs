@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-NODE-DEST-HEX-TYPO-SILENT`: опечатка в `propagation.node_dest_hex`
 //! обязана быть слышна.
 //!

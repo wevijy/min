@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S1 S5 — 2-node loopback integ-test для receive-side обработки
 //! restore-LR с чужим `restore_marker`'ом.
 //!

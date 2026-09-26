@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `SIM-LONG-BODY-SCENE`: длинное 1-1 тело едет secure-Resource'ом по эфиру.
 //!
 //! Чего не хватало. `PKT-F12-mtu-policy` перевёл тело сверх

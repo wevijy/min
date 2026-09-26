@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! A-S1: in-process round-trip двух участников + (заглушка) persistence-
 //! reload через in-memory provider.
 //!

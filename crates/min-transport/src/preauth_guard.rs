@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! DoS-guard слой над [`PreauthReassembler`] (S6-A, слайс A2).
 //!
 //! Pre-Link PQ-handshake собирается ДО аутентификации ⇒ reassembly-буферы

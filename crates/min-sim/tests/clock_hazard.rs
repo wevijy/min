@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! SIM-2 P0.5 — риск «paused-часы ↔ `spawn_blocking`»: **закрыт по механизму**.
 //!
 //! Симулятор гоняет настоящий `node_loop`, а тот уносит SQLite и часть крипты

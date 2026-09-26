@@ -1,4 +1,5 @@
 #![allow(clippy::print_stdout)]
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-SIZE-CEILING-IS-SILENT`: how many members a group holds before its
 //! Welcome outgrows the field that carries it.
 //!

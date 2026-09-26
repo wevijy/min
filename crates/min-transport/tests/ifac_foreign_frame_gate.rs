@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — приёмка гейта, не замер.
 //!
 //! Гейт стоит в `try_parse_packet` и гасит кадр, у которого стоит

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `QUEUE-2`: BLE отвечал на [`Transport::dropped_frames`] дефолтным нулём.
 //!
 //! Цена этого была не абстрактной. Продакшн-конфиг Android —

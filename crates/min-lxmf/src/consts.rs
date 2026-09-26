@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Константы протокола: field-id, все `min:`-ключи расширений и капы длин.
 
 use min_identity::ADDRESS_LEN;

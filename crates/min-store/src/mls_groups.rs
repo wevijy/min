@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F0.5: per-group MLS-state persistence.
 //!
 //! API параллельный [`crate::mls_state`] (1↔1 per-identity), но ключ — `group_id`,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-META-RESOURCE-FANOUT-UNMEASURED`: сколько кадров стоит групповая
 //! мета Resource'ом против нарезки — на сцене из ШЕСТИ, а не на одном грузе.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `GROUP-DELEGATED-CERT-DANGLES-AFTER-CO-OWNER-KICK`: group roles as a
 //! GroupContext extension (`plans/group-role-certs-v2.md`, format v2).
 //!

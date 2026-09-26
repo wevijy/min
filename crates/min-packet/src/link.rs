@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Link layer packets: `LINK_REQUEST` (initiator → responder) и `LINK_PROOF` /
 //! `LRPROOF` (responder → initiator). Подробный wire-format и crypto-derivation
 //! — см. `docs/rns-diff/link.md`.

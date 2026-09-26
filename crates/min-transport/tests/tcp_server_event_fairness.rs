@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `TCP-SERVER-SHARED-EVENT-CHANNEL` — замер, которого у строки не было.
 //!
 //! Все подключённые пиры кладут события в ОДИН канал на

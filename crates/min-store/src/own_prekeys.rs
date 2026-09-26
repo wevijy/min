@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PREKEY-ROTATION` S2: this node's own offline prekey slots at rest.
 //!
 //! The slots (`min_ratchet::OfflinePrekeyStore::to_bytes`) are opaque to the

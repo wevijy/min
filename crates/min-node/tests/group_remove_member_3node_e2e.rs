@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F8 S1 load-bearing gate: **remove-from-existing-group через 3
 //! ПОЛНЫХ `node_loop` поверх loopback-TCP**, с MIN-доказательством
 //! Commit fan-out (Remove) HIT-only.

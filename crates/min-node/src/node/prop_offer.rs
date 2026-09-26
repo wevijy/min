@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-OFFER-WIRE` (`plans/prop-peer-sync.md` steps 5–6): the node half of
 //! `/offer` — the parts that need a store, a clock and a transport. The
 //! format and the gate's decision are [`crate::prop_offer`].

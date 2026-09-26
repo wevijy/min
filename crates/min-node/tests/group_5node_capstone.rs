@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F12 capstone gate (plan-line 138 verbatim; advisor-checkpoint
 //! окончательно: 6-node setup был эмпирически flaky на loopback-TCP — race
 //! в early discovery phase. 5-node scope мирится с plan-text 138 строкой

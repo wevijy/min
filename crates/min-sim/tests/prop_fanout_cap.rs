@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-DELIVERY-FANOUT-UNCAPPED`: сколько Link'ов доставки propagation-нода
 //! держит В ПОЛЁТЕ ОДНОВРЕМЕННО, когда адресат возвращается к очереди из N
 //! конвертов.

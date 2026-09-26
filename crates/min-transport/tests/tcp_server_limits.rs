@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT` — обе половины строки.
 //!
 //! Замер, которым строка заведена: 3000 попыток → 3000 установлено, **0

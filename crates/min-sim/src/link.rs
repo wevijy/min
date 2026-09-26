@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Модель одного канала (ребра) сети симулятора.
 
 use serde::Serialize;

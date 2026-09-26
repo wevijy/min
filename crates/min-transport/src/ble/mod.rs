@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! BLE-транспорт (Шаг 6) — clean-room порт `torlando-tech/ble-reticulum`
 //! (MIT) на Rust. Структурный шаблон = `auto_iface/`.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Не-круговая сверка накладных из `min_packet::mtu` с настоящими конвертами
 //! `min-crypto` (`PKT-F12`).
 //!

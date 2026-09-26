@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `MultiTransport` — fan-out обёртка над `Vec<Iface>`.
 //!
 //! Шаг 6 (S0). `node_loop<T: Transport>` остаётся generic: тесты

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! NET-RENDEZVOUS item 3: fail-closed `id`-проверка узла на пути, которым
 //! реально пользуется Android (`NodeApi::start_combined`), а не только на
 //! пути `min-cli` (`crates/min-node/tests/rendezvous_id_verification.rs`).

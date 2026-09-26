@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Sender (initiator) state-machine Resource (sans-io). Транскрипт
 //! `python-rns/RNS/Resource.py` отправляющей стороны:
 //! `__init__`-initiator (`:384-478`: prep+encrypt+hashmap) →

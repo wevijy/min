@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Persistent TCP-клиент с HDLC framing'ом для обмена Reticulum announce-пакетами.
 
 use std::collections::VecDeque;

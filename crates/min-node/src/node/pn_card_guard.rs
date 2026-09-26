@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-SYNC-INSTRUMENT`, шаг 1: страж PN-визитки.
 //!
 //! Решение F8(а) (decided 2026-09-19): визитка propagation-ноды для клиентов
