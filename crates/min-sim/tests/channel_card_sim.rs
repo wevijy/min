@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::channel_card::{card_hash, channel_destination, sign_card, CardDraft, ChannelKind};
+use min_node::channel_card::{
+    card_hash, channel_destination, sign_card, CardDraft, ChannelKind, CONTENT_KEY_LEN,
+};
 use min_node::config::Config;
 use min_node::{node_loop, Clock, NodeCommand, NodeContext, NodeEvent};
 use min_sim::{LinkModel, LossModel, MtuPolicy, Scenario, Topology, Workload};
@@ -125,6 +127,9 @@ async fn host_and_hear(a: &mut Node, b: &mut Node) -> ([u8; ADDRESS_LEN], Vec<u8
             issued_at: 1_790_000_000,
             name: "Новости района",
             description: "Объявления и встречи",
+            content_key: Some([7; CONTENT_KEY_LEN]),
+            publishers_version: 1,
+            publishers: &[],
             owner: None,
         },
     )

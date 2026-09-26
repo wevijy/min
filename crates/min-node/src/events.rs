@@ -606,6 +606,40 @@ pub enum NodeEvent {
     ChannelHosted { destination_hash: [u8; ADDRESS_LEN] },
     /// `CHANNEL-S1`: [`NodeCommand::HostChannel`] refused the card.
     ChannelHostRefused { reason: String },
+    /// `CHANNEL-S2`: [`NodeCommand::PublishChannelPost`] stored the post on
+    /// the host; `post` is its envelope, the bytes every reader pulls.
+    ChannelPostPublished {
+        destination_hash: [u8; ADDRESS_LEN],
+        publisher: [u8; ADDRESS_LEN],
+        seq: u64,
+        post: Vec<u8>,
+    },
+    /// `CHANNEL-S2`: [`NodeCommand::PublishChannelPost`] refused.
+    ChannelPostRefused {
+        destination_hash: [u8; ADDRESS_LEN],
+        reason: String,
+    },
+    /// `CHANNEL-S2`: the answer to [`NodeCommand::PullChannelPosts`]. `posts`
+    /// verified against the reader's card; `rejected` names why the rest did
+    /// not; `more` means the host holds posts past this bundle.
+    ChannelPostsPulled {
+        destination_hash: [u8; ADDRESS_LEN],
+        posts: Vec<PulledPost>,
+        rejected: Vec<String>,
+        more: bool,
+    },
+    /// `CHANNEL-S2`: a pull ended without a bundle.
+    ChannelPullFailed {
+        destination_hash: [u8; ADDRESS_LEN],
+        reason: String,
+    },
+}
+
+/// `CHANNEL-S2`: a pulled post that verified, with the envelope it came in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledPost {
+    pub post: crate::channel_post::ChannelPost,
+    pub envelope: Vec<u8>,
 }
 
 /// `PKT-F10d` **G1**: состояние клиентского синка с propagation-нодой.
@@ -1212,6 +1246,22 @@ pub enum NodeCommand {
     FetchChannelCard {
         destination_hash: [u8; ADDRESS_LEN],
         card_hash: [u8; 32],
+    },
+    /// `CHANNEL-S2` (TASK-157): add a post signed by `publisher` to a channel
+    /// hosted here. It is sent to nobody: readers pull it. Answered by
+    /// [`NodeEvent::ChannelPostPublished`] or [`NodeEvent::ChannelPostRefused`].
+    PublishChannelPost {
+        destination_hash: [u8; ADDRESS_LEN],
+        publisher: std::sync::Arc<min_identity::PrivateIdentity>,
+        body: Vec<u8>,
+    },
+    /// `CHANNEL-S2`: pull the posts of the channel of `card` (bytes of a
+    /// verified card) past `cursor`. Answered by
+    /// [`NodeEvent::ChannelPostsPulled`] or [`NodeEvent::ChannelPullFailed`].
+    PullChannelPosts {
+        destination_hash: [u8; ADDRESS_LEN],
+        card: Vec<u8>,
+        cursor: crate::channel_post::Cursor,
     },
 }
 

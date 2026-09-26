@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Channel post, pull cursor and post bundle (`plans/channel-discovery.md`
+//! §2.3–2.4, slice S2, TASK-157).
+//!
+//! A post is encrypted **once** under the channel content key `K_ch` and
+//! signed by its publisher; every reader gets the same bytes. Readers pull
+//! posts after a cursor, the owner pushes nothing. The signature, not the
+//! sender, names the author, and a reader accepts it only from the channel
+//! key or a publisher its card lists.
+//!
+//! # Post format (integers big-endian)
+//!
+//! ```text
+//! "MCP1"         magic, 4
+//! channel        min.channel address, ADDRESS_LEN
+//! publisher      identity hash of the publisher, ADDRESS_LEN
+//! seq            u64, the publisher's counter in this channel, from 1
+//! created_at     u64, unix seconds
+//! body           u32 length + `aead::seal` wire under K_ch, suite 0x02,
+//!                AAD context = every byte above
+//! signature      Ed25519 ‖ ML-DSA-65 of the publisher over
+//!                LABEL_POST ‖ SHA-256(every byte above)
+//! ```
+//!
+//! # Cursor (request data of [`POSTS_PATH`])
+//!
+//! `u8 count`, then `count × (publisher hash, u64 last seq seen)`.
+//!
+//! # Bundle (the Resource answering it)
+//!
+//! `"MCB1"`, `u8 more`, `u16 count`, then `count × (u32 length, post)`.
+
+use min_crypto::aead;
+use min_crypto::suite::CryptoSuite;
+use min_identity::{PrivateIdentity, ADDRESS_LEN, ED25519_SIG_LEN, ML_DSA_65_SIG_LEN};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::channel_card::{verify_hybrid, ChannelCard, MAX_PUBLISHERS};
+
+/// Magic of post format v1.
+const POST_MAGIC: &[u8; 4] = b"MCP1";
+/// Magic of bundle format v1.
+const BUNDLE_MAGIC: &[u8; 4] = b"MCB1";
+
+const LABEL_LEN: usize = 32;
+const SIGNED_LEN: usize = LABEL_LEN + 32;
+/// Domain of the publisher's signature over a post (format 18 of the
+/// identity key, `plans/link-pq-upgrade.md` §3.3).
+pub const LABEL_POST: &[u8; LABEL_LEN] = b"min-channel-post-v1/publish-sign";
+
+const HYBRID_SIG_LEN: usize = ED25519_SIG_LEN + ML_DSA_65_SIG_LEN;
+const HEADER_LEN: usize = POST_MAGIC.len() + 2 * ADDRESS_LEN + 8 + 8;
+
+/// Plaintext ceiling of one post.
+pub const MAX_POST_BODY_BYTES: usize = 32 * 1024;
+/// Ceiling of one bundle; the rest waits for the next pull.
+pub const MAX_BUNDLE_BYTES: usize = 256 * 1024;
+/// Entries a cursor holds at most: the channel key and every publisher.
+pub const MAX_CURSOR_ENTRIES: usize = MAX_PUBLISHERS + 1;
+/// Request path of the posts after a cursor.
+pub const POSTS_PATH: &[u8] = b"/posts";
+
+/// Why a post was not built or not accepted.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PostError {
+    #[error("post body is {0} bytes, the ceiling is {MAX_POST_BODY_BYTES}")]
+    BodyTooLong(usize),
+    #[error("post is malformed")]
+    Malformed,
+    #[error("post belongs to another channel")]
+    WrongChannel,
+    #[error("post signer is not a publisher of the channel")]
+    NotAPublisher,
+    #[error("post signature does not verify")]
+    BadSignature,
+    #[error("no content key for this channel")]
+    NoContentKey,
+    #[error("post body does not decrypt")]
+    Decrypt,
+}
+
+/// A post whose signature verified and whose body decrypted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelPost {
+    pub publisher: [u8; ADDRESS_LEN],
+    pub seq: u64,
+    pub created_at: u64,
+    pub body: Vec<u8>,
+}
+
+/// Build a post of `card`'s channel: encrypt `body` under its content key and
+/// sign it as `publisher`, which the card must name.
+pub fn seal_post(
+    card: &ChannelCard,
+    publisher: &PrivateIdentity,
+    seq: u64,
+    created_at: u64,
+    body: &[u8],
+) -> Result<Vec<u8>, PostError> {
+    if body.len() > MAX_POST_BODY_BYTES {
+        return Err(PostError::BodyTooLong(body.len()));
+    }
+    let publisher_hash = publisher.hash();
+    if card.publisher(&publisher_hash).is_none() {
+        return Err(PostError::NotAPublisher);
+    }
+    let key = card.content_key.ok_or(PostError::NoContentKey)?;
+    let mut post = Vec::with_capacity(HEADER_LEN + 4 + body.len() + 64 + HYBRID_SIG_LEN);
+    post.extend_from_slice(POST_MAGIC);
+    post.extend_from_slice(&card.destination().hash);
+    post.extend_from_slice(&publisher_hash);
+    post.extend_from_slice(&seq.to_be_bytes());
+    post.extend_from_slice(&created_at.to_be_bytes());
+    let sealed = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, &post, body);
+    post.extend_from_slice(&(sealed.len() as u32).to_be_bytes());
+    post.extend_from_slice(&sealed);
+    let signature = sign_as_publisher(publisher, &post);
+    post.extend_from_slice(&signature);
+    Ok(post)
+}
+
+/// Verify a post of `card`'s channel and decrypt it. Never panics: the bytes
+/// come from the network.
+pub fn open_post(bytes: &[u8], card: &ChannelCard) -> Result<ChannelPost, PostError> {
+    let signed_len = bytes
+        .len()
+        .checked_sub(HYBRID_SIG_LEN)
+        .ok_or(PostError::Malformed)?;
+    let (signed_part, signature) = bytes.split_at(signed_len);
+    if signed_part.len() < HEADER_LEN + 4 {
+        return Err(PostError::Malformed);
+    }
+    let (header, rest) = signed_part.split_at(HEADER_LEN);
+    if &header[..POST_MAGIC.len()] != POST_MAGIC {
+        return Err(PostError::Malformed);
+    }
+    let field = |at: usize| -> [u8; ADDRESS_LEN] {
+        header[at..at + ADDRESS_LEN]
+            .try_into()
+            .expect("slice of ADDRESS_LEN")
+    };
+    let channel = field(POST_MAGIC.len());
+    let publisher_hash = field(POST_MAGIC.len() + ADDRESS_LEN);
+    let at = POST_MAGIC.len() + 2 * ADDRESS_LEN;
+    let seq = u64::from_be_bytes(header[at..at + 8].try_into().expect("8 bytes"));
+    let created_at = u64::from_be_bytes(header[at + 8..at + 16].try_into().expect("8 bytes"));
+    let (len, sealed) = rest.split_at(4);
+    let len = u32::from_be_bytes(len.try_into().expect("4 bytes")) as usize;
+    if sealed.len() != len {
+        return Err(PostError::Malformed);
+    }
+    if channel != card.destination().hash {
+        return Err(PostError::WrongChannel);
+    }
+    let publisher = card
+        .publisher(&publisher_hash)
+        .ok_or(PostError::NotAPublisher)?;
+    if !verify_hybrid(publisher, &signed(signed_part), signature) {
+        return Err(PostError::BadSignature);
+    }
+    let key = card.content_key.ok_or(PostError::NoContentKey)?;
+    let body = aead::open(&key, header, sealed).map_err(|_| PostError::Decrypt)?;
+    Ok(ChannelPost {
+        publisher: publisher_hash,
+        seq,
+        created_at,
+        body,
+    })
+}
+
+/// Publisher and seq of a post, unverified: what a host files it under.
+pub fn post_position(bytes: &[u8]) -> Option<([u8; ADDRESS_LEN], u64)> {
+    if bytes.len() < HEADER_LEN || &bytes[..POST_MAGIC.len()] != POST_MAGIC {
+        return None;
+    }
+    let at = POST_MAGIC.len() + ADDRESS_LEN;
+    let publisher = bytes[at..at + ADDRESS_LEN].try_into().ok()?;
+    let seq = u64::from_be_bytes(
+        bytes[at + ADDRESS_LEN..at + ADDRESS_LEN + 8]
+            .try_into()
+            .ok()?,
+    );
+    Some((publisher, seq))
+}
+
+/// Last seq a reader saw, per publisher. A publisher missing from it has
+/// nothing seen: seqs start at 1.
+pub type Cursor = Vec<([u8; ADDRESS_LEN], u64)>;
+
+/// `true` when the cursor has seen `seq` of `publisher`.
+pub fn cursor_covers(cursor: &Cursor, publisher: &[u8; ADDRESS_LEN], seq: u64) -> bool {
+    cursor
+        .iter()
+        .any(|(p, last)| p == publisher && seq <= *last)
+}
+
+/// Request data of [`POSTS_PATH`]. `None` above [`MAX_CURSOR_ENTRIES`].
+pub fn encode_cursor(cursor: &Cursor) -> Option<Vec<u8>> {
+    if cursor.len() > MAX_CURSOR_ENTRIES {
+        return None;
+    }
+    let mut out = Vec::with_capacity(1 + cursor.len() * (ADDRESS_LEN + 8));
+    out.push(cursor.len() as u8);
+    for (publisher, seq) in cursor {
+        out.extend_from_slice(publisher);
+        out.extend_from_slice(&seq.to_be_bytes());
+    }
+    Some(out)
+}
+
+pub fn decode_cursor(bytes: &[u8]) -> Option<Cursor> {
+    let (&count, rest) = bytes.split_first()?;
+    let count = usize::from(count);
+    if count > MAX_CURSOR_ENTRIES || rest.len() != count * (ADDRESS_LEN + 8) {
+        return None;
+    }
+    Some(
+        rest.chunks_exact(ADDRESS_LEN + 8)
+            .map(|entry| {
+                let (publisher, seq) = entry.split_at(ADDRESS_LEN);
+                (
+                    publisher.try_into().expect("ADDRESS_LEN"),
+                    u64::from_be_bytes(seq.try_into().expect("8 bytes")),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Bundle the posts in order until [`MAX_BUNDLE_BYTES`]; `more` is set when
+/// some did not fit.
+pub fn encode_bundle<'a>(posts: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut count: u16 = 0;
+    let mut more = false;
+    for post in posts {
+        if body.len() + 4 + post.len() > MAX_BUNDLE_BYTES || count == u16::MAX {
+            more = true;
+            break;
+        }
+        body.extend_from_slice(&(post.len() as u32).to_be_bytes());
+        body.extend_from_slice(post);
+        count += 1;
+    }
+    let mut out = Vec::with_capacity(BUNDLE_MAGIC.len() + 3 + body.len());
+    out.extend_from_slice(BUNDLE_MAGIC);
+    out.push(u8::from(more));
+    out.extend_from_slice(&count.to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Posts of a bundle and its `more` flag. `None`: not a bundle.
+pub fn decode_bundle(bytes: &[u8]) -> Option<(Vec<Vec<u8>>, bool)> {
+    let rest = bytes.strip_prefix(BUNDLE_MAGIC.as_slice())?;
+    let (&more, rest) = rest.split_first()?;
+    if more > 1 || rest.len() < 2 {
+        return None;
+    }
+    let (count, mut rest) = rest.split_at(2);
+    let count = u16::from_be_bytes(count.try_into().ok()?);
+    let mut posts = Vec::with_capacity(usize::from(count).min(64));
+    for _ in 0..count {
+        if rest.len() < 4 {
+            return None;
+        }
+        let (len, tail) = rest.split_at(4);
+        let len = u32::from_be_bytes(len.try_into().ok()?) as usize;
+        if tail.len() < len {
+            return None;
+        }
+        let (post, tail) = tail.split_at(len);
+        posts.push(post.to_vec());
+        rest = tail;
+    }
+    rest.is_empty().then_some((posts, more == 1))
+}
+
+// One signing site per format: U15 pins it
+// (`crates/min-ratchet/tests/link_upgrade_signature_domains.rs`).
+fn sign_as_publisher(publisher: &PrivateIdentity, post: &[u8]) -> Vec<u8> {
+    let msg = signed(post);
+    let mut sig = Vec::with_capacity(HYBRID_SIG_LEN);
+    sig.extend_from_slice(&publisher.sign(&msg));
+    sig.extend_from_slice(&publisher.mldsa_sign(&msg));
+    sig
+}
+
+fn signed(content: &[u8]) -> [u8; SIGNED_LEN] {
+    let mut msg = [0u8; SIGNED_LEN];
+    msg[..LABEL_LEN].copy_from_slice(LABEL_POST);
+    msg[LABEL_LEN..].copy_from_slice(&Sha256::digest(content));
+    msg
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `CHANNEL-S1` (TASK-156), network half: hosting a channel and fetching its
-//! card (`plans/channel-discovery.md` §2.1–2.2).
+//! card (`plans/channel-discovery.md` §2.1–2.2). `CHANNEL-S2` (TASK-157):
+//! the host keeps the channel's posts and serves them after a reader's
+//! cursor on [`POSTS_PATH`]; nothing is pushed (§2.3–2.4).
 //!
 //! The host announces the channel's `min.channel` address under the channel
 //! key with a `0x04` pointer, answers a Link to it with the same key and
@@ -13,39 +15,95 @@
 //! the address it goes to is plain in the LR already.
 
 use super::*;
-use crate::channel_card::{self, FetchExpectation};
+use crate::channel_card::{self, ChannelCard, FetchExpectation};
+use crate::channel_post::{self, Cursor, POSTS_PATH};
+use std::collections::VecDeque;
 
 /// How long a fetch may take, from the LR to the last byte of the card.
 pub(super) const CARD_FETCH_TTL: Duration = Duration::from_secs(30);
 /// Channels one node hosts at most.
 pub(super) const MAX_HOSTED_CHANNELS: usize = 16;
-/// Card fetches in flight at most.
+/// Card fetches and post pulls in flight at most.
 pub(super) const MAX_CARD_FETCHES: usize = 16;
+/// Posts one hosted channel keeps; the oldest goes first. Persistence and the
+/// PN archive come with S3–S4.
+pub(super) const MAX_POSTS_PER_CHANNEL: usize = 1024;
 /// Request path of the card.
 pub const CARD_PATH: &[u8] = b"/card";
 
-fn card_path_hash() -> [u8; min_packet::request::TRUNCATED_HASH_LEN] {
+type PathHash = [u8; min_packet::request::TRUNCATED_HASH_LEN];
+
+fn card_path_hash() -> PathHash {
     min_packet::request::truncated_hash(CARD_PATH)
+}
+
+fn posts_path_hash() -> PathHash {
+    min_packet::request::truncated_hash(POSTS_PATH)
 }
 
 struct HostedChannel {
     key: Arc<PrivateIdentity>,
     dest: Destination,
     card: Vec<u8>,
+    parsed: ChannelCard,
     pointer: Vec<u8>,
+    /// Posts in publish order, at most [`MAX_POSTS_PER_CHANNEL`].
+    posts: VecDeque<Vec<u8>>,
+    /// Last seq per publisher.
+    last_seq: HashMap<[u8; ADDRESS_LEN], u64>,
+}
+
+/// What a fetch Link is for.
+enum Purpose {
+    Card(FetchExpectation),
+    /// Posts after `cursor` (encoded), checked against `card`.
+    Posts {
+        card: Box<ChannelCard>,
+        cursor: Vec<u8>,
+    },
+}
+
+impl Purpose {
+    fn request(&self) -> (PathHash, Option<Vec<u8>>) {
+        match self {
+            Purpose::Card(_) => (card_path_hash(), None),
+            Purpose::Posts { cursor, .. } => (posts_path_hash(), Some(cursor.clone())),
+        }
+    }
+
+    fn same_kind(&self, other: &Purpose) -> bool {
+        matches!(
+            (self, other),
+            (Purpose::Card(_), Purpose::Card(_)) | (Purpose::Posts { .. }, Purpose::Posts { .. })
+        )
+    }
+}
+
+fn fetch_failed(channel: [u8; ADDRESS_LEN], purpose: &Purpose, reason: String) -> NodeEvent {
+    match purpose {
+        Purpose::Card(_) => NodeEvent::ChannelCardFailed {
+            destination_hash: channel,
+            reason,
+        },
+        Purpose::Posts { .. } => NodeEvent::ChannelPullFailed {
+            destination_hash: channel,
+            reason,
+        },
+    }
 }
 
 enum FetchPhase {
     AwaitingLinkProof(Box<crate::link_initiator::PendingLink>),
-    AwaitingCard {
+    AwaitingAnswer {
         req_wire: Vec<u8>,
         last_req_sent: tokio::time::Instant,
         attempts: u32,
     },
 }
 
-struct CardFetch {
-    expect: FetchExpectation,
+struct Fetch {
+    channel: [u8; ADDRESS_LEN],
+    purpose: Purpose,
     created_at: tokio::time::Instant,
     phase: FetchPhase,
     lr_wire: Vec<u8>,
@@ -57,10 +115,10 @@ struct CardFetch {
 #[derive(Default)]
 pub(super) struct Channels {
     hosted: HashMap<[u8; ADDRESS_LEN], HostedChannel>,
-    fetches: HashMap<[u8; min_packet::LINK_ID_LEN], CardFetch>,
-    /// Links whose card went out: one card per Link, so a repeated request
-    /// costs a packet, not another Resource.
-    served: HashSet<[u8; min_packet::LINK_ID_LEN]>,
+    fetches: HashMap<[u8; min_packet::LINK_ID_LEN], Fetch>,
+    /// Link and path of every answer that went out: one Resource per path
+    /// per Link, so a repeated request costs a packet, not another Resource.
+    served: HashSet<([u8; min_packet::LINK_ID_LEN], PathHash)>,
 }
 
 impl Channels {
@@ -79,11 +137,11 @@ impl Channels {
                 crate::link_initiator::complete_initiated_link(pending, lp).is_some()
             }
             // A duplicate LP: the pending half is spent, the arm keeps the fetch.
-            FetchPhase::AwaitingCard { .. } => true,
+            FetchPhase::AwaitingAnswer { .. } => true,
         })
     }
 
-    pub(super) fn awaits_card(&self, link_id: &[u8; min_packet::LINK_ID_LEN]) -> bool {
+    pub(super) fn awaits_fetch(&self, link_id: &[u8; min_packet::LINK_ID_LEN]) -> bool {
         self.fetches.contains_key(link_id)
     }
 }
@@ -119,13 +177,23 @@ pub(super) async fn host<T: Transport>(
         "CHANNEL-S1: channel hosted"
     );
     let dest_hash = dest.hash;
+    // A new card of a hosted channel keeps its posts and counters.
+    let (posts, last_seq) = state
+        .channels
+        .hosted
+        .remove(&dest_hash)
+        .map(|h| (h.posts, h.last_seq))
+        .unwrap_or_default();
     state.channels.hosted.insert(
         dest_hash,
         HostedChannel {
             key,
             dest,
             card,
+            parsed,
             pointer,
+            posts,
+            last_seq,
         },
     );
     emit(
@@ -174,6 +242,58 @@ pub(super) async fn announce<T: Transport>(
     }
 }
 
+/// `NodeCommand::PublishChannelPost`: add a post by `publisher` to a hosted
+/// channel. It waits there for pulls; nothing is sent.
+pub(super) fn publish(
+    channel: [u8; ADDRESS_LEN],
+    publisher: &PrivateIdentity,
+    body: &[u8],
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let refuse = |reason: String| {
+        warn!(%reason, "CHANNEL-S2: post not published");
+        emit(
+            events_tx,
+            NodeEvent::ChannelPostRefused {
+                destination_hash: channel,
+                reason,
+            },
+        );
+    };
+    let Some(hosted) = state.channels.hosted.get_mut(&channel) else {
+        return refuse("the channel is not hosted here".into());
+    };
+    let publisher_hash = publisher.hash();
+    let seq = hosted.last_seq.get(&publisher_hash).copied().unwrap_or(0) + 1;
+    let created_at = clock.unix_ms() / 1000;
+    let post = match channel_post::seal_post(&hosted.parsed, publisher, seq, created_at, body) {
+        Ok(post) => post,
+        Err(e) => return refuse(e.to_string()),
+    };
+    hosted.last_seq.insert(publisher_hash, seq);
+    if hosted.posts.len() >= MAX_POSTS_PER_CHANNEL {
+        hosted.posts.pop_front();
+    }
+    hosted.posts.push_back(post.clone());
+    info!(
+        channel = %hex::encode(channel),
+        seq,
+        bytes = post.len(),
+        "CHANNEL-S2: post published"
+    );
+    emit(
+        events_tx,
+        NodeEvent::ChannelPostPublished {
+            destination_hash: channel,
+            publisher: publisher_hash,
+            seq,
+            post,
+        },
+    );
+}
+
 /// `NodeCommand::FetchChannelCard`: open a Link to `channel` and ask for the
 /// card the pointer named by `card_hash`.
 pub(super) async fn fetch<T: Transport>(
@@ -183,34 +303,102 @@ pub(super) async fn fetch<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let fail = |reason: &str| {
-        emit(
-            events_tx,
-            NodeEvent::ChannelCardFailed {
-                destination_hash: channel,
-                reason: reason.to_string(),
-            },
-        );
-    };
-    if state
-        .channels
-        .fetches
-        .values()
-        .any(|f| f.expect.channel_hash == channel)
-    {
-        debug!(channel = %hex::encode(channel), "CHANNEL-S1: fetch already in flight");
-        return;
-    }
-    if state.channels.fetches.len() >= MAX_CARD_FETCHES {
-        return fail("too many card fetches in flight");
-    }
     let Some(link_key) = state
         .path_table
         .get(&channel)
         .map(|e| e.public_identity.to_bytes())
     else {
-        return fail("no announce of this channel");
+        emit(
+            events_tx,
+            NodeEvent::ChannelCardFailed {
+                destination_hash: channel,
+                reason: "no announce of this channel".into(),
+            },
+        );
+        return;
     };
+    let expect = FetchExpectation {
+        channel_hash: channel,
+        link_key,
+        card_hash,
+    };
+    start(
+        channel,
+        link_key,
+        Purpose::Card(expect),
+        transport,
+        events_tx,
+        state,
+    )
+    .await;
+}
+
+/// `NodeCommand::PullChannelPosts`: open a Link to the channel of `card` and
+/// ask for the posts after `cursor`. The card names the Link key, so no
+/// announce is needed.
+pub(super) async fn pull<T: Transport>(
+    channel: [u8; ADDRESS_LEN],
+    card: &[u8],
+    cursor: &Cursor,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let fail = |reason: String| {
+        emit(
+            events_tx,
+            NodeEvent::ChannelPullFailed {
+                destination_hash: channel,
+                reason,
+            },
+        );
+    };
+    let card = match channel_card::verify_card(card) {
+        Ok(card) => card,
+        Err(e) => return fail(e.to_string()),
+    };
+    if card.destination().hash != channel {
+        return fail("the card is of another channel".into());
+    }
+    let Some(cursor) = channel_post::encode_cursor(cursor) else {
+        return fail("the cursor is too long".into());
+    };
+    let link_key = card.channel.to_bytes();
+    let purpose = Purpose::Posts {
+        card: Box::new(card),
+        cursor,
+    };
+    start(channel, link_key, purpose, transport, events_tx, state).await;
+}
+
+async fn start<T: Transport>(
+    channel: [u8; ADDRESS_LEN],
+    link_key: [u8; 64],
+    purpose: Purpose,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if state
+        .channels
+        .fetches
+        .values()
+        .any(|f| f.channel == channel && f.purpose.same_kind(&purpose))
+    {
+        debug!(channel = %hex::encode(channel), "CHANNEL-S1: fetch already in flight");
+        return;
+    }
+    if state.channels.fetches.len() >= MAX_CARD_FETCHES {
+        emit(
+            events_tx,
+            fetch_failed(
+                channel,
+                &purpose,
+                "too many channel fetches in flight".into(),
+            ),
+        );
+        return;
+    }
     let built = crate::link_initiator::build_direct_link_request(channel, link_key);
     let link_id = built.pending.expected_link_id;
     let lr_wire = built.lr.to_bytes();
@@ -218,12 +406,9 @@ pub(super) async fn fetch<T: Transport>(
     let now = tokio::time::Instant::now();
     state.channels.fetches.insert(
         link_id,
-        CardFetch {
-            expect: FetchExpectation {
-                channel_hash: channel,
-                link_key,
-                card_hash,
-            },
+        Fetch {
+            channel,
+            purpose,
             created_at: now,
             phase: FetchPhase::AwaitingLinkProof(Box::new(built.pending)),
             lr_wire,
@@ -234,7 +419,7 @@ pub(super) async fn fetch<T: Transport>(
     info!(
         channel = %hex::encode(channel),
         link_id = %hex::encode(link_id),
-        "CHANNEL-S1: card fetch → Link initiated"
+        "CHANNEL-S1: channel fetch → Link initiated"
     );
 }
 
@@ -265,7 +450,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         derived_key: Zeroizing::new(dk),
         role: link_state::LinkRole::Initiator,
         target_kind: link_state::LinkTargetKind::Channel {
-            dest: fetch.expect.channel_hash,
+            dest: fetch.channel,
         },
         state: link_state::LinkState::Active,
         activated_at: now,
@@ -291,31 +476,32 @@ pub(super) async fn on_link_proof<T: Transport>(
             role: crate::events::LinkRole::Initiator,
         },
     );
-    // The card comes as a Resource: the context exists before the request.
+    // The answer comes as a Resource: the context exists before the request.
     state.resource_links.entry(link_id).or_insert_with(|| {
         ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator)
     });
+    let (path_hash, data) = fetch.purpose.request();
     let (pkt, _) = link_state::build_request_packet(
         link_id,
         &dk,
         crate::events::LinkRole::Initiator.tx_dir(),
         clock.unix_secs_f64(),
-        card_path_hash(),
-        None,
+        path_hash,
+        data,
     );
     let req_wire = pkt.to_bytes();
     transport.broadcast(req_wire.clone()).await;
-    fetch.phase = FetchPhase::AwaitingCard {
+    fetch.phase = FetchPhase::AwaitingAnswer {
         req_wire,
         last_req_sent: tokio::time::Instant::now(),
         attempts: 0,
     };
     state.channels.fetches.insert(link_id, fetch);
-    info!(link_id = %hex::encode(link_id), "CHANNEL-S1: Link up → card requested");
+    info!(link_id = %hex::encode(link_id), "CHANNEL-S1: Link up → request sent");
 }
 
-/// A REQUEST on a Link. `true`: it was a card request on a channel Link, and
-/// handled here.
+/// A REQUEST on a Link. `true`: it was a card or posts request on a channel
+/// Link, and handled here.
 pub(super) async fn on_request<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     req: &min_packet::request::Request,
@@ -327,45 +513,63 @@ pub(super) async fn on_request<T: Transport>(
     else {
         return false;
     };
-    if req.path_hash != card_path_hash() {
+    if req.path_hash != card_path_hash() && req.path_hash != posts_path_hash() {
         return false;
     }
     let Some(hosted) = state.channels.hosted.get(&dest) else {
-        debug!(channel = %hex::encode(dest), "CHANNEL-S1: card of a channel no longer hosted");
+        debug!(channel = %hex::encode(dest), "CHANNEL-S1: request to a channel no longer hosted");
         return true;
     };
-    if !state.channels.served.insert(link_id) {
-        debug!(link_id = %hex::encode(link_id), "CHANNEL-S1: card already served on this Link");
+    let answer = if req.path_hash == card_path_hash() {
+        hosted.card.clone()
+    } else {
+        let Some(cursor) = req.data.as_deref().and_then(channel_post::decode_cursor) else {
+            debug!(link_id = %hex::encode(link_id), "CHANNEL-S2: malformed cursor");
+            return true;
+        };
+        channel_post::encode_bundle(
+            hosted
+                .posts
+                .iter()
+                .filter(|post| {
+                    channel_post::post_position(post)
+                        .is_some_and(|(p, seq)| !channel_post::cursor_covers(&cursor, &p, seq))
+                })
+                .map(Vec::as_slice),
+        )
+    };
+    if !state.channels.served.insert((link_id, req.path_hash)) {
+        debug!(link_id = %hex::encode(link_id), "CHANNEL-S1: already served on this Link");
         return true;
     }
     let Some(rctx) = state.resource_links.get_mut(&link_id) else {
         return true;
     };
     rctx.set_rtt(state.link_registry.rtt(&link_id));
-    match rctx.start_send_untracked(&hosted.card, &random4(), &random4()) {
+    match rctx.start_send_untracked(&answer, &random4(), &random4()) {
         Ok(Some((ctx, payload))) => {
             let pkt = DataPacket::new_for_link(link_id, payload, ctx);
             transport.broadcast(pkt.to_bytes()).await;
             info!(
                 channel = %hex::encode(dest),
                 link_id = %hex::encode(link_id),
-                bytes = hosted.card.len(),
-                "CHANNEL-S1: card served"
+                bytes = answer.len(),
+                "CHANNEL-S1: answer served"
             );
         }
         // Queued behind another transfer on this Link.
         Ok(None) => {}
         Err(e) => {
-            state.channels.served.remove(&link_id);
-            warn!(error = %e, "CHANNEL-S1: card start_send failed");
+            state.channels.served.remove(&(link_id, req.path_hash));
+            warn!(error = %e, "CHANNEL-S1: answer start_send failed");
         }
     }
     true
 }
 
 /// A Resource completed on a Link. Returns it back unless it belongs to a
-/// channel Link: the card we fetch, or anything a reader pushes to a hosted
-/// channel, which is dropped.
+/// channel Link: the card or posts we fetch, or anything a reader pushes to a
+/// hosted channel, which is dropped.
 pub(super) async fn on_resource<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     raw: Vec<u8>,
@@ -384,8 +588,22 @@ pub(super) async fn on_resource<T: Transport>(
         }
         return Some(raw);
     };
-    let channel = fetch.expect.channel_hash;
-    match channel_card::accept_fetched(&raw, &fetch.expect) {
+    let channel = fetch.channel;
+    match &fetch.purpose {
+        Purpose::Card(expect) => card_arrived(channel, raw, expect, events_tx),
+        Purpose::Posts { card, .. } => posts_arrived(channel, &raw, card, events_tx),
+    }
+    close(link_id, transport, events_tx, state).await;
+    None
+}
+
+fn card_arrived(
+    channel: [u8; ADDRESS_LEN],
+    raw: Vec<u8>,
+    expect: &FetchExpectation,
+    events_tx: &Option<EventSink>,
+) {
+    match channel_card::accept_fetched(&raw, expect) {
         Ok(card) => {
             info!(
                 channel = %hex::encode(channel),
@@ -411,8 +629,51 @@ pub(super) async fn on_resource<T: Transport>(
             );
         }
     }
-    close(link_id, transport, events_tx, state).await;
-    None
+}
+
+/// Each post is checked against the reader's own card: the host is trusted
+/// with nothing but availability.
+fn posts_arrived(
+    channel: [u8; ADDRESS_LEN],
+    raw: &[u8],
+    card: &ChannelCard,
+    events_tx: &Option<EventSink>,
+) {
+    let Some((envelopes, more)) = channel_post::decode_bundle(raw) else {
+        warn!(channel = %hex::encode(channel), "CHANNEL-S2: not a post bundle");
+        emit(
+            events_tx,
+            NodeEvent::ChannelPullFailed {
+                destination_hash: channel,
+                reason: "not a post bundle".into(),
+            },
+        );
+        return;
+    };
+    let mut posts = Vec::new();
+    let mut rejected = Vec::new();
+    for envelope in envelopes {
+        match channel_post::open_post(&envelope, card) {
+            Ok(post) => posts.push(crate::events::PulledPost { post, envelope }),
+            Err(e) => rejected.push(e.to_string()),
+        }
+    }
+    info!(
+        channel = %hex::encode(channel),
+        accepted = posts.len(),
+        rejected = rejected.len(),
+        more,
+        "CHANNEL-S2: posts pulled"
+    );
+    emit(
+        events_tx,
+        NodeEvent::ChannelPostsPulled {
+            destination_hash: channel,
+            posts,
+            rejected,
+            more,
+        },
+    );
 }
 
 /// Retransmits and expiry of fetches; forgets served marks of gone Links.
@@ -433,10 +694,7 @@ pub(super) async fn on_tick<T: Transport>(
         if let Some(fetch) = state.channels.fetches.remove(&link_id) {
             emit(
                 events_tx,
-                NodeEvent::ChannelCardFailed {
-                    destination_hash: fetch.expect.channel_hash,
-                    reason: "timeout".into(),
-                },
+                fetch_failed(fetch.channel, &fetch.purpose, "timeout".into()),
             );
             close(link_id, transport, events_tx, state).await;
         }
@@ -450,7 +708,7 @@ pub(super) async fn on_tick<T: Transport>(
                     fetch.last_lr_sent = now;
                 }
             }
-            FetchPhase::AwaitingCard {
+            FetchPhase::AwaitingAnswer {
                 req_wire,
                 last_req_sent,
                 attempts,
@@ -472,7 +730,7 @@ pub(super) async fn on_tick<T: Transport>(
     state
         .channels
         .served
-        .retain(|link_id| registry.get(link_id).is_some());
+        .retain(|(link_id, _)| registry.get(link_id).is_some());
 }
 
 async fn close<T: Transport>(
@@ -499,6 +757,6 @@ async fn close<T: Transport>(
         &mut state.link_pq,
         &state.store,
         events_tx,
-        "channel card fetch done",
+        "channel fetch done",
     );
 }

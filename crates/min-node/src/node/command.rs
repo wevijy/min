@@ -218,6 +218,33 @@ pub(super) async fn on_command<T: Transport>(
         super::channel::fetch(destination_hash, card_hash, transport, events_tx, state).await;
         return;
     }
+    // `CHANNEL-S2`: the same loop-local state.
+    if let NodeCommand::PublishChannelPost {
+        destination_hash,
+        publisher,
+        body,
+    } = command
+    {
+        super::channel::publish(destination_hash, &publisher, &body, clock, events_tx, state);
+        return;
+    }
+    if let NodeCommand::PullChannelPosts {
+        destination_hash,
+        card,
+        cursor,
+    } = command
+    {
+        super::channel::pull(
+            destination_hash,
+            &card,
+            &cursor,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+        return;
+    }
     // MSGR-PROFILE: обновить self-статус → пересобрать
     // state.announce_app_data (mirror SetBackgroundDelivery: loop-local,
     // перехват до god-сигнатуры handle_command). Следующий
@@ -2620,7 +2647,10 @@ pub(super) async fn handle_command<T: Transport>(
             warn!("SendToPeer reached handle_command — the on_command intercept is lost");
         }
         // `CHANNEL-S1`: intercepted in `on_command`.
-        NodeCommand::HostChannel { .. } | NodeCommand::FetchChannelCard { .. } => {
+        NodeCommand::HostChannel { .. }
+        | NodeCommand::FetchChannelCard { .. }
+        | NodeCommand::PublishChannelPost { .. }
+        | NodeCommand::PullChannelPosts { .. } => {
             warn!("a channel command reached handle_command — the on_command intercept is lost");
         }
     }

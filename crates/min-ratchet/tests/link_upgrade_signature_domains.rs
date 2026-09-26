@@ -6,8 +6,9 @@
 //! [`SITES`] with the row of the design's format table it produces. After the
 //! upgrade the table grew by three formats, 64 bytes each, `label(32) ‖
 //! hash(32)` under the prefix `min-link-pq-upgrade-v1/`, which no older format
-//! starts with; the channel owner binding (format 17) follows the same shape
-//! under `min-channel-card-v1/`. The counts live in `IDENTITY_ED25519_FORMATS`
+//! starts with; the channel owner binding (format 17) and the channel post
+//! (format 18) follow the same shape under `min-channel-card-v1/` and
+//! `min-channel-post-v1/`. The counts live in `IDENTITY_ED25519_FORMATS`
 //! and `IDENTITY_MLDSA_SITES`. A signing
 //! call without an entry turns this red, and its author has to name the format
 //! and check it against that table; an entry without a call turns it red too.
@@ -242,6 +243,22 @@ const SITES: &[Site] = &[
         Some(17),
         "channel owner binding",
     ),
+    // A publisher signs with the personal identity; the channel key signs
+    // through the same call when it publishes itself.
+    site(
+        "min-node/src/channel_post.rs",
+        Sign,
+        "sign_as_publisher",
+        Some(18),
+        "channel post",
+    ),
+    site(
+        "min-node/src/channel_post.rs",
+        MldsaSign,
+        "sign_as_publisher",
+        Some(18),
+        "channel post",
+    ),
     // Not formats of the identity key.
     site(
         "min-node/src/channel_card.rs",
@@ -331,14 +348,14 @@ const SITES: &[Site] = &[
 ];
 
 /// Ed25519 formats of the identity key (§3.3): 16 after the upgrade, 17 with
-/// the channel owner binding (TASK-156).
-const IDENTITY_ED25519_FORMATS: u8 = 17;
+/// the channel owner binding (TASK-156), 18 with the channel post (TASK-157).
+const IDENTITY_ED25519_FORMATS: u8 = 18;
 /// Formats of the table no production call signs any more. 12, role
 /// certificates, left with C4 (TASK-140); its label is not to be reused.
 const RETIRED_ED25519_FORMATS: [u8; 1] = [12];
 /// ML-DSA sites of the identity key (§3.3): 4 after the upgrade, 5 with the
-/// channel owner binding.
-const IDENTITY_MLDSA_SITES: usize = 5;
+/// channel owner binding, 6 with the channel post.
+const IDENTITY_MLDSA_SITES: usize = 6;
 
 // ─────────────────────────────────── scanner ──────────────────────────────────
 

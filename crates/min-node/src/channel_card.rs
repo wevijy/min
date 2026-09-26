@@ -20,6 +20,11 @@
 //! channel                hybrid public key, HYBRID_PUBLIC_LEN
 //! name                   u16 length + UTF-8, ≤ MAX_NAME_BYTES
 //! description            u16 length + UTF-8, ≤ MAX_DESCRIPTION_BYTES
+//! content key flag       u8: 0 none (private), 1 present (public)
+//!   content key          K_ch, CONTENT_KEY_LEN                     (flag 1)
+//! publishers version     u32
+//! publisher count        u8, ≤ MAX_PUBLISHERS
+//!   publisher            hybrid public key, HYBRID_PUBLIC_LEN, each
 //! owner flag             u8: 0 none, 1 bound
 //!   owner                hybrid public key, HYBRID_PUBLIC_LEN      (flag 1)
 //!   owner signature      Ed25519 ‖ ML-DSA-65 over
@@ -73,6 +78,11 @@ pub const LABEL_OWNER: &[u8; LABEL_LEN] = b"min-channel-card-v1/owner-signed";
 pub const MAX_NAME_BYTES: usize = 128;
 /// Description ceiling in bytes.
 pub const MAX_DESCRIPTION_BYTES: usize = 512;
+/// Publishers a card lists besides the channel key, which always publishes
+/// (decision D4, `plans/channel-discovery.md` §9).
+pub const MAX_PUBLISHERS: usize = 16;
+/// Length of the channel content key `K_ch`.
+pub const CONTENT_KEY_LEN: usize = 32;
 
 const HYBRID_SIG_LEN: usize = ED25519_SIG_LEN + ML_DSA_65_SIG_LEN;
 const HASH_LEN: usize = 32;
@@ -82,6 +92,8 @@ const KIND_PUBLIC: u8 = 0;
 const KIND_PRIVATE: u8 = 1;
 const OWNER_NONE: u8 = 0;
 const OWNER_BOUND: u8 = 1;
+const CONTENT_KEY_NONE: u8 = 0;
+const CONTENT_KEY_PRESENT: u8 = 1;
 
 /// Who may read the channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +126,12 @@ pub enum CardError {
     NameTooLong(usize),
     #[error("channel description is {0} bytes, the ceiling is {MAX_DESCRIPTION_BYTES}")]
     DescriptionTooLong(usize),
+    #[error("card lists {0} publishers, the ceiling is {MAX_PUBLISHERS}")]
+    TooManyPublishers(usize),
+    #[error("a publisher key has no ML-DSA half")]
+    ClassicPublisher,
+    #[error("a public channel carries its content key in the card, a private one does not")]
+    ContentKeyMismatch,
     #[error("card is malformed")]
     Malformed,
     #[error("owner signature does not verify")]
@@ -130,6 +148,12 @@ pub struct ChannelCard {
     pub channel: PublicIdentity,
     pub name: String,
     pub description: String,
+    /// `K_ch` of a public channel; a private one hands it to each member.
+    pub content_key: Option<[u8; CONTENT_KEY_LEN]>,
+    /// Version of the publisher list; a reader keeps the newest it saw.
+    pub publishers_version: u32,
+    /// Publishers besides the channel key.
+    pub publishers: Vec<PublicIdentity>,
     /// The owner's personal identity, when the author published under it.
     pub owner: Option<PublicIdentity>,
 }
@@ -138,6 +162,14 @@ impl ChannelCard {
     /// Address `min.channel` of this channel.
     pub fn destination(&self) -> Destination {
         channel_destination(&self.channel)
+    }
+
+    /// The publisher whose identity hash is `hash`: the channel key or one
+    /// of the listed publishers.
+    pub fn publisher(&self, hash: &[u8; ADDRESS_LEN]) -> Option<&PublicIdentity> {
+        std::iter::once(&self.channel)
+            .chain(&self.publishers)
+            .find(|p| &p.hash() == hash)
     }
 }
 
@@ -153,6 +185,10 @@ pub struct CardDraft<'a> {
     pub issued_at: u64,
     pub name: &'a str,
     pub description: &'a str,
+    /// `K_ch`: required for a public channel, absent for a private one.
+    pub content_key: Option<[u8; CONTENT_KEY_LEN]>,
+    pub publishers_version: u32,
+    pub publishers: &'a [PublicIdentity],
     /// Personal identity that co-signs the channel key; `None` keeps the
     /// channel unlinked from its author.
     pub owner: Option<&'a PrivateIdentity>,
@@ -169,6 +205,17 @@ pub fn sign_card(
     if draft.description.len() > MAX_DESCRIPTION_BYTES {
         return Err(CardError::DescriptionTooLong(draft.description.len()));
     }
+    if draft.publishers.len() > MAX_PUBLISHERS {
+        return Err(CardError::TooManyPublishers(draft.publishers.len()));
+    }
+    if draft.content_key.is_some() != (draft.kind == ChannelKind::Public) {
+        return Err(CardError::ContentKeyMismatch);
+    }
+    let publishers = draft
+        .publishers
+        .iter()
+        .map(|p| p.hybrid_bytes().ok_or(CardError::ClassicPublisher))
+        .collect::<Result<Vec<_>, _>>()?;
     let channel_public = channel_key.public_hybrid_bytes();
     let mut card = Vec::with_capacity(card_capacity(draft));
     card.extend_from_slice(CARD_MAGIC);
@@ -177,6 +224,18 @@ pub fn sign_card(
     card.extend_from_slice(&channel_public);
     put_text(&mut card, draft.name);
     put_text(&mut card, draft.description);
+    match draft.content_key {
+        None => card.push(CONTENT_KEY_NONE),
+        Some(key) => {
+            card.push(CONTENT_KEY_PRESENT);
+            card.extend_from_slice(&key);
+        }
+    }
+    card.extend_from_slice(&draft.publishers_version.to_be_bytes());
+    card.push(draft.publishers.len() as u8);
+    for publisher in &publishers {
+        card.extend_from_slice(publisher);
+    }
     match draft.owner {
         None => card.push(OWNER_NONE),
         Some(owner) => {
@@ -209,6 +268,25 @@ pub fn verify_card(bytes: &[u8]) -> Result<ChannelCard, CardError> {
         PublicIdentity::from_hybrid_bytes(channel_bytes).map_err(|_| CardError::Malformed)?;
     let name = reader.text(MAX_NAME_BYTES)?;
     let description = reader.text(MAX_DESCRIPTION_BYTES)?;
+    let content_key = match reader.byte()? {
+        CONTENT_KEY_NONE => None,
+        CONTENT_KEY_PRESENT => Some(reader.array()?),
+        _ => return Err(CardError::Malformed),
+    };
+    if content_key.is_some() != (kind == ChannelKind::Public) {
+        return Err(CardError::ContentKeyMismatch);
+    }
+    let publishers_version = u32::from_be_bytes(reader.array()?);
+    let count = usize::from(reader.byte()?);
+    if count > MAX_PUBLISHERS {
+        return Err(CardError::TooManyPublishers(count));
+    }
+    let publishers = (0..count)
+        .map(|_| {
+            PublicIdentity::from_hybrid_bytes(reader.take(HYBRID_PUBLIC_LEN)?)
+                .map_err(|_| CardError::Malformed)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let owner = match reader.byte()? {
         OWNER_NONE => None,
         OWNER_BOUND => {
@@ -234,6 +312,9 @@ pub fn verify_card(bytes: &[u8]) -> Result<ChannelCard, CardError> {
         channel,
         name,
         description,
+        content_key,
+        publishers_version,
+        publishers,
         owner,
     })
 }
@@ -364,7 +445,7 @@ fn signed(label: &[u8; LABEL_LEN], content: &[u8]) -> [u8; SIGNED_LEN] {
 }
 
 /// Both halves must verify.
-fn verify_hybrid(signer: &PublicIdentity, msg: &[u8; SIGNED_LEN], sig: &[u8]) -> bool {
+pub(crate) fn verify_hybrid(signer: &PublicIdentity, msg: &[u8; SIGNED_LEN], sig: &[u8]) -> bool {
     let Some(mldsa_public) = signer.mldsa_public() else {
         return false;
     };
@@ -397,6 +478,11 @@ fn card_capacity(draft: &CardDraft<'_>) -> usize {
         + draft.name.len()
         + 2
         + draft.description.len()
+        + 1
+        + draft.content_key.map_or(0, |k| k.len())
+        + 4
+        + 1
+        + draft.publishers.len() * HYBRID_PUBLIC_LEN
         + 1
         + owner
         + HYBRID_SIG_LEN

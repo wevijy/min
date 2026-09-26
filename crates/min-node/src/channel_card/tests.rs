@@ -7,6 +7,9 @@ fn draft<'a>(owner: Option<&'a PrivateIdentity>) -> CardDraft<'a> {
         issued_at: 1_790_000_000,
         name: "Новости района",
         description: "Объявления и встречи",
+        content_key: Some([7; CONTENT_KEY_LEN]),
+        publishers_version: 1,
+        publishers: &[],
         owner,
     }
 }
@@ -30,6 +33,7 @@ fn card_round_trips_with_owner() {
     let owner = PrivateIdentity::generate();
     let mut d = draft(Some(&owner));
     d.kind = ChannelKind::Private;
+    d.content_key = None;
     let card = verify_card(&sign_card(&channel_key, &d).unwrap()).unwrap();
     assert_eq!(card.kind, ChannelKind::Private);
     assert_eq!(card.owner.map(|o| o.hash()), Some(owner.hash()));
@@ -261,4 +265,84 @@ fn a_valid_card_of_another_channel_is_refused() {
         accept_fetched(&bytes, &expect),
         Err(FetchError::WrongAddress)
     );
+}
+
+#[test]
+fn publishers_and_content_key_round_trip() {
+    let key = PrivateIdentity::generate();
+    let admins = [
+        PrivateIdentity::generate().public(),
+        PrivateIdentity::generate().public(),
+    ];
+    let card = verify_card(
+        &sign_card(
+            &key,
+            &CardDraft {
+                publishers_version: 3,
+                publishers: &admins,
+                ..draft(None)
+            },
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(card.content_key, Some([7; CONTENT_KEY_LEN]));
+    assert_eq!(card.publishers_version, 3);
+    assert_eq!(card.publishers, admins);
+    assert!(
+        card.publisher(&key.hash()).is_some(),
+        "the channel key always publishes"
+    );
+    assert!(card.publisher(&admins[1].hash()).is_some());
+    assert!(card
+        .publisher(&PrivateIdentity::generate().hash())
+        .is_none());
+}
+
+#[test]
+fn the_content_key_follows_the_kind() {
+    let key = PrivateIdentity::generate();
+    let public_without = CardDraft {
+        content_key: None,
+        ..draft(None)
+    };
+    assert_eq!(
+        sign_card(&key, &public_without),
+        Err(CardError::ContentKeyMismatch)
+    );
+    let private_with = CardDraft {
+        kind: ChannelKind::Private,
+        ..draft(None)
+    };
+    assert_eq!(
+        sign_card(&key, &private_with),
+        Err(CardError::ContentKeyMismatch)
+    );
+}
+
+#[test]
+fn more_than_the_ceiling_of_publishers_is_refused() {
+    let key = PrivateIdentity::generate();
+    let admins: Vec<_> = (0..=MAX_PUBLISHERS)
+        .map(|_| PrivateIdentity::generate().public())
+        .collect();
+    assert_eq!(
+        sign_card(
+            &key,
+            &CardDraft {
+                publishers: &admins,
+                ..draft(None)
+            }
+        ),
+        Err(CardError::TooManyPublishers(MAX_PUBLISHERS + 1))
+    );
+    let full = sign_card(
+        &key,
+        &CardDraft {
+            publishers: &admins[..MAX_PUBLISHERS],
+            ..draft(None)
+        },
+    )
+    .unwrap();
+    assert_eq!(verify_card(&full).unwrap().publishers.len(), MAX_PUBLISHERS);
 }

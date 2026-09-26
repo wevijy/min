@@ -2277,7 +2277,11 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::ChannelCardFetched { .. }
         | CoreEvent::ChannelCardFailed { .. }
         | CoreEvent::ChannelHosted { .. }
-        | CoreEvent::ChannelHostRefused { .. } => return None,
+        | CoreEvent::ChannelHostRefused { .. }
+        | CoreEvent::ChannelPostPublished { .. }
+        | CoreEvent::ChannelPostRefused { .. }
+        | CoreEvent::ChannelPostsPulled { .. }
+        | CoreEvent::ChannelPullFailed { .. } => return None,
         CoreEvent::AnnounceReceived {
             destination_hash,
             identity_hash,

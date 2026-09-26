@@ -239,7 +239,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                 }
             }
         }
-    } else if state.channels.awaits_card(&lp.link_id) {
+    } else if state.channels.awaits_fetch(&lp.link_id) {
         super::channel::on_link_proof(&lp, clock, transport, events_tx, state).await;
     } else {
         tracing::debug!(?from, "LP без pending match, игнор");
