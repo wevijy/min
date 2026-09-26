@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/** CHANNEL-S4 (TASK-159): `min://channel?a=<address>&c=<card hash>`. */
+class ChannelUriTest {
+
+    private val a = addrHex()
+    private val c = "ab".repeat(ChannelUri.CARD_HASH_HEX_CHARS / 2)
+
+    @Test
+    fun format_and_parse_round_trip() {
+        val link = ChannelUri(a, c).format()
+        assertEquals("min://channel?a=$a&c=$c", link)
+        assertEquals(ChannelUri(a, c), ChannelUri.parse(link))
+    }
+
+    @Test
+    fun upper_case_and_padding_are_normalized() {
+        val r = ChannelUri.parse("  min://channel?a=${a.uppercase()}&c=${c.uppercase()} ")
+        assertEquals(ChannelUri(a, c), r)
+    }
+
+    @Test
+    fun a_wrong_scheme_or_host_is_not_a_channel() {
+        assertNull(ChannelUri.parse("min://intro?a=$a&c=$c"))
+        assertNull(ChannelUri.parse("https://channel?a=$a&c=$c"))
+    }
+
+    @Test
+    fun a_short_or_missing_part_is_rejected() {
+        assertNull(ChannelUri.parse("min://channel?a=$a"))
+        assertNull(ChannelUri.parse("min://channel?c=$c"))
+        assertNull(ChannelUri.parse("min://channel?a=${a.drop(2)}&c=$c"))
+        assertNull(ChannelUri.parse("min://channel?a=$a&c=${c.drop(2)}"))
+        assertNull(ChannelUri.parse("min://channel?a=$a&c=${c.dropLast(1)}z"))
+        assertNull(ChannelUri.parse("not a uri at all"))
+    }
+}

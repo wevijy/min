@@ -613,4 +613,21 @@
     <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
     <string name="pq_core_only">Ключ ещё подтягивается — напишет, когда сойдёмся</string>
     <string name="pq_unknown">Пока не знаем этот адрес — нужен его анонс</string>
+    <!-- CHANNEL-S4: поиск каналов. -->
+    <string name="channels_find">Найти каналы</string>
+    <string name="channels_find_hint">Кого слышно рядом, каталог узла, ссылка</string>
+    <string name="channels_show_strangers">Показать незнакомые</string>
+    <string name="channels_show_strangers_hint">Каналы, которые не передал человек и владелец которых не в контактах</string>
+    <string name="channels_link_label">Ссылка на канал</string>
+    <string name="channels_link_add">Добавить</string>
+    <string name="channels_link_invalid">Это не ссылка на канал</string>
+    <string name="channels_catalog_title">Каталоги узлов</string>
+    <string name="channels_catalog_fetch">Каталог</string>
+    <string name="channels_empty">Каналов пока нет</string>
+    <string name="channels_no_card">Карточки ещё нет</string>
+    <string name="channels_fetch_card">Карточка</string>
+    <string name="channels_private">Закрытый</string>
+    <string name="channels_introduced">По ссылке</string>
+    <string name="channels_share_title">Ссылка на канал</string>
+    <string name="channels_close">Закрыть</string>
 </resources>

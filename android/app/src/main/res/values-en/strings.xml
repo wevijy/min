@@ -606,4 +606,21 @@
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
     <string name="pq_core_only">Key still arriving — will work once we meet</string>
     <string name="pq_unknown">This address is unknown yet — waiting for its announce</string>
+    <!-- CHANNEL-S4: channel discovery. -->
+    <string name="channels_find">Find channels</string>
+    <string name="channels_find_hint">Heard nearby, a node catalog, a link</string>
+    <string name="channels_show_strangers">Show strangers</string>
+    <string name="channels_show_strangers_hint">Channels nobody handed over and whose owner is not a contact</string>
+    <string name="channels_link_label">Channel link</string>
+    <string name="channels_link_add">Add</string>
+    <string name="channels_link_invalid">This is not a channel link</string>
+    <string name="channels_catalog_title">Node catalogs</string>
+    <string name="channels_catalog_fetch">Catalog</string>
+    <string name="channels_empty">No channels yet</string>
+    <string name="channels_no_card">No card yet</string>
+    <string name="channels_fetch_card">Card</string>
+    <string name="channels_private">Private</string>
+    <string name="channels_introduced">From a link</string>
+    <string name="channels_share_title">Channel link</string>
+    <string name="channels_close">Close</string>
 </resources>

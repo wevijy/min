@@ -18,9 +18,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.min.android.ChannelUri
 import org.min.android.ChatPinStore
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
+import org.min.android.FoundChannel
 import org.min.android.GroupReducer
 import org.min.android.GroupRole
 import org.min.android.GroupStore
@@ -375,6 +377,10 @@ data class NodeUiState(
      * first entry.
      */
     val propagationNodes: List<PropagationNodeInfo> = emptyList(),
+    /** `CHANNEL-S4`: every found channel; the screen filters strangers. */
+    val foundChannels: List<FoundChannel> = emptyList(),
+    /** `CHANNEL-S4`: why the last card or catalog fetch failed; `null` = none. */
+    val channelDiscoveryError: String? = null,
 )
 
 /**
@@ -832,6 +838,74 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun hydratePropagationNodes() {
         propagationNodeStore.known().forEach { propagationNodes[it.destinationHashHex] = it }
         _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
+    }
+
+    /** `CHANNEL-S4`: reread the found channels from the Rust store. */
+    fun refreshFoundChannels() {
+        val identity = getApplication<MinApp>().activeIdentity
+        if (identity.isNullOrBlank()) return
+        val nodeApi = getApplication<MinApp>().nodeRepository
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { nodeApi.channelsDiscovered(identity) }
+                .onSuccess { rows ->
+                    val found = rows.map {
+                        FoundChannel(
+                            channelHex = it.channelHex,
+                            isPrivate = it.isPrivate,
+                            cardHashHex = it.cardHashHex,
+                            name = it.name,
+                            introduced = it.introduced,
+                            heardAtMs = it.heardAtMs,
+                            hasCard = it.hasCard,
+                            ownerLxmfHex = it.ownerLxmfHex,
+                        )
+                    }
+                    _state.update { it.copy(foundChannels = found) }
+                }
+                .onFailure { Timber.w(it, "refreshFoundChannels failed") }
+        }
+    }
+
+    /** `CHANNEL-S4`: a channel owner the user has as a contact. */
+    fun isContact(lxmfHex: String): Boolean = contactStore.nameFor(lxmfHex) != null
+
+    /**
+     * `CHANNEL-S4`: add a channel from a `min://channel` link.
+     * @return `false` when the text is not a channel link.
+     */
+    fun introduceChannel(link: String): Boolean {
+        val parsed = ChannelUri.parse(link) ?: return false
+        val identity = getApplication<MinApp>().activeIdentity
+        if (identity.isNullOrBlank()) return false
+        val nodeApi = getApplication<MinApp>().nodeRepository
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { nodeApi.channelIntroduce(identity, parsed.channelHex, parsed.cardHashHex) }
+                .onFailure { e ->
+                    Timber.w(e, "channelIntroduce failed")
+                    _state.update { it.copy(channelDiscoveryError = e.message) }
+                }
+            refreshFoundChannels()
+        }
+        return true
+    }
+
+    /** `CHANNEL-S4`: fetch the card a found channel points at. */
+    fun fetchChannelCard(channel: FoundChannel) {
+        val nodeApi = getApplication<MinApp>().nodeRepository
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { nodeApi.channelFetchCard(channel.channelHex, channel.cardHashHex) }
+                .onFailure { e -> _state.update { it.copy(channelDiscoveryError = e.message) } }
+        }
+    }
+
+    /** `CHANNEL-S4`: ask a propagation node for the channels it archives. */
+    fun fetchChannelCatalog(nodeHex: String) {
+        val nodeApi = getApplication<MinApp>().nodeRepository
+        _state.update { it.copy(channelDiscoveryError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { nodeApi.channelFetchCatalog(nodeHex) }
+                .onFailure { e -> _state.update { it.copy(channelDiscoveryError = e.message) } }
+        }
     }
 
     // F11-S3 getters/setters для GroupsScreen / CreateGroupDialog (S4).
@@ -2131,6 +2205,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 propagationNodes[info.destinationHashHex] = info
                 _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
             }
+            is NodeEvent.ChannelDiscoveryChanged -> refreshFoundChannels()
+            is NodeEvent.ChannelDiscoveryFailed ->
+                _state.update { it.copy(channelDiscoveryError = ev.reason) }
             else -> {}
         }
     }

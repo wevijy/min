@@ -47,6 +47,7 @@ import org.min.android.PortraitCaptureActivity
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import uniffi.min_ffi.FfiRosterPolicy
 import uniffi.min_ffi.FfiRosterRole
@@ -68,6 +69,7 @@ fun RostersScreen(
     nodeVm: NodeViewModel,
     onBack: () -> Unit,
     onOpenRoster: (rosterIdHex: String, rosterName: String) -> Unit,
+    onOpenDiscovery: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
@@ -146,6 +148,12 @@ fun RostersScreen(
                     )
                 }
             },
+        )
+        // CHANNEL-S4: channels heard nearby, from a node catalog, by a link.
+        MinRow(
+            title = stringResource(R.string.channels_find),
+            subtitle = stringResource(R.string.channels_find_hint),
+            onClick = onOpenDiscovery,
         )
         Box(modifier = Modifier.fillMaxSize()) {
             when {

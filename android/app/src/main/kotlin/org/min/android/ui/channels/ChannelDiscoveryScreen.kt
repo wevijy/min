@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui.channels
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import org.min.android.ChannelUri
+import org.min.android.FoundChannel
+import org.min.android.R
+import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.MinRow
+import org.min.android.ui.components.QrImage
+import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.Toggle
+import org.min.android.visibleChannels
+
+/**
+ * CHANNEL-S4 (TASK-159): channels this node found — heard in announces, read
+ * from a propagation node's catalog, or handed over by a link. A stranger's
+ * channel stays hidden until the toggle ([visibleChannels]); a tap shows the
+ * channel's link and QR to pass it on.
+ */
+@Composable
+fun ChannelDiscoveryScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
+    val ui by nodeVm.state.collectAsState()
+    var showStrangers by rememberSaveable { mutableStateOf(false) }
+    var link by remember { mutableStateOf("") }
+    var linkInvalid by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf<FoundChannel?>(null) }
+
+    LaunchedEffect(Unit) { nodeVm.refreshFoundChannels() }
+
+    val channels = visibleChannels(ui.foundChannels, nodeVm::isContact, showStrangers)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        ScreenHeader(title = stringResource(R.string.channels_find), onBack = onBack)
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            item {
+                MinRow(
+                    title = stringResource(R.string.channels_show_strangers),
+                    subtitle = stringResource(R.string.channels_show_strangers_hint),
+                    right = { Toggle(on = showStrangers, onChange = { showStrangers = it }) },
+                )
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = link,
+                        onValueChange = {
+                            link = it
+                            linkInvalid = false
+                        },
+                        label = { Text(stringResource(R.string.channels_link_label)) },
+                        isError = linkInvalid,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(onClick = {
+                        if (nodeVm.introduceChannel(link)) link = "" else linkInvalid = true
+                    }) {
+                        Text(stringResource(R.string.channels_link_add))
+                    }
+                }
+                if (linkInvalid) {
+                    ErrorText(stringResource(R.string.channels_link_invalid))
+                }
+                ui.channelDiscoveryError?.let { ErrorText(it) }
+            }
+            if (ui.propagationNodes.isNotEmpty()) {
+                item {
+                    SectionTitle(stringResource(R.string.channels_catalog_title))
+                }
+                items(ui.propagationNodes, key = { "pn-" + it.destinationHashHex }) { node ->
+                    MinRow(
+                        title = node.name.takeIf { it.isNotBlank() }
+                            ?: node.destinationHashHex.take(8),
+                        subtitle = node.destinationHashHex.take(16),
+                        dense = true,
+                        right = {
+                            TextButton(onClick = {
+                                nodeVm.fetchChannelCatalog(node.destinationHashHex)
+                            }) {
+                                Text(stringResource(R.string.channels_catalog_fetch))
+                            }
+                        },
+                    )
+                }
+            }
+            item { SectionTitle(stringResource(R.string.channels_find)) }
+            if (channels.isEmpty()) {
+                item { SectionTitle(stringResource(R.string.channels_empty)) }
+            }
+            items(channels, key = { it.channelHex }) { channel ->
+                MinRow(
+                    title = channel.name.ifBlank { channel.channelHex.take(8) },
+                    subtitle = channelSubtitle(channel),
+                    onClick = { sharing = channel },
+                    right = if (channel.hasCard) {
+                        null
+                    } else {
+                        {
+                            TextButton(onClick = { nodeVm.fetchChannelCard(channel) }) {
+                                Text(stringResource(R.string.channels_fetch_card))
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    sharing?.let { channel ->
+        val uri = ChannelUri(channel.channelHex, channel.cardHashHex).format()
+        AlertDialog(
+            onDismissRequest = { sharing = null },
+            title = { Text(stringResource(R.string.channels_share_title)) },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    QrImage(content = uri)
+                    SelectionContainer { Text(uri, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { sharing = null }) {
+                    Text(stringResource(R.string.channels_close))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun channelSubtitle(channel: FoundChannel): String {
+    val parts = buildList {
+        if (channel.isPrivate) add(stringResource(R.string.channels_private))
+        if (channel.introduced) add(stringResource(R.string.channels_introduced))
+        if (!channel.hasCard) add(stringResource(R.string.channels_no_card))
+        add(channel.channelHex.take(16))
+    }
+    return parts.joinToString(" · ")
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        color = MaterialTheme.colorScheme.onBackground,
+        style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+    )
+}
+
+@Composable
+private fun ErrorText(text: String) {
+    Text(
+        text = text,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(horizontal = 16.dp),
+    )
+}

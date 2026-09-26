@@ -19,6 +19,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.channels.ChannelDiscoveryScreen
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
 import org.min.android.ui.desync.DesyncDialog
@@ -63,6 +64,7 @@ object Routes {
     const val GROUPS = "groups" // GROUP-FS F11: MLS-группы (отдельно от ROSTERS)
     const val GROUP_CHAT = "group_chat" // F11-S5: group_chat/{gid}/{name}
     const val NFC = "nfc" // ONBOARD-1-NFC: обмен визитками по касанию
+    const val CHANNEL_DISCOVERY = "channel_discovery" // CHANNEL-S4: поиск каналов
 }
 
 /**
@@ -234,7 +236,13 @@ fun MinNavGraph(
                 onOpenRoster = { id, name ->
                     navController.navigate("${Routes.ROSTER_VIEW}/$id/${Uri.encode(name)}")
                 },
+                onOpenDiscovery = { navController.navigate(Routes.CHANNEL_DISCOVERY) },
             )
+        }
+        composable(Routes.CHANNEL_DISCOVERY) {
+            val activity = LocalContext.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            ChannelDiscoveryScreen(nodeVm = nodeVm, onBack = { navController.popBackStack() })
         }
         composable(Routes.GROUPS) {
             val activity = LocalContext.current as ComponentActivity

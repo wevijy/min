@@ -51,6 +51,7 @@ class PlaintextUiStatePolicyTest {
             "флаг «visitka из min://intro уже импортирована», ONBOARD-1 — " +
                 "переживает recreate/rotation, иначе deep-link импортировал бы визитку повторно",
         "navigation/MinNavGraph.kt::tab" to "имя выбранной вкладки",
+        "ui/channels/ChannelDiscoveryScreen.kt::showStrangers" to "тоггл «показывать чужие каналы»",
     )
 
     /** Сайты, ради которых строка заведена: содержимое, набранное человеком. */

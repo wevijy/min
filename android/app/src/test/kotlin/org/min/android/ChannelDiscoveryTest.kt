@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/**
+ * CHANNEL-S4 (TASK-159), arm 3: a channel from a stranger stays hidden until
+ * the user asks for strangers. A channel is not a stranger's when a person
+ * handed it over (a link) or its card binds an owner who is a contact.
+ */
+class ChannelDiscoveryTest {
+
+    private val contact = addrHex("c0")
+    private val stranger = addrHex("5e")
+
+    private fun found(name: String, introduced: Boolean = false, owner: String? = null) =
+        FoundChannel(
+            channelHex = addrHex("0a"),
+            isPrivate = false,
+            cardHashHex = "00".repeat(32),
+            name = name,
+            introduced = introduced,
+            heardAtMs = 0,
+            hasCard = owner != null,
+            ownerLxmfHex = owner,
+        )
+
+    private val all = listOf(
+        found("heard"),
+        found("stranger", owner = stranger),
+        found("contact", owner = contact),
+        found("link", introduced = true),
+    )
+
+    private fun names(showStrangers: Boolean) =
+        visibleChannels(all, { it == contact }, showStrangers).map { it.name }
+
+    @Test
+    fun strangers_are_hidden_by_default() {
+        assertEquals(listOf("contact", "link"), names(showStrangers = false))
+    }
+
+    @Test
+    fun the_toggle_shows_everything_in_order() {
+        assertEquals(listOf("heard", "stranger", "contact", "link"), names(showStrangers = true))
+    }
+}
