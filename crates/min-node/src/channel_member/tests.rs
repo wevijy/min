@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::channel_card::CARD_STAMP_LEN;
 use crate::channel_card::{sign_card, verify_card, CardDraft};
 use crate::channel_post::{open_post_with_keys, seal_post_with_key, PostError};
 
@@ -18,6 +19,7 @@ fn private_card(key: &PrivateIdentity, publishers: &[PublicIdentity]) -> Channel
                 publishers_version: 1,
                 publishers,
                 owner: None,
+                stamp: [0; CARD_STAMP_LEN],
             },
         )
         .unwrap(),
@@ -141,6 +143,7 @@ fn a_public_channel_takes_no_invites() {
                 publishers_version: 1,
                 publishers: &[],
                 owner: None,
+                stamp: [0; CARD_STAMP_LEN],
             },
         )
         .unwrap(),

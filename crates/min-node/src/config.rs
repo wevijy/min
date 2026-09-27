@@ -138,6 +138,31 @@ pub struct Config {
     pub power: PowerConfig,
     #[serde(default)]
     pub link_pq: LinkPqConfig,
+    #[serde(default)]
+    pub channels: ChannelsConfig,
+}
+
+/// `CHANNEL-S7` (TASK-162): default `[channels] card_stamp_cost`, about
+/// 2^13 attempts. Provisional: 2.65 s on a desktop core, the phone figure is
+/// still to be measured.
+pub const DEFAULT_CARD_STAMP_COST: u32 = 13;
+
+/// Секция `[channels]`.
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields, default)]
+pub struct ChannelsConfig {
+    /// Work a found channel's card stamp must carry before it enters the
+    /// found list ([`crate::channel_card::card_stamp_valid`]). `0` checks
+    /// nothing.
+    pub card_stamp_cost: u32,
+}
+
+impl Default for ChannelsConfig {
+    fn default() -> Self {
+        Self {
+            card_stamp_cost: DEFAULT_CARD_STAMP_COST,
+        }
+    }
 }
 
 /// Секция `[link_pq]` — `LINK-PQ-UPGRADE` (`plans/link-pq-upgrade.md`).

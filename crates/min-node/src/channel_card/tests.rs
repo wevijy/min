@@ -11,6 +11,7 @@ fn draft<'a>(owner: Option<&'a PrivateIdentity>) -> CardDraft<'a> {
         publishers_version: 1,
         publishers: &[],
         owner,
+        stamp: [0; CARD_STAMP_LEN],
     }
 }
 
@@ -126,14 +127,17 @@ fn pointer_golden_bytes() {
         &key,
         &CardDraft {
             name: "min",
+            stamp: [9; CARD_STAMP_LEN],
             ..draft(None)
         },
     )
     .unwrap();
     let card = verify_card(&bytes).unwrap();
+    assert_eq!(card.stamp, [9; CARD_STAMP_LEN]);
     let pointer = encode_pointer(&card, &bytes);
     let mut expected = vec![0x04, 0x00];
     expected.extend_from_slice(&card_hash(&bytes));
+    expected.extend_from_slice(&[9; CARD_STAMP_LEN]);
     expected.extend_from_slice(&[0x00, 0x03, b'm', b'i', b'n']);
     assert_eq!(pointer, expected);
     assert_eq!(
@@ -141,6 +145,7 @@ fn pointer_golden_bytes() {
         Some(CardPointer {
             kind: ChannelKind::Public,
             card_hash: card_hash(&bytes),
+            stamp: [9; CARD_STAMP_LEN],
             name: "min".to_string(),
         })
     );
@@ -375,10 +380,11 @@ fn a_card_with_the_full_publisher_list_has_a_known_size() {
         + 1
         + MAX_PUBLISHERS * HYBRID_PUBLIC_LEN
         + 1
+        + CARD_STAMP_LEN
         + signature;
     let card = sign_card(&key, &bare).unwrap();
     assert_eq!(card.len(), formula);
-    assert_eq!(card.len(), 37_701);
+    assert_eq!(card.len(), 37_733);
 
     let bound = sign_card(
         &key,
@@ -389,5 +395,40 @@ fn a_card_with_the_full_publisher_list_has_a_known_size() {
     )
     .unwrap();
     assert_eq!(bound.len(), formula + HYBRID_PUBLIC_LEN + signature);
-    assert_eq!(bound.len(), 43_090);
+    assert_eq!(bound.len(), 43_122);
+}
+
+/// `CHANNEL-S7`: the stamp pays for one channel address, not for any.
+#[test]
+fn a_card_stamp_pays_for_its_own_channel_only() {
+    let cost = 6;
+    let mine = channel_destination(&PrivateIdentity::generate().public()).hash;
+    let other = channel_destination(&PrivateIdentity::generate().public()).hash;
+    let stamp = generate_card_stamp(&mine, cost);
+    assert!(card_stamp_valid(&mine, &stamp, cost));
+    assert!(!card_stamp_valid(&other, &stamp, cost));
+    assert!(!card_stamp_valid(&mine, &[0; CARD_STAMP_LEN], 16));
+    assert!(card_stamp_valid(&other, &[0; CARD_STAMP_LEN], 0));
+}
+
+/// The stamp sits under the channel signature: a card cannot be re-stamped
+/// by anyone but the channel.
+#[test]
+fn a_changed_card_stamp_breaks_the_signature() {
+    let key = PrivateIdentity::generate();
+    let stamp = [5; CARD_STAMP_LEN];
+    let mut bytes = sign_card(
+        &key,
+        &CardDraft {
+            stamp,
+            ..draft(None)
+        },
+    )
+    .unwrap();
+    let at = bytes
+        .windows(CARD_STAMP_LEN)
+        .rposition(|w| w == stamp)
+        .unwrap();
+    bytes[at] ^= 1;
+    assert!(verify_card(&bytes).is_err());
 }

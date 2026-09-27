@@ -29,6 +29,7 @@
 //!   owner                hybrid public key, HYBRID_PUBLIC_LEN      (flag 1)
 //!   owner signature      Ed25519 ‖ ML-DSA-65 over
 //!                        LABEL_OWNER ‖ SHA-256(channel)            (flag 1)
+//! stamp                  CARD_STAMP_LEN, see "Card stamp"
 //! channel signature      Ed25519 ‖ ML-DSA-65 over
 //!                        LABEL_CARD ‖ SHA-256(every byte above)
 //! ```
@@ -37,14 +38,24 @@
 //! `min-channel-card-v1/`, which no other format of the identity key starts
 //! with (`plans/link-pq-upgrade.md` §3.3, format 17 for the owner half).
 //!
+//! # Card stamp (`CHANNEL-S7`, TASK-162)
+//!
+//! Proof of work over the channel address, not over the card bytes: paid
+//! once when the channel is made, it survives every new publisher version.
+//! Material `SHA-256(STAMP_DOMAIN ‖ address)`, the workblock and the check
+//! are those of an envelope stamp ([`crate::stamp`]). A reader checks it at
+//! its own `[channels] card_stamp_cost` before a channel enters its found
+//! list; the signature only binds the stamp to the card.
+//!
 //! # Pointer format (announce `app_data`)
 //!
 //! ```text
 //! [0]      0x04       tag (0x01/0x02 profile, 0x03 PN card)
 //! [1]      kind
 //! [2..34]  SHA-256 of the full card
-//! [34..36] u16 name length
-//! [36..]   name, UTF-8, ≤ MAX_NAME_BYTES
+//! [34..66] card stamp, the same as in the card
+//! [66..68] u16 name length
+//! [68..]   name, UTF-8, ≤ MAX_NAME_BYTES
 //! ```
 
 use min_identity::{
@@ -83,10 +94,15 @@ pub const MAX_DESCRIPTION_BYTES: usize = 512;
 pub const MAX_PUBLISHERS: usize = 16;
 /// Length of the channel content key `K_ch`.
 pub const CONTENT_KEY_LEN: usize = 32;
+/// Length of a card stamp.
+pub const CARD_STAMP_LEN: usize = crate::stamp::STAMP_SIZE;
+
+/// Domain of the card stamp's work material.
+const STAMP_DOMAIN: &[u8] = b"min-channel-card-stamp-v1";
 
 const HYBRID_SIG_LEN: usize = ED25519_SIG_LEN + ML_DSA_65_SIG_LEN;
 const HASH_LEN: usize = 32;
-const POINTER_MIN_LEN: usize = 1 + 1 + HASH_LEN + 2;
+const POINTER_MIN_LEN: usize = 1 + 1 + HASH_LEN + CARD_STAMP_LEN + 2;
 
 const KIND_PUBLIC: u8 = 0;
 const KIND_PRIVATE: u8 = 1;
@@ -158,6 +174,9 @@ pub struct ChannelCard {
     pub publishers: Vec<PublicIdentity>,
     /// The owner's personal identity, when the author published under it.
     pub owner: Option<PublicIdentity>,
+    /// Proof of work for the channel address; checked by
+    /// [`card_stamp_valid`], not by [`verify_card`].
+    pub stamp: [u8; CARD_STAMP_LEN],
 }
 
 impl ChannelCard {
@@ -194,6 +213,8 @@ pub struct CardDraft<'a> {
     /// Personal identity that co-signs the channel key; `None` keeps the
     /// channel unlinked from its author.
     pub owner: Option<&'a PrivateIdentity>,
+    /// From [`generate_card_stamp`], once per channel.
+    pub stamp: [u8; CARD_STAMP_LEN],
 }
 
 /// Build and sign a card with the channel key.
@@ -246,6 +267,7 @@ pub fn sign_card(
             card.extend_from_slice(&sign_as_owner(owner, &channel_public));
         }
     }
+    card.extend_from_slice(&draft.stamp);
     let signature = sign_as_channel(channel_key, &card);
     card.extend_from_slice(&signature);
     Ok(card)
@@ -302,6 +324,7 @@ pub fn verify_card(bytes: &[u8]) -> Result<ChannelCard, CardError> {
         }
         _ => return Err(CardError::Malformed),
     };
+    let stamp = reader.array()?;
     if !reader.0.is_empty() {
         return Err(CardError::Malformed);
     }
@@ -318,7 +341,36 @@ pub fn verify_card(bytes: &[u8]) -> Result<ChannelCard, CardError> {
         publishers_version,
         publishers,
         owner,
+        stamp,
     })
+}
+
+fn stamp_material(channel: &[u8; ADDRESS_LEN]) -> [u8; HASH_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(STAMP_DOMAIN);
+    hasher.update(channel);
+    hasher.finalize().into()
+}
+
+/// The stamp of the channel at `channel` (its `min.channel` address) worth
+/// `cost`: about `2^cost` attempts. Blocking and long — seconds on a phone —
+/// so never on the async runtime; paid once per channel.
+pub fn generate_card_stamp(channel: &[u8; ADDRESS_LEN], cost: u32) -> [u8; CARD_STAMP_LEN] {
+    crate::stamp::generate_envelope_stamp(&stamp_material(channel), cost)
+}
+
+/// Whether `stamp` pays `cost` for the channel at `channel`. One workblock,
+/// milliseconds; a cost of 0 accepts anything without it.
+pub fn card_stamp_valid(
+    channel: &[u8; ADDRESS_LEN],
+    stamp: &[u8; CARD_STAMP_LEN],
+    cost: u32,
+) -> bool {
+    if cost == 0 {
+        return true;
+    }
+    let workblock = crate::stamp::stamp_workblock(&stamp_material(channel));
+    crate::stamp::stamp_valid(stamp, cost, &workblock)
 }
 
 /// Hash of the full card, as the announce pointer names it.
@@ -331,6 +383,8 @@ pub fn card_hash(card: &[u8]) -> [u8; HASH_LEN] {
 pub struct CardPointer {
     pub kind: ChannelKind,
     pub card_hash: [u8; HASH_LEN],
+    /// The card's stamp; the announcing address is what it must pay for.
+    pub stamp: [u8; CARD_STAMP_LEN],
     /// Unchecked until the card is fetched and verified.
     pub name: String,
 }
@@ -343,6 +397,7 @@ pub fn encode_pointer(card: &ChannelCard, card_bytes: &[u8]) -> Vec<u8> {
     out.push(CHANNEL_APP_DATA_TAG);
     out.push(card.kind.to_byte());
     out.extend_from_slice(&card_hash(card_bytes));
+    out.extend_from_slice(&card.stamp);
     out.extend_from_slice(&(name.len() as u16).to_be_bytes());
     out.extend_from_slice(name);
     out
@@ -356,6 +411,7 @@ pub fn decode_pointer(app_data: &[u8]) -> Option<CardPointer> {
     }
     let kind = ChannelKind::from_byte(reader.byte().ok()?)?;
     let card_hash = reader.array().ok()?;
+    let stamp = reader.array().ok()?;
     let name = reader.text(MAX_NAME_BYTES).ok()?;
     if !reader.0.is_empty() {
         return None;
@@ -363,6 +419,7 @@ pub fn decode_pointer(app_data: &[u8]) -> Option<CardPointer> {
     Some(CardPointer {
         kind,
         card_hash,
+        stamp,
         name,
     })
 }
@@ -487,6 +544,7 @@ fn card_capacity(draft: &CardDraft<'_>) -> usize {
         + draft.publishers.len() * HYBRID_PUBLIC_LEN
         + 1
         + owner
+        + CARD_STAMP_LEN
         + HYBRID_SIG_LEN
 }
 

@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::channel_card::{
-    channel_destination, sign_card, verify_card, CardDraft, ChannelKind, CONTENT_KEY_LEN,
+    channel_destination, generate_card_stamp, sign_card, verify_card, CardDraft, ChannelKind,
+    CONTENT_KEY_LEN,
 };
 use min_node::channel_post::{seal_post, Cursor};
 use min_node::config::Config;
@@ -38,6 +39,10 @@ const STEP: Duration = Duration::from_secs(30);
 const STAMP_COST: u32 = 8;
 /// Every post body has this length, so every post has one size.
 const BODY_LEN: usize = 40;
+
+/// Card stamp work of every card here and of every reader's check:
+/// real, but cheap enough for the sim.
+const CARD_STAMP_COST: u32 = 4;
 
 struct Node {
     cmd_tx: mpsc::Sender<NodeCommand>,
@@ -61,6 +66,7 @@ fn spawn_node(
     let archive_address = my_propagation_dest.hash;
     let mut config = Config::default();
     config.announce.self_interval_secs = 1;
+    config.channels.card_stamp_cost = CARD_STAMP_COST;
     if let Some(quota) = archive_quota {
         config.propagation.enabled = true;
         config.propagation.stamp_cost = STAMP_COST;
@@ -142,6 +148,7 @@ fn card(key: &PrivateIdentity) -> Vec<u8> {
             publishers_version: 1,
             publishers: &[],
             owner: None,
+            stamp: generate_card_stamp(&channel_destination(&key.public()).hash, CARD_STAMP_COST),
         },
     )
     .unwrap()

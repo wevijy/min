@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::channel_card::{
-    channel_destination, sign_card, CardDraft, ChannelKind, CONTENT_KEY_LEN,
+    channel_destination, generate_card_stamp, sign_card, CardDraft, ChannelKind, CONTENT_KEY_LEN,
 };
 use min_node::config::Config;
 use min_node::{node_loop, Clock, NodeCommand, NodeContext, NodeEvent};
@@ -34,6 +34,10 @@ const P2: usize = 2;
 /// Index of the first reader node.
 const FIRST_READER: usize = 3;
 
+/// Card stamp work of every card here and of every reader's check:
+/// real, but cheap enough for the sim.
+const CARD_STAMP_COST: u32 = 4;
+
 struct Node {
     cmd_tx: mpsc::Sender<NodeCommand>,
     ev_rx: mpsc::Receiver<NodeEvent>,
@@ -51,6 +55,7 @@ fn spawn_node(name: String, iface: min_sim::SimInterface, archives: bool) -> Nod
     let archive = my_propagation_dest.hash;
     let mut config = Config::default();
     config.announce.self_interval_secs = 1;
+    config.channels.card_stamp_cost = CARD_STAMP_COST;
     if archives {
         config.propagation.enabled = true;
         config.propagation.stamp_cost = STAMP_COST;
@@ -170,6 +175,7 @@ fn card(key: &PrivateIdentity) -> Vec<u8> {
             publishers_version: 1,
             publishers: &[],
             owner: None,
+            stamp: generate_card_stamp(&channel_destination(&key.public()).hash, CARD_STAMP_COST),
         },
     )
     .unwrap()

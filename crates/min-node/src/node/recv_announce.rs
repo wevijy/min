@@ -367,6 +367,19 @@ pub(super) async fn on_announce<T: Transport>(
         }
         // `CHANNEL-S1`: a channel is not a contact, so no `AnnounceReceived`.
         if let Some(pointer) = crate::channel_card::decode_pointer(&outcome.app_data) {
+            // `CHANNEL-S7`: a channel that has not paid for its address is
+            // neither found nor announced up.
+            if !crate::channel_card::card_stamp_valid(
+                &outcome.destination_hash,
+                &pointer.stamp,
+                config.channels.card_stamp_cost,
+            ) {
+                debug!(
+                    channel = %hex::encode(outcome.destination_hash),
+                    "CHANNEL-S7: pointer stamp short of the cost — dropped"
+                );
+                return;
+            }
             // `CHANNEL-S4`: kept in the found list; the pointer proves
             // nothing, the card fetched later does.
             if let Err(e) = state.store.channel_discovered_heard(

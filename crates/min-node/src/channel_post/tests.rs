@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::channel_card::CARD_STAMP_LEN;
 use crate::channel_card::{sign_card, verify_card, CardDraft, ChannelKind, CONTENT_KEY_LEN};
 use min_identity::PublicIdentity;
 
@@ -16,6 +17,7 @@ fn card(key: &PrivateIdentity, publishers: &[PublicIdentity]) -> ChannelCard {
                 publishers_version: 1,
                 publishers,
                 owner: None,
+                stamp: [0; CARD_STAMP_LEN],
             },
         )
         .unwrap(),

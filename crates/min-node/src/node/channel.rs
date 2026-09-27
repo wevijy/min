@@ -1091,9 +1091,12 @@ pub(super) async fn on_resource<T: Transport>(
     };
     let channel = fetch.channel;
     let now_ms = clock.unix_ms_i64();
+    let stamp_cost = config.channels.card_stamp_cost;
     match &fetch.purpose {
-        Purpose::Card(expect) => card_arrived(channel, raw, expect, now_ms, events_tx, state),
-        Purpose::Catalog => catalog_arrived(channel, &raw, now_ms, events_tx, state),
+        Purpose::Card(expect) => {
+            card_arrived(channel, raw, expect, stamp_cost, now_ms, events_tx, state)
+        }
+        Purpose::Catalog => catalog_arrived(channel, &raw, stamp_cost, now_ms, events_tx, state),
         Purpose::Posts { card, .. } => {
             let keys = state.channels.member_keys.get(&channel);
             posts_arrived(channel, &raw, card, keys.map(|k| k.as_slice()), events_tx)
@@ -1314,9 +1317,20 @@ fn verdict_arrived(
     emit(events_tx, event);
 }
 
-/// Record a verified card as found (`CHANNEL-S4`).
-fn record_found(card: &ChannelCard, raw: &[u8], now_ms: i64, state: &NodeLoopState) {
+/// Record a verified card as found (`CHANNEL-S4`), unless its stamp does
+/// not pay `stamp_cost` (`CHANNEL-S7`); `false` then.
+fn record_found(
+    card: &ChannelCard,
+    raw: &[u8],
+    stamp_cost: u32,
+    now_ms: i64,
+    state: &NodeLoopState,
+) -> bool {
     let channel = card.destination().hash;
+    if !channel_card::card_stamp_valid(&channel, &card.stamp, stamp_cost) {
+        info!(channel = %hex::encode(channel), "CHANNEL-S7: card stamp short of the cost — not found");
+        return false;
+    }
     let card_hash = channel_card::card_hash(raw);
     let owner_lxmf = card.owner.as_ref().and_then(|owner| {
         Destination::single_input(owner, "lxmf", &["delivery"])
@@ -1334,6 +1348,7 @@ fn record_found(card: &ChannelCard, raw: &[u8], now_ms: i64, state: &NodeLoopSta
     if let Err(e) = state.store.channel_discovered_card(&entry, now_ms) {
         warn!(channel = %hex::encode(channel), error = %e, "CHANNEL-S4: found card not recorded");
     }
+    true
 }
 
 /// A catalog from the propagation node `node`: each card is checked here,
@@ -1341,6 +1356,7 @@ fn record_found(card: &ChannelCard, raw: &[u8], now_ms: i64, state: &NodeLoopSta
 fn catalog_arrived(
     node: [u8; ADDRESS_LEN],
     raw: &[u8],
+    stamp_cost: u32,
     now_ms: i64,
     events_tx: &Option<EventSink>,
     state: &NodeLoopState,
@@ -1359,11 +1375,10 @@ fn catalog_arrived(
     let mut rejected = 0;
     for raw_card in &cards {
         match channel_card::verify_card(raw_card) {
-            Ok(card) => {
-                record_found(&card, raw_card, now_ms, state);
+            Ok(card) if record_found(&card, raw_card, stamp_cost, now_ms, state) => {
                 channels.push(card.destination().hash);
             }
-            Err(_) => rejected += 1,
+            _ => rejected += 1,
         }
     }
     info!(
@@ -1386,6 +1401,7 @@ fn card_arrived(
     channel: [u8; ADDRESS_LEN],
     raw: Vec<u8>,
     expect: &FetchExpectation,
+    stamp_cost: u32,
     now_ms: i64,
     events_tx: &Option<EventSink>,
     state: &NodeLoopState,
@@ -1397,7 +1413,9 @@ fn card_arrived(
                 name = %card.name,
                 "CHANNEL-S1: card verified"
             );
-            record_found(&card, &raw, now_ms, state);
+            // Asked for by address, so delivered even without the stamp;
+            // only the found list is guarded.
+            record_found(&card, &raw, stamp_cost, now_ms, state);
             emit(
                 events_tx,
                 NodeEvent::ChannelCardFetched {
