@@ -65,6 +65,9 @@ use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
 
+mod channels;
+pub use channels::{ChannelCursorEntry, HostedChannelInfo, PulledChannelPost};
+
 const IDENTITY_EXT: &str = "identity";
 /// IDEXPORT base-2: sealed-entropy файл (отдельный at-rest-домен) рядом
 /// с identity-файлом — позволяет повторно показать backup-мнемонику.
@@ -2261,6 +2264,76 @@ pub enum NodeEvent {
     ChannelDiscoveryFailed {
         reason: String,
     },
+    /// TASK-164: `channel_create` hosted the channel; it is announced and
+    /// kept in the store from now on.
+    ChannelHosted {
+        channel_hex: String,
+    },
+    /// TASK-164: the node refused to host the channel.
+    ChannelHostRefused {
+        reason: String,
+    },
+    /// TASK-164: `channel_publish` stored the post on this host.
+    ChannelPostPublished {
+        channel_hex: String,
+        publisher_hex: String,
+        seq: u64,
+    },
+    ChannelPostRefused {
+        channel_hex: String,
+        reason: String,
+    },
+    /// TASK-164: the answer to `channel_pull`. `rejected` counts posts that
+    /// did not verify or open; `more` — the source holds posts past these.
+    ChannelPostsPulled {
+        channel_hex: String,
+        posts: Vec<channels::PulledChannelPost>,
+        rejected: u32,
+        more: bool,
+    },
+    ChannelPullFailed {
+        channel_hex: String,
+        reason: String,
+    },
+    /// TASK-164: the archive of `node_hex` took the post.
+    ChannelPostArchived {
+        channel_hex: String,
+        node_hex: String,
+    },
+    ChannelArchiveFailed {
+        channel_hex: String,
+        node_hex: String,
+        reason: String,
+    },
+    /// TASK-164: `channel_join` got `keys` content keys; pulls open posts.
+    ChannelJoined {
+        channel_hex: String,
+        keys: u32,
+    },
+    ChannelJoinFailed {
+        channel_hex: String,
+        reason: String,
+    },
+    /// TASK-164: a private channel hosted here started a new key; `members`
+    /// remain.
+    ChannelKeyRotated {
+        channel_hex: String,
+        members: u32,
+    },
+    ChannelMemberRemoveFailed {
+        channel_hex: String,
+        reason: String,
+    },
+    /// TASK-164: distinct readers of a hosted channel in `week`.
+    ChannelReadersCounted {
+        channel_hex: String,
+        week: u32,
+        estimate: u64,
+    },
+    ChannelReadersFailed {
+        channel_hex: String,
+        reason: String,
+    },
 }
 
 /// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
@@ -2309,21 +2382,106 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::ChannelCatalogFailed { reason, .. } => {
             NodeEvent::ChannelDiscoveryFailed { reason }
         }
-        // Hosting, posts and the archive reach the app with S5–S8.
-        CoreEvent::ChannelHosted { .. }
-        | CoreEvent::ChannelHostRefused { .. }
-        | CoreEvent::ChannelPostPublished { .. }
-        | CoreEvent::ChannelPostRefused { .. }
-        | CoreEvent::ChannelPostsPulled { .. }
-        | CoreEvent::ChannelPullFailed { .. }
-        | CoreEvent::ChannelPostArchived { .. }
-        | CoreEvent::ChannelArchiveFailed { .. }
-        | CoreEvent::ChannelJoined { .. }
-        | CoreEvent::ChannelJoinFailed { .. }
-        | CoreEvent::ChannelKeyRotated { .. }
-        | CoreEvent::ChannelReadersCounted { .. }
-        | CoreEvent::ChannelReadersFailed { .. }
-        | CoreEvent::ChannelMemberRemoveFailed { .. } => return None,
+        // TASK-164: hosting, posts, the archive, membership and readers.
+        CoreEvent::ChannelHosted { destination_hash } => NodeEvent::ChannelHosted {
+            channel_hex: hex::encode(destination_hash),
+        },
+        CoreEvent::ChannelHostRefused { reason } => NodeEvent::ChannelHostRefused { reason },
+        CoreEvent::ChannelPostPublished {
+            destination_hash,
+            publisher,
+            seq,
+            ..
+        } => NodeEvent::ChannelPostPublished {
+            channel_hex: hex::encode(destination_hash),
+            publisher_hex: hex::encode(publisher),
+            seq,
+        },
+        CoreEvent::ChannelPostRefused {
+            destination_hash,
+            reason,
+        } => NodeEvent::ChannelPostRefused {
+            channel_hex: hex::encode(destination_hash),
+            reason,
+        },
+        CoreEvent::ChannelPostsPulled {
+            destination_hash,
+            posts,
+            rejected,
+            more,
+        } => NodeEvent::ChannelPostsPulled {
+            channel_hex: hex::encode(destination_hash),
+            posts: posts.into_iter().map(Into::into).collect(),
+            rejected: u32::try_from(rejected.len()).unwrap_or(u32::MAX),
+            more,
+        },
+        CoreEvent::ChannelPullFailed {
+            destination_hash,
+            reason,
+        } => NodeEvent::ChannelPullFailed {
+            channel_hex: hex::encode(destination_hash),
+            reason,
+        },
+        CoreEvent::ChannelPostArchived {
+            destination_hash,
+            node,
+        } => NodeEvent::ChannelPostArchived {
+            channel_hex: hex::encode(destination_hash),
+            node_hex: hex::encode(node),
+        },
+        CoreEvent::ChannelArchiveFailed {
+            destination_hash,
+            node,
+            reason,
+        } => NodeEvent::ChannelArchiveFailed {
+            channel_hex: hex::encode(destination_hash),
+            node_hex: hex::encode(node),
+            reason,
+        },
+        CoreEvent::ChannelJoined {
+            destination_hash,
+            keys,
+        } => NodeEvent::ChannelJoined {
+            channel_hex: hex::encode(destination_hash),
+            keys: u32::try_from(keys).unwrap_or(u32::MAX),
+        },
+        CoreEvent::ChannelJoinFailed {
+            destination_hash,
+            reason,
+        } => NodeEvent::ChannelJoinFailed {
+            channel_hex: hex::encode(destination_hash),
+            reason,
+        },
+        CoreEvent::ChannelKeyRotated {
+            destination_hash,
+            members,
+        } => NodeEvent::ChannelKeyRotated {
+            channel_hex: hex::encode(destination_hash),
+            members: u32::try_from(members).unwrap_or(u32::MAX),
+        },
+        CoreEvent::ChannelMemberRemoveFailed {
+            destination_hash,
+            reason,
+        } => NodeEvent::ChannelMemberRemoveFailed {
+            channel_hex: hex::encode(destination_hash),
+            reason,
+        },
+        CoreEvent::ChannelReadersCounted {
+            destination_hash,
+            week,
+            estimate,
+        } => NodeEvent::ChannelReadersCounted {
+            channel_hex: hex::encode(destination_hash),
+            week,
+            estimate,
+        },
+        CoreEvent::ChannelReadersFailed {
+            destination_hash,
+            reason,
+        } => NodeEvent::ChannelReadersFailed {
+            channel_hex: hex::encode(destination_hash),
+            reason,
+        },
         CoreEvent::AnnounceReceived {
             destination_hash,
             identity_hash,
@@ -2745,8 +2903,8 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
 mod convert_core_event_propagation_node_tests {
     use super::*;
 
-    /// `CHANNEL-S4`: a catalog and a failed fetch reach the app; hosting
-    /// events do not yet.
+    /// `CHANNEL-S4`: a catalog and a failed fetch reach the app; TASK-164:
+    /// hosting events too.
     #[test]
     fn channel_discovery_events_reach_the_app() {
         let node = [0x22u8; ADDRESS_LEN];
@@ -2766,7 +2924,9 @@ mod convert_core_event_propagation_node_tests {
         let hosted = convert_core_event(CoreEvent::ChannelHosted {
             destination_hash: node,
         });
-        assert!(hosted.is_none());
+        assert!(
+            matches!(hosted, Some(NodeEvent::ChannelHosted { channel_hex }) if channel_hex == hex::encode(node))
+        );
     }
 
     #[test]
