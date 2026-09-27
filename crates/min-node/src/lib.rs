@@ -21,6 +21,7 @@ pub mod channel_card;
 pub mod channel_member;
 pub mod channel_post;
 pub mod channel_readers;
+pub mod channel_state;
 pub mod client_channel;
 pub mod clock;
 pub mod config;

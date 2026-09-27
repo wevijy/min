@@ -436,6 +436,70 @@ impl Membership {
         grant.extend_from_slice(&sealed);
         Ok(grant)
     }
+
+    /// The host's snapshot for its store (TASK-164): `rotated_at` u64, key
+    /// count u8, keys, member count u16, then each member's `lxmf.delivery`
+    /// address, X25519 key and ML-KEM key, in address order.
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(
+            8 + 1
+                + self.keys.len() * CONTENT_KEY_LEN
+                + 2
+                + self.members.len() * (ADDRESS_LEN + 32 + MLKEM1024_EK_LEN),
+        ));
+        out.extend_from_slice(&self.rotated_at.to_be_bytes());
+        out.push(self.keys.len() as u8);
+        for key in &self.keys {
+            out.extend_from_slice(key.as_ref());
+        }
+        out.extend_from_slice(&(self.members.len() as u16).to_be_bytes());
+        let mut members: Vec<_> = self.members.iter().collect();
+        members.sort_by_key(|(lxmf, _)| **lxmf);
+        for (lxmf, member) in members {
+            out.extend_from_slice(lxmf);
+            out.extend_from_slice(&member.x25519);
+            out.extend_from_slice(member.mlkem_ek.as_ref());
+        }
+        out
+    }
+
+    /// A snapshot from [`Membership::encode`]; `None` for anything else,
+    /// including one without a key or over the limits.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut reader = Reader(bytes);
+        let rotated_at = reader.u64()?;
+        let key_count = usize::from(reader.take(1)?[0]);
+        if key_count == 0 || key_count > MAX_CONTENT_KEYS {
+            return None;
+        }
+        let mut keys = Vec::with_capacity(key_count);
+        for _ in 0..key_count {
+            keys.push(Zeroizing::new(
+                reader.take(CONTENT_KEY_LEN)?.try_into().ok()?,
+            ));
+        }
+        let member_count = usize::from(u16::from_be_bytes(reader.take(2)?.try_into().ok()?));
+        if member_count > MAX_MEMBERS {
+            return None;
+        }
+        let mut members = HashMap::with_capacity(member_count);
+        for _ in 0..member_count {
+            let lxmf = reader.address()?;
+            let member = Member {
+                x25519: reader.take(32)?.try_into().ok()?,
+                mlkem_ek: Box::new(reader.take(MLKEM1024_EK_LEN)?.try_into().ok()?),
+            };
+            members.insert(lxmf, member);
+        }
+        if !reader.0.is_empty() || members.len() != member_count {
+            return None;
+        }
+        Some(Membership {
+            keys,
+            members,
+            rotated_at,
+        })
+    }
 }
 
 fn encode_refusal(refusal: JoinRefusal) -> Vec<u8> {

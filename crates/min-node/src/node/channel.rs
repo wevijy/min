@@ -10,8 +10,10 @@
 //! with the cards of the channels it archives.
 //! `CHANNEL-S5` (TASK-160): a private channel's host keeps its membership
 //! ([`channel_member::Membership`]) and answers a join, uploaded on the
-//! channel Link, with its content keys or a refusal; a member holds the keys
-//! in memory and opens pulled posts with them.
+//! channel Link, with its content keys or a refusal; a member keeps the keys
+//! and opens pulled posts with them.
+//! TASK-164: hosted channels, their posts and the keys of joined channels are
+//! written to the node's store on each change and restored at node start.
 //!
 //! The host announces the channel's `min.channel` address under the channel
 //! key with a `0x04` pointer, answers a Link to it with the same key and
@@ -29,6 +31,7 @@ use crate::channel_card::{self, ChannelCard, ChannelKind, FetchExpectation};
 use crate::channel_member::{self, ContentKey, Membership};
 use crate::channel_post::{self, Cursor, POSTS_PATH};
 use crate::channel_readers::{self, Sketch};
+use crate::channel_state;
 use std::collections::VecDeque;
 
 /// How long a fetch may take, from the LR to the last byte of the card.
@@ -77,8 +80,7 @@ struct HostedChannel {
     posts: VecDeque<Vec<u8>>,
     /// Last seq per publisher.
     last_seq: HashMap<[u8; ADDRESS_LEN], u64>,
-    /// Keys and members of a private channel; `None` for a public one. Kept
-    /// in memory only, like the posts.
+    /// Keys and members of a private channel; `None` for a public one.
     membership: Option<Membership>,
 }
 
@@ -303,6 +305,7 @@ pub(super) async fn host<T: Transport>(
             membership,
         },
     );
+    store_hosted(&dest_hash, state);
     emit(
         events_tx,
         NodeEvent::ChannelHosted {
@@ -415,6 +418,7 @@ pub(super) fn publish(
         hosted.posts.pop_front();
     }
     hosted.posts.push_back(post.clone());
+    store_post(&channel, &post, state);
     info!(
         channel = %hex::encode(channel),
         seq,
@@ -693,9 +697,11 @@ pub(super) fn remove_member(
     };
     let event = if membership.remove(member, clock.unix_ms() / 1000) {
         info!(channel = %hex::encode(channel), "CHANNEL-S5: member removed, key rotated");
+        let members = membership.member_count();
+        store_state(&channel, state);
         NodeEvent::ChannelKeyRotated {
             destination_hash: channel,
-            members: membership.member_count(),
+            members,
         }
     } else {
         NodeEvent::ChannelMemberRemoveFailed {
@@ -1227,6 +1233,7 @@ async fn join_upload<T: Transport>(
         members = membership.member_count(),
         "CHANNEL-S5: join answered"
     );
+    store_state(&channel, state);
     send_resource(link_id, &answer, transport, state).await;
 }
 
@@ -1245,6 +1252,7 @@ fn grant_arrived(
                 .channels
                 .member_keys
                 .insert(channel, Zeroizing::new(keys));
+            store_joined(&channel, state);
             NodeEvent::ChannelJoined {
                 destination_hash: channel,
                 keys: count,
@@ -1500,12 +1508,14 @@ pub(super) async fn on_tick<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let mut rotated = Vec::new();
     for (channel, hosted) in state.channels.hosted.iter_mut() {
         let Some(membership) = hosted.membership.as_mut() else {
             continue;
         };
         if membership.rotation_due(now_s) {
             membership.rotate(now_s);
+            rotated.push(*channel);
             info!(channel = %hex::encode(channel), "CHANNEL-S5: planned key rotation");
             emit(
                 events_tx,
@@ -1515,6 +1525,9 @@ pub(super) async fn on_tick<T: Transport>(
                 },
             );
         }
+    }
+    for channel in &rotated {
+        store_state(channel, state);
     }
     let expired: Vec<_> = state
         .channels
@@ -1595,4 +1608,141 @@ async fn close<T: Transport>(
         events_tx,
         "channel fetch done",
     );
+}
+
+/// TASK-164: write a hosted channel whole — key, card and state; its posts
+/// are written one by one ([`store_post`]).
+fn store_hosted(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
+    let Some(hosted) = state.channels.hosted.get(channel) else {
+        return;
+    };
+    let snapshot = channel_state::encode(&hosted.last_seq, hosted.membership.as_ref());
+    if let Err(e) = state.store.channel_hosted_save(
+        channel,
+        &hosted.key.private_bytes(),
+        &hosted.card,
+        &snapshot,
+    ) {
+        warn!(channel = %hex::encode(channel), error = %e, "TASK-164: hosted channel not stored");
+    }
+}
+
+/// TASK-164: write the state of a hosted channel after its members or keys
+/// changed.
+fn store_state(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
+    let Some(hosted) = state.channels.hosted.get(channel) else {
+        return;
+    };
+    let snapshot = channel_state::encode(&hosted.last_seq, hosted.membership.as_ref());
+    if let Err(e) = state.store.channel_hosted_set_state(channel, &snapshot) {
+        warn!(channel = %hex::encode(channel), error = %e, "TASK-164: channel state not stored");
+    }
+}
+
+/// TASK-164: write a new post of a hosted channel with the seq it advanced.
+fn store_post(channel: &[u8; ADDRESS_LEN], post: &[u8], state: &NodeLoopState) {
+    let Some(hosted) = state.channels.hosted.get(channel) else {
+        return;
+    };
+    let snapshot = channel_state::encode(&hosted.last_seq, hosted.membership.as_ref());
+    if let Err(e) =
+        state
+            .store
+            .channel_hosted_add_post(channel, post, &snapshot, MAX_POSTS_PER_CHANNEL)
+    {
+        warn!(channel = %hex::encode(channel), error = %e, "TASK-164: channel post not stored");
+    }
+}
+
+/// TASK-164: write the content keys of a joined private channel.
+fn store_joined(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
+    let Some(keys) = state.channels.member_keys.get(channel) else {
+        return;
+    };
+    let joined = Zeroizing::new(keys.concat());
+    if let Err(e) = state.store.channel_joined_save(channel, &joined) {
+        warn!(channel = %hex::encode(channel), error = %e, "TASK-164: channel keys not stored");
+    }
+}
+
+/// TASK-164: at node start, host again every channel the store holds and
+/// take back the keys of joined private channels. A row that does not check
+/// out is skipped with a warning; the announce tick announces the rest.
+pub(super) fn restore(events_tx: &Option<EventSink>, state: &mut NodeLoopState) {
+    let hosted = match state.store.channel_hosted_list() {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(error = %e, "TASK-164: hosted channels not read");
+            Vec::new()
+        }
+    };
+    for row in hosted {
+        let channel = row.channel;
+        let Some(restored) = restore_hosted(row) else {
+            warn!(channel = %hex::encode(channel), "TASK-164: stored channel does not check out — skipped");
+            continue;
+        };
+        if state.channels.hosted.len() >= MAX_HOSTED_CHANNELS {
+            warn!(channel = %hex::encode(channel), "TASK-164: hosted channel cap reached — skipped");
+            continue;
+        }
+        info!(
+            channel = %hex::encode(channel),
+            posts = restored.posts.len(),
+            "TASK-164: hosted channel restored"
+        );
+        state.channels.hosted.insert(channel, restored);
+        emit(
+            events_tx,
+            NodeEvent::ChannelHosted {
+                destination_hash: channel,
+            },
+        );
+    }
+    let joined = match state.store.channel_joined_list() {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(error = %e, "TASK-164: joined channels not read");
+            Vec::new()
+        }
+    };
+    for row in joined {
+        let chunks = row.keys.chunks_exact(channel_card::CONTENT_KEY_LEN);
+        if row.keys.is_empty() || !chunks.remainder().is_empty() {
+            warn!(channel = %hex::encode(row.channel), "TASK-164: stored channel keys do not check out — skipped");
+            continue;
+        }
+        let keys = chunks
+            .map(|key| key.try_into().expect("chunks_exact"))
+            .collect();
+        state
+            .channels
+            .member_keys
+            .insert(row.channel, Zeroizing::new(keys));
+    }
+}
+
+fn restore_hosted(row: min_store::channel_hosted::HostedRow) -> Option<HostedChannel> {
+    let key = PrivateIdentity::from_private_bytes(&row.key);
+    let parsed = channel_card::verify_card(&row.card).ok()?;
+    let dest = parsed.destination();
+    if parsed.channel.hash() != key.hash() || dest.hash != row.channel {
+        return None;
+    }
+    let (last_seq, membership) = channel_state::decode(&row.state)?;
+    if membership.is_some() != (parsed.kind == ChannelKind::Private) {
+        return None;
+    }
+    let pointer = channel_card::encode_pointer(&parsed, &row.card);
+    let skip = row.posts.len().saturating_sub(MAX_POSTS_PER_CHANNEL);
+    Some(HostedChannel {
+        key: Arc::new(key),
+        dest,
+        card: row.card,
+        parsed,
+        pointer,
+        posts: row.posts.into_iter().skip(skip).collect(),
+        last_seq,
+        membership,
+    })
 }

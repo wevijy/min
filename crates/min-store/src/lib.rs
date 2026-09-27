@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 
 pub mod channel_archive;
 pub mod channel_discovered;
+pub mod channel_hosted;
 mod cipher;
 pub(crate) mod contact;
 pub(crate) mod editdel;
@@ -228,7 +229,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 35;
+pub const LATEST_SCHEMA_VERSION: i64 = 36;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -473,6 +474,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (34, include_str!("migrations/0034_channel_archive.sql")),
     (35, include_str!("migrations/0035_channel_discovered.sql")),
+    (36, include_str!("migrations/0036_channel_hosted.sql")),
 ];
 
 /// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым

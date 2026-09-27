@@ -287,3 +287,57 @@ fn every_refusal_round_trips_its_code() {
         assert_eq!(JoinRefusal::from_code(refusal.code()), Some(refusal));
     }
 }
+
+/// TASK-164 slice A: a restored membership keeps its keys, members and
+/// rotation time, and still answers a member's join.
+#[test]
+fn a_membership_survives_its_snapshot() {
+    let key = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let card = private_card(&key, &[]);
+    let mut membership = Membership::new(NOW);
+    join(
+        &mut membership,
+        &card,
+        &bob,
+        Some(&invite(&key, &card, &bob)),
+    )
+    .unwrap();
+    membership.rotate(NOW + 1);
+
+    let mut restored = Membership::decode(&membership.encode()).unwrap();
+    assert_eq!(restored.keys(), membership.keys());
+    assert!(restored.is_member(&lxmf(&bob)));
+    assert_eq!(restored.member_count(), 1);
+    assert!(!restored.rotation_due(NOW + KEY_ROTATION_SECS));
+    assert!(restored.rotation_due(NOW + 1 + KEY_ROTATION_SECS));
+    assert_eq!(
+        join(&mut restored, &card, &bob, None).unwrap(),
+        membership.keys()
+    );
+}
+
+#[test]
+fn a_corrupt_membership_snapshot_is_refused() {
+    let key = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let card = private_card(&key, &[]);
+    let mut membership = Membership::new(NOW);
+    join(
+        &mut membership,
+        &card,
+        &bob,
+        Some(&invite(&key, &card, &bob)),
+    )
+    .unwrap();
+    let good = membership.encode();
+    for len in 0..good.len() {
+        assert!(Membership::decode(&good[..len]).is_none(), "cut at {len}");
+    }
+    let mut longer = good.to_vec();
+    longer.push(0);
+    assert!(Membership::decode(&longer).is_none(), "trailing byte");
+    let mut no_keys = good.to_vec();
+    no_keys[8] = 0;
+    assert!(Membership::decode(&no_keys).is_none(), "no key");
+}

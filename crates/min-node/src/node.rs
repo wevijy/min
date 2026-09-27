@@ -4070,6 +4070,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         client_legs: Default::default(),
         channels: Default::default(),
     };
+    channel::restore(&events_tx, &mut state);
 
     drain_awaiting_transport_at_startup(
         clock,

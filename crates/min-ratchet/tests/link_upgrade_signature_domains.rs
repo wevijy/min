@@ -377,6 +377,13 @@ const SITES: &[Site] = &[
         "not a format: HKDF input of the channel reader secret (CHANNEL-S8), info-separated",
     ),
     site(
+        "min-node/src/node/channel.rs",
+        PrivateBytes,
+        "store_hosted",
+        None,
+        "not a format: the channel key written to the node's store (TASK-164)",
+    ),
+    site(
         "min-identity/src/storage.rs",
         PrivateBytes,
         "save_identity",
