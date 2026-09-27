@@ -143,8 +143,9 @@ pub struct Config {
 }
 
 /// `CHANNEL-S7` (TASK-162): default `[channels] card_stamp_cost`, about
-/// 2^13 attempts. Provisional: 2.65 s on a desktop core, the phone figure is
-/// still to be measured.
+/// 2^13 attempts. Fixed by measurement (TASK-164 D, 2026-09-27,
+/// `examples/card_stamp_cost.rs`): a Redmi Note 8 Pro pays 11.1 s on
+/// average, cost 14 would be 22.2 s; the user's ceiling is 15 s.
 pub const DEFAULT_CARD_STAMP_COST: u32 = 13;
 
 /// Секция `[channels]`.
