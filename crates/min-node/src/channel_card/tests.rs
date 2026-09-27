@@ -346,3 +346,48 @@ fn more_than_the_ceiling_of_publishers_is_refused() {
     .unwrap();
     assert_eq!(verify_card(&full).unwrap().publishers.len(), MAX_PUBLISHERS);
 }
+
+/// CHANNEL-S6 (TASK-161): what a full publisher list costs on the air, the
+/// input to D4 (the ceiling of 16 drops to 8–9 if this price is too high).
+#[test]
+fn a_card_with_the_full_publisher_list_has_a_known_size() {
+    let key = PrivateIdentity::generate();
+    let owner = PrivateIdentity::generate();
+    let admins: Vec<_> = (0..MAX_PUBLISHERS)
+        .map(|_| PrivateIdentity::generate().public())
+        .collect();
+    let bare = CardDraft {
+        name: "",
+        description: "",
+        publishers: &admins,
+        ..draft(None)
+    };
+    let signature = ED25519_SIG_LEN + ML_DSA_65_SIG_LEN;
+    let formula = CARD_MAGIC.len()
+        + 1
+        + 8
+        + HYBRID_PUBLIC_LEN
+        + 2
+        + 2
+        + 1
+        + CONTENT_KEY_LEN
+        + 4
+        + 1
+        + MAX_PUBLISHERS * HYBRID_PUBLIC_LEN
+        + 1
+        + signature;
+    let card = sign_card(&key, &bare).unwrap();
+    assert_eq!(card.len(), formula);
+    assert_eq!(card.len(), 37_701);
+
+    let bound = sign_card(
+        &key,
+        &CardDraft {
+            owner: Some(&owner),
+            ..bare
+        },
+    )
+    .unwrap();
+    assert_eq!(bound.len(), formula + HYBRID_PUBLIC_LEN + signature);
+    assert_eq!(bound.len(), 43_090);
+}

@@ -241,18 +241,32 @@ pub(super) async fn host<T: Transport>(
     );
     let dest_hash = dest.hash;
     // A new card of a hosted channel keeps its posts, counters and members.
-    let (posts, last_seq, membership) = state
+    let (posts, last_seq, membership, dropped) = state
         .channels
         .hosted
         .remove(&dest_hash)
-        .map(|h| (h.posts, h.last_seq, h.membership))
+        .map(|h| {
+            let dropped = dropped_publishers(&h.parsed, &parsed);
+            (h.posts, h.last_seq, h.membership, dropped)
+        })
         .unwrap_or_default();
-    let membership = match parsed.kind {
-        ChannelKind::Private => {
-            Some(membership.unwrap_or_else(|| Membership::new(clock.unix_ms() / 1000)))
-        }
+    let now_s = clock.unix_ms() / 1000;
+    let mut membership = match parsed.kind {
+        ChannelKind::Private => Some(membership.unwrap_or_else(|| Membership::new(now_s))),
         ChannelKind::Public => None,
     };
+    // CHANNEL-S6: an admin taken off the list stops being a member too, and
+    // the key rotates, so it reads nothing that follows.
+    let mut rotated = None;
+    if let Some(membership) = membership.as_mut() {
+        let mut removed = false;
+        for lxmf in &dropped {
+            removed |= membership.remove(lxmf, now_s);
+        }
+        if removed {
+            rotated = Some(membership.member_count());
+        }
+    }
     state.channels.hosted.insert(
         dest_hash,
         HostedChannel {
@@ -272,7 +286,27 @@ pub(super) async fn host<T: Transport>(
             destination_hash: dest_hash,
         },
     );
+    if let Some(members) = rotated {
+        info!(channel = %hex::encode(dest_hash), "CHANNEL-S6: admin removed, key rotated");
+        emit(
+            events_tx,
+            NodeEvent::ChannelKeyRotated {
+                destination_hash: dest_hash,
+                members,
+            },
+        );
+    }
     announce(Some(dest_hash), clock, transport, events_tx, state).await;
+}
+
+/// `lxmf.delivery` addresses of the publishers `old` lists and `new` does not.
+fn dropped_publishers(old: &ChannelCard, new: &ChannelCard) -> Vec<[u8; ADDRESS_LEN]> {
+    old.publishers
+        .iter()
+        .filter(|p| new.publishers.iter().all(|n| n.hash() != p.hash()))
+        .filter_map(|p| Destination::single_input(p, "lxmf", &["delivery"]).ok())
+        .map(|d| d.hash)
+        .collect()
 }
 
 /// Announce hosted channels: `only` one of them, or all on the announce tick.
