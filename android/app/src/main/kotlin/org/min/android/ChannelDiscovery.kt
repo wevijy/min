@@ -17,14 +17,15 @@ data class FoundChannel(
 /**
  * Channels to show. A stranger's channel stays hidden unless [showStrangers]:
  * a channel is not a stranger's when a person handed it over (a link) or its
- * card binds an owner who is a contact. Order is kept.
+ * card binds an owner who is a contact. A channel in [hidden] (TASK-154) is
+ * left out whatever the toggle. Order is kept.
  */
 fun visibleChannels(
     found: List<FoundChannel>,
     isContact: (String) -> Boolean,
     showStrangers: Boolean,
-): List<FoundChannel> = if (showStrangers) {
-    found
-} else {
-    found.filter { it.introduced || it.ownerLxmfHex?.let(isContact) == true }
+    hidden: Set<String> = emptySet(),
+): List<FoundChannel> = found.filter { channel ->
+    channel.channelHex !in hidden &&
+        (showStrangers || channel.introduced || channel.ownerLxmfHex?.let(isContact) == true)
 }

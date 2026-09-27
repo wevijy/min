@@ -16,7 +16,7 @@ class ChannelDiscoveryTest {
 
     private fun found(name: String, introduced: Boolean = false, owner: String? = null) =
         FoundChannel(
-            channelHex = addrHex("0a"),
+            channelHex = addrHex(name.length.toString()),
             isPrivate = false,
             cardHashHex = "00".repeat(32),
             name = name,
@@ -39,6 +39,13 @@ class ChannelDiscoveryTest {
     @Test
     fun strangers_are_hidden_by_default() {
         assertEquals(listOf("contact", "link"), names(showStrangers = false))
+    }
+
+    @Test
+    fun a_hidden_channel_stays_hidden_even_with_strangers_shown() {
+        val hidden = setOf(addrHex("stranger".length.toString()))
+        val shown = visibleChannels(all, { it == contact }, showStrangers = true, hidden = hidden)
+        assertEquals(listOf("heard", "contact", "link"), shown.map { it.name })
     }
 
     @Test

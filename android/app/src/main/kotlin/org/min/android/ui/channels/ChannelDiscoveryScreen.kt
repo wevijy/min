@@ -66,7 +66,8 @@ fun ChannelDiscoveryScreen(
         nodeVm.refreshHostedChannels()
     }
 
-    val channels = visibleChannels(ui.foundChannels, nodeVm::isContact, showStrangers)
+    val channels =
+        visibleChannels(ui.foundChannels, nodeVm::isContact, showStrangers, ui.hiddenChannels)
 
     Column(
         modifier = Modifier
@@ -105,6 +106,17 @@ fun ChannelDiscoveryScreen(
                     subtitle = stringResource(R.string.channels_show_strangers_hint),
                     right = { Toggle(on = showStrangers, onChange = { showStrangers = it }) },
                 )
+                if (ui.hiddenChannels.isNotEmpty()) {
+                    MinRow(
+                        title = stringResource(R.string.channels_hidden_count, ui.hiddenChannels.size),
+                        dense = true,
+                        right = {
+                            TextButton(onClick = nodeVm::unhideAllChannels) {
+                                Text(stringResource(R.string.channels_unhide))
+                            }
+                        },
+                    )
+                }
             }
             item {
                 Row(
@@ -212,6 +224,18 @@ fun ChannelDiscoveryScreen(
                 TextButton(onClick = { sharing = null }) {
                     Text(stringResource(R.string.channels_close))
                 }
+            },
+            dismissButton = if (ui.hostedChannels.none { it.channelHex == channelHex }) {
+                {
+                    TextButton(onClick = {
+                        sharing = null
+                        nodeVm.setChannelHidden(channelHex, true)
+                    }) {
+                        Text(stringResource(R.string.channels_hide))
+                    }
+                }
+            } else {
+                null
             },
         )
     }

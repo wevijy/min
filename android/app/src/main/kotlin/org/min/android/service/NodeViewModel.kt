@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.ChannelFeed
+import org.min.android.ChannelHideStore
 import org.min.android.ChannelPostView
 import org.min.android.ChannelUri
 import org.min.android.ChatPinStore
@@ -384,6 +385,8 @@ data class NodeUiState(
     val propagationNodes: List<PropagationNodeInfo> = emptyList(),
     /** `CHANNEL-S4`: every found channel; the screen filters strangers. */
     val foundChannels: List<FoundChannel> = emptyList(),
+    /** TASK-154: found channels hidden on this device. */
+    val hiddenChannels: Set<String> = emptySet(),
     /** `CHANNEL-S4`: why the last card or catalog fetch failed; `null` = none. */
     val channelDiscoveryError: String? = null,
     /** TASK-164: channels this node hosts, as the Rust store holds them. */
@@ -496,6 +499,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val chatPinStore = ChatPinStore(sealedPrefs())
 
+    /** TASK-154: hidden channels. Namespace `channels.hidden`. */
+    private val channelHideStore = ChannelHideStore(sealedPrefs())
+
     /**
      * `PROP-ACK-MVP`: device-local index of propagation nodes heard via
      * announce. Namespace `pn.*` — не пересекается с `contact.*`/`group.*`.
@@ -564,6 +570,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         chatPinStore.pinned().takeIf { it.isNotEmpty() }?.let { pins ->
             _state.update { it.copy(pinnedChats = pins) }
         }
+        _state.update { it.copy(hiddenChannels = channelHideStore.hidden()) }
         // RESTORE-HISTORY-NOT-LOADED-UNTIL-RESTART: запоминаем, была ли
         // identity в момент init. Если её не было, ВСЕ гардированные
         // загрузчики вышли пустыми, и восстановленная из бэкапа переписка
@@ -849,6 +856,18 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun hydratePropagationNodes() {
         propagationNodeStore.known().forEach { propagationNodes[it.destinationHashHex] = it }
         _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
+    }
+
+    /** TASK-154: hide [channelHex] from the found list on this device, or show it again. */
+    fun setChannelHidden(channelHex: String, hidden: Boolean) {
+        channelHideStore.setHidden(channelHex, hidden)
+        _state.update { it.copy(hiddenChannels = channelHideStore.hidden()) }
+    }
+
+    /** TASK-154: show every hidden channel again. */
+    fun unhideAllChannels() {
+        _state.value.hiddenChannels.forEach { channelHideStore.setHidden(it, false) }
+        _state.update { it.copy(hiddenChannels = emptySet()) }
     }
 
     /** `CHANNEL-S4`: reread the found channels from the Rust store. */

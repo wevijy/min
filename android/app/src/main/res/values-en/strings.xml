@@ -623,6 +623,9 @@
     <string name="channels_introduced">From a link</string>
     <string name="channels_share_title">Channel link</string>
     <string name="channels_close">Close</string>
+    <string name="channels_hide">Hide channel</string>
+    <string name="channels_hidden_count">Hidden channels: %1$d</string>
+    <string name="channels_unhide">Show again</string>
     <string name="channels_mine">My channels</string>
     <string name="channel_pull">Refresh</string>
     <string name="channel_no_posts">No posts yet</string>
