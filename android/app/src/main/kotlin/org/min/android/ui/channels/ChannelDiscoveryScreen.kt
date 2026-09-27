@@ -42,18 +42,29 @@ import org.min.android.visibleChannels
 /**
  * CHANNEL-S4 (TASK-159): channels this node found — heard in announces, read
  * from a propagation node's catalog, or handed over by a link. A stranger's
- * channel stays hidden until the toggle ([visibleChannels]); a tap shows the
- * channel's link and QR to pass it on.
+ * channel stays hidden until the toggle ([visibleChannels]); a tap on a
+ * channel with its card opens it, "Share" shows its link and QR.
+ *
+ * TASK-164: above them, the channels this node hosts and the button that
+ * creates one.
  */
 @Composable
-fun ChannelDiscoveryScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
+fun ChannelDiscoveryScreen(
+    nodeVm: NodeViewModel,
+    onBack: () -> Unit,
+    onOpenChannel: (channelHex: String) -> Unit = {},
+) {
     val ui by nodeVm.state.collectAsState()
     var showStrangers by rememberSaveable { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     var linkInvalid by remember { mutableStateOf(false) }
-    var sharing by remember { mutableStateOf<FoundChannel?>(null) }
+    var sharing by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var creating by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { nodeVm.refreshFoundChannels() }
+    LaunchedEffect(Unit) {
+        nodeVm.refreshFoundChannels()
+        nodeVm.refreshHostedChannels()
+    }
 
     val channels = visibleChannels(ui.foundChannels, nodeVm::isContact, showStrangers)
 
@@ -64,6 +75,30 @@ fun ChannelDiscoveryScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     ) {
         ScreenHeader(title = stringResource(R.string.channels_find), onBack = onBack)
         LazyColumn(modifier = Modifier.fillMaxSize()) {
+            item {
+                SectionTitle(stringResource(R.string.channels_mine))
+                MinRow(
+                    title = stringResource(R.string.channel_create_title),
+                    dense = true,
+                    onClick = { creating = true },
+                )
+                ui.channelError?.let { ErrorText(it) }
+            }
+            items(ui.hostedChannels, key = { "mine-" + it.channelHex }) { channel ->
+                MinRow(
+                    title = channel.name,
+                    subtitle = buildList {
+                        if (channel.isPrivate) add(stringResource(R.string.channels_private))
+                        add(channel.channelHex.take(16))
+                    }.joinToString(" · "),
+                    onClick = { onOpenChannel(channel.channelHex) },
+                    right = {
+                        TextButton(onClick = { sharing = channel.channelHex to channel.cardHashHex }) {
+                            Text(stringResource(R.string.channel_share))
+                        }
+                    },
+                )
+            }
             item {
                 MinRow(
                     title = stringResource(R.string.channels_show_strangers),
@@ -127,9 +162,19 @@ fun ChannelDiscoveryScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 MinRow(
                     title = channel.name.ifBlank { channel.channelHex.take(8) },
                     subtitle = channelSubtitle(channel),
-                    onClick = { sharing = channel },
+                    onClick = if (channel.hasCard) {
+                        { onOpenChannel(channel.channelHex) }
+                    } else {
+                        { sharing = channel.channelHex to channel.cardHashHex }
+                    },
                     right = if (channel.hasCard) {
-                        null
+                        {
+                            TextButton(onClick = {
+                                sharing = channel.channelHex to channel.cardHashHex
+                            }) {
+                                Text(stringResource(R.string.channel_share))
+                            }
+                        }
                     } else {
                         {
                             TextButton(onClick = { nodeVm.fetchChannelCard(channel) }) {
@@ -142,8 +187,18 @@ fun ChannelDiscoveryScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
         }
     }
 
-    sharing?.let { channel ->
-        val uri = ChannelUri(channel.channelHex, channel.cardHashHex).format()
+    if (creating) {
+        CreateChannelDialog(
+            onDismiss = { creating = false },
+            onCreate = { name, description, isPrivate ->
+                creating = false
+                nodeVm.createChannel(name, description, isPrivate)
+            },
+        )
+    }
+
+    sharing?.let { (channelHex, cardHashHex) ->
+        val uri = ChannelUri(channelHex, cardHashHex).format()
         AlertDialog(
             onDismissRequest = { sharing = null },
             title = { Text(stringResource(R.string.channels_share_title)) },

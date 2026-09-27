@@ -134,6 +134,14 @@ fn a_channel_created_on_one_node_is_read_on_another() {
         .await;
         assert_eq!(seq, Some(1));
 
+        // The host cannot pull from itself; it reads its posts from its store.
+        let own = alice
+            .channel_hosted_posts("alice".to_string(), channel.clone())
+            .await
+            .expect("channel_hosted_posts");
+        let own: Vec<_> = own.iter().map(|p| p.body.as_str()).collect();
+        assert_eq!(own, [BODY]);
+
         // Before the card is fetched bob has nothing to check the posts
         // against, and the pull is refused on the spot.
         let without_card = bob

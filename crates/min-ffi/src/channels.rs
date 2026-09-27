@@ -14,6 +14,7 @@ use std::sync::Arc;
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_node::channel_card::{self, CardDraft, ChannelKind, CONTENT_KEY_LEN};
 use min_node::events::NodeCommand as CoreCommand;
+use min_node::{channel_post, channel_state};
 use min_store::channel_hosted::HostedRow;
 use rand::RngCore;
 
@@ -52,7 +53,12 @@ pub struct PulledChannelPost {
 
 impl From<min_node::events::PulledPost> for PulledChannelPost {
     fn from(pulled: min_node::events::PulledPost) -> Self {
-        let post = pulled.post;
+        pulled.post.into()
+    }
+}
+
+impl From<min_node::channel_post::ChannelPost> for PulledChannelPost {
+    fn from(post: min_node::channel_post::ChannelPost) -> Self {
         Self {
             publisher_hex: hex::encode(post.publisher),
             seq: post.seq,
@@ -143,6 +149,31 @@ impl NodeApi {
                     posts: row.posts.len() as u32,
                 })
             })
+            .collect())
+    }
+
+    /// The posts of a channel hosted here, opened from the store: a host
+    /// cannot pull from itself. Oldest first; a post that does not open is
+    /// left out.
+    pub async fn channel_hosted_posts(
+        &self,
+        identity: String,
+        channel_hex: String,
+    ) -> Result<Vec<PulledChannelPost>, FfiError> {
+        let channel = parse_dest_hash(&channel_hex)?;
+        let row = self.hosted_row(&identity, channel).await?;
+        let card = channel_card::verify_card(&row.card)
+            .map_err(|e| FfiError::Store(format!("stored card: {e}")))?;
+        let keys = match channel_state::decode(&row.state) {
+            Some((_, Some(membership))) => membership.keys(),
+            Some((_, None)) => card.content_key.into_iter().collect(),
+            None => return Err(FfiError::Store("stored channel state".into())),
+        };
+        Ok(row
+            .posts
+            .iter()
+            .filter_map(|post| channel_post::open_post_with_keys(post, &card, &keys).ok())
+            .map(Into::into)
             .collect())
     }
 

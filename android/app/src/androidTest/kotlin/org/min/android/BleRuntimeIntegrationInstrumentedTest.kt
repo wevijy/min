@@ -77,9 +77,6 @@ class BleRuntimeIntegrationInstrumentedTest {
         assertTrue("startBle → ble://<hex${AddressWidth.HEX_CHARS}>, got: $url",
             url.startsWith("ble://") &&
                 url.removePrefix("ble://").length == AddressWidth.HEX_CHARS)
-        val ownId = ByteArray(AddressWidth.BYTES) {
-            url.removePrefix("ble://").substring(it * 2, it * 2 + 2).toInt(16).toByte()
-        }
 
         // (3) BleRadioManager инстанцируется и .start() отрабатывает
         //     no-radio graceful path БЕЗ краша на BLE-less эмуляторе
@@ -87,7 +84,7 @@ class BleRuntimeIntegrationInstrumentedTest {
         //     никаких scan/advertise — это S6b).
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val radio = BleRadioManager(ctx, api, scope, api.blePowerMode())
-        radio.start(ownId)   // не должно бросить на устройстве без BLE
+        radio.start()   // не должно бросить на устройстве без BLE
         radio.stop()         // идемпотентный teardown без краша
         scope.cancel()
 

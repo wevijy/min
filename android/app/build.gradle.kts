@@ -243,6 +243,10 @@ dependencies {
     // + legacy-миграция). Только test-scope, в APK не попадает.
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
+    // TASK-164 (decided 2026-09-27): Compose ui-test, versions from compose-bom.
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.09.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
 // PROD-ANDROID-FGS #3 (решение автора 2026-09-10, AskUserQuestion): вторая
@@ -287,10 +291,10 @@ val checkNoHttpClientLibraries by tasks.registering {
         // (`../build.gradle.kts`) требует lock-state, которого для
         // release-конфигураций ещё нет (`./gradlew :app:assembleRelease` падает
         // тем же способом уже сейчас, независимо от этой задачи —
-        // пред-существующий пробел, не в скоупе PROD-ANDROID-FGS). В
-        // dependencies{} нет ни одного debugImplementation/releaseImplementation
-        // — только implementation, поэтому debugRuntimeClasspath видит тот же
-        // набор сторонних библиотек, что видел бы release.
+        // пред-существующий пробел, не в скоупе PROD-ANDROID-FGS). Кроме
+        // implementation, в dependencies{} один debugImplementation —
+        // ui-test-manifest (TASK-164, без сети), поэтому debugRuntimeClasspath
+        // видит всё, что видел бы release, и этот манифест сверху.
         val runtimeClasspath = configurations.getByName("debugRuntimeClasspath")
         val hits = runtimeClasspath.incoming.resolutionResult.allComponents
             .mapNotNull { it.moduleVersion }

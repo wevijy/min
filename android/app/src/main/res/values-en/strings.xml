@@ -623,4 +623,14 @@
     <string name="channels_introduced">From a link</string>
     <string name="channels_share_title">Channel link</string>
     <string name="channels_close">Close</string>
+    <string name="channels_mine">My channels</string>
+    <string name="channel_pull">Refresh</string>
+    <string name="channel_no_posts">No posts yet</string>
+    <string name="channel_composer">Post</string>
+    <string name="channel_publish">Publish</string>
+    <string name="channel_create_title">New channel</string>
+    <string name="channel_name">Name</string>
+    <string name="channel_description">Description</string>
+    <string name="channel_create">Create</string>
+    <string name="channel_share">Share</string>
 </resources>

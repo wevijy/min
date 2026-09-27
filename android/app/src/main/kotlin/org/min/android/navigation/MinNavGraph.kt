@@ -20,6 +20,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.channels.ChannelDiscoveryScreen
+import org.min.android.ui.channels.ChannelScreen
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
 import org.min.android.ui.desync.DesyncDialog
@@ -65,6 +66,7 @@ object Routes {
     const val GROUP_CHAT = "group_chat" // F11-S5: group_chat/{gid}/{name}
     const val NFC = "nfc" // ONBOARD-1-NFC: обмен визитками по касанию
     const val CHANNEL_DISCOVERY = "channel_discovery" // CHANNEL-S4: поиск каналов
+    const val CHANNEL = "channel" // TASK-164: channel/{channel hex}
 }
 
 /**
@@ -242,7 +244,20 @@ fun MinNavGraph(
         composable(Routes.CHANNEL_DISCOVERY) {
             val activity = LocalContext.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
-            ChannelDiscoveryScreen(nodeVm = nodeVm, onBack = { navController.popBackStack() })
+            ChannelDiscoveryScreen(
+                nodeVm = nodeVm,
+                onBack = { navController.popBackStack() },
+                onOpenChannel = { navController.navigate("${Routes.CHANNEL}/$it") },
+            )
+        }
+        composable("${Routes.CHANNEL}/{channel}") { entry ->
+            val activity = LocalContext.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            ChannelScreen(
+                nodeVm = nodeVm,
+                channelHex = entry.arguments?.getString("channel").orEmpty(),
+                onBack = { navController.popBackStack() },
+            )
         }
         composable(Routes.GROUPS) {
             val activity = LocalContext.current as ComponentActivity

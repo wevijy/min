@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui.channels
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import org.min.android.ChannelPostView
+import org.min.android.R
+import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.ScreenHeader
+
+/** Test tags of the channel screen and the create dialog (ui-test). */
+object ChannelTags {
+    const val COMPOSER = "channel_composer"
+    const val PUBLISH = "channel_publish"
+    const val CREATE_NAME = "channel_create_name"
+    const val CREATE_DESCRIPTION = "channel_create_description"
+    const val CREATE_PRIVATE = "channel_create_private"
+    const val CREATE_CONFIRM = "channel_create_confirm"
+}
+
+/**
+ * TASK-164: one `min.channel` channel — its feed, pulled from the host, and
+ * for a channel hosted here a composer.
+ */
+@Composable
+fun ChannelScreen(nodeVm: NodeViewModel, channelHex: String, onBack: () -> Unit) {
+    val ui by nodeVm.state.collectAsState()
+    val hosted = ui.hostedChannels.firstOrNull { it.channelHex == channelHex }
+    val found = ui.foundChannels.firstOrNull { it.channelHex == channelHex }
+    val title = hosted?.name ?: found?.name?.ifBlank { null } ?: channelHex.take(8)
+
+    LaunchedEffect(channelHex) {
+        nodeVm.refreshHostedChannels()
+        nodeVm.pullChannel(channelHex)
+    }
+
+    ChannelContent(
+        title = title,
+        posts = ui.channelFeeds[channelHex].orEmpty(),
+        canPublish = hosted != null,
+        error = ui.channelError,
+        onPublish = { nodeVm.publishToChannel(channelHex, it) },
+        onPull = { nodeVm.pullChannel(channelHex) },
+        onBack = onBack,
+    )
+}
+
+/** The channel screen without the view model: what the ui-test drives. */
+@Composable
+fun ChannelContent(
+    title: String,
+    posts: List<ChannelPostView>,
+    canPublish: Boolean,
+    error: String?,
+    onPublish: (String) -> Unit,
+    onPull: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var draft by remember { mutableStateOf("") }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        ScreenHeader(
+            title = title,
+            onBack = onBack,
+            right = {
+                TextButton(onClick = onPull) { Text(stringResource(R.string.channel_pull)) }
+            },
+        )
+        error?.let {
+            Text(
+                text = it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
+        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (posts.isEmpty()) {
+                item {
+                    Text(
+                        text = stringResource(R.string.channel_no_posts),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+            items(posts, key = { it.publisherHex + "/" + it.seq }) { post ->
+                Text(
+                    text = post.body,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+        }
+        if (canPublish) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text(stringResource(R.string.channel_composer)) },
+                    modifier = Modifier.weight(1f).testTag(ChannelTags.COMPOSER),
+                )
+                IconButton(
+                    onClick = {
+                        onPublish(draft.trim())
+                        draft = ""
+                    },
+                    enabled = draft.isNotBlank(),
+                    modifier = Modifier.testTag(ChannelTags.PUBLISH),
+                ) {
+                    Icon(
+                        MinIcons.Send,
+                        contentDescription = stringResource(R.string.channel_publish),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * TASK-164: name, description and kind of a new channel. The card stamp is
+ * worked out after the confirm, off the screen.
+ */
+@Composable
+fun CreateChannelDialog(
+    onDismiss: () -> Unit,
+    onCreate: (name: String, description: String, isPrivate: Boolean) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var isPrivate by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.channel_create_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(64) },
+                    label = { Text(stringResource(R.string.channel_name)) },
+                    singleLine = true,
+                    modifier = Modifier.testTag(ChannelTags.CREATE_NAME),
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it.take(256) },
+                    label = { Text(stringResource(R.string.channel_description)) },
+                    modifier = Modifier.testTag(ChannelTags.CREATE_DESCRIPTION),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = isPrivate,
+                        onCheckedChange = { isPrivate = it },
+                        modifier = Modifier.testTag(ChannelTags.CREATE_PRIVATE),
+                    )
+                    Text(stringResource(R.string.channels_private))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onCreate(name.trim(), description.trim(), isPrivate) },
+                enabled = name.isNotBlank(),
+                modifier = Modifier.testTag(ChannelTags.CREATE_CONFIRM),
+            ) {
+                Text(stringResource(R.string.channel_create))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.rosters_cancel)) }
+        },
+    )
+}
