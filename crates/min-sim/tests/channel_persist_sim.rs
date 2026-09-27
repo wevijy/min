@@ -8,6 +8,10 @@
 //!
 //! Counterfactual (run by hand, recorded in the task file): without the
 //! restore at node start, post 2 is refused as of a channel not hosted.
+//!
+//! S8 reader sketches (TASK-164): A hosts a public channel, B pulls and A
+//! counts 1. A restarts on the same database, C pulls and A counts 2.
+//! Counterfactual: without restoring the sketches, A counts 1.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +20,7 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::channel_card::{
     channel_destination, generate_card_stamp, sign_card, verify_card, CardDraft, ChannelKind,
+    CONTENT_KEY_LEN,
 };
 use min_node::channel_member::sign_invite;
 use min_node::config::Config;
@@ -148,6 +153,57 @@ fn private_card(key: &PrivateIdentity) -> Vec<u8> {
     .unwrap()
 }
 
+fn public_card(key: &PrivateIdentity) -> Vec<u8> {
+    sign_card(
+        key,
+        &CardDraft {
+            kind: ChannelKind::Public,
+            issued_at: NOW,
+            name: "Новости района",
+            description: "",
+            content_key: Some([7; CONTENT_KEY_LEN]),
+            publishers_version: 1,
+            publishers: &[],
+            owner: None,
+            stamp: generate_card_stamp(&channel_destination(&key.public()).hash, CARD_STAMP_COST),
+        },
+    )
+    .unwrap()
+}
+
+async fn host(a: &mut Node, key: &Arc<PrivateIdentity>, card: &[u8]) {
+    a.cmd_tx
+        .send(NodeCommand::HostChannel {
+            key: key.clone(),
+            card: card.to_vec(),
+        })
+        .await
+        .unwrap();
+    wait_for(&mut a.ev_rx, "ChannelHosted", |e| match e {
+        NodeEvent::ChannelHosted { .. } => Some(()),
+        NodeEvent::ChannelHostRefused { reason } => panic!("host refused: {reason}"),
+        _ => None,
+    })
+    .await;
+}
+
+/// The host's own count of `channel`'s readers this week.
+async fn count(a: &mut Node, channel: [u8; ADDRESS_LEN]) -> u64 {
+    a.cmd_tx
+        .send(NodeCommand::CountChannelReaders {
+            destination_hash: channel,
+            from: None,
+        })
+        .await
+        .unwrap();
+    wait_for(&mut a.ev_rx, "readers count", |e| match e {
+        NodeEvent::ChannelReadersCounted { estimate, .. } => Some(estimate),
+        NodeEvent::ChannelReadersFailed { reason, .. } => panic!("count failed: {reason}"),
+        _ => None,
+    })
+    .await
+}
+
 /// The seq of the published post, or why it was refused.
 async fn publish(
     a: &mut Node,
@@ -264,6 +320,52 @@ async fn a_channel_and_its_member_survive_a_restart() {
     let (read, rejected) = pull(&mut nodes[1], channel, &card).await;
     assert_eq!(read, [b"post 1".to_vec(), b"post 2".to_vec()]);
     assert_eq!(rejected, 0);
+    shutdown(nodes).await;
+    for db in &dbs {
+        let _ = std::fs::remove_file(db);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_reader_count_survives_a_restart() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let dbs = ["a", "b", "c"].map(|n| {
+        dir.join(format!(
+            "channel-readers-persist-{n}-{}.db",
+            std::process::id()
+        ))
+    });
+    for db in &dbs {
+        let _ = std::fs::remove_file(db);
+    }
+    let [a, b, c] = [(); 3].map(|_| PrivateIdentity::generate());
+    let key = Arc::new(PrivateIdentity::generate());
+    let card = public_card(&key);
+    let channel = channel_destination(&key.public()).hash;
+    let clone = |id: &PrivateIdentity| PrivateIdentity::from_private_bytes(&id.private_bytes());
+
+    let (net, mut nodes) = spawn_pair(&[clone(&a), b], &[dbs[0].clone(), dbs[1].clone()]);
+    host(&mut nodes[0], &key, &card).await;
+    publish(&mut nodes[0], channel, &key, b"post 1")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (read, _) = pull(&mut nodes[1], channel, &card).await;
+    assert_eq!(read, [b"post 1".to_vec()]);
+    assert_eq!(count(&mut nodes[0], channel).await, 1, "B counted");
+    shutdown(nodes).await;
+    drop(net);
+
+    // A on the same database; the second reader is C on its own.
+    let (_net, mut nodes) = spawn_pair(&[a, c], &[dbs[0].clone(), dbs[2].clone()]);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (read, _) = pull(&mut nodes[1], channel, &card).await;
+    assert_eq!(read, [b"post 1".to_vec()]);
+    assert_eq!(
+        count(&mut nodes[0], channel).await,
+        2,
+        "B's pull before the restart still counts"
+    );
     shutdown(nodes).await;
     for db in &dbs {
         let _ = std::fs::remove_file(db);

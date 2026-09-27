@@ -105,3 +105,13 @@ fn a_sketch_round_trips_and_a_bad_one_never_panics() {
         let _ = Sketch::decode(&vec![0xff; len]);
     }
 }
+
+#[test]
+fn a_repeated_token_reports_no_change() {
+    let token = tokens(1, 7)[0];
+    let mut sketch = Sketch::new(7);
+    assert!(sketch.insert(&token), "a new reader changes the sketch");
+    let before = sketch.clone();
+    assert!(!sketch.insert(&token), "the same reader again does not");
+    assert_eq!(sketch, before);
+}

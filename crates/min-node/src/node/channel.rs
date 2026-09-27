@@ -902,7 +902,7 @@ pub(super) async fn on_request<T: Transport>(
                 return true;
             };
             let answer = host_answer(hosted, req);
-            count_reader(dest, req, week, &mut state.channels.readers);
+            count_reader(dest, req, week, state);
             answer
         }
         Some(link_state::LinkTargetKind::Propagation) if archive => {
@@ -914,7 +914,7 @@ pub(super) async fn on_request<T: Transport>(
                 .and_then(channel_post::decode_posts_request)
                 .map(|r| r.channel)
             {
-                count_reader(channel, req, week, &mut state.channels.readers);
+                count_reader(channel, req, week, state);
             }
             answer
         }
@@ -934,12 +934,13 @@ pub(super) async fn on_request<T: Transport>(
     true
 }
 
-/// Count the week token of a posts request for `channel`, if it carries one.
+/// Count the week token of a posts request for `channel`, if it carries one,
+/// and write the sketch through when it changed.
 fn count_reader(
     channel: [u8; ADDRESS_LEN],
     req: &min_packet::request::Request,
     week: u32,
-    readers: &mut HashMap<[u8; ADDRESS_LEN], Sketch>,
+    state: &mut NodeLoopState,
 ) {
     if req.path_hash != posts_path_hash() {
         return;
@@ -954,11 +955,20 @@ fn count_reader(
     let (Some(token), true) = (request.token, request.channel == channel) else {
         return;
     };
-    let sketch = readers.entry(channel).or_insert_with(|| Sketch::new(week));
+    let sketch = state
+        .channels
+        .readers
+        .entry(channel)
+        .or_insert_with(|| Sketch::new(week));
     if sketch.week() < week {
         *sketch = Sketch::new(week);
     }
-    sketch.insert(&token);
+    if !sketch.insert(&token) {
+        return;
+    }
+    if let Err(e) = state.store.channel_readers_save(&channel, &sketch.encode()) {
+        warn!(channel = %hex::encode(channel), error = %e, "TASK-164: reader sketch not stored");
+    }
 }
 
 /// A hosted channel's answer: its card, or its posts past the cursor. A
@@ -1719,6 +1729,20 @@ pub(super) fn restore(events_tx: &Option<EventSink>, state: &mut NodeLoopState) 
             .channels
             .member_keys
             .insert(row.channel, Zeroizing::new(keys));
+    }
+    let sketches = match state.store.channel_readers_list() {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(error = %e, "TASK-164: reader sketches not read");
+            Vec::new()
+        }
+    };
+    for (channel, bytes) in sketches {
+        let Some(sketch) = Sketch::decode(&bytes) else {
+            warn!(channel = %hex::encode(channel), "TASK-164: stored reader sketch does not parse — skipped");
+            continue;
+        };
+        state.channels.readers.insert(channel, sketch);
     }
 }
 

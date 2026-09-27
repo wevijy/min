@@ -91,15 +91,20 @@ impl Sketch {
         self.week
     }
 
-    /// Count `token`. Adding it again changes nothing.
-    pub fn insert(&mut self, token: &Token) {
+    /// Count `token`; `true` when the sketch changed. Adding it again changes
+    /// nothing.
+    pub fn insert(&mut self, token: &Token) -> bool {
         let digest = Sha256::digest(token);
         let hash = u64::from_be_bytes(digest[..8].try_into().expect("8 bytes"));
         let index = (hash >> (64 - PRECISION)) as usize;
         let rest = hash << PRECISION;
         let rank = (rest.leading_zeros() + 1).min(u32::from(MAX_RANK)) as u8;
         let register = &mut self.registers[index];
-        *register = (*register).max(rank);
+        if *register >= rank {
+            return false;
+        }
+        *register = rank;
+        true
     }
 
     /// Take in `other`: the union of the two sets of readers. A sketch of
