@@ -977,27 +977,29 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * TASK-164: refresh a channel's feed. A host cannot pull from itself, so
      * a channel hosted here is read from the store; any other is pulled past
      * the posts the feed already holds.
+     *
+     * Whether the channel is hosted here is asked of the store, not of
+     * [NodeUiState.hostedChannels]: on the first open that list may still be
+     * loading, and the host would then pull from itself and time out.
      */
     fun pullChannel(channelHex: String) {
         val identity = getApplication<MinApp>().activeIdentity
         if (identity.isNullOrBlank()) return
         val nodeApi = getApplication<MinApp>().nodeRepository
-        if (_state.value.hostedChannels.any { it.channelHex == channelHex }) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { nodeApi.channelHostedPosts(identity, channelHex) }
-                    .onSuccess { posts -> mergeChannelPosts(channelHex, posts, more = false) }
-                    .onFailure { e -> _state.update { it.copy(channelError = e.message) } }
-            }
-            return
-        }
-        val held = _state.value.channelFeeds[channelHex].orEmpty()
-        val cursor = ChannelFeed.cursor(held).map { (publisher, seq) ->
-            ChannelCursorEntry(publisher, seq.toULong())
-        }
         _state.update { it.copy(channelError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.channelPull(identity, channelHex, cursor, null) }
-                .onFailure { e -> _state.update { it.copy(channelError = e.message) } }
+            runCatching {
+                val hostedHere = nodeApi.channelsHosted(identity).any { it.channelHex == channelHex }
+                if (hostedHere) {
+                    mergeChannelPosts(channelHex, nodeApi.channelHostedPosts(identity, channelHex), more = false)
+                } else {
+                    val held = _state.value.channelFeeds[channelHex].orEmpty()
+                    val cursor = ChannelFeed.cursor(held).map { (publisher, seq) ->
+                        ChannelCursorEntry(publisher, seq.toULong())
+                    }
+                    nodeApi.channelPull(identity, channelHex, cursor, null)
+                }
+            }.onFailure { e -> _state.update { it.copy(channelError = e.message) } }
         }
     }
 
