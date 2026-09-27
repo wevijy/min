@@ -38,6 +38,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::channel_card::{verify_hybrid, ChannelCard, CONTENT_KEY_LEN, MAX_PUBLISHERS};
+use crate::channel_readers::{Token, TOKEN_LEN};
 
 /// Magic of post format v1.
 const POST_MAGIC: &[u8; 4] = b"MCP1";
@@ -286,21 +287,49 @@ pub fn decode_cursor(bytes: &[u8]) -> Option<Cursor> {
     )
 }
 
-/// Request data of [`POSTS_PATH`]: the channel address, then the cursor. The
-/// host and an archive read the same request. `None` above
-/// [`MAX_CURSOR_ENTRIES`].
-pub fn encode_posts_request(channel: &[u8; ADDRESS_LEN], cursor: &Cursor) -> Option<Vec<u8>> {
+/// Request data of [`POSTS_PATH`]: the channel address, the cursor, then
+/// the reader's week token (`CHANNEL-S8`), which the host and an archive
+/// count. `None` above [`MAX_CURSOR_ENTRIES`].
+pub fn encode_posts_request(
+    channel: &[u8; ADDRESS_LEN],
+    cursor: &Cursor,
+    token: Option<&Token>,
+) -> Option<Vec<u8>> {
     let mut out = channel.to_vec();
     out.extend_from_slice(&encode_cursor(cursor)?);
+    if let Some(token) = token {
+        out.extend_from_slice(token);
+    }
     Some(out)
 }
 
-pub fn decode_posts_request(bytes: &[u8]) -> Option<([u8; ADDRESS_LEN], Cursor)> {
-    if bytes.len() < ADDRESS_LEN {
+/// A decoded [`POSTS_PATH`] request.
+pub struct PostsRequest {
+    pub channel: [u8; ADDRESS_LEN],
+    pub cursor: Cursor,
+    pub token: Option<Token>,
+}
+
+pub fn decode_posts_request(bytes: &[u8]) -> Option<PostsRequest> {
+    if bytes.len() < ADDRESS_LEN + 1 {
         return None;
     }
-    let (channel, cursor) = bytes.split_at(ADDRESS_LEN);
-    Some((channel.try_into().ok()?, decode_cursor(cursor)?))
+    let (channel, rest) = bytes.split_at(ADDRESS_LEN);
+    let cursor_len = 1 + usize::from(rest[0]) * (ADDRESS_LEN + 8);
+    if rest.len() < cursor_len {
+        return None;
+    }
+    let (cursor, token) = rest.split_at(cursor_len);
+    let token = match token.len() {
+        0 => None,
+        TOKEN_LEN => Some(token.try_into().ok()?),
+        _ => return None,
+    };
+    Some(PostsRequest {
+        channel: channel.try_into().ok()?,
+        cursor: decode_cursor(cursor)?,
+        token,
+    })
 }
 
 /// Bundle the posts in order until [`MAX_BUNDLE_BYTES`]; `more` is set when

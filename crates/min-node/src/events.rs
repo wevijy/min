@@ -682,6 +682,19 @@ pub enum NodeEvent {
         destination_hash: [u8; ADDRESS_LEN],
         reason: String,
     },
+    /// `CHANNEL-S8` (TASK-163): distinct readers of a hosted channel in
+    /// `week`, over the union of this node's sketch and every sketch fetched
+    /// from an archive. Answers [`NodeCommand::CountChannelReaders`].
+    ChannelReadersCounted {
+        destination_hash: [u8; ADDRESS_LEN],
+        week: u32,
+        estimate: u64,
+    },
+    /// `CHANNEL-S8`: an archive's sketch did not come or did not parse.
+    ChannelReadersFailed {
+        destination_hash: [u8; ADDRESS_LEN],
+        reason: String,
+    },
 }
 
 /// `CHANNEL-S2`: a pulled post that verified, with the envelope it came in.
@@ -1347,6 +1360,15 @@ pub enum NodeCommand {
     RemoveChannelMember {
         destination_hash: [u8; ADDRESS_LEN],
         member: [u8; ADDRESS_LEN],
+    },
+    /// `CHANNEL-S8` (TASK-163): count the readers of a hosted channel this
+    /// week. `from`: first fetch the sketch of that archive node (its
+    /// `lxmf.propagation` address) and keep it in place of the last one.
+    /// Answered by [`NodeEvent::ChannelReadersCounted`] or
+    /// [`NodeEvent::ChannelReadersFailed`].
+    CountChannelReaders {
+        destination_hash: [u8; ADDRESS_LEN],
+        from: Option<[u8; ADDRESS_LEN]>,
     },
 }
 

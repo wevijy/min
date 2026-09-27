@@ -28,6 +28,7 @@ use crate::channel_archive::{self, Verdict};
 use crate::channel_card::{self, ChannelCard, ChannelKind, FetchExpectation};
 use crate::channel_member::{self, ContentKey, Membership};
 use crate::channel_post::{self, Cursor, POSTS_PATH};
+use crate::channel_readers::{self, Sketch};
 use std::collections::VecDeque;
 
 /// How long a fetch may take, from the LR to the last byte of the card.
@@ -43,6 +44,8 @@ pub(super) const MAX_POSTS_PER_CHANNEL: usize = 1024;
 pub const CARD_PATH: &[u8] = b"/card";
 /// Request path of a propagation node's catalog.
 pub const CATALOG_PATH: &[u8] = b"/catalog";
+/// Request path of an archive's reader sketch of a channel (`CHANNEL-S8`).
+pub const READERS_PATH: &[u8] = b"/readers";
 /// Cards one catalog answer carries at most.
 pub(super) const MAX_CATALOG_CARDS: usize = 64;
 
@@ -58,6 +61,10 @@ fn posts_path_hash() -> PathHash {
 
 fn catalog_path_hash() -> PathHash {
     min_packet::request::truncated_hash(CATALOG_PATH)
+}
+
+fn readers_path_hash() -> PathHash {
+    min_packet::request::truncated_hash(READERS_PATH)
 }
 
 struct HostedChannel {
@@ -96,6 +103,10 @@ enum Purpose {
         me: Arc<PrivateIdentity>,
         upload: Vec<u8>,
     },
+    /// The reader sketch the archive `node` keeps of a hosted channel.
+    Readers {
+        node: [u8; ADDRESS_LEN],
+    },
 }
 
 /// What goes out once the Link is up.
@@ -113,10 +124,12 @@ impl Purpose {
                 Ask::Upload(upload.clone())
             }
             Purpose::Catalog => Ask::Request(catalog_path_hash(), Vec::new()),
+            Purpose::Readers { .. } => Ask::Request(readers_path_hash(), channel.to_vec()),
         }
     }
 
-    /// Uploads are never merged: each carries its own post or join.
+    /// Uploads are never merged: each carries its own post or join. Nor are
+    /// sketch fetches: each asks another node.
     fn same_kind(&self, other: &Purpose) -> bool {
         matches!(
             (self, other),
@@ -147,6 +160,10 @@ fn fetch_failed(channel: [u8; ADDRESS_LEN], purpose: &Purpose, reason: String) -
             reason,
         },
         Purpose::Join { .. } => NodeEvent::ChannelJoinFailed {
+            destination_hash: channel,
+            reason,
+        },
+        Purpose::Readers { .. } => NodeEvent::ChannelReadersFailed {
             destination_hash: channel,
             reason,
         },
@@ -182,6 +199,12 @@ pub(super) struct Channels {
     served: HashSet<([u8; min_packet::LINK_ID_LEN], PathHash)>,
     /// Content keys of private channels this node joined, newest first.
     member_keys: HashMap<[u8; ADDRESS_LEN], Zeroizing<Vec<ContentKey>>>,
+    /// Week tokens of readers who pulled a channel from this node, hosted
+    /// or archived (`CHANNEL-S8`). In memory only.
+    readers: HashMap<[u8; ADDRESS_LEN], Sketch>,
+    /// Sketches of hosted channels fetched from archives, by archive node:
+    /// a newer fetch from the same node replaces its sketch.
+    remote_readers: HashMap<[u8; ADDRESS_LEN], HashMap<[u8; ADDRESS_LEN], Sketch>>,
 }
 
 impl Channels {
@@ -453,11 +476,14 @@ pub(super) async fn fetch<T: Transport>(
 /// to the archive `from`, and ask for the posts after `cursor`. The card
 /// names the host's Link key, so no announce of the channel is needed; an
 /// archive's key comes from its announce.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn pull<T: Transport>(
     channel: [u8; ADDRESS_LEN],
     card: &[u8],
     cursor: &Cursor,
     from: Option<[u8; ADDRESS_LEN]>,
+    me: &PrivateIdentity,
+    clock: Clock,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -478,7 +504,13 @@ pub(super) async fn pull<T: Transport>(
     if card.destination().hash != channel {
         return fail("the card is of another channel".into());
     }
-    let Some(request) = channel_post::encode_posts_request(&channel, cursor) else {
+    // CHANNEL-S8: the week token is counted wherever the posts come from.
+    let token = channel_readers::week_token(
+        &channel_readers::reader_secret(me),
+        &channel,
+        channel_readers::week_of(clock.unix_ms() / 1000),
+    );
+    let Some(request) = channel_post::encode_posts_request(&channel, cursor, Some(&token)) else {
         return fail("the cursor is too long".into());
     };
     let (target, link_key) = match from {
@@ -843,22 +875,42 @@ pub(super) async fn on_request<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     req: &min_packet::request::Request,
     archive: bool,
+    clock: Clock,
     transport: &T,
     state: &mut NodeLoopState,
 ) -> bool {
-    if ![card_path_hash(), posts_path_hash(), catalog_path_hash()].contains(&req.path_hash) {
+    let paths = [
+        card_path_hash(),
+        posts_path_hash(),
+        catalog_path_hash(),
+        readers_path_hash(),
+    ];
+    if !paths.contains(&req.path_hash) {
         return false;
     }
+    let week = channel_readers::week_of(clock.unix_ms() / 1000);
     let answer = match state.link_registry.get(&link_id).map(|s| s.target_kind) {
         Some(link_state::LinkTargetKind::Channel { dest }) => {
             let Some(hosted) = state.channels.hosted.get(&dest) else {
                 debug!(channel = %hex::encode(dest), "CHANNEL-S1: request to a channel no longer hosted");
                 return true;
             };
-            host_answer(hosted, req)
+            let answer = host_answer(hosted, req);
+            count_reader(dest, req, week, &mut state.channels.readers);
+            answer
         }
         Some(link_state::LinkTargetKind::Propagation) if archive => {
-            archive_answer(&state.store, req)
+            let answer = archive_answer(&state.store, &state.channels.readers, week, req);
+            if let Some(channel) = req
+                .data
+                .as_deref()
+                .filter(|_| req.path_hash == posts_path_hash())
+                .and_then(channel_post::decode_posts_request)
+                .map(|r| r.channel)
+            {
+                count_reader(channel, req, week, &mut state.channels.readers);
+            }
+            answer
         }
         _ => return false,
     };
@@ -876,25 +928,58 @@ pub(super) async fn on_request<T: Transport>(
     true
 }
 
+/// Count the week token of a posts request for `channel`, if it carries one.
+fn count_reader(
+    channel: [u8; ADDRESS_LEN],
+    req: &min_packet::request::Request,
+    week: u32,
+    readers: &mut HashMap<[u8; ADDRESS_LEN], Sketch>,
+) {
+    if req.path_hash != posts_path_hash() {
+        return;
+    }
+    let Some(request) = req
+        .data
+        .as_deref()
+        .and_then(channel_post::decode_posts_request)
+    else {
+        return;
+    };
+    let (Some(token), true) = (request.token, request.channel == channel) else {
+        return;
+    };
+    let sketch = readers.entry(channel).or_insert_with(|| Sketch::new(week));
+    if sketch.week() < week {
+        *sketch = Sketch::new(week);
+    }
+    sketch.insert(&token);
+}
+
 /// A hosted channel's answer: its card, or its posts past the cursor. A
-/// channel has no catalog.
+/// channel has no catalog, and its owner reads its own sketch locally.
 fn host_answer(hosted: &HostedChannel, req: &min_packet::request::Request) -> Option<Vec<u8>> {
     if req.path_hash == card_path_hash() {
         return Some(hosted.card.clone());
     }
-    if req.path_hash == catalog_path_hash() {
+    if req.path_hash == catalog_path_hash() || req.path_hash == readers_path_hash() {
         return None;
     }
-    let (channel, cursor) = req
+    let request = req
         .data
         .as_deref()
         .and_then(channel_post::decode_posts_request)?;
-    (channel == hosted.dest.hash).then(|| bundle_after(hosted.posts.iter(), &cursor))
+    (request.channel == hosted.dest.hash)
+        .then(|| bundle_after(hosted.posts.iter(), &request.cursor))
 }
 
 /// The archive's answer: the catalog, the stored card, or the stored posts
 /// past the cursor. The card and posts requests name the channel.
-fn archive_answer(store: &min_store::Store, req: &min_packet::request::Request) -> Option<Vec<u8>> {
+fn archive_answer(
+    store: &min_store::Store,
+    readers: &HashMap<[u8; ADDRESS_LEN], Sketch>,
+    week: u32,
+    req: &min_packet::request::Request,
+) -> Option<Vec<u8>> {
     if req.path_hash == catalog_path_hash() {
         let cards = store.channel_archive_cards(MAX_CATALOG_CARDS).ok()?;
         return Some(channel_post::encode_bundle(cards.iter().map(Vec::as_slice)));
@@ -904,9 +989,19 @@ fn archive_answer(store: &min_store::Store, req: &min_packet::request::Request) 
         let channel: [u8; ADDRESS_LEN] = data.try_into().ok()?;
         return store.channel_archive_card(&channel).ok().flatten();
     }
-    let (channel, cursor) = channel_post::decode_posts_request(data)?;
-    let posts = store.channel_archive_posts(&channel).ok()?;
-    Some(bundle_after(posts.iter(), &cursor))
+    if req.path_hash == readers_path_hash() {
+        let channel: [u8; ADDRESS_LEN] = data.try_into().ok()?;
+        // No pull this week: an empty sketch of the week, not silence.
+        let sketch = readers
+            .get(&channel)
+            .filter(|s| s.week() == week)
+            .cloned()
+            .unwrap_or_else(|| Sketch::new(week));
+        return Some(sketch.encode());
+    }
+    let request = channel_post::decode_posts_request(data)?;
+    let posts = store.channel_archive_posts(&request.channel).ok()?;
+    Some(bundle_after(posts.iter(), &request.cursor))
 }
 
 fn bundle_after<'a>(posts: impl Iterator<Item = &'a Vec<u8>>, cursor: &Cursor) -> Vec<u8> {
@@ -1005,9 +1100,105 @@ pub(super) async fn on_resource<T: Transport>(
         }
         Purpose::Archive { node, .. } => verdict_arrived(channel, *node, &raw, events_tx),
         Purpose::Join { me, .. } => grant_arrived(channel, me, &raw, events_tx, state),
+        Purpose::Readers { node } => {
+            let now_s = clock.unix_ms() / 1000;
+            readers_arrived(channel, *node, &raw, now_s, events_tx, state)
+        }
     }
     close(link_id, transport, events_tx, state).await;
     None
+}
+
+/// `NodeCommand::CountChannelReaders`: report the readers of a hosted
+/// channel now, or after fetching the sketch of the archive `from`.
+pub(super) async fn count_readers<T: Transport>(
+    channel: [u8; ADDRESS_LEN],
+    from: Option<[u8; ADDRESS_LEN]>,
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let fail = |reason: String| {
+        emit(
+            events_tx,
+            NodeEvent::ChannelReadersFailed {
+                destination_hash: channel,
+                reason,
+            },
+        );
+    };
+    if !state.channels.hosts(&channel) {
+        return fail("the channel is not hosted here".into());
+    }
+    let Some(node) = from else {
+        let week = channel_readers::week_of(clock.unix_ms() / 1000);
+        return emit(events_tx, readers_counted(channel, week, &state.channels));
+    };
+    let Some(link_key) = state
+        .path_table
+        .get(&node)
+        .map(|e| e.public_identity.to_bytes())
+    else {
+        return fail("no announce of the archive node".into());
+    };
+    let purpose = Purpose::Readers { node };
+    start(
+        channel, node, link_key, purpose, transport, events_tx, state,
+    )
+    .await;
+}
+
+/// The count over this node's sketch and the archives' sketches of `week`;
+/// a sketch of another week is left out.
+fn readers_counted(channel: [u8; ADDRESS_LEN], week: u32, channels: &Channels) -> NodeEvent {
+    let mut union = Sketch::new(week);
+    let remote = channels
+        .remote_readers
+        .get(&channel)
+        .into_iter()
+        .flat_map(|m| m.values());
+    for sketch in channels.readers.get(&channel).into_iter().chain(remote) {
+        if sketch.week() == week {
+            union.merge(sketch);
+        }
+    }
+    NodeEvent::ChannelReadersCounted {
+        destination_hash: channel,
+        week,
+        estimate: union.estimate(),
+    }
+}
+
+/// Owner side of a sketch fetch: keep it in place of the node's last one
+/// and report the count.
+fn readers_arrived(
+    channel: [u8; ADDRESS_LEN],
+    node: [u8; ADDRESS_LEN],
+    raw: &[u8],
+    now_s: u64,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(sketch) = Sketch::decode(raw) else {
+        return emit(
+            events_tx,
+            NodeEvent::ChannelReadersFailed {
+                destination_hash: channel,
+                reason: "the archive's sketch does not parse".into(),
+            },
+        );
+    };
+    state
+        .channels
+        .remote_readers
+        .entry(channel)
+        .or_default()
+        .insert(node, sketch);
+    let week = channel_readers::week_of(now_s);
+    let event = readers_counted(channel, week, &state.channels);
+    info!(channel = %hex::encode(channel), ?event, "CHANNEL-S8: readers counted");
+    emit(events_tx, event);
 }
 
 /// Host side of a join: admit, or hand a member the keys again, or refuse.

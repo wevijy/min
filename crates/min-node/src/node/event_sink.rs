@@ -861,6 +861,8 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::ChannelJoined { .. } => (Band::Reliable, "ChannelJoined"),
         NodeEvent::ChannelJoinFailed { .. } => (Band::Reliable, "ChannelJoinFailed"),
         NodeEvent::ChannelKeyRotated { .. } => (Band::Reliable, "ChannelKeyRotated"),
+        NodeEvent::ChannelReadersCounted { .. } => (Band::Reliable, "ChannelReadersCounted"),
+        NodeEvent::ChannelReadersFailed { .. } => (Band::Reliable, "ChannelReadersFailed"),
         NodeEvent::ChannelMemberRemoveFailed { .. } => {
             (Band::Reliable, "ChannelMemberRemoveFailed")
         }

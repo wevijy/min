@@ -2321,6 +2321,8 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::ChannelJoined { .. }
         | CoreEvent::ChannelJoinFailed { .. }
         | CoreEvent::ChannelKeyRotated { .. }
+        | CoreEvent::ChannelReadersCounted { .. }
+        | CoreEvent::ChannelReadersFailed { .. }
         | CoreEvent::ChannelMemberRemoveFailed { .. } => return None,
         CoreEvent::AnnounceReceived {
             destination_hash,

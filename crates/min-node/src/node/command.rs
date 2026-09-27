@@ -240,6 +240,8 @@ pub(super) async fn on_command<T: Transport>(
             &card,
             &cursor,
             from,
+            me,
+            clock,
             transport,
             events_tx,
             state,
@@ -295,6 +297,16 @@ pub(super) async fn on_command<T: Transport>(
     } = command
     {
         super::channel::remove_member(destination_hash, &member, clock, events_tx, state);
+        return;
+    }
+    // `CHANNEL-S8`: the same loop-local state.
+    if let NodeCommand::CountChannelReaders {
+        destination_hash,
+        from,
+    } = command
+    {
+        super::channel::count_readers(destination_hash, from, clock, transport, events_tx, state)
+            .await;
         return;
     }
     // MSGR-PROFILE: обновить self-статус → пересобрать
@@ -2706,7 +2718,8 @@ pub(super) async fn handle_command<T: Transport>(
         | NodeCommand::ArchiveChannelPost { .. }
         | NodeCommand::FetchChannelCatalog { .. }
         | NodeCommand::JoinChannel { .. }
-        | NodeCommand::RemoveChannelMember { .. } => {
+        | NodeCommand::RemoveChannelMember { .. }
+        | NodeCommand::CountChannelReaders { .. } => {
             warn!("a channel command reached handle_command — the on_command intercept is lost");
         }
     }

@@ -370,6 +370,13 @@ const SITES: &[Site] = &[
         "not a format: `at_rest::seal` of a legacy plaintext identity file",
     ),
     site(
+        "min-node/src/channel_readers.rs",
+        PrivateBytes,
+        "reader_secret",
+        None,
+        "not a format: HKDF input of the channel reader secret (CHANNEL-S8), info-separated",
+    ),
+    site(
         "min-identity/src/storage.rs",
         PrivateBytes,
         "save_identity",

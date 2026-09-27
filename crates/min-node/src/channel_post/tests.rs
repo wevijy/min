@@ -150,3 +150,22 @@ fn labels_are_distinct_and_outside_the_upgrade_prefix() {
     assert_ne!(LABEL_POST, crate::channel_card::LABEL_CARD);
     assert_ne!(LABEL_POST, crate::channel_card::LABEL_OWNER);
 }
+
+#[test]
+fn a_posts_request_carries_the_token_or_none() {
+    let channel = [1; ADDRESS_LEN];
+    let cursor: Cursor = vec![([2; ADDRESS_LEN], 5)];
+    let token = [9; TOKEN_LEN];
+    let with = encode_posts_request(&channel, &cursor, Some(&token)).unwrap();
+    let decoded = decode_posts_request(&with).unwrap();
+    assert_eq!(decoded.channel, channel);
+    assert_eq!(decoded.cursor, cursor);
+    assert_eq!(decoded.token, Some(token));
+    let without = encode_posts_request(&channel, &cursor, None).unwrap();
+    assert_eq!(decode_posts_request(&without).unwrap().token, None);
+    // A tail that is neither empty nor a token is refused.
+    assert!(decode_posts_request(&with[..with.len() - 1]).is_none());
+    for len in 0..with.len() {
+        let _ = decode_posts_request(&with[..len]);
+    }
+}

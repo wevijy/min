@@ -247,6 +247,7 @@ pub(super) async fn on_link_data<T: Transport>(
             *link_id,
             req,
             config.propagation.enabled && is_prop_link,
+            clock,
             transport,
             state,
         )
