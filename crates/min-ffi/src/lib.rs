@@ -2317,7 +2317,11 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::ChannelPostsPulled { .. }
         | CoreEvent::ChannelPullFailed { .. }
         | CoreEvent::ChannelPostArchived { .. }
-        | CoreEvent::ChannelArchiveFailed { .. } => return None,
+        | CoreEvent::ChannelArchiveFailed { .. }
+        | CoreEvent::ChannelJoined { .. }
+        | CoreEvent::ChannelJoinFailed { .. }
+        | CoreEvent::ChannelKeyRotated { .. }
+        | CoreEvent::ChannelMemberRemoveFailed { .. } => return None,
         CoreEvent::AnnounceReceived {
             destination_hash,
             identity_hash,

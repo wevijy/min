@@ -18,6 +18,7 @@ pub mod announce_rate;
 pub(crate) mod blocking;
 pub mod channel_archive;
 pub mod channel_card;
+pub mod channel_member;
 pub mod channel_post;
 pub mod client_channel;
 pub mod clock;

@@ -8,7 +8,8 @@
 //! hash(32)` under the prefix `min-link-pq-upgrade-v1/`, which no older format
 //! starts with; the channel owner binding (format 17) and the channel post
 //! (format 18) follow the same shape under `min-channel-card-v1/` and
-//! `min-channel-post-v1/`. The counts live in `IDENTITY_ED25519_FORMATS`
+//! `min-channel-post-v1/`, the channel invite and join (19, 20) under
+//! `min-channel-member-v1/`. The counts live in `IDENTITY_ED25519_FORMATS`
 //! and `IDENTITY_MLDSA_SITES`. A signing
 //! call without an entry turns this red, and its author has to name the format
 //! and check it against that table; an entry without a call turns it red too.
@@ -259,6 +260,36 @@ const SITES: &[Site] = &[
         Some(18),
         "channel post",
     ),
+    // An invite of a private channel: a publisher signs with the personal
+    // identity; the channel key signs through the same call as its owner.
+    site(
+        "min-node/src/channel_member.rs",
+        Sign,
+        "sign_as_inviter",
+        Some(19),
+        "channel invite",
+    ),
+    site(
+        "min-node/src/channel_member.rs",
+        MldsaSign,
+        "sign_as_inviter",
+        Some(19),
+        "channel invite",
+    ),
+    site(
+        "min-node/src/channel_member.rs",
+        Sign,
+        "sign_as_member",
+        Some(20),
+        "channel join",
+    ),
+    site(
+        "min-node/src/channel_member.rs",
+        MldsaSign,
+        "sign_as_member",
+        Some(20),
+        "channel join",
+    ),
     // Not formats of the identity key.
     site(
         "min-node/src/channel_card.rs",
@@ -348,14 +379,16 @@ const SITES: &[Site] = &[
 ];
 
 /// Ed25519 formats of the identity key (§3.3): 16 after the upgrade, 17 with
-/// the channel owner binding (TASK-156), 18 with the channel post (TASK-157).
-const IDENTITY_ED25519_FORMATS: u8 = 18;
+/// the channel owner binding (TASK-156), 18 with the channel post (TASK-157),
+/// 19 and 20 with the channel invite and join (TASK-160).
+const IDENTITY_ED25519_FORMATS: u8 = 20;
 /// Formats of the table no production call signs any more. 12, role
 /// certificates, left with C4 (TASK-140); its label is not to be reused.
 const RETIRED_ED25519_FORMATS: [u8; 1] = [12];
 /// ML-DSA sites of the identity key (§3.3): 4 after the upgrade, 5 with the
-/// channel owner binding, 6 with the channel post.
-const IDENTITY_MLDSA_SITES: usize = 6;
+/// channel owner binding, 6 with the channel post, 8 with the channel invite
+/// and join.
+const IDENTITY_MLDSA_SITES: usize = 8;
 
 // ─────────────────────────────────── scanner ──────────────────────────────────
 

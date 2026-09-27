@@ -974,7 +974,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             );
         }
     }
-    super::channel::on_tick(now, transport, events_tx, state).await;
+    super::channel::on_tick(now, clock.unix_ms() / 1000, transport, events_tx, state).await;
     // ANNOUNCE-A3b: подтяжка бандла не уложилась в
     // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
     // доехал). Одно окно на обе фазы: наружу это один

@@ -659,6 +659,29 @@ pub enum NodeEvent {
         node: [u8; ADDRESS_LEN],
         reason: String,
     },
+    /// `CHANNEL-S5` (TASK-160): [`NodeCommand::JoinChannel`] got `keys`
+    /// content keys of the private channel; later pulls open its posts.
+    ChannelJoined {
+        destination_hash: [u8; ADDRESS_LEN],
+        keys: usize,
+    },
+    /// `CHANNEL-S5`: the join ended without keys — the host refused, or the
+    /// answer did not come or did not open.
+    ChannelJoinFailed {
+        destination_hash: [u8; ADDRESS_LEN],
+        reason: String,
+    },
+    /// `CHANNEL-S5`: a private channel hosted here started a new key, after
+    /// a removal or on schedule; `members` remain.
+    ChannelKeyRotated {
+        destination_hash: [u8; ADDRESS_LEN],
+        members: usize,
+    },
+    /// `CHANNEL-S5`: [`NodeCommand::RemoveChannelMember`] changed nothing.
+    ChannelMemberRemoveFailed {
+        destination_hash: [u8; ADDRESS_LEN],
+        reason: String,
+    },
 }
 
 /// `CHANNEL-S2`: a pulled post that verified, with the envelope it came in.
@@ -1308,6 +1331,23 @@ pub enum NodeCommand {
     /// Answered by [`NodeEvent::ChannelCatalogFetched`] or
     /// [`NodeEvent::ChannelCatalogFailed`].
     FetchChannelCatalog { node: [u8; ADDRESS_LEN] },
+    /// `CHANNEL-S5` (TASK-160): ask the host of `card`'s private channel for
+    /// its content keys as `me`, redeeming `invite` (none: a member asks
+    /// again after a rotation). Answered by [`NodeEvent::ChannelJoined`] or
+    /// [`NodeEvent::ChannelJoinFailed`].
+    JoinChannel {
+        destination_hash: [u8; ADDRESS_LEN],
+        card: Vec<u8>,
+        invite: Option<Vec<u8>>,
+    },
+    /// `CHANNEL-S5`: remove the member whose `lxmf.delivery` address is
+    /// `member` from a private channel hosted here, and rotate its key.
+    /// Answered by [`NodeEvent::ChannelKeyRotated`] or
+    /// [`NodeEvent::ChannelMemberRemoveFailed`].
+    RemoveChannelMember {
+        destination_hash: [u8; ADDRESS_LEN],
+        member: [u8; ADDRESS_LEN],
+    },
 }
 
 /// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был

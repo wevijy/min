@@ -270,6 +270,33 @@ pub(super) async fn on_command<T: Transport>(
         super::channel::fetch_catalog(node, transport, events_tx, state).await;
         return;
     }
+    // `CHANNEL-S5`: the same loop-local state; a join is signed as `me`.
+    if let NodeCommand::JoinChannel {
+        destination_hash,
+        card,
+        invite,
+    } = command
+    {
+        super::channel::join(
+            destination_hash,
+            &card,
+            invite.as_deref(),
+            me,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+        return;
+    }
+    if let NodeCommand::RemoveChannelMember {
+        destination_hash,
+        member,
+    } = command
+    {
+        super::channel::remove_member(destination_hash, &member, clock, events_tx, state);
+        return;
+    }
     // MSGR-PROFILE: обновить self-статус → пересобрать
     // state.announce_app_data (mirror SetBackgroundDelivery: loop-local,
     // перехват до god-сигнатуры handle_command). Следующий
@@ -2677,7 +2704,9 @@ pub(super) async fn handle_command<T: Transport>(
         | NodeCommand::PublishChannelPost { .. }
         | NodeCommand::PullChannelPosts { .. }
         | NodeCommand::ArchiveChannelPost { .. }
-        | NodeCommand::FetchChannelCatalog { .. } => {
+        | NodeCommand::FetchChannelCatalog { .. }
+        | NodeCommand::JoinChannel { .. }
+        | NodeCommand::RemoveChannelMember { .. } => {
             warn!("a channel command reached handle_command — the on_command intercept is lost");
         }
     }

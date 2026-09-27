@@ -37,7 +37,7 @@ use min_identity::{PrivateIdentity, ADDRESS_LEN, ED25519_SIG_LEN, ML_DSA_65_SIG_
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::channel_card::{verify_hybrid, ChannelCard, MAX_PUBLISHERS};
+use crate::channel_card::{verify_hybrid, ChannelCard, CONTENT_KEY_LEN, MAX_PUBLISHERS};
 
 /// Magic of post format v1.
 const POST_MAGIC: &[u8; 4] = b"MCP1";
@@ -99,6 +99,20 @@ pub fn seal_post(
     created_at: u64,
     body: &[u8],
 ) -> Result<Vec<u8>, PostError> {
+    let key = card.content_key.ok_or(PostError::NoContentKey)?;
+    seal_post_with_key(card, &key, publisher, seq, created_at, body)
+}
+
+/// [`seal_post`] under an explicit key: the current key of a private
+/// channel, which its card does not carry (TASK-160).
+pub fn seal_post_with_key(
+    card: &ChannelCard,
+    key: &[u8; CONTENT_KEY_LEN],
+    publisher: &PrivateIdentity,
+    seq: u64,
+    created_at: u64,
+    body: &[u8],
+) -> Result<Vec<u8>, PostError> {
     if body.len() > MAX_POST_BODY_BYTES {
         return Err(PostError::BodyTooLong(body.len()));
     }
@@ -106,14 +120,13 @@ pub fn seal_post(
     if card.publisher(&publisher_hash).is_none() {
         return Err(PostError::NotAPublisher);
     }
-    let key = card.content_key.ok_or(PostError::NoContentKey)?;
     let mut post = Vec::with_capacity(HEADER_LEN + 4 + body.len() + 64 + HYBRID_SIG_LEN);
     post.extend_from_slice(POST_MAGIC);
     post.extend_from_slice(&card.destination().hash);
     post.extend_from_slice(&publisher_hash);
     post.extend_from_slice(&seq.to_be_bytes());
     post.extend_from_slice(&created_at.to_be_bytes());
-    let sealed = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, &post, body);
+    let sealed = aead::seal(CryptoSuite::XChaChaPqHybrid, key, &post, body);
     post.extend_from_slice(&(sealed.len() as u32).to_be_bytes());
     post.extend_from_slice(&sealed);
     let signature = sign_as_publisher(publisher, &post);
@@ -180,9 +193,22 @@ fn verify<'a>(bytes: &'a [u8], card: &ChannelCard) -> Result<Verified<'a>, PostE
 /// Verify a post of `card`'s channel and decrypt it. Never panics: the bytes
 /// come from the network.
 pub fn open_post(bytes: &[u8], card: &ChannelCard) -> Result<ChannelPost, PostError> {
-    let post = verify(bytes, card)?;
     let key = card.content_key.ok_or(PostError::NoContentKey)?;
-    let body = aead::open(&key, post.header, post.sealed).map_err(|_| PostError::Decrypt)?;
+    open_post_with_keys(bytes, card, &[key])
+}
+
+/// [`open_post`] under the keys a member of a private channel was granted,
+/// newest first; the first that opens the post wins (TASK-160).
+pub fn open_post_with_keys(
+    bytes: &[u8],
+    card: &ChannelCard,
+    keys: &[[u8; CONTENT_KEY_LEN]],
+) -> Result<ChannelPost, PostError> {
+    let post = verify(bytes, card)?;
+    let body = keys
+        .iter()
+        .find_map(|key| aead::open(key, post.header, post.sealed).ok())
+        .ok_or(PostError::Decrypt)?;
     Ok(ChannelPost {
         publisher: post.publisher,
         seq: post.seq,

@@ -8,6 +8,10 @@
 //! `CHANNEL-S4` (TASK-159): every channel heard, fetched or read from a
 //! catalog is recorded as found; a propagation node answers [`CATALOG_PATH`]
 //! with the cards of the channels it archives.
+//! `CHANNEL-S5` (TASK-160): a private channel's host keeps its membership
+//! ([`channel_member::Membership`]) and answers a join, uploaded on the
+//! channel Link, with its content keys or a refusal; a member holds the keys
+//! in memory and opens pulled posts with them.
 //!
 //! The host announces the channel's `min.channel` address under the channel
 //! key with a `0x04` pointer, answers a Link to it with the same key and
@@ -21,7 +25,8 @@
 
 use super::*;
 use crate::channel_archive::{self, Verdict};
-use crate::channel_card::{self, ChannelCard, FetchExpectation};
+use crate::channel_card::{self, ChannelCard, ChannelKind, FetchExpectation};
+use crate::channel_member::{self, ContentKey, Membership};
 use crate::channel_post::{self, Cursor, POSTS_PATH};
 use std::collections::VecDeque;
 
@@ -65,6 +70,9 @@ struct HostedChannel {
     posts: VecDeque<Vec<u8>>,
     /// Last seq per publisher.
     last_seq: HashMap<[u8; ADDRESS_LEN], u64>,
+    /// Keys and members of a private channel; `None` for a public one. Kept
+    /// in memory only, like the posts.
+    membership: Option<Membership>,
 }
 
 /// What a fetch Link is for.
@@ -83,6 +91,11 @@ enum Purpose {
     },
     /// The catalog of a propagation node; the fetch's `channel` is the node.
     Catalog,
+    /// A join of a private channel as `me`, answered by keys or a refusal.
+    Join {
+        me: Arc<PrivateIdentity>,
+        upload: Vec<u8>,
+    },
 }
 
 /// What goes out once the Link is up.
@@ -96,12 +109,14 @@ impl Purpose {
         match self {
             Purpose::Card(_) => Ask::Request(card_path_hash(), channel.to_vec()),
             Purpose::Posts { request, .. } => Ask::Request(posts_path_hash(), request.clone()),
-            Purpose::Archive { upload, .. } => Ask::Upload(upload.clone()),
+            Purpose::Archive { upload, .. } | Purpose::Join { upload, .. } => {
+                Ask::Upload(upload.clone())
+            }
             Purpose::Catalog => Ask::Request(catalog_path_hash(), Vec::new()),
         }
     }
 
-    /// Uploads are never merged: each carries its own post.
+    /// Uploads are never merged: each carries its own post or join.
     fn same_kind(&self, other: &Purpose) -> bool {
         matches!(
             (self, other),
@@ -129,6 +144,10 @@ fn fetch_failed(channel: [u8; ADDRESS_LEN], purpose: &Purpose, reason: String) -
         },
         Purpose::Catalog => NodeEvent::ChannelCatalogFailed {
             node: channel,
+            reason,
+        },
+        Purpose::Join { .. } => NodeEvent::ChannelJoinFailed {
+            destination_hash: channel,
             reason,
         },
     }
@@ -161,6 +180,8 @@ pub(super) struct Channels {
     /// Link and path of every answer that went out: one Resource per path
     /// per Link, so a repeated request costs a packet, not another Resource.
     served: HashSet<([u8; min_packet::LINK_ID_LEN], PathHash)>,
+    /// Content keys of private channels this node joined, newest first.
+    member_keys: HashMap<[u8; ADDRESS_LEN], Zeroizing<Vec<ContentKey>>>,
 }
 
 impl Channels {
@@ -219,13 +240,19 @@ pub(super) async fn host<T: Transport>(
         "CHANNEL-S1: channel hosted"
     );
     let dest_hash = dest.hash;
-    // A new card of a hosted channel keeps its posts and counters.
-    let (posts, last_seq) = state
+    // A new card of a hosted channel keeps its posts, counters and members.
+    let (posts, last_seq, membership) = state
         .channels
         .hosted
         .remove(&dest_hash)
-        .map(|h| (h.posts, h.last_seq))
+        .map(|h| (h.posts, h.last_seq, h.membership))
         .unwrap_or_default();
+    let membership = match parsed.kind {
+        ChannelKind::Private => {
+            Some(membership.unwrap_or_else(|| Membership::new(clock.unix_ms() / 1000)))
+        }
+        ChannelKind::Public => None,
+    };
     state.channels.hosted.insert(
         dest_hash,
         HostedChannel {
@@ -236,6 +263,7 @@ pub(super) async fn host<T: Transport>(
             pointer,
             posts,
             last_seq,
+            membership,
         },
     );
     emit(
@@ -310,7 +338,18 @@ pub(super) fn publish(
     let publisher_hash = publisher.hash();
     let seq = hosted.last_seq.get(&publisher_hash).copied().unwrap_or(0) + 1;
     let created_at = clock.unix_ms() / 1000;
-    let post = match channel_post::seal_post(&hosted.parsed, publisher, seq, created_at, body) {
+    let sealed = match &hosted.membership {
+        Some(membership) => channel_post::seal_post_with_key(
+            &hosted.parsed,
+            membership.current_key(),
+            publisher,
+            seq,
+            created_at,
+            body,
+        ),
+        None => channel_post::seal_post(&hosted.parsed, publisher, seq, created_at, body),
+    };
+    let post = match sealed {
         Ok(post) => post,
         Err(e) => return refuse(e.to_string()),
     };
@@ -519,6 +558,86 @@ pub(super) async fn fetch_catalog<T: Transport>(
         state,
     )
     .await;
+}
+
+/// `NodeCommand::JoinChannel`: open a Link to the private channel of `card`
+/// and upload a join signed as `me`. The card names the host's Link key.
+pub(super) async fn join<T: Transport>(
+    channel: [u8; ADDRESS_LEN],
+    card: &[u8],
+    invite: Option<&[u8]>,
+    me: &Arc<PrivateIdentity>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let fail = |reason: String| {
+        emit(
+            events_tx,
+            NodeEvent::ChannelJoinFailed {
+                destination_hash: channel,
+                reason,
+            },
+        );
+    };
+    let card = match channel_card::verify_card(card) {
+        Ok(card) => card,
+        Err(e) => return fail(e.to_string()),
+    };
+    if card.destination().hash != channel {
+        return fail("the card is of another channel".into());
+    }
+    if card.kind != ChannelKind::Private {
+        return fail("the channel is not private".into());
+    }
+    let purpose = Purpose::Join {
+        me: me.clone(),
+        upload: channel_member::build_join(me, &channel, invite),
+    };
+    let link_key = card.channel.to_bytes();
+    start(
+        channel, channel, link_key, purpose, transport, events_tx, state,
+    )
+    .await;
+}
+
+/// `NodeCommand::RemoveChannelMember`: remove a member of a private channel
+/// hosted here and rotate its key.
+pub(super) fn remove_member(
+    channel: [u8; ADDRESS_LEN],
+    member: &[u8; ADDRESS_LEN],
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let membership = state
+        .channels
+        .hosted
+        .get_mut(&channel)
+        .and_then(|h| h.membership.as_mut());
+    let Some(membership) = membership else {
+        emit(
+            events_tx,
+            NodeEvent::ChannelMemberRemoveFailed {
+                destination_hash: channel,
+                reason: "no private channel of this address is hosted here".into(),
+            },
+        );
+        return;
+    };
+    let event = if membership.remove(member, clock.unix_ms() / 1000) {
+        info!(channel = %hex::encode(channel), "CHANNEL-S5: member removed, key rotated");
+        NodeEvent::ChannelKeyRotated {
+            destination_hash: channel,
+            members: membership.member_count(),
+        }
+    } else {
+        NodeEvent::ChannelMemberRemoveFailed {
+            destination_hash: channel,
+            reason: "not a member".into(),
+        }
+    };
+    emit(events_tx, event);
 }
 
 /// Open a Link to `target` (the channel, or an archive node) for `purpose`.
@@ -815,6 +934,10 @@ pub(super) async fn on_resource<T: Transport>(
 ) -> Option<Vec<u8>> {
     let Some(fetch) = state.channels.fetches.remove(&link_id) else {
         match state.link_registry.get(&link_id).map(|s| s.target_kind) {
+            Some(link_state::LinkTargetKind::Channel { dest }) if channel_member::is_join(&raw) => {
+                join_upload(link_id, dest, &raw, clock, transport, state).await;
+                return None;
+            }
             Some(link_state::LinkTargetKind::Channel { .. }) => {
                 debug!(link_id = %hex::encode(link_id), "CHANNEL-S1: Resource pushed to a channel — drop");
                 return None;
@@ -842,11 +965,70 @@ pub(super) async fn on_resource<T: Transport>(
     match &fetch.purpose {
         Purpose::Card(expect) => card_arrived(channel, raw, expect, now_ms, events_tx, state),
         Purpose::Catalog => catalog_arrived(channel, &raw, now_ms, events_tx, state),
-        Purpose::Posts { card, .. } => posts_arrived(channel, &raw, card, events_tx),
+        Purpose::Posts { card, .. } => {
+            let keys = state.channels.member_keys.get(&channel);
+            posts_arrived(channel, &raw, card, keys.map(|k| k.as_slice()), events_tx)
+        }
         Purpose::Archive { node, .. } => verdict_arrived(channel, *node, &raw, events_tx),
+        Purpose::Join { me, .. } => grant_arrived(channel, me, &raw, events_tx, state),
     }
     close(link_id, transport, events_tx, state).await;
     None
+}
+
+/// Host side of a join: admit, or hand a member the keys again, or refuse.
+async fn join_upload<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    channel: [u8; ADDRESS_LEN],
+    raw: &[u8],
+    clock: Clock,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let Some(hosted) = state.channels.hosted.get_mut(&channel) else {
+        debug!(channel = %hex::encode(channel), "CHANNEL-S5: join to a channel no longer hosted");
+        return;
+    };
+    let Some(membership) = hosted.membership.as_mut() else {
+        debug!(channel = %hex::encode(channel), "CHANNEL-S5: join to a public channel — drop");
+        return;
+    };
+    let answer = membership.answer(raw, &hosted.parsed, clock.unix_ms() / 1000);
+    info!(
+        channel = %hex::encode(channel),
+        members = membership.member_count(),
+        "CHANNEL-S5: join answered"
+    );
+    send_resource(link_id, &answer, transport, state).await;
+}
+
+/// Reader side of a join: keep the keys, or report why there are none.
+fn grant_arrived(
+    channel: [u8; ADDRESS_LEN],
+    me: &PrivateIdentity,
+    raw: &[u8],
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let event = match channel_member::open_grant(me, &channel, raw) {
+        Ok(keys) => {
+            let count = keys.len();
+            state
+                .channels
+                .member_keys
+                .insert(channel, Zeroizing::new(keys));
+            NodeEvent::ChannelJoined {
+                destination_hash: channel,
+                keys: count,
+            }
+        }
+        Err(e) => NodeEvent::ChannelJoinFailed {
+            destination_hash: channel,
+            reason: e.to_string(),
+        },
+    };
+    info!(channel = %hex::encode(channel), ?event, "CHANNEL-S5: join outcome");
+    emit(events_tx, event);
 }
 
 /// Node side of an upload: check, archive, answer with a verdict.
@@ -1013,11 +1195,13 @@ fn card_arrived(
 }
 
 /// Each post is checked against the reader's own card: the host is trusted
-/// with nothing but availability.
+/// with nothing but availability. A private channel's posts open with the
+/// keys a join granted (`keys`); without them every post is rejected.
 fn posts_arrived(
     channel: [u8; ADDRESS_LEN],
     raw: &[u8],
     card: &ChannelCard,
+    keys: Option<&[ContentKey]>,
     events_tx: &Option<EventSink>,
 ) {
     let Some((envelopes, more)) = channel_post::decode_bundle(raw) else {
@@ -1034,7 +1218,13 @@ fn posts_arrived(
     let mut posts = Vec::new();
     let mut rejected = Vec::new();
     for envelope in envelopes {
-        match channel_post::open_post(&envelope, card) {
+        let opened = match card.kind {
+            ChannelKind::Private => {
+                channel_post::open_post_with_keys(&envelope, card, keys.unwrap_or_default())
+            }
+            ChannelKind::Public => channel_post::open_post(&envelope, card),
+        };
+        match opened {
             Ok(post) => posts.push(crate::events::PulledPost { post, envelope }),
             Err(e) => rejected.push(e.to_string()),
         }
@@ -1057,13 +1247,32 @@ fn posts_arrived(
     );
 }
 
-/// Retransmits and expiry of fetches; forgets served marks of gone Links.
+/// Retransmits and expiry of fetches; forgets served marks of gone Links;
+/// rotates the key of a private channel whose week is up (`now_s`, unix
+/// seconds).
 pub(super) async fn on_tick<T: Transport>(
     now: tokio::time::Instant,
+    now_s: u64,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    for (channel, hosted) in state.channels.hosted.iter_mut() {
+        let Some(membership) = hosted.membership.as_mut() else {
+            continue;
+        };
+        if membership.rotation_due(now_s) {
+            membership.rotate(now_s);
+            info!(channel = %hex::encode(channel), "CHANNEL-S5: planned key rotation");
+            emit(
+                events_tx,
+                NodeEvent::ChannelKeyRotated {
+                    destination_hash: *channel,
+                    members: membership.member_count(),
+                },
+            );
+        }
+    }
     let expired: Vec<_> = state
         .channels
         .fetches
