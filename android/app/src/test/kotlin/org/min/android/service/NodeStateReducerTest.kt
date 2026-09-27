@@ -245,7 +245,7 @@ class NodeStateReducerTest {
 
     @Test
     fun repeated_invite_for_the_same_roster_prompts_once() {
-        val ev = NodeEvent.RosterInviteReceived(rosterId, "ch", uniffi.min_ffi.FfiRosterPolicy.CHANNEL, byteArrayOf(1))
+        val ev = NodeEvent.RosterInviteReceived(rosterId, "ch", uniffi.min_ffi.FfiRosterPolicy.GROUP, byteArrayOf(1))
         val once = NodeStateReducer.applyRosterInviteReceived(NodeUiState(), ev)
         val twice = NodeStateReducer.applyRosterInviteReceived(once, ev)
         assertEquals(1, twice.pendingRosterInvites.size)

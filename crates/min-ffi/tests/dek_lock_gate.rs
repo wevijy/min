@@ -44,7 +44,7 @@ async fn store_write_after_lock_dek_is_refused_not_passthrough() {
     let bob_db = dir.join("bob").join("messages.db");
 
     let invite = api
-        .roster_create("alice".into(), NAME.into(), FfiRosterPolicy::Channel)
+        .roster_create("alice".into(), NAME.into(), FfiRosterPolicy::Group)
         .unwrap()
         .invite_bytes;
 
@@ -109,7 +109,7 @@ async fn unlock_dek_restores_store_access() {
     let dek = vec![0x33u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
     api.identity_create("carol".into(), false, false).unwrap();
-    api.roster_create("carol".into(), "ch".into(), FfiRosterPolicy::Channel)
+    api.roster_create("carol".into(), "ch".into(), FfiRosterPolicy::Group)
         .unwrap();
 
     api.lock_dek().await.unwrap();
@@ -133,7 +133,7 @@ async fn absent_dek_is_not_locked_legacy_plaintext_still_works() {
     let dir = temp_dir("absent");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("dave".into(), false, false).unwrap();
-    api.roster_create("dave".into(), "legacy".into(), FfiRosterPolicy::Channel)
+    api.roster_create("dave".into(), "legacy".into(), FfiRosterPolicy::Group)
         .unwrap();
     assert_eq!(api.roster_list("dave".into()).unwrap().len(), 1);
     api.saved_add("dave".into(), "note".into()).unwrap();

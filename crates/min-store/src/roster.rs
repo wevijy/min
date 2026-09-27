@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! ROSTER R-S1 — owner-managed roster primitive (под MSGR-CHANNEL/GROUP collapse).
 //!
-//! Хранит roster'ы (owned + joined) и их членов. Policy решает кто может
-//! постить (channel = owner-only fan-out, group = members_can_post через MLS).
+//! Хранит roster'ы (owned + joined) и их членов. Policy одна — group: постит
+//! любой участник. Owner-only канал снят (TASK-165), каналы живут в
+//! `min.channel` (TASK-164).
 //!
 //! Identity = полный 64B `PublicIdentity::to_bytes()` (X25519 pub || Ed25519 pub).
 //! Обе половины load-bearing: Ed25519 для invite-sig / MSGR-VERIFY, X25519 для
@@ -38,11 +39,10 @@ pub struct RosterPostRow {
     pub pending_send_id: Option<String>,
 }
 
-/// Что может делать roster: канал (broadcast) vs группа (peer-to-peer).
+/// Что может делать roster. Owner-only `channel` снят (TASK-165): его
+/// строки удаляет миграция 0038, и `from_sql` его больше не читает.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterPolicy {
-    /// Только owner постит; членам приходит fan-out (per-member LXMF).
-    Channel,
     /// Любой member постит; всем приходит через MLS group-ratchet (A-track).
     Group,
 }
@@ -50,13 +50,11 @@ pub enum RosterPolicy {
 impl RosterPolicy {
     fn as_sql(self) -> &'static str {
         match self {
-            RosterPolicy::Channel => "channel",
             RosterPolicy::Group => "group",
         }
     }
     fn from_sql(s: &str) -> Result<Self> {
         match s {
-            "channel" => Ok(RosterPolicy::Channel),
             "group" => Ok(RosterPolicy::Group),
             other => Err(StoreError::Migration(format!(
                 "unknown roster.policy {other:?}"
@@ -643,13 +641,13 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let owner = ident(0x11);
         let id = s
-            .roster_create(&owner, "тест-канал", RosterPolicy::Channel, 1_000)
+            .roster_create(&owner, "тест-канал", RosterPolicy::Group, 1_000)
             .unwrap();
         let got = s.roster_get(&id).unwrap().unwrap();
         assert_eq!(got.roster_id, id);
         assert_eq!(got.owner_identity, owner);
         assert_eq!(got.name, "тест-канал");
-        assert_eq!(got.policy, RosterPolicy::Channel);
+        assert_eq!(got.policy, RosterPolicy::Group);
         assert_eq!(got.my_role, RosterRole::Owner);
         assert_eq!(got.created_at_ms, 1_000);
         // Owner добавлен members'ом автоматически.
@@ -664,7 +662,7 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let owner = ident(0x11);
         let rid = s
-            .roster_create(&owner, "ch", RosterPolicy::Channel, 1_000)
+            .roster_create(&owner, "ch", RosterPolicy::Group, 1_000)
             .unwrap();
         let author_ed = [0xABu8; 32]; // 32B Ed25519 verifying-key (канон rel_from)
 
@@ -690,7 +688,7 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let owner = ident(0x44);
         let rid = s
-            .roster_create(&owner, "ch", RosterPolicy::Channel, 1)
+            .roster_create(&owner, "ch", RosterPolicy::Group, 1)
             .unwrap();
         s.roster_block_author(&rid, &[0x01u8; 32], 2).unwrap();
         s.roster_delete(&rid).unwrap();
@@ -730,11 +728,11 @@ mod tests {
     #[test]
     fn list_orders_by_joined_desc() {
         let s = Store::open_in_memory().unwrap();
-        s.roster_create(&ident(1), "first", RosterPolicy::Channel, 100)
+        s.roster_create(&ident(1), "first", RosterPolicy::Group, 100)
             .unwrap();
         s.roster_create(&ident(2), "second", RosterPolicy::Group, 200)
             .unwrap();
-        s.roster_create(&ident(3), "third", RosterPolicy::Channel, 300)
+        s.roster_create(&ident(3), "third", RosterPolicy::Group, 300)
             .unwrap();
         let list = s.roster_list().unwrap();
         assert_eq!(list.len(), 3);
@@ -804,7 +802,7 @@ mod tests {
             rand::random::<u64>()
         ));
         let s = Store::open(&path, Some(dek())).unwrap();
-        s.roster_create(&ident(0x77), "секрет", RosterPolicy::Channel, 1)
+        s.roster_create(&ident(0x77), "секрет", RosterPolicy::Group, 1)
             .unwrap();
         let raw: Vec<u8> = s
             .conn
@@ -830,7 +828,7 @@ mod tests {
             rand::random::<u64>()
         ));
         let mut s = Store::open(&path, Some(dek())).unwrap();
-        s.roster_create(&ident(1), "ok", RosterPolicy::Channel, 1)
+        s.roster_create(&ident(1), "ok", RosterPolicy::Group, 1)
             .unwrap();
         s.lock();
         let e = s
@@ -850,7 +848,7 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let owner = ident(0x21);
         let r1 = s
-            .roster_create(&owner, "ch1", RosterPolicy::Channel, 1)
+            .roster_create(&owner, "ch1", RosterPolicy::Group, 1)
             .unwrap();
         let r2 = s
             .roster_create(&owner, "gr2", RosterPolicy::Group, 2)
@@ -884,7 +882,7 @@ mod tests {
     fn clearing_pending_keeps_the_post_in_the_feed() {
         let s = Store::open_in_memory().unwrap();
         let rid = s
-            .roster_create(&ident(0x22), "ch", RosterPolicy::Channel, 1)
+            .roster_create(&ident(0x22), "ch", RosterPolicy::Group, 1)
             .unwrap();
         s.roster_post_insert_pending(
             &rid,
@@ -914,7 +912,7 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let owner = ident(0x44);
         let rid = s
-            .roster_create(&owner, "ch", RosterPolicy::Channel, 1)
+            .roster_create(&owner, "ch", RosterPolicy::Group, 1)
             .unwrap();
         let src = [0x55u8; ADDRESS_LEN];
         let id1 = s
@@ -976,7 +974,7 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let owner = ident(0x77);
         let rid = s
-            .roster_create(&owner, "g", RosterPolicy::Channel, 1)
+            .roster_create(&owner, "g", RosterPolicy::Group, 1)
             .unwrap();
         s.roster_post_insert(&rid, &[1u8; ADDRESS_LEN], b"x", 1.0, 1)
             .unwrap();
@@ -1000,7 +998,7 @@ mod tests {
         let s = Store::open(&path, Some(dek())).unwrap();
         let owner = ident(0x88);
         let rid = s
-            .roster_create(&owner, "c", RosterPolicy::Channel, 1)
+            .roster_create(&owner, "c", RosterPolicy::Group, 1)
             .unwrap();
         s.roster_post_insert(&rid, &[1u8; ADDRESS_LEN], "секрет".as_bytes(), 1.0, 1)
             .unwrap();

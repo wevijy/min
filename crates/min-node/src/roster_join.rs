@@ -182,7 +182,7 @@ mod tests {
             .roster_create(
                 &o.public_hybrid_bytes(),
                 NAME,
-                RosterPolicy::Channel,
+                RosterPolicy::Group,
                 CREATED_AT_MS,
             )
             .unwrap();
@@ -203,7 +203,7 @@ mod tests {
             })
             .unwrap();
         let sig = min_store::roster_invite::parse_invite(
-            &min_store::roster_invite::sign_invite(&o, NAME, RosterPolicy::Channel, CREATED_AT_MS)
+            &min_store::roster_invite::sign_invite(&o, NAME, RosterPolicy::Group, CREATED_AT_MS)
                 .unwrap(),
         )
         .unwrap()
@@ -265,7 +265,7 @@ mod tests {
                 rid,
                 &o.public_hybrid_bytes(),
                 NAME,
-                RosterPolicy::Channel,
+                RosterPolicy::Group,
                 CREATED_AT_MS,
                 CREATED_AT_MS,
             )
@@ -281,7 +281,7 @@ mod tests {
             })
             .unwrap();
         let sig = min_store::roster_invite::parse_invite(
-            &min_store::roster_invite::sign_invite(&o, NAME, RosterPolicy::Channel, CREATED_AT_MS)
+            &min_store::roster_invite::sign_invite(&o, NAME, RosterPolicy::Group, CREATED_AT_MS)
                 .unwrap(),
         )
         .unwrap()

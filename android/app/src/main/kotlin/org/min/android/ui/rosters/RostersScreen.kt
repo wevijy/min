@@ -15,16 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,8 +48,9 @@ import uniffi.min_ffi.FfiRosterRole
 import uniffi.min_ffi.RosterInfo
 
 /**
- * UI-1/UI-2 (CHANNEL/GROUP roster track) — список owned+joined roster'ов
- * + создание + скан invite-QR (accept). Тап по строке → [RosterViewScreen]
+ * UI-1/UI-2 (GROUP roster track) — список owned+joined roster'ов
+ * + скан invite-QR (accept). Старый owner-only канал снят (TASK-165): каналы
+ * создаются на экране discovery (TASK-164). Тап по строке → [RosterViewScreen]
  * (UI-3, feed + composer); members/invite/delete доступны там через
  * 3-dot menu в header.
  *
@@ -79,7 +74,6 @@ fun RostersScreen(
 
     var rosters by remember { mutableStateOf<List<RosterInfo>>(emptyList()) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var showCreate by remember { mutableStateOf(false) }
 
     fun reload() {
         if (activeIdentity.isEmpty()) return
@@ -179,45 +173,7 @@ fun RostersScreen(
                     }
                 }
             }
-            FloatingActionButton(
-                onClick = { showCreate = true },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(20.dp),
-            ) {
-                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.rosters_create))
-            }
         }
-    }
-
-    if (showCreate) {
-        CreateRosterDialog(
-            onDismiss = { showCreate = false },
-            onCreate = { name ->
-                scope.launch {
-                    try {
-                        // FT-11: channel-creation entry — always CHANNEL.
-                        // GROUP-policy rosters still render/accept via QR
-                        // (rosterAccept carries policy); creating a "group"
-                        // is the MLS GroupsScreen flow, not here.
-                        val created = nodeVm.rosterCreate(
-                            activeIdentity,
-                            name,
-                            FfiRosterPolicy.CHANNEL,
-                        )
-                        showCreate = false
-                        reload()
-                        // Сразу открыть view — owner может через menu → Show
-                        // invite поделиться. Прыжок в view = ожидаемый UX
-                        // (создал → видишь свой канал).
-                        onOpenRoster(created.rosterIdHex, name)
-                    } catch (t: Throwable) {
-                        loadError = t.message
-                        showCreate = false
-                    }
-                }
-            },
-        )
     }
 }
 
@@ -265,7 +221,6 @@ private fun RosterRow(r: RosterInfo, onClick: () -> Unit) {
         ) {
             Text(
                 text = when (r.policy) {
-                    FfiRosterPolicy.CHANNEL -> "#"
                     FfiRosterPolicy.GROUP -> "G"
                 },
                 color = MaterialTheme.colorScheme.primary,
@@ -291,35 +246,3 @@ private fun RosterRow(r: RosterInfo, onClick: () -> Unit) {
     }
 }
 
-@Composable
-private fun CreateRosterDialog(
-    onDismiss: () -> Unit,
-    onCreate: (String) -> Unit,
-) {
-    var name by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.rosters_create_title)) },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it.take(64) },
-                label = { Text(stringResource(R.string.rosters_name_label)) },
-                singleLine = true,
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onCreate(name.trim()) },
-                enabled = name.trim().isNotEmpty(),
-            ) {
-                Text(stringResource(R.string.rosters_create))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.rosters_cancel))
-            }
-        },
-    )
-}

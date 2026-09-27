@@ -56,7 +56,6 @@ import uniffi.min_ffi.ConfigFallback
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.FfiRosterPolicy
 import uniffi.min_ffi.NodeEvent
-import uniffi.min_ffi.RosterCreatedInfo
 import uniffi.min_ffi.RosterInfo
 import uniffi.min_ffi.RosterMemberInfo
 import uniffi.min_ffi.SendStatus
@@ -758,11 +757,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun rosterAccept(identity: String, inviteBytes: ByteArray): RosterInfo =
         withContext(Dispatchers.IO) {
             getApplication<MinApp>().nodeRepository.rosterAccept(identity, inviteBytes)
-        }
-
-    suspend fun rosterCreate(identity: String, name: String, policy: FfiRosterPolicy): RosterCreatedInfo =
-        withContext(Dispatchers.IO) {
-            getApplication<MinApp>().nodeRepository.rosterCreate(identity, name, policy)
         }
 
     suspend fun rosterMembers(identity: String, rosterIdHex: String): List<RosterMemberInfo> =

@@ -423,9 +423,6 @@
     <string name="s_rosters_sub">Создавать и подписываться через QR</string>
     <string name="rosters_title">Каналы и группы</string>
     <string name="rosters_empty">Пока ни одного. Создайте свой или примите приглашение.</string>
-    <string name="rosters_create">Создать</string>
-    <string name="rosters_create_title">Новый канал</string>
-    <string name="rosters_name_label">Название</string>
     <string name="rosters_role_owner">Владелец</string>
     <string name="rosters_role_admin">Админ</string>
     <string name="rosters_role_member">Участник</string>

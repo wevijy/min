@@ -8,7 +8,7 @@
 //! Layout (BE, без выравнивания):
 //! ```text
 //!  0..4   magic "MRI1"
-//!  4..5   policy_byte (0=channel, 1=group)
+//!  4..5   policy_byte (1=group; 0 was the owner-only channel, retired by TASK-165)
 //!  5..13  created_at_ms i64
 //! 13..77  owner_identity 64B (X25519 pub || Ed25519 pub)
 //! 77..79  name_len u16
@@ -34,7 +34,6 @@ pub const INVITE_MAGIC: &[u8; 4] = b"MRI1";
 /// Sanity-cap на имя группы/канала (UI-предел; не security).
 pub const MAX_NAME_LEN: usize = 256;
 
-const POLICY_CHANNEL: u8 = 0;
 const POLICY_GROUP: u8 = 1;
 /// Ed25519-подпись владельца в хвосте blob'а. `pub`, потому что `ONBOARD-3`
 /// возит ровно её обратно владельцу как доказательство обладания ссылкой.
@@ -221,13 +220,11 @@ pub fn parse_invite(bytes: &[u8]) -> Result<RosterInvite, InviteError> {
 
 fn policy_to_byte(p: RosterPolicy) -> u8 {
     match p {
-        RosterPolicy::Channel => POLICY_CHANNEL,
         RosterPolicy::Group => POLICY_GROUP,
     }
 }
 fn policy_from_byte(b: u8) -> Result<RosterPolicy, InviteError> {
     match b {
-        POLICY_CHANNEL => Ok(RosterPolicy::Channel),
         POLICY_GROUP => Ok(RosterPolicy::Group),
         other => Err(InviteError::UnknownPolicy(other)),
     }
@@ -245,12 +242,11 @@ mod tests {
     #[test]
     fn sign_then_parse_roundtrips_channel() {
         let owner = fake_priv(0x11);
-        let blob =
-            sign_invite(&owner, "общий-канал", RosterPolicy::Channel, 1_700_000_000).unwrap();
+        let blob = sign_invite(&owner, "общий-канал", RosterPolicy::Group, 1_700_000_000).unwrap();
         let parsed = parse_invite(&blob).unwrap();
         assert_eq!(parsed.owner_identity, owner.public_hybrid_bytes());
         assert_eq!(parsed.name, "общий-канал");
-        assert_eq!(parsed.policy, RosterPolicy::Channel);
+        assert_eq!(parsed.policy, RosterPolicy::Group);
         assert_eq!(parsed.created_at_ms, 1_700_000_000);
         // Consistency: roster_id из parse == derive_roster_id (catch sig+derive
         // расхождения — оба должны быть из одного источника правды).
@@ -272,7 +268,7 @@ mod tests {
     #[test]
     fn flipped_bit_anywhere_breaks_sig() {
         let owner = fake_priv(0x33);
-        let blob = sign_invite(&owner, "x", RosterPolicy::Channel, 9).unwrap();
+        let blob = sign_invite(&owner, "x", RosterPolicy::Group, 9).unwrap();
         // Флипаем по байту в name (середина payload).
         let mut tamper = blob.clone();
         let name_idx = HEADER_LEN; // первый байт name
@@ -284,7 +280,7 @@ mod tests {
     #[test]
     fn flipped_owner_pubkey_breaks_sig() {
         let owner = fake_priv(0x44);
-        let blob = sign_invite(&owner, "x", RosterPolicy::Channel, 9).unwrap();
+        let blob = sign_invite(&owner, "x", RosterPolicy::Group, 9).unwrap();
         let mut tamper = blob.clone();
         tamper[20] ^= 0x10; // в середине owner_identity (X25519 половина)
         let err = parse_invite(&tamper).unwrap_err();
@@ -303,7 +299,7 @@ mod tests {
     #[test]
     fn truncated_below_min_rejected() {
         let owner = fake_priv(0x55);
-        let blob = sign_invite(&owner, "x", RosterPolicy::Channel, 1).unwrap();
+        let blob = sign_invite(&owner, "x", RosterPolicy::Group, 1).unwrap();
         let half = &blob[..blob.len() / 2];
         let err = parse_invite(half).unwrap_err();
         assert!(matches!(
@@ -322,7 +318,7 @@ mod tests {
     #[test]
     fn unknown_policy_byte_rejected() {
         let owner = fake_priv(0x66);
-        let mut blob = sign_invite(&owner, "x", RosterPolicy::Channel, 1).unwrap();
+        let mut blob = sign_invite(&owner, "x", RosterPolicy::Group, 1).unwrap();
         blob[4] = 0x99; // unknown policy
         let err = parse_invite(&blob).unwrap_err();
         // Либо UnknownPolicy (parsing рано отбивает), либо BadSig (если flow
@@ -330,10 +326,21 @@ mod tests {
         assert!(matches!(err, InviteError::UnknownPolicy(0x99)));
     }
 
+    /// TASK-165: byte 0 was the owner-only channel; the policy is retired, so
+    /// an old channel invite is refused rather than read as some other roster.
+    #[test]
+    fn retired_channel_policy_byte_rejected() {
+        let owner = fake_priv(0x67);
+        let mut blob = sign_invite(&owner, "x", RosterPolicy::Group, 1).unwrap();
+        blob[4] = 0;
+        let err = parse_invite(&blob).unwrap_err();
+        assert!(matches!(err, InviteError::UnknownPolicy(0)));
+    }
+
     #[test]
     fn excessive_name_len_in_header_rejected() {
         let owner = fake_priv(0x77);
-        let mut blob = sign_invite(&owner, "x", RosterPolicy::Channel, 1).unwrap();
+        let mut blob = sign_invite(&owner, "x", RosterPolicy::Group, 1).unwrap();
         // Заменим name_len байты (offset 13+OWNER_ID_LEN..+2) на огромное значение.
         blob[13 + OWNER_ID_LEN] = 0xFF;
         blob[13 + OWNER_ID_LEN + 1] = 0xFF;
@@ -354,7 +361,7 @@ mod tests {
     #[test]
     fn owner_verifies_returned_sig_from_own_row() {
         let owner = fake_priv(0xA1);
-        let blob = sign_invite(&owner, "открытый", RosterPolicy::Channel, 777).unwrap();
+        let blob = sign_invite(&owner, "открытый", RosterPolicy::Group, 777).unwrap();
         let parsed = parse_invite(&blob).unwrap();
         assert_eq!(
             parsed.invite_sig[..],
@@ -364,7 +371,7 @@ mod tests {
         assert!(verify_invite_sig(
             &owner,
             "открытый",
-            RosterPolicy::Channel,
+            RosterPolicy::Group,
             777,
             &parsed.invite_sig,
         ));
@@ -377,29 +384,25 @@ mod tests {
     fn owner_rejects_sig_that_does_not_bind_its_row() {
         let owner = fake_priv(0xA2);
         let other = fake_priv(0xA3);
-        let blob = sign_invite(&owner, "открытый", RosterPolicy::Channel, 777).unwrap();
+        let blob = sign_invite(&owner, "открытый", RosterPolicy::Group, 777).unwrap();
         let good = parse_invite(&blob).unwrap().invite_sig;
 
         let mut flipped = good;
         flipped[0] ^= 0x01;
         assert!(
-            !verify_invite_sig(&owner, "открытый", RosterPolicy::Channel, 777, &flipped),
+            !verify_invite_sig(&owner, "открытый", RosterPolicy::Group, 777, &flipped),
             "битая подпись",
         );
         assert!(
-            !verify_invite_sig(&owner, "другой", RosterPolicy::Channel, 777, &good),
+            !verify_invite_sig(&owner, "другой", RosterPolicy::Group, 777, &good),
             "подпись связывает имя",
         );
         assert!(
-            !verify_invite_sig(&owner, "открытый", RosterPolicy::Group, 777, &good),
-            "подпись связывает policy",
-        );
-        assert!(
-            !verify_invite_sig(&owner, "открытый", RosterPolicy::Channel, 778, &good),
+            !verify_invite_sig(&owner, "открытый", RosterPolicy::Group, 778, &good),
             "подпись связывает created_at_ms",
         );
         assert!(
-            !verify_invite_sig(&other, "открытый", RosterPolicy::Channel, 777, &good),
+            !verify_invite_sig(&other, "открытый", RosterPolicy::Group, 777, &good),
             "подпись связывает владельца",
         );
     }
@@ -408,8 +411,8 @@ mod tests {
     fn two_distinct_owners_produce_distinct_roster_ids_same_name() {
         let o1 = fake_priv(0x91);
         let o2 = fake_priv(0x92);
-        let b1 = sign_invite(&o1, "общая", RosterPolicy::Channel, 100).unwrap();
-        let b2 = sign_invite(&o2, "общая", RosterPolicy::Channel, 100).unwrap();
+        let b1 = sign_invite(&o1, "общая", RosterPolicy::Group, 100).unwrap();
+        let b2 = sign_invite(&o2, "общая", RosterPolicy::Group, 100).unwrap();
         let p1 = parse_invite(&b1).unwrap();
         let p2 = parse_invite(&b2).unwrap();
         assert_ne!(p1.roster_id, p2.roster_id);

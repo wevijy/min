@@ -2558,7 +2558,7 @@ mod channel_post_tests {
         // Bob's store: roster owned by Alice (subscribed).
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
-            .roster_create(&alice.public_hybrid_bytes(), "ch", RosterPolicy::Channel, 1)
+            .roster_create(&alice.public_hybrid_bytes(), "ch", RosterPolicy::Group, 1)
             .unwrap();
         let rid_hex = hex::encode(rid);
 
@@ -3235,7 +3235,7 @@ mod channel_post_tests {
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), alice.public());
         let blob =
-            min_store::roster_invite::sign_invite(&alice, "ch", RosterPolicy::Channel, 1).unwrap();
+            min_store::roster_invite::sign_invite(&alice, "ch", RosterPolicy::Group, 1).unwrap();
         let raw = min_lxmf::build_roster_invite(&alice, bob_lxmf.hash, 1_750_000_000.5, &blob);
 
         let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
@@ -3264,7 +3264,7 @@ mod channel_post_tests {
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), impostor.public());
         let blob =
-            min_store::roster_invite::sign_invite(&alice, "ch", RosterPolicy::Channel, 1).unwrap();
+            min_store::roster_invite::sign_invite(&alice, "ch", RosterPolicy::Group, 1).unwrap();
         let raw = min_lxmf::build_roster_invite(&alice, bob_lxmf.hash, 1_750_000_000.5, &blob);
 
         let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
@@ -3292,7 +3292,7 @@ mod channel_post_tests {
         table.record(&make_announce(&alice), alice.public());
         let name = "n".repeat(min_store::roster_invite::MAX_NAME_LEN);
         let blob =
-            min_store::roster_invite::sign_invite(&alice, &name, RosterPolicy::Channel, 1).unwrap();
+            min_store::roster_invite::sign_invite(&alice, &name, RosterPolicy::Group, 1).unwrap();
         let raw = min_lxmf::build_roster_invite(&alice, bob_lxmf.hash, 1_750_000_000.5, &blob);
 
         let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)

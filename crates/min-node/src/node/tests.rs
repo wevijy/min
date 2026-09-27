@@ -1012,7 +1012,7 @@ mod node_helper_tests {
 
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
-            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Channel, 1)
+            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Group, 1)
             .unwrap();
         let rid_hex = hex::encode(rid);
         for (i, m) in [&author, &other1, &other2].iter().enumerate() {
@@ -1073,7 +1073,7 @@ mod node_helper_tests {
 
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
-            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Channel, 1)
+            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Group, 1)
             .unwrap();
         let rid_hex = hex::encode(rid);
         store
@@ -1108,7 +1108,7 @@ mod node_helper_tests {
 
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
-            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Channel, 1)
+            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Group, 1)
             .unwrap();
         let rid_hex = hex::encode(rid);
         for (i, m) in [&mallory, &bob, &other].iter().enumerate() {
@@ -1171,7 +1171,7 @@ mod node_helper_tests {
 
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
-            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Channel, 1)
+            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Group, 1)
             .unwrap();
         let rid_hex = hex::encode(rid);
         for (i, m) in [&author, &other].iter().enumerate() {
@@ -1325,7 +1325,7 @@ mod node_helper_tests {
         let owner_id = owner.public_hybrid_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
-            .roster_create(&owner_id, "test", RosterPolicy::Channel, 1_000)
+            .roster_create(&owner_id, "test", RosterPolicy::Group, 1_000)
             .unwrap();
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
@@ -1375,7 +1375,7 @@ mod node_helper_tests {
     }
 
     fn signed_invite(owner: &PrivateIdentity) -> Vec<u8> {
-        min_store::roster_invite::sign_invite(owner, "test-channel", RosterPolicy::Channel, 1_000)
+        min_store::roster_invite::sign_invite(owner, "test-channel", RosterPolicy::Group, 1_000)
             .unwrap()
     }
 
@@ -1426,7 +1426,7 @@ mod node_helper_tests {
                 let parsed = min_store::roster_invite::parse_invite(&invite_blob).unwrap();
                 assert_eq!(roster_id_hex, &hex::encode(parsed.roster_id));
                 assert_eq!(name, "test-channel");
-                assert_eq!(*policy, RosterPolicy::Channel);
+                assert_eq!(*policy, RosterPolicy::Group);
                 assert_eq!(invite_bytes, &invite_blob);
             }
             other => panic!("expected RosterInviteReceived, got {other:?}"),
@@ -1623,7 +1623,7 @@ mod node_helper_tests {
         let owner_id = owner.public_hybrid_bytes();
         let store = min_store::Store::open_in_memory().unwrap();
         let rid = store
-            .roster_create(&owner_id, "t", RosterPolicy::Channel, 1)
+            .roster_create(&owner_id, "t", RosterPolicy::Group, 1)
             .unwrap();
         let rid_hex = hex::encode(rid);
         let attacker = PrivateIdentity::generate();
@@ -5520,12 +5520,7 @@ mod roster_invite_send_gates {
         let roster_id = match role {
             Role::Owner => state
                 .store
-                .roster_create(
-                    &me.public_hybrid_bytes(),
-                    "ch",
-                    RosterPolicy::Channel,
-                    1_000,
-                )
+                .roster_create(&me.public_hybrid_bytes(), "ch", RosterPolicy::Group, 1_000)
                 .unwrap(),
             Role::Member => {
                 let owner = PrivateIdentity::generate();
@@ -5536,7 +5531,7 @@ mod roster_invite_send_gates {
                         rid,
                         &owner.public_hybrid_bytes(),
                         "ch",
-                        RosterPolicy::Channel,
+                        RosterPolicy::Group,
                         1_000,
                         2_000,
                     )

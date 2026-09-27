@@ -47,7 +47,7 @@ class RosterWireTargetTest {
         ownerIdentityHex = identityHex,
         ownerDestHashHex = destHashHex,
         name = "ch",
-        policy = FfiRosterPolicy.CHANNEL,
+        policy = FfiRosterPolicy.GROUP,
         myRole = FfiRosterRole.MEMBER,
         createdAtMs = 0,
         joinedAtMs = 0,

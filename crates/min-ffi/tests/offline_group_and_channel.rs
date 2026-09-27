@@ -66,7 +66,7 @@ fn channel_post_without_a_running_node_is_lost() {
         .roster_create(
             "alice".to_string(),
             "канал".to_string(),
-            FfiRosterPolicy::Channel,
+            FfiRosterPolicy::Group,
         )
         .expect("roster заводится store-direct, узел для этого не нужен");
     let rid = created.roster_id_hex.clone();

@@ -25,11 +25,7 @@ fn create_channel_returns_invite_blob_owner_role() {
     api.identity_create("alice".into(), false, false).unwrap();
 
     let created = api
-        .roster_create(
-            "alice".into(),
-            "общий-канал".into(),
-            FfiRosterPolicy::Channel,
-        )
+        .roster_create("alice".into(), "общий-канал".into(), FfiRosterPolicy::Group)
         .unwrap();
     assert_eq!(created.roster_id_hex.len(), 32, "16-байт id ⇒ 32 hex");
     assert!(
@@ -41,7 +37,7 @@ fn create_channel_returns_invite_blob_owner_role() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].roster_id_hex, created.roster_id_hex);
     assert_eq!(list[0].name, "общий-канал");
-    assert_eq!(list[0].policy, FfiRosterPolicy::Channel);
+    assert_eq!(list[0].policy, FfiRosterPolicy::Group);
     assert_eq!(list[0].my_role, FfiRosterRole::Owner);
 
     // Owner = первый member.
@@ -65,7 +61,7 @@ async fn accept_invite_cross_identity_makes_subscriber_member_role() {
     api.identity_create("bob".into(), false, false).unwrap();
 
     let created = api
-        .roster_create("alice".into(), "news".into(), FfiRosterPolicy::Channel)
+        .roster_create("alice".into(), "news".into(), FfiRosterPolicy::Group)
         .unwrap();
 
     // Bob принимает invite — у него roster появляется с my_role=Member.
@@ -119,7 +115,7 @@ fn add_remove_member_by_hex_idempotent() {
         .unwrap();
 
     let created = api
-        .roster_create("owner".into(), "ch".into(), FfiRosterPolicy::Channel)
+        .roster_create("owner".into(), "ch".into(), FfiRosterPolicy::Group)
         .unwrap();
     let sub = api.identity_load("subscriber".into()).unwrap();
 
@@ -207,7 +203,7 @@ fn delete_cascades_members() {
     api.identity_create("bob".into(), false, false).unwrap();
 
     let created = api
-        .roster_create("alice".into(), "x".into(), FfiRosterPolicy::Channel)
+        .roster_create("alice".into(), "x".into(), FfiRosterPolicy::Group)
         .unwrap();
     let bob = api.identity_load("bob".into()).unwrap();
     api.roster_add_member(
@@ -237,37 +233,6 @@ fn delete_cascades_members() {
 }
 
 #[tokio::test]
-async fn post_by_non_owner_rejected_before_state_lock() {
-    // Permission-gate (Rust-side) фикс'ит C-S1 owner-only: даже без
-    // running node вызов от member'а валится на InvalidArgument
-    // (НЕ NotRunning) — гейт раньше state.lock().
-    let dir = temp_dir("post-perm");
-    let dek = vec![0xCCu8; 32];
-    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
-    api.identity_create("bob".into(), false, false).unwrap();
-
-    let created = api
-        .roster_create("alice".into(), "ch".into(), FfiRosterPolicy::Channel)
-        .unwrap();
-    // Bob accept'нул → my_role=Member.
-    api.roster_accept("bob".into(), created.invite_bytes.clone())
-        .await
-        .unwrap();
-
-    let err = api
-        .roster_post("bob".into(), created.roster_id_hex.clone(), "msg".into())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, FfiError::InvalidArgument(_)),
-        "member-как-poster ⇒ InvalidArgument, got {err:?}"
-    );
-
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[tokio::test]
 async fn post_on_unknown_roster_returns_not_found() {
     let dir = temp_dir("post-404");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0xDDu8; 32])).unwrap();
@@ -282,14 +247,14 @@ async fn post_on_unknown_roster_returns_not_found() {
 
 #[tokio::test]
 async fn post_by_owner_with_no_members_returns_empty_send_ids() {
-    // Channel без подписчиков: fan-out пуст; даже без running-node это
+    // Roster без участников: fan-out пуст; даже без running-node это
     // НЕ доходит до state.lock (loop по members сразу пуст ⇒ Ok(vec![])).
     let dir = temp_dir("post-empty");
     let dek = vec![0xEEu8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     api.identity_create("alice".into(), false, false).unwrap();
     let created = api
-        .roster_create("alice".into(), "solo".into(), FfiRosterPolicy::Channel)
+        .roster_create("alice".into(), "solo".into(), FfiRosterPolicy::Group)
         .unwrap();
     // Никого не добавляли → только owner в members. fan-out исключает owner.
     let outcome = api
@@ -319,7 +284,7 @@ async fn post_by_owner_with_members_but_node_off_returns_not_running() {
     api.identity_create("bob".into(), false, false).unwrap();
 
     let created = api
-        .roster_create("alice".into(), "x".into(), FfiRosterPolicy::Channel)
+        .roster_create("alice".into(), "x".into(), FfiRosterPolicy::Group)
         .unwrap();
     let bob = api.identity_load("bob".into()).unwrap();
     api.roster_add_member(

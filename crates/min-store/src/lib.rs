@@ -230,7 +230,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 37;
+pub const LATEST_SCHEMA_VERSION: i64 = 38;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -477,6 +477,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (35, include_str!("migrations/0035_channel_discovered.sql")),
     (36, include_str!("migrations/0036_channel_hosted.sql")),
     (37, include_str!("migrations/0037_channel_readers.sql")),
+    (38, include_str!("migrations/0038_roster_channels_drop.sql")),
 ];
 
 /// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым
@@ -1524,6 +1525,66 @@ mod tests {
         let row = s.known_dest_get(dest).unwrap().expect("row survives");
         assert!(row.is_pq_bound());
         assert_eq!(row.hops, 1);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn migrate_v37_to_v38_drops_channel_rosters_and_keeps_groups() {
+        // TASK-165: the old owner-only channel is gone as a roster policy;
+        // a group roster and everything under it must survive.
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        let channel = [0xC1u8; 16];
+        let group = [0x61u8; 16];
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
+            for &(n, sql) in MIGRATIONS.iter().filter(|&&(n, _)| n <= 37) {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    rusqlite::params![n],
+                )
+                .unwrap();
+            }
+            for (roster, policy) in [(channel, "channel"), (group, "group")] {
+                conn.execute(
+                    "INSERT INTO rosters (roster_id, owner_identity, name, policy, my_role, \
+                     created_at_ms, joined_at_ms) VALUES (?1, ?2, ?3, ?4, 'owner', 1, 1)",
+                    rusqlite::params![&roster[..], &[1u8; 4][..], b"n".as_ref(), policy],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO roster_members (roster_id, member_identity, role, added_at_ms) \
+                     VALUES (?1, ?2, 'member', 1)",
+                    rusqlite::params![&roster[..], &[2u8; 4][..]],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO roster_posts (roster_id, source_hash, content, \
+                     lxmf_timestamp_f64, received_at_ms) VALUES (?1, ?2, ?3, 1.0, 1)",
+                    rusqlite::params![&roster[..], &[3u8; 4][..], b"post".as_ref()],
+                )
+                .unwrap();
+            }
+        }
+
+        let s = Store::open(&tmp, None).expect("re-open after v37");
+        let rows_of = |table: &str, roster: &[u8; 16]| -> i64 {
+            s.conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE roster_id = ?1"),
+                    rusqlite::params![&roster[..]],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        for table in ["rosters", "roster_members", "roster_posts"] {
+            assert_eq!(rows_of(table, &channel), 0, "{table}: channel row left");
+            assert_eq!(rows_of(table, &group), 1, "{table}: group row lost");
+        }
         let _ = std::fs::remove_file(&tmp);
     }
 

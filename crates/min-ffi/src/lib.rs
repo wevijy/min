@@ -1468,20 +1468,6 @@ fn roster_am_owner(row: &min_store::roster::RosterRow, priv_id: &PrivateIdentity
     row.my_role == RosterRole::Owner && row.owner_identity == priv_id.public_hybrid_bytes()
 }
 
-/// MSGR-CHANNEL/GROUP permission gate (Rust-side, НЕ только UI):
-/// Channel — постит только Owner; Group — любой участник, включая владельца.
-fn roster_post_gate(
-    row: &min_store::roster::RosterRow,
-    priv_id: &PrivateIdentity,
-) -> Result<(), FfiError> {
-    match row.policy {
-        min_store::roster::RosterPolicy::Channel if !roster_am_owner(row, priv_id) => Err(
-            FfiError::InvalidArgument("only channel owner can post".into()),
-        ),
-        _ => Ok(()),
-    }
-}
-
 /// Команды одной публикации в roster: у владельца — по копии каждому
 /// участнику кроме себя (`rel_from = None`, владелец и есть автор), у
 /// участника — одна копия владельцу с `rel_from = свой Ed25519`, которую
@@ -1645,7 +1631,6 @@ pub struct BleOutboundChunk {
 /// Mirror `min_store::roster::RosterPolicy` для UniFFI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiRosterPolicy {
-    Channel,
     Group,
 }
 
@@ -3813,9 +3798,7 @@ impl NodeApi {
     /// `fields[0xFD]["min:channel"]=roster_id_hex` (C-S2 на приёмнике
     /// валидирует sender == owner и эмитит `ChannelPostReceived`).
     ///
-    /// Permission-gate (Rust-side, НЕ только UI): `my_role == Owner`,
-    /// иначе `InvalidArgument`. Group-policy (members_can_post) =
-    /// будущий G-S1; в C-S1 канал = owner-only.
+    /// Постит любой участник (group); owner-only канал снят (TASK-165).
     ///
     /// Возвращает [`RosterPostOutcome`]: `send_ids` (по одному на отправку,
     /// corr. с `SendReceipt`) + `skipped_members` (HUNT-C5: `member_identity_hex`
@@ -3850,7 +3833,6 @@ impl NodeApi {
         })
         .await
         .map_err(|e| FfiError::Io(format!("roster_post join: {e}")))??;
-        roster_post_gate(&row, &priv_id)?;
         let copies =
             build_roster_post_commands(&store, &priv_id, &row, &rid, &roster_id_hex, &content)?;
         if copies.is_empty() {
@@ -4943,10 +4925,6 @@ impl NodeApi {
     /// та же, что у [`Self::queue_group_message_offline`], и здесь она даже
     /// жёстче — у поста владельца адресатов столько же, сколько участников.
     ///
-    /// Permission-gate тот же, что у `roster_post`: канал — только владелец.
-    /// Иначе очередь приняла бы пост, который на старте узла всё равно
-    /// отвергнут, — потеря, только отложенная.
-    ///
     /// Возвращает идентификатор ЖДУЩЕЙ СТРОКИ, а не будущей отправки. Разослан
     /// пост будет по копии на участника, у каждой свой `send_id`, и знать их
     /// заранее нельзя: состав участников на момент возврата сети может быть
@@ -4961,14 +4939,12 @@ impl NodeApi {
         if content.is_empty() {
             return Err(FfiError::InvalidArgument("empty message".into()));
         }
-        let priv_id = self.read_identity(&self.identity_path(&identity)?)?;
         let source_hash = self.saved_dest_hash(&identity)?;
         let store = self.open_store(&identity)?;
-        let row = store
+        store
             .roster_get(&rid)
             .map_err(|e| FfiError::Store(e.to_string()))?
             .ok_or_else(|| FfiError::NotFound(format!("roster {roster_id_hex}")))?;
-        roster_post_gate(&row, &priv_id)?;
         let now_ms = current_time_ms();
         let send_id = generate_send_id();
         store
@@ -6497,13 +6473,11 @@ fn current_time_ms() -> i64 {
 
 fn ffi_policy_to_rust(p: FfiRosterPolicy) -> RosterPolicy {
     match p {
-        FfiRosterPolicy::Channel => RosterPolicy::Channel,
         FfiRosterPolicy::Group => RosterPolicy::Group,
     }
 }
 fn policy_to_ffi(p: RosterPolicy) -> FfiRosterPolicy {
     match p {
-        RosterPolicy::Channel => FfiRosterPolicy::Channel,
         RosterPolicy::Group => FfiRosterPolicy::Group,
     }
 }
@@ -6887,7 +6861,7 @@ mod roster_dest_hash_tests {
             .roster_create(
                 &owner.public_hybrid_bytes(),
                 "ch",
-                RosterPolicy::Channel,
+                RosterPolicy::Group,
                 1_000,
             )
             .unwrap();
@@ -7784,7 +7758,7 @@ mod roster_post_queue_overflow_tests {
                 .expect("identity_create");
         }
         let roster_id_hex = api
-            .roster_create("alice".into(), "news".into(), FfiRosterPolicy::Channel)
+            .roster_create("alice".into(), "news".into(), FfiRosterPolicy::Group)
             .expect("roster_create")
             .roster_id_hex;
         let bob = api.identity_load("bob".into()).expect("load bob");

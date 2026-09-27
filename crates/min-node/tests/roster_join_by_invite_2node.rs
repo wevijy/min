@@ -136,14 +136,14 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
             .roster_create(
                 &alice_id,
                 ROSTER_NAME,
-                RosterPolicy::Channel,
+                RosterPolicy::Group,
                 ROSTER_CREATED_AT_MS,
             )
             .unwrap();
         let invite = roster_invite::sign_invite(
             &alice,
             ROSTER_NAME,
-            RosterPolicy::Channel,
+            RosterPolicy::Group,
             ROSTER_CREATED_AT_MS,
         )
         .unwrap();
@@ -162,7 +162,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
             rid,
             &alice_id,
             ROSTER_NAME,
-            RosterPolicy::Channel,
+            RosterPolicy::Group,
             ROSTER_CREATED_AT_MS,
             ROSTER_CREATED_AT_MS,
         )

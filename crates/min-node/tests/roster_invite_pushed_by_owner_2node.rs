@@ -112,7 +112,7 @@ async fn owner_pushed_invite_round_trips_into_membership_without_qr() {
             .roster_create(
                 &alice.public_hybrid_bytes(),
                 ROSTER_NAME,
-                RosterPolicy::Channel,
+                RosterPolicy::Group,
                 ROSTER_CREATED_AT_MS,
             )
             .unwrap();
@@ -308,7 +308,7 @@ async fn owner_pushed_invite_round_trips_into_membership_without_qr() {
     .await;
     assert_eq!(received_rid_hex, rid_hex, "same roster_id as the owner's");
     assert_eq!(received_name, ROSTER_NAME);
-    assert_eq!(received_policy, RosterPolicy::Channel);
+    assert_eq!(received_policy, RosterPolicy::Group);
 
     // --- (5) Bob's UI accepts: the same steps as `NodeApi::roster_accept` for
     //     a QR invite — parse_invite, local roster_join, and the
