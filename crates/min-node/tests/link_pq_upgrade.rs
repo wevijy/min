@@ -4138,7 +4138,7 @@ async fn s2_the_pn_delivers_after_proving_the_recipient() {
 /// the tick after that failure, and a start is counted only after LR, LP and
 /// M1. Without the pause the next round starts within a tick; without the
 /// doubling the second pause is as short as the first.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn s2_a_recipient_without_the_upgrade_gets_nothing_and_backs_off() {
     const POLL: Duration = Duration::from_millis(20);
     const SLACK: Duration = Duration::from_millis(100);
@@ -4148,16 +4148,16 @@ async fn s2_a_recipient_without_the_upgrade_gets_nothing_and_backs_off() {
 
     // The first moment a counter passes a mark.
     let window = 2 * PAST_DEADLINE + Duration::from_secs(30);
-    let deadline = Instant::now() + window;
+    let deadline = tokio::time::Instant::now() + window;
     let mut first_failure = [None; 3];
     let mut round_start = [None; 3];
     while round_start[2].is_none() {
         assert!(
-            Instant::now() < deadline,
+            tokio::time::Instant::now() < deadline,
             "three rounds within {window:?}; failure marks {first_failure:?}, starts {round_start:?}"
         );
         let m = s.pn.snapshot();
-        let now = Instant::now();
+        let now = tokio::time::Instant::now();
         for k in 0..3u64 {
             let (fail, start) = (&mut first_failure[k as usize], &mut round_start[k as usize]);
             if fail.is_none() && pn_attempts_failed(&m) > k * cap {
