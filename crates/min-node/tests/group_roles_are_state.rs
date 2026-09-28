@@ -1397,7 +1397,8 @@ fn the_local_gate_agrees_with_the_members_on_every_role_change_and_kick() {
 /// Key change with cleanup is not a node command; its `V` arms are
 /// `k3_v8_*` in `min-ratchet`.
 ///
-/// Seeds share nothing, so they run on [`R5_WORKERS`] threads (TASK-181);
+/// Seeds share nothing, so they run on [`R5_WORKERS`] threads to keep the
+/// long pole of the test run short;
 /// the counts are summed before the proof of execution reads them.
 #[test]
 #[allow(clippy::print_stderr)] // the step counts are the reading, printed on green too

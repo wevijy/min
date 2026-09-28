@@ -400,7 +400,7 @@ fn only_reason(arm: Arm, seen: &Seen) {
 ///
 /// Arms share nothing — each has its own C listener on port 0, its own
 /// stores and identities — so they burn their [`OBSERVE`] windows side by
-/// side (TASK-181): the scene costs one window, not six.
+/// side: the scene costs one window, not six.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
     let (ready, no_node, unreachable, declines, unknown, no_prekey) = tokio::join!(
