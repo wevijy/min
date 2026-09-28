@@ -25,8 +25,8 @@ AGPL terms on this project: every package is available under MIT, Apache-2.0,
 BSD, CC0, Zlib, Unicode-3.0, MPL-2.0, or the bzip2 licence. (One transitive
 UEFI-target crate, r-efi, offers LGPL-2.1 as an alternative among MIT and
 Apache-2.0; the permissive option is taken, and the crate is not built for
-any platform this project targets. Verified against the full 345-package
-Cargo.lock graph on 2026-09-15 via `cargo license`; no ISC-licensed crate is
+any platform this project targets. Verified against the full 353-package
+Cargo.lock graph on 2026-09-28 via `cargo license`; no ISC-licensed crate is
 currently in the tree, unlike an earlier revision of this paragraph.)
 
 Dependencies where the crate's own licence does not describe what is
@@ -80,6 +80,10 @@ Direct dependencies and their licenses:
     zstd, zstd-safe (bundled libzstd)          MIT / libzstd is BSD-3-Clause
     bzip2, libbz2-rs-sys                       bzip2-1.0.6 (BSD-style)
     clap, anyhow, thiserror, hex, dirs, rand   MIT OR Apache-2.0
+    openssl, tokio-openssl                     Apache-2.0 / MIT OR Apache-2.0
+      (min-cli only: the `t1` TLS link profile; links the system OpenSSL.
+      The Android app uses the platform's Conscrypt instead.)
+    qrcode                                     MIT OR Apache-2.0 (min-cli only)
 
   FFI
     uniffi, uniffi_build                       MPL-2.0
@@ -95,13 +99,13 @@ hpke-rs-crypto, hpke-rs-libcrux, hpke-rs-rust-crypto, pulled in transitively
 via openmls) and option-ext -- see the full inventory below.
 
 --------------------------------------------------------------------------
-Full Rust dependency inventory (from Cargo.lock, 2026-09-15)
+Full Rust dependency inventory (from Cargo.lock, 2026-09-28)
 --------------------------------------------------------------------------
 
-Cargo.lock resolves 345 packages: 14 are this project's own workspace crates
+Cargo.lock resolves 353 packages: 14 are this project's own workspace crates
 (min-identity, min-packet, min-crypto, min-lxmf, min-path, min-transport,
 min-store, min-channel, min-resource, min-ratchet, min-node, min-cli,
-min-ffi, min-sim), leaving 331 third-party crates (305 distinct crate names;
+min-ffi, min-sim), leaving 339 third-party crates (313 distinct crate names;
 some resolve to more than one version). Source: `cargo license` (installed
 as a standalone dev tool via `cargo install --locked cargo-license`; it is
 not a workspace dependency and does not appear in any Cargo.toml). Every
@@ -188,6 +192,8 @@ of this section for zstd-sys and libsqlite3-sys.
   fiat-crypto 0.2.9 -- Apache-2.0 OR BSD-1-Clause OR MIT
   find-msvc-tools 0.1.9 -- Apache-2.0 OR MIT
   foldhash 0.1.5 -- Zlib
+  foreign-types 0.3.2 -- Apache-2.0 OR MIT
+  foreign-types-shared 0.1.1 -- Apache-2.0 OR MIT
   fs-err 2.11.0 -- Apache-2.0 OR MIT
   futures-core 0.3.32 -- Apache-2.0 OR MIT
   futures-io 0.3.32 -- Apache-2.0 OR MIT
@@ -276,6 +282,8 @@ of this section for zstd-sys and libsqlite3-sys.
   openmls_memory_storage 0.5.0 -- MIT
   openmls_rust_crypto 0.5.1 -- MIT
   openmls_traits 0.5.0 -- MIT
+  openssl 0.10.81 -- Apache-2.0
+  openssl-macros 0.1.1 -- Apache-2.0 OR MIT
   openssl-src 300.6.1+3.6.3 -- Apache-2.0 OR MIT (vendors OpenSSL 3, Apache-2.0)
   openssl-sys 0.9.117 -- MIT
   option-ext 0.2.0 -- MPL-2.0
@@ -298,6 +306,7 @@ of this section for zstd-sys and libsqlite3-sys.
   proc-macro-error-attr2 2.0.0 -- Apache-2.0 OR MIT
   proc-macro-error2 2.0.1 -- Apache-2.0 OR MIT
   proc-macro2 1.0.106 -- Apache-2.0 OR MIT
+  qrcode 0.14.1 -- Apache-2.0 OR MIT
   quote 1.0.45 -- Apache-2.0 OR MIT
   r-efi 5.3.0, 6.0.0 -- Apache-2.0 OR LGPL-2.1-or-later OR MIT
   rand 0.10.1, 0.8.6, 0.9.4 -- Apache-2.0 OR MIT
@@ -354,6 +363,7 @@ of this section for zstd-sys and libsqlite3-sys.
   tls_codec_derive 0.4.2 -- Apache-2.0 OR MIT
   tokio 1.52.3 -- MIT
   tokio-macros 2.7.0 -- MIT
+  tokio-openssl 0.6.5 -- Apache-2.0 OR MIT
   tokio-util 0.7.18 -- MIT
   toml 0.9.12+spec-1.1.0 -- Apache-2.0 OR MIT
   toml_datetime 0.7.5+spec-1.1.0 -- Apache-2.0 OR MIT
@@ -422,16 +432,16 @@ of this section for zstd-sys and libsqlite3-sys.
   zstd-sys 2.0.16+zstd.1.5.7 -- Apache-2.0 OR MIT
 
 --------------------------------------------------------------------------
-Android / Gradle dependency inventory (from gradle.lockfile, 2026-09-15)
+Android / Gradle dependency inventory (from gradle.lockfile, 2026-09-28)
 --------------------------------------------------------------------------
 
 android/build.gradle.kts turns on Gradle dependency locking
 (`lockAllConfigurations()` / `LockMode.STRICT`) across all configurations of
 both Android modules; the resolved graph is checked into
 android/app/gradle.lockfile and android/min-core/gradle.lockfile. Combined,
-they resolve to 135 unique Maven coordinates (min-core's 24 locked
-coordinates are a full subset of app's 135; app alone accounts for all 135).
-17 direct Gradle dependencies are declared across the two build.gradle.kts
+they resolve to 238 unique Maven coordinates (min-core's 104 locked
+coordinates are a full subset of app's 238; app alone accounts for all 238).
+24 direct Gradle dependencies are declared across the two build.gradle.kts
 files; the rest is the transitive graph. No build.gradle file was modified
 to produce this inventory -- license data was read directly from each
 artifact's Maven POM (own POM if it declares a <licenses> block, else its
@@ -440,7 +450,7 @@ fetched from Google's Maven repo (dl.google.com/android/maven2) and Maven
 Central (repo1.maven.org/maven2), which is where Gradle itself resolves
 these coordinates from (see android/settings.gradle.kts).
 
-Shipped in the app (present on debugRuntimeClasspath/debugCompileClasspath; 106 coordinates):
+Shipped in the app (present on debugRuntimeClasspath/debugCompileClasspath; 107 coordinates):
   androidx.activity:activity-compose:1.9.2 -- The Apache Software License, Version 2.0
   androidx.activity:activity-ktx:1.9.2 -- The Apache Software License, Version 2.0
   androidx.activity:activity:1.9.2 -- The Apache Software License, Version 2.0
@@ -479,6 +489,7 @@ Shipped in the app (present on debugRuntimeClasspath/debugCompileClasspath; 106 
   androidx.compose.ui:ui-geometry:1.7.0 -- The Apache Software License, Version 2.0
   androidx.compose.ui:ui-graphics-android:1.7.0 -- The Apache Software License, Version 2.0
   androidx.compose.ui:ui-graphics:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-test-manifest:1.7.0 -- The Apache Software License, Version 2.0
   androidx.compose.ui:ui-text-android:1.7.0 -- The Apache Software License, Version 2.0
   androidx.compose.ui:ui-text:1.7.0 -- The Apache Software License, Version 2.0
   androidx.compose.ui:ui-unit-android:1.7.0 -- The Apache Software License, Version 2.0
@@ -548,7 +559,10 @@ Shipped in the app (present on debugRuntimeClasspath/debugCompileClasspath; 106 
   org.jetbrains.kotlinx:kotlinx-serialization-core:1.6.3 -- The Apache Software License, Version 2.0
   org.jetbrains:annotations:23.0.0 -- The Apache Software License, Version 2.0
 
-Build-tooling only -- Kotlin/AGP compiler and lint classpath, not packaged into the APK (17 coordinates):
+Build-tooling only -- Kotlin/AGP compiler and lint classpath, not packaged into the APK (33 coordinates):
+  androidx.annotation:annotation:1.7.0-beta01 -- The Apache Software License, Version 2.0
+  androidx.lifecycle:lifecycle-common:2.3.1 -- The Apache Software License, Version 2.0
+  androidx.tracing:tracing:1.1.0 -- The Apache Software License, Version 2.0
   org.jetbrains.intellij.deps:trove4j:1.0.20200330 -- GNU LESSER GENERAL PUBLIC LICENSE 2.1
   org.jetbrains.kotlin:kotlin-build-common:2.0.21 -- The Apache License, Version 2.0
   org.jetbrains.kotlin:kotlin-build-tools-api:2.0.21 -- The Apache License, Version 2.0
@@ -558,26 +572,125 @@ Build-tooling only -- Kotlin/AGP compiler and lint classpath, not packaged into 
   org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.0.21 -- The Apache License, Version 2.0
   org.jetbrains.kotlin:kotlin-daemon-client:2.0.21 -- The Apache License, Version 2.0
   org.jetbrains.kotlin:kotlin-daemon-embeddable:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-klib-commonizer-embeddable:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-native-prebuilt:2.0.21 -- The Apache License, Version 2.0
   org.jetbrains.kotlin:kotlin-reflect:1.6.10 -- The Apache License, Version 2.0
   org.jetbrains.kotlin:kotlin-script-runtime:2.0.21 -- The Apache License, Version 2.0
   org.jetbrains.kotlin:kotlin-scripting-common:2.0.21 -- The Apache License, Version 2.0
   org.jetbrains.kotlin:kotlin-scripting-compiler-embeddable:2.0.21 -- The Apache License, Version 2.0
   org.jetbrains.kotlin:kotlin-scripting-compiler-impl-embeddable:2.0.21 -- The Apache License, Version 2.0
   org.jetbrains.kotlin:kotlin-scripting-jvm:2.0.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-stdlib-common:1.8.20 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-stdlib-common:1.9.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.20 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.20 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-stdlib:1.8.20 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-stdlib:1.9.21 -- The Apache License, Version 2.0
+  org.jetbrains.kotlinx:atomicfu:0.20.2 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:atomicfu:0.23.1 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-bom:1.7.1 -- The Apache Software License, Version 2.0
   org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.6.4 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.7.1 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.1 -- The Apache Software License, Version 2.0
   org.jetbrains:annotations:13.0 -- The Apache Software License, Version 2.0
 
-Test-only -- androidTest/unitTest classpath, not packaged into a release APK (12 coordinates):
-  androidx.collection:collection-jvm:1.4.0 -- The Apache Software License, Version 2.0
-  androidx.collection:collection:1.4.0 -- The Apache Software License, Version 2.0
+Test-only -- androidTest/unitTest classpath and the Unified Test Platform runner, not packaged into a release APK (98 coordinates):
+  androidx.compose.ui:ui-test-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-test-junit4-android:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-test-junit4:1.7.0 -- The Apache Software License, Version 2.0
+  androidx.compose.ui:ui-test:1.7.0 -- The Apache Software License, Version 2.0
   androidx.concurrent:concurrent-futures-ktx:1.1.0 -- The Apache Software License, Version 2.0
+  androidx.test.espresso:espresso-core:3.5.0 -- The Apache Software License, Version 2.0
+  androidx.test.espresso:espresso-idling-resource:3.5.0 -- The Apache Software License, Version 2.0
   androidx.test.ext:junit:1.2.1 -- The Apache Software License, Version 2.0
   androidx.test.services:storage:1.5.0 -- The Apache Software License, Version 2.0
+  androidx.test:annotation:1.0.1 -- The Apache Software License, Version 2.0
   androidx.test:core:1.6.1 -- The Apache Software License, Version 2.0
   androidx.test:monitor:1.7.2 -- The Apache Software License, Version 2.0
   androidx.test:runner:1.6.2 -- The Apache Software License, Version 2.0
+  com.android.tools.ddms:ddmlib:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.emulator:proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-device-provider-ddmlib-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-device-provider-ddmlib:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-device-provider-gradle-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-device-provider-gradle:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-device-provider-profile-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-device-provider-profile:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-additional-test-output-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-additional-test-output:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-apk-installer-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-apk-installer:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-coverage-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-coverage:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-device-info-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-device-info:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-emulator-control-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-emulator-control:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-logcat-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-logcat:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-retention-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-host-retention:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-result-listener-gradle-proto:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:android-test-plugin-result-listener-gradle:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools.utp:utp-common:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools:annotations:31.7.2 -- The Apache Software License, Version 2.0
+  com.android.tools:common:31.7.2 -- The Apache Software License, Version 2.0
+  com.google.android:annotations:4.1.1.4 -- Apache 2.0
+  com.google.api.grpc:proto-google-common-protos:2.17.0 -- Apache-2.0
+  com.google.code.findbugs:jsr305:2.0.2 -- The Apache Software License, Version 2.0
+  com.google.code.findbugs:jsr305:3.0.2 -- The Apache Software License, Version 2.0
+  com.google.code.gson:gson:2.10.1 -- Apache-2.0
+  com.google.crypto.tink:tink:1.7.0 -- Apache License, Version 2.0
+  com.google.errorprone:error_prone_annotations:2.18.0 -- Apache 2.0
+  com.google.guava:failureaccess:1.0.1 -- The Apache Software License, Version 2.0
+  com.google.guava:guava:32.0.1-jre -- Apache License, Version 2.0
+  com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava -- The Apache Software License, Version 2.0
+  com.google.j2objc:j2objc-annotations:2.8 -- Apache License, Version 2.0
+  com.google.protobuf:protobuf-java:3.22.3 -- BSD-3-Clause
+  com.google.testing.platform:android-device-provider-local:0.0.9-alpha02 -- Android Software Development Kit License Agreement
+  com.google.testing.platform:android-driver-instrumentation:0.0.9-alpha02 -- Android Software Development Kit License Agreement
+  com.google.testing.platform:android-test-plugin:0.0.9-alpha02 -- Android Software Development Kit License Agreement
+  com.google.testing.platform:core-proto:0.0.9-alpha02 -- The Apache Software License, Version 2.0
+  com.google.testing.platform:core:0.0.9-alpha02 -- Android Software Development Kit License Agreement
+  com.google.testing.platform:launcher:0.0.9-alpha02 -- Android Software Development Kit License Agreement
+  com.squareup:javawriter:2.1.1 -- Apache 2.0
+  commons-io:commons-io:2.13.0 -- Apache-2.0
+  io.grpc:grpc-api:1.57.0 -- Apache 2.0
+  io.grpc:grpc-context:1.57.0 -- Apache 2.0
+  io.grpc:grpc-core:1.57.0 -- Apache 2.0
+  io.grpc:grpc-netty:1.57.0 -- Apache 2.0
+  io.grpc:grpc-protobuf-lite:1.57.0 -- Apache 2.0
+  io.grpc:grpc-protobuf:1.57.0 -- Apache 2.0
+  io.grpc:grpc-stub:1.57.0 -- Apache 2.0
+  io.netty:netty-buffer:4.1.93.Final -- Apache License, Version 2.0
+  io.netty:netty-codec-http2:4.1.93.Final -- Apache License, Version 2.0
+  io.netty:netty-codec-http:4.1.93.Final -- Apache License, Version 2.0
+  io.netty:netty-codec-socks:4.1.93.Final -- Apache License, Version 2.0
+  io.netty:netty-codec:4.1.93.Final -- Apache License, Version 2.0
+  io.netty:netty-common:4.1.93.Final -- Apache License, Version 2.0
+  io.netty:netty-handler-proxy:4.1.93.Final -- Apache License, Version 2.0
+  io.netty:netty-handler:4.1.93.Final -- Apache License, Version 2.0
+  io.netty:netty-resolver:4.1.93.Final -- Apache License, Version 2.0
+  io.netty:netty-transport-native-unix-common:4.1.93.Final -- Apache License, Version 2.0
+  io.netty:netty-transport:4.1.93.Final -- Apache License, Version 2.0
+  io.perfmark:perfmark-api:0.26.0 -- Apache 2.0
+  javax.annotation:javax.annotation-api:1.3.2 -- CDDL + GPLv2 with classpath exception
+  javax.inject:javax.inject:1 -- The Apache Software License, Version 2.0
   junit:junit:4.13.2 -- Eclipse Public License 1.0
+  net.java.dev.jna:jna-platform:5.6.0 -- LGPL, version 2.1 / Apache License v2.0
+  net.java.dev.jna:jna:5.6.0 -- LGPL, version 2.1 / Apache License v2.0
+  net.sf.kxml:kxml2:2.3.0 -- BSD style / Public Domain
+  org.checkerframework:checker-qual:3.33.0 -- The MIT License
+  org.codehaus.mojo:animal-sniffer-annotations:1.23 -- MIT license
   org.hamcrest:hamcrest-core:1.3 -- New BSD License
+  org.hamcrest:hamcrest-integration:1.3 -- New BSD License
+  org.hamcrest:hamcrest-library:1.3 -- New BSD License
+  org.jetbrains.kotlin:kotlin-stdlib-common:1.9.20 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.20 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.20 -- The Apache License, Version 2.0
+  org.jetbrains.kotlin:kotlin-stdlib:1.9.20 -- The Apache License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-bom:1.6.4 -- The Apache Software License, Version 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-core:1.6.4 -- The Apache Software License, Version 2.0
   org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm:1.8.1 -- The Apache Software License, Version 2.0
   org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1 -- The Apache Software License, Version 2.0
 
@@ -602,15 +715,26 @@ Notes on non-Apache entries:
   a 3-clause BSD license. Both are androidTest/unitTest-only and are not
   packaged into a release APK.
 
+  The Unified Test Platform that runs instrumented tests brings its own
+  classpath: com.google.testing.platform:* (Android Software Development Kit
+  License Agreement), javax.annotation:javax.annotation-api (CDDL + GPLv2
+  with classpath exception), net.java.dev.jna:jna and jna-platform 5.6.0
+  (LGPL-2.1 or Apache-2.0), and BSD/MIT-licensed support libraries. It runs
+  on the build machine and on the test device only; none of it is packaged
+  into an APK.
+
+  androidx.compose.ui:ui-test-manifest is a debugImplementation dependency
+  (Apache-2.0): it reaches debug builds only, never a release APK.
+
 --------------------------------------------------------------------------
 Explicitly not used
 --------------------------------------------------------------------------
 
 No crate published by BeechatNetworkSystemsLtd (reticulum, Reticulum-rs,
 kaonic-*, rns-vpn-rs, rns-tun-rs, kaonic-android) is a dependency of this
-project, directly or transitively. Checked 2026-09-15 against the full
-transitive graph above: all 345 Cargo.lock package names/repository URLs and
-all 135 Android/Gradle coordinate groupIds were grepped for
+project, directly or transitively. Checked 2026-09-28 against the full
+transitive graph above: all 353 Cargo.lock package names/repository URLs and
+all 238 Android/Gradle coordinates were grepped for
 reticulum/kaonic/rns-vpn/rns-tun/beechat -- no match in either tree.
 
 This is a positioning decision, not a licensing one: those crates are
