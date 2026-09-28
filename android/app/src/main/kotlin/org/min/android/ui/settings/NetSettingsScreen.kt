@@ -71,6 +71,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
 
     var nodes by remember { mutableStateOf(app.nodeAddresses) }
     var addNodeOpen by remember { mutableStateOf(false) }
+    // §3.8.2 п.4: removing a node is confirmed — others keep the link.
+    var nodeToDelete by remember { mutableStateOf<String?>(null) }
     // Единица 10: «передавать чужие сообщения» (relay). Default OFF.
     var relay by remember { mutableStateOf(app.relayForwarding) }
 
@@ -147,11 +149,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                                 nodeVm.connect(addr)
                             }
                         },
-                        onDelete = {
-                            if (active) nodeVm.disconnect(addr)
-                            nodes = nodes.filterNot { it == addr }
-                            app.nodeAddresses = nodes
-                        },
+                        onDelete = { nodeToDelete = addr },
                     )
                 }
                 AddRow(stringResource(R.string.net_node_add)) { addNodeOpen = true }
@@ -206,6 +204,27 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             // прежде, а возврат UI будет чисто Kotlin-правкой.
             Spacer(Modifier.height(20.dp))
         }
+    }
+
+    nodeToDelete?.let { addr ->
+        AlertDialog(
+            onDismissRequest = { nodeToDelete = null },
+            title = { Text(stringResource(R.string.net_node_delete_title)) },
+            text = { Text(stringResource(R.string.net_node_delete_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (addr in ui.activeNodes) nodeVm.disconnect(addr)
+                    nodes = nodes.filterNot { it == addr }
+                    app.nodeAddresses = nodes
+                    nodeToDelete = null
+                }) { Text(stringResource(R.string.net_node_delete_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { nodeToDelete = null }) {
+                    Text(stringResource(R.string.net_add_cancel))
+                }
+            },
+        )
     }
 
     if (addNodeOpen) {

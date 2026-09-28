@@ -189,6 +189,9 @@
     <string name="net_node_saved">Сохранён</string>
     <string name="net_add_confirm">Добавить</string>
     <string name="net_add_cancel">Отмена</string>
+    <string name="net_node_delete_title">Удалить сервер?</string>
+    <string name="net_node_delete_body">Вы перестанете через него связываться. У других людей ссылка на этот сервер продолжит работать — отозвать её нельзя.</string>
+    <string name="net_node_delete_confirm">Удалить</string>
     <string name="net_prop_body">Хранит сообщения, пока получатель офлайн, и доставляет позже. Вставьте hex-адрес ноды (32 символа) или оставьте пустым.</string>
     <string name="net_prop_save">Сохранить</string>
     <string name="net_prop_invalid">Нужно 32 hex-символа (0–9, a–f)</string>
