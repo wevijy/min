@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `RESOURCE-RESERVE-UNBOUNDED` (TASK-118): how many times the sender serves
+//! `RESOURCE-RESERVE-UNBOUNDED`: how many times the sender serves
 //! the SAME part again, and whether honest transfers under loss still fit
 //! under that ceiling.
 //!

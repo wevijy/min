@@ -400,11 +400,11 @@ const SITES: &[Site] = &[
 ];
 
 /// Ed25519 formats of the identity key (§3.3): 16 after the upgrade, 17 with
-/// the channel owner binding (TASK-156), 18 with the channel post (TASK-157),
-/// 19 and 20 with the channel invite and join (TASK-160).
+/// the channel owner binding, 18 with the channel post,
+/// 19 and 20 with the channel invite and join.
 const IDENTITY_ED25519_FORMATS: u8 = 20;
 /// Formats of the table no production call signs any more. 12, role
-/// certificates, left with C4 (TASK-140); its label is not to be reused.
+/// certificates, left with C4; its label is not to be reused.
 const RETIRED_ED25519_FORMATS: [u8; 1] = [12];
 /// ML-DSA sites of the identity key (§3.3): 4 after the upgrade, 5 with the
 /// channel owner binding, 6 with the channel post, 8 with the channel invite

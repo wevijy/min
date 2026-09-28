@@ -40,7 +40,7 @@
 //! state and not history, so that entry carries the owner's own signature
 //! (161 B) and [`roles`] verifies it.
 //!
-//! Heir entries form a chain (TASK-136, design §13.3 OQ3): the first is
+//! Heir entries form a chain (design §13.3 OQ3): the first is
 //! signed by the binding's key, and each next one by the subject of the one
 //! before — the root who wrote it. `F` walks the chain from the binding's key,
 //! which it reads anyway, so it stays a function of the same state; a
@@ -795,7 +795,7 @@ impl Roles {
 /// here: both read node policy, so by design §9 they stay in `min-node`, over
 /// the role this function's sibling [`roles`] computes.
 pub fn validate_commit(pre: &GroupState<'_>, commit: &CommitFacts) -> Result<Registry, Denial> {
-    // VS1 and VS2. Both already hold in the tree (TASK-122); they are
+    // VS1 and VS2. Both already hold in the tree; they are
     // restated here because `V` is the one place that decides, and a rule
     // that lives in two places drifts.
     if !commit.sender_is_member {

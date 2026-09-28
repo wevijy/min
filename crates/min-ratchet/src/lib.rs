@@ -198,12 +198,12 @@ pub struct CommitAuthInfo {
     /// The commit carries a GroupContextExtensions proposal, i.e. it can
     /// rewrite the owner binding.
     pub touches_gce: bool,
-    /// TASK-122: the commit's signer is a member (`Sender::Member`). `false`
+    /// The commit's signer is a member (`Sender::Member`). `false`
     /// is an external commit (`Sender::NewMemberCommit`): its signer joins
     /// through his own ExternalInit and UpdatePath, with no Add proposal for
     /// an Invite check to read. Min builds no external commit.
     pub sender_is_member: bool,
-    /// TASK-122: every proposal the commit carries is an Add, a Remove or a
+    /// Every proposal the commit carries is an Add, a Remove or a
     /// GroupContextExtensions proposal, and a member sent each one. An honest
     /// Min node sends a group nothing else; openmls leaves some of the rest
     /// to the application (`ProposalQueue::filter_proposals`: a Custom
@@ -1824,7 +1824,7 @@ fn extension_pairs(
         .collect()
 }
 
-/// TASK-122 (VS2): every proposal is an Add, a Remove or a
+/// VS2: every proposal is an Add, a Remove or a
 /// GroupContextExtensions, and a member sent each one.
 fn proposals_on_allow_list(staged: &StagedCommit) -> bool {
     staged.queued_proposals().all(|p| {
@@ -1910,7 +1910,7 @@ pub fn peek_epoch(ciphertext: &[u8]) -> Result<u64, RatchetError> {
     Ok(protocol_message.epoch().as_u64())
 }
 
-/// TASK-122 test instruments: a modified client. Min exports no GroupInfo
+/// Test instruments: a modified client. Min exports no GroupInfo
 /// and builds no external commit; these model a member who does export one
 /// and an outsider who joins from it. Behind `test-utils`, like `min-lxmf`'s
 /// test-only builders, and listed in `min-node`'s
@@ -1926,7 +1926,7 @@ impl Session {
         serialize_out(&out)
     }
 
-    /// TASK-139 arm T11c: an Add and a role-registry rewrite in one commit,
+    /// Arm T11c: an Add and a role-registry rewrite in one commit,
     /// merged without `V` — the commit a modified client builds and no
     /// member accepts (V6 forbids a GCE beside an Add).
     pub fn add_member_with_registry_for_test(
@@ -1971,7 +1971,7 @@ impl Session {
         })
     }
 
-    /// TASK-136 probe: installs `registry` by a GroupContextExtensions commit
+    /// Probe: installs `registry` by a GroupContextExtensions commit
     /// merged without `V`. The probe needs a chain of the full depth, which
     /// `V` builds only through eight handovers of the root.
     pub fn install_role_registry_for_test(

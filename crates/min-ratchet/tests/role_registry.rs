@@ -14,7 +14,7 @@
 //!   grants nothing while the owner's leaf is there, activation makes the
 //!   heir the root, and the state after activation converges — measured, not
 //!   assumed.
-//! - **K5** — the succession chain (TASK-136, design
+//! - **K5** — the succession chain (design
 //!   §13.3 OQ3): a chain of [`MAX_HEIR_CHAIN_DEPTH`] links is built through
 //!   `V` one root at a time and read by a newcomer from the state alone; the
 //!   ninth link is refused; a link not signed by the previous root is
@@ -1483,7 +1483,7 @@ fn k4_the_activated_heir_holds_every_power_of_the_root() {
 
 #[test]
 fn k4_the_activated_heir_names_the_next_one_with_his_own_key() {
-    // TASK-136 (design §13.3, OQ3): the link the activated heir writes is
+    // Design §13.3, OQ3: the link the activated heir writes is
     // signed with his own key, and `F` checks it against him — the previous
     // root — and not against the binding.
     let scene = Scene::new();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `RESOURCE-HMU-RESERVE-UNBOUNDED` (TASK-119): the hashmap-update (HMU) tail
+//! `RESOURCE-HMU-RESERVE-UNBOUNDED`: the hashmap-update (HMU) tail
 //! of `RESOURCE-RESERVE-UNBOUNDED`. Two halves, measured separately, because
 //! each candidate fix closes only one of them:
 //!
@@ -19,7 +19,7 @@
 //! `min-node` does: the time half touches the sender's fuse, and an arm that
 //! never ticks the sender could not see it kill an honest transfer.
 //!
-//! `RESOURCE-SENDER-FUSE-KILLS-HONEST-UNDER-LOSS` (TASK-120) uses the same
+//! `RESOURCE-SENDER-FUSE-KILLS-HONEST-UNDER-LOSS` uses the same
 //! model from the other side: a re-served part is progress for the receiver
 //! and silence for the sender, so under loss the sender's fuse can fire while
 //! the receiver is still receiving
@@ -130,8 +130,8 @@ const HORIZON_WINDOWS: usize = 100;
 /// silent peer: one arming tick plus `MAX_RETRIES + 1` silent windows.
 ///
 /// Before the fix every A/B cycle moved the height, the move counted as
-/// progress, and the sender stayed alive for the whole horizon (the TASK-118
-/// probe: 100 windows, 200 HMU, 66 600 B).
+/// progress, and the sender stayed alive for the whole horizon (the
+/// `RESOURCE-RESERVE-UNBOUNDED` probe: 100 windows, 200 HMU, 66 600 B).
 #[test]
 fn alternating_last_map_hash_no_longer_disarms_the_fuse() {
     let (_payload, mut sender, adv) = scene(PARTS);
@@ -532,12 +532,12 @@ fn sweep(per_mille: u64) -> Sweep {
 /// and the numbers are pinned: a cap that never binds leaves the transcript
 /// unchanged.
 ///
-/// The sweep sees both halves of the TASK-119 fix going too far. HMU cap 0:
+/// The sweep sees both halves of the HMU fix going too far. HMU cap 0:
 /// 29 of 200 complete. Height rises not counted as progress at all: 164
 /// complete, 20 sender-fuse failures — a rise after lost REQs is real honest
 /// progress.
 ///
-/// TASK-120 counts a rise of the REQ floor as progress too: 168 → 170
+/// The sender-fuse fix counts a rise of the REQ floor as progress too: 168 → 170
 /// complete, 16 → 14 sender failures (seeds 32 and 147 rescued, no seed
 /// lost). The other 14: four die in `ADVERTISED` (no REQ ever arrived,
 /// `MAX_ADV_RETRIES`); in the other ten the receiver re-asked the same floor
@@ -560,11 +560,11 @@ fn heavy_random_loss_stays_under_the_hmu_resend_cap() {
     );
 }
 
-/// `RESOURCE-SENDER-FUSE-KILLS-HONEST-UNDER-LOSS` (TASK-120), lighter loss:
+/// `RESOURCE-SENDER-FUSE-KILLS-HONEST-UNDER-LOSS`, lighter loss:
 /// 20% and 10%. Nothing may be lost to the sender's fuse here, before or after
 /// any change to it — these arms exist to catch a fix that costs deliveries.
 ///
-/// The TASK-120 floor signal changes one number here: 49 → 47 knocks at 10%.
+/// The REQ-floor signal changes one number here: 49 → 47 knocks at 10%.
 /// A knock goes out only in a silent `AWAITING_PROOF` window, and the floor
 /// signal changes nothing but what counts as silence; every delivery and part
 /// serve is unchanged.
@@ -606,7 +606,7 @@ const SCRIPT_PARTS: usize = 8;
 /// receiver sends them in. Every other REQ arrives.
 const SCRIPT_LOST_REQS: [usize; 14] = [1, 2, 3, 4, 6, 9, 10, 11, 12, 15, 16, 17, 18, 19];
 
-/// TASK-120, scripted: an honest receiver that keeps RECEIVING is abandoned
+/// Scripted: an honest receiver that keeps RECEIVING is abandoned
 /// by the sender. The first 17 windows are seed 32 of the 40% sweep, replayed
 /// as a script: parts 0, 1, 2 are lost on the first serve and 3 arrives; part
 /// 0 arrives on window 6, part 1 on window 15 (both re-serves), part 2 is
@@ -650,11 +650,11 @@ fn a_receiver_whose_floor_rises_is_not_abandoned_by_the_sender() {
     );
 }
 
-/// TASK-120, the attack side of the same signal: a Link key holder that has
+/// The attack side of the same signal: a Link key holder that has
 /// pulled parts once and then alternates two REQs, each leaving out what the
 /// other asks for, must not keep the sender alive. Whatever the sender counts
 /// as the receiver's progress may count once per part, not once per REQ —
-/// otherwise this is the TASK-119 alternation again, with parts instead of
+/// otherwise this is the TIME-half alternation again, with parts instead of
 /// `last_map_hash`.
 #[test]
 fn alternating_part_requests_do_not_disarm_the_fuse() {
