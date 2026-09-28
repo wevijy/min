@@ -1330,16 +1330,45 @@ fn switch(
         return false;
     };
     let peer_addr = peer.address;
+    let peer_node = crate::prop_peer::propagation_dest_of(&peer.identity);
     if !state.link_registry.upgrade(&link_id, base, peer) {
         return false;
     }
-    state.link_pq.note_lane_ticket(role, base, peer_addr, now);
+    if role == link_state::LinkRole::Initiator || related(&peer_addr, peer_node, state) {
+        state.link_pq.note_lane_ticket(role, base, peer_addr, now);
+    }
     let mut rctx = ResourceLinkContext::new(*base, link_id, role);
     rctx.set_rtt(state.link_registry.rtt(&link_id));
     if let Some(old) = state.resource_links.insert(link_id, rctx) {
         state.resource_budget.release(old.incoming_declared_bytes());
     }
     true
+}
+
+/// TASK-153: R issues a lane ticket only to an initiator it has a relation
+/// with — a propagation peer from the operator's list, the client's own
+/// propagation node, or an address the node itself wrote to. An upgrade
+/// alone costs one anonymous M1, so tickets for it would let N identities
+/// fill the known lanes' ceiling. A store error counts as no relation.
+///
+/// The node lists are matched by `peer_node`, the `lxmf.propagation` address
+/// of the proved identity: a propagation node delivering to its client acts
+/// from its `lxmf.delivery`, while the client's config names the other one.
+fn related(
+    peer: &[u8; ADDRESS_LEN],
+    peer_node: Option<[u8; ADDRESS_LEN]>,
+    state: &NodeLoopState,
+) -> bool {
+    let listed = |addr: &[u8; ADDRESS_LEN]| {
+        state.peer_table.contains(addr) || state.link_pq.settings.own_node.as_ref() == Some(addr)
+    };
+    if listed(peer) || peer_node.as_ref().is_some_and(listed) {
+        return true;
+    }
+    state.store.outbox_has_any_to(peer).unwrap_or_else(|e| {
+        warn!(error = %e, "LINK-PQ-UPGRADE: relation unknown, no lane ticket");
+        false
+    })
 }
 
 /// Fail the upgrade of `link_id` with its flight's destination and keys.

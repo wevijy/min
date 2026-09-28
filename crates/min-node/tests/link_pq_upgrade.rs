@@ -1237,6 +1237,7 @@ impl Pair {
             })
             .unwrap_or_else(|| bound_row(r_dest, &r_id));
         let i_row = bound_row(i_prop, &i_id);
+        let i_delivery = delivery_of(&i_id);
         let mut config = Config::default();
         tweak_i(&mut config);
         let mut i = Node::start("i", i_id, config, true, move |store| {
@@ -1246,8 +1247,10 @@ impl Pair {
         config.propagation.enabled = true;
         config.propagation.peers = vec![hex::encode(i_prop)];
         tweak_r(&mut config);
+        // R once wrote to I: the relation I's lane ticket needs (TASK-153).
         let mut r = Node::start("r", r_id, config, true, move |store| {
             store.known_dest_upsert(&i_row).unwrap();
+            wrote_to(store, i_delivery);
         });
         let tap = join_tapped(&mut i, &mut r, rule);
         Self {
@@ -2379,17 +2382,18 @@ async fn n9_flood_from_one_neighbour_leaves_another_its_quota() {
 
 // ───────────────── §17: the known initiator's lane (TASK-147) ────────────────
 
-/// A scripted I upgrades once to `node` on its delivery destination; the
-/// ticket both ends derive from that `base'` (§17.2).
+/// A scripted I upgrades once to `node`, acting for `acting`; the ticket
+/// both ends derive from that `base'` (§17.2).
 async fn known_ticket(
     node: &Node,
     frames: &mut Frames,
     who: &Client,
+    acting: &Destination,
     me_at: TransportAddr,
 ) -> [u8; lu::LANE_TICKET_LEN] {
     let dest = node.propagation_dest();
     let mut link = ScriptedLink::initiate(node, frames, dest, me_at).await;
-    link.i_upgrade(node, frames, &who.me, &who.delivery, false, bound_key(node))
+    link.i_upgrade(node, frames, &who.me, acting, false, bound_key(node))
         .await
         .expect("the first upgrade finishes");
     lu::lane_ticket(&link.key)
@@ -2400,6 +2404,7 @@ async fn prepare_attempt_with_ticket(
     node: &Node,
     frames: &mut Frames,
     who: &Client,
+    acting: &Destination,
     ticket: [u8; lu::LANE_TICKET_LEN],
     me_at: TransportAddr,
 ) -> Attempt {
@@ -2410,7 +2415,7 @@ async fn prepare_attempt_with_ticket(
         lu::LINK_PQ_KNOWN_VERSIONS,
         bound_key(node),
         &who.me,
-        &who.delivery,
+        acting,
         ticket,
     )
     .expect("M1 builds");
@@ -2443,15 +2448,19 @@ async fn fire_all(attempts: &mut [Attempt], node: &Node, frames: &mut Frames) ->
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn n27_a_known_initiator_passes_its_neighbours_flood() {
     let (known, anon) = (Client::new(), Client::new());
-    let mut r = responder_node(&[], |_| {}, |_| {});
+    let known_dest = known.delivery.hash;
+    let mut r = responder_node(&[], |_| {}, |store| wrote_to(store, known_dest));
     let mut frames = Frames::of(&mut r);
-    let ticket = known_ticket(&r, &mut frames, &known, addr(0x23)).await;
+    let ticket = known_ticket(&r, &mut frames, &known, &known.delivery, addr(0x23)).await;
     let quota = lu::LINK_PQ_ANON_BUDGET_PER_WINDOW as usize;
     let mut attempts = Vec::new();
     for _ in 0..quota {
         attempts.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
     }
-    attempts.push(prepare_attempt_with_ticket(&r, &mut frames, &known, ticket, addr(0x21)).await);
+    attempts.push(
+        prepare_attempt_with_ticket(&r, &mut frames, &known, &known.delivery, ticket, addr(0x21))
+            .await,
+    );
     attempts.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
     let answers = fire_all(&mut attempts, &r, &mut frames).await;
     assert!(answers[..quota].iter().all(|a| *a == Answer::Responded));
@@ -2488,6 +2497,7 @@ async fn n27_a_forged_ticket_spends_the_anonymous_quota() {
             &r,
             &mut frames,
             &anon,
+            &anon.delivery,
             [0xab; lu::LANE_TICKET_LEN],
             addr(0x21),
         )
@@ -2540,14 +2550,16 @@ async fn n27_the_anonymous_ceiling_holds_across_neighbours() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn n27_a_known_initiator_spends_its_own_quota() {
     let known = Client::new();
-    let mut r = responder_node(&[], |_| {}, |_| {});
+    let known_dest = known.delivery.hash;
+    let mut r = responder_node(&[], |_| {}, |store| wrote_to(store, known_dest));
     let mut frames = Frames::of(&mut r);
-    let ticket = known_ticket(&r, &mut frames, &known, addr(0x23)).await;
+    let ticket = known_ticket(&r, &mut frames, &known, &known.delivery, addr(0x23)).await;
     let quota = lu::LINK_PQ_KNOWN_BUDGET_PER_WINDOW as usize;
     let mut attempts = Vec::new();
     for _ in 0..=quota {
+        let (acting, at) = (&known.delivery, addr(0x21));
         attempts
-            .push(prepare_attempt_with_ticket(&r, &mut frames, &known, ticket, addr(0x21)).await);
+            .push(prepare_attempt_with_ticket(&r, &mut frames, &known, acting, ticket, at).await);
     }
     let answers = fire_all(&mut attempts, &r, &mut frames).await;
     assert!(answers[..quota].iter().all(|a| *a == Answer::Responded));
@@ -2558,6 +2570,74 @@ async fn n27_a_known_initiator_spends_its_own_quota() {
     assert_eq!(m.link_pq_failed_budget_anon, 0);
     assert_eq!(m.link_pq_ticket_known, quota as u64 + 1);
     r.stop();
+}
+
+/// Records that the node once wrote to `dest`: the relation a contact's lane
+/// ticket needs (TASK-153). A dead row, so the scene sends nothing.
+fn wrote_to(store: &Store, dest: [u8; ADDRESS_LEN]) {
+    let id = store.outbox_insert(dest, b"hi", 0).unwrap();
+    store.outbox_mark_dead(id, "scene").unwrap();
+}
+
+/// One upgrade of `who` acting for `acting`, then an M1 showing the ticket
+/// that upgrade left; R's `(ticket_known, ticket_unknown)` after it.
+async fn ticket_counts(mut r: Node, who: &Client, acting: &Destination) -> (u64, u64) {
+    let mut frames = Frames::of(&mut r);
+    let ticket = known_ticket(&r, &mut frames, who, acting, addr(0x23)).await;
+    let mut attempt =
+        prepare_attempt_with_ticket(&r, &mut frames, who, acting, ticket, addr(0x21)).await;
+    assert_eq!(
+        fire_own(&mut attempt, &r, &mut frames).await,
+        Answer::Responded
+    );
+    r.barrier().await;
+    let m = r.snapshot();
+    r.stop();
+    (m.link_pq_ticket_known, m.link_pq_ticket_unknown)
+}
+
+/// TASK-153: an upgrade alone earns no ticket. A stranger's second M1 shows
+/// the ticket its first upgrade derived, and R does not know it — so N
+/// identities cannot fill the known lanes' ceiling. Red before the fix:
+/// `(1, 0)`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n27_a_stranger_gets_no_lane_ticket() {
+    let who = Client::new();
+    let r = responder_node(&[], |_| {}, |_| {});
+    assert_eq!(ticket_counts(r, &who, &who.delivery).await, (0, 1));
+}
+
+/// TASK-153: a contact — an address the node itself wrote to — gets one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n27_a_contact_gets_a_lane_ticket() {
+    let who = Client::new();
+    let dest = who.delivery.hash;
+    let r = responder_node(&[], |_| {}, |store| wrote_to(store, dest));
+    assert_eq!(ticket_counts(r, &who, &who.delivery).await, (1, 0));
+}
+
+/// TASK-153: a propagation peer from the operator's list gets one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n27_a_configured_peer_gets_a_lane_ticket() {
+    let who = Client::new();
+    let r = responder_node(&[who.propagation.hash], |_| {}, |_| {});
+    assert_eq!(ticket_counts(r, &who, &who.propagation).await, (1, 0));
+}
+
+/// TASK-153: the client's own propagation node gets one, so its deliveries
+/// of a long queue stay in the known lane. It delivers from its
+/// `lxmf.delivery` while the config names its `lxmf.propagation`, so R has to
+/// match the proved identity, not the acting address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n27_its_own_propagation_node_gets_a_lane_ticket() {
+    let who = Client::new();
+    let pn = hex::encode(who.propagation.hash);
+    let r = responder_node(
+        &[],
+        |config| config.propagation.node_dest_hex = Some(pn),
+        |_| {},
+    );
+    assert_eq!(ticket_counts(r, &who, &who.delivery).await, (1, 0));
 }
 
 /// §17.2, the node as I: after one upgrade on the client leg, its next Link
@@ -3964,9 +4044,12 @@ impl PnScene {
         }
         let mut pn_config = Config::default();
         pn_config.propagation.enabled = true;
-        let mut pn =
-            Node::start_with_store("pn", PrivateIdentity::generate(), pn_config, true, store);
+        let pn_id = PrivateIdentity::generate();
+        let pn_dest = propagation_of(&pn_id);
+        let mut pn = Node::start_with_store("pn", pn_id, pn_config, true, store);
+        // The PN is Bob's own: its deliveries get a lane ticket (TASK-153).
         let mut bob_config = Config::default();
+        bob_config.propagation.node_dest_hex = Some(hex::encode(pn_dest));
         if !bob_upgrades {
             bob_config.link_pq.accepted_versions = Vec::new();
         }

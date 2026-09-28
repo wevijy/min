@@ -4066,7 +4066,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         delivery_kick,
         node_path_requested: false,
         link_pq: crate::link_pq::LinkPqEngine::new(crate::link_pq::LinkPqSettings::from_config(
-            &config.link_pq,
+            &config,
         )),
         peer_channels: Default::default(),
         peer_table,

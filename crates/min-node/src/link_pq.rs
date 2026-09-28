@@ -167,13 +167,17 @@ pub struct LinkPqSettings {
     pub accepted: VersionSet,
     /// A verified claim spends the peer's own budget (§6.4).
     pub separate_peer_budget: bool,
+    /// R: the client's own propagation node (`propagation.node_dest_hex`),
+    /// one of the relations a lane ticket needs (TASK-153).
+    pub own_node: Option<[u8; ADDRESS_LEN]>,
 }
 
 impl LinkPqSettings {
-    pub fn from_config(config: &crate::config::LinkPqConfig) -> Self {
+    pub fn from_config(config: &crate::config::Config) -> Self {
         Self {
-            accepted: config.versions(),
-            separate_peer_budget: config.separate_peer_budget,
+            accepted: config.link_pq.versions(),
+            separate_peer_budget: config.link_pq.separate_peer_budget,
+            own_node: config.propagation.node_dest(),
         }
     }
 }
@@ -580,7 +584,7 @@ impl Default for LinkPqEngine {
     /// The engine of the default `[link_pq]` config.
     fn default() -> Self {
         Self::new(LinkPqSettings::from_config(
-            &crate::config::LinkPqConfig::default(),
+            &crate::config::Config::default(),
         ))
     }
 }
@@ -601,6 +605,7 @@ mod tests {
         LinkPqEngine::new(LinkPqSettings {
             accepted: min_ratchet::link_upgrade::LINK_PQ_KNOWN_VERSIONS,
             separate_peer_budget: true,
+            own_node: None,
         })
     }
 
