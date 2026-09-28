@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! OpenSSL half of profile `t1` (TASK-99): the node's TLS listener and the
+//! OpenSSL half of profile `t1`: the node's TLS listener and the
 //! desktop client engine. Built with the `tls` feature only.
 //!
 //! The node answers TLS like a web server: a certificate of its own (the

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-148: a supervised TCP client starts even when its server is down and
+//! A supervised TCP client starts even when its server is down and
 //! reconnects in the background, so one dead server out of several does not
 //! stop the node (decision of 2026-09-23: start on the servers that answer).
 

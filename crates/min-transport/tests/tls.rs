@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-99, profile `t1` over real loopback sockets: `n1` inside TLS. A
+//! Profile `t1` over real loopback sockets: `n1` inside TLS. A
 //! client with the link reaches the node; a wrong pin never sends a byte of
 //! `n1`; a TLS client that is not ours — a browser, a scanner, an `n1` hello
 //! for another node — is answered as a web server and never becomes a peer.

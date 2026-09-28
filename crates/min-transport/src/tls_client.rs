@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Client TLS layer of profile `t1` (TASK-99, design
+//! Client TLS layer of profile `t1` (design
 //! `NET-RENDEZVOUS`).
 //!
 //! The TLS stack is not ours: on Android it is Conscrypt, on iOS it will be

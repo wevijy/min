@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Obfuscation profile `n1` of the node-link wrapper field `w` (TASK-99,
-//! design `NET-RENDEZVOUS`): the sans-io handshake and record
+//! Obfuscation profile `n1` of the node-link wrapper field `w`
+//! (design `NET-RENDEZVOUS`): the sans-io handshake and record
 //! layer. The async side — sockets, timeouts, replay cache, padding choice —
 //! lives in `min_transport::obfs`.
 //!

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-99, wrapper profile `n1` over real loopback sockets: a wrapped
+//! Wrapper profile `n1` over real loopback sockets: a wrapped
 //! client reaches a wrapped node, and everyone else — a probe, a replayed
 //! hello, a client with another key — gets silence and never becomes a peer.
 

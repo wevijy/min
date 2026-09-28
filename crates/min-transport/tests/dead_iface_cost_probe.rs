@@ -6,7 +6,8 @@
 //! fan-out, and its doc calls a per-socket dead-marker "an optimisation, not
 //! correctness". This probe prices that optimisation. Arm A fans out to one
 //! live TCP server with one reading peer; arm B adds a supervised TCP client
-//! whose server is down, the shape TASK-148 left in production. Blocks of the
+//! whose server is down, the shape production takes once a client holds
+//! several servers. Blocks of the
 //! two arms alternate so machine drift lands on both.
 //!
 //! Pre-registered reading: the cost is visible if B − A is at least 5 µs per

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Obfuscation profile `n1` over TCP (TASK-99, design
+//! Obfuscation profile `n1` over TCP (design
 //! `NET-RENDEZVOUS`): the async half of `min_crypto::obfs`.
 //!
 //! A wrapped connection is a TCP stream carrying records, and the HDLC

@@ -162,25 +162,25 @@ enum Command {
         /// Таймаут ожидания подтверждения `--expect-id` (path-response).
         #[arg(long, default_value_t = 15)]
         id_timeout: u64,
-        /// TASK-99: serve only through the `n1` wrapper, with the key and
+        /// Serve only through the `n1` wrapper, with the key and
         /// ranges of `<identity>.wrap` (created by `node-link --wrap`).
         #[arg(long, requires = "listen", conflicts_with_all = ["server", "auto"])]
         wrap: bool,
-        /// TASK-99: the link's `w=` value; the connection is wrapped and
+        /// The link's `w=` value; the connection is wrapped and
         /// fails rather than falls back to plain TCP.
         #[arg(long, requires = "server", conflicts_with_all = ["listen", "auto"])]
         wrapper: Option<String>,
-        /// TASK-99: serve `t1` — the `n1` wrapper inside TLS, with the
+        /// Serve `t1` — the `n1` wrapper inside TLS, with the
         /// certificate of `<identity>.tls` (created by `node-link --tls`).
         #[arg(long, requires = "listen", conflicts_with_all = ["server", "auto", "wrap"])]
         tls: bool,
-        /// TASK-99: the link's `k=` — pin of the node's TLS key (`t1` only).
+        /// The link's `k=` — pin of the node's TLS key (`t1` only).
         #[arg(long, requires = "wrapper")]
         pin: Option<String>,
-        /// TASK-99: the link's `s=` — TLS server name to send (`t1` only).
+        /// The link's `s=` — TLS server name to send (`t1` only).
         #[arg(long, requires = "wrapper")]
         sni: Option<String>,
-        /// TASK-99 §3.8.6: the public `ip:port` this wrapped node announces,
+        /// The public `ip:port` this wrapped node announces,
         /// so saved links follow it when the address rotates. Needs `--wrap`
         /// or `--tls`: the client trusts it only after that key answers there.
         #[arg(long, requires = "listen")]
@@ -202,12 +202,12 @@ enum Command {
         /// Метка `n=` — подпись того, кто даёт ссылку, НЕ имя узла (§3.8.4 п.7).
         #[arg(long)]
         label: Option<String>,
-        /// TASK-99: add `w=` — the `n1` wrapper of this node. The key and
+        /// Add `w=` — the `n1` wrapper of this node. The key and
         /// ranges are made once and kept in `<identity>.wrap`; serve them
         /// with `run --listen --wrap`.
         #[arg(long)]
         wrap: bool,
-        /// TASK-99: `w=t1…&k=…` — the wrapper inside TLS. The certificate is
+        /// `w=t1…&k=…` — the wrapper inside TLS. The certificate is
         /// made once for `--host` and kept in `<identity>.tls`; serve it with
         /// `run --listen --tls`.
         #[arg(long, conflicts_with = "wrap")]
@@ -274,7 +274,7 @@ enum Command {
 async fn main() -> Result<()> {
     init_tracing();
     let cli = Cli::parse();
-    // TASK-99: the desktop TLS stack for `t1` links.
+    // The desktop TLS stack for `t1` links.
     min_transport::install_tls_connector(std::sync::Arc::new(
         min_transport::tls::OpensslConnector::new().context("OpenSSL client")?,
     ));
@@ -391,7 +391,7 @@ fn identity_path(name: &str) -> Result<PathBuf> {
     Ok(base.join("min").join(format!("{name}.identity")))
 }
 
-/// TASK-99: file of the node's `n1` wrapper state, next to its identity.
+/// File of the node's `n1` wrapper state, next to its identity.
 fn wrap_state_path(name: &str) -> Result<PathBuf> {
     Ok(identity_path(name)?.with_extension("wrap"))
 }
@@ -409,7 +409,7 @@ fn load_wrap_state(name: &str) -> Result<ServerObfs> {
     ServerObfs::from_state(&state).with_context(|| format!("parse {}", path.display()))
 }
 
-/// TASK-99 §3.8.6: the endpoint hint of a wrapped node. A plain node has no
+/// The endpoint hint of a wrapped node. A plain node has no
 /// key to prove the address with, so `--public-endpoint` without a wrapper
 /// is refused rather than announced unverifiable.
 fn endpoint_hint(
@@ -455,7 +455,7 @@ fn load_or_create_wrap_state(name: &str) -> Result<ServerObfs> {
     Ok(obfs)
 }
 
-/// TASK-99: file of the node's TLS key and certificate, next to its identity.
+/// File of the node's TLS key and certificate, next to its identity.
 fn tls_state_path(name: &str) -> Result<PathBuf> {
     Ok(identity_path(name)?.with_extension("tls"))
 }
@@ -1541,7 +1541,7 @@ async fn send(
 mod tests {
     use super::*;
 
-    /// TASK-99 §3.8.6: the hint names the key of the served wrapper, and a
+    /// The hint names the key of the served wrapper, and a
     /// plain node cannot announce one.
     #[test]
     fn endpoint_hint_carries_the_served_key_and_needs_a_wrapper() {

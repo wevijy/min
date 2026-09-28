@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What a `t1` node says to anyone who is not an `n1` client: the answers of
-//! a stock nginx with no site configured (TASK-99, §3.11.7 (d)). A request
+//! a stock nginx with no site configured. A request
 //! gets `404` and the connection stays open for the next one; bytes that are
 //! not HTTP get `400` and a close. How closely this matches a real nginx on
 //! the wire (headers, timings, TLS) is UNCONFIRMED until measured against one.

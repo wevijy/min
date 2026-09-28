@@ -13,7 +13,7 @@ authors.workspace = true
 # dev-зависимости тех крейтов, чьи интеграционные тесты мок используют, —
 # релизная библиотека этой поверхности не несёт.
 test-support = []
-# TASK-99: the OpenSSL half of the `t1` profile — the node's TLS listener
+# The OpenSSL half of the `t1` profile — the node's TLS listener
 # and the desktop TLS engine. Enabled by `min-cli` only: on Android the TLS
 # engine is Conscrypt behind `tls_client::TlsConnector`, and the `.so` must
 # not grow a second TLS stack.

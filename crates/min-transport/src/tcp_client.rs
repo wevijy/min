@@ -663,7 +663,7 @@ const RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// background task that retries with a doubling pause and reports every
 /// `Connected` / `Disconnected`. Frames queued while there is no connection
 /// are dropped and counted in [`TcpClientSender::dropped_frames`], so a
-/// reconnect never replays stale traffic (TASK-148: one dead server out of
+/// reconnect never replays stale traffic (one dead server out of
 /// several must not stop the node).
 pub async fn connect_supervised(
     addr: &str,
