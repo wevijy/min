@@ -11,7 +11,7 @@
 //! # Почему числа НЕ равны RNS-овским
 //!
 //! RNS считает по 16-байтовому адресу (`TRUNCATED_HASHLENGTH = 128`) и по
-//! AES-128-CBC-токену. У нас адрес 24 байта ([`min_identity::ADDRESS_LEN`]),
+//! AES-CBC-токену. У нас адрес 24 байта ([`min_identity::ADDRESS_LEN`]),
 //! `link_id` остался 16-байтовым ([`crate::link::LINK_ID_LEN`]), а на проводе
 //! XChaCha20-Poly1305 (WIRE-CRYPTO-2). Поэтому все константы здесь выведены из
 //! наших ширин, а не транскрибированы: смена [`min_identity::ADDRESS_LEN`]

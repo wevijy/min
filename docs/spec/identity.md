@@ -413,11 +413,16 @@ The suite tags are defined in one module, `min_crypto::suite`.
 
 | Tag | Name | Status |
 |---|---|---|
-| `0x02` | XChaCha20-Poly1305, keys from a hybrid X25519 + ML-KEM-1024 agreement | The only live wire suite |
+| `0x02` | XChaCha20-Poly1305 AEAD | The only live wire suite |
 | `0x01` | Classic RNS (AES-256-CBC + HMAC-SHA256) | Reserved so that it can be named and **rejected** (`LegacyRejected`) |
 | other | | Rejected (`Unknown`) |
 
 The cutover was hard: the wire does not negotiate a classic suite.
+
+The tag names the AEAD, not the key agreement behind its key. Some keys come
+from a hybrid X25519 + ML-KEM-1024 agreement (the offline envelope, §9.2; an
+upgraded Link, [link-pq-upgrade.md](link-pq-upgrade.md)); others from X25519
+alone (the identity envelope, §8.2; a Link that is not upgraded).
 
 AES-256-CBC + HMAC-SHA256 (the RNS "Token") still exists in the code in two
 roles, and neither is a wire suite:
@@ -425,8 +430,6 @@ roles, and neither is a wire suite:
 - at-rest sealing (§10);
 - an inner token inside a Resource transfer that is already sealed by the
   XChaCha link layer.
-
-A decrypt-only AES-128 constructor exists, but only tests use it.
 
 ### 8.1 AEAD envelope
 

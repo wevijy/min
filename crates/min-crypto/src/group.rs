@@ -302,6 +302,23 @@ mod aead_forge_tests {
     const PSK: [u8; GROUP_SECRET_LEN] = [0x7C; GROUP_SECRET_LEN];
     const DH: [u8; ADDRESS_LEN] = [0x11; ADDRESS_LEN];
 
+    /// `GroupSecret::from_bytes` takes exactly 64 bytes; any other length is an
+    /// error, not a silent truncation or a panic, and `Debug` hides the secret.
+    #[test]
+    fn group_secret_rejects_wrong_length() {
+        assert!(GroupSecret::from_bytes(&PSK).is_ok());
+        assert!(matches!(
+            GroupSecret::from_bytes(&[0u8; 32]),
+            Err(TokenError::InvalidKeyLength(32))
+        ));
+        assert!(matches!(
+            GroupSecret::from_bytes(&[0u8; 63]),
+            Err(TokenError::InvalidKeyLength(63))
+        ));
+        let secret = GroupSecret::from_bytes(&[0xABu8; GROUP_SECRET_LEN]).unwrap();
+        assert_eq!(format!("{secret:?}"), "GroupSecret(<redacted 64B>)");
+    }
+
     /// Знание PSK НЕ даёт авторства: валидный AEAD-конверт с pubkey Боба и
     /// мусорной подписью → `BadAuthorSignature` (Боб не давал подписи).
     #[test]

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Token: AES-CBC + HMAC-SHA256 envelope.
+//! Token: AES-256-CBC + HMAC-SHA256 envelope.
 //!
-//! Длина derived key определяет режим:
-//! - 32 байта → AES-128: signing_key = derived[..16], encryption_key = derived[16..].
-//! - 64 байта → AES-256: signing_key = derived[..32], encryption_key = derived[32..].
+//! The 64-byte derived key splits as signing_key = derived[..32],
+//! encryption_key = derived[32..].
 //!
 //! Wire-format одного Token'а (без ephemeral_pub):
 //! ```text
@@ -22,8 +21,6 @@ use zeroize::Zeroizing;
 
 use crate::pkcs7;
 
-type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
-type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 
@@ -33,15 +30,9 @@ const HMAC_LEN: usize = 32;
 const IV_LEN: usize = 16;
 const BLOCK: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AesMode {
-    Aes128Cbc,
-    Aes256Cbc,
-}
-
 #[derive(Debug, Error)]
 pub enum TokenError {
-    #[error("invalid derived key length {0}: expected 32 (AES-128) или 64 (AES-256)")]
+    #[error("invalid key length {0}: expected 64")]
     InvalidKeyLength(usize),
     #[error("token слишком короткий: {got} байт (минимум {min})")]
     TooShort { got: usize, min: usize },
@@ -54,7 +45,6 @@ pub enum TokenError {
 }
 
 pub struct Token {
-    mode: AesMode,
     // SEC-4: ключевой материал зануляется при drop (heap-буфер не переживает
     // Token, не утекает в swap/crash-dump). Zeroizing<Vec<u8>> деref'ится в
     // &[u8] на всех внутренних call-site (new_from_slice(s)).
@@ -63,66 +53,23 @@ pub struct Token {
 }
 
 impl Token {
-    /// Type-enforced AES-256 конструктор. **Все encrypt-call-сайты обязаны
-    /// использовать его** — 64-байтовый литерал гарантирует AES-256 mode на
-    /// compile-time (red-line: encrypt всегда AES-256-CBC, AES-128 — только
-    /// decrypt-fallback при interop'е с legacy-узлами).
+    /// The only constructor: the 64-byte array makes AES-256 a compile-time fact.
     pub fn from_derived_key_256(derived: &[u8; 64]) -> Self {
         Self {
-            mode: AesMode::Aes256Cbc,
             signing_key: Zeroizing::new(derived[..32].to_vec()),
             encryption_key: Zeroizing::new(derived[32..].to_vec()),
         }
-    }
-
-    /// **Decrypt-fallback only.** Дуальная длина (32→AES-128, 64→AES-256)
-    /// сохранена для wire-interop с legacy/RNS-12.5 узлами и golden-tests
-    /// (python-rns AES-128 ветка). Encrypt-сайты должны использовать
-    /// [`Self::from_derived_key_256`], иначе 32-байт input молча даёт AES-128
-    /// encrypt = footgun против red-line.
-    ///
-    /// SEC-11: имя кодирует intent — новый код, попавший в encrypt-путь
-    /// через эту функцию, провалит code-review по grep'у `decrypt_fallback`.
-    pub fn from_derived_key_decrypt_fallback(derived: &[u8]) -> Result<Self, TokenError> {
-        match derived.len() {
-            32 => Ok(Self {
-                mode: AesMode::Aes128Cbc,
-                signing_key: Zeroizing::new(derived[..16].to_vec()),
-                encryption_key: Zeroizing::new(derived[16..].to_vec()),
-            }),
-            64 => Ok(Self {
-                mode: AesMode::Aes256Cbc,
-                signing_key: Zeroizing::new(derived[..32].to_vec()),
-                encryption_key: Zeroizing::new(derived[32..].to_vec()),
-            }),
-            n => Err(TokenError::InvalidKeyLength(n)),
-        }
-    }
-
-    pub fn mode(&self) -> AesMode {
-        self.mode
     }
 
     /// Зашифровать с явным IV. Возвращает `iv || ciphertext || hmac`.
     pub fn encrypt_with_iv(&self, plaintext: &[u8], iv: [u8; IV_LEN]) -> Vec<u8> {
         let padded = pkcs7::pad(plaintext);
         let mut buf = padded.clone();
-        match self.mode {
-            AesMode::Aes128Cbc => {
-                let enc = Aes128CbcEnc::new_from_slices(&self.encryption_key, &iv)
-                    .expect("AES-128 key/iv length valid");
-                let n = padded.len();
-                enc.encrypt_padded_mut::<NoPadding>(&mut buf, n)
-                    .expect("AES-128 encrypt no overflow");
-            }
-            AesMode::Aes256Cbc => {
-                let enc = Aes256CbcEnc::new_from_slices(&self.encryption_key, &iv)
-                    .expect("AES-256 key/iv length valid");
-                let n = padded.len();
-                enc.encrypt_padded_mut::<NoPadding>(&mut buf, n)
-                    .expect("AES-256 encrypt no overflow");
-            }
-        }
+        let enc = Aes256CbcEnc::new_from_slices(&self.encryption_key, &iv)
+            .expect("AES-256 key/iv length valid");
+        let n = padded.len();
+        enc.encrypt_padded_mut::<NoPadding>(&mut buf, n)
+            .expect("AES-256 encrypt no overflow");
         let mut signed_parts = Vec::with_capacity(IV_LEN + buf.len());
         signed_parts.extend_from_slice(&iv);
         signed_parts.extend_from_slice(&buf);
@@ -164,20 +111,11 @@ impl Token {
 
         let mut buf = ciphertext.to_vec();
         let n = buf.len();
-        let plain_padded = match self.mode {
-            AesMode::Aes128Cbc => {
-                let dec = Aes128CbcDec::new_from_slices(&self.encryption_key, &iv)
-                    .expect("AES-128 key/iv length valid");
-                dec.decrypt_padded_mut::<NoPadding>(&mut buf[..n])
-                    .map_err(|_| TokenError::BadCiphertextLen)?
-            }
-            AesMode::Aes256Cbc => {
-                let dec = Aes256CbcDec::new_from_slices(&self.encryption_key, &iv)
-                    .expect("AES-256 key/iv length valid");
-                dec.decrypt_padded_mut::<NoPadding>(&mut buf[..n])
-                    .map_err(|_| TokenError::BadCiphertextLen)?
-            }
-        };
+        let dec = Aes256CbcDec::new_from_slices(&self.encryption_key, &iv)
+            .expect("AES-256 key/iv length valid");
+        let plain_padded = dec
+            .decrypt_padded_mut::<NoPadding>(&mut buf[..n])
+            .map_err(|_| TokenError::BadCiphertextLen)?;
         pkcs7::unpad(plain_padded).ok_or(TokenError::BadPadding)
     }
 
@@ -198,46 +136,13 @@ mod tests {
 
     #[test]
     fn aes256_roundtrip_random_plaintext() {
-        let derived = vec![0xABu8; 64];
-        let token = Token::from_derived_key_decrypt_fallback(&derived).unwrap();
+        let token = Token::from_derived_key_256(&[0xABu8; 64]);
         for n in [0usize, 1, 15, 16, 17, 31, 100, 1024] {
             let plain: Vec<u8> = (0..n).map(|i| i as u8).collect();
             let ct = token.encrypt(&plain);
             let pt = token.decrypt(&ct).unwrap();
             assert_eq!(pt, plain, "n={n}");
         }
-    }
-
-    #[test]
-    fn aes128_roundtrip_random_plaintext() {
-        let derived = vec![0xCDu8; 32];
-        let token = Token::from_derived_key_decrypt_fallback(&derived).unwrap();
-        for n in [0usize, 1, 16, 17, 100] {
-            let plain: Vec<u8> = (0..n).map(|i| i as u8).collect();
-            let ct = token.encrypt(&plain);
-            let pt = token.decrypt(&ct).unwrap();
-            assert_eq!(pt, plain);
-        }
-    }
-
-    #[test]
-    fn mode_from_key_length() {
-        assert_eq!(
-            Token::from_derived_key_decrypt_fallback(&[0u8; 32])
-                .unwrap()
-                .mode(),
-            AesMode::Aes128Cbc
-        );
-        assert_eq!(
-            Token::from_derived_key_decrypt_fallback(&[0u8; 64])
-                .unwrap()
-                .mode(),
-            AesMode::Aes256Cbc
-        );
-        assert!(matches!(
-            Token::from_derived_key_decrypt_fallback(&[0u8; 33]),
-            Err(TokenError::InvalidKeyLength(33))
-        ));
     }
 
     #[test]

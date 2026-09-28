@@ -645,18 +645,16 @@ impl Destination {
         })
     }
 
-    /// GROUP destination — broadcast-адрес для каналов/групп.
+    /// GROUP destination — the broadcast address of a channel or group.
     ///
-    /// Адрес GROUP вычисляется **идентично SINGLE**: в reference
-    /// `python-rns` GROUP IN использует обычную асимметричную identity
-    /// для адресации (`Destination.hash`), а симметричный PSK к адресу
-    /// не относится. PSK живёт отдельно (`min-crypto::GroupSecret`) и
-    /// применяется только для Token-шифрования payload'а.
+    /// The address is computed **exactly like SINGLE**: in the `python-rns`
+    /// reference a GROUP IN destination is addressed by an ordinary identity
+    /// (`Destination.hash`), and the symmetric secret plays no part in it. The
+    /// secret lives apart (`min-crypto::GroupSecret`) and only keys the payload
+    /// AEAD.
     ///
-    /// Подтверждено byte-exact против реального python-rns
-    /// (`tests/interop/group_vectors.json`, slice S-CH1) — поэтому здесь
-    /// переиспользуется golden-проверенный путь `single_input` без
-    /// собственной хеш-логики; меняется только тип destination.
+    /// It therefore reuses `single_input` with no hashing of its own; only the
+    /// destination type changes.
     pub fn group_input(
         identity: &PublicIdentity,
         app_name: &str,
