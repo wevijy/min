@@ -1118,6 +1118,8 @@ const R5_SEEDS: u64 = 200;
 const R5_STEPS: usize = 30;
 /// Members at most, so that the scene stays at the plan's five-ish nodes.
 const R5_MAX_MEMBERS: usize = 6;
+/// Threads the R5 seeds are dealt over. Scale only: every seed still runs.
+const R5_WORKERS: u64 = 4;
 
 /// xorshift64: deterministic per seed, no dependency.
 struct Rng(u64);
@@ -1394,100 +1396,127 @@ fn the_local_gate_agrees_with_the_members_on_every_role_change_and_kick() {
 /// the design or the instrument is wrong, to be taken apart before any fix.
 /// Key change with cleanup is not a node command; its `V` arms are
 /// `k3_v8_*` in `min-ratchet`.
+///
+/// Seeds share nothing, so they run on [`R5_WORKERS`] threads (TASK-181);
+/// the counts are summed before the proof of execution reads them.
 #[test]
 #[allow(clippy::print_stderr)] // the step counts are the reading, printed on green too
 fn every_member_reads_one_role_state_along_random_histories() {
-    const KINDS: [&str; 6] = ["admin", "co-owner", "demote", "resign", "remove", "invite"];
-    let mut done = [0usize; KINDS.len()];
-    let mut refused = 0usize;
-    for seed in 0..R5_SEEDS {
-        let mut rng = Rng::new(seed);
-        let Scene {
-            alice,
-            bob,
-            carol,
-            gid,
-        } = scene();
-        let mut members = vec![alice, bob, carol];
-        announce_all(&mut members, &gid);
-        for step in 0..R5_STEPS {
-            let at = format!("seed {seed} step {step}");
-            let kind = rng.below(KINDS.len());
-            let actor = rng.below(members.len());
-            let target = rng.below(members.len());
-            let target_dest = members[target].dest;
-            let commit = match KINDS[kind] {
-                "admin" | "co-owner" | "demote" | "resign" => {
-                    let (target_dest, role) = match KINDS[kind] {
-                        "admin" => (target_dest, Role::Admin),
-                        "co-owner" => (target_dest, Role::Owner),
-                        "demote" => (target_dest, Role::Member),
-                        _ => (members[actor].dest, Role::Member),
-                    };
-                    let node = &mut members[actor];
-                    match node
-                        .reg
-                        .change_role(&gid, target_dest, role, &mut node.store)
-                    {
-                        Ok(Some(outcome)) => Some(outcome.commit_bytes),
-                        _ => None,
+    let (mut done, mut refused) = ([0usize; R5_KINDS.len()], 0usize);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..R5_WORKERS)
+            .map(|w| {
+                scope.spawn(move || {
+                    let (mut done, mut refused) = ([0usize; R5_KINDS.len()], 0usize);
+                    for seed in (w..R5_SEEDS).step_by(R5_WORKERS as usize) {
+                        r5_history(seed, &mut done, &mut refused);
                     }
+                    (done, refused)
+                })
+            })
+            .collect();
+        for worker in workers {
+            let (d, r) = worker.join().expect("an R5 worker panicked");
+            for (total, n) in done.iter_mut().zip(d) {
+                *total += n;
+            }
+            refused += r;
+        }
+    });
+    // Proof of execution: every kind of step committed at least once, and
+    // the refusals are counted rather than read as nothing having run.
+    eprintln!("R5: committed {done:?} of {R5_KINDS:?}, refused or skipped {refused}");
+    for (kind, count) in R5_KINDS.iter().zip(done) {
+        assert!(count > 0, "R5: no {kind} step ever committed");
+    }
+}
+
+/// Step kinds of R5, in the order its counts are printed.
+const R5_KINDS: [&str; 6] = ["admin", "co-owner", "demote", "resign", "remove", "invite"];
+
+/// One R5 history: `seed`'s scene and steps, its commits and refusals added
+/// to `done` and `refused`.
+fn r5_history(seed: u64, done: &mut [usize; R5_KINDS.len()], refused: &mut usize) {
+    let mut rng = Rng::new(seed);
+    let Scene {
+        alice,
+        bob,
+        carol,
+        gid,
+    } = scene();
+    let mut members = vec![alice, bob, carol];
+    announce_all(&mut members, &gid);
+    for step in 0..R5_STEPS {
+        let at = format!("seed {seed} step {step}");
+        let kind = rng.below(R5_KINDS.len());
+        let actor = rng.below(members.len());
+        let target = rng.below(members.len());
+        let target_dest = members[target].dest;
+        let commit = match R5_KINDS[kind] {
+            "admin" | "co-owner" | "demote" | "resign" => {
+                let (target_dest, role) = match R5_KINDS[kind] {
+                    "admin" => (target_dest, Role::Admin),
+                    "co-owner" => (target_dest, Role::Owner),
+                    "demote" => (target_dest, Role::Member),
+                    _ => (members[actor].dest, Role::Member),
+                };
+                let node = &mut members[actor];
+                match node
+                    .reg
+                    .change_role(&gid, target_dest, role, &mut node.store)
+                {
+                    Ok(Some(outcome)) => Some(outcome.commit_bytes),
+                    _ => None,
                 }
-                "remove" if members.len() > 2 && actor != target => {
-                    let node = &mut members[actor];
-                    match node
-                        .reg
-                        .remove_member(&node.id, &gid, target_dest, &mut node.store)
-                    {
-                        Ok(outcome) => {
-                            let commit = outcome.commit_bytes;
-                            let removed = members.remove(target);
-                            let actor = if target < actor { actor - 1 } else { actor };
-                            apply_everywhere(&mut members, actor, &commit, &at);
-                            drop(removed);
-                            done[kind] += 1;
-                            assert_one_state(&mut members, &gid, &at);
-                            continue;
-                        }
-                        Err(_) => None,
-                    }
-                }
-                "invite" if members.len() < R5_MAX_MEMBERS => {
-                    let mut newcomer = Node::new();
-                    let inviter = &mut members[actor];
-                    if inviter
-                        .reg
-                        .register_pending_invite(&inviter.id, &gid, newcomer.dest, T0)
-                        .is_err()
-                    {
-                        None
-                    } else {
-                        let out = kp_round(inviter, &mut newcomer);
-                        apply_everywhere(&mut members, actor, &out.commit_bytes, &at);
-                        join(&mut newcomer, &out);
-                        members.push(newcomer);
-                        announce_all(&mut members, &gid);
+            }
+            "remove" if members.len() > 2 && actor != target => {
+                let node = &mut members[actor];
+                match node
+                    .reg
+                    .remove_member(&node.id, &gid, target_dest, &mut node.store)
+                {
+                    Ok(outcome) => {
+                        let commit = outcome.commit_bytes;
+                        let removed = members.remove(target);
+                        let actor = if target < actor { actor - 1 } else { actor };
+                        apply_everywhere(&mut members, actor, &commit, &at);
+                        drop(removed);
                         done[kind] += 1;
                         assert_one_state(&mut members, &gid, &at);
                         continue;
                     }
+                    Err(_) => None,
                 }
-                _ => None,
-            };
-            let Some(commit) = commit else {
-                refused += 1;
-                continue;
-            };
-            apply_everywhere(&mut members, actor, &commit, &at);
-            done[kind] += 1;
-            assert_one_state(&mut members, &gid, &at);
-        }
-    }
-    // Proof of execution: every kind of step committed at least once, and
-    // the refusals are counted rather than read as nothing having run.
-    eprintln!("R5: committed {done:?} of {KINDS:?}, refused or skipped {refused}");
-    for (kind, count) in KINDS.iter().zip(done) {
-        assert!(count > 0, "R5: no {kind} step ever committed");
+            }
+            "invite" if members.len() < R5_MAX_MEMBERS => {
+                let mut newcomer = Node::new();
+                let inviter = &mut members[actor];
+                if inviter
+                    .reg
+                    .register_pending_invite(&inviter.id, &gid, newcomer.dest, T0)
+                    .is_err()
+                {
+                    None
+                } else {
+                    let out = kp_round(inviter, &mut newcomer);
+                    apply_everywhere(&mut members, actor, &out.commit_bytes, &at);
+                    join(&mut newcomer, &out);
+                    members.push(newcomer);
+                    announce_all(&mut members, &gid);
+                    done[kind] += 1;
+                    assert_one_state(&mut members, &gid, &at);
+                    continue;
+                }
+            }
+            _ => None,
+        };
+        let Some(commit) = commit else {
+            *refused += 1;
+            continue;
+        };
+        apply_everywhere(&mut members, actor, &commit, &at);
+        done[kind] += 1;
+        assert_one_state(&mut members, &gid, &at);
     }
 }
 
