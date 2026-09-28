@@ -4,7 +4,7 @@ package org.min.android
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** TASK-164: pulled channel posts merge into the feed and move the cursor. */
+/** Pulled channel posts merge into the feed and move the cursor. */
 class ChannelFeedTest {
 
     private val owner = "0a".repeat(24)

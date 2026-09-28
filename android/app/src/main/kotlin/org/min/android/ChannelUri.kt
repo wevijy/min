@@ -4,7 +4,7 @@ package org.min.android
 import java.net.URI
 
 /**
- * CHANNEL-S4 (TASK-159): a channel link, `min://channel?a=<address>&c=<card hash>`.
+ * CHANNEL-S4: a channel link, `min://channel?a=<address>&c=<card hash>`.
  * The card hash pins the card version the sender vouches for; the card itself
  * is fetched from the host. On `java.net.URI`, not `android.net.Uri`, so the
  * parser runs on plain JVM (see [ContactUri]).

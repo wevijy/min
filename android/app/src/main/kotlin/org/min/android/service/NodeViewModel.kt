@@ -161,10 +161,10 @@ data class NodeUiState(
     val wifiOn: Boolean = false,
     val bleOn: Boolean = false,
     // ANDROID-TCP-CLIENT: активен исходящий персистентный TCP-клиент
-    // (TASK-148: to every node in [activeNodes]). Драйвит Connect/Disconnect
+    // (to every node in [activeNodes]). Драйвит Connect/Disconnect
     // в секции узлов (а не общий nodeRunning, который true и под wifi/ble).
     val tcpOn: Boolean = false,
-    // TASK-148: saved node entries (link or host:port) the client holds now.
+    // Saved node entries (link or host:port) the client holds now.
     val activeNodes: List<String> = emptyList(),
     // FFI node-loop запущен (≠ «есть подключённый пир»). Драйвит
     // Connect/Disconnect: пир может отвалиться при живом loop'е (B4).
@@ -337,7 +337,7 @@ data class NodeUiState(
      */
     val groupOpen: Map<String, Boolean> = emptyMap(),
     /**
-     * TASK-3: group-id-hex → only the inviter has confirmed the epoch we
+     * group-id-hex → only the inviter has confirmed the epoch we
      * joined at. From `GroupRolesSnapshot`; `GroupLivenessConfirmed` drops
      * it for good. The group chat shows a banner while it holds.
      */
@@ -392,15 +392,15 @@ data class NodeUiState(
     val propagationNodes: List<PropagationNodeInfo> = emptyList(),
     /** `CHANNEL-S4`: every found channel; the screen filters strangers. */
     val foundChannels: List<FoundChannel> = emptyList(),
-    /** TASK-154: found channels hidden on this device. */
+    /** Found channels hidden on this device. */
     val hiddenChannels: Set<String> = emptySet(),
     /** `CHANNEL-S4`: why the last card or catalog fetch failed; `null` = none. */
     val channelDiscoveryError: String? = null,
-    /** TASK-164: channels this node hosts, as the Rust store holds them. */
+    /** Channels this node hosts, as the Rust store holds them. */
     val hostedChannels: List<HostedChannel> = emptyList(),
-    /** TASK-164: pulled posts per channel address, merged across pulls. */
+    /** Pulled posts per channel address, merged across pulls. */
     val channelFeeds: Map<String, List<ChannelPostView>> = emptyMap(),
-    /** TASK-164: why the last channel action failed; `null` = none. */
+    /** Why the last channel action failed; `null` = none. */
     val channelError: String? = null,
 )
 
@@ -482,7 +482,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val typingExpiresAtMs = mutableMapOf<String, Long>()
     // MSGR-TYPING: per-peer last-send-time для send-side debounce.
     private val lastTypingSentMs = mutableMapOf<String, Long>()
-    // TASK-99 §3.8.6: endpoint hints already probed, as `key@host:port`.
+    // Endpoint hints already probed, as `key@host:port`.
     private val triedHints = mutableSetOf<String>()
     // SCRSEC-2 A: dest-hash открытого сейчас 1:1-чата (set из ChatScreen).
     // Используется для ре-отправки screen-policy на AnnounceReceived, если
@@ -508,7 +508,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val chatPinStore = ChatPinStore(sealedPrefs())
 
-    /** TASK-154: hidden channels. Namespace `channels.hidden`. */
+    /** Hidden channels. Namespace `channels.hidden`. */
     private val channelHideStore = ChannelHideStore(sealedPrefs())
 
     /**
@@ -862,13 +862,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
     }
 
-    /** TASK-154: hide [channelHex] from the found list on this device, or show it again. */
+    /** Hide [channelHex] from the found list on this device, or show it again. */
     fun setChannelHidden(channelHex: String, hidden: Boolean) {
         channelHideStore.setHidden(channelHex, hidden)
         _state.update { it.copy(hiddenChannels = channelHideStore.hidden()) }
     }
 
-    /** TASK-154: show every hidden channel again. */
+    /** Show every hidden channel again. */
     fun unhideAllChannels() {
         _state.value.hiddenChannels.forEach { channelHideStore.setHidden(it, false) }
         _state.update { it.copy(hiddenChannels = emptySet()) }
@@ -932,7 +932,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** TASK-164: reread the channels this node hosts. */
+    /** Reread the channels this node hosts. */
     fun refreshHostedChannels() {
         val identity = getApplication<MinApp>().activeIdentity
         if (identity.isNullOrBlank()) return
@@ -957,7 +957,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * TASK-164: create and host a channel owned by this identity. The card
+     * Create and host a channel owned by this identity. The card
      * stamp takes seconds on a phone; the list is reread on `ChannelHosted`.
      */
     fun createChannel(name: String, description: String, isPrivate: Boolean) {
@@ -971,7 +971,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** TASK-164: publish [body] to a channel hosted here. */
+    /** Publish [body] to a channel hosted here. */
     fun publishToChannel(channelHex: String, body: String) {
         val identity = getApplication<MinApp>().activeIdentity
         if (identity.isNullOrBlank()) return
@@ -984,7 +984,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * TASK-164: refresh a channel's feed. A host cannot pull from itself, so
+     * Refresh a channel's feed. A host cannot pull from itself, so
      * a channel hosted here is read from the store; any other is pulled past
      * the posts the feed already holds.
      *
@@ -1013,7 +1013,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** TASK-164: merge posts into a channel's feed; pull again while the source holds [more]. */
+    /** Merge posts into a channel's feed; pull again while the source holds [more]. */
     private fun mergeChannelPosts(channelHex: String, posts: List<PulledChannelPost>, more: Boolean) {
         val pulled = posts.map {
             ChannelPostView(
@@ -2186,7 +2186,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             is NodeEvent.GroupLivenessConfirmed -> {
-                // TASK-3: a member other than the inviter confirmed the
+                // A member other than the inviter confirmed the
                 // group — the banner goes for good.
                 val gid = ev.groupIdHex.lowercase()
                 _state.update { st ->
@@ -3092,7 +3092,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun connect(entry: String) {
         // ANDROID-TCP-CLIENT (additive): TCP подключается ПОВЕРХ текущих
         // wifi/ble (один node_loop через start_combined) — не гасит mesh.
-        // TASK-148: the node joins the active set, the others stay; `entry`
+        // The node joins the active set, the others stay; `entry`
         // is the saved link or host:port, its `id` goes along with it.
         val s = _state.value
         if (entry in s.activeNodes) return
@@ -3107,7 +3107,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * — потенциально блокирующий syscall, иначе ANR). Optimistic-state ставим
      * сразу; liveness/ошибка прилетит через events/лог.
      *
-     * TASK-148: `tcpNodes` — the saved entries the TCP client holds at once;
+     * `tcpNodes` — the saved entries the TCP client holds at once;
      * each carries its own `id` (NET-RENDEZVOUS item 3), [MinService] persists
      * the set as [MinApp.activeNodes].
      */
@@ -3166,14 +3166,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun setTransport(wifi: Boolean, ble: Boolean) {
         // FT-net bug-2 / ANDROID-TCP-CLIENT (additive): тоггл Wi-Fi/BLE СОХРАНЯЕТ
-        // текущий TCP-режим (все три в одном node_loop). TASK-148: all active
+        // текущий TCP-режим (все три в одном node_loop). All active
         // nodes stay, each with its own `id`, so the fail-closed check of a
         // node survives the restart of node_loop.
         applyTransportIntent(wifi = wifi, ble = ble, tcpNodes = _state.value.activeNodes)
     }
 
     /**
-     * TASK-99 §3.8.6: a node announced where it listens now. The saved link
+     * A node announced where it listens now. The saved link
      * with that key moves there only after [probeNode] shows the key answers
      * at the new address, so a forged hint costs one probe, not the node.
      * Each key@address is tried once per process: announces repeat.
@@ -3212,7 +3212,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun disconnect(entry: String) {
         // ANDROID-TCP-CLIENT (additive): «отключить узел» = снять ТОЛЬКО этот
-        // TCP-узел (TASK-148: the other active nodes stay); wifi/ble (если
+        // TCP-узел (the other active nodes stay); wifi/ble (если
         // включены) продолжают работать в том же node_loop. Полную комбинацию
         // пере-применяет [applyTransportIntent] через bare-stop+restart сервиса
         // (владелец BleRadioManager/MulticastLock).

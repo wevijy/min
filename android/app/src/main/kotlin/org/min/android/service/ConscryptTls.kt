@@ -17,7 +17,7 @@ import uniffi.min_ffi.PlatformTlsEngine
 import uniffi.min_ffi.TlsEngineException
 
 /**
- * TASK-99, profile `t1`: the platform TLS stack (Conscrypt behind
+ * Profile `t1`: the platform TLS stack (Conscrypt behind
  * [SSLContext]) for the Rust core. The core owns the socket and drives each
  * [SSLEngine] as a byte machine; it checks the pin `k` itself after the
  * handshake, before any byte of the `n1` layer goes out, so no chain is

@@ -95,7 +95,7 @@ fun GroupChatScreen(
     // в open-группе. Rust enforce'ит повторно в любом случае.
     val role = remember(gid, state.groups, state.groupMemberRoles) { nodeVm.groupRole(gid) }
     val groupIsOpen = state.groupOpen[gid] ?: false
-    // TASK-3: the roles snapshot also says whether only the inviter has
+    // The roles snapshot also says whether only the inviter has
     // confirmed this group; ask for it when the chat opens.
     LaunchedEffect(gid) { nodeVm.loadGroupRoles(gid) }
     val canInvite = org.min.android.GroupPerms.canInvite(role, groupIsOpen)
@@ -240,7 +240,7 @@ fun GroupChatScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
-        // TASK-3: until a member other than the inviter confirms the group,
+        // Until a member other than the inviter confirms the group,
         // the newcomer cannot tell it from a copy only the inviter is in.
         // No timer: silence for days is normal in a mesh.
         if (state.groupOnlyInviterVouches[gid] == true) {

@@ -18,7 +18,7 @@ private class FakeHidePrefs : ContactPrefs {
     }
 }
 
-/** TASK-154: a channel hidden on this device stays hidden across a restart. */
+/** A channel hidden on this device stays hidden across a restart. */
 class ChannelHideStoreTest {
 
     private val a = "0a".repeat(24)

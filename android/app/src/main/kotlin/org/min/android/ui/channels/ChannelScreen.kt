@@ -47,7 +47,7 @@ object ChannelTags {
 }
 
 /**
- * TASK-164: one `min.channel` channel — its feed, pulled from the host, and
+ * One `min.channel` channel — its feed, pulled from the host, and
  * for a channel hosted here a composer.
  */
 @Composable
@@ -157,7 +157,7 @@ fun ChannelContent(
 }
 
 /**
- * TASK-164: name, description and kind of a new channel. The card stamp is
+ * Name, description and kind of a new channel. The card stamp is
  * worked out after the confirm, off the screen.
  */
 @Composable

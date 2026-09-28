@@ -239,7 +239,7 @@ fun nodeExpectIdOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.id else null
 
 /**
- * TASK-99: `w` of the same stored string — the wrapper the connection must
+ * `w` of the same stored string — the wrapper the connection must
  * go through. Validated on the Rust side, which skips a server with an
  * unusable wrapper rather than connecting to it in the clear.
  */
@@ -254,14 +254,14 @@ fun nodeWrapperOf(stored: String): String? =
 fun nodeIsVerified(stored: String): Boolean = nodeWrapperOf(stored) != null
 
 /**
- * TASK-99 §3.8.6: the node key — the `<pub>` of `w=n1.<pub>.…` or
+ * The node key — the `<pub>` of `w=n1.<pub>.…` or
  * `w=t1.<pub>.…`, as an endpoint hint names it. `null` without a wrapper.
  */
 fun nodeKeyOf(stored: String): String? =
     nodeWrapperOf(stored)?.split('.')?.getOrNull(1)?.lowercase()
 
 /**
- * TASK-99 §3.8.6: the stored link moved to [endpoint] (`host:port`, IPv6 in
+ * The stored link moved to [endpoint] (`host:port`, IPv6 in
  * brackets). Only `h` and `p` change; every other field stays as it was
  * written. `null` for a legacy `host:port`, an invalid endpoint, or no move.
  */
@@ -281,16 +281,16 @@ fun nodeMovedTo(stored: String, endpoint: String): String? {
     return "$base?$moved".takeIf { NodeUri.parse(it)?.endpoint() == endpoint }
 }
 
-/** TASK-99: `k` of the same stored string — the SPKI pin of a `t1` node. */
+/** `k` of the same stored string — the SPKI pin of a `t1` node. */
 fun nodePinOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.pin else null
 
-/** TASK-99: `s` of the same stored string — the SNI of a `t1` node. */
+/** `s` of the same stored string — the SNI of a `t1` node. */
 fun nodeSniOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.sni else null
 
 /**
- * TASK-148: `host` and `port` of an endpoint in the [NodeUri.endpoint] form;
+ * `host` and `port` of an endpoint in the [NodeUri.endpoint] form;
  * a bracketed IPv6 host comes back without brackets. `null` without a port.
  */
 fun endpointHostPort(endpoint: String): Pair<String, Int>? {
@@ -300,7 +300,7 @@ fun endpointHostPort(endpoint: String): Pair<String, Int>? {
 }
 
 /**
- * TASK-148: whether a peer the node reports (`tcp://<ip>:<port>`, already
+ * Whether a peer the node reports (`tcp://<ip>:<port>`, already
  * resolved on the Rust side) is the saved node at [port] whose host resolved
  * to [hostIps]. Compares addresses, not text: IPv6 prints differently on the
  * two sides. The peer host is always a literal, so this never goes to DNS.

@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * TASK-148: which saved node a live TCP peer is. The node reports a peer as
+ * Which saved node a live TCP peer is. The node reports a peer as
  * `tcp://<resolved ip>:<port>`, while the list holds what the person typed,
  * often a DNS name, so the row status compares addresses, not strings.
  */

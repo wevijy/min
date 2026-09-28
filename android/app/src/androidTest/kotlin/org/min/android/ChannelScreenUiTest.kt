@@ -16,7 +16,7 @@ import org.min.android.ui.channels.ChannelContent
 import org.min.android.ui.channels.ChannelTags
 import org.min.android.ui.channels.CreateChannelDialog
 
-/** TASK-164 slice C: the create dialog and the channel screen hand over what was typed. */
+/** The create dialog and the channel screen hand over what was typed. */
 @RunWith(AndroidJUnit4::class)
 class ChannelScreenUiTest {
 

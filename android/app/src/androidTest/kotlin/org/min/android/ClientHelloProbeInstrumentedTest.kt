@@ -14,7 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * TASK-99, TLS profile: the instrument that captures the ClientHello the
+ * TLS profile: the instrument that captures the ClientHello the
  * platform TLS stack (Conscrypt) sends, so the fingerprint a wrapped client
  * would carry is measured on the device and not assumed. Each capture is
  * logged under [TAG] as hex for offline JA4 analysis; the test itself only

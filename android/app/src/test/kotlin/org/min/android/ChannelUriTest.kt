@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** CHANNEL-S4 (TASK-159): `min://channel?a=<address>&c=<card hash>`. */
+/** CHANNEL-S4: `min://channel?a=<address>&c=<card hash>`. */
 class ChannelUriTest {
 
     private val a = addrHex()

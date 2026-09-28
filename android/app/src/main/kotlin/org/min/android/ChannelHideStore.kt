@@ -2,7 +2,7 @@
 package org.min.android
 
 /**
- * TASK-154: channels hidden on this device — the "intrusive channel" measure
+ * Channels hidden on this device — the "intrusive channel" measure
  * of the anti-spam MVP (design `CHANNEL-DISCOVERY`). Local only: the
  * channel owner learns nothing.
  *

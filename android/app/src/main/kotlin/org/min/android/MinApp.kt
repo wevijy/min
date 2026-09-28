@@ -164,7 +164,7 @@ class MinApp : Application() {
                         // META-1: the delivery node hash reaches the core here,
                         // before any `start_*`, instead of via `config.toml`.
                         it.setPropagationNodeHex(propagationNodeHex)
-                        // TASK-99: `t1` nodes connect through Conscrypt.
+                        // `t1` nodes connect through Conscrypt.
                         installPlatformTls(ConscryptTlsConnector())
                         _nodeApi = it
                     }
@@ -540,7 +540,7 @@ class MinApp : Application() {
         set(value) = putSealed(KEY_NODE_ADDRS, value.joinToString("\n"))
 
     /**
-     * TASK-148: saved nodes (entries of [nodeAddresses], as typed) the TCP
+     * Saved nodes (entries of [nodeAddresses], as typed) the TCP
      * client holds at once. [tcpOn] is true exactly when this is non-empty;
      * [MinService] writes both. Migration: with the key absent, an install
      * that ran one node seeds the list from [lastNodeAddress] — the list entry
@@ -576,7 +576,7 @@ class MinApp : Application() {
         const val KEY_BLE_ON = "ble_on" // FT-net4 bug-3 (default OFF)
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
         const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
-        const val KEY_ACTIVE_NODES = "active_nodes" // TASK-148 (newline list)
+        const val KEY_ACTIVE_NODES = "active_nodes" // several active nodes (newline list)
 
         /**
          * META-1: string prefs sealed at rest by [PrefSealer] — node

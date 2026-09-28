@@ -33,7 +33,7 @@ plugins {
 // protobuf with known advisories; those configurations extend nothing of ours,
 // so dependency constraints cannot reach them, and resolutionStrategy can.
 // A floor, not a pin: a newer version arriving with an AGP bump is kept rather
-// than dragged back down (TASK-178). Raise a floor when check-maven-cve flags it.
+// than dragged back down. Raise a floor when check-maven-cve flags it.
 val securityFloors = mapOf(
     "io.netty" to "4.1.138.Final",
     "com.google.protobuf" to "3.25.9",

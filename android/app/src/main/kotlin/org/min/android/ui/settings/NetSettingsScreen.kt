@@ -82,7 +82,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     // Единица 10: «передавать чужие сообщения» (relay). Default OFF.
     var relay by remember { mutableStateOf(app.relayForwarding) }
 
-    // TASK-148: several nodes can be active at once. An active node shows
+    // Several nodes can be active at once. An active node shows
     // «Подключён» only while its TCP link is up; the node reports the peer as
     // a resolved `tcp://ip:port`, so the saved host is resolved off the main
     // thread and matched by address.
@@ -611,7 +611,7 @@ private fun TransportRow(
 }
 
 /**
- * TASK-148: the active entries whose node is among the live TCP [peers].
+ * The active entries whose node is among the live TCP [peers].
  * Resolves each saved host (DNS), so it runs off the main thread; a host
  * that does not resolve is simply not linked.
  */

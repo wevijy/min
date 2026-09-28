@@ -49,8 +49,8 @@ import uniffi.min_ffi.RosterInfo
 
 /**
  * UI-1/UI-2 (GROUP roster track) — список owned+joined roster'ов
- * + скан invite-QR (accept). Старый owner-only канал снят (TASK-165): каналы
- * создаются на экране discovery (TASK-164). Тап по строке → [RosterViewScreen]
+ * + скан invite-QR (accept). Старый owner-only канал снят: каналы
+ * создаются на экране discovery. Тап по строке → [RosterViewScreen]
  * (UI-3, feed + composer); members/invite/delete доступны там через
  * 3-dot menu в header.
  *

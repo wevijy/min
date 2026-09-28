@@ -40,12 +40,12 @@ import org.min.android.ui.components.Toggle
 import org.min.android.visibleChannels
 
 /**
- * CHANNEL-S4 (TASK-159): channels this node found — heard in announces, read
+ * CHANNEL-S4: channels this node found — heard in announces, read
  * from a propagation node's catalog, or handed over by a link. A stranger's
  * channel stays hidden until the toggle ([visibleChannels]); a tap on a
  * channel with its card opens it, "Share" shows its link and QR.
  *
- * TASK-164: above them, the channels this node hosts and the button that
+ * Above them, the channels this node hosts and the button that
  * creates one.
  */
 @Composable

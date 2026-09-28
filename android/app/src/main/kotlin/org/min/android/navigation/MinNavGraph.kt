@@ -66,7 +66,7 @@ object Routes {
     const val GROUP_CHAT = "group_chat" // F11-S5: group_chat/{gid}/{name}
     const val NFC = "nfc" // ONBOARD-1-NFC: обмен визитками по касанию
     const val CHANNEL_DISCOVERY = "channel_discovery" // CHANNEL-S4: поиск каналов
-    const val CHANNEL = "channel" // TASK-164: channel/{channel hex}
+    const val CHANNEL = "channel" // channel/{channel hex}
 }
 
 /**

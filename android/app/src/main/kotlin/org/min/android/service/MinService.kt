@@ -266,7 +266,7 @@ class MinService : Service() {
             Timber.w("applyTransport wifi без device — пропуск Wi-Fi половины")
         }
         val effectiveWifi = wifi && device != null
-        // TASK-148: every active node at once; a node that is down does not
+        // Every active node at once; a node that is down does not
         // stop the start, its client keeps reconnecting in the background.
         if (tcpPeers.isNotEmpty() || effectiveWifi || ble) {
             val result =
@@ -519,7 +519,7 @@ class MinService : Service() {
             ACTION_SET_TRANSPORT -> {
                 // FT-net bug-2: независимые тогглы Wi-Fi/BLE. Любая комбинация
                 // → applyTransport (bare-stop + старт целевого режима).
-                // TASK-148: EXTRA_TCP_NODES — the saved entries (link or
+                // EXTRA_TCP_NODES — the saved entries (link or
                 // host:port) the TCP client holds at once; empty = TCP off.
                 // Each carries its own `id` (NET-RENDEZVOUS item 3), so the
                 // fail-closed check goes to the node the link named.
@@ -804,7 +804,7 @@ class MinService : Service() {
         const val EXTRA_WIFI = "wifi"
         const val EXTRA_BLE = "ble"
 
-        // TASK-148: String[] of saved node entries (`min://node?…` link or
+        // String[] of saved node entries (`min://node?…` link or
         // legacy host:port) the TCP client holds at once. Each link's `id=`
         // drives the fail-closed check of its own node (`start_combined`).
         const val EXTRA_TCP_NODES = "tcp_nodes"
@@ -900,7 +900,7 @@ internal class EventFanout<T>(private val backlogCapacity: Int) {
 }
 
 /**
- * TASK-148: saved node entries to the servers `start_combined` connects to.
+ * Saved node entries to the servers `start_combined` connects to.
  * An entry that no longer parses (corrupted prefs) is skipped, not fatal.
  */
 private fun tcpPeersOf(nodes: List<String>): List<TcpPeer> =

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
-/** CHANNEL-S4 (TASK-159): one found channel, as the discovery screen shows it. */
+/** CHANNEL-S4: one found channel, as the discovery screen shows it. */
 data class FoundChannel(
     val channelHex: String,
     val isPrivate: Boolean,
@@ -17,7 +17,7 @@ data class FoundChannel(
 /**
  * Channels to show. A stranger's channel stays hidden unless [showStrangers]:
  * a channel is not a stranger's when a person handed it over (a link) or its
- * card binds an owner who is a contact. A channel in [hidden] (TASK-154) is
+ * card binds an owner who is a contact. A channel in [hidden] is
  * left out whatever the toggle. Order is kept.
  */
 fun visibleChannels(

@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * CHANNEL-S4 (TASK-159), arm 3: a channel from a stranger stays hidden until
+ * CHANNEL-S4, arm 3: a channel from a stranger stays hidden until
  * the user asks for strangers. A channel is not a stranger's when a person
  * handed it over (a link) or its card binds an owner who is a contact.
  */

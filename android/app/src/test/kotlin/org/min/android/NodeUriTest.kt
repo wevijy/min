@@ -305,7 +305,7 @@ class NodeUriTest {
         assertNull(nodeExpectIdOf("min://node?h=203.0.113.7"))
     }
 
-    // ── TASK-99: w вместе с endpoint (nodeWrapperOf) ──────────────────────
+    // ── w вместе с endpoint (nodeWrapperOf) ───────────────────────────────
 
     @Test
     fun wrapper_extracted_alongside_endpoint() {

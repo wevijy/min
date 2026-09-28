@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
-/** TASK-164: a post of a `min.channel` channel as the screen shows it. */
+/** A post of a `min.channel` channel as the screen shows it. */
 data class ChannelPostView(
     val publisherHex: String,
     val seq: Long,
@@ -9,7 +9,7 @@ data class ChannelPostView(
     val body: String,
 )
 
-/** TASK-164: a channel this node hosts. */
+/** A channel this node hosts. */
 data class HostedChannel(
     val channelHex: String,
     val name: String,
@@ -20,7 +20,7 @@ data class HostedChannel(
 )
 
 /**
- * TASK-164: the feed of one channel, kept across pulls. A pull returns only
+ * The feed of one channel, kept across pulls. A pull returns only
  * what follows the cursor, so a pulled bundle is merged into what the screen
  * already holds; a post is one per publisher and seq.
  */
