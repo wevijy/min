@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CHANNEL-S8 (TASK-163) acceptance, registered in the task file before the
+//! CHANNEL-S8 acceptance, registered before the
 //! code. The owner (node 0) hosts a channel and archives a post on two
 //! propagation nodes P1 (1) and P2 (2); readers are leaves of one or both
 //! and pull from them, never from the owner.

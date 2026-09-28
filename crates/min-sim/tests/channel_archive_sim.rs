@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CHANNEL-S3 (TASK-158) acceptance, registered in the task file before the
+//! CHANNEL-S3 acceptance, registered before the
 //! run. A line A—P—B: A hosts a channel, P is a propagation node that
 //! archives it, B has no edge to A.
 //!
@@ -8,7 +8,7 @@
 //! - quota: at a quota of two posts' bytes a third upload pushes out the
 //!   first; the counterfactual arm without a quota keeps all three.
 //!
-//! CHANNEL-S4 (TASK-159): B asks P for its catalog and finds A's channel
+//! CHANNEL-S4: B asks P for its catalog and finds A's channel
 //! with a verified card, recorded in B's store; the counterfactual arm, with
 //! nothing archived, finds none and records nothing.
 //!

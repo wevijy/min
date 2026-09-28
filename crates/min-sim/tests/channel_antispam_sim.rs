@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CHANNEL-S7 (TASK-162) acceptance, registered in the task file before the
+//! CHANNEL-S7 acceptance, registered before the
 //! run. A line A—P—B: A hosts two channels, one whose card carries a stamp
 //! worth the reader's cost and one whose stamp is short of it; P archives a
 //! post of each.

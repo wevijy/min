@@ -41,7 +41,7 @@
 //! fixed by `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`. The fresh-ts row adds
 //! exactly one red, `role_change_retry_keeps_its_original_ts`.
 //!
-//! **Roles are commits now (TASK-139).** The two RoleChange scenes this file
+//! **Roles are commits now.** The two RoleChange scenes this file
 //! carried until then are gone with `min:role_change`: a role change is an
 //! MLS commit, and its lost fan-out is re-sent by the Commit consumer below.
 //! The table stays as it was measured.

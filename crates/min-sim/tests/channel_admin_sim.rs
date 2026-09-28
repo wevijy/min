@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CHANNEL-S6 (TASK-161) acceptance, registered in the task file before the
+//! CHANNEL-S6 acceptance, registered before the
 //! code. A hosts a channel on the hub of a star; B, C, D are leaves.
 //!
 //! - a removed admin: card v2 lists the admin, who publishes; A moves to v3

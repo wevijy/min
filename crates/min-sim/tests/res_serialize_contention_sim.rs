@@ -143,7 +143,7 @@ fn run_mode(serialize: bool) -> ModeResult {
 /// re-advertised ADV is one transfer, and which packet the medium drops moves
 /// with every packet added ahead of it.
 ///
-/// **Pulls 1 → 0 (TASK-149):** M3 of the chat upgrade proves node 0 to node
+/// **Pulls 1 → 0:** M3 of the chat upgrade proves node 0 to node
 /// 1, which now keeps that identity, so node 1 no longer pulls node 0's
 /// bundle on a Link of its own. The header's finding only gets stronger: on
 /// first contact there is no bundle reply left to collide with. The count of

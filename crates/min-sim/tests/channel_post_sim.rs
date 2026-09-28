@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CHANNEL-S2 (TASK-157) acceptance, registered in the task file before the
+//! CHANNEL-S2 acceptance, registered before the
 //! run. A hosts a channel on the hub of a star; B, C, D are leaves.
 //!
 //! - one envelope: B, C and D pull the same post and hold identical bytes;

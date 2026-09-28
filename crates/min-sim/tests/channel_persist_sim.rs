@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-164 slice A acceptance, registered in the task file before the code.
+//! Acceptance for channels that survive a restart, registered before the code.
 //! A hosts a private channel and B joins it; A publishes post 1. Both nodes
 //! stop and start again on the same databases, and nobody sends
 //! `HostChannel` or `JoinChannel` again. A publishes post 2, and B pulls and
@@ -9,7 +9,7 @@
 //! Counterfactual (run by hand, recorded in the task file): without the
 //! restore at node start, post 2 is refused as of a channel not hosted.
 //!
-//! S8 reader sketches (TASK-164): A hosts a public channel, B pulls and A
+//! S8 reader sketches: A hosts a public channel, B pulls and A
 //! counts 1. A restarts on the same database, C pulls and A counts 2.
 //! Counterfactual: without restoring the sketches, A counts 1.
 

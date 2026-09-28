@@ -499,7 +499,7 @@ const MESH_ENVELOPES: u64 = 2;
 /// `k-1` per envelope. The `(k-1)(k-2)` pushes that used to land as
 /// duplicates are now offered and declined — `offer_ids - offer_wanted`.
 ///
-/// This is the arm task-109 did not have. There the F4 counterfactual
+/// This is the arm the first peer-sync campaign did not have. There the F4 counterfactual
 /// (`PeerOrigins::is_from` always `false`) left every simulator scene green,
 /// because in `prop_peer_sync.toml` node B never had a page after its cursor
 /// at all. Here every node has one; F4 is now read in the offers, where a node

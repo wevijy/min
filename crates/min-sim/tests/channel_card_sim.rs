@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CHANNEL-S1 (TASK-156) acceptance: B hears the announce of a channel A hosts
+//! CHANNEL-S1 acceptance: B hears the announce of a channel A hosts
 //! and fetches its card over a Link to `min.channel`. The counterfactual arm
 //! asks for a card A does not serve; the hash check must refuse what arrives.
 //!
-//! CHANNEL-S4 (TASK-159): B records what it found in its store — the heard
+//! CHANNEL-S4: B records what it found in its store — the heard
 //! pointer without a card, then the fetched card with its owner's LXMF
 //! address; a card without an owner leaves the address empty.
 

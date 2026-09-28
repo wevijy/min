@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CHANNEL-S5 (TASK-160) acceptance, registered in the task file before the
+//! CHANNEL-S5 acceptance, registered before the
 //! code. A hosts a private channel on the hub of a star; B, C, D are leaves.
 //!
 //! - a forwarded invite: B joins with its invite (the witness), C presenting
