@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Root build script — версии плагинов пинятся здесь, применяются в модулях.
 // Отклонения от blueprint-таблицы (задокументированы внутри, как и NDK r29):
-//   AGP 8.13.2            — latest 8.x; 8.7.2 pulled a CVE-laden test platform (netty 4.1.93).
+//   AGP 8.13.2            — latest 8.x (its test platform still locks CVE-flagged netty; see TASK-178).
 //   Kotlin 2.0.21         — требуется для org.jetbrains.kotlin.plugin.compose.
 plugins {
     id("com.android.application") version "8.13.2" apply false
