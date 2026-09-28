@@ -668,8 +668,11 @@ mod tests {
         let mut buf = first.clone();
         assert!(s.opener.decode(&mut buf).unwrap().is_some());
         // The same record again: the counter moved, so it no longer opens
-        // (or its masked length is out of range).
+        // (or its masked length is out of range). The length unmasks to a
+        // random value; padding the buffer to the largest record keeps an
+        // in-range length from reading as "not all of it has arrived yet".
         let mut replay = first;
+        replay.resize(RECORD_HEADER_LEN + MAX_RECORD_BODY, 0);
         assert!(s.opener.decode(&mut replay).is_err());
     }
 
