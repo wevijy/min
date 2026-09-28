@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Private channel membership (`plans/channel-discovery.md` §5, slice S5,
+//! Private channel membership (design `CHANNEL-DISCOVERY`, slice S5,
 //! TASK-160): a named invite, the join that redeems it, the grant of the
 //! channel's content keys, and their rotation.
 //!

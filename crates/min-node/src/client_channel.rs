@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `LINK-PQ-ALL-LEGS` (`plans/link-pq-upgrade.md` §8, decision of
-//! 2026-09-19 in §14.2): what a client leg does once its Link is
+//! `LINK-PQ-ALL-LEGS` (design `LINK-PQ-UPGRADE`, decided 2026-09-19): what
+//! a client leg does once its Link is
 //! post-quantum, and the fact that it does nothing before that.
 //!
 //! The peer legs have [`crate::peer_channel`]: an address in, a session out,

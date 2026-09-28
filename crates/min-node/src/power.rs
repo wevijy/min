@@ -22,9 +22,9 @@
 //! from `BatteryManager` + `ConnectivityManager`) and ages out after
 //! `stale_after`: no reading yet, or the last one older than that, both read
 //! as "unknown" and refuse relay. The alternative (fail-open on unknown) was
-//! rejected — it is exactly the "safe fallback that zeroes out the
-//! mechanism" class recorded in `feedback_measure_the_safe_fallback`: a
-//! silent app in the background would relay unconditionally forever.
+//! rejected — it is exactly a "safe fallback that zeroes out the
+//! mechanism": a silent app in the background would relay unconditionally
+//! forever.
 //!
 //! # `Platform::NoBattery` is not "unknown" — it is "not applicable"
 //!

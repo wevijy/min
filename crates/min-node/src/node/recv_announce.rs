@@ -335,8 +335,8 @@ pub(super) async fn on_announce<T: Transport>(
         }
         // `PROP-ACK-MVP`: разбор ДО эмита `AnnounceReceived` ниже — тот
         // забирает `outcome.app_data` по значению, так что после него
-        // ссылку на app_data уже не взять (design: `plans/prop-ack-mvp.md`
-        // §1 говорит "после" по тексту, но `AnnounceOutcome::app_data`
+        // ссылку на app_data уже не взять (design `PROP-ACK-MVP`
+        // говорит "после" по тексту, но `AnnounceOutcome::app_data`
         // не `Copy` — здесь порядок обратный по необходимости, decode
         // работает по общей ссылке на тот же `outcome.app_data`, второго
         // разбора announce не требуется).

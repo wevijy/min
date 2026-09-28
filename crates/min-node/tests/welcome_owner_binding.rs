@@ -52,7 +52,7 @@ const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 /// 2108 B anchor left the wire. The estimate made before the code also said
 /// 2379 B, but from a 4407 B base and 80 B of growth: two 12 B errors cancel.
 ///
-/// C2 (`plans/group-role-certs-v2.md` §7.1) added 26 B: the GroupContext now
+/// C2 (`GROUP-ROLE-CERTS-V2`) added 26 B: the GroupContext now
 /// carries the required capabilities and an empty role registry, and every
 /// leaf advertises a third extension type. Measured on this scene — Welcome
 /// 1192 → 1214 B (+22 = 16 B fixed plus 2 B per leaf, n = 3) and Commit

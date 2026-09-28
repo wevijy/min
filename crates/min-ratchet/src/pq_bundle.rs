@@ -147,10 +147,10 @@ fn hex_short(bytes: &[u8]) -> String {
 //                              ‖ spk_mlkem_ek (1568) ‖ signature (64) ‖ mldsa_signature (3309)
 // ```
 //
-// PREKEY-ROTATION S2 (`plans/prekey-rotation.md` §4): part B carries the
+// PREKEY-ROTATION S2: part B carries the
 // CURRENT signed prekey of a rotating store (`crate::prekey_rotation`), both
 // halves, plus the moment it retires. `ver=2` (one static, seed-derived ML-KEM
-// key) is refused — hard cutover, no grandfathering (plan §3 D1).
+// key) is refused — hard cutover, no grandfathering.
 //
 // `name_hash` есть в ОБЕИХ частях, и это осознанные 10 байт: он входит в
 // подписанный материал, а хранить его нам негде (в `known_destinations` лежат

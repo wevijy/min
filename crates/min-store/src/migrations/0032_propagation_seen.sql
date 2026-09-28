@@ -1,4 +1,4 @@
--- PROP-SEEN-TABLE (plans/prop-peer-sync.md, step 3): the propagation node
+-- PROP-SEEN-TABLE (design PROP-PEER-SYNC): the propagation node
 -- remembers envelopes that left its queue by the end of their life, so the
 -- same bytes coming back (a peer's echo, a replayed upload) are answered
 -- `Duplicate` instead of being stored and delivered a second time.

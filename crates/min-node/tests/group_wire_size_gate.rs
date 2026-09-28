@@ -391,9 +391,9 @@ fn short_group_text_is_422_bytes_on_the_wire() {
 /// 1803 / 1143 Б (2026-08-06), до owner binding'а; теперь число пиннится, а
 /// не пересказывается.
 ///
-/// C2 (`plans/group-role-certs-v2.md` §7.1) положил в GroupContext
+/// C2 (`GROUP-ROLE-CERTS-V2`) положил в GroupContext
 /// `RequiredCapabilities` и пустой реестр, а в capabilities листа — третий
-/// тип. Замер 2026-09-21: **1915 / 1155 Б**, ровно то, что таблица §7.1 даёт
+/// тип. Замер 2026-09-21: **1915 / 1155 Б**, ровно то, что таблица дизайна даёт
 /// для v2 при n = 6 (1915 и 1155). Прирост против базы — +28 Б Welcome
 /// (16 Б постоянно плюс 2 Б на лист) и +4 Б Commit; тот же прирост на n = 3
 /// меряет пин `OWNER_BURST_WIRE_B` в `welcome_owner_binding.rs` (+26 Б на
@@ -476,7 +476,7 @@ fn welcome_and_commit_headroom_is_measured() {
     );
 }
 
-/// R6 (`plans/group-role-certs-v2.md` §11): a role lives in the GroupContext
+/// R6 (`GROUP-ROLE-CERTS-V2`): a role lives in the GroupContext
 /// registry, so a full registry rides every registry commit and every
 /// Welcome. Measured at the registry cap `MAX_ROLE_REGISTRY_ENTRIES` = 16
 /// (two co-owners, fourteen admins) in a group of the root plus 17 members:

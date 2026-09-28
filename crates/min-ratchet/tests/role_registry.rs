@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `GROUP-DELEGATED-CERT-DANGLES-AFTER-CO-OWNER-KICK`, commit C1: arms K1–K3
-//! of `plans/group-role-certs-v2.md` §11, plus K4 for the heir.
+//! of `GROUP-ROLE-CERTS-V2`, plus K4 for the heir.
 //!
 //! - **K1** — the codec: a corpus of registries round-trips byte for byte,
 //!   the layout is pinned by a golden and by field offsets, and every syntax

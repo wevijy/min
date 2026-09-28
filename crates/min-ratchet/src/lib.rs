@@ -891,8 +891,8 @@ impl Session {
     /// the caller's own key material untouched for the join that a "yes"
     /// will start. Staging on the node's own identity instead would consume
     /// exactly the key that join needs, and the question would become a
-    /// button that cannot work (measured; see `plans/group-role-certs-v2.md`
-    /// §5.5 and arm D2).
+    /// button that cannot work (measured by arm D2 of
+    /// `min-node/tests/group_unpinned_invite_consent.rs`).
     ///
     /// The cost is one `serialize_state`/`restore_state` pair per Welcome
     /// that has no pin — that is, per Welcome that leads to a question.

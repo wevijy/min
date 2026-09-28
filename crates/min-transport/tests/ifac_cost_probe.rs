@@ -5,8 +5,8 @@
 //! через `apply_inbound`) на кадрах у ГРАНИЦЫ текущего `IFAC_MAX_FRAME_LEN`
 //! (`ifac.rs:71`, 255*32=8160 Б), а не только 19/500 Б, как раньше — старый
 //! замер был слеп по обе стороны от порога `IFAC-OVERSIZE-FRAME-PANICS-HKDF`
-//! (CONTINUITY.md:2917-2926; сам прежний прибор в дереве не найден — числа
-//! 25.8/29.3 мкс были записаны без committed-инструмента).
+//! (the earlier instrument is not in the tree — its 25.8/29.3 µs were
+//! recorded without a committed probe).
 //!
 //! Оставлен в дереве (не одноразовый скрипт) — тем же приёмом, что
 //! `min-sim/examples/ifac_amplification.rs`: числа, на которые опирается

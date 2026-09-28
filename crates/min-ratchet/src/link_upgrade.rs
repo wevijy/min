@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `LINK-PQ-UPGRADE`: the post-quantum upgrade of an established Link
-//! (`plans/link-pq-upgrade.md`, revision 6; commit 1 of the four in §9).
+//! (commit 1 of four).
 //!
 //! Sans-io: the codec with parsing by version, the channel binding `TB`,
 //! [`link_upgrade_context`], the key schedule, the checks of design §3.5 and
@@ -1728,8 +1728,8 @@ pub fn check_assembled_len(assembled: usize, expected: usize) -> Result<(), AdvR
     Ok(())
 }
 
-// U1–U14, U16–U18 and the sans-io arms of U19 (`plans/link-pq-upgrade.md`
-// §12). U15 scans the workspace: `tests/link_upgrade_signature_domains.rs`.
+// U1–U14, U16–U18 and the sans-io arms of U19 (the design's test plan).
+// U15 scans the workspace: `tests/link_upgrade_signature_domains.rs`.
 // U19 on real advertisements: `min-node/tests/link_upgrade_adv_gate.rs`.
 #[cfg(test)]
 mod tests {

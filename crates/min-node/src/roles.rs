@@ -5,7 +5,7 @@
 //! Роль — функция `F` состояния группы: её даёт реестр ролей в расширении
 //! GroupContext `0xFF50` (`min_ratchet::role_registry`), а меняет только
 //! GCE-commit, который члены проверяют (`V`) до слияния (TASK-139,
-//! `plans/group-role-certs-v2.md`). Владелец — ключ owner-binding; кого нет
+//! `GROUP-ROLE-CERTS-V2`). Владелец — ключ owner-binding; кого нет
 //! ни там, ни в реестре, `F` читает как `Member`.
 //!
 //! Контекст:

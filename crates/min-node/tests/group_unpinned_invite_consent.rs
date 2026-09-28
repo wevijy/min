@@ -2,7 +2,7 @@
 //! `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation nobody pinned asks
 //! before it joins, and asking may not be turned into a denial of service.
 //!
-//! Arms, by the design's ids (`plans/group-role-certs-v2.md` §11):
+//! Arms, by the ids of design `GROUP-ROLE-CERTS-V2`:
 //! - **D1** — a group fabricated in Alice's name reaches an unpinned Dave: no
 //!   join, one question, and the group appears only after he says yes.
 //!   Counterfactual: the path as it was, `handle_welcome` straight away.
@@ -188,7 +188,7 @@ fn d1_counterfactual_without_the_gate_the_same_bytes_join_silently() {
 /// Instruments, both numbers: the verdict of the join on "yes", and the length
 /// of the singleton's `serialize_state()` before and after the question was
 /// staged. `pending_keypackage_count()` is deliberately *not* used — it reads
-/// the ledger of what was issued, not the provider's storage, and says nothing
+/// the record of what was issued, not the provider's storage, and says nothing
 /// about the fate of the private init key.
 #[test]
 fn staging_the_question_on_a_copy_leaves_the_yes_able_to_join() {

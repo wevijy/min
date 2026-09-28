@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-PQ-CHANNEL`: the node half of the boundary to a peer
-//! (`plans/prop-peer-sync.md` §6.0 F6). The rules and the state are
+//! (design `PROP-PEER-SYNC`). The rules and the state are
 //! [`crate::peer_channel`]; this module is what needs a transport and the
 //! rest of the loop's state:
 //!

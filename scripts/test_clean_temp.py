@@ -14,7 +14,7 @@ gate's tmpfs guard exists to prevent.
 
 Counts are asserted, not just the exit code: a sweeper that found nothing to
 examine also reports zero removals, and the two are indistinguishable without
-the number examined (global CLAUDE.md, barrier 3).
+the number examined.
 """
 
 import importlib.util

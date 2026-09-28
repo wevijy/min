@@ -483,8 +483,8 @@ pub fn boot_own_prekeys(store: &min_store::Store, now_secs: u64) -> OfflinePreke
 /// the device stays locked, resuming on the next unlock (boot or tick). This
 /// is the considered choice, not a gap — an enforced expiry would trade a
 /// benign FS pause for actual delivery failures, the same regression already
-/// rejected once for `ONBOARD-1-NFC` (CONTINUITY.md, PREKEY-ROTATION entry:
-/// "a cutoff today would reject cards with a live key — a pure regression").
+/// rejected once for `ONBOARD-1-NFC` (`PREKEY-ROTATION`: "a cutoff today
+/// would reject cards with a live key — a pure regression").
 pub fn rotate_own_prekeys(
     own: &mut OfflinePrekeyStore,
     store: &min_store::Store,
@@ -1735,7 +1735,7 @@ mod tests {
 
     /// Граница: `now == dead_since` эпоха ещё жива (страж не должен отвергать
     /// живой ключ — регрессия, которую уже один раз откатили для
-    /// `ONBOARD-1-NFC`, см. `PREKEY-ROTATION` в CONTINUITY.md).
+    /// `ONBOARD-1-NFC`, см. `PREKEY-ROTATION`).
     #[test]
     fn intro_card_with_prekey_still_in_grace_is_accepted() {
         let store = min_store::Store::open_in_memory().unwrap();

@@ -3,7 +3,7 @@ package org.min.android
 
 /**
  * TASK-154: channels hidden on this device — the "intrusive channel" measure
- * of the anti-spam MVP (`plans/channel-discovery.md` §7). Local only: the
+ * of the anti-spam MVP (design `CHANNEL-DISCOVERY`). Local only: the
  * channel owner learns nothing.
  *
  * One csv value under [KEY], as in [ChatPinStore]: [SealingContactPrefs]

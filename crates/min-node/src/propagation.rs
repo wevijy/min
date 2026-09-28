@@ -687,8 +687,8 @@ impl PropagationThrottle {
 pub const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// `PROP-SEEN-TABLE`: how long the node remembers an envelope that left its
-/// queue (delivered or expired). 60 days, `2 × PROP_TTL_MS` — decision
-/// 2026-09-19 (F5 of `plans/prop-peer-sync.md`).
+/// queue (delivered or expired). 60 days, `2 × PROP_TTL_MS` — decided
+/// 2026-09-19 (design `PROP-PEER-SYNC`).
 ///
 /// Why not shorter than twice the queue TTL: a queue row's age counts from
 /// LOCAL receipt and restarts on every hop (the envelope carries no creation
@@ -697,11 +697,11 @@ pub const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const SEEN_TTL_MS: i64 = 2 * PROP_TTL_MS;
 const _: () = assert!(
     SEEN_TTL_MS >= 2 * PROP_TTL_MS,
-    "the seen table must outlive two queue lifetimes (plans/prop-peer-sync.md R6)"
+    "the seen table must outlive two queue lifetimes"
 );
 
 /// `transient_id` конверта — первые 16 байт `SHA-256` его байт
-/// (`plans/prop-peer-sync.md` §1).
+/// (design `PROP-PEER-SYNC`).
 ///
 /// Функция ОДНИХ БАЙТ, и на этом стоит весь слой 3: на каждой ноде цепочки
 /// один и тот же конверт получает один и тот же id без всякого согласования,

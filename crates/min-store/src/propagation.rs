@@ -386,7 +386,7 @@ impl Store {
     }
 
     /// `PROP-PEER-SYNC-DRIVER`: the whole envelope by its `transient_id`, for
-    /// the push to a peer (decision F9 of `plans/prop-peer-sync.md`).
+    /// the push to a peer (design `PROP-PEER-SYNC`).
     ///
     /// No recipient argument, unlike [`Self::propagation_get_for_dest`], and
     /// that is deliberate rather than an oversight: there the id is named by a

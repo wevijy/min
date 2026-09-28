@@ -18,7 +18,7 @@
 //! 2. **Положительный контроль после подделки.** Следом за подделкой приходит
 //!    НАСТОЯЩИЙ LP, подписанный долгосрочным ключом пира, и узел обязан
 //!    начать на этом Link'е PQ-апгрейд (`link_pq_upgrade_started`; since
-//!    §16.5 D5 of `plans/link-pq-upgrade.md` `LinkEstablished` waits for
+//!    `LINK-PQ-DELIVERY-LEGS` `LinkEstablished` waits for
 //!    `Upgraded`, which this scripted peer never answers). Это и есть
 //!    доказательство, что запись пережила подделку: до фикса настоящий LP
 //!    попадал в ветку «LP без pending-match» и не делал ничего.

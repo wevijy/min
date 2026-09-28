@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `LINK-PQ-ALL-LEGS`: the node half of the client legs' boundary
-//! (`plans/link-pq-upgrade.md` §8, §14.2). The rules and the held actions are
+//! (design `LINK-PQ-UPGRADE`). The rules and the held actions are
 //! [`crate::client_channel`]; this module is what needs a transport, a clock
 //! and the rest of the loop's state:
 //!

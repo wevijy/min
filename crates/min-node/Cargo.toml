@@ -21,9 +21,9 @@ min-path = { path = "../min-path" }
 min-store = { path = "../min-store" }
 min-transport = { path = "../min-transport" }
 min-ratchet = { path = "../min-ratchet" }
-# PKT-F13-channel-unwired: подключено решением автора 2026-09-14. Приёмный
-# арм для CHANNEL_CONTEXT (handlers.rs) не пишем, пока не выбран прикладной
-# потребитель (группы vs передача файлов) — см. CONTINUITY.md.
+# PKT-F13-channel-unwired: wired in 2026-09-14. The receive arm for
+# CHANNEL_CONTEXT (handlers.rs) waits until an application consumer is chosen
+# (groups vs file transfer).
 min-channel = { path = "../min-channel" }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

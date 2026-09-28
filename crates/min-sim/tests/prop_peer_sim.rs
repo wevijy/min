@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `PROP-PEER-SYNC-INSTRUMENT`: structural gates of the layer-3 scenes
-//! (`plans/prop-peer-sync.md` §3.3, §3.4, §6.0).
+//! (design `PROP-PEER-SYNC`).
 //!
 //! The scenes measure one thing: whether an envelope crosses from node A to
 //! node B by the peer hop. That reading is only honest while two properties
@@ -316,7 +316,7 @@ fn the_peer_hop_carries_the_envelope_to_the_other_nodes_client() {
     );
 }
 
-/// `plans/prop-peer-sync.md` §3.4, read through the offer it was written for
+/// The anti-echo scene, read through the offer it was written for
 /// (`PROP-OFFER-WIRE`): the echo C→B, which appears when the edge comes up at
 /// 200 s, must be **answered** by B and must not come back into its queue.
 ///
@@ -489,7 +489,7 @@ const MESH_K: u64 = 3;
 /// so two carry the claim as well as sixteen.
 const MESH_ENVELOPES: u64 = 2;
 
-/// `plans/prop-peer-sync.md` §3.5 and **decision F4(б)**, read behaviourally.
+/// The push-cost measurement of `PROP-PEER-SYNC`, read behaviourally.
 ///
 /// Without an offer phase a node pushed every row after a peer's cursor to
 /// that peer, whatever the peer already held: `k-1` bodies out of the node the

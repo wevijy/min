@@ -948,7 +948,7 @@ pub enum NodeCommand {
     },
     /// `PROP-PEER-PQ-CHANNEL`: hand `body` to the peer at `dest_hash` over a
     /// post-quantum session, establishing one if there is none
-    /// (`plans/prop-peer-sync.md` §6.0 F6). Fail-closed: the bytes leave this
+    /// (design `PROP-PEER-SYNC`). Fail-closed: the bytes leave this
     /// node only over an upgraded Link, and a failed upgrade drops them.
     ///
     /// The body is opaque here — what the Link carries is the caller's. The

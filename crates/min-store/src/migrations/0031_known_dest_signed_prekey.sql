@@ -10,7 +10,7 @@
 ALTER TABLE known_destinations ADD COLUMN prekey_x25519 BLOB;
 ALTER TABLE known_destinations ADD COLUMN prekey_valid_until INTEGER;
 
--- Hard cutover (plans/prekey-rotation.md D1): keys learnt from part B ver=2
+-- Hard cutover (PREKEY-ROTATION): keys learnt from part B ver=2
 -- are static epoch-0 keys that the new wire no longer carries. They are
 -- dropped rather than paired with the identity X25519, so every sender learns
 -- the current key from a fresh ver=3 part B. The row itself (path, identity)

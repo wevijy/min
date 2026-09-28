@@ -343,7 +343,7 @@ pub(crate) async fn recv_loop(
         // Не токен ещё не проверен (это и оплачивает дорогой путь ниже), а
         // ПРАВО войти в дорогой путь вообще — источник уже прошёл link-locality
         // и таблицу пиров, но ей можно вложить чужой сегмент так же дёшево,
-        // как свой (`IFAC-AMPLIFIER`, CONTINUITY.md).
+        // как свой (`IFAC-AMPLIFIER`).
         if ifac_configured && !ifac_budget.try_consume(Instant::now()) {
             if let Some(diag) = drops.diagnose(DataDrop::IfacBudgetExhausted, ifac_configured) {
                 warn!(%sender, scope_id, len = n, "{diag}");

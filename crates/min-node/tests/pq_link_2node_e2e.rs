@@ -7,7 +7,7 @@
 //! PreauthGuard reassembly. The responder side of that handshake is disabled
 //! in the node — it did PQ work for any source before authentication (up to 8
 //! answers a second, ×2.99 amplification) — and Links get PQ from the in-Link
-//! upgrade instead (`plans/link-pq-upgrade.md`).
+//! upgrade instead (`LINK-PQ-UPGRADE`).
 //!
 //! The arm counts that the LR reached the disabled responder
 //! (`pq_link_responder_disabled = 1`), so "no LinkEstablished" is read after

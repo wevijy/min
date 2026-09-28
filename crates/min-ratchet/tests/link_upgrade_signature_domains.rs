@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! U15 of `LINK-PQ-UPGRADE` (`plans/link-pq-upgrade.md` §3.3, §12): the
+//! U15 of `LINK-PQ-UPGRADE`: the
 //! signature domains of the long-term identity key, pinned.
 //!
 //! Every production call that signs with the identity key is listed in
@@ -830,7 +830,7 @@ fn u15_every_identity_signer_is_a_pinned_format() {
     assert!(
         diff.is_empty(),
         "a signing call is not pinned, or a pinned one is gone. Name its format \
-         in SITES and check it against plans/link-pq-upgrade.md §3.3:\n  {}",
+         in SITES and check that no other format shares its prefix:\n  {}",
         diff.join("\n  ")
     );
 }

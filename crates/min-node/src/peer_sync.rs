@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-PEER-SYNC-DRIVER` (`plans/prop-peer-sync.md` steps 7–10): side A of
+//! `PROP-PEER-SYNC-DRIVER` (design `PROP-PEER-SYNC`): side A of
 //! the sync between propagation nodes — the rules, without a transport.
 //!
-//! **There is no offer phase.** Decision F9(a) of §6.0: A pushes a body to its
+//! **There is no offer phase.** A pushes a body to its
 //! peer over the same upload arm a client uses, and the duplicate is caught by
 //! the peer's own queue and seen table. Nothing new goes on the wire, and
-//! `/offer` waits for the measurement of §3.5.
+//! `/offer` waits for the measurement of the push's cost.
 //!
 //! What a round is: a page of this node's queue, taken after the peer's cursor
 //! ([`min_store::Store::propagation_page_after`]), pushed **one body at a

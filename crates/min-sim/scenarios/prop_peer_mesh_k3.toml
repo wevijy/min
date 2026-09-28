@@ -1,4 +1,4 @@
-# `PROP-PEER-SYNC-ACCEPT`, замер §3.5 плана `plans/prop-peer-sync.md` — цена
+# `PROP-PEER-SYNC-ACCEPT`, замер `PROP-PEER-SYNC` — цена
 # пуша без фазы оффера, k = 3 нод-хранилищ. Этот замер, и только он, решает
 # `PROP-OFFER-WIRE`: строить `/offer` или оставить пуш (решение F9(a)).
 #

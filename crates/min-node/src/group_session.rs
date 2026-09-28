@@ -99,8 +99,8 @@ pub const UNPINNED_INVITE_PROMPTS_PER_SENDER: usize = 1;
 /// at [`min_lxmf::MAX_WELCOME_BYTES`]). The order of magnitude is borrowed
 /// from the neighbours already visible in this code — `BUFFER_PER_GROUP_MAX`
 /// and `MAX_ROLE_REGISTRY_ENTRIES` — which is an analogy and not a
-/// derivation: any value well under 64 would serve as well. The user decides
-/// whether this one stays (`plans/group-role-certs-v2.md` §13.4, fork 4), so
+/// derivation: any value well under 64 would serve as well. Whether
+/// it stays is still open (design `GROUP-ROLE-CERTS-V2`), so
 /// it lives here alone and no call site repeats it.
 pub const UNPINNED_INVITE_PROMPTS_MAX: usize = 16;
 
@@ -118,8 +118,8 @@ pub const UNPINNED_INVITE_PROMPTS_MAX: usize = 16;
 ///
 /// The value itself does not change the capture — these rows are taken for
 /// free whatever it is — it only sets how much room the unknown path has in
-/// quiet times. A chosen value; the user decides whether it stays
-/// (`plans/group-role-certs-v2.md` §13.4, fork 4).
+/// quiet times. A chosen value; whether it stays is still open
+/// (design `GROUP-ROLE-CERTS-V2`).
 pub const UNPINNED_INVITE_PROMPTS_FROM_STRANGERS_MAX: usize = 4;
 
 /// `ROLE-LWW-TS-ATTACKER-CHOSEN`: потолок опережения часов, в пределах
@@ -864,8 +864,8 @@ fn persist_entry(
     Ok(())
 }
 
-/// TASK-125: why the gate refused. The variants are the rows of the table in
-/// `plans/group-role-certs-v2.md` §6.5.
+/// TASK-125: why the gate refused. The variants are the rows of the refusal
+/// table of design `GROUP-ROLE-CERTS-V2`.
 ///
 /// TASK-139: every row is final. The role is a function of the state the
 /// commit applies to (§6.4), so no knowledge the node can receive later turns
@@ -1917,7 +1917,7 @@ pub enum InviteAnswer {
 /// The three prompt-queue limits as the registry reads them.
 ///
 /// A field rather than three direct constant reads for one reason: arms D3
-/// and W2 (`plans/group-role-certs-v2.md` §11) are counterfactuals that have
+/// and W2 (`tests/group_unpinned_invite_consent.rs`) are counterfactuals that have
 /// to switch a limit off and be seen to go red. Production never writes it —
 /// [`GroupRegistry::set_invite_prompt_limits_for_test`] is test-only and
 /// `test_only_api_stays_test_only` holds that.
@@ -7551,7 +7551,7 @@ mod tests {
         );
     }
 
-    /// TASK-125: the rows of `plans/group-role-certs-v2.md` §6.5, read back
+    /// TASK-125: the rows of the refusal table (`GROUP-ROLE-CERTS-V2`), read back
     /// off the code. Each refusal names itself. TASK-139: every row is final,
     /// so none of them is a reason to queue the commit.
     #[test]

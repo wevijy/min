@@ -597,7 +597,7 @@ pub struct Metrics {
     pub relay_duplicate_path_request: AtomicU64,
     /// См. [`Self::relay_duplicate_announce`].
     pub relay_duplicate_link_request: AtomicU64,
-    /// `LINK-PQ-UPGRADE` (`plans/link-pq-upgrade.md` §9): one reason per
+    /// `LINK-PQ-UPGRADE`: one reason per
     /// counter, each named after its reason. The mapping from outcomes lives
     /// in one place, `crate::link_pq::LinkPqCounter`.
     pub link_pq_upgrade_started: AtomicU64,

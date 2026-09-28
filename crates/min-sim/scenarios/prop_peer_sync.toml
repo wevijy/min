@@ -1,5 +1,5 @@
 # `PROP-PEER-SYNC-ABSENT`, слой 3 — сцена приёмки синка между нодами-
-# хранилищами (`plans/prop-peer-sync.md` §3.3, прибор — `PROP-PEER-SYNC-
+# хранилищами (`PROP-PEER-SYNC`, прибор — `PROP-PEER-SYNC-
 # INSTRUMENT`).
 #
 # Сцена: S(0) — A(1) — B(2) — R(3), линия. A и B — propagation-ноды и пиры

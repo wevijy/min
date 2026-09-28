@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-PEER-SYNC-DRIVER` (`plans/prop-peer-sync.md` steps 7–10): two
+//! `PROP-PEER-SYNC-DRIVER` (design `PROP-PEER-SYNC`): two
 //! propagation nodes, peers of each other, over loopback TCP.
 //!
 //! What the sim scenes cannot say, and this arm can: what is left **in the

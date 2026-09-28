@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-SEEN-TABLE` (plan `plans/prop-peer-sync.md`, step 3): an envelope that
+//! `PROP-SEEN-TABLE` (design `PROP-PEER-SYNC`): an envelope that
 //! has left the queue by the end of its life is still recognised on re-upload.
 //!
 //! Before the seen table the only dedup was the live queue

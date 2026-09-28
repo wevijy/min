@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Channel post, pull cursor and post bundle (`plans/channel-discovery.md`
-//! §2.3–2.4, slice S2, TASK-157).
+//! Channel post, pull cursor and post bundle (design
+//! `CHANNEL-DISCOVERY`, slice S2, TASK-157).
 //!
 //! A post is encrypted **once** under the channel content key `K_ch` and
 //! signed by its publisher; every reader gets the same bytes. Readers pull
@@ -48,7 +48,7 @@ const BUNDLE_MAGIC: &[u8; 4] = b"MCB1";
 const LABEL_LEN: usize = 32;
 const SIGNED_LEN: usize = LABEL_LEN + 32;
 /// Domain of the publisher's signature over a post (format 18 of the
-/// identity key, `plans/link-pq-upgrade.md` §3.3).
+/// identity key, pinned by `link_upgrade_signature_domains`).
 pub const LABEL_POST: &[u8; LABEL_LEN] = b"min-channel-post-v1/publish-sign";
 
 const HYBRID_SIG_LEN: usize = ED25519_SIG_LEN + ML_DSA_65_SIG_LEN;

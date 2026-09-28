@@ -1,4 +1,4 @@
--- PROP-PEER-CURSOR (plans/prop-peer-sync.md, step 4): a monotonic receipt
+-- PROP-PEER-CURSOR (design PROP-PEER-SYNC): a monotonic receipt
 -- sequence on the propagation queue and one cursor per peer node, so the
 -- sync to a peer can say "everything up to here was offered" with one number
 -- instead of LXMF's handled/unhandled lists per message and peer.

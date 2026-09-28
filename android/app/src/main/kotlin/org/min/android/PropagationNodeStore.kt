@@ -7,7 +7,7 @@ package org.min.android
  * [GroupStore] (`pn.index` + add-to-index) — NOT [ContactStore]: a
  * propagation node is not a chat contact (different entity, different
  * lifecycle; no `forget()` here — TTL/eviction is explicitly out of MVP
- * scope, see `plans/prop-ack-mvp.md`). Reuses the [ContactPrefs] interface
+ * scope of `PROP-ACK-MVP`). Reuses the [ContactPrefs] interface
  * (same sealing-шов via `SealingContactPrefs`), backed by a separate
  * instance from [ContactStore].
  *

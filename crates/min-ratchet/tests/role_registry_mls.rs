@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! C2 (`plans/group-role-certs-v2.md` §10, TASK-135): the arms that put the
+//! C2 (`GROUP-ROLE-CERTS-V2`, TASK-135): the arms that put the
 //! role registry on a real MLS group.
 //!
 //! C1 built `F` and `V` against facts handed to them directly, so nothing in

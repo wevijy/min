@@ -166,7 +166,7 @@ impl Default for ChannelsConfig {
     }
 }
 
-/// Секция `[link_pq]` — `LINK-PQ-UPGRADE` (`plans/link-pq-upgrade.md`).
+/// The `[link_pq]` section — `LINK-PQ-UPGRADE`.
 ///
 /// In the first slice the upgrade runs on the node's own `lxmf.propagation`
 /// destination only; this section tunes it, it does not choose where it runs.

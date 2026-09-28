@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `CHANNEL-S1` (TASK-156), network half: hosting a channel and fetching its
-//! card (`plans/channel-discovery.md` §2.1–2.2). `CHANNEL-S2` (TASK-157):
+//! card (design `CHANNEL-DISCOVERY`). `CHANNEL-S2` (TASK-157):
 //! the host keeps the channel's posts and serves them after a reader's
-//! cursor on [`POSTS_PATH`]; nothing is pushed (§2.3–2.4). `CHANNEL-S3`
+//! cursor on [`POSTS_PATH`]; nothing is pushed. `CHANNEL-S3`
 //! (TASK-158): the host uploads posts to a propagation node's archive, which
 //! answers the same two requests on its `lxmf.propagation` Links.
 //! `CHANNEL-S4` (TASK-159): every channel heard, fetched or read from a

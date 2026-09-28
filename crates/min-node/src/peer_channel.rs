@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-PEER-PQ-CHANNEL` (`plans/prop-peer-sync.md` §6.0 F6): the one
+//! `PROP-PEER-PQ-CHANNEL` (design `PROP-PEER-SYNC`): the one
 //! boundary the sync uses to reach another propagation node.
 //!
 //! **The boundary is an address in and a session out.** Behind it the node
 //! raises a classical Link and upgrades it in place
-//! (`plans/link-pq-upgrade.md`); in front of it neither the sync driver nor
+//! (`LINK-PQ-UPGRADE`); in front of it neither the sync driver nor
 //! side B names a Link, a leg or an upgrade. Changing the mechanism is a
 //! change behind this line, and that is the point of drawing it.
 //!

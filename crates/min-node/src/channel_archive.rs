@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Channel archive on a propagation node (`plans/channel-discovery.md` §2.4,
+//! Channel archive on a propagation node (design `CHANNEL-DISCOVERY`,
 //! slice S3, TASK-158).
 //!
 //! A host uploads a post of its channel to a PN over a Link to

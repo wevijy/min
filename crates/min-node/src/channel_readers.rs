@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Reader count without names (`CHANNEL-S8`, TASK-163; design
-//! `plans/channel-discovery.md` §2.5, decision D1).
+//! `CHANNEL-DISCOVERY`).
 //!
 //! A reader sends a **week token** with every pull:
 //! `HKDF(reader_secret, channel ‖ week)`, where the secret is derived from the

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Channel card and its announce pointer (`plans/channel-discovery.md` §2.1–2.2,
+//! Channel card and its announce pointer (design `CHANNEL-DISCOVERY`,
 //! slice S1, TASK-156).
 //!
 //! A channel lives on its own hybrid key and its own address `min.channel`.
@@ -36,7 +36,8 @@
 //!
 //! Both signed messages are 64 bytes, `label(32) ‖ hash(32)`, under the prefix
 //! `min-channel-card-v1/`, which no other format of the identity key starts
-//! with (`plans/link-pq-upgrade.md` §3.3, format 17 for the owner half).
+//! with (format 17 for the owner half, pinned by
+//! `min-ratchet/tests/link_upgrade_signature_domains.rs`).
 //!
 //! # Card stamp (`CHANNEL-S7`, TASK-162)
 //!
@@ -90,7 +91,7 @@ pub const MAX_NAME_BYTES: usize = 128;
 /// Description ceiling in bytes.
 pub const MAX_DESCRIPTION_BYTES: usize = 512;
 /// Publishers a card lists besides the channel key, which always publishes
-/// (decision D4, `plans/channel-discovery.md` §9).
+/// (design `CHANNEL-DISCOVERY`).
 pub const MAX_PUBLISHERS: usize = 16;
 /// Length of the channel content key `K_ch`.
 pub const CONTENT_KEY_LEN: usize = 32;

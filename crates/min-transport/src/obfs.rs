@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Obfuscation profile `n1` over TCP (TASK-99, `plans/net-rendezvous.md`
-//! §3.11.3 (1)): the async half of `min_crypto::obfs`.
+//! Obfuscation profile `n1` over TCP (TASK-99, design
+//! `NET-RENDEZVOUS`): the async half of `min_crypto::obfs`.
 //!
 //! A wrapped connection is a TCP stream carrying records, and the HDLC
 //! handlers never see it. After the handshake, [`spawn_pump`] bridges the
