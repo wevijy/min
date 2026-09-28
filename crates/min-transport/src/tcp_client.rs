@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
 use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
-use crate::obfs::{client_handshake, spawn_pump, ClientObfs};
+use crate::obfs::{client_handshake, spawn_pump, spawn_pump_io, ClientObfs};
 use crate::transport::SEND_ENQUEUE_TIMEOUT;
 
 /// Размер буфера приёма за один read. 8192 — компромисс между латентностью и аллокациями.
@@ -63,6 +63,12 @@ pub(crate) async fn open_conn(
     let Some(obfs) = obfs else {
         return Ok(Box::new(stream));
     };
+    if let Some(target) = obfs.tls() {
+        let peer = stream.peer_addr().ok();
+        let mut plain = crate::tls_client::tls_connect(stream, target).await?;
+        let session = client_handshake(&mut plain, obfs).await?;
+        return Ok(Box::new(spawn_pump_io(plain, session, obfs.params(), peer)));
+    }
     let session = client_handshake(&mut stream, obfs).await?;
     Ok(Box::new(spawn_pump(stream, session, obfs.params())))
 }

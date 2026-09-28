@@ -19,13 +19,18 @@
 //! length from inside the boxes, so both sides use the ranges of the link and
 //! a node can change them only by issuing a new link.
 //!
+//! Profile `t1` carries the same fields as `w=t1.<pub>.<hp>.<rp>.<j>.<c>`
+//! and runs `n1` inside TLS ([`crate::tls_client`], `crate::tls`); the
+//! link's `k` is then the SPKI pin of the node's certificate.
+//!
 //! A hello that does not open — a probe, a replay, a client with an old key —
-//! gets silence: the node neither answers nor closes at once, it reads and
+//! gets silence under `n1`: the node neither answers nor closes at once, it reads and
 //! drops bytes for a random while. Answering with an error or an immediate
 //! close would itself be the signature this profile removes.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,6 +45,10 @@ use tracing::{debug, trace};
 
 /// Profile name as the link writes it.
 pub const PROFILE_N1: &str = "n1";
+/// Profile `n1` inside TLS.
+pub const PROFILE_T1: &str = "t1";
+/// Length of the SPKI pin `k`, bytes (SHA-256).
+pub const PIN_LEN: usize = 32;
 /// Most junk records a link may ask for at the start of a direction.
 pub const MAX_JUNK_RECORDS: usize = 8;
 /// Shortest cover-record interval a link may ask for, seconds.
@@ -64,11 +73,11 @@ pub const MAX_SILENT_SINKS: usize = 256;
 /// Bounds of the silence a refused hello gets, seconds.
 const SINK_HOLD_SECS: (usize, usize) = (60, 300);
 /// Buffer of each direction of the pipe between pump and handler.
-const PUMP_BUFFER: usize = 64 * 1024;
+pub(crate) const PUMP_BUFFER: usize = 64 * 1024;
 /// How long a pump waits for the peer's close after passing on the
 /// handler's.
-const CLOSE_LINGER: Duration = Duration::from_secs(30);
-const READ_CHUNK: usize = 8192;
+pub(crate) const CLOSE_LINGER: Duration = Duration::from_secs(30);
+pub(crate) const READ_CHUNK: usize = 8192;
 
 /// A `w` value that cannot be used. The connection is never made in the
 /// clear instead: an unknown or broken profile fails closed.
@@ -77,7 +86,7 @@ pub enum WrapperError {
     /// A profile this build does not know.
     #[error("unknown wrapper profile {0:?}")]
     UnknownProfile(String),
-    /// The value does not follow `n1.<pub>.<hp>.<rp>.<j>.<c>`.
+    /// The value does not follow `<profile>.<pub>.<hp>.<rp>.<j>.<c>`.
     #[error("malformed wrapper value: {0}")]
     Malformed(&'static str),
 }
@@ -150,8 +159,12 @@ fn parse_range(field: &str) -> Result<(usize, usize), WrapperError> {
 }
 
 fn parse_key(field: &str) -> Result<[u8; KEY_LEN], WrapperError> {
+    parse_hex32(field)
+}
+
+fn parse_hex32(field: &str) -> Result<[u8; 32], WrapperError> {
     let bytes = field.as_bytes();
-    if bytes.len() != 2 * KEY_LEN {
+    if bytes.len() != 64 {
         return Err(WrapperError::Malformed("key is not 64 hex digits"));
     }
     let digit = |b: u8| match b {
@@ -159,11 +172,21 @@ fn parse_key(field: &str) -> Result<[u8; KEY_LEN], WrapperError> {
         b'a'..=b'f' => Ok(b - b'a' + 10),
         _ => Err(WrapperError::Malformed("key is not lowercase hex")),
     };
-    let mut key = [0u8; KEY_LEN];
+    let mut key = [0u8; 32];
     for (i, out) in key.iter_mut().enumerate() {
         *out = digit(bytes[2 * i])? << 4 | digit(bytes[2 * i + 1])?;
     }
     Ok(key)
+}
+
+/// The TLS side of a `t1` link: the pin `k` and the server name `s`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TlsTarget {
+    /// SHA-256 of the node certificate's SubjectPublicKeyInfo. Without it the
+    /// TLS layer is unverified, and only `n1` inside proves the node.
+    pub pin: Option<[u8; PIN_LEN]>,
+    /// SNI to send; none for a bare-IP node.
+    pub sni: Option<String>,
 }
 
 /// The client side of a wrapped link: whom to expect and how to shape.
@@ -171,11 +194,17 @@ fn parse_key(field: &str) -> Result<[u8; KEY_LEN], WrapperError> {
 pub struct ClientObfs {
     server_pub: [u8; KEY_LEN],
     params: ObfsParams,
+    tls: Option<TlsTarget>,
 }
 
 impl fmt::Debug for ClientObfs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&format_wrapper(&self.server_pub, &self.params))
+        let profile = if self.tls.is_some() {
+            PROFILE_T1
+        } else {
+            PROFILE_N1
+        };
+        f.write_str(&format_wrapper(profile, &self.server_pub, &self.params))
     }
 }
 
@@ -184,9 +213,11 @@ impl ClientObfs {
     pub fn parse(value: &str) -> Result<Self, WrapperError> {
         let mut fields = value.split('.');
         let profile = fields.next().unwrap_or_default();
-        if profile != PROFILE_N1 {
-            return Err(WrapperError::UnknownProfile(profile.to_string()));
-        }
+        let tls = match profile {
+            PROFILE_N1 => None,
+            PROFILE_T1 => Some(TlsTarget::default()),
+            _ => return Err(WrapperError::UnknownProfile(profile.to_string())),
+        };
         let mut next = || {
             fields
                 .next()
@@ -203,20 +234,47 @@ impl ClientObfs {
             return Err(WrapperError::Malformed("extra field"));
         }
         params.validate()?;
-        Ok(Self { server_pub, params })
+        Ok(Self {
+            server_pub,
+            params,
+            tls,
+        })
+    }
+
+    /// Add the link's `k` and `s`. Either one without a TLS profile is
+    /// refused: the link would promise a check nobody makes.
+    pub fn with_tls_fields(
+        mut self,
+        pin: Option<&str>,
+        sni: Option<&str>,
+    ) -> Result<Self, WrapperError> {
+        if pin.is_none() && sni.is_none() {
+            return Ok(self);
+        }
+        let Some(tls) = self.tls.as_mut() else {
+            return Err(WrapperError::Malformed("k or s without a TLS profile"));
+        };
+        tls.pin = pin.map(parse_hex32).transpose()?;
+        tls.sni = sni.filter(|s| !s.is_empty()).map(str::to_owned);
+        Ok(self)
     }
 
     /// Ranges this link shapes traffic with.
     pub fn params(&self) -> ObfsParams {
         self.params
     }
+
+    /// The TLS layer of a `t1` link; `None` for `n1`.
+    pub fn tls(&self) -> Option<&TlsTarget> {
+        self.tls.as_ref()
+    }
 }
 
-fn format_wrapper(server_pub: &[u8; KEY_LEN], p: &ObfsParams) -> String {
+fn format_wrapper(profile: &str, server_pub: &[u8; KEY_LEN], p: &ObfsParams) -> String {
     let hex: String = server_pub.iter().map(|b| format!("{b:02x}")).collect();
     let r = |r: (usize, usize)| format!("{}-{}", r.0, r.1);
     format!(
-        "{PROFILE_N1}.{hex}.{}.{}.{}.{}",
+        "{profile}.{hex}.{}.{}.{}.{}",
         r(p.hello_pad),
         r(p.record_pad),
         r(p.junk),
@@ -230,8 +288,10 @@ pub struct ServerObfs {
     key: Arc<StaticKey>,
     params: ObfsParams,
     replay: Arc<Mutex<ReplayCache>>,
-    handshakes: Arc<Semaphore>,
-    sinks: Arc<Semaphore>,
+    pub(crate) handshakes: Arc<Semaphore>,
+    pub(crate) sinks: Arc<Semaphore>,
+    #[cfg(feature = "tls")]
+    pub(crate) tls: Option<Arc<openssl::ssl::SslAcceptor>>,
 }
 
 impl ServerObfs {
@@ -244,12 +304,27 @@ impl ServerObfs {
             replay: Arc::new(Mutex::new(ReplayCache::default())),
             handshakes: Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES)),
             sinks: Arc::new(Semaphore::new(MAX_SILENT_SINKS)),
+            #[cfg(feature = "tls")]
+            tls: None,
         })
+    }
+
+    /// Whether this node serves `t1` rather than `n1`.
+    pub fn is_tls(&self) -> bool {
+        #[cfg(feature = "tls")]
+        return self.tls.is_some();
+        #[cfg(not(feature = "tls"))]
+        false
     }
 
     /// The `w` value to publish in this node's link.
     pub fn link_value(&self) -> String {
-        format_wrapper(&self.key.public(), &self.params)
+        let profile = if self.is_tls() {
+            PROFILE_T1
+        } else {
+            PROFILE_N1
+        };
+        format_wrapper(profile, &self.key.public(), &self.params)
     }
 
     /// Ranges this node shapes its traffic with.
@@ -261,12 +336,15 @@ impl ServerObfs {
     /// of the public one. Keep it like an identity file (mode 0600): whoever
     /// holds it answers as this node.
     pub fn to_state(&self) -> String {
-        format_wrapper(&self.key.to_bytes(), &self.params)
+        format_wrapper(PROFILE_N1, &self.key.to_bytes(), &self.params)
     }
 
     /// Restore a node saved with [`Self::to_state`].
     pub fn from_state(state: &str) -> Result<Self, WrapperError> {
         let parsed = ClientObfs::parse(state.trim())?;
+        if parsed.tls.is_some() {
+            return Err(WrapperError::Malformed("state is stored as n1"));
+        }
         Self::new(StaticKey::from_bytes(parsed.server_pub), parsed.params)
     }
 }
@@ -312,7 +390,10 @@ fn timed_out() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::TimedOut, "wrapper handshake timed out")
 }
 
-async fn discard<S: AsyncRead + Unpin>(stream: &mut S, mut len: usize) -> std::io::Result<()> {
+pub(crate) async fn discard<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    mut len: usize,
+) -> std::io::Result<()> {
     let mut chunk = [0u8; 256];
     while len > 0 {
         let take = len.min(chunk.len());
@@ -325,8 +406,8 @@ async fn discard<S: AsyncRead + Unpin>(stream: &mut S, mut len: usize) -> std::i
 /// Run the client handshake on a fresh connection. An error means the node
 /// did not answer as the node of this link; the caller treats it as a failed
 /// connect.
-pub async fn client_handshake(
-    stream: &mut TcpStream,
+pub async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
     obfs: &ClientObfs,
 ) -> std::io::Result<Session> {
     tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
@@ -351,27 +432,39 @@ enum Refusal {
     Silence(&'static str),
 }
 
+impl ServerObfs {
+    /// Open a client hello, check its clock and nonce. `Err` names why it
+    /// is refused; nothing has been sent either way.
+    pub(crate) fn check_hello(
+        &self,
+        hello: &[u8; CLIENT_HELLO_LEN],
+    ) -> Result<AcceptedHello, &'static str> {
+        let pad = pick(self.params.hello_pad.0, self.params.hello_pad.1);
+        let accepted =
+            crypto::server_accept(&self.key, hello, pad).map_err(|_| "hello does not open")?;
+        let now = unix_now();
+        if accepted.timestamp.abs_diff(now) > CLOCK_WINDOW_SECS {
+            return Err("hello clock out of window");
+        }
+        let fresh = self
+            .replay
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(accepted.nonce, now);
+        if !fresh {
+            return Err("replayed hello");
+        }
+        Ok(accepted)
+    }
+}
+
 async fn read_hello(stream: &mut TcpStream, obfs: &ServerObfs) -> Result<AcceptedHello, Refusal> {
     let mut hello = [0u8; CLIENT_HELLO_LEN];
     stream
         .read_exact(&mut hello)
         .await
         .map_err(|_| Refusal::Gone)?;
-    let pad = pick(obfs.params.hello_pad.0, obfs.params.hello_pad.1);
-    let accepted = crypto::server_accept(&obfs.key, &hello, pad)
-        .map_err(|_| Refusal::Silence("hello does not open"))?;
-    let now = unix_now();
-    if accepted.timestamp.abs_diff(now) > CLOCK_WINDOW_SECS {
-        return Err(Refusal::Silence("hello clock out of window"));
-    }
-    let fresh = obfs
-        .replay
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(accepted.nonce, now);
-    if !fresh {
-        return Err(Refusal::Silence("replayed hello"));
-    }
+    let accepted = obfs.check_hello(&hello).map_err(Refusal::Silence)?;
     discard(stream, accepted.client_pad)
         .await
         .map_err(|_| Refusal::Gone)?;
@@ -420,10 +513,24 @@ pub async fn server_handshake(
 /// ends — EOF, a broken record, the handler dropping its end — the socket
 /// and the pipe are dropped together, and the handler sees EOF.
 pub fn spawn_pump(stream: TcpStream, session: Session, params: ObfsParams) -> DuplexStream {
+    let peer = stream.peer_addr().ok();
+    spawn_pump_io(stream, session, params, peer)
+}
+
+/// [`spawn_pump`] over any byte stream — the plaintext side of TLS under
+/// `t1`. `peer` only labels the logs.
+pub fn spawn_pump_io<S>(
+    stream: S,
+    session: Session,
+    params: ObfsParams,
+    peer: Option<SocketAddr>,
+) -> DuplexStream
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
     let (app, pump_end) = tokio::io::duplex(PUMP_BUFFER);
     tokio::spawn(async move {
-        let peer = stream.peer_addr().ok();
-        let (tcp_rx, tcp_tx) = stream.into_split();
+        let (tcp_rx, tcp_tx) = tokio::io::split(stream);
         let (pipe_rx, pipe_tx) = tokio::io::split(pump_end);
         let Session { sealer, opener } = session;
         let end = tokio::select! {

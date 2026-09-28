@@ -347,6 +347,13 @@ const SITES: &[Site] = &[
         None,
         "IFAC: re-signed to verify",
     ),
+    site(
+        "min-transport/src/tls.rs",
+        Sign,
+        "generate",
+        None,
+        "profile t1: the node's own TLS key self-signs its certificate (TASK-99)",
+    ),
     // `private_bytes()` writes the identity file; it signs nothing.
     site(
         "min-ffi/src/lib.rs",

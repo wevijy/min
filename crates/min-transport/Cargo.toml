@@ -13,6 +13,11 @@ authors.workspace = true
 # dev-зависимости тех крейтов, чьи интеграционные тесты мок используют, —
 # релизная библиотека этой поверхности не несёт.
 test-support = []
+# TASK-99: the OpenSSL half of the `t1` profile — the node's TLS listener
+# and the desktop TLS engine. Enabled by `min-cli` only: on Android the TLS
+# engine is Conscrypt behind `tls_client::TlsConnector`, and the `.so` must
+# not grow a second TLS stack.
+tls = ["dep:openssl", "dep:tokio-openssl"]
 
 [dependencies]
 min-identity = { path = "../min-identity" }
@@ -27,6 +32,8 @@ sha2 = { workspace = true }
 socket2 = "0.6.3"
 libc = "0.2.186"
 if-addrs = { version = "0.15.0", features = ["link-local"] }
+openssl = { version = "0.10", optional = true }
+tokio-openssl = { version = "0.6", optional = true }
 
 [dev-dependencies]
 hex = { workspace = true }

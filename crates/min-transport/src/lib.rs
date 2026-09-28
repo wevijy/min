@@ -7,6 +7,8 @@
 
 pub mod auto_iface;
 pub mod ble;
+#[cfg(feature = "tls")]
+mod http_decoy;
 pub mod ifac;
 pub(crate) mod iface;
 pub(crate) mod multi;
@@ -15,6 +17,9 @@ pub mod preauth_frag;
 pub mod preauth_guard;
 pub mod tcp_client;
 pub mod tcp_server;
+#[cfg(feature = "tls")]
+pub mod tls;
+pub mod tls_client;
 pub mod transport;
 
 /// `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: мок-пара только под `test-support`
@@ -32,7 +37,7 @@ pub use ifac::{
 };
 pub use iface::Iface;
 pub use multi::{MultiTransport, TunnelTable};
-pub use obfs::{ClientObfs, ObfsParams, ServerObfs, WrapperError};
+pub use obfs::{ClientObfs, ObfsParams, ServerObfs, TlsTarget, WrapperError};
 pub use tcp_client::{
     connect_persistent, connect_supervised, connect_supervised_obfs, note_parse_failure,
     parse_failures, parse_failures_spoken, send_announce, try_parse_packet, ClientError,
@@ -43,4 +48,5 @@ pub use tcp_server::{
     events_dropped_on_full, events_dropped_spoken, serve, serve_obfs, SendError, ServerEvent,
     ServerHandle, ServerSender, MAX_TCP_PEERS, PEER_IDLE_TIMEOUT,
 };
+pub use tls_client::{install_tls_connector, TlsConnector, TlsEngine};
 pub use transport::{Transport, TransportAddr, TransportEvent, SEND_ENQUEUE_TIMEOUT};

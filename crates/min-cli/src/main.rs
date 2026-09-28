@@ -36,6 +36,7 @@ use min_packet::link::{
 };
 use min_packet::{AnnouncePacket, DataPacket};
 use min_path::PathTable;
+use min_transport::tls::TlsIdentity;
 use min_transport::{
     ClientObfs, Iface, IncomingPacket, MultiTransport, ObfsParams, ServerObfs, TcpAnnounceClient,
 };
@@ -169,6 +170,16 @@ enum Command {
         /// fails rather than falls back to plain TCP.
         #[arg(long, requires = "server", conflicts_with_all = ["listen", "auto"])]
         wrapper: Option<String>,
+        /// TASK-99: serve `t1` — the `n1` wrapper inside TLS, with the
+        /// certificate of `<identity>.tls` (created by `node-link --tls`).
+        #[arg(long, requires = "listen", conflicts_with_all = ["server", "auto", "wrap"])]
+        tls: bool,
+        /// TASK-99: the link's `k=` — pin of the node's TLS key (`t1` only).
+        #[arg(long, requires = "wrapper")]
+        pin: Option<String>,
+        /// TASK-99: the link's `s=` — TLS server name to send (`t1` only).
+        #[arg(long, requires = "wrapper")]
+        sni: Option<String>,
     },
     /// NET-RENDEZVOUS item 1: печатает ссылку `min://node?h=&p=&id=&n=` (§3.8)
     /// на текущий узел — для раздачи желающим подключиться.
@@ -191,6 +202,11 @@ enum Command {
         /// with `run --listen --wrap`.
         #[arg(long)]
         wrap: bool,
+        /// TASK-99: `w=t1…&k=…` — the wrapper inside TLS. The certificate is
+        /// made once for `--host` and kept in `<identity>.tls`; serve it with
+        /// `run --listen --tls`.
+        #[arg(long, conflicts_with = "wrap")]
+        tls: bool,
     },
     /// Установить Link с responder'ом: LINKREQUEST → LRPROOF → verify подписи + derive session key.
     /// Шаг 3b. Использует прямое TCP-подключение (без rnsd).
@@ -253,6 +269,10 @@ enum Command {
 async fn main() -> Result<()> {
     init_tracing();
     let cli = Cli::parse();
+    // TASK-99: the desktop TLS stack for `t1` links.
+    min_transport::install_tls_connector(std::sync::Arc::new(
+        min_transport::tls::OpensslConnector::new().context("OpenSSL client")?,
+    ));
 
     let cfg_path = xdg_config_path().context("resolve config path")?;
     let cfg = Config::load_or_default(&cfg_path).context("load config")?;
@@ -290,11 +310,14 @@ async fn main() -> Result<()> {
             id_timeout,
             wrap,
             wrapper,
+            tls,
+            pin,
+            sni,
         } => match (server, listen, auto) {
             (Some(s), None, false) => {
                 let expect_id = parse_expect_id(expect_id)?;
                 let wrapper = wrapper
-                    .map(|w| ClientObfs::parse(&w))
+                    .map(|w| ClientObfs::parse(&w)?.with_tls_fields(pin.as_deref(), sni.as_deref()))
                     .transpose()
                     .context("--wrapper")?;
                 run_client(
@@ -310,7 +333,9 @@ async fn main() -> Result<()> {
                 .await
             }
             (None, Some(l), false) => {
-                let wrap = if wrap {
+                let wrap = if tls {
+                    Some(load_wrap_state(&identity)?.with_tls(&load_tls_identity(&identity)?)?)
+                } else if wrap {
                     Some(load_wrap_state(&identity)?)
                 } else {
                     None
@@ -345,7 +370,8 @@ async fn main() -> Result<()> {
             port,
             label,
             wrap,
-        } => node_link(identity, host, port, label, wrap, &cfg),
+            tls,
+        } => node_link(identity, host, port, label, wrap, tls, &cfg),
     }
 }
 
@@ -375,27 +401,60 @@ fn load_wrap_state(name: &str) -> Result<ServerObfs> {
     ServerObfs::from_state(&state).with_context(|| format!("parse {}", path.display()))
 }
 
-/// Load the node's wrapper state, or make and store a new one (mode 0600:
-/// the file holds the wrapper's secret key).
-fn load_or_create_wrap_state(name: &str) -> Result<ServerObfs> {
+/// Write a new file only its owner can read (mode 0600): it holds a
+/// secret key. An existing file is never overwritten.
+fn create_secret_file(path: &std::path::Path, contents: &str) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("create {}", path.display()))?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Load the node's wrapper state, or make and store a new one.
+fn load_or_create_wrap_state(name: &str) -> Result<ServerObfs> {
     let path = wrap_state_path(name)?;
     if path.exists() {
         return load_wrap_state(name);
     }
     let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random())?;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .with_context(|| format!("create {}", path.display()))?;
-    file.write_all(obfs.to_state().as_bytes())?;
-    file.sync_all()?;
+    create_secret_file(&path, &obfs.to_state())?;
     eprintln!("created wrapper state: {}", path.display());
     Ok(obfs)
+}
+
+/// TASK-99: file of the node's TLS key and certificate, next to its identity.
+fn tls_state_path(name: &str) -> Result<PathBuf> {
+    Ok(identity_path(name)?.with_extension("tls"))
+}
+
+/// Load the node's TLS key and certificate; `run --listen --tls` never
+/// makes them, so the served key is the one some link pins.
+fn load_tls_identity(name: &str) -> Result<TlsIdentity> {
+    let path = tls_state_path(name)?;
+    let pem = std::fs::read_to_string(&path)
+        .with_context(|| format!("read {} — create it with `node-link --tls`", path.display()))?;
+    TlsIdentity::from_pem(&pem).with_context(|| format!("parse {}", path.display()))
+}
+
+/// Load the node's TLS key and certificate, or make a self-signed pair for
+/// `host` and store it.
+fn load_or_create_tls_identity(name: &str, host: &str) -> Result<TlsIdentity> {
+    let path = tls_state_path(name)?;
+    if path.exists() {
+        return load_tls_identity(name);
+    }
+    let identity = TlsIdentity::generate(host.trim_start_matches('[').trim_end_matches(']'))?;
+    create_secret_file(&path, &identity.to_pem()?)?;
+    eprintln!("created TLS certificate: {}", path.display());
+    Ok(identity)
 }
 
 /// Путь к per-identity SQLite-БД (`~/.config/min/<name>/messages.db`).
@@ -489,6 +548,7 @@ fn node_link(
     port: u16,
     label: Option<String>,
     wrap: bool,
+    tls: bool,
     cfg: &Config,
 ) -> Result<()> {
     if port == 0 {
@@ -509,10 +569,17 @@ fn node_link(
         None
     };
 
-    let wrapper = if wrap {
-        Some(load_or_create_wrap_state(&identity_name)?.link_value())
+    let (wrapper, pin) = if tls {
+        let identity = load_or_create_tls_identity(&identity_name, &host)?;
+        let obfs = load_or_create_wrap_state(&identity_name)?.with_tls(&identity)?;
+        (Some(obfs.link_value()), Some(identity.pin_hex()?))
+    } else if wrap {
+        (
+            Some(load_or_create_wrap_state(&identity_name)?.link_value()),
+            None,
+        )
     } else {
-        None
+        (None, None)
     };
     println!(
         "{}",
@@ -520,6 +587,7 @@ fn node_link(
             &host,
             port,
             wrapper.as_deref(),
+            pin.as_deref(),
             id_hex.as_deref(),
             label.as_deref()
         )
@@ -548,6 +616,7 @@ fn format_node_link(
     host: &str,
     port: u16,
     wrapper: Option<&str>,
+    pin: Option<&str>,
     id_hex: Option<&str>,
     label: Option<&str>,
 ) -> String {
@@ -555,6 +624,10 @@ fn format_node_link(
     if let Some(w) = wrapper {
         uri.push_str("&w=");
         uri.push_str(&encode_query_value(w));
+    }
+    if let Some(k) = pin {
+        uri.push_str("&k=");
+        uri.push_str(k);
     }
     if let Some(id) = id_hex {
         uri.push_str("&id=");
@@ -1506,7 +1579,7 @@ mod tests {
     /// (метка не задана): §3.8.1 пример 1, "открытый TCP".
     #[test]
     fn node_link_minimal_has_no_id_or_label() {
-        let uri = format_node_link("203.0.113.7", 443, None, None, None);
+        let uri = format_node_link("203.0.113.7", 443, None, None, None, None);
         assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
     }
 
@@ -1515,7 +1588,7 @@ mod tests {
     fn node_link_carries_the_wrapper_verbatim() {
         let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random()).unwrap();
         let w = obfs.link_value();
-        let uri = format_node_link("203.0.113.7", 443, Some(&w), None, None);
+        let uri = format_node_link("203.0.113.7", 443, Some(&w), None, None, None);
         assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&w={w}"));
         let carried = uri.split("&w=").nth(1).unwrap();
         assert_eq!(
@@ -1525,9 +1598,26 @@ mod tests {
     }
 
     #[test]
+    fn node_link_carries_the_tls_pin_after_the_wrapper() {
+        let identity = TlsIdentity::generate("203.0.113.7").unwrap();
+        let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random())
+            .unwrap()
+            .with_tls(&identity)
+            .unwrap();
+        let (w, k) = (obfs.link_value(), identity.pin_hex().unwrap());
+        let uri = format_node_link("203.0.113.7", 443, Some(&w), Some(&k), None, None);
+        assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&w={w}&k={k}"));
+        let client = ClientObfs::parse(&w)
+            .unwrap()
+            .with_tls_fields(Some(&k), None)
+            .unwrap();
+        assert_eq!(client.tls().unwrap().pin, Some(identity.pin().unwrap()));
+    }
+
+    #[test]
     fn node_link_includes_id_when_given() {
         let id = "a".repeat(min_identity::ADDRESS_LEN * 2);
-        let uri = format_node_link("203.0.113.7", 443, None, Some(&id), None);
+        let uri = format_node_link("203.0.113.7", 443, None, None, Some(&id), None);
         assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&id={id}"));
     }
 
@@ -1536,7 +1626,7 @@ mod tests {
     /// лишним `&n=` без содержимого).
     #[test]
     fn node_link_omits_empty_label() {
-        let uri = format_node_link("203.0.113.7", 443, None, None, Some(""));
+        let uri = format_node_link("203.0.113.7", 443, None, None, None, Some(""));
         assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
     }
 
@@ -1544,7 +1634,7 @@ mod tests {
     /// UTF-8 байты, симметрично `URLDecoder.decode(_, "UTF-8")` на приёмнике.
     #[test]
     fn node_link_percent_encodes_non_ascii_label() {
-        let uri = format_node_link("203.0.113.7", 443, None, None, Some("Коля"));
+        let uri = format_node_link("203.0.113.7", 443, None, None, None, Some("Коля"));
         assert_eq!(
             uri,
             "min://node?h=203.0.113.7&p=443&n=%D0%9A%D0%BE%D0%BB%D1%8F"
@@ -1556,7 +1646,7 @@ mod tests {
     /// входят в unreserved-набор и потому кодируются сами по себе.
     #[test]
     fn node_link_encodes_ipv6_brackets() {
-        let uri = format_node_link("[2001:db8::1]", 4242, None, None, None);
+        let uri = format_node_link("[2001:db8::1]", 4242, None, None, None, None);
         assert_eq!(uri, "min://node?h=%5B2001%3Adb8%3A%3A1%5D&p=4242");
     }
 

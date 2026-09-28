@@ -31,6 +31,8 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
 use crate::ifac::{apply_outbound, IfacContext};
+#[cfg(feature = "tls")]
+use crate::obfs::spawn_pump_io;
 use crate::obfs::{server_handshake, spawn_pump, ServerObfs};
 use crate::tcp_client::{ClientError, IncomingPacket};
 use crate::transport::SEND_ENQUEUE_TIMEOUT;
@@ -422,6 +424,17 @@ async fn accept_loop(
         let peers = Arc::clone(&peers);
         let ifac = ifac.clone();
         tokio::spawn(async move {
+            #[cfg(feature = "tls")]
+            if obfs.is_tls() {
+                let Some((stream, session)) = crate::tls::server_handshake_tls(stream, &obfs).await
+                else {
+                    return;
+                };
+                debug!(%peer_addr, "t1 handshake done");
+                let conn = spawn_pump_io(stream, session, obfs.params(), Some(peer_addr));
+                start_peer(conn, peer_addr, &events, &peers, ifac);
+                return;
+            }
             let Some((stream, session)) = server_handshake(stream, &obfs).await else {
                 return;
             };
