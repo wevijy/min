@@ -700,7 +700,7 @@ impl ResourceReceiver {
     }
 
     /// `assemble` (`:672-723`) + `prove` (`:752-757`). `decrypt` —
-    /// шов link-decrypt (sans-io: AES в драйвере; `None`⇒ошибка
+    /// шов link-decrypt (sans-io: XChaCha20 keystream в драйвере; `None`⇒ошибка
     /// дешифровки ⇒ CORRUPT, как python-исключение).
     pub fn assemble<F>(&mut self, decrypt: F) -> Result<AssembleOutcome, ReceiverError>
     where
@@ -1852,12 +1852,13 @@ mod tests {
     /// Отправитель ровно на границе сегментации. Возвращает его
     /// advertisement — тот самый, который приём обязан принять.
     ///
-    /// Строится настоящим `min_crypto::Token`, а не заглушкой: весь смысл
-    /// границы в том, СКОЛЬКО поток набирает поверх полезной нагрузки, и
-    /// заглушка отвечала бы на этот вопрос за криптографию.
+    /// Built with the real `min_crypto::xor_resource_stream`, not a stub: the
+    /// boundary is about how much the stream adds on top of the payload, and
+    /// a stub would answer that for the cipher. The cipher also whitens the
+    /// repeated `0xA5` chunks, which would otherwise collide on `map_hash`.
     fn advertisement_at_the_segmentation_boundary() -> ResourceAdvertisement {
         let payload = vec![0xA5u8; crate::consts::MAX_EFFICIENT_SIZE];
-        let token = min_crypto::Token::from_derived_key_256(&[0x11u8; 64]);
+        let stream_nonce = crate::hash::resource_hash(&payload, &[5, 6, 7, 8]);
         let (_tx, adv) = crate::sender::ResourceSender::new(
             &payload,
             &payload,
@@ -1866,7 +1867,11 @@ mod tests {
             &[5, 6, 7, 8],
             crate::consts::SDU,
             None,
-            |p| token.encrypt(p),
+            |p| {
+                let mut stream = p.to_vec();
+                min_crypto::xor_resource_stream(&[0x11u8; 64], &stream_nonce, &mut stream);
+                stream
+            },
         )
         .expect("на самой границе отправитель обязан собраться");
         adv
@@ -1898,8 +1903,8 @@ mod tests {
         );
         assert!(
             t <= crate::consts::MAX_TRANSFER_SIZE,
-            "честный максимум {t} перерос собственный потолок {} — сюита \
-             сменилась, слагаемые STREAM_OVERHEAD_MAX устарели",
+            "честный максимум {t} перерос собственный потолок {} — the stream \
+             grew, STREAM_OVERHEAD_MAX is out of date",
             crate::consts::MAX_TRANSFER_SIZE
         );
         ResourceReceiver::accept(&adv, crate::consts::SDU)

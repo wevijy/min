@@ -424,12 +424,13 @@ from a hybrid X25519 + ML-KEM-1024 agreement (the offline envelope, §9.2; an
 upgraded Link, [link-pq-upgrade.md](link-pq-upgrade.md)); others from X25519
 alone (the identity envelope, §8.2; a Link that is not upgraded).
 
-AES-256-CBC + HMAC-SHA256 (the RNS "Token") still exists in the code in two
-roles, and neither is a wire suite:
+AES-256-CBC + HMAC-SHA256 (the RNS "Token") still exists in the code in one
+role, and it is not a wire suite: at-rest sealing (§10).
 
-- at-rest sealing (§10);
-- an inner token inside a Resource transfer that is already sealed by the
-  XChaCha link layer.
+A Resource stream is additionally XORed with an XChaCha20 keystream under a
+key derived from the Link key and a nonce taken from the resource hash. That
+layer adds no bytes and no MAC; every part is still sealed by the XChaCha
+link layer.
 
 ### 8.1 AEAD envelope
 

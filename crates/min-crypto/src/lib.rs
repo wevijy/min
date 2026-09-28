@@ -35,6 +35,7 @@ pub use group::{
     ChannelMsgError, GroupMessage, GroupSecret, GROUP_SECRET_LEN,
 };
 pub use identity_crypto::{decrypt, encrypt, single_nonce_of, IdentityCryptoError};
+pub use link::xor_resource_stream;
 pub use link::{
     derive_session_key, link_nonce_of, open_link, seal_link, LINK_DIR_INITIATOR,
     LINK_DIR_RESPONDER, SESSION_KEY_LEN_AES256,

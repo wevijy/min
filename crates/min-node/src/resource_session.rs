@@ -4,15 +4,14 @@
 //! plaintext (caller сделал `token.decrypt`, как `handlers.rs`),
 //! отдаёт пакеты-к-отправке (caller Token-шифрует в DataPacket).
 //!
-//! **Осознанная девиация vs RNS (faithful-boundary, goal п.5; как
-//! S2b-DEV/PROP-WIRE-COMPAT):** RNS Resource сам шифрует поток и НЕ
-//! даёт Link дважды шифровать part'ы (MTU-оптимизация). Min Link-
-//! data путь ВСЕГДА Token-шифрует тело DataPacket (`handlers.rs`
-//! `token.decrypt`→`match context`) — part'ы едут double-Token
-//! (Resource-encrypt + Link-encrypt, оба session-key). Min↔Min
-//! корректно (симметрично расшифровывается); interop Resource-over-
-//! Link с чужим RNS отличался бы на этом слое (НЕ в Resource-codec
-//! байтах — R1 golden-locked). Записано как девиация, не баг.
+//! **Deliberate deviation from RNS:** an RNS Resource encrypts its own
+//! stream and does not let the Link encrypt the parts again. Min seals
+//! every part under the Link AEAD (`ResourceLinkContext::outer_seal`);
+//! under it the stream is XORed with an XChaCha20 keystream keyed from
+//! the Link key and the resource hash (`min_crypto::xor_resource_stream`).
+//! That inner layer adds no bytes and carries no MAC. It whitens the
+//! stream, so repeated chunks do not collide on `map_hash`, and keeps a
+//! part that ever misses `outer_seal` from reaching the air in clear.
 //!
 //! Resource sans-io ядро (R0–R3) + Link-initiator (R4a-pre) уже
 //! verified; здесь — склейка + демультиплексирование нескольких
@@ -228,13 +227,6 @@ impl ResourceLinkState {
         self.rtt = rtt;
     }
 
-    fn token(&self) -> Result<min_crypto::Token, String> {
-        // SEC-11: derived_key — Zeroizing<[u8;64]> ⇒ deref-форма `&*self.derived_key`
-        // даёт `&[u8;64]`, type-enforced AES-256. Result сохранён сурджично для
-        // call-сайтов с `?`; ветка Err недостижима по конструкции.
-        Ok(min_crypto::Token::from_derived_key_256(&self.derived_key))
-    }
-
     /// Начать отправку `data` как Resource. Возвращает
     /// `(resource_hash, RESOURCE_ADV payload)` — caller Token-шифрует
     /// и шлёт `context=RESOURCE_ADV`. `random`-провайдер = caller
@@ -275,7 +267,9 @@ impl ResourceLinkState {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<(Vec<u8>, OutPacket), String> {
-        let token = self.token()?;
+        // The stream key's nonce is the resource hash, which the sender
+        // computes from the same `data` and `resource_random` inside `new`.
+        let stream_nonce = min_resource::hash::resource_hash(data, resource_random);
         let (mut sender, adv) = ResourceSender::new(
             data,   // original (для resource_hash — над сырым)
             stream, // payload_stream: bz2 либо raw
@@ -284,9 +278,17 @@ impl ResourceLinkState {
             resource_random,
             SDU,
             None,
-            |p| token.encrypt(p),
+            |p| {
+                let mut stream = p.to_vec();
+                min_crypto::xor_resource_stream(&self.derived_key, &stream_nonce, &mut stream);
+                stream
+            },
         )
         .map_err(|e: SenderError| e.to_string())?;
+        debug_assert_eq!(
+            adv.h, stream_nonce,
+            "the stream nonce is the advertised hash"
+        );
         // RNS-C2-S3b: part-rtx-таймаут из измеренного link-RTT (fallback default).
         sender.set_part_rtx_timeout(min_resource::consts::part_rtx_timeout_for_rtt(self.rtt));
         // PKT-F1: политика стуков по proof'у — из конфига узла.
@@ -449,12 +451,14 @@ impl ResourceLinkState {
         };
         match outcome {
             PartOutcome::ReadyToAssemble => {
-                let dk = self.derived_key.clone();
+                let dk = &self.derived_key;
                 let rx = self.incoming.get_mut(&rh).unwrap();
                 let res = rx.assemble(|s| {
-                    // SEC-11: dk — Zeroizing<[u8;64]> ⇒ type-enforced AES-256.
-                    let t = min_crypto::Token::from_derived_key_256(&dk);
-                    t.decrypt(s).ok()
+                    // A hash of another width cannot be a nonce: corrupt.
+                    let nonce_src: &[u8; 32] = rh.as_slice().try_into().ok()?;
+                    let mut stream = s.to_vec();
+                    min_crypto::xor_resource_stream(dk, nonce_src, &mut stream);
+                    Some(stream)
                 });
                 match res {
                     Ok(AssembleOutcome::Complete(a)) => {
@@ -1130,8 +1134,8 @@ impl ResourceLinkContext {
     }
 
     /// S4 внешний Link-слой: XChaCha20-Poly1305 seal исходящего resource-payload
-    /// (`flags=0`, не ratchet). `dir` = наш `tx_dir`. Внутренний part-Token
-    /// (SDU) остаётся под этим слоем (defense-in-depth, scope-граница S4b).
+    /// (`flags=0`, не ratchet). `dir` = наш `tx_dir`. Under this layer the
+    /// stream stays XORed with the Resource keystream (see the module doc).
     fn outer_seal(&self, plain: &[u8]) -> Vec<u8> {
         min_crypto::seal_link(
             &self.state.derived_key,
@@ -1731,8 +1735,9 @@ mod tests {
 
     /// `RES-CORRUPT-NO-RCL`: не сошедшийся приём говорит об этом отправителю.
     ///
-    /// Сцена — разные ключи Resource-Token'а у сторон: части доезжают и
-    /// собираются, а внутренний decrypt не сходится. Это и есть `Corrupt`.
+    /// Scene: the two sides hold different Link keys, so the Resource
+    /// keystreams differ. The parts arrive and assemble, but the unwhitened
+    /// data fails the resource hash. That is `Corrupt`.
     /// До правки приёмник молча исчезал, и отправитель выяснял это только
     /// исчерпав бюджет ретрансмитов.
     #[test]
@@ -2569,7 +2574,6 @@ mod tests {
     /// которую противник и пишет от руки. Собирать под неё восемь мегабайт
     /// значило бы мерить аллокатор вместо потолка.
     fn advertisement_declaring(size: usize, tag: u8) -> ResourceAdvertisement {
-        let token = min_crypto::Token::from_derived_key_256(&[0x11u8; 64]);
         let (_tx, mut adv) = min_resource::sender::ResourceSender::new(
             &[0xC3u8; 8],
             &[0xC3u8; 8],
@@ -2578,7 +2582,7 @@ mod tests {
             &[tag, tag, tag, tag],
             SDU,
             None,
-            |p| token.encrypt(p),
+            |p| p.to_vec(),
         )
         .expect("крошечный отправитель обязан собраться");
         adv.t = size as u64;

@@ -5,14 +5,14 @@
 //!
 //! `min-ratchet` does not depend on the Resource layer, so the gate works on
 //! mirrored geometry; here the mirrors meet their owners, and the formula for
-//! `t` meets the real Token. Upgrade messages are built by the node's own send
+//! `t` meets the real stream cipher. Upgrade messages are built by the node's own send
 //! path, `ResourceLinkContext::start_send_upgrade`; the control is the path
 //! every other Resource takes (`start_send_untracked`), which compresses when
 //! it wins. The node's half of the gate — the quarantine of an upgrading
 //! context — is exercised here on the same real transfers.
 
 use min_crypto::link::{open_link, seal_link, LINK_DIR_INITIATOR, LINK_DIR_RESPONDER};
-use min_crypto::Token;
+use min_crypto::xor_resource_stream;
 use min_node::events::LinkRole;
 use min_node::prop_peer;
 use min_node::resource_session::{ResourceLinkContext, ResourceRouteOutcome};
@@ -25,6 +25,7 @@ use min_ratchet::link_upgrade::{
     RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY, RESOURCE_RANDOM_PREFIX_LEN, RESOURCE_SDU,
 };
 use min_resource::consts::SDU;
+use min_resource::hash::resource_hash;
 use min_resource::sender::ResourceSender;
 
 const LINK_KEY: [u8; 64] = [0x5A; 64];
@@ -53,9 +54,9 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
 }
 
 /// A Resource advertisement as the receiver unpacks it: one segment, no
-/// compression, the Link Token, and `request_id` as given.
+/// compression, the Resource stream cipher, and `request_id` as given.
 fn adv_with(payload: &[u8], request_id: Option<Vec<u8>>) -> ResourceAdvertisement {
-    let token = Token::from_derived_key_256(&LINK_KEY);
+    let stream_nonce = resource_hash(payload, &RESOURCE_RANDOM);
     let (_, adv) = ResourceSender::new(
         payload,
         payload,
@@ -64,7 +65,11 @@ fn adv_with(payload: &[u8], request_id: Option<Vec<u8>>) -> ResourceAdvertisemen
         &RESOURCE_RANDOM,
         SDU,
         request_id,
-        |p| token.encrypt(p),
+        |p| {
+            let mut stream = p.to_vec();
+            xor_resource_stream(&LINK_KEY, &stream_nonce, &mut stream);
+            stream
+        },
     )
     .expect("an upgrade message fits one segment");
     ResourceAdvertisement::unpack(&adv.pack(0)).expect("own ADV unpacks")
@@ -127,7 +132,7 @@ fn u19_real_advertisements_of_the_five_sizes_pass_the_gate() {
         assert_eq!(
             adv.t,
             upgrade_stream_len(len) as u64,
-            "{len}: the §7.1 formula is the real Token stream"
+            "{len}: the §7.1 formula is the real stream"
         );
         assert_eq!(adv.n, upgrade_parts(upgrade_stream_len(len)) as u64);
         assert_eq!(adv_gate(&shape(&adv), &[len]), Ok(len));

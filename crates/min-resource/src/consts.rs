@@ -94,16 +94,15 @@ pub const MAX_PARTS: usize = MAX_TRANSFER_SIZE / SDU_MIN;
 /// неё: [`STREAM_OVERHEAD_MAX`].
 pub const MAX_TRANSFER_SIZE: usize = MAX_EFFICIENT_SIZE + STREAM_OVERHEAD_MAX;
 
-/// Максимум, который поток Resource'а набирает поверх полезной нагрузки:
-/// 4 Б `prefix_random` + шифрование Link-Token'ом (IV 16 + паддинг PKCS#7
-/// ≤ 16 + HMAC 32).
+/// The most a Resource stream adds on top of its payload: the 4-byte
+/// `prefix_random`. The stream cipher (`min_crypto::xor_resource_stream`)
+/// adds nothing.
 ///
-/// Сложение здесь, а не в [`MAX_TRANSFER_SIZE`], чтобы слагаемые были видны
-/// поимённо, — и оно НЕ доказательство: доказательство в
-/// `the_largest_honest_transfer_is_still_accepted`, который строит отправителя
-/// ровно на границе настоящим `Token`'ом и требует, чтобы приём его принял.
-/// Сменится сюита — покраснеет юнит, а не проект.
-pub const STREAM_OVERHEAD_MAX: usize = min_packet::resource::RANDOM_HASH_SIZE + 16 + 16 + 32;
+/// This is NOT the proof: `the_largest_honest_transfer_is_still_accepted`
+/// builds a sender exactly at the boundary with the real stream cipher and
+/// requires the receiver to accept it. If the stream ever grows, that unit
+/// goes red, not the project.
+pub const STREAM_OVERHEAD_MAX: usize = min_packet::resource::RANDOM_HASH_SIZE;
 
 /// Рабочий `sdu` для Min↔Min Link. Якорь нарезки part'ов:
 /// `data[i*SDU..(i+1)*SDU]`, `total_parts = ceil(size/SDU)`.

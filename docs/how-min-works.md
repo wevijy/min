@@ -620,9 +620,8 @@ bounded lane, sized by
   lingers.
 - **Column sealing.** Sensitive columns are sealed under a 32-byte device DEK
   (`min_crypto::at_rest`: HKDF by domain, then the RNS Token construction,
-  AES-256-CBC with HMAC-SHA256, behind an `MNK1` magic). The only other use
-  of that construction is the inner token of a Resource transfer, which the
-  XChaCha Link layer seals again; AES-CBC never goes on the wire unwrapped.
+  AES-256-CBC with HMAC-SHA256, behind an `MNK1` magic). This is the only
+  use of that construction; AES-CBC never goes on the wire.
 - **Whole-file encryption (Android).** On Android, `messages.db` is also
   encrypted as a whole with SQLCipher (`min-store/src/cipher.rs`). The page
   key is derived from the same DEK under its own domain

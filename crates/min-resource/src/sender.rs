@@ -171,7 +171,7 @@ pub struct ResourceSender {
 impl ResourceSender {
     /// `__init__`-initiator (`:384-478`) + `ResourceAdvertisement`
     /// (`:1278-1355`). Возвращает `(sender, advertisement)`. `encrypt`
-    /// = шов link-encrypt (sans-io: AES в драйвере; тождество в
+    /// = шов link-encrypt (sans-io: XChaCha20 keystream в драйвере; тождество в
     /// round-trip-тестах с R2 identity-decrypt). `auto_compress`+
     /// `compressed_data` — драйвер уже решил/сжал (мы лишь ставим
     /// флаг `c` и префикс): передаётся итоговый `payload_stream`

@@ -260,12 +260,6 @@ pub const LINK_PQ_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// `min_packet::resource::RANDOM_HASH_SIZE`: random prefix before the payload.
 pub const RESOURCE_RANDOM_PREFIX_LEN: usize = 4;
-/// `min_crypto::Token` IV.
-pub const RESOURCE_TOKEN_IV_LEN: usize = 16;
-/// `min_crypto::Token` AES block (PKCS#7 always adds at least one byte).
-pub const RESOURCE_TOKEN_BLOCK_LEN: usize = 16;
-/// `min_crypto::Token` HMAC-SHA256 tag.
-pub const RESOURCE_TOKEN_HMAC_LEN: usize = 32;
 /// `min_resource::consts::SDU` = `min_packet::mtu::LINK_MDU`.
 pub const RESOURCE_SDU: usize = 414;
 /// `min_packet::resource::compose_adv_flags(true, false, false, false, false,
@@ -1666,12 +1660,9 @@ pub enum AdvReject {
 }
 
 /// `t` of an uncompressed, encrypted single-segment Resource of `payload_len`:
-/// `IV + 16·(⌊(L + 4)/16⌋ + 1) + HMAC` (§7.1).
+/// `L + 4`, since the stream cipher adds no bytes (§7.1).
 pub fn upgrade_stream_len(payload_len: usize) -> usize {
-    RESOURCE_TOKEN_IV_LEN
-        + RESOURCE_TOKEN_BLOCK_LEN
-            * ((payload_len + RESOURCE_RANDOM_PREFIX_LEN) / RESOURCE_TOKEN_BLOCK_LEN + 1)
-        + RESOURCE_TOKEN_HMAC_LEN
+    payload_len + RESOURCE_RANDOM_PREFIX_LEN
 }
 
 /// `n` of a stream of `stream_len` bytes: `⌈t / SDU⌉`.
@@ -3292,9 +3283,9 @@ mod tests {
 
     #[test]
     fn u19_adv_gate_admits_the_exact_shape_only() {
-        // §7.1 spot value: t(1606) = 16 + 16·(⌊1610/16⌋ + 1) + 32 = 1664, n = 5.
-        assert_eq!(upgrade_stream_len(1606), 1664);
-        assert_eq!(upgrade_parts(1664), 5);
+        // §7.1 spot value: t(1606) = 1606 + 4 = 1610, n = ⌈1610/414⌉ = 4.
+        assert_eq!(upgrade_stream_len(1606), 1610);
+        assert_eq!(upgrade_parts(1610), 4);
         for len in [
             M1_LEN,
             M1_WITH_CLAIM_LEN,

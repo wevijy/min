@@ -26,6 +26,8 @@ pub const LINK_DIR_RESPONDER: u8 = 1;
 
 /// Domain-sep для вывода 32B XChaCha-ключа Link-слоя из 64B session base.
 const LINK_AEAD_INFO: &[u8] = b"min-link-aead-v2";
+/// Domain-sep for the Resource stream key, see [`xor_resource_stream`].
+const RESOURCE_STREAM_INFO: &[u8] = b"min-resource-stream-v1";
 /// Ширина Link-AAD контекста: `link_id(16) ‖ dir(1) ‖ flags(1)`.
 const LINK_AAD_LEN: usize = 16 + 1 + 1;
 
@@ -106,6 +108,42 @@ pub fn open_link(
     Ok((flags, res?))
 }
 
+/// Encrypt or decrypt a Resource stream in place: XOR with an XChaCha20
+/// keystream. The operation is its own inverse.
+///
+/// ```text
+/// key   = HKDF-SHA256(base, info = "min-resource-stream-v1")   32 B
+/// nonce = resource_hash[..24]
+/// ```
+///
+/// Two jobs, no bytes on the wire. It whitens the stream, so equal chunks of
+/// the payload still give distinct part hashes, which is how the receiver
+/// places parts. And it keeps the stream secret should a Resource packet ever
+/// leave without the Link AEAD (`seal_link`). It adds no strength against a
+/// broken Link key or cipher: the key and the cipher are the Link's own.
+///
+/// There is no MAC: integrity is the Link AEAD on every packet plus the
+/// resource hash the receiver checks after assembly. The nonce comes from
+/// the hash of the plaintext, so one keystream only ever covers one
+/// plaintext; a repeated transfer leaks that it repeats, nothing more.
+pub fn xor_resource_stream(
+    base: &[u8; SESSION_KEY_LEN_AES256],
+    resource_hash: &[u8; 32],
+    stream: &mut [u8],
+) {
+    use chacha20poly1305::aead::AeadInPlace;
+    use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
+    let key = derive_array::<32>(base, None, RESOURCE_STREAM_INFO);
+    let cipher = XChaCha20Poly1305::new((&*key).into());
+    let nonce = XNonce::from_slice(&resource_hash[..aead::AEAD_NONCE_LEN]);
+    // The AEAD's in-place encryption is the XChaCha20 keystream XOR; its tag
+    // is dropped. It fails only past the cipher's length limit (256 GiB),
+    // far above any Resource.
+    cipher
+        .encrypt_in_place_detached(nonce, b"", stream)
+        .expect("a Resource stream is far below the XChaCha20 length limit");
+}
+
 /// Извлечь 24B AEAD-nonce из Link-wire (`flags ‖ suite_tag ‖ nonce ‖ …`) без
 /// расшифровки — источник replay-cache nonce_id (заменяет trailing-HMAC после
 /// cutover'а). `None`, если буфер короче `flags + suite_tag + nonce`.
@@ -176,6 +214,43 @@ mod tests {
 
     const BASE: [u8; SESSION_KEY_LEN_AES256] = [0x5A; SESSION_KEY_LEN_AES256];
     const LID: [u8; 16] = [0x11; 16];
+
+    #[test]
+    fn resource_stream_xor_is_its_own_inverse() {
+        let plain: Vec<u8> = (0..5000u32).map(|i| i as u8).collect();
+        let mut stream = plain.clone();
+        xor_resource_stream(&BASE, &[0x42; 32], &mut stream);
+        assert_ne!(stream, plain);
+        xor_resource_stream(&BASE, &[0x42; 32], &mut stream);
+        assert_eq!(stream, plain);
+    }
+
+    /// The job the part hashes need: a payload of identical chunks comes out
+    /// with every chunk distinct.
+    #[test]
+    fn resource_stream_whitens_repeated_chunks() {
+        const CHUNK: usize = 414;
+        let mut stream = vec![0xA5u8; CHUNK * 64];
+        xor_resource_stream(&BASE, &[0x42; 32], &mut stream);
+        let chunks: std::collections::HashSet<&[u8]> = stream.chunks(CHUNK).collect();
+        assert_eq!(chunks.len(), 64);
+    }
+
+    #[test]
+    fn resource_stream_depends_on_key_and_hash() {
+        let run = |base: &[u8; SESSION_KEY_LEN_AES256], hash: &[u8; 32]| {
+            let mut stream = vec![0u8; 64];
+            xor_resource_stream(base, hash, &mut stream);
+            stream
+        };
+        let reference = run(&BASE, &[0x42; 32]);
+        assert_ne!(run(&[0x5B; SESSION_KEY_LEN_AES256], &[0x42; 32]), reference);
+        assert_ne!(run(&BASE, &[0x43; 32]), reference);
+        // Only the first 24 bytes of the hash are the nonce.
+        let mut tail = [0x42; 32];
+        tail[31] = 0;
+        assert_eq!(run(&BASE, &tail), reference);
+    }
 
     #[test]
     fn seal_open_link_roundtrip() {

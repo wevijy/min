@@ -410,17 +410,17 @@ rejects, in this order:
 7. after assembly, the payload length is not the matched `d`.
 
 ```
-upgrade_stream_len(L) = 16 + 16 · (⌊(L + 4) / 16⌋ + 1) + 32     -- IV, padded token, HMAC
+upgrade_stream_len(L) = L + 4     -- random prefix; the stream cipher adds no bytes
 ```
 
 | Message | `d` | `t` | `n` |
 |---|---|---|---|
-| M1 | 1606 | 1664 | 5 |
-| M1 with claim | 1694 | 1760 | 5 |
-| M1 with ticket | 1622 | 1680 | 5 |
-| M2 | 4978 | 5040 | 13 |
-| M2 with part A | 6942 | 7008 | 17 |
-| M3 | 5446 | 5504 | 14 |
+| M1 | 1606 | 1610 | 4 |
+| M1 with claim | 1694 | 1698 | 5 |
+| M1 with ticket | 1622 | 1626 | 4 |
+| M2 | 4978 | 4982 | 13 |
+| M2 with part A | 6942 | 6946 | 17 |
+| M3 | 5446 | 5450 | 14 |
 
 The 1606 row is pinned by a unit test; the other rows follow from the same
 formula. Upgrade messages are always sent uncompressed.
@@ -750,7 +750,7 @@ are not relayed (see [../memo-pq-link-unwired.md](../memo-pq-link-unwired.md)).
 | Timers | `LINK_PQ_UPGRADE_DEADLINE`, `LINK_PQ_ANNOUNCE_RESEND_FLOOR`, `LINK_PQ_DONE_RESEND_FLOOR`, `LINK_PQ_DONE_RESENDS`, `LINK_PQ_MAX_AGE` (unused) |
 | Budgets | `LINK_PQ_ANON_BUDGET_PER_WINDOW`, `LINK_PQ_ANON_BUDGET_WINDOW`, `LINK_PQ_ANON_GLOBAL_PER_WINDOW`, `LINK_PQ_PEER_BUDGET_PER_WINDOW`, `LINK_PQ_PEER_BUDGET_WINDOW`, `LINK_PQ_KNOWN_BUDGET_PER_WINDOW`, `LINK_PQ_KNOWN_GLOBAL_PER_WINDOW`, `LINK_PQ_KNOWN_BUDGET_WINDOW` |
 | Lane tickets | `LANE_TICKET_TTL`, `LANE_TICKETS_MAX`, `lane_ticket` |
-| Resource geometry | `RESOURCE_SDU`, `RESOURCE_TOKEN_IV_LEN`, `RESOURCE_TOKEN_BLOCK_LEN`, `RESOURCE_TOKEN_HMAC_LEN`, `RESOURCE_RANDOM_PREFIX_LEN`, `RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY`, `upgrade_stream_len`, `upgrade_parts`, `adv_gate`, `check_assembled_len` |
+| Resource geometry | `RESOURCE_SDU`, `RESOURCE_RANDOM_PREFIX_LEN`, `RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY`, `upgrade_stream_len`, `upgrade_parts`, `adv_gate`, `check_assembled_len` |
 | Procedures | `initiator_start`, `initiator_on_m2`, `initiator_on_m4`, `responder_respond`, `responder_on_m3`, `verify_peer_claim`, `parse_m1` |
 | PQXDH | `crates/min-ratchet/src/pqxdh.rs` (`PQXDH_INFO`, `PQXDH_HYBRID_SECRET_LEN`, `PQXDH_BUNDLE_WIRE_LEN`, `PQXDH_RESPONSE_WIRE_LEN`, `MLKEM1024_EK_LEN`, `MLKEM1024_CT_LEN`, `PQXDH_WIRE_VERSION`) |
 | Part A | `crates/min-ratchet/src/pq_bundle.rs` (`PqBundlePartA`, `PQ_BUNDLE_PART_A_PREFIX`, `PQ_BUNDLE_SPLIT_VER`, `PQ_BUNDLE_PART_A_WIRE_LEN`) |
