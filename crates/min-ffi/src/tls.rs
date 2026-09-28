@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The platform TLS stack behind profile `t1` (TASK-99): Android implements
+//! The platform TLS stack behind profile `t1`: Android implements
 //! these traits over Conscrypt's `SSLEngine`, iOS will over
-//! Network.framework (TASK-166). They mirror
+//! Network.framework. They mirror
 //! [`min_transport::TlsEngine`] / [`min_transport::TlsConnector`]; the
 //! adapters here only translate calls, so the socket, the pin check and the
 //! `n1` layer stay in Rust.

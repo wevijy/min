@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-164 slice B: a channel from the FFI surface the Android app uses —
+//! A channel from the FFI surface the Android app uses —
 //! alice creates and hosts a channel and publishes to it, bob finds it,
 //! fetches its card and pulls the post.
 //!

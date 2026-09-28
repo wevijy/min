@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-99, profile `t1` on the path Android uses: the platform TLS stack
+//! Profile `t1` on the path Android uses: the platform TLS stack
 //! comes in through `install_platform_tls` (on Android, Conscrypt), and
 //! `TcpPeer.pin`/`sni` reach the connection. Here the desktop OpenSSL engine
 //! plays the platform, wrapped in the same foreign traits Kotlin implements.

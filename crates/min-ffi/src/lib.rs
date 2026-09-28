@@ -393,7 +393,7 @@ const BACKUP_BUNDLE_HEAD_V1: usize = 1 + mnemonic::ENTROPY_LEN + 32 + 2;
 /// || name_len(u16)` = 36; полный = 36 + entropy_len.
 const BACKUP_BUNDLE_HEAD_V2_MIN: usize = 1 + 1 + 32 + 2;
 
-/// One TCP server for [`NodeApi::start_combined`] (TASK-148: several at once).
+/// One TCP server for [`NodeApi::start_combined`] (several at once).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct TcpPeer {
     /// `host:port`.
@@ -401,7 +401,7 @@ pub struct TcpPeer {
     /// `id=` from a `min://node?…` link. `Some` makes the server fail-closed:
     /// it joins only after the node answers to that `dest_hash`.
     pub expect_id_hex: Option<String>,
-    /// `w=` from the link (TASK-99): the connection goes through that
+    /// `w=` from the link: the connection goes through that
     /// wrapper profile or not at all — never plain TCP instead.
     #[uniffi(default = None)]
     pub wrapper: Option<String>,
@@ -473,7 +473,7 @@ async fn connect_tcp_peer(
     }
 }
 
-/// TASK-99 §3.8.6: "the node with this wrapper key listens at `addr`".
+/// An endpoint hint: "the node with this wrapper key listens at `addr`".
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EndpointHint {
     /// The `<pub>` of the node's `w=n1.`/`w=t1.`, 64 hex.
@@ -487,7 +487,7 @@ pub struct EndpointHint {
 /// probe rather than the handshake's own, longer timeout.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// TASK-99 §3.8.6: whether the node at `peer.addr` completes the handshake of
+/// Whether the node at `peer.addr` completes the handshake of
 /// `peer.wrapper` — which only the holder of the key in `w` can. Android calls
 /// it on an endpoint hint before moving a saved node to the hinted address,
 /// so a forged hint costs one failed probe, never the working address. A link
@@ -1800,7 +1800,7 @@ pub struct ChannelPostInfo {
     pub pending: bool,
 }
 
-/// `CHANNEL-S4` (TASK-159): a channel this node found — heard, read from a
+/// `CHANNEL-S4`: a channel this node found — heard, read from a
 /// propagation node's catalog, or introduced by a link.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DiscoveredChannelInfo {
@@ -1840,7 +1840,7 @@ pub enum NodeEvent {
         /// пир не задал статус или прислал legacy plain-name announce.
         /// Kotlin кладёт в `ContactStore.cachedStatus`.
         status_text: String,
-        /// TASK-99 §3.8.6: a wrapped node's current address, if its announce
+        /// A wrapped node's current address, if its announce
         /// named one. Android probes it ([`probe_node`]) before rewriting the
         /// saved link of the node with that key.
         endpoint: Option<EndpointHint>,
@@ -2195,13 +2195,13 @@ pub enum NodeEvent {
     GroupKicked {
         group_id_hex: String,
     },
-    /// TASK-3: a member other than the inviter confirmed the group we
+    /// A member other than the inviter confirmed the group we
     /// joined. Sent once; the UI drops the "only the inviter has confirmed"
     /// banner for good.
     GroupLivenessConfirmed {
         group_id_hex: String,
     },
-    /// TASK-139: роль `target_dest_hash_hex` по состоянию группы сменилась на
+    /// Роль `target_dest_hash_hex` по состоянию группы сменилась на
     /// `new_role` (0=Owner/1=Admin/2=Member) после применённого commit'а.
     /// UI обновляет roster-бейдж участника. Отвергнутые commit'ы сюда не
     /// приходят.
@@ -2215,8 +2215,8 @@ pub enum NodeEvent {
     /// состоянием группы; `open` — openness группы (Member вправе инвайтить ⇔ open).
     /// `my_invite_role` (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5) — наша
     /// собственная invite-авторизованная роль ПРЯМО СЕЙЧАС (wire-байт,
-    /// 0=Owner/1=Admin/2=Member) — то, что `F` даёт ключу нашего листа
-    /// (TASK-139). UI гидрирует per-member бейджи и считает
+    /// 0=Owner/1=Admin/2=Member) — то, что `F` даёт ключу нашего листа.
+    /// UI гидрирует per-member бейджи и считает
     /// affordances (`GroupPerms.canInvite`) по нему, а не по `members[self]`.
     /// Unknown group ⇒ пустой `members` + `open=false` + `my_invite_role=2`.
     /// Live-дельты — `GroupRoleChanged`.
@@ -2225,7 +2225,7 @@ pub enum NodeEvent {
         members: Vec<GroupMemberRole>,
         open: bool,
         my_invite_role: u8,
-        /// TASK-3: only the inviter has confirmed the epoch we joined at —
+        /// Only the inviter has confirmed the epoch we joined at —
         /// the chat shows the banner while this holds.
         only_inviter_vouches: bool,
     },
@@ -2323,23 +2323,23 @@ pub enum NodeEvent {
         /// Имя узла для UI. Может быть пустым.
         name: String,
     },
-    /// `CHANNEL-S4` (TASK-159): the found channels changed — an announce,
+    /// `CHANNEL-S4`: the found channels changed — an announce,
     /// a verified card or a catalog; re-read `channels_discovered`.
     ChannelDiscoveryChanged,
     /// `CHANNEL-S4`: a card or catalog fetch failed; `reason` is for the log.
     ChannelDiscoveryFailed {
         reason: String,
     },
-    /// TASK-164: `channel_create` hosted the channel; it is announced and
+    /// `channel_create` hosted the channel; it is announced and
     /// kept in the store from now on.
     ChannelHosted {
         channel_hex: String,
     },
-    /// TASK-164: the node refused to host the channel.
+    /// The node refused to host the channel.
     ChannelHostRefused {
         reason: String,
     },
-    /// TASK-164: `channel_publish` stored the post on this host.
+    /// `channel_publish` stored the post on this host.
     ChannelPostPublished {
         channel_hex: String,
         publisher_hex: String,
@@ -2349,7 +2349,7 @@ pub enum NodeEvent {
         channel_hex: String,
         reason: String,
     },
-    /// TASK-164: the answer to `channel_pull`. `rejected` counts posts that
+    /// The answer to `channel_pull`. `rejected` counts posts that
     /// did not verify or open; `more` — the source holds posts past these.
     ChannelPostsPulled {
         channel_hex: String,
@@ -2361,7 +2361,7 @@ pub enum NodeEvent {
         channel_hex: String,
         reason: String,
     },
-    /// TASK-164: the archive of `node_hex` took the post.
+    /// The archive of `node_hex` took the post.
     ChannelPostArchived {
         channel_hex: String,
         node_hex: String,
@@ -2371,7 +2371,7 @@ pub enum NodeEvent {
         node_hex: String,
         reason: String,
     },
-    /// TASK-164: `channel_join` got `keys` content keys; pulls open posts.
+    /// `channel_join` got `keys` content keys; pulls open posts.
     ChannelJoined {
         channel_hex: String,
         keys: u32,
@@ -2380,7 +2380,7 @@ pub enum NodeEvent {
         channel_hex: String,
         reason: String,
     },
-    /// TASK-164: a private channel hosted here started a new key; `members`
+    /// A private channel hosted here started a new key; `members`
     /// remain.
     ChannelKeyRotated {
         channel_hex: String,
@@ -2390,7 +2390,7 @@ pub enum NodeEvent {
         channel_hex: String,
         reason: String,
     },
-    /// TASK-164: distinct readers of a hosted channel in `week`.
+    /// Distinct readers of a hosted channel in `week`.
     ChannelReadersCounted {
         channel_hex: String,
         week: u32,
@@ -2448,7 +2448,7 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::ChannelCatalogFailed { reason, .. } => {
             NodeEvent::ChannelDiscoveryFailed { reason }
         }
-        // TASK-164: hosting, posts, the archive, membership and readers.
+        // Hosting, posts, the archive, membership and readers.
         CoreEvent::ChannelHosted { destination_hash } => NodeEvent::ChannelHosted {
             channel_hex: hex::encode(destination_hash),
         },
@@ -2973,7 +2973,7 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
 mod convert_core_event_propagation_node_tests {
     use super::*;
 
-    /// `CHANNEL-S4`: a catalog and a failed fetch reach the app; TASK-164:
+    /// `CHANNEL-S4`: a catalog and a failed fetch reach the app;
     /// hosting events too.
     #[test]
     fn channel_discovery_events_reach_the_app() {
@@ -3045,7 +3045,7 @@ mod convert_core_event_propagation_node_tests {
         );
     }
 
-    /// TASK-99 §3.8.6: the hint in a node's profile reaches Kotlin as the key
+    /// The hint in a node's profile reaches Kotlin as the key
     /// hex plus a `host:port` it can put straight into the saved link.
     #[test]
     fn endpoint_hint_reaches_the_announce_event() {
@@ -3908,7 +3908,7 @@ impl NodeApi {
     /// `fields[0xFD]["min:channel"]=roster_id_hex` (C-S2 на приёмнике
     /// валидирует sender == owner и эмитит `ChannelPostReceived`).
     ///
-    /// Постит любой участник (group); owner-only канал снят (TASK-165).
+    /// Постит любой участник (group); owner-only канал снят.
     ///
     /// Возвращает [`RosterPostOutcome`]: `send_ids` (по одному на отправку,
     /// corr. с `SendReceipt`) + `skipped_members` (HUNT-C5: `member_identity_hex`
@@ -4028,7 +4028,7 @@ impl NodeApi {
             .collect())
     }
 
-    /// `CHANNEL-S4` (TASK-159): the channels this node found, the most
+    /// `CHANNEL-S4`: the channels this node found, the most
     /// recently heard first. Whether one is a stranger is the app's call,
     /// against its contacts.
     pub fn channels_discovered(
@@ -4633,7 +4633,7 @@ impl NodeApi {
     /// ветку Kotlin не зовёт FFI вовсе). Возврат `ble://<hex>` (ADDRESS_LEN байт):
     /// Kotlin `spawnBleRadio` использует его лишь когда `ble`.
     ///
-    /// TASK-148: серверов несколько, все работают параллельно; как каждый
+    /// Серверов несколько, все работают параллельно; как каждый
     /// подключается и почему недоступный не роняет старт — [`connect_tcp_peer`].
     ///
     /// NET-RENDEZVOUS item 3: [`TcpPeer::expect_id_hex`] — `id=` из ссылки `min://node?…`
@@ -5448,7 +5448,7 @@ impl NodeApi {
     /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).
     /// `group_id_hex` — `Session::group_id_bytes` (hex); `target_dest_hash_hex`
     /// — LXMF dest-hash участника; `new_role` = `Role::to_u8`
-    /// (0=Owner/1=Admin/2=Member). TASK-139: node_loop строит commit нового
+    /// (0=Owner/1=Admin/2=Member). node_loop строит commit нового
     /// реестра ролей (`GroupRegistry::change_role`), при успехе emit
     /// `GroupRoleChanged` и fan-out commit'а остальным членам. На reject
     /// (не-авторизован / `V` отказал / reserved-байт / unknown group) — log

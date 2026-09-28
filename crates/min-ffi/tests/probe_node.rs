@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-99 §3.8.6: before Android rewrites a saved node to the address from
+//! Before Android rewrites a saved node to the address from
 //! an endpoint hint, `probe_node` checks that the node answering there holds
 //! the key of the saved `w`. Only a wrapped link can be checked this way.
 

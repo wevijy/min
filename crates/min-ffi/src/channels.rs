@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-164 slice B: the channels of `min.channel` (CHANNEL-S1…S8) for the
+//! The channels of `min.channel` (CHANNEL-S1…S8) for the
 //! app — create and host, publish, pull, invite and join, remove a member,
 //! archive a post and count readers.
 //!

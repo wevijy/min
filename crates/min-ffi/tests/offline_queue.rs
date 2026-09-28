@@ -55,7 +55,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 /// Removes its directory on drop, so a red arm cleans up as well as a green
-/// one. `temp_dir()` is a tmpfs here, i.e. RAM (TASK-144).
+/// one. `temp_dir()` is a tmpfs here, i.e. RAM.
 struct ScratchDir(PathBuf);
 
 impl Drop for ScratchDir {

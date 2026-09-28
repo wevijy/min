@@ -194,7 +194,7 @@ fn start_combined_expect_id_unrelated_dest_fails_closed_without_half_open_loop()
     std::fs::remove_dir_all(&alice_dir).ok();
 }
 
-/// TASK-148, decision of 2026-09-23: a server that is down does not stop the
+/// A server that is down does not stop the
 /// others. Alice lists two dead servers (one plain, one from a link with an
 /// `id`) next to Bob's live one; she starts and is running.
 #[test]

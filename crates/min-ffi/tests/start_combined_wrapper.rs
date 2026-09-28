@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-99: `w=` of a node link on the path Android uses
+//! `w=` of a node link on the path Android uses
 //! (`NodeApi::start_combined`). With a wrapper the connection is made through
 //! it — a wrapped node reports a peer only after the wrapper handshake — and
 //! an unusable wrapper means no connection at all, never plain TCP instead.
