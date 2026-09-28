@@ -327,6 +327,11 @@ impl ServerObfs {
         format_wrapper(profile, &self.key.public(), &self.params)
     }
 
+    /// The node's static public key — the `<pub>` of its `w`.
+    pub fn public_key(&self) -> [u8; KEY_LEN] {
+        self.key.public()
+    }
+
     /// Ranges this node shapes its traffic with.
     pub fn params(&self) -> ObfsParams {
         self.params

@@ -3523,7 +3523,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // в него). Периодически вещать его всей округе значило бы вернуть на
     // провод девять десятых веса, который слайс и убирает.
     let profile_status = String::new();
-    let announce_app_data = crate::profile::encode(&identity_name, &profile_status, None);
+    let announce_app_data = crate::profile::encode_with_endpoint(
+        &identity_name,
+        &profile_status,
+        None,
+        config.announce.endpoint.as_ref(),
+    );
 
     // C-S3 SEC-8 anti-replay: in-memory NonceTracker (10k/1h) + persist
     // в `nonce_journal`. На boot восстанавливаем кэш за TTL (загружен в

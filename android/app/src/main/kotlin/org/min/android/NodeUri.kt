@@ -4,6 +4,7 @@ package org.min.android
 import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
+import java.net.URLEncoder
 
 /**
  * NET-RENDEZVOUS: парсер ссылки на узел (approved format):
@@ -244,6 +245,41 @@ fun nodeExpectIdOf(stored: String): String? =
  */
 fun nodeWrapperOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.wrapper else null
+
+/**
+ * §3.8.2 п.2: whether the stored node is confirmed on the wire. Only the node
+ * key inside `w` (`n1`/`t1`) does that — without it anyone on the path can
+ * stand in for the node. Message contents are end-to-end encrypted either way.
+ */
+fun nodeIsVerified(stored: String): Boolean = nodeWrapperOf(stored) != null
+
+/**
+ * TASK-99 §3.8.6: the node key — the `<pub>` of `w=n1.<pub>.…` or
+ * `w=t1.<pub>.…`, as an endpoint hint names it. `null` without a wrapper.
+ */
+fun nodeKeyOf(stored: String): String? =
+    nodeWrapperOf(stored)?.split('.')?.getOrNull(1)?.lowercase()
+
+/**
+ * TASK-99 §3.8.6: the stored link moved to [endpoint] (`host:port`, IPv6 in
+ * brackets). Only `h` and `p` change; every other field stays as it was
+ * written. `null` for a legacy `host:port`, an invalid endpoint, or no move.
+ */
+fun nodeMovedTo(stored: String, endpoint: String): String? {
+    val uri = NodeUri.parse(stored) ?: return null
+    if (uri.endpoint() == endpoint) return null
+    val port = endpoint.substringAfterLast(':', "").toIntOrNull() ?: return null
+    val host = endpoint.substringBeforeLast(':')
+    val (base, query) = stored.trim().split('?', limit = 2).takeIf { it.size == 2 } ?: return null
+    val moved = query.split('&').joinToString("&") { token ->
+        when (token.substringBefore('=')) {
+            "h" -> "h=" + URLEncoder.encode(host, "UTF-8")
+            "p" -> "p=$port"
+            else -> token
+        }
+    }
+    return "$base?$moved".takeIf { NodeUri.parse(it)?.endpoint() == endpoint }
+}
 
 /** TASK-99: `k` of the same stored string — the SPKI pin of a `t1` node. */
 fun nodePinOf(stored: String): String? =

@@ -2,8 +2,10 @@
 package org.min.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -329,5 +331,45 @@ class NodeUriTest {
         assertEquals("example.org", nodeSniOf(link))
         assertNull(nodePinOf("203.0.113.7:4242"))
         assertNull(nodeSniOf("min://node?h=203.0.113.7&p=443&w=$w"))
+    }
+
+    /** §3.8.2 п.2: only the key inside `w` confirms the node; `id` and `k` alone do not. */
+    @Test
+    fun only_a_wrapper_makes_a_node_verified() {
+        val key = "ab".repeat(32)
+        assertTrue(nodeIsVerified("min://node?h=203.0.113.7&p=443&w=n1.$key.16-64.0-32.0-2.15-60"))
+        assertTrue(nodeIsVerified("min://node?h=203.0.113.7&p=443&w=t1.$key.16-64.0-32.0-2.15-60"))
+        assertFalse(nodeIsVerified("min://node?h=203.0.113.7&p=443&id=${"cd".repeat(24)}"))
+        assertFalse(nodeIsVerified("203.0.113.7:4242"))
+        assertFalse(nodeIsVerified("min://node?h=203.0.113.7"))
+    }
+
+    /** §3.8.6: the node key is the `<pub>` of `w`, whatever the profile. */
+    @Test
+    fun node_key_is_the_pub_of_the_wrapper() {
+        val key = "ab".repeat(32)
+        assertEquals(key, nodeKeyOf("min://node?h=203.0.113.7&p=443&w=t1.$key.16-64.0-32.0-2.15-60"))
+        assertEquals(null, nodeKeyOf("min://node?h=203.0.113.7&p=443"))
+        assertEquals(null, nodeKeyOf("203.0.113.7:4242"))
+    }
+
+    /** §3.8.6: a hint moves only `h`/`p`; the key, pin, id and label stay. */
+    @Test
+    fun a_moved_node_keeps_every_field_but_its_address() {
+        val w = "t1.${"ab".repeat(32)}.16-64.0-32.0-2.15-60"
+        val k = "cd".repeat(32)
+        val id = "ef".repeat(AddressWidth.BYTES)
+        val link = "min://node?h=203.0.113.7&p=443&w=$w&k=$k&s=example.org&id=$id&n=Kolya"
+
+        val v4 = NodeUri.parse(nodeMovedTo(link, "198.51.100.4:8443")!!)!!
+        assertEquals(NodeUri("198.51.100.4", 8443, w, k, "example.org", id, "Kolya"), v4)
+
+        val v6 = NodeUri.parse(nodeMovedTo(link, "[2001:db8::1]:4242")!!)!!
+        assertEquals("[2001:db8::1]:4242", v6.endpoint())
+        assertEquals(w, v6.wrapper)
+
+        assertEquals(null, nodeMovedTo(link, "203.0.113.7:443"))
+        assertEquals(null, nodeMovedTo("203.0.113.7:443", "198.51.100.4:8443"))
+        assertEquals(null, nodeMovedTo(link, "not an endpoint"))
     }
 }

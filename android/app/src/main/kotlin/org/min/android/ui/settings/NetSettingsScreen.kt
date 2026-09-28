@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -39,15 +41,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import java.net.InetAddress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.NodeUri
+import org.min.android.PortraitCaptureActivity
 import org.min.android.PropagationNodeInfo
 import org.min.android.R
 import org.min.android.nodeDisplayName
 import org.min.android.nodeEndpointOf
+import org.min.android.nodeIsVerified
 import org.min.android.endpointHostPort
 import org.min.android.tcpPeerIs
 import org.min.android.service.NodeViewModel
@@ -137,6 +143,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                         // нечитаема; метка «от кого» важнее (§3.8.4 п.7:
                         // именно как подпись давшего, не как имя узла).
                         addr = nodeDisplayName(addr),
+                        verified = nodeIsVerified(addr),
                         active = active,
                         linked = addr in linked,
                         onConnect = {
@@ -228,6 +235,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     }
 
     if (addNodeOpen) {
+        val unverifiedNote = stringResource(R.string.net_node_unverified_note)
         AddDialog(
             title = stringResource(R.string.net_node_add),
             hint = stringResource(R.string.net_peer_hint),
@@ -241,6 +249,12 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 v.isNotBlank() && v !in nodes &&
                     (!v.startsWith("min://") || NodeUri.parse(v) != null)
             },
+            // §3.8.2 п.2: said before the node is saved, in words that do
+            // not claim the messages are exposed — they never are.
+            note = { v ->
+                if (v.isNotBlank() && !nodeIsVerified(v.trim())) unverifiedNote else null
+            },
+            scanPrompt = stringResource(R.string.net_node_scan_prompt),
             onDismiss = { addNodeOpen = false },
             onConfirm = { v ->
                 nodes = nodes + v.trim()
@@ -289,6 +303,7 @@ private fun StatusDot(active: Boolean) {
 @Composable
 private fun NodeRow(
     addr: String,
+    verified: Boolean,
     active: Boolean,
     linked: Boolean,
     onConnect: () -> Unit,
@@ -298,12 +313,13 @@ private fun NodeRow(
         it == "localhost" || it == "::1" || it.startsWith("127.")
     }
     val connected = active && linked
-    val sub = when {
+    val state = when {
         connected -> stringResource(R.string.net_node_connected)
         active -> stringResource(R.string.net_node_no_link)
         isLocal -> stringResource(R.string.net_node_local_saved)
         else -> stringResource(R.string.net_node_saved)
     }
+    val sub = if (verified) state else "$state · ${stringResource(R.string.net_node_unverified)}"
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -417,21 +433,58 @@ private fun AddDialog(
     hint: String,
     keyboard: KeyboardType,
     validate: (String) -> Boolean,
+    note: (String) -> String?,
+    scanPrompt: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
     var value by remember { mutableStateOf("") }
+    // §3.8.8: `min node-link` prints the link as a QR — scanning spares
+    // retyping a 64-hex pin.
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let { value = it }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                singleLine = true,
-                placeholder = { Text(hint) },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    singleLine = true,
+                    placeholder = { Text(hint) },
+                    modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            scanLauncher.launch(
+                                ScanOptions()
+                                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                    .setBeepEnabled(false)
+                                    .setCaptureActivity(PortraitCaptureActivity::class.java)
+                                    .setOrientationLocked(true)
+                                    .setPrompt(scanPrompt),
+                            )
+                        }) {
+                            Icon(
+                                MinIcons.Qr,
+                                contentDescription = stringResource(R.string.net_node_scan),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    },
+                )
+                if (validate(value)) {
+                    note(value)?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            it,
+                            color = MaterialTheme.minColors.text2,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
         },
         confirmButton = {
             TextButton(

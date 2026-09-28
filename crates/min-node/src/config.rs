@@ -362,6 +362,11 @@ pub struct AnnounceConfig {
     pub capacity_bps: u64,
     /// Скользящее окно для rolling-counter, секунды.
     pub window_secs: u64,
+    /// TASK-99 §3.8.6: the endpoint a wrapped server node puts in its
+    /// self-announce. Set by `min run --listen … --public-endpoint`, never
+    /// read from `config.toml`: the key in it belongs to the node's state.
+    #[serde(skip)]
+    pub endpoint: Option<crate::profile::EndpointHint>,
 }
 
 impl Default for AnnounceConfig {
@@ -371,6 +376,7 @@ impl Default for AnnounceConfig {
             rate_cap_percent: DEFAULT_ANNOUNCE_RATE_CAP_PERCENT,
             capacity_bps: DEFAULT_ANNOUNCE_CAPACITY_BPS,
             window_secs: DEFAULT_ANNOUNCE_WINDOW_SECS,
+            endpoint: None,
         }
     }
 }

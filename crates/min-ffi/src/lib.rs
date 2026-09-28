@@ -473,6 +473,56 @@ async fn connect_tcp_peer(
     }
 }
 
+/// TASK-99 §3.8.6: "the node with this wrapper key listens at `addr`".
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EndpointHint {
+    /// The `<pub>` of the node's `w=n1.`/`w=t1.`, 64 hex.
+    pub node_key_hex: String,
+    /// `host:port`; an IPv6 host is bracketed.
+    pub addr: String,
+}
+
+/// How long [`probe_node`] waits for the wrapper handshake. A node without
+/// the key never answers (it holds the socket silently), so this bounds the
+/// probe rather than the handshake's own, longer timeout.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// TASK-99 §3.8.6: whether the node at `peer.addr` completes the handshake of
+/// `peer.wrapper` — which only the holder of the key in `w` can. Android calls
+/// it on an endpoint hint before moving a saved node to the hinted address,
+/// so a forged hint costs one failed probe, never the working address. A link
+/// without a wrapper cannot be checked and is `false`.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn probe_node(peer: TcpPeer) -> bool {
+    let Some(wrapper) = peer.wrapper.as_deref() else {
+        return false;
+    };
+    let wrapper = match ClientObfs::parse(wrapper)
+        .and_then(|w| w.with_tls_fields(peer.pin.as_deref(), peer.sni.as_deref()))
+    {
+        Ok(wrapper) => wrapper,
+        Err(e) => {
+            tracing::warn!(addr = %peer.addr, error = %e, "probe: wrapper unusable");
+            return false;
+        }
+    };
+    let connect = TcpAnnounceClient::connect_obfs(&peer.addr, None, Some(&wrapper));
+    match tokio::time::timeout(PROBE_TIMEOUT, connect).await {
+        Ok(Ok(mut client)) => {
+            client.close().await.ok();
+            true
+        }
+        Ok(Err(e)) => {
+            tracing::info!(addr = %peer.addr, error = %e, "probe: handshake failed");
+            false
+        }
+        Err(_) => {
+            tracing::info!(addr = %peer.addr, "probe: no answer from the node");
+            false
+        }
+    }
+}
+
 /// Результат phase-1 ([`backup_import_parse`]) — расшифрованное
 /// содержимое ДО записи на диск. Несёт чувствительные `dek`/`entropy`
 /// (неизбежно для two-phase: устраняет brick-окно между записью файлов
@@ -1790,6 +1840,10 @@ pub enum NodeEvent {
         /// пир не задал статус или прислал legacy plain-name announce.
         /// Kotlin кладёт в `ContactStore.cachedStatus`.
         status_text: String,
+        /// TASK-99 §3.8.6: a wrapped node's current address, if its announce
+        /// named one. Android probes it ([`probe_node`]) before rewriting the
+        /// saved link of the node with that key.
+        endpoint: Option<EndpointHint>,
     },
     LxmfReceived {
         source_hash_hex: String,
@@ -2507,6 +2561,10 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
                 identity_hash_hex: identity_hash.map(hex::encode),
                 app_data: profile.name,
                 status_text: profile.status,
+                endpoint: profile.endpoint.map(|hint| EndpointHint {
+                    node_key_hex: hex::encode(hint.node_key),
+                    addr: hint.addr.to_string(),
+                }),
             }
         }
         CoreEvent::LxmfReceived {
@@ -2985,6 +3043,31 @@ mod convert_core_event_propagation_node_tests {
             matches!(ev, NodeEvent::AnnounceReceived { .. }),
             "ожидался AnnounceReceived, получено {ev:?}"
         );
+    }
+
+    /// TASK-99 §3.8.6: the hint in a node's profile reaches Kotlin as the key
+    /// hex plus a `host:port` it can put straight into the saved link.
+    #[test]
+    fn endpoint_hint_reaches_the_announce_event() {
+        let hint = min_node::profile::EndpointHint {
+            node_key: [0xab; 32],
+            addr: "[2001:db8::1]:4242".parse().unwrap(),
+        };
+        let core = CoreEvent::AnnounceReceived {
+            destination_hash: [0x22u8; ADDRESS_LEN],
+            identity_hash: None,
+            app_data: min_node::profile::encode_with_endpoint("node", "", None, Some(&hint)),
+        };
+        match convert_core_event(core) {
+            Some(NodeEvent::AnnounceReceived { endpoint, .. }) => assert_eq!(
+                endpoint,
+                Some(EndpointHint {
+                    node_key_hex: "ab".repeat(32),
+                    addr: "[2001:db8::1]:4242".to_string(),
+                })
+            ),
+            other => panic!("expected AnnounceReceived, got {other:?}"),
+        }
     }
 }
 

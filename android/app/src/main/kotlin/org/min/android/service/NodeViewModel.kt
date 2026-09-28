@@ -32,6 +32,11 @@ import org.min.android.GroupStore
 import org.min.android.HostedChannel
 import org.min.android.InviteUri
 import org.min.android.MinApp
+import org.min.android.nodeKeyOf
+import org.min.android.nodeMovedTo
+import org.min.android.nodePinOf
+import org.min.android.nodeSniOf
+import org.min.android.nodeWrapperOf
 import org.min.android.pickWifiInterface
 import org.min.android.PendingCreateName
 import org.min.android.PrefSealer
@@ -56,6 +61,9 @@ import uniffi.min_ffi.ConfigFallback
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.FfiRosterPolicy
 import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.EndpointHint
+import uniffi.min_ffi.TcpPeer
+import uniffi.min_ffi.probeNode
 import uniffi.min_ffi.RosterInfo
 import uniffi.min_ffi.RosterMemberInfo
 import uniffi.min_ffi.SendStatus
@@ -474,6 +482,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val typingExpiresAtMs = mutableMapOf<String, Long>()
     // MSGR-TYPING: per-peer last-send-time для send-side debounce.
     private val lastTypingSentMs = mutableMapOf<String, Long>()
+    // TASK-99 §3.8.6: endpoint hints already probed, as `key@host:port`.
+    private val triedHints = mutableSetOf<String>()
     // SCRSEC-2 A: dest-hash открытого сейчас 1:1-чата (set из ChatScreen).
     // Используется для ре-отправки screen-policy на AnnounceReceived, если
     // первый send на chat-open уронился по path-miss (advisor#4 robustness).
@@ -1766,6 +1776,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 if (ev.destinationHashHex == activeChatPeer) {
                     sendScreenPolicyTo(ev.destinationHashHex)
                 }
+                ev.endpoint?.let { onEndpointHint(it) }
             }
             is NodeEvent.LxmfReceived -> {
                 // MSGR-BLOCK: входящий от заблокированного — decrypt уже
@@ -3159,6 +3170,44 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // nodes stay, each with its own `id`, so the fail-closed check of a
         // node survives the restart of node_loop.
         applyTransportIntent(wifi = wifi, ble = ble, tcpNodes = _state.value.activeNodes)
+    }
+
+    /**
+     * TASK-99 §3.8.6: a node announced where it listens now. The saved link
+     * with that key moves there only after [probeNode] shows the key answers
+     * at the new address, so a forged hint costs one probe, not the node.
+     * Each key@address is tried once per process: announces repeat.
+     */
+    private fun onEndpointHint(hint: EndpointHint) {
+        val app = getApplication<MinApp>()
+        val saved = app.nodeAddresses.firstOrNull { nodeKeyOf(it) == hint.nodeKeyHex } ?: return
+        val moved = nodeMovedTo(saved, hint.addr) ?: return
+        if (!triedHints.add("${hint.nodeKeyHex}@${hint.addr}")) return
+        viewModelScope.launch {
+            val peer = TcpPeer(
+                addr = hint.addr,
+                expectIdHex = null,
+                wrapper = nodeWrapperOf(saved),
+                pin = nodePinOf(saved),
+                sni = nodeSniOf(saved),
+            )
+            if (!probeNode(peer)) {
+                Timber.i("endpoint hint not confirmed by the node key")
+                return@launch
+            }
+            val nodes = app.nodeAddresses
+            if (saved !in nodes) return@launch
+            app.nodeAddresses = nodes.map { if (it == saved) moved else it }
+            Timber.i("saved node moved to its hinted endpoint")
+            val s = _state.value
+            if (saved in s.activeNodes) {
+                applyTransportIntent(
+                    wifi = s.wifiOn,
+                    ble = s.bleOn,
+                    tcpNodes = s.activeNodes.map { if (it == saved) moved else it },
+                )
+            }
+        }
     }
 
     fun disconnect(entry: String) {

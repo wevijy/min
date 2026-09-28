@@ -180,6 +180,11 @@ enum Command {
         /// TASK-99: the link's `s=` — TLS server name to send (`t1` only).
         #[arg(long, requires = "wrapper")]
         sni: Option<String>,
+        /// TASK-99 §3.8.6: the public `ip:port` this wrapped node announces,
+        /// so saved links follow it when the address rotates. Needs `--wrap`
+        /// or `--tls`: the client trusts it only after that key answers there.
+        #[arg(long, requires = "listen")]
+        public_endpoint: Option<std::net::SocketAddr>,
     },
     /// NET-RENDEZVOUS item 1: печатает ссылку `min://node?h=&p=&id=&n=` (§3.8)
     /// на текущий узел — для раздачи желающим подключиться.
@@ -313,6 +318,7 @@ async fn main() -> Result<()> {
             tls,
             pin,
             sni,
+            public_endpoint,
         } => match (server, listen, auto) {
             (Some(s), None, false) => {
                 let expect_id = parse_expect_id(expect_id)?;
@@ -340,7 +346,9 @@ async fn main() -> Result<()> {
                 } else {
                     None
                 };
-                run_server(identity, l, aspect, seconds, cfg.clone(), wrap).await
+                let mut cfg = cfg.clone();
+                cfg.announce.endpoint = endpoint_hint(wrap.as_ref(), public_endpoint)?;
+                run_server(identity, l, aspect, seconds, cfg, wrap).await
             }
             (None, None, true) => run_auto(identity, device, aspect, seconds, cfg.clone()).await,
             (None, None, false) => Err(anyhow::anyhow!(
@@ -399,6 +407,23 @@ fn load_wrap_state(name: &str) -> Result<ServerObfs> {
         )
     })?;
     ServerObfs::from_state(&state).with_context(|| format!("parse {}", path.display()))
+}
+
+/// TASK-99 §3.8.6: the endpoint hint of a wrapped node. A plain node has no
+/// key to prove the address with, so `--public-endpoint` without a wrapper
+/// is refused rather than announced unverifiable.
+fn endpoint_hint(
+    wrap: Option<&ServerObfs>,
+    public: Option<std::net::SocketAddr>,
+) -> Result<Option<min_node::profile::EndpointHint>> {
+    let Some(addr) = public else {
+        return Ok(None);
+    };
+    let wrap = wrap.context("--public-endpoint needs --wrap or --tls")?;
+    Ok(Some(min_node::profile::EndpointHint {
+        node_key: wrap.public_key(),
+        addr,
+    }))
 }
 
 /// Write a new file only its owner can read (mode 0600): it holds a
@@ -532,12 +557,10 @@ fn identity_show(name: Option<String>, app: String, aspect: Vec<String>) -> Resu
 /// NET-RENDEZVOUS item 1: печатает `min://node?h=&p=&id=&n=` (§3.8.1) для
 /// текущего узла.
 ///
-/// `k`/`w`/`s` (SPKI-pin и профиль TLS-обёртки) в ссылку не идут: TLS-камуфляж
-/// не реализован ни в одном крейте workspace (0 хитов на
-/// `rustls`/`native-tls`/`rcgen`/`tokio-rustls` — проверено по `Cargo.lock` и
-/// `crates/` на момент записи). Печатать несуществующий pin значило бы
-/// молчаливо соврать в ссылке; §3.8.1 пример 1 (`h=&p=`, без `k=`) — ровно
-/// этот случай, "открытый TCP" наравне с TLS-вариантом.
+/// `w` (`--wrap` → `n1`, `--tls` → `t1`) and, for `t1`, the pin `k` come from
+/// the node's own state, so the printed link matches what `run` serves. The
+/// link goes to stdout, its QR (§3.8.8) to stderr, so `> file` keeps the link
+/// alone.
 ///
 /// `id` включается только при `propagation.enabled`: по формату (§3.8.1)
 /// поле означает "dest-hash узла для propagation", а без этой роли узлу
@@ -581,17 +604,16 @@ fn node_link(
     } else {
         (None, None)
     };
-    println!(
-        "{}",
-        format_node_link(
-            &host,
-            port,
-            wrapper.as_deref(),
-            pin.as_deref(),
-            id_hex.as_deref(),
-            label.as_deref()
-        )
+    let link = format_node_link(
+        &host,
+        port,
+        wrapper.as_deref(),
+        pin.as_deref(),
+        id_hex.as_deref(),
+        label.as_deref(),
     );
+    println!("{link}");
+    eprintln!("{}", render_link_qr(&link)?);
 
     // §3.8.8: без transport=on узел path другим не отдаёт — та же настройка,
     // на которой стенд А молча ничего не доставлял.
@@ -638,6 +660,19 @@ fn format_node_link(
         uri.push_str(&encode_query_value(n));
     }
     uri
+}
+
+/// The link as a terminal QR code (§3.8.8): the phone scans it in
+/// "Add node" instead of retyping a 64-hex pin. Light modules are drawn,
+/// so it reads on the usual dark terminal.
+fn render_link_qr(link: &str) -> Result<String> {
+    use qrcode::render::unicode::Dense1x2;
+    let code = qrcode::QrCode::new(link.as_bytes()).context("link does not fit a QR code")?;
+    Ok(code
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .build())
 }
 
 /// Percent-encode значения query-параметра ссылки `min://node?…`. Симметрично
@@ -1506,6 +1541,28 @@ async fn send(
 mod tests {
     use super::*;
 
+    /// TASK-99 §3.8.6: the hint names the key of the served wrapper, and a
+    /// plain node cannot announce one.
+    #[test]
+    fn endpoint_hint_carries_the_served_key_and_needs_a_wrapper() {
+        let wrap = ServerObfs::new(
+            min_crypto::obfs::StaticKey::generate(),
+            min_transport::obfs::ObfsParams::random(),
+        )
+        .unwrap();
+        let addr: std::net::SocketAddr = "198.51.100.4:4242".parse().unwrap();
+        let hint = endpoint_hint(Some(&wrap), Some(addr)).unwrap().unwrap();
+        assert_eq!(hint.addr, addr);
+        // `w=n1.<pub>.…`: the hint names the key the link names.
+        let link = wrap.link_value();
+        assert_eq!(
+            Some(hex::encode(hint.node_key).as_str()),
+            link.split('.').nth(1)
+        );
+        assert!(endpoint_hint(Some(&wrap), None).unwrap().is_none());
+        assert!(endpoint_hint(None, Some(addr)).is_err());
+    }
+
     /// Отчёт об установленном Link не несёт session key: кто прочитал stdout
     /// (редирект, tmux-скроллбек, `script`, journal под systemd) — расшифровал
     /// трафик этого Link'а.
@@ -1581,6 +1638,27 @@ mod tests {
     fn node_link_minimal_has_no_id_or_label() {
         let uri = format_node_link("203.0.113.7", 443, None, None, None, None);
         assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
+    }
+
+    /// The longest link `node-link` prints (`t1` + pin + id + label) still
+    /// renders as one square code: every row the same width, two modules
+    /// per row, quiet zone included.
+    #[test]
+    fn the_longest_node_link_renders_as_a_square_qr() {
+        let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random()).unwrap();
+        let link = format_node_link(
+            "2001:db8::1",
+            65535,
+            Some(&obfs.link_value()),
+            Some(&"a".repeat(64)),
+            Some(&"b".repeat(48)),
+            Some("thirty-two-characters-label-here"),
+        );
+        let qr = render_link_qr(&link).unwrap();
+        let rows: Vec<Vec<char>> = qr.lines().map(|l| l.chars().collect()).collect();
+        let width = rows[0].len();
+        assert!(rows.iter().all(|r| r.len() == width), "ragged rows");
+        assert_eq!(rows.len(), width.div_ceil(2), "not square: {width} wide");
     }
 
     /// `id` идёт сразу после `p`, до `n` — тот же порядок, что в §3.8.1.

@@ -187,6 +187,10 @@
     <string name="net_node_local_saved">Локальный · сохранён</string>
     <string name="net_node_no_link">Нет связи</string>
     <string name="net_node_saved">Сохранён</string>
+    <string name="net_node_unverified">не подтверждён</string>
+    <string name="net_node_unverified_note">Узел не подтверждён — проверить, что это именно тот сервер, невозможно. Сообщения зашифрованы в любом случае. Соединение с этим узлом фильтры распознают как неизвестный протокол.</string>
+    <string name="net_node_scan">Сканировать QR</string>
+    <string name="net_node_scan_prompt">Наведите на QR-код узла</string>
     <string name="net_add_confirm">Добавить</string>
     <string name="net_add_cancel">Отмена</string>
     <string name="net_node_delete_title">Удалить сервер?</string>

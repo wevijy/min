@@ -187,6 +187,10 @@
     <string name="net_node_local_saved">Local · saved</string>
     <string name="net_node_no_link">No connection</string>
     <string name="net_node_saved">Saved</string>
+    <string name="net_node_unverified">not verified</string>
+    <string name="net_node_unverified_note">This node is not verified — there is no way to check it is really that server. Messages are encrypted either way. Filters recognise the connection to this node as an unknown protocol.</string>
+    <string name="net_node_scan">Scan QR</string>
+    <string name="net_node_scan_prompt">Point at the node\'s QR code</string>
     <string name="net_add_confirm">Add</string>
     <string name="net_add_cancel">Cancel</string>
     <string name="net_node_delete_title">Remove server?</string>

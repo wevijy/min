@@ -315,8 +315,12 @@ pub(super) async fn on_command<T: Transport>(
     // announce-тик несёт новый статус.
     if let NodeCommand::SetProfileStatus { status } = command {
         state.profile_status = status;
-        state.announce_app_data =
-            crate::profile::encode(identity_name, &state.profile_status, None);
+        state.announce_app_data = crate::profile::encode_with_endpoint(
+            identity_name,
+            &state.profile_status,
+            None,
+            config.announce.endpoint.as_ref(),
+        );
         info!(
             status_len = state.profile_status.len(),
             "MSGR-PROFILE: self-статус обновлён"

@@ -16,8 +16,13 @@
 //! пир не объявил пре-ключ (`None`). Неверная длина ⇒ пре-ключ игнорируется
 //! (fail-safe), профиль остаётся валиден.
 //!
+//! TASK-99 §3.8.6: a wrapped node appends a fourth field, its
+//! [`EndpointHint`]; user announces never carry it, so their bytes are unchanged.
+//!
 //! `encode`/`decode` симметричны и покрыты round-trip + golden-vector тестами
 //! (единственный источник байтовой формы — этот модуль).
+
+use std::net::{IpAddr, SocketAddr};
 
 use min_ratchet::pqxdh::MLKEM1024_EK_LEN;
 
@@ -69,6 +74,50 @@ pub struct Profile {
     /// он объявил его в announce (v2). `None` — legacy/v1 announce либо неверная
     /// длина. Потребитель (P3-C offline-seal) шифрует по нему офлайн-конверт.
     pub mlkem_prekey: Option<Vec<u8>>,
+    /// TASK-99 §3.8.6: where a wrapped node listens now, if it said so.
+    pub endpoint: Option<EndpointHint>,
+}
+
+/// TASK-99 §3.8.6: "the node with this `w` key listens at `addr`". It rides in
+/// the signed announce, so a node whose home IP rotates stays reachable for
+/// everyone who saved its link. Trust comes from the key, not the announce:
+/// the client adopts `addr` only after the wrapper handshake there succeeds,
+/// which only the holder of `node_key` can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndpointHint {
+    /// The node's static wrapper key — the `<pub>` of its `w=n1.`/`w=t1.`.
+    pub node_key: [u8; 32],
+    /// The public address to reach it at.
+    pub addr: SocketAddr,
+}
+
+/// Hint body: key + port + IPv4 / IPv6 octets.
+const ENDPOINT_HINT_V4_LEN: usize = 32 + 2 + 4;
+const ENDPOINT_HINT_V6_LEN: usize = 32 + 2 + 16;
+
+impl EndpointHint {
+    fn to_bytes(self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(ENDPOINT_HINT_V6_LEN);
+        out.extend_from_slice(&self.node_key);
+        out.extend_from_slice(&self.addr.port().to_be_bytes());
+        match self.addr.ip() {
+            IpAddr::V4(ip) => out.extend_from_slice(&ip.octets()),
+            IpAddr::V6(ip) => out.extend_from_slice(&ip.octets()),
+        }
+        out
+    }
+
+    fn from_bytes(raw: &[u8]) -> Option<Self> {
+        let ip = match raw.len() {
+            ENDPOINT_HINT_V4_LEN => IpAddr::from(<[u8; 4]>::try_from(&raw[34..]).ok()?),
+            ENDPOINT_HINT_V6_LEN => IpAddr::from(<[u8; 16]>::try_from(&raw[34..]).ok()?),
+            _ => return None,
+        };
+        Some(Self {
+            node_key: raw[..32].try_into().ok()?,
+            addr: SocketAddr::new(ip, u16::from_be_bytes([raw[32], raw[33]])),
+        })
+    }
 }
 
 /// Обрезать `s` до не более `max` байт по char-boundary (без «рваного»
@@ -98,6 +147,21 @@ fn write_field(out: &mut Vec<u8>, bytes: &[u8]) {
 /// (тег ставится всегда), поэтому все announce-сайты байт-идентичны при
 /// одинаковом входе.
 pub fn encode(name: &str, status: &str, mlkem_prekey: Option<&[u8]>) -> Vec<u8> {
+    encode_with_endpoint(name, status, mlkem_prekey, None)
+}
+
+/// [`encode`] plus an optional [`EndpointHint`] as a fourth `[u16 len]` field
+/// after the pre-key. Without a hint the bytes are exactly [`encode`]'s; with
+/// one, the status gives up the hint's bytes so the announce still fits the
+/// relay budget.
+pub fn encode_with_endpoint(
+    name: &str,
+    status: &str,
+    mlkem_prekey: Option<&[u8]>,
+    endpoint: Option<&EndpointHint>,
+) -> Vec<u8> {
+    let hint = endpoint.map(|h| h.to_bytes());
+    let hint_len = hint.as_ref().map_or(0, |h| 2 + h.len());
     let name = truncate_bytes(name, MAX_NAME_BYTES).as_bytes();
     let prekey = mlkem_prekey.unwrap_or(&[]);
     // `ANNOUNCE-SEND-NO-MTU-GATE`: статус берёт то, что осталось от бюджета
@@ -113,14 +177,18 @@ pub fn encode(name: &str, status: &str, mlkem_prekey: Option<&[u8]>) -> Vec<u8> 
     // проверено тестом `round_trip_name_status_prekey`, который на такой
     // редакции покраснел.
     let status_budget = ANNOUNCE_APP_DATA_BUDGET
-        .saturating_sub(PROFILE_V2_OVERHEAD + name.len())
+        .saturating_sub(PROFILE_V2_OVERHEAD + name.len() + hint_len)
         .min(MAX_STATUS_BYTES);
     let status = truncate_bytes(status, status_budget).as_bytes();
-    let mut out = Vec::with_capacity(1 + 2 + name.len() + 2 + status.len() + 2 + prekey.len());
+    let mut out =
+        Vec::with_capacity(1 + 2 + name.len() + 2 + status.len() + 2 + prekey.len() + hint_len);
     out.push(PROFILE_V2);
     write_field(&mut out, name);
     write_field(&mut out, status);
     write_field(&mut out, prekey);
+    if let Some(hint) = hint {
+        write_field(&mut out, &hint);
+    }
     out
 }
 
@@ -174,6 +242,7 @@ pub fn decode(app_data: &[u8]) -> Profile {
         name: truncate_bytes(&lossy, MAX_NAME_BYTES).to_owned(),
         status: String::new(),
         mlkem_prekey: None,
+        endpoint: None,
     }
 }
 
@@ -191,16 +260,24 @@ fn decode_v1(body: &[u8]) -> Option<Profile> {
         name: capped_name(name),
         status: capped_status(status),
         mlkem_prekey: None,
+        endpoint: None,
     })
 }
 
-/// Разобрать тело v2 (v1-поля + `[u16 prekey_len][prekey]`). Неверная длина
-/// пре-ключа ⇒ `mlkem_prekey = None` (fail-safe), профиль остаётся валиден.
+/// Разобрать тело v2 (v1-поля + `[u16 prekey_len][prekey]` + optional
+/// `[u16 len][endpoint hint]`). Неверная длина
+/// пре-ключа ⇒ `mlkem_prekey = None` (fail-safe), профиль остаётся валиден;
+/// the same for a hint of a length no address family has.
 fn decode_v2(body: &[u8]) -> Option<Profile> {
     let mut cursor = 0usize;
     let name = read_field(body, &mut cursor)?;
     let status = read_field(body, &mut cursor)?;
     let prekey = read_field(body, &mut cursor)?;
+    let endpoint = if cursor < body.len() {
+        EndpointHint::from_bytes(read_field(body, &mut cursor)?)
+    } else {
+        None
+    };
     if cursor != body.len() {
         return None;
     }
@@ -214,6 +291,7 @@ fn decode_v2(body: &[u8]) -> Option<Profile> {
         name: capped_name(name),
         status: capped_status(status),
         mlkem_prekey,
+        endpoint,
     })
 }
 
@@ -521,5 +599,60 @@ mod tests {
         assert_eq!(pk.len(), MLKEM1024_EK_LEN);
         let dec = decode(&encode("d", "s", Some(&pk)));
         assert_eq!(dec.mlkem_prekey.as_deref(), Some(pk.as_slice()));
+    }
+
+    fn hint(addr: &str) -> EndpointHint {
+        EndpointHint {
+            node_key: [0x5a; 32],
+            addr: addr.parse().unwrap(),
+        }
+    }
+
+    /// TASK-99 §3.8.6: a node's signed announce names where it listens now.
+    #[test]
+    fn endpoint_hint_round_trips_for_both_families() {
+        for addr in ["203.0.113.7:4242", "[2001:db8::1]:65535"] {
+            let enc = encode_with_endpoint("node", "up", None, Some(&hint(addr)));
+            let dec = decode(&enc);
+            assert_eq!(dec.name, "node");
+            assert_eq!(dec.status, "up");
+            assert_eq!(dec.endpoint, Some(hint(addr)), "{addr}");
+        }
+    }
+
+    /// No hint ⇒ the very bytes every user announce carries today.
+    #[test]
+    fn no_endpoint_hint_keeps_the_profile_bytes() {
+        assert_eq!(
+            encode_with_endpoint("alice", "hi", None, None),
+            encode("alice", "hi", None)
+        );
+        assert_eq!(decode(&encode("alice", "hi", None)).endpoint, None);
+    }
+
+    /// The hint comes out of the status budget, never past the relay budget.
+    #[test]
+    fn worst_case_profile_with_endpoint_hint_fits_the_budget() {
+        let enc = encode_with_endpoint(
+            &"x".repeat(1000),
+            &"y".repeat(1000),
+            None,
+            Some(&hint("[2001:db8::1]:65535")),
+        );
+        assert_eq!(enc.len(), ANNOUNCE_APP_DATA_BUDGET);
+        let dec = decode(&enc);
+        assert_eq!(dec.name.len(), MAX_NAME_BYTES);
+        assert_eq!(dec.endpoint, Some(hint("[2001:db8::1]:65535")));
+    }
+
+    /// A hint of a length no family has is dropped; the profile stays.
+    #[test]
+    fn malformed_endpoint_hint_is_ignored() {
+        let mut enc = encode("node", "up", None);
+        enc.extend_from_slice(&[0, 3, 1, 2, 3]);
+        let dec = decode(&enc);
+        assert_eq!(dec.name, "node");
+        assert_eq!(dec.status, "up");
+        assert_eq!(dec.endpoint, None);
     }
 }
