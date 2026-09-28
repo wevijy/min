@@ -397,14 +397,20 @@ fn only_reason(arm: Arm, seen: &Seen) {
 
 /// Шесть рук одним блоком: их надо сравнивать друг с другом, а не с числом
 /// в голове, поэтому наблюдения печатаются целиком.
+///
+/// Arms share nothing — each has its own C listener on port 0, its own
+/// stores and identities — so they burn their [`OBSERVE`] windows side by
+/// side (TASK-181): the scene costs one window, not six.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
-    let ready = observe(Arm::Ready).await;
-    let no_node = observe(Arm::NoNode).await;
-    let unreachable = observe(Arm::NodeUnreachable).await;
-    let declines = observe(Arm::NodeDeclines).await;
-    let unknown = observe(Arm::RecipientUnknown).await;
-    let no_prekey = observe(Arm::NoPrekey).await;
+    let (ready, no_node, unreachable, declines, unknown, no_prekey) = tokio::join!(
+        observe(Arm::Ready),
+        observe(Arm::NoNode),
+        observe(Arm::NodeUnreachable),
+        observe(Arm::NodeDeclines),
+        observe(Arm::RecipientUnknown),
+        observe(Arm::NoPrekey),
+    );
 
     println!("рука Ready            : {ready:?}");
     println!("рука NoNode           : {no_node:?}");
