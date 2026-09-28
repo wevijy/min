@@ -25,12 +25,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use min_packet::hdlc_encode;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
 use crate::ifac::{apply_outbound, IfacContext};
+use crate::obfs::{server_handshake, spawn_pump, ServerObfs};
 use crate::tcp_client::{ClientError, IncomingPacket};
 use crate::transport::SEND_ENQUEUE_TIMEOUT;
 
@@ -308,9 +309,21 @@ impl ServerHandle {
 
 /// Запустить TCP-сервер: bind + accept-loop в background task.
 pub async fn serve(addr: &str, ifac: Option<IfacContext>) -> Result<ServerHandle, ClientError> {
+    serve_obfs(addr, ifac, None).await
+}
+
+/// [`serve`], wrapped by the node's `w` profile when `obfs` is given. A
+/// wrapped listener speaks only the wrapper: a connection becomes a peer —
+/// map entry, `PeerConnected` — only after its hello opens, and one that
+/// does not open is held in silence (see [`crate::obfs`]).
+pub async fn serve_obfs(
+    addr: &str,
+    ifac: Option<IfacContext>,
+    obfs: Option<ServerObfs>,
+) -> Result<ServerHandle, ClientError> {
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
-    info!(%local_addr, ifac = ifac.is_some(), "TCP server listening");
+    info!(%local_addr, ifac = ifac.is_some(), wrapped = obfs.is_some(), "TCP server listening");
 
     // SEC: bounded (зеркало CLIENT_EVENTS_CAPACITY tcp_client) — unbounded
     // канал при медленном consumer'е и флуде пакетов рос бы без предела.
@@ -327,6 +340,7 @@ pub async fn serve(addr: &str, ifac: Option<IfacContext>) -> Result<ServerHandle
             peers_for_accept,
             refused_for_accept,
             ifac,
+            obfs,
         )
         .await;
     });
@@ -352,6 +366,7 @@ async fn accept_loop(
     peers: PeerMap,
     refused: Arc<AtomicU64>,
     ifac: Option<IfacContext>,
+    obfs: Option<ServerObfs>,
 ) {
     loop {
         // `TCP-ACCEPT-LOOP-OUTLIVES-STOP`: the event receiver lives in the
@@ -397,35 +412,66 @@ async fn accept_loop(
         }
         info!(%peer_addr, "TCP peer accepted");
 
-        let (out_tx, out_rx) = mpsc::channel::<Arc<Vec<u8>>>(OUTBOUND_PEER_CAPACITY);
-        lock_peers(&peers).insert(peer_addr, out_tx);
-
-        match events_tx.try_send(ServerEvent::PeerConnected { from: peer_addr }) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                if note_events_full() {
-                    warn!(%peer_addr, "server events full — PeerConnected dropped (дальше по \
-                          этой причине молча, счёт — events_dropped_on_full())");
-                } else {
-                    trace!(%peer_addr, "server events full — PeerConnected dropped");
-                }
+        let Some(obfs) = obfs.clone() else {
+            if !start_peer(stream, peer_addr, &events_tx, &peers, ifac.clone()) {
+                return;
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => return,
-        }
-
+            continue;
+        };
         let events = events_tx.clone();
-        let peers_for_handle = Arc::clone(&peers);
-        let ifac_for_peer = ifac.clone();
+        let peers = Arc::clone(&peers);
+        let ifac = ifac.clone();
         tokio::spawn(async move {
-            let exit = handle_peer(stream, peer_addr, events.clone(), out_rx, ifac_for_peer).await;
-            lock_peers(&peers_for_handle).remove(&peer_addr);
-            match exit {
-                Err(e) => debug!(%peer_addr, error = %e, "peer connection ended"),
-                Ok(()) => debug!(%peer_addr, "peer connection ended"),
-            }
-            let _ = events.try_send(ServerEvent::PeerDisconnected { from: peer_addr });
+            let Some((stream, session)) = server_handshake(stream, &obfs).await else {
+                return;
+            };
+            debug!(%peer_addr, "wrapper handshake done");
+            let conn = spawn_pump(stream, session, obfs.params());
+            start_peer(conn, peer_addr, &events, &peers, ifac);
         });
     }
+}
+
+/// Register a connected peer — map entry, `PeerConnected` — and spawn its
+/// handler. `false` — the server handle is gone and the accept loop ends.
+fn start_peer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    stream: S,
+    peer_addr: SocketAddr,
+    events_tx: &mpsc::Sender<ServerEvent>,
+    peers: &PeerMap,
+    ifac: Option<IfacContext>,
+) -> bool {
+    let (out_tx, out_rx) = mpsc::channel::<Arc<Vec<u8>>>(OUTBOUND_PEER_CAPACITY);
+    lock_peers(peers).insert(peer_addr, out_tx);
+
+    match events_tx.try_send(ServerEvent::PeerConnected { from: peer_addr }) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            if note_events_full() {
+                warn!(%peer_addr, "server events full — PeerConnected dropped (дальше по \
+                      этой причине молча, счёт — events_dropped_on_full())");
+            } else {
+                trace!(%peer_addr, "server events full — PeerConnected dropped");
+            }
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            lock_peers(peers).remove(&peer_addr);
+            return false;
+        }
+    }
+
+    let events = events_tx.clone();
+    let peers_for_handle = Arc::clone(peers);
+    tokio::spawn(async move {
+        let exit = handle_peer(stream, peer_addr, events.clone(), out_rx, ifac).await;
+        lock_peers(&peers_for_handle).remove(&peer_addr);
+        match exit {
+            Err(e) => debug!(%peer_addr, error = %e, "peer connection ended"),
+            Ok(()) => debug!(%peer_addr, "peer connection ended"),
+        }
+        let _ = events.try_send(ServerEvent::PeerDisconnected { from: peer_addr });
+    });
+    true
 }
 
 /// Один TCP-peer: select! между чтением входящих, отдачей разобранного
@@ -449,8 +495,8 @@ async fn accept_loop(
 ///
 /// Дедлайн простоя сдвигает и отдача события: пир, чьи пакеты уходят
 /// наверх, работает, а не простаивает.
-async fn handle_peer(
-    mut stream: TcpStream,
+async fn handle_peer<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
     peer_addr: SocketAddr,
     events_tx: mpsc::Sender<ServerEvent>,
     mut out_rx: mpsc::Receiver<Arc<Vec<u8>>>,

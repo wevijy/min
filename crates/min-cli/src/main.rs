@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use min_crypto::obfs::StaticKey;
 use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::config::Config;
@@ -35,7 +36,9 @@ use min_packet::link::{
 };
 use min_packet::{AnnouncePacket, DataPacket};
 use min_path::PathTable;
-use min_transport::{Iface, IncomingPacket, MultiTransport, TcpAnnounceClient};
+use min_transport::{
+    ClientObfs, Iface, IncomingPacket, MultiTransport, ObfsParams, ServerObfs, TcpAnnounceClient,
+};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -158,6 +161,14 @@ enum Command {
         /// Таймаут ожидания подтверждения `--expect-id` (path-response).
         #[arg(long, default_value_t = 15)]
         id_timeout: u64,
+        /// TASK-99: serve only through the `n1` wrapper, with the key and
+        /// ranges of `<identity>.wrap` (created by `node-link --wrap`).
+        #[arg(long, requires = "listen", conflicts_with_all = ["server", "auto"])]
+        wrap: bool,
+        /// TASK-99: the link's `w=` value; the connection is wrapped and
+        /// fails rather than falls back to plain TCP.
+        #[arg(long, requires = "server", conflicts_with_all = ["listen", "auto"])]
+        wrapper: Option<String>,
     },
     /// NET-RENDEZVOUS item 1: печатает ссылку `min://node?h=&p=&id=&n=` (§3.8)
     /// на текущий узел — для раздачи желающим подключиться.
@@ -175,6 +186,11 @@ enum Command {
         /// Метка `n=` — подпись того, кто даёт ссылку, НЕ имя узла (§3.8.4 п.7).
         #[arg(long)]
         label: Option<String>,
+        /// TASK-99: add `w=` — the `n1` wrapper of this node. The key and
+        /// ranges are made once and kept in `<identity>.wrap`; serve them
+        /// with `run --listen --wrap`.
+        #[arg(long)]
+        wrap: bool,
     },
     /// Установить Link с responder'ом: LINKREQUEST → LRPROOF → verify подписи + derive session key.
     /// Шаг 3b. Использует прямое TCP-подключение (без rnsd).
@@ -272,9 +288,15 @@ async fn main() -> Result<()> {
             seconds,
             expect_id,
             id_timeout,
+            wrap,
+            wrapper,
         } => match (server, listen, auto) {
             (Some(s), None, false) => {
                 let expect_id = parse_expect_id(expect_id)?;
+                let wrapper = wrapper
+                    .map(|w| ClientObfs::parse(&w))
+                    .transpose()
+                    .context("--wrapper")?;
                 run_client(
                     identity,
                     s,
@@ -283,10 +305,18 @@ async fn main() -> Result<()> {
                     &cfg,
                     expect_id,
                     Duration::from_secs(id_timeout),
+                    wrapper,
                 )
                 .await
             }
-            (None, Some(l), false) => run_server(identity, l, aspect, seconds, cfg.clone()).await,
+            (None, Some(l), false) => {
+                let wrap = if wrap {
+                    Some(load_wrap_state(&identity)?)
+                } else {
+                    None
+                };
+                run_server(identity, l, aspect, seconds, cfg.clone(), wrap).await
+            }
             (None, None, true) => run_auto(identity, device, aspect, seconds, cfg.clone()).await,
             (None, None, false) => Err(anyhow::anyhow!(
                 "одно из --server, --listen или --auto обязательно"
@@ -314,7 +344,8 @@ async fn main() -> Result<()> {
             host,
             port,
             label,
-        } => node_link(identity, host, port, label, &cfg),
+            wrap,
+        } => node_link(identity, host, port, label, wrap, &cfg),
     }
 }
 
@@ -324,6 +355,47 @@ fn identity_path(name: &str) -> Result<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .context("не удалось определить config-директорию")?;
     Ok(base.join("min").join(format!("{name}.identity")))
+}
+
+/// TASK-99: file of the node's `n1` wrapper state, next to its identity.
+fn wrap_state_path(name: &str) -> Result<PathBuf> {
+    Ok(identity_path(name)?.with_extension("wrap"))
+}
+
+/// Load the node's wrapper state; `run --listen --wrap` never makes one, so
+/// the served key is always the one some link already carries.
+fn load_wrap_state(name: &str) -> Result<ServerObfs> {
+    let path = wrap_state_path(name)?;
+    let state = std::fs::read_to_string(&path).with_context(|| {
+        format!(
+            "read {} — create it with `node-link --wrap`",
+            path.display()
+        )
+    })?;
+    ServerObfs::from_state(&state).with_context(|| format!("parse {}", path.display()))
+}
+
+/// Load the node's wrapper state, or make and store a new one (mode 0600:
+/// the file holds the wrapper's secret key).
+fn load_or_create_wrap_state(name: &str) -> Result<ServerObfs> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let path = wrap_state_path(name)?;
+    if path.exists() {
+        return load_wrap_state(name);
+    }
+    let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random())?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .with_context(|| format!("create {}", path.display()))?;
+    file.write_all(obfs.to_state().as_bytes())?;
+    file.sync_all()?;
+    eprintln!("created wrapper state: {}", path.display());
+    Ok(obfs)
 }
 
 /// Путь к per-identity SQLite-БД (`~/.config/min/<name>/messages.db`).
@@ -416,6 +488,7 @@ fn node_link(
     host: String,
     port: u16,
     label: Option<String>,
+    wrap: bool,
     cfg: &Config,
 ) -> Result<()> {
     if port == 0 {
@@ -436,9 +509,20 @@ fn node_link(
         None
     };
 
+    let wrapper = if wrap {
+        Some(load_or_create_wrap_state(&identity_name)?.link_value())
+    } else {
+        None
+    };
     println!(
         "{}",
-        format_node_link(&host, port, id_hex.as_deref(), label.as_deref())
+        format_node_link(
+            &host,
+            port,
+            wrapper.as_deref(),
+            id_hex.as_deref(),
+            label.as_deref()
+        )
     );
 
     // §3.8.8: без transport=on узел path другим не отдаёт — та же настройка,
@@ -460,8 +544,18 @@ fn node_link(
 
 /// Собирает `min://node?h=&p=&id=&n=` (§3.8.1) из уже готовых частей — чистая
 /// функция, отделённая от [`node_link`] ради unit-тестов без identity/FS.
-fn format_node_link(host: &str, port: u16, id_hex: Option<&str>, label: Option<&str>) -> String {
+fn format_node_link(
+    host: &str,
+    port: u16,
+    wrapper: Option<&str>,
+    id_hex: Option<&str>,
+    label: Option<&str>,
+) -> String {
     let mut uri = format!("min://node?h={}&p={port}", encode_query_value(host));
+    if let Some(w) = wrapper {
+        uri.push_str("&w=");
+        uri.push_str(&encode_query_value(w));
+    }
     if let Some(id) = id_hex {
         uri.push_str("&id=");
         uri.push_str(id);
@@ -627,6 +721,7 @@ async fn run_client(
     cfg: &Config,
     expect_id: Option<[u8; ADDRESS_LEN]>,
     id_timeout: Duration,
+    wrapper: Option<ClientObfs>,
 ) -> Result<()> {
     let self_announce_interval = Duration::from_secs(cfg.announce.self_interval_secs);
     let path = identity_path(&identity_name)?;
@@ -637,7 +732,7 @@ async fn run_client(
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
 
     let ifac = cfg.resolve_ifac().context("resolve IFAC segment")?;
-    let mut client = TcpAnnounceClient::connect(&server, ifac)
+    let mut client = TcpAnnounceClient::connect_obfs(&server, ifac, wrapper.as_ref())
         .await
         .with_context(|| format!("connect {server}"))?;
 
@@ -792,6 +887,7 @@ async fn run_server(
     aspect: String,
     seconds: u64,
     cfg: Config,
+    wrap: Option<ServerObfs>,
 ) -> Result<()> {
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
@@ -804,7 +900,7 @@ async fn run_server(
     let store = min_node::node::open_store(&store_p)?;
 
     let ifac = cfg.resolve_ifac().context("resolve IFAC segment")?;
-    let server = min_transport::serve(&listen_addr, ifac)
+    let server = min_transport::serve_obfs(&listen_addr, ifac, wrap)
         .await
         .with_context(|| format!("bind {listen_addr}"))?;
 
@@ -1410,15 +1506,28 @@ mod tests {
     /// (метка не задана): §3.8.1 пример 1, "открытый TCP".
     #[test]
     fn node_link_minimal_has_no_id_or_label() {
-        let uri = format_node_link("203.0.113.7", 443, None, None);
+        let uri = format_node_link("203.0.113.7", 443, None, None, None);
         assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
     }
 
     /// `id` идёт сразу после `p`, до `n` — тот же порядок, что в §3.8.1.
     #[test]
+    fn node_link_carries_the_wrapper_verbatim() {
+        let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random()).unwrap();
+        let w = obfs.link_value();
+        let uri = format_node_link("203.0.113.7", 443, Some(&w), None, None);
+        assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&w={w}"));
+        let carried = uri.split("&w=").nth(1).unwrap();
+        assert_eq!(
+            ClientObfs::parse(carried).unwrap(),
+            ClientObfs::parse(&w).unwrap()
+        );
+    }
+
+    #[test]
     fn node_link_includes_id_when_given() {
         let id = "a".repeat(min_identity::ADDRESS_LEN * 2);
-        let uri = format_node_link("203.0.113.7", 443, Some(&id), None);
+        let uri = format_node_link("203.0.113.7", 443, None, Some(&id), None);
         assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&id={id}"));
     }
 
@@ -1427,7 +1536,7 @@ mod tests {
     /// лишним `&n=` без содержимого).
     #[test]
     fn node_link_omits_empty_label() {
-        let uri = format_node_link("203.0.113.7", 443, None, Some(""));
+        let uri = format_node_link("203.0.113.7", 443, None, None, Some(""));
         assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
     }
 
@@ -1435,7 +1544,7 @@ mod tests {
     /// UTF-8 байты, симметрично `URLDecoder.decode(_, "UTF-8")` на приёмнике.
     #[test]
     fn node_link_percent_encodes_non_ascii_label() {
-        let uri = format_node_link("203.0.113.7", 443, None, Some("Коля"));
+        let uri = format_node_link("203.0.113.7", 443, None, None, Some("Коля"));
         assert_eq!(
             uri,
             "min://node?h=203.0.113.7&p=443&n=%D0%9A%D0%BE%D0%BB%D1%8F"
@@ -1447,7 +1556,7 @@ mod tests {
     /// входят в unreserved-набор и потому кодируются сами по себе.
     #[test]
     fn node_link_encodes_ipv6_brackets() {
-        let uri = format_node_link("[2001:db8::1]", 4242, None, None);
+        let uri = format_node_link("[2001:db8::1]", 4242, None, None, None);
         assert_eq!(uri, "min://node?h=%5B2001%3Adb8%3A%3A1%5D&p=4242");
     }
 

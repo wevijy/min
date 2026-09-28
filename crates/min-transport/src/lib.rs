@@ -10,6 +10,7 @@ pub mod ble;
 pub mod ifac;
 pub(crate) mod iface;
 pub(crate) mod multi;
+pub mod obfs;
 pub mod preauth_frag;
 pub mod preauth_guard;
 pub mod tcp_client;
@@ -31,14 +32,15 @@ pub use ifac::{
 };
 pub use iface::Iface;
 pub use multi::{MultiTransport, TunnelTable};
+pub use obfs::{ClientObfs, ObfsParams, ServerObfs, WrapperError};
 pub use tcp_client::{
-    connect_persistent, connect_supervised, note_parse_failure, parse_failures,
-    parse_failures_spoken, send_announce, try_parse_packet, ClientError, ClientEvent,
-    IncomingPacket, ParseFailure, TcpAnnounceClient, TcpClientHandle, TcpClientSendError,
-    TcpClientSender, PARSE_FAILURE_KINDS, PREAUTH_FRAG_MARKER,
+    connect_persistent, connect_supervised, connect_supervised_obfs, note_parse_failure,
+    parse_failures, parse_failures_spoken, send_announce, try_parse_packet, ClientError,
+    ClientEvent, IncomingPacket, ParseFailure, TcpAnnounceClient, TcpClientHandle,
+    TcpClientSendError, TcpClientSender, PARSE_FAILURE_KINDS, PREAUTH_FRAG_MARKER,
 };
 pub use tcp_server::{
-    events_dropped_on_full, events_dropped_spoken, serve, SendError, ServerEvent, ServerHandle,
-    ServerSender, MAX_TCP_PEERS, PEER_IDLE_TIMEOUT,
+    events_dropped_on_full, events_dropped_spoken, serve, serve_obfs, SendError, ServerEvent,
+    ServerHandle, ServerSender, MAX_TCP_PEERS, PEER_IDLE_TIMEOUT,
 };
 pub use transport::{Transport, TransportAddr, TransportEvent, SEND_ENQUEUE_TIMEOUT};

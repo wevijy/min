@@ -13,12 +13,13 @@ use min_packet::{
     PathRequest,
 };
 use thiserror::Error;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
 use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
+use crate::obfs::{client_handshake, spawn_pump, ClientObfs};
 use crate::transport::SEND_ENQUEUE_TIMEOUT;
 
 /// Размер буфера приёма за один read. 8192 — компромисс между латентностью и аллокациями.
@@ -45,10 +46,31 @@ pub enum ClientError {
     IdleTimeout { after: std::time::Duration },
 }
 
+/// A byte stream a handler runs on: a plain socket, or the handler's end of
+/// a wrapper pump ([`crate::obfs::spawn_pump`]).
+pub(crate) trait Conn: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Conn for T {}
+
+/// Open a connection to `addr`, wrapped when `obfs` is given. With a wrapper
+/// the handshake is part of the connect: a node that does not answer as the
+/// node of the link is a failed connect, never a plain fallback.
+pub(crate) async fn open_conn(
+    addr: impl tokio::net::ToSocketAddrs,
+    obfs: Option<&ClientObfs>,
+) -> Result<Box<dyn Conn>, ClientError> {
+    let mut stream = TcpStream::connect(addr).await?;
+    stream.set_nodelay(true)?;
+    let Some(obfs) = obfs else {
+        return Ok(Box::new(stream));
+    };
+    let session = client_handshake(&mut stream, obfs).await?;
+    Ok(Box::new(spawn_pump(stream, session, obfs.params())))
+}
+
 /// Persistent клиент: устанавливает TCP, держит соединение, шлёт исходящие announce,
 /// принимает входящие до явного `close()` или закрытия peer'ом.
 pub struct TcpAnnounceClient {
-    stream: TcpStream,
+    stream: Box<dyn Conn>,
     rx_buf: Vec<u8>,
     /// Пакеты, распарсенные из одного read-батча, но ещё не отданные
     /// caller'у. Раньше `try_extract_packet` возвращал первый пакет батча,
@@ -62,9 +84,23 @@ pub struct TcpAnnounceClient {
 impl TcpAnnounceClient {
     /// Подключиться к `addr` (например `127.0.0.1:4242`).
     pub async fn connect(addr: &str, ifac: Option<IfacContext>) -> Result<Self, ClientError> {
-        let stream = TcpStream::connect(addr).await?;
-        stream.set_nodelay(true)?;
-        debug!(addr, ifac = ifac.is_some(), "TCP connected");
+        Self::connect_obfs(addr, ifac, None).await
+    }
+
+    /// [`Self::connect`], wrapped by the link's `w` profile when `obfs` is
+    /// given.
+    pub async fn connect_obfs(
+        addr: &str,
+        ifac: Option<IfacContext>,
+        obfs: Option<&ClientObfs>,
+    ) -> Result<Self, ClientError> {
+        let stream = open_conn(addr, obfs).await?;
+        debug!(
+            addr,
+            ifac = ifac.is_some(),
+            wrapped = obfs.is_some(),
+            "TCP connected"
+        );
         Ok(Self {
             stream,
             rx_buf: Vec::with_capacity(READ_CHUNK),
@@ -627,6 +663,17 @@ pub async fn connect_supervised(
     addr: &str,
     ifac: Option<IfacContext>,
 ) -> Result<TcpClientHandle, ClientError> {
+    connect_supervised_obfs(addr, ifac, None).await
+}
+
+/// [`connect_supervised`], wrapped by the link's `w` profile when `obfs` is
+/// given. `Connected` is reported only after the handshake; a failed
+/// handshake is a failed connect and waits out the same backoff.
+pub async fn connect_supervised_obfs(
+    addr: &str,
+    ifac: Option<IfacContext>,
+    obfs: Option<ClientObfs>,
+) -> Result<TcpClientHandle, ClientError> {
     let peer_addr = tokio::net::lookup_host(addr).await?.next().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -641,6 +688,7 @@ pub async fn connect_supervised(
         events_tx,
         out_rx,
         ifac,
+        obfs,
         dropped.clone(),
     ));
     Ok(TcpClientHandle {
@@ -660,13 +708,13 @@ async fn supervise_client(
     events_tx: mpsc::Sender<ClientEvent>,
     mut out_rx: mpsc::Receiver<Vec<u8>>,
     ifac: Option<IfacContext>,
+    obfs: Option<ClientObfs>,
     dropped: Arc<AtomicU64>,
 ) {
     let mut backoff = RECONNECT_BACKOFF_MIN;
     loop {
-        match TcpStream::connect(peer_addr).await {
+        match open_conn(peer_addr, obfs.as_ref()).await {
             Ok(stream) => {
-                let _ = stream.set_nodelay(true);
                 backoff = RECONNECT_BACKOFF_MIN;
                 while out_rx.try_recv().is_ok() {
                     dropped.fetch_add(1, Ordering::Relaxed);
@@ -715,8 +763,8 @@ async fn supervise_client(
 
 /// Один длинный handler-task для persistent client'а. По аналогии с
 /// `tcp_server::handle_peer`: select! между чтением из stream и outbound mpsc.
-async fn handle_client(
-    mut stream: TcpStream,
+async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
     peer_addr: SocketAddr,
     events_tx: mpsc::Sender<ClientEvent>,
     out_rx: &mut mpsc::Receiver<Vec<u8>>,

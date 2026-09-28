@@ -302,4 +302,20 @@ class NodeUriTest {
         // не должен отдаться отдельно от эндпоинта.
         assertNull(nodeExpectIdOf("min://node?h=203.0.113.7"))
     }
+
+    // ── TASK-99: w вместе с endpoint (nodeWrapperOf) ──────────────────────
+
+    @Test
+    fun wrapper_extracted_alongside_endpoint() {
+        val w = "n1.${"ab".repeat(32)}.16-64.0-32.0-2.15-60"
+        val link = "min://node?h=203.0.113.7&p=443&w=$w"
+        assertEquals("203.0.113.7:443", nodeEndpointOf(link))
+        assertEquals(w, nodeWrapperOf(link))
+    }
+
+    @Test
+    fun wrapper_absent_without_w_and_for_legacy_host_port() {
+        assertNull(nodeWrapperOf("min://node?h=203.0.113.7&p=443"))
+        assertNull(nodeWrapperOf("203.0.113.7:4242"))
+    }
 }

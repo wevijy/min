@@ -238,6 +238,14 @@ fun nodeExpectIdOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.id else null
 
 /**
+ * TASK-99: `w` of the same stored string — the wrapper the connection must
+ * go through. Validated on the Rust side, which skips a server with an
+ * unusable wrapper rather than connecting to it in the clear.
+ */
+fun nodeWrapperOf(stored: String): String? =
+    if (stored.startsWith("min://")) NodeUri.parse(stored)?.wrapper else null
+
+/**
  * TASK-148: `host` and `port` of an endpoint in the [NodeUri.endpoint] form;
  * a bracketed IPv6 host comes back without brackets. `null` without a port.
  */

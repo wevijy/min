@@ -38,6 +38,7 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.nodeEndpointOf
 import org.min.android.nodeExpectIdOf
+import org.min.android.nodeWrapperOf
 import org.min.android.pickWifiInterface
 import org.min.android.PrefSealer
 import org.min.android.R
@@ -902,5 +903,11 @@ internal class EventFanout<T>(private val backlogCapacity: Int) {
  */
 private fun tcpPeersOf(nodes: List<String>): List<TcpPeer> =
     nodes.mapNotNull { entry ->
-        nodeEndpointOf(entry)?.let { TcpPeer(addr = it, expectIdHex = nodeExpectIdOf(entry)) }
+        nodeEndpointOf(entry)?.let {
+            TcpPeer(
+                addr = it,
+                expectIdHex = nodeExpectIdOf(entry),
+                wrapper = nodeWrapperOf(entry),
+            )
+        }
     }

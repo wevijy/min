@@ -53,8 +53,8 @@ use min_packet::ProofKind as CoreProofKind;
 use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
 use min_store::roster_invite;
 use min_transport::{
-    start_ble_transport, BleInbound, BleRadioPort, Iface, MultiTransport, TcpAnnounceClient,
-    TransportAddr, MAX_BLE_MTU, MIN_BLE_MTU,
+    start_ble_transport, BleInbound, BleRadioPort, ClientObfs, Iface, MultiTransport,
+    TcpAnnounceClient, TransportAddr, MAX_BLE_MTU, MIN_BLE_MTU,
 };
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
@@ -399,6 +399,10 @@ pub struct TcpPeer {
     /// `id=` from a `min://node?…` link. `Some` makes the server fail-closed:
     /// it joins only after the node answers to that `dest_hash`.
     pub expect_id_hex: Option<String>,
+    /// `w=` from the link (TASK-99): the connection goes through that
+    /// wrapper profile or not at all — never plain TCP instead.
+    #[uniffi(default = None)]
+    pub wrapper: Option<String>,
 }
 
 /// Connect one server of [`NodeApi::start_combined`].
@@ -416,16 +420,26 @@ async fn connect_tcp_peer(
         .resolve_ifac()
         .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
     let addr = peer.addr.as_str();
+    let wrapper = match peer.wrapper.as_deref().map(ClientObfs::parse).transpose() {
+        Ok(wrapper) => wrapper,
+        Err(e) => {
+            // Fail-closed for this server only: no plain fallback, and the
+            // other servers still start.
+            tracing::warn!(%addr, error = %e, "TCP server wrapper unusable, skipped");
+            return Ok(None);
+        }
+    };
     if let Some(hex_id) = peer.expect_id_hex.as_deref() {
         let expect = parse_dest_hash(hex_id)?;
-        let mut probe = match TcpAnnounceClient::connect(addr, ifac.clone()).await {
-            Ok(probe) => probe,
-            Err(e) => {
-                // Unverifiable while down: not connected this session.
-                tracing::warn!(%addr, error = %e, "verified TCP server unreachable, skipped");
-                return Ok(None);
-            }
-        };
+        let mut probe =
+            match TcpAnnounceClient::connect_obfs(addr, ifac.clone(), wrapper.as_ref()).await {
+                Ok(probe) => probe,
+                Err(e) => {
+                    // Unverifiable while down: not connected this session.
+                    tracing::warn!(%addr, error = %e, "verified TCP server unreachable, skipped");
+                    return Ok(None);
+                }
+            };
         let verified =
             resolve_via_path_request_with_retries(&mut probe, expect, NODE_ID_VERIFY_TIMEOUT).await;
         probe.close().await.ok();
@@ -437,7 +451,7 @@ async fn connect_tcp_peer(
             ))
         })?;
     }
-    match min_transport::connect_supervised(addr, ifac).await {
+    match min_transport::connect_supervised_obfs(addr, ifac, wrapper).await {
         Ok(client) => Ok(Some(client)),
         Err(e) => {
             tracing::warn!(%addr, error = %e, "TCP server address unresolved, skipped");

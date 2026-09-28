@@ -89,6 +89,7 @@ fn start_combined_expect_id_matching_dest_connects() {
                 vec![TcpPeer {
                     addr: bob_addr,
                     expect_id_hex: Some(bob_dest_hash_hex),
+                    wrapper: None,
                 }],
                 false,
                 false,
@@ -164,6 +165,7 @@ fn start_combined_expect_id_unrelated_dest_fails_closed_without_half_open_loop()
                 vec![TcpPeer {
                     addr: bob_addr,
                     expect_id_hex: Some(unrelated_hash_hex),
+                    wrapper: None,
                 }],
                 false,
                 false,
@@ -233,14 +235,17 @@ fn start_combined_starts_on_the_live_server_when_others_are_down() {
                     TcpPeer {
                         addr: dead(),
                         expect_id_hex: None,
+                        wrapper: None,
                     },
                     TcpPeer {
                         addr: dead(),
                         expect_id_hex: Some("42".repeat(min_identity::ADDRESS_LEN)),
+                        wrapper: None,
                     },
                     TcpPeer {
                         addr: bob_addr,
                         expect_id_hex: Some(bob_dest_hash_hex),
+                        wrapper: None,
                     },
                 ],
                 false,

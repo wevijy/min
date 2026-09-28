@@ -20,6 +20,7 @@ pub(crate) mod group;
 pub mod hkdf_kdf;
 pub mod identity_crypto;
 pub mod link;
+pub mod obfs;
 pub(crate) mod pkcs7;
 pub mod propagation;
 mod pwkdf;
