@@ -16,10 +16,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.min.android.di.AppContainer
 import org.min.android.nfc.MinCardHolder
+import org.min.android.service.ConscryptTlsConnector
 import org.min.android.service.MinService
 import org.min.android.service.NodeRepository
 import timber.log.Timber
 import uniffi.min_ffi.NodeApi
+import uniffi.min_ffi.installPlatformTls
 
 /**
  * Application + interim DI-holder (Phase 4c, pre-Service).
@@ -162,6 +164,8 @@ class MinApp : Application() {
                         // META-1: the delivery node hash reaches the core here,
                         // before any `start_*`, instead of via `config.toml`.
                         it.setPropagationNodeHex(propagationNodeHex)
+                        // TASK-99: `t1` nodes connect through Conscrypt.
+                        installPlatformTls(ConscryptTlsConnector())
                         _nodeApi = it
                     }
                 } finally {

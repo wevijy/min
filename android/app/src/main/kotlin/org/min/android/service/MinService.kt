@@ -38,6 +38,8 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.nodeEndpointOf
 import org.min.android.nodeExpectIdOf
+import org.min.android.nodePinOf
+import org.min.android.nodeSniOf
 import org.min.android.nodeWrapperOf
 import org.min.android.pickWifiInterface
 import org.min.android.PrefSealer
@@ -908,6 +910,8 @@ private fun tcpPeersOf(nodes: List<String>): List<TcpPeer> =
                 addr = it,
                 expectIdHex = nodeExpectIdOf(entry),
                 wrapper = nodeWrapperOf(entry),
+                pin = nodePinOf(entry),
+                sni = nodeSniOf(entry),
             )
         }
     }

@@ -318,4 +318,16 @@ class NodeUriTest {
         assertNull(nodeWrapperOf("min://node?h=203.0.113.7&p=443"))
         assertNull(nodeWrapperOf("203.0.113.7:4242"))
     }
+
+    @Test
+    fun t1_pin_and_sni_extracted_alongside_the_wrapper() {
+        val w = "t1.${"ab".repeat(32)}.16-64.0-32.0-2.15-60"
+        val k = "9f".repeat(32)
+        val link = "min://node?h=203.0.113.7&p=443&w=$w&k=$k&s=example.org"
+        assertEquals(w, nodeWrapperOf(link))
+        assertEquals(k, nodePinOf(link))
+        assertEquals("example.org", nodeSniOf(link))
+        assertNull(nodePinOf("203.0.113.7:4242"))
+        assertNull(nodeSniOf("min://node?h=203.0.113.7&p=443&w=$w"))
+    }
 }

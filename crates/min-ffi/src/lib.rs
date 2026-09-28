@@ -66,7 +66,9 @@ use zeroize::Zeroizing;
 uniffi::setup_scaffolding!();
 
 mod channels;
+mod tls;
 pub use channels::{ChannelCursorEntry, HostedChannelInfo, PulledChannelPost};
+pub use tls::{install_platform_tls, PlatformTlsConnector, PlatformTlsEngine, TlsEngineError};
 
 const IDENTITY_EXT: &str = "identity";
 /// IDEXPORT base-2: sealed-entropy файл (отдельный at-rest-домен) рядом
@@ -403,6 +405,12 @@ pub struct TcpPeer {
     /// wrapper profile or not at all — never plain TCP instead.
     #[uniffi(default = None)]
     pub wrapper: Option<String>,
+    /// `k=` from the link: SPKI pin of a `t1` node, 64 hex.
+    #[uniffi(default = None)]
+    pub pin: Option<String>,
+    /// `s=` from the link: SNI of a `t1` node.
+    #[uniffi(default = None)]
+    pub sni: Option<String>,
 }
 
 /// Connect one server of [`NodeApi::start_combined`].
@@ -420,7 +428,12 @@ async fn connect_tcp_peer(
         .resolve_ifac()
         .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
     let addr = peer.addr.as_str();
-    let wrapper = match peer.wrapper.as_deref().map(ClientObfs::parse).transpose() {
+    let wrapper = match peer
+        .wrapper
+        .as_deref()
+        .map(|w| ClientObfs::parse(w)?.with_tls_fields(peer.pin.as_deref(), peer.sni.as_deref()))
+        .transpose()
+    {
         Ok(wrapper) => wrapper,
         Err(e) => {
             // Fail-closed for this server only: no plain fallback, and the

@@ -47,6 +47,8 @@ fn peer(addr: String, wrapper: &str) -> Vec<TcpPeer> {
         addr,
         expect_id_hex: None,
         wrapper: Some(wrapper.to_string()),
+        pin: None,
+        sni: None,
     }]
 }
 

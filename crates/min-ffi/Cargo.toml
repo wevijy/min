@@ -40,7 +40,8 @@ rand = { workspace = true }
 hex = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 min-packet = { path = "../min-packet" }
-min-transport = { path = "../min-transport" }
+# `tls`: the desktop OpenSSL engine stands in for Conscrypt in the t1 tests.
+min-transport = { path = "../min-transport", features = ["tls"] }
 min-node = { path = "../min-node" }
 min-identity = { path = "../min-identity" }
 min-store = { path = "../min-store" }

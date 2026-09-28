@@ -245,6 +245,14 @@ fun nodeExpectIdOf(stored: String): String? =
 fun nodeWrapperOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.wrapper else null
 
+/** TASK-99: `k` of the same stored string — the SPKI pin of a `t1` node. */
+fun nodePinOf(stored: String): String? =
+    if (stored.startsWith("min://")) NodeUri.parse(stored)?.pin else null
+
+/** TASK-99: `s` of the same stored string — the SNI of a `t1` node. */
+fun nodeSniOf(stored: String): String? =
+    if (stored.startsWith("min://")) NodeUri.parse(stored)?.sni else null
+
 /**
  * TASK-148: `host` and `port` of an endpoint in the [NodeUri.endpoint] form;
  * a bracketed IPv6 host comes back without brackets. `null` without a port.
