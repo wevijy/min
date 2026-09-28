@@ -6,7 +6,12 @@
 # remote appears, unreviewed work cannot be the first thing to reach it. Until
 # then the pre-commit hook and `scripts/gate.sh rust` are what actually run.
 #
+# The supply-chain audit (`gate.sh supply`: cargo-deny advisories + Android
+# CVEs) runs here too: it needs the network, which a push has by definition,
+# while pre-commit must stay offline.
+#
 # Skip once with `git push --no-verify`.
 set -uo pipefail
 TREE="$(git rev-parse --show-toplevel)" || exit 0
-exec "$TREE/scripts/gate.sh" rust
+"$TREE/scripts/gate.sh" rust || exit $?
+exec "$TREE/scripts/gate.sh" supply
