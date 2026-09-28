@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-META-LONG-CUT-VS-OUTBOUND-QUEUE` (TASK-152): does a long group-meta
+//! `GROUP-META-LONG-CUT-VS-OUTBOUND-QUEUE`: does a long group-meta
 //! cut overflow a relay's per-peer TCP queue?
 //!
 //! A relay floods every SINGLE Data frame to all its peers but the sender
@@ -53,7 +53,7 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Parts of the add burst on both carried caps (TASK-142).
+/// Parts of the add burst on both carried caps.
 const PARTS: usize = 877;
 /// Targets of one add: each gets its own cut, and the hub floods all of
 /// them to every receiver.

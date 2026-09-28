@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Channel post, pull cursor and post bundle (design
-//! `CHANNEL-DISCOVERY`, slice S2, TASK-157).
+//! `CHANNEL-DISCOVERY`, slice S2).
 //!
 //! A post is encrypted **once** under the channel content key `K_ch` and
 //! signed by its publisher; every reader gets the same bytes. Readers pull
@@ -105,7 +105,7 @@ pub fn seal_post(
 }
 
 /// [`seal_post`] under an explicit key: the current key of a private
-/// channel, which its card does not carry (TASK-160).
+/// channel, which its card does not carry.
 pub fn seal_post_with_key(
     card: &ChannelCard,
     key: &[u8; CONTENT_KEY_LEN],
@@ -199,7 +199,7 @@ pub fn open_post(bytes: &[u8], card: &ChannelCard) -> Result<ChannelPost, PostEr
 }
 
 /// [`open_post`] under the keys a member of a private channel was granted,
-/// newest first; the first that opens the post wins (TASK-160).
+/// newest first; the first that opens the post wins.
 pub fn open_post_with_keys(
     bytes: &[u8],
     card: &ChannelCard,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Channel card and its announce pointer (design `CHANNEL-DISCOVERY`,
-//! slice S1, TASK-156).
+//! slice S1).
 //!
 //! A channel lives on its own hybrid key and its own address `min.channel`.
 //! The **card** describes it and carries a hybrid signature of the channel key;
@@ -39,7 +39,7 @@
 //! with (format 17 for the owner half, pinned by
 //! `min-ratchet/tests/link_upgrade_signature_domains.rs`).
 //!
-//! # Card stamp (`CHANNEL-S7`, TASK-162)
+//! # Card stamp (`CHANNEL-S7`)
 //!
 //! Proof of work over the channel address, not over the card bytes: paid
 //! once when the channel is made, it survives every new publisher version.

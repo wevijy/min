@@ -142,8 +142,8 @@ pub struct Config {
     pub channels: ChannelsConfig,
 }
 
-/// `CHANNEL-S7` (TASK-162): default `[channels] card_stamp_cost`, about
-/// 2^13 attempts. Fixed by measurement (TASK-164 D, 2026-09-27,
+/// `CHANNEL-S7`: default `[channels] card_stamp_cost`, about
+/// 2^13 attempts. Fixed by measurement (2026-09-27,
 /// `examples/card_stamp_cost.rs`): a Redmi Note 8 Pro pays 11.1 s on
 /// average, cost 14 would be 22.2 s; the user's ceiling is 15 s.
 pub const DEFAULT_CARD_STAMP_COST: u32 = 13;
@@ -362,7 +362,7 @@ pub struct AnnounceConfig {
     pub capacity_bps: u64,
     /// Скользящее окно для rolling-counter, секунды.
     pub window_secs: u64,
-    /// TASK-99 §3.8.6: the endpoint a wrapped server node puts in its
+    /// The endpoint a wrapped server node puts in its
     /// self-announce. Set by `min run --listen … --public-endpoint`, never
     /// read from `config.toml`: the key in it belongs to the node's state.
     #[serde(skip)]

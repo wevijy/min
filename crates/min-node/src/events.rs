@@ -476,11 +476,11 @@ pub enum NodeEvent {
     /// из списка активных. После эмита группа локально tombstone'нута
     /// (mirror `GroupLeft` self-action, но инициированная owner'ом).
     GroupKicked { group_id: Vec<u8> },
-    /// TASK-3: a member other than the inviter confirmed the group we
+    /// A member other than the inviter confirmed the group we
     /// joined — a group message or a commit from another leaf. Emitted once;
     /// the UI drops the "only the inviter has confirmed" banner for good.
     GroupLivenessConfirmed { group_id: Vec<u8> },
-    /// TASK-139: эмит на каждый dest, чью роль `F` читает иначе после
+    /// Эмит на каждый dest, чью роль `F` читает иначе после
     /// применённого (своего или чужого) commit'а — смены реестра ролей,
     /// удаления с каскадом или размотанной им очереди. UI обновляет
     /// roster-бейдж участника. `new_role` — стабильный wire-байт
@@ -508,7 +508,7 @@ pub enum NodeEvent {
         /// `Member` — UI greys the invite affordance instead of offering one
         /// the node will refuse.
         my_invite_role: u8,
-        /// TASK-3: only the inviter has confirmed the epoch we joined at
+        /// Only the inviter has confirmed the epoch we joined at
         /// ([`GroupRegistry::only_inviter_vouches`]). `false` for an unknown
         /// group.
         ///
@@ -646,7 +646,7 @@ pub enum NodeEvent {
         node: [u8; ADDRESS_LEN],
         reason: String,
     },
-    /// `CHANNEL-S4` (TASK-159): the catalog of the propagation node `node`
+    /// `CHANNEL-S4`: the catalog of the propagation node `node`
     /// arrived; `channels` are the ones whose cards verified, each recorded
     /// as found. `rejected` counts the cards that did not.
     ChannelCatalogFetched {
@@ -659,7 +659,7 @@ pub enum NodeEvent {
         node: [u8; ADDRESS_LEN],
         reason: String,
     },
-    /// `CHANNEL-S5` (TASK-160): [`NodeCommand::JoinChannel`] got `keys`
+    /// `CHANNEL-S5`: [`NodeCommand::JoinChannel`] got `keys`
     /// content keys of the private channel; later pulls open its posts.
     ChannelJoined {
         destination_hash: [u8; ADDRESS_LEN],
@@ -682,7 +682,7 @@ pub enum NodeEvent {
         destination_hash: [u8; ADDRESS_LEN],
         reason: String,
     },
-    /// `CHANNEL-S8` (TASK-163): distinct readers of a hosted channel in
+    /// `CHANNEL-S8`: distinct readers of a hosted channel in
     /// `week`, over the union of this node's sketch and every sketch fetched
     /// from an archive. Answers [`NodeCommand::CountChannelReaders`].
     ChannelReadersCounted {
@@ -1246,7 +1246,7 @@ pub enum NodeCommand {
         accept: bool,
     },
     /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).
-    /// TASK-139: node_loop вызывает
+    /// node_loop вызывает
     /// [`crate::group_session::GroupRegistry::change_role`] — GroupContextExtensions
     /// commit с новым реестром ролей, — эмитит `GroupRoleChanged` на каждую
     /// сменившуюся роль (снятый со-владелец уводит выданных им админов) и
@@ -1293,7 +1293,7 @@ pub enum NodeCommand {
     /// [`NodeEvent::PropagationSyncState`], тела — обычными
     /// [`NodeEvent::LxmfReceived`].
     SyncPropagation,
-    /// `CHANNEL-S1` (TASK-156): host a channel — announce its `min.channel`
+    /// `CHANNEL-S1`: host a channel — announce its `min.channel`
     /// address under `key` and serve `card` (a [`crate::channel_card::sign_card`]
     /// result of the same key) over Links to it. Answered by
     /// [`NodeEvent::ChannelHosted`] or [`NodeEvent::ChannelHostRefused`];
@@ -1309,7 +1309,7 @@ pub enum NodeCommand {
         destination_hash: [u8; ADDRESS_LEN],
         card_hash: [u8; 32],
     },
-    /// `CHANNEL-S2` (TASK-157): add a post signed by `publisher` to a channel
+    /// `CHANNEL-S2`: add a post signed by `publisher` to a channel
     /// hosted here. It is sent to nobody: readers pull it. Answered by
     /// [`NodeEvent::ChannelPostPublished`] or [`NodeEvent::ChannelPostRefused`].
     PublishChannelPost {
@@ -1329,7 +1329,7 @@ pub enum NodeCommand {
         cursor: crate::channel_post::Cursor,
         from: Option<[u8; ADDRESS_LEN]>,
     },
-    /// `CHANNEL-S3` (TASK-158): upload `post` of a channel hosted here to the
+    /// `CHANNEL-S3`: upload `post` of a channel hosted here to the
     /// archive of the propagation node `node` (its `lxmf.propagation`
     /// address), paying the stamp price the node announced. Answered by
     /// [`NodeEvent::ChannelPostArchived`] or
@@ -1339,12 +1339,12 @@ pub enum NodeCommand {
         node: [u8; ADDRESS_LEN],
         post: Vec<u8>,
     },
-    /// `CHANNEL-S4` (TASK-159): ask the propagation node `node` (its
+    /// `CHANNEL-S4`: ask the propagation node `node` (its
     /// `lxmf.propagation` address) for the cards of the channels it archives.
     /// Answered by [`NodeEvent::ChannelCatalogFetched`] or
     /// [`NodeEvent::ChannelCatalogFailed`].
     FetchChannelCatalog { node: [u8; ADDRESS_LEN] },
-    /// `CHANNEL-S5` (TASK-160): ask the host of `card`'s private channel for
+    /// `CHANNEL-S5`: ask the host of `card`'s private channel for
     /// its content keys as `me`, redeeming `invite` (none: a member asks
     /// again after a rotation). Answered by [`NodeEvent::ChannelJoined`] or
     /// [`NodeEvent::ChannelJoinFailed`].
@@ -1361,7 +1361,7 @@ pub enum NodeCommand {
         destination_hash: [u8; ADDRESS_LEN],
         member: [u8; ADDRESS_LEN],
     },
-    /// `CHANNEL-S8` (TASK-163): count the readers of a hosted channel this
+    /// `CHANNEL-S8`: count the readers of a hosted channel this
     /// week. `from`: first fetch the sketch of that archive node (its
     /// `lxmf.propagation` address) and keep it in place of the last one.
     /// Answered by [`NodeEvent::ChannelReadersCounted`] or

@@ -15,12 +15,12 @@
 //! обязаны стоять на нуле. Без него ненулевая дельта у 35-го добавления
 //! могла бы означать фоновый шум сцены, а не пройденный гейт.
 //!
-//! TASK-142 raised the carried ceiling from 160 to 588 members, and the arm
-//! left the gate: 170 adds took 44.7 s in debug. Hence `#[ignore]` and a run
+//! Raising the carried ceiling from 160 to 588 members took the arm
+//! out of the gate: 170 adds took 44.7 s in debug. Hence `#[ignore]` and a run
 //! by name, 96 s in release on 2026-09-25:
 //! `cargo test --release -p min-node --test group_ceiling_is_named -- --ignored`.
 //!
-//! Past TASK-142 the Commit binds first, not the Welcome. The refusal now
+//! Since then the Commit binds first, not the Welcome. The refusal now
 //! comes before the commit merges, so a refused add also leaves the member
 //! count where it was — the arm checks that as well: sent after the merge,
 //! the over-cap Commit left the owner alone on a new epoch.

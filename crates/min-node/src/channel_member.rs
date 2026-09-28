@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Private channel membership (design `CHANNEL-DISCOVERY`, slice S5,
-//! TASK-160): a named invite, the join that redeems it, the grant of the
+//! Private channel membership (design `CHANNEL-DISCOVERY`, slice S5):
+//! a named invite, the join that redeems it, the grant of the
 //! channel's content keys, and their rotation.
 //!
 //! A private card carries no content key. The host keeps the keys, newest
@@ -437,7 +437,7 @@ impl Membership {
         Ok(grant)
     }
 
-    /// The host's snapshot for its store (TASK-164): `rotated_at` u64, key
+    /// The host's snapshot for its store: `rotated_at` u64, key
     /// count u8, keys, member count u16, then each member's `lxmf.delivery`
     /// address, X25519 key and ML-KEM key, in address order.
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {

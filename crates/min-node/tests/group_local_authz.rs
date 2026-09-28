@@ -133,7 +133,7 @@ fn the_owner_still_starts_invites() {
 
 #[test]
 fn an_admin_starts_an_invite_once_his_promotion_lands() {
-    // TASK-139: the role is what the group state says, so Bob invites from
+    // The role is what the group state says, so Bob invites from
     // the moment his own node has applied the owner's promotion commit, and
     // not before.
     let alice = PrivateIdentity::generate();

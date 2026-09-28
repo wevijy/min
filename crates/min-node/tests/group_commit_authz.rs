@@ -8,7 +8,7 @@
 //! - owner'ов Remove ⇒ применяется (positive control).
 //!
 //! Actor резолвится из LXMF source_hash (mirror `apply_member_block`):
-//! owner-pin → роль из состояния группы (`F`, TASK-139) → дефолт Member.
+//! owner-pin → роль из состояния группы (`F`) → дефолт Member.
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
@@ -229,7 +229,7 @@ fn owner_remove_commit_applied() {
 }
 
 /// Alice promotes Bob to Admin with a commit, and Bob applies it: both
-/// nodes then read the same role off the same state (TASK-139).
+/// nodes then read the same role off the same state.
 fn promote_bob(fx: &mut Fx) {
     let bob_dest: [u8; ADDRESS_LEN] = fx.bob.public().hash();
     let alice_dest = owner_dest_hash(&fx.alice);

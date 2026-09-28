@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `CHANNEL-S1` (TASK-156), network half: hosting a channel and fetching its
-//! card (design `CHANNEL-DISCOVERY`). `CHANNEL-S2` (TASK-157):
+//! `CHANNEL-S1`, network half: hosting a channel and fetching its
+//! card (design `CHANNEL-DISCOVERY`). `CHANNEL-S2`:
 //! the host keeps the channel's posts and serves them after a reader's
-//! cursor on [`POSTS_PATH`]; nothing is pushed. `CHANNEL-S3`
-//! (TASK-158): the host uploads posts to a propagation node's archive, which
+//! cursor on [`POSTS_PATH`]; nothing is pushed. `CHANNEL-S3`:
+//! the host uploads posts to a propagation node's archive, which
 //! answers the same two requests on its `lxmf.propagation` Links.
-//! `CHANNEL-S4` (TASK-159): every channel heard, fetched or read from a
+//! `CHANNEL-S4`: every channel heard, fetched or read from a
 //! catalog is recorded as found; a propagation node answers [`CATALOG_PATH`]
 //! with the cards of the channels it archives.
-//! `CHANNEL-S5` (TASK-160): a private channel's host keeps its membership
+//! `CHANNEL-S5`: a private channel's host keeps its membership
 //! ([`channel_member::Membership`]) and answers a join, uploaded on the
 //! channel Link, with its content keys or a refusal; a member keeps the keys
 //! and opens pulled posts with them.
-//! TASK-164: hosted channels, their posts and the keys of joined channels are
+//! Hosted channels, their posts and the keys of joined channels are
 //! written to the node's store on each change and restored at node start.
 //!
 //! The host announces the channel's `min.channel` address under the channel
@@ -1620,7 +1620,7 @@ async fn close<T: Transport>(
     );
 }
 
-/// TASK-164: write a hosted channel whole — key, card and state; its posts
+/// Write a hosted channel whole — key, card and state; its posts
 /// are written one by one ([`store_post`]).
 fn store_hosted(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
     let Some(hosted) = state.channels.hosted.get(channel) else {
@@ -1637,7 +1637,7 @@ fn store_hosted(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
     }
 }
 
-/// TASK-164: write the state of a hosted channel after its members or keys
+/// Write the state of a hosted channel after its members or keys
 /// changed.
 fn store_state(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
     let Some(hosted) = state.channels.hosted.get(channel) else {
@@ -1649,7 +1649,7 @@ fn store_state(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
     }
 }
 
-/// TASK-164: write a new post of a hosted channel with the seq it advanced.
+/// Write a new post of a hosted channel with the seq it advanced.
 fn store_post(channel: &[u8; ADDRESS_LEN], post: &[u8], state: &NodeLoopState) {
     let Some(hosted) = state.channels.hosted.get(channel) else {
         return;
@@ -1664,7 +1664,7 @@ fn store_post(channel: &[u8; ADDRESS_LEN], post: &[u8], state: &NodeLoopState) {
     }
 }
 
-/// TASK-164: write the content keys of a joined private channel.
+/// Write the content keys of a joined private channel.
 fn store_joined(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
     let Some(keys) = state.channels.member_keys.get(channel) else {
         return;
@@ -1675,7 +1675,7 @@ fn store_joined(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
     }
 }
 
-/// TASK-164: at node start, host again every channel the store holds and
+/// At node start, host again every channel the store holds and
 /// take back the keys of joined private channels. A row that does not check
 /// out is skipped with a warning; the announce tick announces the rest.
 pub(super) fn restore(events_tx: &Option<EventSink>, state: &mut NodeLoopState) {

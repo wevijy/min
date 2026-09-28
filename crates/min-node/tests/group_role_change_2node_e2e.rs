@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-ROLES S4 gate, re-cut by TASK-139: **send-side `ChangeGroupRole` →
+//! GROUP-ROLES S4 gate, re-cut when roles became group state: **send-side `ChangeGroupRole` →
 //! role-registry commit fan-out → apply at the member** через 2 ПОЛНЫХ
 //! `node_loop` поверх loopback-TCP. End-to-end доказательство: owner
 //! промоутит члена, commit нового реестра доезжает, член применяет его через

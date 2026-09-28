@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-121 `GROUP-COOWNER-REMOVES-OWNER`: a co-owner must not remove the
+//! `GROUP-COOWNER-REMOVES-OWNER`: a co-owner must not remove the
 //! owner the binding names.
 //!
 //! The refusal used to live only at the sender (`GroupRegistry::remove_member`,
@@ -263,7 +263,7 @@ fn r1_a_co_owner_removes_the_binding_owner() {
     let alice_verdict = deliver(&mut s.alice, "alice", &gid, &commit, &s.bob);
     eprintln!("PROBE-121 [r1 owner herself] {alice_verdict:?}");
     assert_refused_everywhere("r1 co-owner removes the owner", &verdicts);
-    // TASK-125: the reading used to be `deferred == 1`. This refusal reads no
+    // The reading used to be `deferred == 1`. This refusal reads no
     // role record — it compares the removed credential with the key the owner
     // binding names, and the binding is fixed for the group (a commit that
     // touches the GroupContext extensions is refused whoever signs it). So no

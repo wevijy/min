@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-126 `GROUP-DEFERRED-QUEUE-STILL-LOSES-THE-CHAIN`: the two forms in
+//! `GROUP-DEFERRED-QUEUE-STILL-LOSES-THE-CHAIN`: the two forms in
 //! which a flood still costs an honest chain its place in the deferred queue.
 //!
-//! TASK-125 replaced FIFO eviction with "take from the busiest actor", which
+//! An earlier fix replaced FIFO eviction with "take from the busiest actor", which
 //! stops one loud attacker. Two forms survive it, and both are measured here.
 //!
 //! **Form 1 — many quiet actors, the gate branch.** An honest chain is by
@@ -13,7 +13,7 @@
 //! `Role` took a slot — but the number of distinct members is free to whoever
 //! was in the group before the victim fell behind.
 //!
-//! **Since TASK-139 (C3) form 1 has no producer.** A promotion is itself a
+//! **Since roles became group state, form 1 has no producer.** A promotion is itself a
 //! commit, so a refusal can no longer be overturned by knowledge arriving
 //! later and is dropped outright; the promotion Carol lost is link 0 of the
 //! chain, and every link after it waits on the epoch branch. The form-1 arm
@@ -21,7 +21,7 @@
 //!
 //! **Form 2 — Sybil on the epoch branch.** The other producer of `Deferred` is
 //! a commit from a future epoch, and the epoch is read from the public header
-//! before any check runs: the gate never starts, and TASK-121 never ties the
+//! before any check runs: the gate never starts, and the committer check never ties the
 //! LXMF sender to a leaf. So the entries carry whatever sender identity the
 //! attacker likes, the per-actor rule sees N distinct actors, and
 //! announce-verified identities cost nothing.
@@ -46,7 +46,7 @@
 //!
 //! Readings (`git checkout` of `group_session.rs` against the treated tree,
 //! same four arms, `--no-fail-fast`): base 1 passed / 3 failed, treated
-//! 4 passed / 0 failed. TASK-125's three arms in
+//! 4 passed / 0 failed. The three arms of the earlier fix in
 //! `group_deferred_queue_eviction` are green on both.
 //!
 //! The control for the attack arms is the first test: the scene is large
@@ -134,7 +134,7 @@ fn deliver(to: &mut Node, w: &Wire) -> Option<HandleCommitOut> {
 }
 
 /// [`deliver`] at a named moment: the deferred queue's hold window
-/// (TASK-129) is the one thing here that reads the clock.
+/// is the one thing here that reads the clock.
 fn deliver_at(to: &mut Node, w: &Wire, now_ms: i64) -> Option<HandleCommitOut> {
     to.reg
         .apply_commit_for_group(
@@ -519,7 +519,7 @@ fn many_quiet_actors_do_not_evict_the_honest_chain() {
 /// nothing, all three links get in, and the promotion alone unwinds them.
 ///
 /// The tail named above moved to the epoch branch, where a forgery still takes
-/// a slot; TASK-129 gave the queue a clock, and that tail is measured and
+/// a slot; the queue has since got a clock, and that tail is measured and
 /// closed by `an_attacker_holding_a_link_bucket_yields_it_after_the_window`.
 #[test]
 fn an_attacker_who_fills_one_epoch_first_does_not_hold_the_whole_queue() {
@@ -608,7 +608,7 @@ fn sybil_identities_on_the_epoch_branch_do_not_evict_the_honest_chain() {
     );
 }
 
-/// TASK-128: form 2 with the burst spread over several epochs above the
+/// Form 2 with the burst spread over several epochs above the
 /// victim's, sent BEFORE the honest chain. The per-epoch quota bounds each
 /// bucket, but the epoch is read from the public header unchecked, so
 /// `DEFERRED_COMMITS_PER_GROUP_MAX / DEFERRED_COMMITS_PER_EPOCH_MAX` distinct
@@ -682,11 +682,11 @@ fn sybil_entries_spread_across_epochs_do_not_lock_the_honest_chain_out() {
     );
 }
 
-/// TASK-129: the attacker fills the bucket of link 1's epoch BEFORE the chain
+/// The attacker fills the bucket of link 1's epoch BEFORE the chain
 /// arrives, on the epoch branch, where the header is read unchecked. Link 1 is
 /// refused at the full bucket; links 2 and 3 get in above it.
 ///
-/// Before TASK-129 nothing expired a deferred entry, so the attacker held the
+/// Before the queue had a clock nothing expired a deferred entry, so the attacker held the
 /// bucket until Carol reached its epoch by another route, and every re-send of
 /// link 1 was refused for as long as he did. Now an entry that has held its
 /// slot for [`DEFERRED_COMMIT_HOLD_MS`] yields it to a newcomer that finds no
@@ -715,7 +715,7 @@ fn an_attacker_holding_a_link_bucket_yields_it_after_the_window() {
             let commit = session
                 .remove_member_by_identity(label.as_slice())
                 .expect("a commit at link 1's epoch");
-            // A fresh sender: TASK-121 refuses it once Carol reaches the
+            // A fresh sender: the committer check refuses it once Carol reaches the
             // epoch, so the forgery never applies — it only holds the slot.
             wire(commit, &Node::new())
         })

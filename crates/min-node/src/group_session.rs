@@ -249,7 +249,7 @@ pub const BUFFER_PER_GROUP_MAX: usize = 16;
 /// множителя.
 pub const DEFERRED_COMMITS_PER_GROUP_MAX: usize = 8;
 
-/// TASK-126: сколько отложенных записей группа держит НА ОДНОЙ epoch'е.
+/// Сколько отложенных записей группа держит НА ОДНОЙ epoch'е.
 ///
 /// Очередь ключуется эпохой, а не только группой, потому что этого требует
 /// строение цепочки: MLS линеен, поэтому применимым на epoch'е E может
@@ -265,7 +265,7 @@ pub const DEFERRED_COMMITS_PER_GROUP_MAX: usize = 8;
 /// epoch-ветке этого нет — эпоха читается из публичной шапки и ничем не
 /// проверяется, так что разложить залп по нескольким корзинам ничто не
 /// мешает; квота ограничит его на каждой, но кап группы он всё равно
-/// выберет. Замер TASK-128 (`sybil_entries_spread_across_epochs_…`): так
+/// выберет. Замер (`sybil_entries_spread_across_epochs_…`): так
 /// залп, пришедший первым, запирал цепочку целиком; лечение —
 /// [`make_room_for`].
 ///
@@ -275,7 +275,7 @@ pub const DEFERRED_COMMITS_PER_GROUP_MAX: usize = 8;
 /// из трёх.
 pub const DEFERRED_COMMITS_PER_EPOCH_MAX: usize = 2;
 
-/// TASK-129: how long a deferred entry holds its slot before it yields it to a
+/// How long a deferred entry holds its slot before it yields it to a
 /// newcomer that finds no room — the queue's clock, modelled on the KeyPackage
 /// mint window (`handle_kp_request`).
 ///
@@ -414,7 +414,7 @@ pub struct HandleKpRespOut {
 /// Welcome (новому члену) и pending Commit (каждому existing-члену),
 /// перепосылает раз в 60s до ack'а или expire.
 ///
-/// TASK-139: the two role variants (`RoleChange`, `RoleCert`) are gone — a
+/// The two role variants (`RoleChange`, `RoleCert`) are gone — a
 /// role now travels inside a commit, and a commit rides `Commit`.
 ///
 /// The payload is shared: one invite's Commit goes to every existing member,
@@ -480,7 +480,7 @@ pub struct OutstandingRetry {
 pub struct OutstandingExpired {
     pub group_id: Vec<u8>,
     pub target_cred: Vec<u8>,
-    /// Что именно истекло: Welcome или Commit. TASK-139: commit смены роли
+    /// Что именно истекло: Welcome или Commit. Commit смены роли
     /// едет как [`FanoutKind::Commit`] и по истечении неотличим от commit'а
     /// Add/Remove.
     pub kind: FanoutKind,
@@ -488,7 +488,7 @@ pub struct OutstandingExpired {
 
 /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: commit, который сейчас не ложится, но
 /// может лечь позже: epoch commit'а больше нашего — мы пропустили
-/// предыдущий commit, а MLS-цепочка линейна. (TASK-139: отказ гейта больше
+/// предыдущий commit, а MLS-цепочка линейна. (отказ гейта больше
 /// не восстановим — роль актора читается из того же состояния, что у всех.)
 ///
 /// Актор хранится вместе с байтами: гейт [`GroupRegistry::apply_commit_for_group`]
@@ -499,19 +499,19 @@ struct DeferredCommit {
     actor_dest: [u8; ADDRESS_LEN],
     actor_identity: [u8; ADDRESS_LEN],
     actor_sign_pub: [u8; ED25519_PUB_LEN],
-    /// TASK-126: epoch commit'а из публичной шапки, снятая один раз на входе
+    /// Epoch commit'а из публичной шапки, снятая один раз на входе
     /// в очередь. Это ключ квоты [`DEFERRED_COMMITS_PER_EPOCH_MAX`], и он
     /// неподделываем в том смысле, который тут нужен: подделать МОЖНО, но
     /// подделанная эпоха уводит запись в чужую корзину, а не в корзину
     /// честного звена.
     epoch: u64,
-    /// TASK-129: when the entry took its slot. Set once on entry and never
+    /// When the entry took its slot. Set once on entry and never
     /// refreshed — a re-send of the same bytes is deduplicated, so holding a
     /// slot longer than [`DEFERRED_COMMIT_HOLD_MS`] costs a new string.
     deferred_at_ms: i64,
 }
 
-/// TASK-126: есть ли в очереди место под запись на эпохе `epoch`. Два капа, и
+/// Есть ли в очереди место под запись на эпохе `epoch`. Два капа, и
 /// каждый сторожит свою пару: [`DEFERRED_COMMITS_PER_GROUP_MAX`] — память и
 /// crypto-работу на пакет, [`DEFERRED_COMMITS_PER_EPOCH_MAX`] — то, что залп
 /// на одной эпохе не должен тратить слоты чужих эпох.
@@ -523,7 +523,7 @@ fn has_room_for(queue: &VecDeque<DeferredCommit>, epoch: u64) -> bool {
         && queue.iter().filter(|d| d.epoch == epoch).count() < DEFERRED_COMMITS_PER_EPOCH_MAX
 }
 
-/// TASK-128: освободить место под запись на эпохе `epoch`, если его нет.
+/// Освободить место под запись на эпохе `epoch`, если его нет.
 /// Полная корзина эпохи отказывает, как и прежде. Полная ОЧЕРЕДЬ уступает
 /// только записи строго ниже самой дальней: выбывает самая дальняя.
 ///
@@ -539,7 +539,7 @@ fn has_room_for(queue: &VecDeque<DeferredCommit>, epoch: u64) -> bool {
 /// её же корзинах; вернуть их может только повтор fan-out'а после размотки
 /// нижних.
 ///
-/// TASK-129: a cap that still refuses yields to time — an entry that has held
+/// A cap that still refuses yields to time — an entry that has held
 /// its slot for [`DEFERRED_COMMIT_HOLD_MS`] gives it up, the oldest first. A
 /// full bucket yields only its own entries, so a stale bucket never spends a
 /// slot of another epoch; a full queue yields any.
@@ -565,7 +565,7 @@ fn make_room_for(queue: &mut VecDeque<DeferredCommit>, epoch: u64, now_ms: i64) 
     true
 }
 
-/// TASK-129: drop the oldest entry among `in_scope` that has held its slot for
+/// Drop the oldest entry among `in_scope` that has held its slot for
 /// at least [`DEFERRED_COMMIT_HOLD_MS`]. `false` — every such entry is still
 /// inside its window, and the newcomer is refused as before.
 fn yield_held_past_window(
@@ -630,16 +630,16 @@ pub struct HandleCommitOut {
     /// «состав группы обновлён», но в F6 S2 это эмитится event'ом и
     /// тратится только на лог/диагностику.
     pub new_epoch: u64,
-    /// TASK-139: every dest whose role `F` computes differently after the
+    /// Every dest whose role `F` computes differently after the
     /// commit (and the deferred commits it unlocked) than before, with its
     /// new role. The caller emits `GroupRoleChanged` for each.
     pub role_changes: Vec<([u8; ADDRESS_LEN], Role)>,
-    /// TASK-3: a commit from someone other than the inviter confirmed the
+    /// A commit from someone other than the inviter confirmed the
     /// group for the first time. The caller emits `GroupLivenessConfirmed`.
     pub vouched: bool,
 }
 
-/// TASK-139: the dests whose role differs between two
+/// The dests whose role differs between two
 /// [`GroupEntry::role_holders`] readings, with the role `post` gives them.
 fn role_diff(
     pre: &BTreeMap<[u8; ADDRESS_LEN], Role>,
@@ -722,7 +722,7 @@ struct GroupEntry {
     /// `Closed` (текущее поведение invite owner-driven). Флип open↔closed —
     /// будущий слайс (open question §8 дизайн-дока). Persisted в blob V4.
     openness: Openness,
-    /// TASK-3: the inviter's credential while nobody else has confirmed the
+    /// The inviter's credential while nobody else has confirmed the
     /// epoch we joined at. A newcomer invited by a dishonest inviter can sit
     /// in a fork only the inviter shares; a group message or commit from
     /// any other leaf proves the group is alive and clears this for good.
@@ -732,7 +732,7 @@ struct GroupEntry {
     sole_voucher: Option<Vec<u8>>,
 }
 
-/// TASK-139: the node role `F` gives a key or a dest.
+/// The node role `F` gives a key or a dest.
 fn node_role(role: EffectiveRole) -> Role {
     match role {
         EffectiveRole::Owner => Role::Owner,
@@ -755,7 +755,7 @@ impl GroupEntry {
     /// пришедшего `min:mls_welcome`. Вызов с одним и тем же значением дважды
     /// = одноключевая семантика (так и делает обёртка).
     ///
-    /// TASK-139: every node computes the same answer from the same epoch —
+    /// Every node computes the same answer from the same epoch —
     /// there is no local table left to disagree.
     fn effective_role(&self, dest: &[u8; ADDRESS_LEN], identity: &[u8; ADDRESS_LEN]) -> Role {
         if self.owner_pin_matches(dest, identity) {
@@ -767,7 +767,7 @@ impl GroupEntry {
             .unwrap_or(Role::Member)
     }
 
-    /// TASK-139: the role `F` gives a leaf signature key. Outside an owned
+    /// The role `F` gives a leaf signature key. Outside an owned
     /// group only the binding's key is an owner.
     fn role_of_key(&self, key: &[u8]) -> Role {
         let Ok(key) = SigningKey::try_from(key) else {
@@ -786,7 +786,7 @@ impl GroupEntry {
         }
     }
 
-    /// TASK-139: every dest `F` names with a role above `Member`. The diff of
+    /// Every dest `F` names with a role above `Member`. The diff of
     /// two of these is what `GroupRoleChanged` reports.
     fn role_holders(&self) -> BTreeMap<[u8; ADDRESS_LEN], Role> {
         let Some(roles) = self.session.group_roles() else {
@@ -864,10 +864,10 @@ fn persist_entry(
     Ok(())
 }
 
-/// TASK-125: why the gate refused. The variants are the rows of the refusal
+/// Why the gate refused. The variants are the rows of the refusal
 /// table of design `GROUP-ROLE-CERTS-V2`.
 ///
-/// TASK-139: every row is final. The role is a function of the state the
+/// Every row is final. The role is a function of the state the
 /// commit applies to (§6.4), so no knowledge the node can receive later turns
 /// a refusal into an admission, and a refused commit is dropped, not queued.
 /// A leaf carrying a forbidden extension (V0) never reaches the gate —
@@ -884,7 +884,7 @@ enum CommitRefusal {
     /// §6.5 row 6: the commit rewrites the GroupContext extensions of a group
     /// that has no role registry for `V` to check the rewrite against.
     TouchesGce,
-    /// §6.5 row 5: the LXMF sender is not the MLS committer (TASK-121).
+    /// §6.5 row 5: the LXMF sender is not the MLS committer.
     SignerIsNotSender,
     /// §6.5 row 7: the commit removes the key the owner binding names (V7a).
     RemovesTheBindingOwner,
@@ -894,12 +894,12 @@ enum CommitRefusal {
 /// summary, so the rule is testable without an MLS scene. `target_role`
 /// names the role of a removed member by its credential.
 ///
-/// TASK-139: `committer_role` is what `F` gives the committer's key over the
+/// `committer_role` is what `F` gives the committer's key over the
 /// state before the commit — the same value on every member and on the
 /// newcomer, so an Add and a Remove read one role
 /// (`INVITE-AUTHORITY-ONE-PREDICATE`).
 ///
-/// TASK-121: `binding_owner_key` is the signature key the owner binding
+/// `binding_owner_key` is the signature key the owner binding
 /// names (`None` outside an owned group); nobody but its holder removes her.
 fn authorize_commit(
     info: &min_ratchet::CommitAuthInfo,
@@ -908,7 +908,7 @@ fn authorize_commit(
     target_role: impl Fn(&[u8]) -> Role,
     binding_owner_key: Option<&[u8]>,
 ) -> Result<(), CommitRefusal> {
-    // TASK-122: an external commit joins its own signer without an Add
+    // An external commit joins its own signer without an Add
     // proposal, so the Invite check below never sees it, and openmls accepts
     // one whatever the wire-format policy says. Min builds no external commit
     // and sends a group no proposal outside Add, Remove and GCE, so either is
@@ -920,7 +920,7 @@ fn authorize_commit(
         return Err(CommitRefusal::OffListProposal);
     }
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner binding lives in the
-    // GroupContext extensions. TASK-139: where the group carries a registry,
+    // GroupContext extensions. Where the group carries a registry,
     // `V` checks the rewrite right after this gate (`facts` is `Some`);
     // without one nothing checks it, and no role may land it.
     if info.touches_gce && info.facts.is_none() {
@@ -930,7 +930,7 @@ fn authorize_commit(
     if info.has_add() && !can(committer_role, Action::Invite, None, ctx) {
         return Err(CommitRefusal::NotPermitted);
     }
-    // TASK-121: `can` ranks a co-owner as `Owner` and lets `Owner` kick
+    // `can` ranks a co-owner as `Owner` and lets `Owner` kick
     // `Owner`, so a co-owner's Remove of the binding owner passed the Kick
     // check below at every receiver; the sender-side `MemberIsOwner` is one
     // skipped call for a modified client. The owner's own leave is not in
@@ -1004,7 +1004,7 @@ pub struct LeaveOutcome {
     pub fanout_targets: Vec<Vec<u8>>,
 }
 
-/// TASK-139: результат [`GroupRegistry::change_role`]. Caller fan-out'ит
+/// Результат [`GroupRegistry::change_role`]. Caller fan-out'ит
 /// `commit_bytes` каждому из `fanout_targets`, как Commit удаления.
 #[derive(Debug, Clone)]
 pub struct RoleChangeOutcome {
@@ -1109,11 +1109,11 @@ const V7_ROLE_CERT_LEN: usize = 106;
 /// V7 layout: the V6 layout up to the role entries, then `own_present(u8) |
 /// [own certificate (V7_ROLE_CERT_LEN) if own_present==1] | n_pending(u32) |
 /// pending_entries([u8; ADDRESS_LEN])* | session_len(u32) | session_blob`.
-/// Read by skipping the certificate state: TASK-139 has nothing left to put
-/// it in.
+/// Read by skipping the certificate state: roles are read off the group
+/// state now, so nothing is left to put it in.
 const ENTRY_BLOB_MAGIC_V7: &[u8] = b"min-ge-v7\0";
 
-/// TASK-139: V8 drops the role table and the certificate state — roles are
+/// V8 drops the role table and the certificate state — roles are
 /// a function of the group state the session blob carries.
 ///
 /// V8 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
@@ -1123,7 +1123,7 @@ const ENTRY_BLOB_MAGIC_V7: &[u8] = b"min-ge-v7\0";
 /// their roles and certificates discarded.
 const ENTRY_BLOB_MAGIC_V8: &[u8] = b"min-ge-v8\0";
 
-/// TASK-3: V9 is V8 plus the sole voucher right after openness:
+/// V9 is V8 plus the sole voucher right after openness:
 /// `voucher_present(u8) | [voucher_len(u32) | voucher] if voucher_present==1`.
 const ENTRY_BLOB_MAGIC_V9: &[u8] = b"min-ge-v9\0";
 
@@ -1135,7 +1135,7 @@ const _: () = assert!(
         && ENTRY_BLOB_MAGIC_V6.len() == ENTRY_BLOB_MAGIC_V9.len()
 );
 
-/// TASK-139: steps over `count` legacy role entries of `rec_len` bytes each.
+/// Steps over `count` legacy role entries of `rec_len` bytes each.
 fn skip_role_entries(
     blob: &[u8],
     p: usize,
@@ -1154,7 +1154,7 @@ fn skip_role_entries(
         })
 }
 
-/// TASK-139: steps over the V7 certificate state.
+/// Steps over the V7 certificate state.
 fn skip_cert_state(blob: &[u8], mut p: usize) -> Result<usize, GroupRegistryError> {
     let truncated = |what: &str| {
         GroupRegistryError::Registry(format!("decode_entry_blob v7: truncated {what}"))
@@ -1236,9 +1236,9 @@ fn encode_entry_blob(
             out.push(0u8);
         }
     }
-    // GROUP-ROLES S1 (V4): openness. TASK-139 (V8): no role table after it.
+    // GROUP-ROLES S1 (V4): openness. V8: no role table after it.
     out.push(openness.to_u8());
-    // TASK-3 (V9): the sole voucher.
+    // V9: the sole voucher.
     match sole_voucher {
         Some(voucher) => {
             out.push(1u8);
@@ -1289,9 +1289,9 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
     // V6 (current, GROUP-ROLES S6c): V5 + blocked LWW-регистр (25-байт запись:
     // dest_hash + blocked(u8 0/1) + ts_bits(u64 LE)).
     // M2: V7 is V6 plus the certificate state before the session blob.
-    // TASK-139: V8 is V6 without the role table.
+    // V8 is V6 without the role table.
     let v7 = blob.starts_with(ENTRY_BLOB_MAGIC_V7);
-    // TASK-3: V9 is V8 plus the sole voucher.
+    // V9 is V8 plus the sole voucher.
     let v9 = blob.starts_with(ENTRY_BLOB_MAGIC_V9);
     let v8 = v9 || blob.starts_with(ENTRY_BLOB_MAGIC_V8);
     if v7 || v8 || blob.starts_with(ENTRY_BLOB_MAGIC_V6) {
@@ -2078,7 +2078,7 @@ fn put_count(out: &mut Vec<u8>, n: usize) {
 /// строкового литерала уже однажды уехал на трейлинг-пробеле.
 const FANOUT_TAG_WELCOME: u8 = 0x01;
 const FANOUT_TAG_COMMIT: u8 = 0x02;
-/// TASK-139: retired tags of the two role fan-outs. A snapshot written
+/// Retired tags of the two role fan-outs. A snapshot written
 /// before the cutover can still hold such a row; it is read past and
 /// dropped, the role now travelling in a commit.
 const FANOUT_TAG_ROLE_CHANGE: u8 = 0x03;
@@ -2525,7 +2525,7 @@ pub struct GroupRegistry {
     /// `buffered_app_msgs`): потеря ничего не хоронит — commit приедет снова
     /// повтором `outstanding_fanouts` отправителя.
     deferred_commits: HashMap<Vec<u8>, VecDeque<DeferredCommit>>,
-    /// TASK-139 (D5): incoming commits deferred, by reason — counted on
+    /// Incoming commits deferred, by reason — counted on
     /// arrival, whether or not the queue admits them; drain retries are not
     /// counted.
     deferred_by_future_epoch: u64,
@@ -3169,7 +3169,7 @@ impl GroupRegistry {
             .unwrap_or(0)
     }
 
-    /// TASK-139 (D5): how many incoming commits were deferred for a missing
+    /// How many incoming commits were deferred for a missing
     /// earlier epoch — since C3 the only reason a commit waits. Repeats
     /// driven from the queue are not counted.
     pub fn deferred_future_epoch_count(&self) -> u64 {
@@ -3495,7 +3495,7 @@ impl GroupRegistry {
         // F8 S1: пустая map (initial — invites ещё pending).
         let dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
         let blocked: BlockTable = BlockTable::new();
-        // GROUP-ROLES S1: openness=Closed дефолт. TASK-139: the creator's
+        // GROUP-ROLES S1: openness=Closed дефолт. The creator's
         // role is the owner binding the session carries.
         let openness = Openness::Closed;
         let blob = encode_entry_blob(
@@ -3697,7 +3697,7 @@ impl GroupRegistry {
         // add_member сам merge'ит pending commit (min_ratchet:412-414) ⇒
         // epoch инкрементируется (F4 initial → 1; F6 S2 add-to-existing
         // → N+1 от текущей epoch'и).
-        // TASK-139: the committer's authority is the registry every member
+        // The committer's authority is the registry every member
         // and the newcomer read; the leaf carries nothing for it.
         //
         // The size check runs before the merge: an Add whose Welcome or
@@ -3794,7 +3794,7 @@ impl GroupRegistry {
     /// owner binding (`0xFF4D`) in the verified GroupContext and nowhere else.
     /// The join is refused when the Welcome has no binding, when its signer is
     /// neither the owner the binding names nor a key the role registry lets
-    /// invite (F1a, TASK-139), or when a QR pin names
+    /// invite (F1a), or when a QR pin names
     /// another inviter (TOFU). `_inviter_dest_hash` is ignored: a carrier
     /// cannot name the owner, and the argument stays only for the existing
     /// test call sites.
@@ -3858,7 +3858,7 @@ impl GroupRegistry {
         // member's bare copy — yields the same owner.
         let binding = provenance.binding;
         let owner_dest = binding.owner_dest;
-        // F1a (M1), TASK-139: the Welcome must be signed by the owner the
+        // F1a (M1): the Welcome must be signed by the owner the
         // binding names, or by a key the group's role registry lets invite.
         // A member holding a newcomer's KeyPackage can add him in his own
         // session, and the GroupContext he inherits still names the real
@@ -3969,7 +3969,7 @@ impl GroupRegistry {
         let blocked: BlockTable = BlockTable::new();
         // GROUP-ROLES S1: openness=Closed дефолт.
         let openness = Openness::Closed;
-        // TASK-3: until another leaf confirms this epoch, only the inviter
+        // Until another leaf confirms this epoch, only the inviter
         // vouches for the group. A group of the inviter and us has nobody
         // else who could, so there is nothing to wait for.
         let sole_voucher = session
@@ -4113,7 +4113,7 @@ impl GroupRegistry {
     /// все. Теперь право спрашивается там же, где действие начинается.
     pub fn register_pending_invite(
         &mut self,
-        // TASK-139: our role is what `F` gives our leaf key.
+        // Our role is what `F` gives our leaf key.
         _me: &PrivateIdentity,
         group_id: &[u8],
         target_hash: [u8; ADDRESS_LEN],
@@ -4125,7 +4125,7 @@ impl GroupRegistry {
                 hex::encode(group_id)
             )));
         };
-        // TASK-139: members and the newcomer authorize our Add by what `F`
+        // Members and the newcomer authorize our Add by what `F`
         // gives our key, so that is the role checked here.
         let actor_role = entry.own_invite_role();
         if !can(actor_role, Action::Invite, None, entry.ctx()) {
@@ -4169,7 +4169,7 @@ impl GroupRegistry {
     /// (rotate own key = update-only; self-leave = removed == committer)
     /// проходят всегда.
     ///
-    /// TASK-139: every role the gate reads is `F` over the pre-commit
+    /// Every role the gate reads is `F` over the pre-commit
     /// state, which every member and the newcomer hold alike, and a commit
     /// that touches the registry is judged by `V` inside the ratchet.
     ///
@@ -4196,13 +4196,13 @@ impl GroupRegistry {
     /// сам себе это применял. Свою роль берём у себя (`me` → `effective_role`),
     /// а не из карты чужих.
     ///
-    /// TASK-121: `actor_sign_pub` is the LXMF sender's announce-verified
+    /// `actor_sign_pub` is the LXMF sender's announce-verified
     /// Ed25519 key. A commit lands only when its MLS committer signed with
     /// that key, so the role read for the actor is the committer's own.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_commit_for_group(
         &mut self,
-        // TASK-139: kept for the callers; the gate reads roles off the state.
+        // Kept for the callers; the gate reads roles off the state.
         _me: &PrivateIdentity,
         commit_bytes: &[u8],
         actor_dest: &[u8; ADDRESS_LEN],
@@ -4263,7 +4263,7 @@ impl GroupRegistry {
         &mut self,
         commit_bytes: &[u8],
         actor_dest: &[u8; ADDRESS_LEN],
-        // TASK-139: roles are read off the group state, not the sender's
+        // Roles are read off the group state, not the sender's
         // address; kept so the deferred replay passes the same actor.
         _actor_identity: &[u8; ADDRESS_LEN],
         actor_sign_pub: &[u8; ED25519_PUB_LEN],
@@ -4293,7 +4293,7 @@ impl GroupRegistry {
             }
         }
 
-        // TASK-139: the committer's role is `F` over the state the commit
+        // The committer's role is `F` over the state the commit
         // applies to — computed from the session before the gate, never from
         // anything that travels separately. The owner pin still answers for
         // the binding owner's own leaf where the group has no registry.
@@ -4310,11 +4310,11 @@ impl GroupRegistry {
                 None => Role::Member,
             }
         };
-        // TASK-125: the gate closure owes `apply_commit_gated` a bool, so the
+        // The gate closure owes `apply_commit_gated` a bool, so the
         // reason travels out here.
         let mut refusal: Option<CommitRefusal> = None;
         let gate = |info: &min_ratchet::CommitAuthInfo| {
-            // TASK-121: a commit lands only from its own committer. Otherwise
+            // A commit lands only from its own committer. Otherwise
             // whoever forwards a commit could be taken for its author. No
             // honest path forwards another node's commit: each
             // `min:mls_commit` is sent by its committer, and a deferred
@@ -4351,7 +4351,7 @@ impl GroupRegistry {
         // Цена — одна лишняя сериализация на commit; commit'ы редки.
         let pre_gate = entry.session.snapshot()?;
         if let Err(why) = entry.session.apply_commit_gated(commit_bytes, gate) {
-            // TASK-127: the rollback belongs to EVERY refusal, not to the
+            // The rollback belongs to EVERY refusal, not to the
             // gate's alone. `apply_commit_gated` hands the bytes to
             // `process_message` before it can decide anything, so by the time
             // any of its errors is raised the epoch secret is already gone.
@@ -4389,7 +4389,7 @@ impl GroupRegistry {
                 }
             };
             if !matches!(why, RatchetError::Unauthorized) {
-                // TASK-127: отказ ВНЕ гейта. Таксономия §6.5 определена над
+                // Отказ ВНЕ гейта. Таксономия §6.5 определена над
                 // причиной отказа гейта, а гейт здесь мог и не запускаться,
                 // поэтому очередь отложенных такой отказ не занимает: откат —
                 // это не «положить в очередь». Байты вернутся повторным
@@ -4409,14 +4409,14 @@ impl GroupRegistry {
                 refusal = ?refusal,
                 "HUNT-C2: входящий commit отклонён — актор не вправе Add/Remove",
             );
-            // TASK-139: every refusal is final — the role is a function of
+            // Every refusal is final — the role is a function of
             // the state the commit applies to, and no later packet changes
             // that state for these bytes (see [`CommitRefusal`]).
             return Ok(CommitStep::Dropped);
         }
         let new_epoch = entry.session.current_epoch();
-        // TASK-3: a commit that landed is signed by its committer
-        // (TASK-121), so any committer but the inviter confirms the group.
+        // A commit that landed is signed by its committer,
+        // so any committer but the inviter confirms the group.
         if entry
             .sole_voucher
             .as_deref()
@@ -4458,16 +4458,16 @@ impl GroupRegistry {
     /// Дубль тех же байт не занимает второго места (повтор fan-out'а —
     /// штатное событие, см. `tick_outstanding`).
     ///
-    /// TASK-126: очередь не вытесняет **по актору**. Полная корзина эпохи
+    /// Очередь не вытесняет **по актору**. Полная корзина эпохи
     /// ([`DEFERRED_COMMITS_PER_EPOCH_MAX`]) и полная очередь группы
     /// ([`DEFERRED_COMMITS_PER_GROUP_MAX`]) отказывают новоприбывшему (с одним
-    /// исключением TASK-128 — [`make_room_for`]: запись ниже самой дальней
+    /// исключением — [`make_room_for`]: запись ниже самой дальней
     /// вытесняет самую дальнюю) — тот же
     /// размен, что уже выбран в дереве для чеканок KeyPackage'ей
     /// (`handle_kp_request`): отказать новому дешевле, чем молча убить живое.
     ///
     /// Почему вытеснение пришлось снять целиком, а не починить выбор жертвы.
-    /// TASK-125 вытеснял запись самого многочисленного актора, но честная
+    /// Прежнее лечение вытесняло запись самого многочисленного актора, но честная
     /// цепочка — это по построению самый длинный прогон одного коммиттера,
     /// поэтому «самый многочисленный» указывал ровно на неё. Замеры
     /// (`group_deferred_queue_sybil`, обе руки красные до этой правки):
@@ -4475,16 +4475,16 @@ impl GroupRegistry {
     /// целиком (Carol 15 → 15); 8 подделок с эпохой выше нашей, каждая под
     /// своей свежей identity, — то же самое (Carol 4 → 4), и на epoch-ветке
     /// identity не стоит ничего: эпоха читается из публичной шапки ДО всякой
-    /// проверки, гейт не запускается, TASK-121 отправителя с листом не
+    /// проверки, гейт не запускается, проверка коммиттера отправителя с листом не
     /// связывает. Кандидат «вытеснять самую дальнюю эпоху» опровергнут той же
     /// сценой: он роняет и звенья E+1/E+2 честной цепочки, и зелёную руку
-    /// TASK-125 (Carol 4 → 5 вместо 4 → 7).
+    /// прежнего лечения (Carol 4 → 5 вместо 4 → 7).
     ///
     /// Квота на эпоху — не украшение при отказе, а то, что мешает залпу с
     /// ОДНОЙ эпохи занять всю очередь; звенья цепочки живут каждое в своей.
     /// Кого она запирает, а кого нет, — [`DEFERRED_COMMITS_PER_EPOCH_MAX`].
     ///
-    /// TASK-129: внутри корзины по-прежнему выигрывает пришедший первым, но
+    /// Внутри корзины по-прежнему выигрывает пришедший первым, но
     /// теперь только на [`DEFERRED_COMMIT_HOLD_MS`]: запись, продержавшая
     /// слот дольше окна, уступает его новоприбывшему (`make_room_for`).
     /// Атакующий, занявший корзину ДО честного звена, держит её одно окно, а
@@ -4709,7 +4709,7 @@ impl GroupRegistry {
         })
     }
 
-    /// TASK-139: changes `target_dest`'s role as a GroupContextExtensions
+    /// Changes `target_dest`'s role as a GroupContextExtensions
     /// commit that installs the new role registry — the role is a function
     /// of the group state, so every member reads it off the same commit.
     /// `Ok(None)` when the target already holds `new_role`: nothing is sent.
@@ -4843,7 +4843,7 @@ impl GroupRegistry {
     /// The role our own invite is authorized with right now: what `F` gives
     /// our leaf key (the binding's key outside an owned group). Unknown
     /// group ⇒ `None`. Read-only, for UI affordances.
-    /// TASK-3: whether only the inviter has confirmed the epoch we joined
+    /// Whether only the inviter has confirmed the epoch we joined
     /// at. `false` for an unknown group.
     pub fn only_inviter_vouches(&self, group_id: &[u8]) -> bool {
         self.groups
@@ -4851,7 +4851,7 @@ impl GroupRegistry {
             .is_some_and(|entry| entry.sole_voucher.is_some())
     }
 
-    /// TASK-3: an application message from `sender_cred` decrypted in
+    /// An application message from `sender_cred` decrypted in
     /// `group_id`. A sender other than the inviter and us confirms the
     /// group; returns `true` when that happened just now.
     pub fn note_app_sender(
@@ -6562,7 +6562,7 @@ mod tests {
         assert_eq!(op, Openness::Open, "openness round-trip");
     }
 
-    /// TASK-3: the sole voucher round-trips through V9, a V8 blob decodes
+    /// The sole voucher round-trips through V9, a V8 blob decodes
     /// without one, and no strict prefix of a V9 blob decodes.
     #[test]
     fn entry_blob_v9_carries_the_sole_voucher() {
@@ -6612,7 +6612,7 @@ mod tests {
         assert!(sole.is_none(), "V8 carries no voucher");
     }
 
-    /// TASK-139: a V7 blob decodes with its role table and certificate state
+    /// A V7 blob decodes with its role table and certificate state
     /// stepped over, and no strict prefix of it decodes.
     #[test]
     fn entry_blob_v7_decodes_past_the_role_and_certificate_state() {
@@ -6658,7 +6658,7 @@ mod tests {
     #[test]
     fn roles_s1_v3_blob_decodes_as_closed() {
         // A hand-built V3 blob: owner=X, map={A,B}. It decodes with
-        // openness=Closed; roles are no longer synthesized (TASK-139).
+        // openness=Closed; roles are no longer synthesized.
         let owner = [0x7A; ADDRESS_LEN];
         let a = [0x01; ADDRESS_LEN];
         let b = [0x02; ADDRESS_LEN];
@@ -6686,7 +6686,7 @@ mod tests {
     #[test]
     fn roles_s1_v4_role_section_is_stepped_over() {
         // A V4 role section, reserved role byte included, is read past and
-        // discarded: the blob still decodes to its session (TASK-139).
+        // discarded: the blob still decodes to its session.
         let mut v4 = ENTRY_BLOB_MAGIC_V4.to_vec();
         v4.extend_from_slice(&0u32.to_be_bytes()); // n_map=0
         v4.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
@@ -7213,7 +7213,7 @@ mod tests {
             .mls_group_load(&gid)
             .expect("load")
             .expect("row exists");
-        // TASK-3: encode writes the V9 magic (V8 plus the sole voucher).
+        // Encode writes the V9 magic (V8 plus the sole voucher).
         assert!(
             row.blob.starts_with(ENTRY_BLOB_MAGIC_V9),
             "the blob starts with ENTRY_BLOB_MAGIC_V9"
@@ -7498,7 +7498,7 @@ mod tests {
         );
     }
 
-    /// TASK-122: an external commit, and a commit carrying a proposal outside
+    /// An external commit, and a commit carrying a proposal outside
     /// {Add, Remove, GCE} or sent by a non-member, are refused whatever the
     /// role. The summary has no Add, no Remove and no GCE, so the Invite and
     /// Kick checks cannot be what refuses it.
@@ -7551,8 +7551,8 @@ mod tests {
         );
     }
 
-    /// TASK-125: the rows of the refusal table (`GROUP-ROLE-CERTS-V2`), read back
-    /// off the code. Each refusal names itself. TASK-139: every row is final,
+    /// The rows of the refusal table (`GROUP-ROLE-CERTS-V2`), read back
+    /// off the code. Each refusal names itself. Every row is final,
     /// so none of them is a reason to queue the commit.
     #[test]
     fn every_refusal_names_its_design_table_row() {
@@ -7634,10 +7634,10 @@ mod tests {
         }
     }
 
-    /// TASK-126: the quota is per epoch, so a crowd filling one epoch cannot
+    /// The quota is per epoch, so a crowd filling one epoch cannot
     /// spend the slot of a link that belongs to another.
     ///
-    /// This replaces TASK-125's `eviction_takes_from_the_actor_holding_the_most`:
+    /// This replaces the earlier `eviction_takes_from_the_actor_holding_the_most`:
     /// the rule it tested is gone, because "the busiest actor" is exactly what
     /// an honest chain looks like (`group_deferred_queue_sybil`).
     #[test]
@@ -7680,7 +7680,7 @@ mod tests {
         );
     }
 
-    /// TASK-129: a full cap yields to time. The bucket gives up only its own
+    /// A full cap yields to time. The bucket gives up only its own
     /// entries and only past [`DEFERRED_COMMIT_HOLD_MS`], the oldest first; a
     /// full queue gives up any entry past the window.
     #[test]
@@ -8108,7 +8108,7 @@ mod tests {
         );
     }
 
-    /// TASK-139: a snapshot written before the role messages were retired
+    /// A snapshot written before the role messages were retired
     /// still decodes; its role-change and certificate retries are dropped and
     /// the rows after them are read in place.
     #[test]

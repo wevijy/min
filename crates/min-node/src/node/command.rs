@@ -2604,7 +2604,7 @@ pub(super) async fn handle_command<T: Transport>(
             target_dest_hash,
             new_role,
         } => {
-            // TASK-139: a role change is a commit that installs the new role
+            // A role change is a commit that installs the new role
             // registry; members read the role off the group state, so it
             // travels and retries exactly like any other commit.
             let Some(role) = crate::roles::Role::from_u8(new_role) else {
@@ -3049,7 +3049,7 @@ mod roster_snapshot_tests {
 
     /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: `my_invite_role` is the
     /// owner for the binding's own node, and for anyone else the role the
-    /// group state gives them (TASK-139): Member until the promotion commit
+    /// group state gives them: Member until the promotion commit
     /// lands, Admin once it has.
     #[test]
     fn my_invite_role_follows_the_group_state() {
@@ -3390,7 +3390,7 @@ mod role_change_fanout_retry_tests {
             "справка об исполнении: арм дошёл до apply — роль применена локально",
         );
 
-        // TASK-139: the promotion is one commit, fanned out to each of the
+        // The promotion is one commit, fanned out to each of the
         // two other members and recorded the same way as any other commit.
         assert_eq!(
             s.reg.outstanding_count(),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-122 `GROUP-EXTERNAL-COMMIT-BYPASSES-INVITE`: an external MLS commit
+//! `GROUP-EXTERNAL-COMMIT-BYPASSES-INVITE`: an external MLS commit
 //! (`Sender::NewMemberCommit`) must not bring an outsider into a group.
 //!
 //! The Invite check reads Add proposals, and an external commit carries none:

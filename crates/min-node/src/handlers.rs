@@ -1701,7 +1701,7 @@ pub async fn handle_incoming_link_request<T: Transport>(
 
 /// [`handle_incoming_link_request`] that may also answer for a hosted channel:
 /// `channel_key` is the key of the `min.channel` address `lr` names, when this
-/// node hosts it (`CHANNEL-S1`, TASK-156).
+/// node hosts it (`CHANNEL-S1`).
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_incoming_link_request_for<T: Transport>(
     clock: Clock,

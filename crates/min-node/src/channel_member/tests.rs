@@ -288,7 +288,7 @@ fn every_refusal_round_trips_its_code() {
     }
 }
 
-/// TASK-164 slice A: a restored membership keeps its keys, members and
+/// A restored membership keeps its keys, members and
 /// rotation time, and still answers a member's join.
 #[test]
 fn a_membership_survives_its_snapshot() {

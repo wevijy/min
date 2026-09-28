@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-148 step 0: does the core hold several TCP servers at once?
+//! Does the core hold several TCP servers at once?
 //!
 //! Topology (full `node_loop`s, two networks that share nothing but Alice):
 //!   S1 = [Server]  transport.mode=On      S2 = [Server]  transport.mode=On

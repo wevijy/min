@@ -207,7 +207,7 @@ fn probe_welcome_cap_group_size() {
     );
 }
 
-/// TASK-136: the same walk with a heir chain of the full depth in the group
+/// The same walk with a heir chain of the full depth in the group
 /// state. Each link rides in every Welcome, so the chain is paid in members:
 /// design §13.3 guessed about 1288 B and 6 members before this ran, and the
 /// walk measured 1289–1291 B and 6.

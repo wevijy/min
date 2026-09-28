@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-164 slice D: what the channel card stamp costs on the device that
+//! What the channel card stamp costs on the device that
 //! pays it.
 //!
 //! The time of one stamp is geometric, so a single run per cost (the desktop

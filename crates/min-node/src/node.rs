@@ -1151,7 +1151,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 // Commit is over its carrier never gets here — the registry
                 // refuses it before the commit merges (`InviteTooLarge`,
                 // below). The branch that sent a Commit alone for an
-                // over-cap Welcome is gone with it: past TASK-142 the Commit
+                // over-cap Welcome is gone with it: since the ceiling was raised the Commit
                 // binds first, and sent after the merge it left the owner
                 // alone on the new epoch.
                 // GROUP-FS F6 S2: адресаты залпа — existing-члены (snapshot ДО
@@ -1367,7 +1367,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
         // HUNT-C2: actor = LXMF-отправитель commit'а. `owner_dest_hash` пишется
         // из `source_hash` welcome'а ⇒ owner-commit'ы напрямую пройдут owner-pin.
         //
-        // TASK-121: the gate also binds the MLS committer to the sender's
+        // The gate also binds the MLS committer to the sender's
         // announce-verified key. `verified` (SEC-5) needs this very path
         // entry, so a commit that got here has one; without it nothing binds
         // the committer, and the commit is dropped.
@@ -1448,7 +1448,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 // закрывает app-msg-before-commit ordering на mesh-релее.
                 let buffered = group_registry.flush_buffered_for_group(&out.group_id);
                 if !buffered.is_empty() {
-                    // TASK-3: the senders these messages prove alive.
+                    // The senders these messages prove alive.
                     let mut senders: Vec<Vec<u8>> = Vec::new();
                     if let Some(session) = group_registry.session_mut(&out.group_id) {
                         let mut redelivered = 0;
@@ -2050,7 +2050,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
     false
 }
 
-/// TASK-3: a group message from `sender_cred` decrypted. The first one
+/// A group message from `sender_cred` decrypted. The first one
 /// from a member other than the inviter confirms a group we joined; the
 /// UI hears it once through `GroupLivenessConfirmed`.
 fn note_group_sender(
@@ -5213,7 +5213,7 @@ async fn initiate_bundle_pull<T: Transport>(
 /// Whether part B of `peer` is pulled once its part A is proved: the peer
 /// serves one, and we mean to write to it (a fresh intent) or the A/B lever
 /// `pq_bundle_eager_prekey` is on. One rule for both places part A is proved,
-/// a bundle pull and M3 of a Link upgrade (TASK-149).
+/// a bundle pull and M3 of a Link upgrade.
 fn prekey_wanted_after_part_a(
     peer: &[u8; ADDRESS_LEN],
     proved: &PublicIdentity,

@@ -1215,7 +1215,7 @@ async fn on_m3<T: Transport>(
                 "LINK-PQ-UPGRADE: Link upgraded (R)"
             );
             emit(events_tx, NodeEvent::LinkPqUpgraded { link_id, peer });
-            // TASK-149: a peer known only by its card's core is kept too. Its
+            // A peer known only by its card's core is kept too. Its
             // A4 check would otherwise pull the part A that M3 just proved.
             // A stranger with no card gets no row: that is §6.4 item 6's
             // PeerTable case alone.
@@ -1345,7 +1345,7 @@ fn switch(
     true
 }
 
-/// TASK-153: R issues a lane ticket only to an initiator it has a relation
+/// R issues a lane ticket only to an initiator it has a relation
 /// with — a propagation peer from the operator's list, the client's own
 /// propagation node, or an address the node itself wrote to. An upgrade
 /// alone costs one anonymous M1, so tickets for it would let N identities

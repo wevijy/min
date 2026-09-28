@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-125 `GROUP-DEFERRED-QUEUE-EVICTED-BY-REFUSED-COMMITS`: a refused
+//! `GROUP-DEFERRED-QUEUE-EVICTED-BY-REFUSED-COMMITS`: a refused
 //! commit must not cost an honest one its place in the deferred queue.
 //!
 //! The queue (`ROLE-CHANGE-FANOUT-NO-RESYNC`) holds a commit that does not
-//! apply yet but may still be honest. Since TASK-139 (C3) a promotion is
+//! apply yet but may still be honest. Since roles became group state a promotion is
 //! itself a commit, so the only reason to wait is a missing earlier link: the
 //! promotion Carol lost is link 0 of the chain. A deferred link is irreplaceable:
 //! `process_message` has already eaten the epoch secret, so the bytes in the
@@ -22,7 +22,7 @@
 //!   Expected on the base tree: Carol stays at 4 (the chain is gone).
 //!   Expected after the treatment: Carol 4 → 7, the chain survives.
 //! * **classification** — a refusal that read no role record (LXMF sender ≠
-//!   MLS committer, TASK-121; an external commit, TASK-122) takes no queue
+//!   MLS committer; an external commit) takes no queue
 //!   slot. Expected on the base tree: 1 entry each. After: 0 each.
 //!
 //! The attacker is a **removed** participant: Mallory was in the group, never
@@ -410,7 +410,7 @@ fn a_refusal_that_read_no_role_record_takes_no_queue_slot() {
     owner_adds(&mut alice, &mut bob, &mut []);
     owner_adds(&mut alice, &mut carol, &mut [&mut bob]);
 
-    // TASK-121: the LXMF sender is not the MLS committer. The gate reads no
+    // The LXMF sender is not the MLS committer. The gate reads no
     // role to refuse it, and the deferred entry keeps its sender, so the
     // verdict is the same however long it waits.
     let kp = dave
@@ -433,7 +433,7 @@ fn a_refusal_that_read_no_role_record_takes_no_queue_slot() {
         "a sender/committer mismatch took a queue slot",
     );
 
-    // TASK-122: an external commit. Its signer is no member, so again no role
+    // An external commit. Its signer is no member, so again no role
     // record is read.
     let group_info = bob
         .reg

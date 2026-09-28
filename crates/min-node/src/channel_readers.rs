@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Reader count without names (`CHANNEL-S8`, TASK-163; design
+//! Reader count without names (`CHANNEL-S8`; design
 //! `CHANNEL-DISCOVERY`).
 //!
 //! A reader sends a **week token** with every pull:

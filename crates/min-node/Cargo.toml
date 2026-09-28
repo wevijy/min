@@ -51,7 +51,7 @@ min-resource = { path = "../min-resource" }
 # WELCOME-RELAY-BUILDERS-ORPHANED: `build_mls_welcome_relay` is test-only in
 # min-lxmf (feature-gated) — its 13 call sites here need `test-utils`.
 min-lxmf = { path = "../min-lxmf", features = ["test-utils"] }
-# TASK-122: the modified-client instruments behind min-ratchet's `test-utils`.
+# The modified-client instruments behind min-ratchet's `test-utils`.
 min-ratchet = { path = "../min-ratchet", features = ["test-utils"] }
 min-path = { path = "../min-path" }
 serde_json = "1"

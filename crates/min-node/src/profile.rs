@@ -16,7 +16,7 @@
 //! пир не объявил пре-ключ (`None`). Неверная длина ⇒ пре-ключ игнорируется
 //! (fail-safe), профиль остаётся валиден.
 //!
-//! TASK-99 §3.8.6: a wrapped node appends a fourth field, its
+//! A wrapped node appends a fourth field, its
 //! [`EndpointHint`]; user announces never carry it, so their bytes are unchanged.
 //!
 //! `encode`/`decode` симметричны и покрыты round-trip + golden-vector тестами
@@ -74,11 +74,11 @@ pub struct Profile {
     /// он объявил его в announce (v2). `None` — legacy/v1 announce либо неверная
     /// длина. Потребитель (P3-C offline-seal) шифрует по нему офлайн-конверт.
     pub mlkem_prekey: Option<Vec<u8>>,
-    /// TASK-99 §3.8.6: where a wrapped node listens now, if it said so.
+    /// Where a wrapped node listens now, if it said so.
     pub endpoint: Option<EndpointHint>,
 }
 
-/// TASK-99 §3.8.6: "the node with this `w` key listens at `addr`". It rides in
+/// An endpoint hint: "the node with this `w` key listens at `addr`". It rides in
 /// the signed announce, so a node whose home IP rotates stays reachable for
 /// everyone who saved its link. Trust comes from the key, not the announce:
 /// the client adopts `addr` only after the wrapper handshake there succeeds,
@@ -608,7 +608,7 @@ mod tests {
         }
     }
 
-    /// TASK-99 §3.8.6: a node's signed announce names where it listens now.
+    /// A node's signed announce names where it listens now.
     #[test]
     fn endpoint_hint_round_trips_for_both_families() {
         for addr in ["203.0.113.7:4242", "[2001:db8::1]:65535"] {

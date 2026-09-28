@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-NEWCOMER-STUCK-IN-REVOKED-INVITE` (TASK-3): a newcomer cannot tell
+//! `GROUP-NEWCOMER-STUCK-IN-REVOKED-INVITE`: a newcomer cannot tell
 //! a group from a fork only his inviter shares, so until a member other than
 //! the inviter confirms the epoch he joined at, the chat shows a banner.
 //! The first confirmation — a group message or a commit from another leaf —

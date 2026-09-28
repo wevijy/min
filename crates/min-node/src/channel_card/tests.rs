@@ -352,7 +352,7 @@ fn more_than_the_ceiling_of_publishers_is_refused() {
     assert_eq!(verify_card(&full).unwrap().publishers.len(), MAX_PUBLISHERS);
 }
 
-/// CHANNEL-S6 (TASK-161): what a full publisher list costs on the air, the
+/// CHANNEL-S6: what a full publisher list costs on the air, the
 /// input to D4 (the ceiling of 16 drops to 8–9 if this price is too high).
 #[test]
 fn a_card_with_the_full_publisher_list_has_a_known_size() {

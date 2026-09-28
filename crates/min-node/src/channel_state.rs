@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Snapshot of a hosted channel's state for the node's store (TASK-164,
-//! slice A): the last seq of each publisher and, for a private channel, its
+//! Snapshot of a hosted channel's state for the node's store:
+//! the last seq of each publisher and, for a private channel, its
 //! membership. The key, card and posts are stored beside it.
 //!
 //! ```text

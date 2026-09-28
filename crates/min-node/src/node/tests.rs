@@ -5649,7 +5649,7 @@ mod roster_invite_send_gates {
     }
 }
 
-/// TASK-139: the owner's `ChangeGroupRole` puts a commit on the wire, and a
+/// The owner's `ChangeGroupRole` puts a commit on the wire, and a
 /// member's node applies it through the production receive path.
 ///
 /// The owner's side runs the production command arm (`handle_command`) over

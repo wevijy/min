@@ -125,7 +125,7 @@ pub enum LinkTargetKind {
     #[default]
     Delivery,
     Propagation,
-    /// `CHANNEL-S1` (TASK-156): a Link to a hosted `min.channel` address, or
+    /// `CHANNEL-S1`: a Link to a hosted `min.channel` address, or
     /// one we opened to fetch its card. Carries the address, since the
     /// channel key, not the node identity, answers for it.
     Channel {
