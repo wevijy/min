@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Root build script — версии плагинов пинятся здесь, применяются в модулях.
 // Отклонения от blueprint-таблицы (задокументированы внутри, как и NDK r29):
-//   AGP 8.7.2 (не 8.5.0)  — официальная поддержка compileSdk 35 без suppress-флага.
+//   AGP 8.13.2            — latest 8.x; 8.7.2 pulled a CVE-laden test platform (netty 4.1.93).
 //   Kotlin 2.0.21         — требуется для org.jetbrains.kotlin.plugin.compose.
 plugins {
-    id("com.android.application") version "8.7.2" apply false
-    id("com.android.library") version "8.7.2" apply false
+    id("com.android.application") version "8.13.2" apply false
+    id("com.android.library") version "8.13.2" apply false
     id("org.jetbrains.kotlin.android") version "2.0.21" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
 }
