@@ -71,9 +71,28 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   Ed25519 can read and inject that Link's traffic. Two kinds of content do not depend on the Link layer at all:
   one-to-one message bodies,
   which travel inside PQXDH → MLS, and version-3 store-and-forward envelopes,
-  which are sealed to the recipient with a hybrid KEM. This bullet makes no
-  claim about any other traffic. Bundle pulls stay classical by design
-  decision, not as unfinished work.
+  which are sealed to the recipient with a hybrid KEM. Bundle pulls stay
+  classical by design decision, not as unfinished work.
+- **Some traffic still rests on classical key agreement alone.** It is
+  sealed with XChaCha20-Poly1305 like everything else on the wire, but its key
+  comes from X25519 with no ML-KEM half, so a recording made today opens once
+  X25519 falls ("harvest now, decrypt later"). This is the complete list:
+  - **group conversations.** MLS groups run the X25519 ciphersuite and, unlike
+    one-to-one sessions, mix in no post-quantum pre-shared key. Every group
+    message, commit, Welcome and fragment of group metadata then travels in
+    the one-shot identity envelope (`docs/spec/identity.md` §8.2), which is
+    X25519 alone;
+  - **broadcast channel posts**, relayed ones and those with attachments
+    included, in the same envelope;
+  - **edits and deletions** of a message (an edit carries the new text), and
+    **leaving a group**, in the same envelope;
+  - **the outer layer of a delivery from a storage node** to the recipient;
+    the version-3 envelope inside it is hybrid;
+  - **the local send queue** (`spool`), sealed to the node's own X25519 key;
+  - **Links that are not upgraded**, bundle pulls among them (above).
+
+  Closing this list before release is tracked as `PQ-GROUPS-CHANNELS`; each
+  item leaves the list in the change that closes it.
 - **The message database is encrypted only when a device key exists.** On
   Android the whole `messages.db` is encrypted with SQLCipher under a key
   derived from the device key that the Android Keystore protects. A store

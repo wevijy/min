@@ -109,7 +109,7 @@ rate-limited by `IFAC_VERIFY_BUDGET_CAPACITY` (1000) per
 `IFAC_VERIFY_BUDGET_WINDOW` (60 s).
 
 **Wrappers `n1` and `t1`** hide that a TCP connection to a node is Min at all.
-The payload is already sealed by the PQ hybrid. What they remove is the
+The payload is already encrypted. What they remove is the
 recognisable shape of the stream: the HDLC flag byte and packet sizes that
 repeat Reticulum's.
 
@@ -675,7 +675,9 @@ Measure on the side where the mechanism lives.
   ciphersuite with no PQXDH pre-shared key. KeyPackage requests, Welcomes
   and group messages travel in the X25519-only identity envelope. The ML-DSA
   key still gates who is recognised as a member. A PQ-protected Welcome over
-  a Link is not implemented.
+  a Link is not implemented. Channel posts, edits, deletions and leaving a
+  group use the same envelope; the complete list of classical traffic is in
+  [`SECURITY.md`](../SECURITY.md).
 - **LXMF is signed with Ed25519 only.** ML-DSA signatures cover PQ bundle
   part B, channel cards, posts and invites, and the LINK-PQ-UPGRADE
   transcript, but not individual LXMF messages.

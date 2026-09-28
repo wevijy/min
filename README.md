@@ -65,8 +65,11 @@ Link starts with the classical Reticulum handshake, and the Links that carry
 chat sessions, uploads to and mail fetches from a storage node, its deliveries,
 and sync between storage nodes are upgraded in place to the hybrid before they
 carry anything; if the upgrade fails, nothing goes over the classical Link.
-Other Links, bundle pulls among them, stay classical by design — the exact
-list is in `SECURITY.md`. Forward secrecy for 1:1 and group chats comes
+Other Links, bundle pulls among them, stay classical by design. **Not
+everything is on the hybrid yet:** group conversations, channel posts, edits
+and deletions still rest on X25519 alone, so traffic recorded today opens
+once X25519 falls. `SECURITY.md` holds the complete list; closing it is
+planned before the first release. Forward secrecy for 1:1 and group chats comes
 from MLS via `openmls`. The classic RNS 1.2.5 suite (AES-256-CBC +
 HMAC-SHA256) is refused on the wire, so Min does not interoperate with
 existing Reticulum networks at the crypto layer. Details and the deliberate

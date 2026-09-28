@@ -234,10 +234,13 @@ These do not move without an explicit decision, recorded with a date.
 - **Wire changes are not done without golden vectors.**
 - **The post-quantum hybrid is the cryptographic baseline**, not an option and
   not a roadmap item: X25519 ∧ ML-KEM-1024 for key agreement, Ed25519 ∧
-  ML-DSA-65 for signatures, under an XChaCha20-Poly1305 AEAD suite. Message
-  contents and offline envelopes are on the hybrid, and so are the Links that
-  carry chats, storage-node traffic and node-to-node sync: they are upgraded
-  after the handshake and fail closed (`docs/spec/link-pq-upgrade.md`). An earlier
+  ML-DSA-65 for signatures, under an XChaCha20-Poly1305 AEAD suite.
+  One-to-one message bodies and offline envelopes are on the hybrid, and so
+  are the Links that carry chats, storage-node traffic and node-to-node sync:
+  they are upgraded after the handshake and fail closed
+  (`docs/spec/link-pq-upgrade.md`). Group conversations, channel posts, edits
+  and deletions still rest on X25519 alone — the complete list is in
+  `SECURITY.md`, and bringing it onto the hybrid is release work. An earlier
   red line forbade PQ primitives on the wire; it was flipped by an explicit
   decision on 2026-06-22, trading RNS interoperability for resistance —
   recorded rather than drifted into. Proposals to drop back to a
