@@ -4,8 +4,9 @@
 
 ## Before you write code
 
-Min is pre-release and moves fast. The **single source of truth for what is
-open** is GitHub Issues — not `ROADMAP.md`, and not the git log. If you plan
+Min is pre-release and moves fast. Once the repository is published, the
+**single source of truth for what is open** is GitHub Issues — not
+`ROADMAP.md`, and not the git log. If you plan
 to work on something, check there first and say so, so two people do not fix
 the same thing.
 
@@ -18,7 +19,7 @@ as superseded — read the banner first; it names what replaced the claim.
 Every change must pass, at the final commit:
 
 ```bash
-scripts/gate.sh rust     # fmt --check, then clippy -D warnings, then test --workspace
+scripts/gate.sh rust     # fmt, mod check, SPDX, task files, secret scan, clippy -D warnings, test --workspace
 ```
 
 That one script is what a hook runs and what CI will run once CI exists —
@@ -32,11 +33,14 @@ Install the hooks once:
 scripts/install-hooks.sh   # sets core.hooksPath to the versioned .githooks/
 ```
 
-`pre-commit` runs `scripts/gate.sh fast`: formatting, plus a check that every
-`mod X;` has its file **in the git index**. Neither compiles anything —
-measured at about 1.8 seconds together. That
-second check exists because this project commits with explicit paths (the git
-index is shared across worktrees), and `git commit -- <path>` will happily
+The secret scan needs `gitleaks` installed; without it the gate fails.
+
+`pre-commit` runs `scripts/gate.sh fast`: formatting of staged files, a check
+that every `mod X;` has its file **in the git index**, SPDX headers, task
+files, and a gitleaks scan of the staged diff. None of it compiles anything —
+about 2.6 seconds. The
+module check exists because this project commits with explicit paths (the git
+index is shared by everyone working in the same tree), and `git commit -- <path>` will happily
 leave a newly created file untracked — a module declaration then builds fine
 on your disk and breaks every fresh clone. It has happened. `pre-push` runs the full Rust gate; while the project has no remote that hook
 is dormant, so run `scripts/gate.sh rust` yourself before calling work done.
@@ -53,7 +57,7 @@ signature, grep the call sites in `crates/*/tests/` too.
 Android changes additionally need:
 
 ```bash
-cd android && ./gradlew assembleDebug testDebugUnitTest lintDebug
+scripts/gate.sh android   # assembleDebug, unit tests, lintDebug, Compose register ceiling
 ```
 
 `lintDebug` must report **zero errors**. Do not add a lint baseline to make it
@@ -77,8 +81,9 @@ adjacent code, do not rename things you happen to dislike, and do not fix
 unrelated dead code — mention it instead, or open a separate change.
 
 **Wire changes need golden vectors.** Anything that alters bytes on the wire is
-not done until it is cross-checked: against python-rns for the classic suite,
-against Min-internal vectors for the AEAD suite. Byte constants go in as
+not done until it is cross-checked: against python-rns for Reticulum and LXMF
+framing (the classic crypto suite is rejected on the wire), and against
+Min-internal vectors for the `0x02` AEAD suite. Byte constants go in as
 integer literals (`&[0x00, 0x01]`), never as strings — a trailing space in a
 domain separator is invisible in review and fatal at runtime.
 

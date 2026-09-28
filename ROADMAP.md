@@ -3,7 +3,8 @@
 Русская версия: [ROADMAP.ru.md](ROADMAP.ru.md)
 
 > **This file says where the project is going and why.** It is *not* a task
-> tracker: the single source of truth for what is open is GitHub Issues.
+> tracker. Open work is tracked internally until publication; from then on,
+> GitHub Issues are the single source of truth for what is open.
 > Closed work from before publication is summarised in `CHANGELOG.md`; from
 > the first public commit on, it lives in the git log.
 
@@ -15,7 +16,7 @@ experience on top of a mesh that needs no carrier, no server, and no account.
 Encryption always on; metadata minimised, and where it cannot be minimised,
 documented honestly.
 
-## Where we are — 2026-08-24
+## Where we are — 2026-09-28
 
 The foundation is built and tested end to end: the Reticulum protocol
 (identity, packet, transport, Link, AutoInterface, IFAC, propagation nodes,
@@ -28,7 +29,7 @@ The v1 release cut was worked through as a closed loop of 18 units in
 August 2026, and the last of them shipped avatars over the wire. **What
 remains before v1 is not more features, and it is no longer a defect list.**
 Every blocking line is closed or accepted; what is left is the human
-acceptance run on real hardware, plus the final UI pass held back on purpose.
+acceptance run on real hardware.
 
 Internally, every open line carries a milestone label (`→v0.1` / `→v0.2` /
 `→v0.3` / `→v1.0` / `→post-v1`), so the split below is checked against the
@@ -86,8 +87,8 @@ in the loop.*
    rather than inherited from a number that no longer holds.
 4. **Bench acceptance** — the scenario list from the v1 cut, run by a human on
    two devices plus a node.
-5. **`UI-TELEGRAM-POLISH-V1`** — a deliberate final pass over the screens,
-   held until the end on purpose.
+5. ~~**`UI-TELEGRAM-POLISH-V1`**~~ — **done**: the final pass over the
+   screens moved the app onto the project's visual system.
 
 ### v0.2 — Basic quality
 
@@ -95,8 +96,8 @@ in the loop.*
 other people. This is the milestone that gates publication.*
 
 - **A local pre-push gate** — written and in place: `.githooks/pre-push` runs
-  `scripts/gate.sh rust` (`fmt`, module check, secret scan, `clippy -D
-  warnings`, `test --workspace`). It has never fired: `git remote -v` is
+  `scripts/gate.sh rust` (`fmt`, module check, SPDX headers, task files,
+  secret scan, `clippy -D warnings`, `test --workspace`). It has never fired: `git remote -v` is
   empty, so the hook waits on exactly the remote CI waits on. What is left of
   this item is `.github/workflows/**` (`PROD-CI-GATE`), not the local gate.
 - **Supply-chain checks locally** — partly done. `deny.toml` is in place and
@@ -111,9 +112,10 @@ other people. This is the milestone that gates publication.*
     not arrive, the only remedy is repeating the whole request.
   - **`PKT-F13`** — `min-channel` is byte-exact against the reference and
     wired to nothing.
-  - **`PROP-PEER-SYNC-ABSENT`** — propagation nodes neither peer nor sync, so
-    a message uploaded to node A cannot be fetched by a recipient who talks to
-    node B. Blocked on a metadata-privacy decision, not on code.
+
+  `PROP-PEER-SYNC-ABSENT` is closed: propagation nodes now peer and push their
+  queue to configured peers over a post-quantum-upgraded Link
+  (`docs/spec/prop-peer-sync.md`).
 
   `PKT-F3`, `PKT-F17` and `PKT-F1b` were listed here until 2026-08-24 and are
   closed — the adaptive-window constants came alive with `PKT-F3`.
@@ -121,12 +123,12 @@ other people. This is the milestone that gates publication.*
   group text past the single-packet ceiling now leaves segmented (or, once a
   Link is already up, over a Resource transfer), the same fix that landed for
   oversized group metadata.
-- **AutoInterface interop** — `IFACE-AUTO-SINGLE-INTERFACE-ONLY` (only one
-  interface is ever carried) and
-  `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` (the gates that drop such a frame drop
+- **AutoInterface interop** — `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` (the gates that drop such a frame drop
   it without a counter, so "the frame died at gate X" is indistinguishable from
   "there was no frame"; four gates gained counters in `bfecc85`, four silent
   drops remain).
+  `IFACE-AUTO-SINGLE-INTERFACE-ONLY` is closed: AutoInterface now serves every
+  adopted interface from shared receive sockets.
   `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` closed in `d2ff9ff`. It was measured
   first: a node without a segment did not merely parse a segmented neighbour's
   frame, it **relayed it onward** — about 7% of such frames parsed, and with
@@ -143,17 +145,13 @@ other people. This is the milestone that gates publication.*
   `IFAC-SEGMENT-CHOSEN-AT-RANDOM` closed in `707c5fc`: a config naming two
   IFAC segments is now refused by name rather than settled by a coin flip
   (20 runs of one binary split 8/12 before the fix, 20/20 byte-identical
-  refusal after). The refusal fires on the CLI and **not** on Android, where
-  `min-ffi` swallows every config error into defaults — measured, and carried
-  as `FFI-CONFIG-ERRORS-SWALLOWED`. Its precondition is now met: config errors
-  are typed (`c3e2be5` — `ConfigError::{Read, Malformed, Unsupported}`, and
-  `load_or_default` returns a `Result`), and the discriminator is printed as a
-  `kind` field by the production `warn!`, not only by tests. The fork itself —
-  refuse to start on `Unsupported`, keep warn-and-default, or surface the error
-  to the UI — is not decided here and stays open.
+  refusal after). The refusal fires on the CLI. On Android the node still
+  falls back to defaults, but the fallback is no longer silent: config errors
+  are typed (`ConfigError::{Read, Malformed, Unsupported}`), and `min-ffi`
+  reports the fallback to the UI (`ConfigFallback`), which shows it as a
+  banner.
   `IFACE-AUTO-REVERSE-PORT` closed in `81c606d`;
-  `IFACE-AUTO-IFAC-NOT-PER-IFACE` split into three lines, and its live half is
-  `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
+  `IFACE-AUTO-IFAC-NOT-PER-IFACE` split into three lines, all now closed.
 - **Instrument debt** — several gates are load-sensitive. The group-shaped
   hole in the simulator is closed (`SIM-GROUP-SCENE`, `d4bdfa5`, 2026-08-23);
   it is kept here only for its lesson — the work was named in this document
@@ -163,20 +161,21 @@ other people. This is the milestone that gates publication.*
   2026-08-24: a timeout that a helper read as a drop, which turned three of
   five assertions in one file into no assertion at all (`a0705a3`), and a drop
   scene that was assumed rather than checked (`776d54e`).
-- **What the mesh can actually carry** — a photo leaves the phone exactly as
-  the camera wrote it, and a voice note is recorded at a bitrate chosen for
-  storage rather than for radio. On a network whose packet carries a few
-  hundred bytes, that is not slow delivery: it is a promise the interface
-  cannot keep. Pictures and speech get encoded for the link they are about to
-  cross, and the size of a message stops being a hint about what is in it.
+- **What the mesh can actually carry** — on a network whose packet carries a
+  few hundred bytes, sending media as the camera or microphone wrote it is not
+  slow delivery: it is a promise the interface cannot keep. A photo is now
+  downscaled to 1024 px and re-encoded (WebP or JPEG, whichever is smaller)
+  before it leaves the phone, unless the user chooses to send the original. A
+  voice note is recorded as Opus at 16 kbps; that is not yet verified on a
+  device (`MEDIA-VOICE-OPUS`).
 
 ### v0.3 — Meeting people without a computer in the middle
 
 *Goal: two strangers can start talking with nothing but their phones.*
 
-- **`ONBOARD-1`** — decide what a contact card carries. Today the QR holds only
-  an address and a name, so "show the QR, walk away, write later" does not
-  work.
+- ~~**`ONBOARD-1`**~~ — **done**: an intro card (`min://intro`, by NFC or a
+  shared link) carries the prekey bundle, so "show, walk away, write later"
+  works. The plain contact QR still carries only an address and a name.
 - **`ONBOARD-1-NFC`** — exchange by tapping phones. Code-complete since
   2026-08-05, waiting on two devices with NFC hardware to verify.
 - ~~**`ONBOARD-2`**~~ — **withdrawn as a task** by decision. Meeting
@@ -185,11 +184,13 @@ other people. This is the milestone that gates publication.*
   a node, the other is not, and a stranger can still write" is out of scope.
   No mainstream messenger does it either, and Min's "offline" is narrower
   still, because BLE already covers the nearby case.
-- **`ONBOARD-3`** — open channels: joining by link does not send a join request
-  to the owner, so a joiner sees the channel and receives none of its posts.
-- **`NET-RENDEZVOUS`** — there is no mechanism to reach across an L2 boundary;
-  long-distance means typing a `host:port` by hand.
-- **`PREKEY-ROTATION`** — unblocked, design written.
+- ~~**`ONBOARD-3`**~~ — **done**: joining by link sends a signed join request,
+  and the owner adds the joiner.
+- **`NET-RENDEZVOUS`** — there is still no discovery across an L2 boundary;
+  long-distance means adding a node by hand, as a `host:port` or a shared
+  `min://node` link whose node id is verified.
+- ~~**`PREKEY-ROTATION`**~~ — **done**: signed prekeys rotate on a periodic
+  tick (`docs/spec/prekey-rotation.md`).
 
 ### v1.0 — Audited, proven, and released
 
@@ -204,7 +205,7 @@ other people. This is the milestone that gates publication.*
   on-device between two phones.
 - **Publication** — a git remote (`OPS-1`, also the answer to the current
   bus-factor risk of a repository that exists on one machine), CI running the
-  same gate contributors run, SPDX headers, and a first tagged release.
+  same gate contributors run, and a first tagged release.
 
 ### After 1.0
 
@@ -233,9 +234,10 @@ These do not move without an explicit decision, recorded with a date.
 - **Wire changes are not done without golden vectors.**
 - **The post-quantum hybrid is the cryptographic baseline**, not an option and
   not a roadmap item: X25519 ∧ ML-KEM-1024 for key agreement, Ed25519 ∧
-  ML-DSA-65 for signatures, under an XChaCha20-Poly1305 AEAD suite. Coverage
-  is not complete yet: message contents and offline envelopes are on the
-  hybrid, the links underneath are not (`PKT-F4`, v0.2). An earlier
+  ML-DSA-65 for signatures, under an XChaCha20-Poly1305 AEAD suite. Message
+  contents and offline envelopes are on the hybrid, and so are the Links that
+  carry chats, storage-node traffic and node-to-node sync: they are upgraded
+  after the handshake and fail closed (`docs/spec/link-pq-upgrade.md`). An earlier
   red line forbade PQ primitives on the wire; it was flipped by an explicit
   decision on 2026-06-22, trading RNS interoperability for resistance —
   recorded rather than drifted into. Proposals to drop back to a
