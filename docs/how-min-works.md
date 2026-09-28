@@ -701,13 +701,15 @@ decision.
   compares the IFAC tag with `subtle::ConstantTimeEq`; the reference uses a
   plain `==`. Accept and reject decisions and the bytes are identical; only
   the timing side channel on the MAC check is gone.
-- **Header bit 7 read as part of `header_type` (latent).**
-  `min_packet::header::PacketFlags::unpack` reads bits 7–6 as a two-bit
-  `header_type`, while in Reticulum bit 7 is the IFAC flag and `header_type`
-  is bit 6 alone. It is harmless today: `pack()` never sets bit 7, and IFAC
-  is always stripped by `unwrap_inbound` (which masks the byte with `0x7F`)
-  before parsing. It would matter only if IFAC bytes reached the parser
-  unwrapped; the fix then is an explicit `0x80` IFAC bit.
+- **Header bit 7 is reserved for IFAC.** As in Reticulum, bit 7 of the
+  flags byte is the IFAC flag (`min_transport::ifac::IFAC_WRAPPED_BIT`), and
+  `PacketFlags::pack` never sets it. A node with an IFAC segment strips it in
+  `unwrap_inbound`; any frame that still carries it when it reaches
+  `min_transport::tcp_client::try_parse_packet` belongs to a foreign segment
+  and is dropped before parsing, on TCP, AutoInterface and BLE alike. Because
+  of that gate, `PacketFlags::unpack` reading bits 7–6 as a two-bit
+  `header_type` never sees bit 7 set. The pre-Link handshake fragment marker
+  (`PREAUTH_FRAG_MARKER` = `0x0A`) carries no bit 7 either.
 - **An exhausted retry fails the message, not the Link.** In `min-channel`
   the default `RetryExhaustedAction` is `FailMessageKeepLink`: the channel
   emits `DeliveryFailed(id)` and drops only that envelope, and the Link and

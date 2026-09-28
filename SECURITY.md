@@ -74,8 +74,11 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   which are sealed to the recipient with a hybrid KEM. This bullet makes no
   claim about any other traffic. Bundle pulls stay classical by design
   decision, not as unfinished work.
-- **Metadata at rest is plaintext** in parts of the local database; this is an
-  accepted trade-off recorded in the threat model.
+- **The message database is encrypted only when a device key exists.** On
+  Android the whole `messages.db` is encrypted with SQLCipher under a key
+  derived from the device key that the Android Keystore protects. A store
+  opened without that key — the CLI without a sealed identity, and tests —
+  is plain SQLite.
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
   zeroed.** Several FFI entry points take or return sensitive material as
   `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and

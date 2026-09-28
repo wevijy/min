@@ -23,7 +23,7 @@ attack surface, not an afterthought.
 | **Messaging** | 1:1 chats · MLS groups · broadcast channels · attachments, files, voice notes |
 | **Delivery** | Store-and-forward through propagation nodes when the recipient is offline · retry with backoff · per-message delivery state |
 | **Privacy** | Screenshot blocking · no-forward policy · read receipts off · typing indicators off · disappearing messages · per-chat blocking and mute |
-| **At rest** | Identity keys, message bodies, and the address book sealed with the Android Keystore |
+| **At rest** | Identity keys, message bodies, and the address book sealed under a device key held by the Android Keystore; the message database encrypted as a whole with SQLCipher |
 | **Recovery** | Encrypted profile backup with a passphrase **and** a BIP-39 mnemonic |
 
 Relaying other people's traffic is **opt-in and off by default** — your phone
@@ -57,15 +57,16 @@ android/                       Kotlin + Jetpack Compose app
 option: an XChaCha20-Poly1305 AEAD suite with hybrid key agreement
 (X25519 ∧ ML-KEM-1024) and hybrid signatures (Ed25519 ∧ ML-DSA-65). Hybrid
 means both halves must fall for the traffic to open, so adopting the new
-primitives costs nothing in classical strength. **Coverage is not complete
-yet.** Today the hybrid protects the contents of 1:1 messages (PQXDH feeding
-the MLS key schedule) and offline envelopes: recorded now, they do not become
-readable later because someone builds a quantum computer. The links
-underneath still run a classical handshake, so what they carry around the
-contents — who connects to whom, when, how much — is not yet post-quantum
-protected, and their live authentication is classical. Moving them onto the
-hybrid is in progress (`PKT-F4`; the current limits are listed in
-`SECURITY.md`). Forward secrecy for 1:1 and group chats comes
+primitives costs nothing in classical strength. One-to-one message bodies
+travel inside PQXDH feeding the MLS key schedule, and store-and-forward
+envelopes are sealed to the recipient with a hybrid KEM: recorded now, they do
+not become readable later because someone builds a quantum computer. Every
+Link starts with the classical Reticulum handshake, and the Links that carry
+chat sessions, uploads to and mail fetches from a storage node, its deliveries,
+and sync between storage nodes are upgraded in place to the hybrid before they
+carry anything; if the upgrade fails, nothing goes over the classical Link.
+Other Links, bundle pulls among them, stay classical by design — the exact
+list is in `SECURITY.md`. Forward secrecy for 1:1 and group chats comes
 from MLS via `openmls`. The classic RNS 1.2.5 suite (AES-256-CBC +
 HMAC-SHA256) is refused on the wire, so Min does not interoperate with
 existing Reticulum networks at the crypto layer. Details and the deliberate
@@ -94,9 +95,8 @@ Rust toolchain is pinned by `rust-toolchain.toml`; Android needs **JDK 17–21**
 ```bash
 # Rust workspace
 cargo build --workspace
-cargo test  --workspace                       # the milestone gate
-cargo clippy --all-targets -- -D warnings
-cargo fmt --all --check
+cargo test  --workspace
+scripts/gate.sh rust                          # the full gate: fmt, clippy, tests, tree checks
 
 # Android
 cd android && ./gradlew assembleDebug
