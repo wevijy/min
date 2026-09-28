@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Reader sketches of channels (TASK-164, from S8): the node writes a sketch
+//! Reader sketches of channels (`CHANNEL-S8`): the node writes a sketch
 //! through when a pull changes it and reads them all back when it starts.
 //! The encoding belongs to `min-node`; here a sketch is opaque bytes.
 

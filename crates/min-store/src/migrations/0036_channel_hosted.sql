@@ -1,4 +1,4 @@
--- TASK-164 (CHANNEL-APP-WIRING, slice A): what a node hosts or joined of the
+-- What a node hosts or joined of the
 -- new channels survives a restart.
 --
 -- `channel_hosted`: a channel this node hosts. `key` is the channel's private

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Channels a node hosts or joined (TASK-164, slice A): the node writes each
+//! Channels a node hosts or joined: the node writes each
 //! change through and reads them all back when it starts.
 //!
 //! The channel key and the content keys rest here, so these rows are sealed

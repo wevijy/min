@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Channel archive of a propagation node (`CHANNEL-S3`, TASK-158): posts kept
+//! Channel archive of a propagation node (`CHANNEL-S3`): posts kept
 //! after serving, under a byte quota per channel and a TTL, plus the newest
 //! card of every archived channel (the catalog).
 //!

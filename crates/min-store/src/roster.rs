@@ -2,8 +2,8 @@
 //! ROSTER R-S1 — owner-managed roster primitive (под MSGR-CHANNEL/GROUP collapse).
 //!
 //! Хранит roster'ы (owned + joined) и их членов. Policy одна — group: постит
-//! любой участник. Owner-only канал снят (TASK-165), каналы живут в
-//! `min.channel` (TASK-164).
+//! любой участник. Owner-only канал снят, каналы живут в
+//! `min.channel`.
 //!
 //! Identity = полный 64B `PublicIdentity::to_bytes()` (X25519 pub || Ed25519 pub).
 //! Обе половины load-bearing: Ed25519 для invite-sig / MSGR-VERIFY, X25519 для
@@ -39,7 +39,7 @@ pub struct RosterPostRow {
     pub pending_send_id: Option<String>,
 }
 
-/// Что может делать roster. Owner-only `channel` снят (TASK-165): его
+/// Что может делать roster. Owner-only `channel` снят: его
 /// строки удаляет миграция 0038, и `from_sql` его больше не читает.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterPolicy {

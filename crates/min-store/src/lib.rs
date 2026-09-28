@@ -1530,7 +1530,7 @@ mod tests {
 
     #[test]
     fn migrate_v37_to_v38_drops_channel_rosters_and_keeps_groups() {
-        // TASK-165: the old owner-only channel is gone as a roster policy;
+        // The old owner-only channel is gone as a roster policy;
         // a group roster and everything under it must survive.
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);

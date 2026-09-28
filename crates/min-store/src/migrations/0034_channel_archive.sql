@@ -1,4 +1,4 @@
--- CHANNEL-S3 (TASK-158, design CHANNEL-DISCOVERY): a propagation node
+-- CHANNEL-S3 (design CHANNEL-DISCOVERY): a propagation node
 -- keeps channel posts as an archive. Unlike the queue, a post is not deleted
 -- when served: readers pull it after a cursor for as long as the channel's
 -- byte quota and the archive TTL allow.

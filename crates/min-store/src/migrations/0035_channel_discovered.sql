@@ -1,4 +1,4 @@
--- CHANNEL-S4 (TASK-159, design CHANNEL-DISCOVERY): channels this node
+-- CHANNEL-S4 (design CHANNEL-DISCOVERY): channels this node
 -- found — heard in an announce, read from a propagation node's catalog, or
 -- introduced by a link. A found channel is not joined: the list only feeds
 -- the discovery screen.

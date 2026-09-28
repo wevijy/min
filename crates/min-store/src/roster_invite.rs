@@ -8,7 +8,7 @@
 //! Layout (BE, без выравнивания):
 //! ```text
 //!  0..4   magic "MRI1"
-//!  4..5   policy_byte (1=group; 0 was the owner-only channel, retired by TASK-165)
+//!  4..5   policy_byte (1=group; 0 was the owner-only channel, since retired)
 //!  5..13  created_at_ms i64
 //! 13..77  owner_identity 64B (X25519 pub || Ed25519 pub)
 //! 77..79  name_len u16
@@ -326,7 +326,7 @@ mod tests {
         assert!(matches!(err, InviteError::UnknownPolicy(0x99)));
     }
 
-    /// TASK-165: byte 0 was the owner-only channel; the policy is retired, so
+    /// Byte 0 was the owner-only channel; the policy is retired, so
     /// an old channel invite is refused rather than read as some other roster.
     #[test]
     fn retired_channel_policy_byte_rejected() {

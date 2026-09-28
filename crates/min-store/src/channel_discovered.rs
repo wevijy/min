@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Channels this node found (`CHANNEL-S4`, TASK-159): heard in an announce,
+//! Channels this node found (`CHANNEL-S4`): heard in an announce,
 //! read from a propagation node's catalog, or introduced by a link. The list
 //! feeds the discovery screen; whether a channel is a stranger is decided by
 //! the UI against its contacts, from `introduced` and `owner_lxmf`.
