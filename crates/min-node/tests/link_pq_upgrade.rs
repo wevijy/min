@@ -50,6 +50,20 @@ const WAIT: Duration = Duration::from_secs(20);
 const PAST_DEADLINE: Duration =
     Duration::from_secs(min_ratchet::link_upgrade::LINK_PQ_UPGRADE_DEADLINE.as_secs() + 15);
 
+/// The node's clock follows the scene's runtime. The deadline arms run on a
+/// paused current-thread runtime (`start_paused`), where a node on the real
+/// clock would still wait out `LINK_PQ_UPGRADE_DEADLINE` on the wall; on
+/// virtual time the deadline passes as soon as both nodes are idle. Every
+/// other scene here is multi-thread and keeps the real clock.
+fn scene_clock() -> min_node::Clock {
+    match tokio::runtime::Handle::current().runtime_flavor() {
+        tokio::runtime::RuntimeFlavor::CurrentThread => {
+            min_node::Clock::virtual_paused(min_store::now_ms() as u64)
+        }
+        _ => min_node::Clock::real(),
+    }
+}
+
 // ───────────────────────────────── the wire ─────────────────────────────────
 
 /// A node's transport: what it sends goes to `out`, what it receives comes
@@ -146,7 +160,7 @@ impl Node {
         let (commands, cmd_rx) = mpsc::channel::<NodeCommand>(64);
         let cancel = CancellationToken::new();
         let ctx = NodeContext {
-            clock: Default::default(),
+            clock: scene_clock(),
             identity_name: name.to_string(),
             me,
             my_lxmf_dest: lxmf,
@@ -248,7 +262,7 @@ impl Node {
         within: Duration,
         done: impl Fn(&MetricsSnapshot) -> bool,
     ) -> MetricsSnapshot {
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         loop {
             let m = self.snapshot();
             if done(&m) {
@@ -1097,7 +1111,7 @@ impl Tap {
 
     /// Wait until `done` holds over the log.
     async fn until(&self, what: &str, within: Duration, done: impl Fn(&[Seen]) -> bool) {
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         while !done(&self.log()) {
             assert!(
                 started.elapsed() < within,
@@ -1406,28 +1420,28 @@ async fn n1_scene(lost: Class, linkcloses: usize) {
 }
 
 /// N1 (a): every advertisement of M2 lost; I in `AwaitResp`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n1a_m2_lost_times_out() {
     n1_scene(Class::AdvM2, 1).await;
 }
 
 /// N1 (b) and N18: every advertisement of M3 lost; I in `AwaitDone` closes
 /// under both keys.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n1b_n18_m3_lost_times_out_and_closes_twice() {
     n1_scene(Class::AdvM3, 2).await;
 }
 
 /// N1 (c): every M4 lost. R is `Upgraded`, so only the `LINKCLOSE` under
 /// `base'` closes it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n1c_m4_lost_times_out_and_closes_upgraded_r() {
     n1_scene(Class::M4, 2).await;
 }
 
 /// N4: R accepts no version. It admits no `ANNOUNCE` and sends no `ACK`; I
 /// fails with `announce_unacked` and never advertises M1.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n4_responder_off_leaves_announce_unacked() {
     let mut p = Pair::start(
         |_| {},
@@ -1559,7 +1573,7 @@ async fn n23_corrupt_m4_then_resend_upgrades() {
 /// N23 control: every `ANNOUNCE` resend replaced by a byte copy of the
 /// first, whose corrupted delivery already recorded the nonce at R — a
 /// replay, dropped before opening. No `ACK`; I fails `announce_unacked`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n23_control_byte_copy_resend_is_a_replay() {
     let mut p = Pair::start(
         |_| {},
@@ -4312,7 +4326,7 @@ fn bound_delivery_key(node: &Node) -> lu::ResponderKey {
 /// in the ratchet context, no Resource advertisement (the oversized
 /// `BUNDLE_REQUEST` rides one). No session at either end. Proof of
 /// execution: the failure names the Link, so it came after LP.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn s3_a_peer_refusing_the_upgrade_gets_no_bundle() {
     let (a, b) = (ChatEnd::new("chat-a"), ChatEnd::new("chat-b"));
     let mut alice = a.start("alice", &b, true);
