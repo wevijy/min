@@ -105,7 +105,7 @@ case "$(stat -f -c %T "$probe" 2>/dev/null || echo unknown)" in
 esac
 
 # Every step reports its wall time, so a slow gate names its slow stage
-# instead of inviting a guess (TASK-179).
+# instead of inviting a guess.
 step() {
   local name="$1"; shift
   echo "── $name"
@@ -145,7 +145,7 @@ rust_fmt_staged() {
 }
 rust_clippy() { step "cargo clippy"        cargo clippy --manifest-path "$MANIFEST" --all-targets -- -D warnings; }
 # nextest runs every test in its own process, all binaries in parallel: the
-# same 3011 tests as `cargo test`, ~140 s instead of ~916 s (TASK-179). It
+# same 3011 tests as `cargo test`, ~140 s instead of ~916 s. It
 # does not run doctests, so they keep a step of their own — a doctest added
 # later would otherwise drop out silently. Retries stay at nextest's default
 # of zero: a retry would hide a flaky test, and a flaky test is a bug here.
