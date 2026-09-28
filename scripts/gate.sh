@@ -12,7 +12,7 @@
 #   scripts/gate.sh history  gitleaks over the whole history    (~30s)
 #   scripts/gate.sh fast     fmt + mods + spdx + tasks + secrets — compiles nothing, ~2.6s
 #   scripts/gate.sh clippy   lint, warnings are errors
-#   scripts/gate.sh test     cargo test --workspace
+#   scripts/gate.sh test     cargo nextest run --workspace + doctests
 #   scripts/gate.sh rust     all of the above, in that order   (default)
 #   scripts/gate.sh android  assembleDebug + unit tests + lintDebug
 #   scripts/gate.sh deny     cargo-deny: advisories/licenses/bans/sources
@@ -104,17 +104,21 @@ case "$(stat -f -c %T "$probe" 2>/dev/null || echo unknown)" in
     ;;
 esac
 
+# Every step reports its wall time, so a slow gate names its slow stage
+# instead of inviting a guess (TASK-179).
 step() {
   local name="$1"; shift
   echo "── $name"
   echo "   + $*"
+  local started=$SECONDS
   "$@"
   local rc=$?
+  local took=$((SECONDS - started))
   if [ $rc -ne 0 ]; then
-    echo "── FAIL: $name (exit $rc)" >&2
+    echo "── FAIL: $name (exit $rc, ${took}s)" >&2
     return $rc
   fi
-  echo "── ok: $name"
+  echo "── ok: $name (${took}s)"
   return 0
 }
 
@@ -140,7 +144,19 @@ rust_fmt_staged() {
   ( cd "$TREE" && step "cargo fmt --check (staged)" rustfmt --edition 2021 --check $files )
 }
 rust_clippy() { step "cargo clippy"        cargo clippy --manifest-path "$MANIFEST" --all-targets -- -D warnings; }
-rust_test()   { step "cargo test"          cargo test --manifest-path "$MANIFEST" --workspace; }
+# nextest runs every test in its own process, all binaries in parallel: the
+# same 3011 tests as `cargo test`, ~140 s instead of ~916 s (TASK-179). It
+# does not run doctests, so they keep a step of their own — a doctest added
+# later would otherwise drop out silently. Retries stay at nextest's default
+# of zero: a retry would hide a flaky test, and a flaky test is a bug here.
+rust_test() {
+  if ! command -v cargo-nextest >/dev/null 2>&1; then
+    echo "── FAIL: cargo nextest (cargo-nextest is not installed)" >&2
+    return 1
+  fi
+  step "cargo nextest" cargo nextest run --manifest-path "$MANIFEST" --workspace --no-fail-fast &&
+  step "cargo test --doc" cargo test --manifest-path "$MANIFEST" --workspace --doc
+}
 # Checks the git INDEX, not the disk: a declared module whose file was never
 # `git add`ed builds fine locally and breaks every fresh clone.
 rust_mods()   { step "check-mods"           python3 "$TREE/scripts/check-mods.py"; }

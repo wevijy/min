@@ -117,6 +117,13 @@ tls_codec = { version = "0.4", features = ["derive"] }
 # A-S2 (PQXDH): NIST FIPS-203 ML-KEM (Kyber). Pure-Rust RustCrypto.
 ml-kem = "0.3"
 
+# Line tables only in debug: backtraces keep file:line, gdb loses locals.
+# Debug info was ~85% of a test binary; this takes the median test binary
+# from 144 to 52 MB and linking from ~589 to ~160 process-seconds (TASK-179).
+# Full info for one run: CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = "line-tables-only"
+
 # E2E-DEBUG-CPU-CLIFF: криптография собирается с оптимизацией даже в debug.
 #
 # **Зачем.** В debug ML-DSA/MLS считаются на порядок дольше, и многоузловые e2e

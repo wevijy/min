@@ -49,8 +49,9 @@ Whether the remote exists is stated once, in `ROADMAP.md`, and re-checked with
 
 The stages are, explicitly:
 
-`cargo test --workspace` specifically — not `cargo check`, and not
-`cargo test -p <crate>`. A narrow run has repeatedly missed breakage in
+The whole workspace specifically — `cargo nextest run --workspace` plus
+doctests, which the gate runs (install `cargo-nextest`) — not `cargo check`,
+and not `cargo test -p <crate>`. A narrow run has repeatedly missed breakage in
 crates that merely consume a changed signature. If you touch a `pub`
 signature, grep the call sites in `crates/*/tests/` too.
 
