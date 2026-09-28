@@ -101,7 +101,7 @@ dirs = "5.0"
 # Persistence
 # META-1: SQLCipher encrypts messages.db as a whole. Host builds link the
 # system libcrypto; Android vendors OpenSSL (see crates/min-store/Cargo.toml).
-rusqlite = { version = "0.31", features = ["bundled-sqlcipher"] }
+rusqlite = { version = "0.40", features = ["bundled-sqlcipher"] }
 
 # FFI (UniFFI) — пин на конкретный stable, ломает API между минорами
 uniffi = { version = "=0.31.1" }

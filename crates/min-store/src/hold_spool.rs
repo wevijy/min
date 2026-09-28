@@ -154,9 +154,11 @@ impl Store {
 
     /// Сколько исходящих придержано всего. Наблюдаемость и тесты.
     pub fn blocked_send_count(&self) -> Result<u64> {
-        Ok(self
-            .conn
-            .query_row("SELECT COUNT(*) FROM blocked_sends_spool", [], |r| r.get(0))?)
+        // COUNT(*) is never negative; rusqlite 0.40 reads no u64 directly.
+        let count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM blocked_sends_spool", [], |r| r.get(0))?;
+        Ok(count as u64)
     }
 
     /// Записать входящее, придержанное до привязки `sender`.
@@ -229,9 +231,11 @@ impl Store {
 
     /// Сколько входящих придержано всего.
     pub fn held_inbound_count(&self) -> Result<u64> {
-        Ok(self
-            .conn
-            .query_row("SELECT COUNT(*) FROM held_inbound_spool", [], |r| r.get(0))?)
+        // COUNT(*) is never negative; rusqlite 0.40 reads no u64 directly.
+        let count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM held_inbound_spool", [], |r| r.get(0))?;
+        Ok(count as u64)
     }
 }
 

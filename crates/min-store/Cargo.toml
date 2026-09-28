@@ -17,9 +17,9 @@ zeroize = { workspace = true }  # SEC-4/SEC-9: zeroize-on-drop device-DEK in Sto
 sha2 = { workspace = true }  # ROSTER R-S1: roster_id = sha256(owner_pubkey||created_at)[..16]
 
 # META-1: Android has no system libcrypto in the NDK, so SQLCipher builds
-# OpenSSL from source there. Same libsqlite3-sys as rusqlite 0.31 resolves.
+# OpenSSL from source there. Same libsqlite3-sys as rusqlite 0.40 resolves.
 [target.'cfg(target_os = "android")'.dependencies]
-libsqlite3-sys = { version = "0.28", features = ["bundled-sqlcipher-vendored-openssl"] }
+libsqlite3-sys = { version = "0.38", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [dev-dependencies]
 hex = { workspace = true }
