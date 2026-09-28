@@ -154,7 +154,7 @@ pub enum ChannelEvent {
 ///   `DeliveryFailed(id)`, дропнуть только этот envelope, Link жив,
 ///   остальные сообщения продолжают. Лучше UX (Telegram-референс:
 ///   красный «!» у сообщения, чат жив), но осознанная девиация от
-///   RNS-семантики (`docs/protocol-stack.md` §«Осознанные девиации vs RNS»).
+///   RNS-семантики (`docs/how-min-works.md` §8 «Deliberate deviations from Reticulum»).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryExhaustedAction {
     TeardownLink,
@@ -205,8 +205,8 @@ impl<O: ChannelOutlet> Channel<O> {
     /// retry-policy по умолчанию = `FailMessageKeepLink` (решение
     /// пользователя 2026-05-17: messenger-UX, goal-референс Telegram —
     /// **осознанная девиация от RNS** `TeardownLink`, который рвёт весь Link
-    /// из-за одного недоставленного сообщения; обоснование — `docs/protocol-stack.md`
-    /// §«Осознанные девиации vs RNS»); python-паритет доступен через
+    /// из-за одного недоставленного сообщения; обоснование — `docs/how-min-works.md`
+    /// §8 «Deliberate deviations from Reticulum»); python-паритет доступен через
     /// [`with_retry_policy`](Channel::with_retry_policy).
     pub fn new(outlet: O) -> Self {
         let slow = sanitize_rtt(outlet.rtt()) > RTT_SLOW;

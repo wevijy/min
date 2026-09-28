@@ -13,7 +13,7 @@
 //! Девиация от reference (hardening, wire-идентично, стек неизменён): сравнение
 //! IFAC-токена — constant-time (`subtle::ConstantTimeEq`) вместо обычного `==`
 //! в RNS. Решение accept/reject и формат на проводе байт-в-байт те же; убран
-//! timing-side-channel на проверке MAC. См. NOTE-IFAC-CT в `docs/protocol-stack.md`.
+//! timing-side-channel на проверке MAC. См. `docs/how-min-works.md` §8.
 
 use min_crypto::hkdf_kdf;
 use std::borrow::Cow;

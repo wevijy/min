@@ -620,8 +620,9 @@ bounded lane, sized by
   lingers.
 - **Column sealing.** Sensitive columns are sealed under a 32-byte device DEK
   (`min_crypto::at_rest`: HKDF by domain, then the RNS Token construction,
-  AES-256-CBC with HMAC-SHA256, behind an `MNK1` magic). This is the one
-  remaining use of AES-CBC. It never goes on the wire.
+  AES-256-CBC with HMAC-SHA256, behind an `MNK1` magic). The only other use
+  of that construction is the inner token of a Resource transfer, which the
+  XChaCha Link layer seals again; AES-CBC never goes on the wire unwrapped.
 - **Whole-file encryption (Android).** On Android, `messages.db` is also
   encrypted as a whole with SQLCipher (`min-store/src/cipher.rs`). The page
   key is derived from the same DEK under its own domain
@@ -691,7 +692,31 @@ Measure on the side where the mechanism lives.
   bundle-pull timeout and swings between runs. Delivery ratios and counters
   are the measured quantities.
 
-## 8. Where to read next
+## 8. Deliberate deviations from Reticulum
+
+These are decisions, not bugs. Do not "fix" them without revisiting the
+decision.
+
+- **IFAC tag compared in constant time.** `min_transport::ifac::unwrap_inbound`
+  compares the IFAC tag with `subtle::ConstantTimeEq`; the reference uses a
+  plain `==`. Accept and reject decisions and the bytes are identical; only
+  the timing side channel on the MAC check is gone.
+- **Header bit 7 read as part of `header_type` (latent).**
+  `min_packet::header::PacketFlags::unpack` reads bits 7–6 as a two-bit
+  `header_type`, while in Reticulum bit 7 is the IFAC flag and `header_type`
+  is bit 6 alone. It is harmless today: `pack()` never sets bit 7, and IFAC
+  is always stripped by `unwrap_inbound` (which masks the byte with `0x7F`)
+  before parsing. It would matter only if IFAC bytes reached the parser
+  unwrapped; the fix then is an explicit `0x80` IFAC bit.
+- **An exhausted retry fails the message, not the Link.** In `min-channel`
+  the default `RetryExhaustedAction` is `FailMessageKeepLink`: the channel
+  emits `DeliveryFailed(id)` and drops only that envelope, and the Link and
+  the other messages in flight live on. The reference tears the whole Link
+  down (`TeardownLink`), which fails every message in flight and forces a new
+  handshake. Reticulum parity is still available through
+  `Channel::with_retry_policy`.
+
+## 9. Where to read next
 
 - [spec/identity.md](spec/identity.md): identities, addresses, the PQ bundle.
 - [spec/prekey-rotation.md](spec/prekey-rotation.md): signed prekeys and rotation.

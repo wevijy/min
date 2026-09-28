@@ -67,9 +67,10 @@ protected, and their live authentication is classical. Moving them onto the
 hybrid is in progress (`PKT-F4`; the current limits are listed in
 `SECURITY.md`). Forward secrecy for 1:1 and group chats comes
 from MLS via `openmls`. The classic RNS 1.2.5 suite (AES-256-CBC +
-HMAC-SHA256) is kept only for interoperability with existing Reticulum
-networks. Details and the deliberate deviations from the reference:
-`docs/protocol-stack.md`.
+HMAC-SHA256) is refused on the wire, so Min does not interoperate with
+existing Reticulum networks at the crypto layer. Details and the deliberate
+deviations from the reference: `docs/how-min-works.md`; the protocol
+specifications are in `docs/spec/`.
 
 **Our own implementation of Reticulum — and why.** A Rust implementation of
 Reticulum already exists, but it comes from a vendor whose stack is aimed in
@@ -115,12 +116,11 @@ cargo run -p min-cli -- run --auto            # auto-detect a local interface
 |---|---|
 | Where the project is going | `ROADMAP.md` |
 | Open task list (single source of truth) | GitHub Issues, once this repository is published |
-| Protocol and wire constants | `docs/protocol-stack.md` |
-| Path of a message: queues, ticks, silent losses | `docs/data-path.md` |
+| How Min works: layers, wire, the path of a message | `docs/how-min-works.md` |
+| Protocol specifications | `docs/spec/` |
 | Reliability per packet type | `docs/packet-reliability-matrix.md` |
 | Threat model and defense layers | `docs/threat-model-and-defense-layers.md` |
 | Known field bugs | `docs/known-issues.md` |
-| How the network works, bottom up | `docs/network-walkthrough.md` |
 
 ## Security
 
