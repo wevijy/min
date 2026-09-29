@@ -30,7 +30,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,7 +40,7 @@ use min_crypto::obfs::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, trace};
 
 /// Profile name as the link writes it.
@@ -66,8 +66,11 @@ pub const CLOCK_WINDOW_SECS: u64 = 600;
 const REPLAY_MEMORY_SECS: u64 = 2 * CLOCK_WINDOW_SECS;
 /// Ceiling of the replay cache; past it the oldest nonce goes first.
 const REPLAY_CACHE_CAP: usize = 65_536;
-/// Handshakes a node runs at once; one more is closed on accept.
+/// Handshakes a node runs at once; one more is held in silence.
 pub const MAX_PENDING_HANDSHAKES: usize = 256;
+/// Handshakes one address (an IPv4 host, an IPv6 /64) runs at once, so one
+/// address cannot take every slot (TASK-203); one more is held in silence.
+pub const MAX_PENDING_HANDSHAKES_PER_IP: usize = 8;
 /// Refused hellos a node holds in silence at once; one more is closed.
 pub const MAX_SILENT_SINKS: usize = 256;
 /// Bounds of the silence a refused hello gets, seconds.
@@ -288,7 +291,8 @@ pub struct ServerObfs {
     key: Arc<StaticKey>,
     params: ObfsParams,
     replay: Arc<Mutex<ReplayCache>>,
-    pub(crate) handshakes: Arc<Semaphore>,
+    handshakes: Arc<Semaphore>,
+    pending_by_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
     pub(crate) sinks: Arc<Semaphore>,
     #[cfg(feature = "tls")]
     pub(crate) tls: Option<Arc<openssl::ssl::SslAcceptor>>,
@@ -303,9 +307,28 @@ impl ServerObfs {
             params,
             replay: Arc::new(Mutex::new(ReplayCache::default())),
             handshakes: Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES)),
+            pending_by_ip: Arc::default(),
             sinks: Arc::new(Semaphore::new(MAX_SILENT_SINKS)),
             #[cfg(feature = "tls")]
             tls: None,
+        })
+    }
+
+    /// A handshake slot for a connection from `peer`, or `None` when the node
+    /// or that address already runs as many handshakes as it may.
+    pub(crate) fn handshake_slot(&self, peer: Option<SocketAddr>) -> Option<HandshakeSlot> {
+        let key = address_key(peer?.ip());
+        let permit = self.handshakes.clone().try_acquire_owned().ok()?;
+        let mut pending = self.pending_by_ip.lock().unwrap_or_else(|e| e.into_inner());
+        let taken = pending.entry(key).or_insert(0);
+        if *taken >= MAX_PENDING_HANDSHAKES_PER_IP {
+            return None;
+        }
+        *taken += 1;
+        Some(HandshakeSlot {
+            _permit: permit,
+            key,
+            pending_by_ip: Arc::clone(&self.pending_by_ip),
         })
     }
 
@@ -476,6 +499,57 @@ async fn read_hello(stream: &mut TcpStream, obfs: &ServerObfs) -> Result<Accepte
     Ok(accepted)
 }
 
+/// One running handshake: a node-wide slot and one of its address's.
+pub(crate) struct HandshakeSlot {
+    _permit: OwnedSemaphorePermit,
+    key: IpAddr,
+    pending_by_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+
+impl Drop for HandshakeSlot {
+    fn drop(&mut self) {
+        let mut pending = self.pending_by_ip.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(taken) = pending.get_mut(&self.key) {
+            *taken -= 1;
+            if *taken == 0 {
+                pending.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// The address a per-address cap counts under: the IPv4 host, or the /64 of
+/// an IPv6 one — a single host usually holds a whole /64.
+fn address_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
+        },
+    }
+}
+
+/// Hold a connection the node will not serve in silence for a random while:
+/// read and drop what it sends, answer nothing. With no room left for it the
+/// connection is closed.
+pub(crate) fn hold_in_silence(mut stream: TcpStream, obfs: &ServerObfs, reason: &'static str) {
+    let Ok(sink) = obfs.sinks.clone().try_acquire_owned() else {
+        return;
+    };
+    let peer = stream.peer_addr().ok();
+    debug!(?peer, reason, "wrapper: holding in silence");
+    tokio::spawn(async move {
+        let hold = Duration::from_secs(pick(SINK_HOLD_SECS.0, SINK_HOLD_SECS.1) as u64);
+        let mut chunk = vec![0u8; READ_CHUNK];
+        let _ = tokio::time::timeout(hold, async {
+            while matches!(stream.read(&mut chunk).await, Ok(n) if n > 0) {}
+        })
+        .await;
+        drop(sink);
+    });
+}
+
 /// Run the node handshake on an accepted connection. `None` — the
 /// connection was refused and is already dealt with (held in silence or
 /// closed); the caller just forgets it.
@@ -483,9 +557,12 @@ pub async fn server_handshake(
     mut stream: TcpStream,
     obfs: &ServerObfs,
 ) -> Option<(TcpStream, Session)> {
-    let permit = obfs.handshakes.clone().try_acquire_owned().ok()?;
+    let Some(slot) = obfs.handshake_slot(stream.peer_addr().ok()) else {
+        hold_in_silence(stream, obfs, "no handshake slot");
+        return None;
+    };
     let outcome = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_hello(&mut stream, obfs)).await;
-    drop(permit);
+    drop(slot);
     let reason = match outcome {
         Ok(Ok(accepted)) => {
             if stream.write_all(&accepted.reply).await.is_err() {
@@ -498,18 +575,7 @@ pub async fn server_handshake(
         // A close right at the timeout would itself be a signature.
         Err(_) => "no hello in time",
     };
-    let sink = obfs.sinks.clone().try_acquire_owned().ok()?;
-    let peer = stream.peer_addr().ok();
-    debug!(?peer, reason, "wrapper: hello refused, holding in silence");
-    tokio::spawn(async move {
-        let hold = Duration::from_secs(pick(SINK_HOLD_SECS.0, SINK_HOLD_SECS.1) as u64);
-        let mut chunk = vec![0u8; READ_CHUNK];
-        let _ = tokio::time::timeout(hold, async {
-            while matches!(stream.read(&mut chunk).await, Ok(n) if n > 0) {}
-        })
-        .await;
-        drop(sink);
-    });
+    hold_in_silence(stream, obfs, reason);
     None
 }
 

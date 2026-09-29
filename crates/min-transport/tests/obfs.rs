@@ -9,7 +9,7 @@ use std::time::Duration;
 use min_crypto::obfs::StaticKey;
 use min_identity::{Destination, PrivateIdentity};
 use min_packet::{hdlc_encode, AnnouncePacket};
-use min_transport::obfs::{ObfsParams, ServerObfs};
+use min_transport::obfs::{ObfsParams, ServerObfs, MAX_PENDING_HANDSHAKES};
 use min_transport::{
     connect_supervised_obfs, serve_obfs, ClientEvent, ClientObfs, IncomingPacket, ServerEvent,
     ServerHandle, TcpAnnounceClient,
@@ -274,4 +274,47 @@ async fn the_wire_carries_no_hdlc_frame() {
             "raw packet on the wire"
         );
     }
+}
+
+/// TASK-203: silent connections from one address, enough to fill every
+/// handshake slot the node has.
+async fn silent_flood(addr: &str, from: &str) -> Vec<TcpStream> {
+    let target: std::net::SocketAddr = addr.parse().unwrap();
+    let mut flood = Vec::with_capacity(MAX_PENDING_HANDSHAKES);
+    for _ in 0..MAX_PENDING_HANDSHAKES {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(format!("{from}:0").parse().unwrap()).unwrap();
+        flood.push(socket.connect(target).await.unwrap());
+    }
+    // Let the accept loop hand every one of them to a handshake task.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    flood
+}
+
+#[tokio::test]
+async fn one_address_cannot_lock_out_another_with_silent_connections() {
+    let (mut server, addr, link) = wrapped_node().await;
+    let _flood = silent_flood(&addr, "127.0.0.2").await;
+
+    let obfs = ClientObfs::parse(&link).unwrap();
+    let _client = connect_supervised_obfs(&addr, None, Some(obfs))
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            next_server_event(&mut server).await,
+            ServerEvent::PeerConnected { .. }
+        ),
+        "an honest client from another address was locked out"
+    );
+}
+
+#[tokio::test]
+async fn a_connection_past_the_handshake_cap_gets_silence_not_a_close() {
+    let (mut server, addr, _) = wrapped_node().await;
+    let _flood = silent_flood(&addr, "127.0.0.2").await;
+
+    let mut extra = TcpStream::connect(&addr).await.unwrap();
+    assert_silence(&mut extra).await;
+    assert_no_peer(&mut server).await;
 }

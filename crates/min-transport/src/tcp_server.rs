@@ -455,7 +455,17 @@ fn start_peer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     ifac: Option<IfacContext>,
 ) -> bool {
     let (out_tx, out_rx) = mpsc::channel::<Arc<Vec<u8>>>(OUTBOUND_PEER_CAPACITY);
-    lock_peers(peers).insert(peer_addr, out_tx);
+    {
+        // A wrapped connection passes the accept-time cap before its
+        // handshake, so the cap is checked again where the peer is counted
+        // (TASK-203).
+        let mut map = lock_peers(peers);
+        if map.len() >= MAX_TCP_PEERS {
+            warn!(%peer_addr, cap = MAX_TCP_PEERS, "TCP: потолок соединений достигнут после рукопожатия, пир отброшен");
+            return true;
+        }
+        map.insert(peer_addr, out_tx);
+    }
 
     match events_tx.try_send(ServerEvent::PeerConnected { from: peer_addr }) {
         Ok(()) => {}

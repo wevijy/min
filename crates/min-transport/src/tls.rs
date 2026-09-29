@@ -31,7 +31,7 @@ use tokio_openssl::SslStream;
 use tracing::debug;
 
 use crate::http_decoy;
-use crate::obfs::{discard, ServerObfs, HANDSHAKE_TIMEOUT, PIN_LEN};
+use crate::obfs::{discard, hold_in_silence, ServerObfs, HANDSHAKE_TIMEOUT, PIN_LEN};
 use crate::tls_client::{spki_pin, TlsConnector, TlsEngine};
 
 /// Validity of a generated certificate, days. The pin, not the dates, is
@@ -149,8 +149,11 @@ pub(crate) async fn server_handshake_tls(
     obfs: &ServerObfs,
 ) -> Option<(SslStream<TcpStream>, Session)> {
     let acceptor = obfs.tls.clone()?;
-    let permit = obfs.handshakes.clone().try_acquire_owned().ok()?;
     let peer = stream.peer_addr().ok();
+    let Some(slot) = obfs.handshake_slot(peer) else {
+        hold_in_silence(stream, obfs, "no handshake slot");
+        return None;
+    };
     let mut tls = SslStream::new(Ssl::new(acceptor.context()).ok()?, stream).ok()?;
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, Pin::new(&mut tls).accept()).await {
         Ok(Ok(())) => {}
@@ -167,7 +170,7 @@ pub(crate) async fn server_handshake_tls(
         // no request in time.
         return None;
     }
-    drop(permit);
+    drop(slot);
     let refused = match <&[u8; CLIENT_HELLO_LEN]>::try_from(head.as_slice()) {
         Ok(hello) => match obfs.check_hello(hello) {
             Ok(accepted) => {
