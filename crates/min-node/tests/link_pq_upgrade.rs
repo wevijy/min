@@ -53,7 +53,9 @@ const PAST_DEADLINE: Duration =
 /// The node's clock follows the scene's runtime. The deadline arms run on a
 /// paused current-thread runtime (`start_paused`), where a node on the real
 /// clock would still wait out `LINK_PQ_UPGRADE_DEADLINE` on the wall; on
-/// virtual time the deadline passes as soon as both nodes are idle. Every
+/// virtual time the deadline passes as soon as both nodes are idle. The
+/// budget-window arms (N9, N27) run paused too: on the wall a loaded machine
+/// stretched their flood past `LINK_PQ_ANON_BUDGET_WINDOW` (TASK-183). Every
 /// other scene here is multi-thread and keeps the real clock.
 fn scene_clock() -> min_node::Clock {
     match tokio::runtime::Handle::current().runtime_flavor() {
@@ -268,7 +270,12 @@ impl Node {
             if done(&m) {
                 return m;
             }
-            assert!(started.elapsed() < within, "no {what} within {within:?}");
+            // The last snapshot tells a slow scene from a predicate that has
+            // been overshot (TASK-183: `ok` may have gone past 1).
+            assert!(
+                started.elapsed() < within,
+                "no {what} within {within:?}; last counters: {m:?}"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -2288,7 +2295,7 @@ async fn n8_announce_after_the_switch_is_silent() {
 
 /// N9: nine anonymous upgrades from one neighbour inside one budget window.
 /// Eight are answered, the ninth is refused with `budget_anon`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n9_anonymous_flood_spends_the_neighbours_budget() {
     let p = Client::new();
     let mut r = responder_node(&[], |_| {}, |_| {});
@@ -2298,7 +2305,7 @@ async fn n9_anonymous_flood_spends_the_neighbours_budget() {
     for _ in 0..=quota {
         attempts.push(prepare_attempt(&r, &mut frames, &p, false, addr(0x21)).await);
     }
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let mut answers = Vec::new();
     for attempt in attempts.iter_mut() {
         let m1 = attempt.resp.m1().to_vec();
@@ -2322,7 +2329,7 @@ async fn n9_anonymous_flood_spends_the_neighbours_budget() {
 }
 
 /// N9 control: a flood inside the quota is answered whole.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n9_control_flood_within_the_quota_passes() {
     let p = Client::new();
     let mut r = responder_node(&[], |_| {}, |_| {});
@@ -2332,7 +2339,7 @@ async fn n9_control_flood_within_the_quota_passes() {
     for _ in 0..quota {
         attempts.push(prepare_attempt(&r, &mut frames, &p, false, addr(0x21)).await);
     }
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     for attempt in attempts.iter_mut() {
         let m1 = attempt.resp.m1().to_vec();
         assert_eq!(fire(attempt, &r, &mut frames, &m1).await, Answer::Responded);
@@ -2354,7 +2361,7 @@ async fn n9_control_flood_within_the_quota_passes() {
 /// attempt from a second hop in the same window is answered. Counterfactual:
 /// keying the flight's budget by `None` instead of `session.source` turns
 /// the last answer red, which neither N9 nor the unit test would notice.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n9_flood_from_one_neighbour_leaves_another_its_quota() {
     let p = Client::new();
     let mut r = responder_node(&[], |_| {}, |_| {});
@@ -2365,7 +2372,7 @@ async fn n9_flood_from_one_neighbour_leaves_another_its_quota() {
         attempts.push(prepare_attempt(&r, &mut frames, &p, false, addr(0x21)).await);
     }
     attempts.push(prepare_attempt(&r, &mut frames, &p, false, addr(0x22)).await);
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let mut answers = Vec::new();
     for attempt in attempts.iter_mut() {
         let m1 = attempt.resp.m1().to_vec();
@@ -2442,7 +2449,7 @@ async fn prepare_attempt_with_ticket(
 /// something only if every M1 fell into one budget window, so the scene
 /// asserts that too.
 async fn fire_all(attempts: &mut [Attempt], node: &Node, frames: &mut Frames) -> Vec<Answer> {
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let mut answers = Vec::new();
     for attempt in attempts.iter_mut() {
         answers.push(fire_own(attempt, node, frames).await);
@@ -2459,7 +2466,7 @@ async fn fire_all(attempts: &mut [Attempt], node: &Node, frames: &mut Frames) ->
 /// issued a ticket to still upgrades through the same neighbour; the
 /// anonymous control right after it is refused. Counterfactual: R that
 /// ignores the ticket refuses the known initiator with `budget_anon`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n27_a_known_initiator_passes_its_neighbours_flood() {
     let (known, anon) = (Client::new(), Client::new());
     let known_dest = known.delivery.hash;
@@ -2500,7 +2507,7 @@ async fn n27_a_known_initiator_passes_its_neighbours_flood() {
 /// §17.4 item 2: a ticket R never issued is counted and costs the anonymous
 /// quota like no ticket at all — it is not a failure. The forged M1 is
 /// answered; the quota after it holds one fewer, so the last is refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n27_a_forged_ticket_spends_the_anonymous_quota() {
     let anon = Client::new();
     let mut r = responder_node(&[], |_| {}, |_| {});
@@ -2534,7 +2541,7 @@ async fn n27_a_forged_ticket_spends_the_anonymous_quota() {
 /// §17.4 item 3: hops each inside their own quota still meet the node-wide
 /// ceiling. The ceiling's worth is answered (control); the next M1, from a
 /// fresh hop, is refused with `budget_anon_global`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n27_the_anonymous_ceiling_holds_across_neighbours() {
     let anon = Client::new();
     let mut r = responder_node(&[], |_| {}, |_| {});
