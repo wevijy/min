@@ -44,6 +44,10 @@ pub enum ClientError {
     /// стороны дольше потолка простоя и закрыто нами.
     #[error("соединение простаивало дольше {}s и закрыто", .after.as_secs())]
     IdleTimeout { after: std::time::Duration },
+    /// `TCP-PEER-WRITE-NO-TIMEOUT` (TASK-214): the peer took no bytes of an
+    /// outbound frame within the write timeout and is closed by us.
+    #[error("peer did not read for {}s, connection closed", .after.as_secs())]
+    WriteTimeout { after: std::time::Duration },
 }
 
 /// A byte stream a handler runs on: a plain socket, or the handler's end of

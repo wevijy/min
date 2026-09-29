@@ -88,6 +88,13 @@ pub const MAX_TCP_PEERS: usize = 256;
 /// тоже остаётся.
 pub const PEER_IDLE_TIMEOUT: Duration = Duration::from_secs(720);
 
+/// `TCP-PEER-WRITE-NO-TIMEOUT` (TASK-214): how long one outbound frame may
+/// wait for room in the peer's socket. A frame is at most a few hundred bytes
+/// past the MTU, so a peer that reads at all frees that much well within it;
+/// one that never reads would otherwise hold its `MAX_TCP_PEERS` slot for
+/// good, since each outbound frame also pushes [`PEER_IDLE_TIMEOUT`] forward.
+pub const PEER_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// `PARSE-FAILURE-WARNS-PER-PACKET`, усилители со стороны сервера: переполнение
 /// канала событий приходит на КАЖДОЕ соединение, пока consumer не разгребёт,
 /// поэтому говорим о нём один раз за процесс, а число оставляем счётчику.
@@ -576,11 +583,19 @@ async fn handle_peer<S: AsyncRead + AsyncWrite + Unpin>(
                 match out_res {
                     Some(raw) => {
                         let framed = hdlc_encode(&apply_outbound(ifac.as_ref(), &raw));
-                        if let Err(e) = stream.write_all(&framed).await {
-                            return Err(ClientError::Io(e));
-                        }
-                        if let Err(e) = stream.flush().await {
-                            return Err(ClientError::Io(e));
+                        // TASK-214: bounded, or a peer that never reads keeps
+                        // this task (and its slot) parked here for good.
+                        let write = async {
+                            stream.write_all(&framed).await?;
+                            stream.flush().await
+                        };
+                        match tokio::time::timeout(PEER_WRITE_TIMEOUT, write).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => return Err(ClientError::Io(e)),
+                            Err(_) => {
+                                debug!(%peer_addr, timeout = ?PEER_WRITE_TIMEOUT, "peer write timeout");
+                                return Err(ClientError::WriteTimeout { after: PEER_WRITE_TIMEOUT });
+                            }
                         }
                         trace!(%peer_addr, bytes = framed.len(), "server forwarded outbound");
                     }

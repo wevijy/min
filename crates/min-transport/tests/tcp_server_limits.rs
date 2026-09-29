@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use min_transport::{serve, ServerEvent, MAX_TCP_PEERS, PEER_IDLE_TIMEOUT};
+use min_transport::{serve, ServerEvent, MAX_TCP_PEERS, PEER_IDLE_TIMEOUT, PEER_WRITE_TIMEOUT};
 use tokio::net::TcpStream;
 
 /// Сколько ждём, пока accept-loop переварит пачку соединений. Не сон, а
@@ -126,4 +126,63 @@ async fn a_silent_connection_is_closed_after_the_idle_timeout() {
         0,
         "запись пира обязана уйти из карты вместе с задачей"
     );
+}
+
+/// `TCP-PEER-WRITE-NO-TIMEOUT` (TASK-214): a peer that never reads is closed
+/// by us, instead of holding a `MAX_TCP_PEERS` slot for good.
+///
+/// Before the fix the writer sat in `write_all` with nothing to wake it, and
+/// every outbound frame pushed the idle deadline forward. The arm measures
+/// the virtual time to `PeerDisconnected`: at least the write timeout (so the
+/// close is that timeout and not a socket error), and below the idle timeout
+/// (so the idle branch did not do the job).
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_never_reads_is_closed_after_the_write_timeout() {
+    /// Large frames fill the loopback buffers in a few rounds.
+    const JAM_PACKET: usize = 128 * 1024;
+    const JAM_ROUNDS: usize = 64;
+
+    let mut server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let sender = server.sender();
+    let _deaf = TcpStream::connect(server.local_addr)
+        .await
+        .expect("connect");
+
+    match server.events.recv().await {
+        Some(ServerEvent::PeerConnected { .. }) => {}
+        other => panic!("expected PeerConnected first, got {other:?}"),
+    }
+
+    let started = tokio::time::Instant::now();
+    let mut queued = 0usize;
+    for _ in 0..JAM_ROUNDS {
+        queued += sender.broadcast(vec![0u8; JAM_PACKET]).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        queued > 0,
+        "nothing was queued: the arm never wrote to the peer"
+    );
+
+    let outcome = tokio::time::timeout(PEER_IDLE_TIMEOUT * 3, async {
+        loop {
+            match server.events.recv().await {
+                Some(ServerEvent::PeerDisconnected { .. }) => return,
+                Some(_) => continue,
+                None => panic!("instrument broken: event channel closed"),
+            }
+        }
+    })
+    .await;
+    assert!(
+        outcome.is_ok(),
+        "a peer that never reads still held its slot after {:?}",
+        PEER_IDLE_TIMEOUT * 3
+    );
+    let waited = tokio::time::Instant::now() - started;
+    assert!(
+        waited >= PEER_WRITE_TIMEOUT && waited < PEER_IDLE_TIMEOUT,
+        "closed after {waited:?}: not the write timeout ({PEER_WRITE_TIMEOUT:?})"
+    );
+    assert_eq!(sender.peer_count(), 0, "the slot must be released");
 }
