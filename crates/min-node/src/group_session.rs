@@ -2580,6 +2580,10 @@ struct FragBuf {
     /// отправитель, доливающий по одному чанку раз в TTL, держал бы буфер
     /// вечно.
     first_seen_ms: i64,
+    /// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: отправитель не был известен, когда
+    /// нарезка началась (см. [`GroupRegistry::frag_source_is_known`]).
+    /// Такие буферы делят пул [`MAX_STRANGER_FRAG_BUFS`].
+    stranger: bool,
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: потолок ОДНОВРЕМЕННО начатых
@@ -2601,6 +2605,22 @@ const MAX_FRAG_BUFS: usize = 64;
 /// память, а перераспределяет её: меньше одновременных нарезок, зато каждая
 /// длиннее. Пин — `record_fragment_refuses_past_the_declared_parts_budget`.
 const MAX_FRAG_PARTS_DECLARED: usize = MAX_FRAG_BUFS * u8::MAX as usize;
+
+/// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: доля пула, которую вправе занять
+/// нарезки незнакомых отправителей, — по буферам и по объявленным частям.
+///
+/// Незнакомец законен: Welcome приходит от владельца, которого мы ещё не
+/// знаем, поэтому не-членов совсем не отвергаем. Но без своей доли набор
+/// одноразовых личностей держал все [`MAX_FRAG_BUFS`] по [`FRAG_BUF_TTL_MS`],
+/// и нарезка члена группы не собиралась. Пин —
+/// `tests/group_fragment_buffer_exhaustion.rs`.
+const MAX_STRANGER_FRAG_BUFS: usize = MAX_FRAG_BUFS / 2;
+const MAX_STRANGER_FRAG_PARTS: usize = MAX_FRAG_PARTS_DECLARED / 2;
+
+/// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: сколько незавершённых нарезок держит
+/// один незнакомый отправитель. Честному хватает: он шлёт одно приглашение,
+/// а повтор целиком приходит раз в `OUTSTANDING_RETRY_MIN_MS`.
+const MAX_FRAG_BUFS_PER_STRANGER: usize = 4;
 
 /// `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: несёт ли нарезка паритетную часть.
 ///
@@ -2695,20 +2715,32 @@ impl GroupRegistry {
         frag: &min_lxmf::GroupMetaFragRef,
         now_ms: i64,
     ) -> Option<Vec<u8>> {
+        // `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: парсер уже режет такие
+        // фрагменты, но метод публичный, и буфер с `total == 0` не
+        // собрался бы никогда.
+        if frag.total == 0 || frag.index >= frag.total {
+            return None;
+        }
         let key = (source_hash, frag.blob_id);
         if !self.frag_bufs.contains_key(&key) {
-            if !self.frag_buf_has_room(frag.total) {
+            let stranger = !self.frag_source_is_known(&source_hash);
+            if !self.frag_buf_has_room(frag.total, stranger.then_some(&source_hash)) {
                 self.gc_expired_frag_bufs(now_ms);
             }
-            if !self.frag_buf_has_room(frag.total) {
+            if !self.frag_buf_has_room(frag.total, stranger.then_some(&source_hash)) {
                 return None;
             }
+            self.frag_bufs.insert(
+                key,
+                FragBuf {
+                    total: frag.total,
+                    chunks: vec![None; frag.total as usize],
+                    first_seen_ms: now_ms,
+                    stranger,
+                },
+            );
         }
-        let buf = self.frag_bufs.entry(key).or_insert_with(|| FragBuf {
-            total: frag.total,
-            chunks: vec![None; frag.total as usize],
-            first_seen_ms: now_ms,
-        });
+        let buf = self.frag_bufs.get_mut(&key)?;
         if buf.total != frag.total || (frag.index as usize) >= buf.chunks.len() {
             return None;
         }
@@ -5545,11 +5577,34 @@ impl GroupRegistry {
 
     /// Хватает ли места под новую нарезку из `total` частей: и по числу
     /// буферов ([`MAX_FRAG_BUFS`]), и по сумме объявленных частей
-    /// ([`MAX_FRAG_PARTS_DECLARED`]).
-    fn frag_buf_has_room(&self, total: u16) -> bool {
+    /// ([`MAX_FRAG_PARTS_DECLARED`]). `stranger = Some(source)` сверх того
+    /// меряет долю незнакомцев и квоту этого отправителя
+    /// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`).
+    fn frag_buf_has_room(&self, total: u16, stranger: Option<&[u8; ADDRESS_LEN]>) -> bool {
         let declared: usize = self.frag_bufs.values().map(|b| usize::from(b.total)).sum();
-        self.frag_bufs.len() < MAX_FRAG_BUFS
-            && declared + usize::from(total) <= MAX_FRAG_PARTS_DECLARED
+        let fits_pool = self.frag_bufs.len() < MAX_FRAG_BUFS
+            && declared + usize::from(total) <= MAX_FRAG_PARTS_DECLARED;
+        let Some(source) = stranger else {
+            return fits_pool;
+        };
+        let strangers = || self.frag_bufs.values().filter(|b| b.stranger);
+        let stranger_parts: usize = strangers().map(|b| usize::from(b.total)).sum();
+        let from_source = self.frag_bufs.keys().filter(|(s, _)| s == source).count();
+        fits_pool
+            && strangers().count() < MAX_STRANGER_FRAG_BUFS
+            && stranger_parts + usize::from(total) <= MAX_STRANGER_FRAG_PARTS
+            && from_source < MAX_FRAG_BUFS_PER_STRANGER
+    }
+
+    /// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: отправитель, от которого мы ждём
+    /// групповую мету, — член одной из наших групп, приглашённый нами или
+    /// владелец, чей QR мы отсканировали.
+    fn frag_source_is_known(&self, source: &[u8; ADDRESS_LEN]) -> bool {
+        self.groups
+            .values()
+            .any(|g| g.dest_hash_map.contains_key(source))
+            || self.pending_invites.keys().any(|(peer, _)| peer == source)
+            || self.expected_welcome_owners.contains_key(source)
     }
 
     /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: количество незавершённых
@@ -6149,9 +6204,12 @@ mod tests {
     /// заполнения счётчика.
     #[test]
     fn record_fragment_evicts_stale_bufs_on_overflow() {
+        // `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: все отправители здесь
+        // незнакомы, поэтому потолок сцены — их доля пула, по одному
+        // буферу на отправителя.
         let mut reg = GroupRegistry::new();
         let source = [7u8; ADDRESS_LEN];
-        for i in 0..MAX_FRAG_BUFS {
+        for i in 0..MAX_STRANGER_FRAG_BUFS {
             let mut blob_id = [0u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
             blob_id[..8].copy_from_slice(&(i as u64).to_be_bytes());
             let frag = min_lxmf::GroupMetaFragRef {
@@ -6160,10 +6218,12 @@ mod tests {
                 total: 2,
                 chunk: vec![0xAA],
             };
-            let out = reg.record_fragment(source, &frag, 1_000);
+            let mut filler = [0u8; ADDRESS_LEN];
+            filler[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            let out = reg.record_fragment(filler, &frag, 1_000);
             assert!(out.is_none(), "buf #{i} неполон — ждём второй чанк");
         }
-        assert_eq!(reg.frag_bufs_count(), MAX_FRAG_BUFS);
+        assert_eq!(reg.frag_bufs_count(), MAX_STRANGER_FRAG_BUFS);
 
         // Сверх потолка, до TTL — честная нарезка всё ещё отвергается
         // (старые буферы ещё живы).
@@ -6207,11 +6267,20 @@ mod tests {
     /// сборщика не выросла вместе с индексом.
     #[test]
     fn record_fragment_refuses_past_the_declared_parts_budget() {
+        // All senders here are strangers, one cut each, so the budget in
+        // play is the strangers' share (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`).
         let max_total = min_lxmf::MAX_GROUP_META_FRAG_PARTS;
-        let fit = MAX_FRAG_PARTS_DECLARED / usize::from(max_total);
-        assert!(fit < MAX_FRAG_BUFS, "the scene must hit parts, not buffers");
+        let fit = MAX_STRANGER_FRAG_PARTS / usize::from(max_total);
+        assert!(
+            fit < MAX_STRANGER_FRAG_BUFS,
+            "the scene must hit parts, not buffers"
+        );
         let mut reg = GroupRegistry::new();
-        let source = [7u8; ADDRESS_LEN];
+        let source = |i: usize| {
+            let mut source = [0u8; ADDRESS_LEN];
+            source[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            source
+        };
         let cut = |i: usize, total: u16| {
             let mut blob_id = [0u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
             blob_id.copy_from_slice(&(i as u64).to_be_bytes());
@@ -6224,24 +6293,28 @@ mod tests {
         };
         for i in 0..fit {
             assert!(reg
-                .record_fragment(source, &cut(i, max_total), 1_000)
+                .record_fragment(source(i), &cut(i, max_total), 1_000)
                 .is_none());
         }
         // Execution proof: every long cut above was admitted, not refused.
         assert_eq!(reg.frag_bufs_count(), fit);
 
-        reg.record_fragment(source, &cut(fit, max_total), 1_000);
+        reg.record_fragment(source(fit), &cut(fit, max_total), 1_000);
         assert_eq!(reg.frag_bufs_count(), fit, "one more long cut is refused");
 
         // Control: the refusal is the parts budget, not the buffer count — a
         // short cut still fits in what is left.
-        let left = MAX_FRAG_PARTS_DECLARED - fit * usize::from(max_total);
+        let left = MAX_STRANGER_FRAG_PARTS - fit * usize::from(max_total);
         assert!(left >= 2);
-        reg.record_fragment(source, &cut(fit + 1, 2), 1_000);
+        reg.record_fragment(source(fit + 1), &cut(fit + 1, 2), 1_000);
         assert_eq!(reg.frag_bufs_count(), fit + 1);
 
         // After the TTL the stale cuts make room again.
-        reg.record_fragment(source, &cut(fit + 2, max_total), 1_000 + FRAG_BUF_TTL_MS);
+        reg.record_fragment(
+            source(fit + 2),
+            &cut(fit + 2, max_total),
+            1_000 + FRAG_BUF_TTL_MS,
+        );
         assert_eq!(reg.frag_bufs_count(), 1);
     }
 

@@ -10309,10 +10309,11 @@ fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
 /// бандла и дособранная после, склеивается без разрыва.
 ///
 /// ⚠️ Цена, названная явно: `GroupRegistry::frag_bufs` теперь наполняется и
-/// НЕпроверенным отправителем. Его потолок — `MAX_FRAG_PARTS_DECLARED` =
-/// 64 × 255 объявленных частей ≤ `MAX_GROUP_META_FRAG_CHUNK_BYTES`, то есть до ~8 МБ против
-/// `MAX_HELD_BYTES` = 1 МБ у очереди удержания. Сузить его — вопрос к линии
-/// A5/DoS-капов, а не к этой правке: константа живёт в `group_session.rs`.
+/// НЕпроверенным отправителем. Незнакомцам всем вместе достаётся половина
+/// `MAX_FRAG_PARTS_DECLARED` = 64 × 255 объявленных частей ≤
+/// `MAX_GROUP_META_FRAG_CHUNK_BYTES`, то есть до ~4 МБ против `MAX_HELD_BYTES`
+/// = 1 МБ у очереди удержания, и по 4 нарезки на отправителя
+/// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`, константы в `group_session.rs`).
 fn absorb_frag_before_hold(
     group_registry: &mut crate::group_session::GroupRegistry,
     src: [u8; ADDRESS_LEN],
