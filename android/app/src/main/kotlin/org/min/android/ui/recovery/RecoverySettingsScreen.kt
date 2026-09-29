@@ -148,7 +148,12 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
                     // stale-Service со stopped-узлом. Паттерн
                     // `(ctx as? MainActivity)` = как applyScreenSecurity.
                     (ctx as? MainActivity)?.onRecoveryLogout()
-                }) { Text(stringResource(R.string.recovery_logout_confirm)) }
+                }) {
+                    Text(
+                        stringResource(R.string.recovery_logout_confirm),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             },
             dismissButton = {
                 TextButton(onClick = { showLogout = false }) {

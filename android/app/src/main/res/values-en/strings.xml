@@ -329,6 +329,7 @@
     <string name="applock_locked_for">Try again in %d s</string>
     <string name="applock_unlock">Unlock</string>
     <string name="applock_delete">Delete</string>
+    <string name="applock_digits_entered">Digits entered: %1$d</string>
     <string name="applock_forgot">Forgot PIN?</string>
     <string name="applock_forgot_body">The PIN cannot be recovered — it only guards against someone accessing an unlocked device. Resetting removes the lock. Your messages stay intact (they are encrypted separately).\n\nAfter a reset the backup phrase is no longer shown on this device: there would be nothing left to prove ownership with.</string>
     <string name="applock_forgot_confirm">Reset lock</string>

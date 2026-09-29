@@ -331,6 +331,7 @@
     <string name="applock_locked_for">Повторите через %d с</string>
     <string name="applock_unlock">Разблокировать</string>
     <string name="applock_delete">Удалить</string>
+    <string name="applock_digits_entered">Введено цифр: %1$d</string>
     <string name="applock_forgot">Забыли PIN?</string>
     <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет замок. Ваши сообщения сохранятся (они зашифрованы отдельно).\n\nПосле сброса backup-фраза на этом устройстве больше не показывается: доказать владение будет нечем.</string>
     <string name="applock_forgot_confirm">Сбросить замок</string>

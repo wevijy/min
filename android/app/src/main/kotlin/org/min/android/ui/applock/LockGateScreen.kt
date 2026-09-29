@@ -36,6 +36,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -177,7 +179,11 @@ fun LockGateScreen(
         Spacer(Modifier.height(24.dp))
 
         // Индикатор-точки (растут по мере ввода; max 12).
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val dotsLabel = stringResource(R.string.applock_digits_entered, pin.length)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.clearAndSetSemantics { contentDescription = dotsLabel },
+        ) {
             val shown = pin.length.coerceAtMost(maxLen)
             repeat(shown.coerceAtLeast(4).coerceAtMost(maxLen)) { i ->
                 val filled = i < pin.length
@@ -250,7 +256,7 @@ fun LockGateScreen(
         TextButton(onClick = { showForgot = true }) {
             Text(
                 stringResource(R.string.applock_forgot),
-                color = MaterialTheme.minColors.text3,
+                color = MaterialTheme.colorScheme.error,
             )
         }
     }
@@ -269,7 +275,12 @@ fun LockGateScreen(
                     // тап выдавал BIP39-мнемонику на соседнем экране.
                     vault.forgotPinReset()
                     onUnlocked()
-                }) { Text(stringResource(R.string.applock_forgot_confirm)) }
+                }) {
+                    Text(
+                        stringResource(R.string.applock_forgot_confirm),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             },
             dismissButton = {
                 TextButton(onClick = { showForgot = false }) {
