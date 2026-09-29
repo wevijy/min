@@ -366,10 +366,13 @@ pub fn admission(f: &AdmissionFacts) -> Result<(), NotAdmitted> {
 }
 
 /// `max(2·rtt, floor)`: the resend period of `ANNOUNCE` and M4 (§6.2).
+/// The RTT is the peer's word (LRRTT), so one past `Duration`'s range
+/// saturates instead of panicking (TASK-206); the period is only compared,
+/// and the flight still expires on its own deadline.
 pub fn resend_period(rtt: Option<f64>, floor: Duration) -> Duration {
     let twice = rtt
         .filter(|r| r.is_finite() && *r >= 0.0)
-        .map(|r| Duration::from_secs_f64(2.0 * r))
+        .map(|r| Duration::try_from_secs_f64(2.0 * r).unwrap_or(Duration::MAX))
         .unwrap_or_default();
     twice.max(floor)
 }
@@ -904,5 +907,14 @@ mod tests {
         assert_eq!(resend_period(Some(0.1), floor), floor);
         assert_eq!(resend_period(Some(2.0), floor), Duration::from_secs(4));
         assert_eq!(resend_period(Some(f64::NAN), floor), floor);
+    }
+
+    /// TASK-206: the RTT comes from the peer's LRRTT; one past `Duration`'s
+    /// range must not panic the node loop.
+    #[test]
+    fn a_peer_rtt_past_the_duration_range_saturates() {
+        let floor = Duration::from_secs(1);
+        assert_eq!(resend_period(Some(1e19), floor), Duration::MAX);
+        assert_eq!(resend_period(Some(f64::MAX), floor), Duration::MAX);
     }
 }
