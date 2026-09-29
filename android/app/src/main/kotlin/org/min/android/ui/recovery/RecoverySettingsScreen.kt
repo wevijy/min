@@ -177,6 +177,7 @@ private fun PasswordSetDialog(
     val match = pw == confirm
     MinDialog(
         onDismissRequest = onDismiss,
+        secure = true, // TASK-194
         title = { Text(title) },
         text = {
             Column {

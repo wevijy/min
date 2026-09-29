@@ -485,6 +485,7 @@ private fun RecoveryVerifyDialog(
     val scope = rememberCoroutineScope()
     MinDialog(
         onDismissRequest = onDismiss,
+        secure = true, // TASK-194
         title = { Text(stringResource(R.string.backup_recovery_title)) },
         text = {
             Column {
@@ -523,6 +524,7 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
     val match = pw == confirm
     MinDialog(
         onDismissRequest = onDismiss,
+        secure = true, // TASK-194
         title = { Text(stringResource(R.string.backup_pw_title)) },
         text = {
             Column {
@@ -566,6 +568,7 @@ private fun SecretDialog(onSubmit: (String, String) -> Unit, onDismiss: () -> Un
     var words by remember { mutableStateOf("") }
     MinDialog(
         onDismissRequest = onDismiss,
+        secure = true, // TASK-194
         title = { Text(stringResource(R.string.backup_secret_title)) },
         text = {
             Column {

@@ -39,6 +39,7 @@ import org.min.android.R
 import org.min.android.SensitiveClipboard
 import org.min.android.ui.components.MinLogo
 import org.min.android.ui.components.PillButton
+import org.min.android.ui.components.SecretOnScreen
 import org.min.android.ui.components.Toggle
 import org.min.android.ui.theme.minColors
 
@@ -226,6 +227,7 @@ private fun Step0(
 /** M4 / SEC-17 UI: показ backup-фразы (12 либо 24 слов) после создания. */
 @Composable
 private fun StepBackup(phrase: String) {
+    SecretOnScreen() // TASK-194
     val words = phrase.split(" ").filter { it.isNotBlank() }
     val half = (words.size + 1) / 2
     Column(

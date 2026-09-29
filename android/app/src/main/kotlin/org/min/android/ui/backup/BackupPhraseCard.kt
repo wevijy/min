@@ -40,6 +40,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -175,7 +177,11 @@ private fun MnemonicDialog(
 ) {
     val words = phrase.split(" ").filter { it.isNotBlank() }
     val half = (words.size + 1) / 2
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        // TASK-194: the phrase is on screen; a dialog is a window of its own.
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+    ) {
         androidx.compose.material3.Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,

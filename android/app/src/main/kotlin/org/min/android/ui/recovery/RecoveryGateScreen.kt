@@ -43,6 +43,7 @@ import org.min.android.R
 import org.min.android.RecoverySession
 import org.min.android.di.AppContainer
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.SecretOnScreen
 import org.min.android.ui.theme.minColors
 
 /**
@@ -69,6 +70,7 @@ fun RecoveryGateScreen(
     session: RecoverySession,
     onReauthed: () -> Unit,
 ) {
+    SecretOnScreen() // TASK-194: the recovery password is typed here
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var pw by remember { mutableStateOf("") }

@@ -22,6 +22,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.SheetValue
@@ -36,6 +37,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.SecureFlagPolicy
 import org.min.android.ui.theme.minColors
 
 /**
@@ -43,16 +45,24 @@ import org.min.android.ui.theme.minColors
  * surface, 20 dp top corners, a 36×4 handle, content padded 12 dp at the
  * sides. Opens fully expanded — the sheets here are short. With
  * [dismissible] false the sheet only closes when the caller removes it.
+ * [secure] marks a sheet that shows a secret (recovery phrase, backup
+ * password): its window gets FLAG_SECURE whatever the activity has.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MinSheet(
     onDismiss: () -> Unit,
     dismissible: Boolean = true,
+    secure: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        // The sheet is its own window: FLAG_SECURE of the activity does not
+        // cover it, so a secret shown here sets the flag itself (TASK-194).
+        properties = ModalBottomSheetProperties(
+            securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+        ),
         // A sheet that must be answered (`dismissible = false`) refuses to
         // hide: swipe, scrim tap and back all ask this first.
         sheetState = rememberModalBottomSheetState(
@@ -127,8 +137,9 @@ fun MinDialog(
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
     dismissible: Boolean = true,
+    secure: Boolean = false,
 ) {
-    MinSheet(onDismiss = onDismissRequest, dismissible = dismissible) {
+    MinSheet(onDismiss = onDismissRequest, dismissible = dismissible, secure = secure) {
         if (title != null) {
             Box(modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 10.dp)) {
                 ProvideTextStyle(

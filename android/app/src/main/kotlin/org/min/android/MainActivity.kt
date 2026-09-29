@@ -352,6 +352,7 @@ class MainActivity : FragmentActivity() {
             extraSecure = extraSecure,
             appLockEnabled = appLockVault.isEnabled(),
             sdkInt = Build.VERSION.SDK_INT,
+            secretShown = secretHolders > 0,
         )
         if (policy.flagSecure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -369,6 +370,19 @@ class MainActivity : FragmentActivity() {
      * надо пересобрать перед снимком задачи, а не только на входе в экран.
      */
     private var lastExtraSecure = false
+
+    /**
+     * TASK-194: how many composables currently show a secret (recovery phrase,
+     * backup password). A counter, not a flag: [setScreenSecure] is also driven
+     * by ChatScreen's dispose, and nested secret screens release independently.
+     */
+    private var secretHolders = 0
+
+    /** Hold ([on] = true) or release the secure window for a secret on screen. */
+    fun holdSecretOnScreen(on: Boolean) {
+        secretHolders = (secretHolders + if (on) 1 else -1).coerceAtLeast(0)
+        setScreenSecure(lastExtraSecure)
+    }
 
     override fun onPause() {
         super.onPause()

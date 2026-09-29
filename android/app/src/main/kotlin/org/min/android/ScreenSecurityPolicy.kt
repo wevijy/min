@@ -39,15 +39,18 @@ object ScreenSecurityPolicy {
      * @param appLockEnabled задан ли PIN приложения.
      * @param sdkInt `Build.VERSION.SDK_INT` — параметром, чтобы политика
      *   проверялась на обоих ветках, а не только на той, где идёт тест.
+     * @param secretShown on screen is the recovery phrase or a backup secret
+     *   (TASK-194): the window is secure regardless of the toggles.
      */
     fun decide(
         selfBlock: Boolean,
         extraSecure: Boolean,
         appLockEnabled: Boolean,
         sdkInt: Int,
+        secretShown: Boolean = false,
     ): ScreenSecurity {
         val canBlankRecentsAlone = sdkInt >= Build.VERSION_CODES.TIRAMISU
-        val flagSecure = selfBlock || extraSecure || (appLockEnabled && !canBlankRecentsAlone)
+        val flagSecure = secretShown || selfBlock || extraSecure || (appLockEnabled && !canBlankRecentsAlone)
         return ScreenSecurity(
             flagSecure = flagSecure,
             // FLAG_SECURE и сам гасит снимок; отдельный рычаг нужен ровно для

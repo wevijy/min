@@ -79,4 +79,37 @@ class ScreenSecurityPolicyTest {
         }
         assertEquals(8, considered)
     }
+
+    @Test
+    fun a_secret_on_screen_forces_flag_secure_in_every_combination() {
+        // TASK-194: the recovery phrase and backup screens were covered only by
+        // the self-block toggle. Counter of combinations considered = 16.
+        var considered = 0
+        for (self in listOf(false, true)) {
+            for (extra in listOf(false, true)) {
+                for (lock in listOf(false, true)) {
+                    for (sdk in listOf(api29, api33)) {
+                        considered++
+                        val p = ScreenSecurityPolicy.decide(self, extra, lock, sdk, secretShown = true)
+                        assertEquals(
+                            "self=$self extra=$extra lock=$lock sdk=$sdk",
+                            ScreenSecurity(flagSecure = true, recentsSnapshot = false),
+                            p,
+                        )
+                    }
+                }
+            }
+        }
+        assertEquals(16, considered)
+    }
+
+    @Test
+    fun an_ordinary_screen_without_a_secret_gets_no_flag() {
+        // Control: the new reason must not leak into a plain chat.
+        val p = ScreenSecurityPolicy.decide(
+            selfBlock = false, extraSecure = false, appLockEnabled = false, sdkInt = api33,
+            secretShown = false,
+        )
+        assertFalse(p.flagSecure)
+    }
 }
