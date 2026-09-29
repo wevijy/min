@@ -907,7 +907,11 @@ pub(super) async fn on_resource_data<T: Transport>(
                         // и есть, а лишний булев
                         // аргумент перепутать легче,
                         // чем сделать запрос.
-                        let known = sender_knowledge(&state.path_table, &lxmf.source_hash);
+                        let known = crate::held_inbound::sender_knowledge(
+                            &state.path_table,
+                            &lxmf.source_hash,
+                            &lxmf_bytes,
+                        );
                         let held = state.awaiting_sender_bundle.hold(
                             lxmf.source_hash,
                             lxmf_bytes.clone(),

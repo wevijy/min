@@ -96,11 +96,13 @@ pub const MAX_HELD_BYTES: usize = 1024 * 1024;
 ///
 /// # Что доля защищает, а что нет — честно
 ///
-/// Различитель здесь ровно один и он дешёвый: **есть ли у нас путь к этому
-/// адресу**, то есть слышали ли мы его визитку. Подделать это дороже, чем
-/// подделать `source_hash`: визитка проверяется подписью и ограничена
-/// `PER_ORIGINATOR_ANNOUNCE_CAPACITY`, тогда как `source_hash` — просто байты
-/// в пакете.
+/// Различитель — **слышали ли мы визитку этого адреса и сходится ли подпись
+/// письма с её ключом** ([`sender_knowledge`]). Одного «путь есть» мало
+/// (TASK-196): адреса из нашей path table видит любой сосед, и поток писем с
+/// такими `source_hash` занимал бы долю известных; восемь подделок на адрес X
+/// выбирали бы глубину очереди X. Подпись LXMF — Ed25519 core-ключом, а он в
+/// визитке есть, так что подделка под известный адрес требует его закрытого
+/// ключа, а письмо с несошедшейся подписью не придерживается вовсе.
 ///
 /// Отправитель, чей адрес нам **вовсе неизвестен**, этой долей не защищён, и
 /// защищён быть не может: от анонима его не отличает ничто. Строка лечится
@@ -130,15 +132,44 @@ pub enum SenderKnowledge {
     /// Об адресе не известно ничего. Ровно тот случай, в котором ключ карты
     /// выбирает отправитель.
     Unknown,
+    /// TASK-196: ключ адреса известен из визитки, а подпись письма с ним не
+    /// сходится. Это подделка, и слота она не получает никакого.
+    Forged,
 }
 
 impl SenderKnowledge {
     /// Потолки, действующие для этого отправителя: `(отправителей, байт)`.
-    fn caps(self) -> (usize, usize) {
+    /// `None` — придерживать нельзя вовсе.
+    fn caps(self) -> Option<(usize, usize)> {
         match self {
-            SenderKnowledge::PathKnown => (MAX_HELD_SENDERS, MAX_HELD_BYTES),
-            SenderKnowledge::Unknown => (MAX_HELD_UNKNOWN_SENDERS, MAX_HELD_UNKNOWN_BYTES),
+            SenderKnowledge::PathKnown => Some((MAX_HELD_SENDERS, MAX_HELD_BYTES)),
+            SenderKnowledge::Unknown => Some((MAX_HELD_UNKNOWN_SENDERS, MAX_HELD_UNKNOWN_BYTES)),
+            SenderKnowledge::Forged => None,
         }
+    }
+}
+
+/// TASK-196: что мы знаем об отправителе придержанного письма `wire`.
+///
+/// Путь к `source` есть — подпись письма сверяется с core-ключом из визитки:
+/// сошлась — [`SenderKnowledge::PathKnown`], нет — [`SenderKnowledge::Forged`].
+/// Адрес тем самым к ключу не привязан (это делает только PQ-бандл), но
+/// выбрать чужой известный адрес ключом карты больше нельзя даром.
+pub fn sender_knowledge(
+    table: &min_path::PathTable,
+    source: &[u8; ADDRESS_LEN],
+    wire: &[u8],
+) -> SenderKnowledge {
+    let Some(entry) = table.get(source) else {
+        return SenderKnowledge::Unknown;
+    };
+    let claims_source = wire
+        .get(min_lxmf::DESTINATION_LEN..min_lxmf::DESTINATION_LEN + ADDRESS_LEN)
+        == Some(&source[..]);
+    if claims_source && min_lxmf::verify_signature(wire, &entry.public_identity).is_ok() {
+        SenderKnowledge::PathKnown
+    } else {
+        SenderKnowledge::Forged
     }
 }
 
@@ -159,6 +190,9 @@ pub enum HoldOutcome {
     RefusedTooBig,
     /// Отказ: суммарно придержано уже [`MAX_HELD_BYTES`].
     RefusedBytes,
+    /// Отказ: подпись не сходится с ключом из визитки адреса
+    /// ([`SenderKnowledge::Forged`]).
+    RefusedForged,
 }
 
 #[derive(Debug)]
@@ -193,7 +227,9 @@ impl HeldInbound {
         // `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE`: потолки — не одни на всех.
         // Ключ карты выбирает отправитель, поэтому тому, о чьём адресе не
         // известно ничего, доступна лишь ДОЛЯ обеих осей.
-        let (sender_cap, byte_cap) = known.caps();
+        let Some((sender_cap, byte_cap)) = known.caps() else {
+            return HoldOutcome::RefusedForged;
+        };
         if wire.len() > MAX_HELD_WIRE {
             return HoldOutcome::RefusedTooBig;
         }

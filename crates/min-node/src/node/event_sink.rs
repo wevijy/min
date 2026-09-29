@@ -698,6 +698,7 @@ impl EventSink {
             // Обе причины размерные, и лечатся они одним — «кто-то шлёт
             // слишком много»; какая именно, говорит `?held` в логе.
             H::RefusedTooBig | H::RefusedBytes => &self.metrics.held_inbound_refused_size,
+            H::RefusedForged => &self.metrics.held_inbound_refused_forged,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }

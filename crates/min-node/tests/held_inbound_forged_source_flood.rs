@@ -23,10 +23,11 @@
 //! ничто. Третья рука читает именно этот второй исход, чтобы «зелено» не
 //! читалось шире, чем есть.
 
-use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::handlers::handle_incoming_data;
 use min_node::held_inbound::{
-    HeldInbound, HoldOutcome, SenderKnowledge, MAX_HELD_SENDERS, MAX_HELD_UNKNOWN_SENDERS,
+    sender_knowledge, HeldInbound, HoldOutcome, SenderKnowledge, MAX_HELD_PER_SENDER,
+    MAX_HELD_SENDERS, MAX_HELD_UNKNOWN_SENDERS,
 };
 use min_node::nonce_cache::NonceTracker;
 use min_node::propagation::PropagationGate;
@@ -231,5 +232,118 @@ fn the_byte_budget_is_split_along_the_same_line() {
         ),
         HoldOutcome::Held,
         "остаток байтового бюджета принадлежит тем, чью визитку мы слышали"
+    );
+}
+
+/// TASK-196: `lxmf.delivery` address of `id`.
+fn lxmf_addr(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+    Destination::single_input(&id.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash
+}
+
+/// TASK-196: `table` learns `id` by a core-only (slim) card — the state in
+/// which its mail is held: path known, PQ bundle not yet.
+fn hear_slim_card(table: &mut PathTable, id: &PrivateIdentity, salt: u8) {
+    let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+    let core = PublicIdentity::from_bytes(&id.public().to_bytes()).unwrap();
+    assert!(!core.is_pq_bound(), "scene: the card must be core-only");
+    assert!(
+        table.record(
+            &min_packet::AnnouncePacket::build(id, &dest, [salt; 10], b""),
+            core
+        ),
+        "scene: the card is accepted"
+    );
+}
+
+/// TASK-196 red arm: the flood of the first arm, but under addresses whose
+/// cards we heard. A path alone used to buy the `PathKnown` share, and the
+/// map filled up against the honest first contact.
+#[test]
+fn a_flood_under_heard_addresses_is_refused_as_forged() {
+    let me = PrivateIdentity::generate();
+    let my_lxmf = lxmf_addr(&me);
+    let att = PrivateIdentity::generate();
+    let mut table = PathTable::new();
+    let victims: Vec<PrivateIdentity> = (0..MAX_HELD_SENDERS)
+        .map(|_| PrivateIdentity::generate())
+        .collect();
+    for (i, v) in victims.iter().enumerate() {
+        hear_slim_card(&mut table, v, i as u8);
+    }
+
+    let mut held = HeldInbound::default();
+    let now = tokio::time::Instant::now();
+    let mut forged = 0usize;
+    for v in &victims {
+        let wire = wire_claiming_source(&att, my_lxmf, lxmf_addr(v), b"squat");
+        let known = sender_knowledge(&table, &lxmf_addr(v), &wire);
+        if held.hold(lxmf_addr(v), wire, now, known) == HoldOutcome::RefusedForged {
+            forged += 1;
+        }
+    }
+    println!("MEASURE forged under heard addresses: refused {forged} of {MAX_HELD_SENDERS}");
+    assert_eq!(forged, MAX_HELD_SENDERS, "every forgery is refused");
+    assert_eq!(held.len(), 0, "the flood holds no slot");
+
+    let stranger = PrivateIdentity::generate();
+    let wire = min_lxmf::build(&stranger, my_lxmf, 1700.0, b"hello");
+    let known = sender_knowledge(&table, &lxmf_addr(&stranger), &wire);
+    assert_eq!(known, SenderKnowledge::Unknown);
+    assert_eq!(
+        held.hold(lxmf_addr(&stranger), wire, now, known),
+        HoldOutcome::Held,
+        "the honest first contact is not starved"
+    );
+}
+
+/// TASK-196: eight forgeries under X no longer spend X's queue depth.
+#[test]
+fn forgeries_under_a_heard_address_do_not_spend_its_depth() {
+    let me = PrivateIdentity::generate();
+    let my_lxmf = lxmf_addr(&me);
+    let att = PrivateIdentity::generate();
+    let x = PrivateIdentity::generate();
+    let mut table = PathTable::new();
+    hear_slim_card(&mut table, &x, 1);
+
+    let mut held = HeldInbound::default();
+    let now = tokio::time::Instant::now();
+    for _ in 0..MAX_HELD_PER_SENDER {
+        let wire = wire_claiming_source(&att, my_lxmf, lxmf_addr(&x), b"forged");
+        let known = sender_knowledge(&table, &lxmf_addr(&x), &wire);
+        assert_eq!(
+            held.hold(lxmf_addr(&x), wire, now, known),
+            HoldOutcome::RefusedForged
+        );
+    }
+    for i in 0..MAX_HELD_PER_SENDER {
+        let wire = min_lxmf::build(&x, my_lxmf, 1700.0 + i as f64, b"genuine");
+        let known = sender_knowledge(&table, &lxmf_addr(&x), &wire);
+        assert_eq!(
+            held.hold(lxmf_addr(&x), wire, now, known),
+            HoldOutcome::Held,
+            "X's genuine message {i} is held"
+        );
+    }
+}
+
+/// TASK-196 control: X's own mail under its heard card is `PathKnown`, and a
+/// sender without a path stays `Unknown`.
+#[test]
+fn a_genuine_sender_under_its_heard_card_is_path_known() {
+    let me = PrivateIdentity::generate();
+    let x = PrivateIdentity::generate();
+    let mut table = PathTable::new();
+    let wire = min_lxmf::build(&x, lxmf_addr(&me), 1700.0, b"hi");
+    assert_eq!(
+        sender_knowledge(&table, &lxmf_addr(&x), &wire),
+        SenderKnowledge::Unknown
+    );
+    hear_slim_card(&mut table, &x, 1);
+    assert_eq!(
+        sender_knowledge(&table, &lxmf_addr(&x), &wire),
+        SenderKnowledge::PathKnown
     );
 }

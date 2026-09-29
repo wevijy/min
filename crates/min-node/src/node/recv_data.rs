@@ -449,7 +449,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
             let mirror = wire.clone();
             // `HELD-INBOUND-KEYED-ON-UNVERIFIED-
             // SOURCE`: см. второй сайт удержания.
-            let known = sender_knowledge(&state.path_table, &src);
+            let known = crate::held_inbound::sender_knowledge(&state.path_table, &src, &wire);
             let held =
                 state
                     .awaiting_sender_bundle

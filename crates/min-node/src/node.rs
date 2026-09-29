@@ -9901,23 +9901,6 @@ fn wall_mark_as_instant(
     now.checked_sub(age).unwrap_or(now)
 }
 
-/// `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE`: слышали ли мы визитку этого
-/// адреса.
-///
-/// Вынесено по той же причине, что и [`mirror_held_inbound`]: сайтов
-/// удержания два, и вторая инлайн-копия разошлась бы с первой молча — а тут
-/// расхождение было бы не в логе, а в потолке.
-fn sender_knowledge(
-    table: &PathTable,
-    source: &[u8; ADDRESS_LEN],
-) -> crate::held_inbound::SenderKnowledge {
-    if table.get(source).is_some() {
-        crate::held_inbound::SenderKnowledge::PathKnown
-    } else {
-        crate::held_inbound::SenderKnowledge::Unknown
-    }
-}
-
 /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: положить придержанное входящее в
 /// долговечное зеркало.
 ///

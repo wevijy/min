@@ -356,6 +356,10 @@ pub struct Metrics {
     /// либо само оно больше `MAX_HELD_WIRE` (вложение от непроверяемого
     /// отправителя), либо исчерпан бюджет карты `MAX_HELD_BYTES`.
     pub held_inbound_refused_size: AtomicU64,
+    /// TASK-196: входящее НЕ придержано, потому что его подпись не сходится с
+    /// ключом из визитки заявленного отправителя — подделка под известный
+    /// адрес.
+    pub held_inbound_refused_forged: AtomicU64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: придержанные входящие, выброшенные по
     /// сроку годности (`HELD_INBOUND_TTL`) — визитка отправителя так и не
     /// приехала. Считаются СООБЩЕНИЯ, не отправители.
@@ -760,6 +764,7 @@ impl Metrics {
             held_inbound_refused_depth: self.held_inbound_refused_depth.load(Ordering::Relaxed),
             held_inbound_refused_senders: self.held_inbound_refused_senders.load(Ordering::Relaxed),
             held_inbound_refused_size: self.held_inbound_refused_size.load(Ordering::Relaxed),
+            held_inbound_refused_forged: self.held_inbound_refused_forged.load(Ordering::Relaxed),
             held_inbound_expired: self.held_inbound_expired.load(Ordering::Relaxed),
             transport_dropped_frames: self.transport_dropped_frames.load(Ordering::Relaxed),
             pending_secure_send_evicted: self.pending_secure_send_evicted.load(Ordering::Relaxed),
@@ -960,6 +965,7 @@ pub struct MetricsSnapshot {
     pub held_inbound_refused_depth: u64,
     pub held_inbound_refused_senders: u64,
     pub held_inbound_refused_size: u64,
+    pub held_inbound_refused_forged: u64,
     pub held_inbound_expired: u64,
     /// `QUEUE-2` (см. одноимённое поле [`Metrics`]).
     pub transport_dropped_frames: u64,

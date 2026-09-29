@@ -244,12 +244,49 @@ pub fn verify(
             min: HEADER_LEN,
         });
     }
+    check_signature(
+        &msg.destination_hash,
+        &msg.source_hash,
+        &msg.signature,
+        &wire[HEADER_LEN..],
+        source_public,
+    )
+}
+
+/// Check only the Ed25519 signature of `wire` against `signer`, WITHOUT
+/// binding `source_hash` to it.
+///
+/// For a sender known by a core-only announce: its address cannot be
+/// recomputed from the core key, so [`verify`] cannot run, yet the signature
+/// can still be checked against the announced key (TASK-196). A pass proves
+/// the holder of that key signed the message, not that it owns the address.
+pub fn verify_signature(wire: &[u8], signer: &PublicIdentity) -> Result<(), LxmfError> {
+    if wire.len() < HEADER_LEN {
+        return Err(LxmfError::TooShort {
+            got: wire.len(),
+            min: HEADER_LEN,
+        });
+    }
+    let mut dest = [0u8; DESTINATION_LEN];
+    dest.copy_from_slice(&wire[..DESTINATION_LEN]);
+    let mut source = [0u8; DESTINATION_LEN];
+    source.copy_from_slice(&wire[DESTINATION_LEN..2 * DESTINATION_LEN]);
+    let mut signature = [0u8; SIGNATURE_LEN];
+    signature.copy_from_slice(&wire[2 * DESTINATION_LEN..HEADER_LEN]);
+    check_signature(&dest, &source, &signature, &wire[HEADER_LEN..], signer)
+}
+
+fn check_signature(
+    destination_hash: &[u8; DESTINATION_LEN],
+    source_hash: &[u8; DESTINATION_LEN],
+    signature: &[u8; SIGNATURE_LEN],
+    wire_payload: &[u8],
+    signer: &PublicIdentity,
+) -> Result<(), LxmfError> {
     // PKT-F11: под подписью — payload БЕЗ message-stamp'а, а не сырой хвост wire.
-    let payload = signed_payload(&wire[HEADER_LEN..])?;
-
-    let signed_part = signed_part_bytes(&msg.destination_hash, &msg.source_hash, &payload);
-
-    if source_public.verify(&signed_part, &msg.signature) {
+    let payload = signed_payload(wire_payload)?;
+    let signed_part = signed_part_bytes(destination_hash, source_hash, &payload);
+    if signer.verify(&signed_part, signature) {
         Ok(())
     } else {
         Err(LxmfError::BadSignature)
