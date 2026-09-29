@@ -7522,9 +7522,9 @@ mod ffi_panic_barrier_tests {
     //! **Почему барьер перечисляющий, а не выборочный.** Обёртку вокруг тела
     //! ставит не человек, а макрос: `#[uniffi::export]` разворачивается в
     //! `::uniffi::rust_call(call_status, || { … })`
-    //! (`uniffi_macros-0.31.1/src/export/scaffolding.rs:250`; у async тот же
+    //! (`uniffi_macros-0.32.2/src/export/scaffolding.rs:250`; у async тот же
     //! вызов поллит future, `rustfuture/future.rs:96`), а `rust_call` — это
-    //! `panic::catch_unwind` (`uniffi_core-0.31.1/src/ffi/rustcalls.rs:207`).
+    //! `panic::catch_unwind` (`uniffi_core-0.32.2/src/ffi/rustcalls.rs:207`).
     //! Экспорт БЕЗ барьера написать нельзя: барьер приходит вместе с
     //! атрибутом. Поэтому здесь не список экспортов (он протухнет к
     //! следующему), а зонд на механизм плюс трипвайр на единственное, чем
