@@ -29,7 +29,7 @@ any platform this project targets. The one ISC-licensed crate, libloading,
 is reached only through crabgrind -> bindgen -> clang-sys, a dependency that
 libcrux-secrets declares under `cfg(valgrind_ct_test)` for its constant-time
 test harness; no build of this project sets that cfg, so none of the four is
-compiled. Verified against the full 359-package Cargo.lock graph on
+compiled. Verified against the full 352-package Cargo.lock graph on
 2026-09-29 via `cargo license`.)
 
 Dependencies where the crate's own licence does not describe what is
@@ -75,11 +75,15 @@ Direct dependencies and their licenses:
       openmls_traits, openmls_basic_credential
     tls_codec                                  Apache-2.0 OR MIT
     bip39                                      CC0-1.0
+    chacha20poly1305                           Apache-2.0 OR MIT
+    getrandom, rand_core                       MIT OR Apache-2.0
 
   Runtime and tooling
     tokio, tokio-util, bytes                   MIT
     tracing, tracing-subscriber                MIT
     rusqlite (bundled SQLCipher)               MIT / SQLite Public Domain, SQLCipher BSD-3-Clause
+    libsqlite3-sys                             MIT (Android only: vendored-OpenSSL
+      SQLCipher build; see the vendored-C note above)
     rmp (MessagePack)                          MIT
     zstd (bundled libzstd)                     BSD-3-Clause (crate and libzstd)
     bzip2                                      MIT OR Apache-2.0
@@ -89,9 +93,13 @@ Direct dependencies and their licenses:
       (min-cli only: the `t1` TLS link profile; links the system OpenSSL.
       The Android app uses the platform's Conscrypt instead.)
     qrcode                                     MIT OR Apache-2.0 (min-cli only)
+    serde, serde_json, toml                    MIT OR Apache-2.0
+    socket2, libc                              MIT OR Apache-2.0
+    if-addrs                                   MIT OR BSD-3-Clause
 
   FFI
     uniffi, uniffi_build                       MPL-2.0
+    paranoid-android                           MIT (Android only: tracing to logcat)
 
 MPL-2.0 is file-level copyleft and is compatible with Apache-2.0
 distribution: modifications made to MPL-licensed files must be published
@@ -107,10 +115,10 @@ via openmls) and option-ext -- see the full inventory below.
 Full Rust dependency inventory (from Cargo.lock, 2026-09-29)
 --------------------------------------------------------------------------
 
-Cargo.lock resolves 359 packages: 14 are this project's own workspace crates
+Cargo.lock resolves 352 packages: 14 are this project's own workspace crates
 (min-identity, min-packet, min-crypto, min-lxmf, min-path, min-transport,
 min-store, min-channel, min-resource, min-ratchet, min-node, min-cli,
-min-ffi, min-sim), leaving 345 third-party crates (306 distinct crate names;
+min-ffi, min-sim), leaving 338 third-party crates (304 distinct crate names;
 some resolve to more than one version). Source: `cargo license` (installed
 as a standalone dev tool via `cargo install --locked cargo-license`; it is
 not a workspace dependency and does not appear in any Cargo.toml). Every
@@ -211,7 +219,7 @@ of this section for zstd-sys and libsqlite3-sys.
   futures-task 0.3.34 -- Apache-2.0 OR MIT
   futures-util 0.3.34 -- Apache-2.0 OR MIT
   generic-array 0.14.7 -- MIT
-  getrandom 0.2.17, 0.3.4, 0.4.3 -- Apache-2.0 OR MIT
+  getrandom 0.2.17, 0.4.3 -- Apache-2.0 OR MIT
   ghash 0.5.1 -- Apache-2.0 OR MIT
   glob 0.3.4 -- Apache-2.0 OR MIT
   goblin 0.8.2 -- MIT
@@ -320,8 +328,8 @@ of this section for zstd-sys and libsqlite3-sys.
   proc-macro2 1.0.107 -- Apache-2.0 OR MIT
   qrcode 0.14.1 -- Apache-2.0 OR MIT
   quote 1.0.47 -- Apache-2.0 OR MIT
-  r-efi 5.3.0, 6.0.0 -- Apache-2.0 OR LGPL-2.1-or-later OR MIT
-  rand 0.10.3, 0.8.8 -- Apache-2.0 OR MIT
+  r-efi 6.0.0 -- Apache-2.0 OR LGPL-2.1-or-later OR MIT
+  rand 0.10.3 -- Apache-2.0 OR MIT
   rand_chacha 0.10.0, 0.3.1 -- Apache-2.0 OR MIT
   rand_core 0.10.1, 0.6.4 -- Apache-2.0 OR MIT
   rayon 1.12.0 -- Apache-2.0 OR MIT
@@ -369,8 +377,8 @@ of this section for zstd-sys and libsqlite3-sys.
   syn 2.0.119, 3.0.6 -- Apache-2.0 OR MIT
   tempfile 3.27.0 -- Apache-2.0 OR MIT
   textwrap 0.16.4 -- MIT
-  thiserror 1.0.69, 2.0.21 -- Apache-2.0 OR MIT
-  thiserror-impl 1.0.69, 2.0.21 -- Apache-2.0 OR MIT
+  thiserror 2.0.21 -- Apache-2.0 OR MIT
+  thiserror-impl 2.0.21 -- Apache-2.0 OR MIT
   thread_local 1.1.10 -- Apache-2.0 OR MIT
   tinyvec 1.13.3 -- Apache-2.0 OR MIT OR Zlib
   tls_codec 0.5.0 -- Apache-2.0 OR MIT
@@ -408,7 +416,6 @@ of this section for zstd-sys and libsqlite3-sys.
   vcpkg 0.2.15 -- Apache-2.0 OR MIT
   version_check 0.9.5 -- Apache-2.0 OR MIT
   wasi 0.11.1+wasi-snapshot-preview1 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
-  wasip2 1.0.4+wasi-0.2.12 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
   wasm-bindgen 0.2.129 -- Apache-2.0 OR MIT
   wasm-bindgen-macro 0.2.129 -- Apache-2.0 OR MIT
   wasm-bindgen-macro-support 0.2.129 -- Apache-2.0 OR MIT
@@ -417,7 +424,6 @@ of this section for zstd-sys and libsqlite3-sys.
   windows-link 0.2.1 -- Apache-2.0 OR MIT
   windows-sys 0.61.2 -- Apache-2.0 OR MIT
   winnow 0.7.15, 1.0.4 -- MIT
-  wit-bindgen 0.57.1 -- Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT
   x-wing 0.1.0 -- Apache-2.0 OR MIT
   x25519-dalek 2.0.1, 3.0.0 -- BSD-3-Clause
   zerocopy 0.8.59 -- Apache-2.0 OR BSD-2-Clause OR MIT
@@ -759,7 +765,7 @@ Explicitly not used
 No crate published by BeechatNetworkSystemsLtd (reticulum, Reticulum-rs,
 kaonic-*, rns-vpn-rs, rns-tun-rs, kaonic-android) is a dependency of this
 project, directly or transitively. Checked 2026-09-29 against the full
-transitive graph above: all 359 Cargo.lock package names/repository URLs and
+transitive graph above: all 352 Cargo.lock package names/repository URLs and
 all 264 Android/Gradle coordinates were grepped for
 reticulum/kaonic/rns-vpn/rns-tun/beechat -- no match in either tree.
 
