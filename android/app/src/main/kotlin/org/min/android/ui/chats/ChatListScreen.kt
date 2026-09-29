@@ -58,6 +58,8 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.StatusChip
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 
 /**
  * UX-unified: Telegram-style главный экран. Один LazyColumn,
@@ -837,4 +839,36 @@ private fun formatChatTime(ms: Long): String {
     val pattern = if (sameDay) "HH:mm" else "dd.MM"
     return java.text.SimpleDateFormat(pattern, java.util.Locale.getDefault())
         .format(java.util.Date(ms))
+}
+
+@MinPreviews
+@Composable
+private fun DirectRowPreview() {
+    MinPreviewSurface {
+        androidx.compose.foundation.layout.Column {
+            DirectRow(
+                item = FeedItem.Direct(
+                    peerHashHex = "a1b2c3d4",
+                    title = "Анна",
+                    subtitle = "Увидимся у метро",
+                    lastActivityMs = 0L,
+                    unread = 2,
+                    pinned = true,
+                ),
+                photo = null,
+                onOpen = {}, onTogglePin = {}, onRename = {}, onBlock = {}, onDelete = {},
+            )
+            DirectRow(
+                item = FeedItem.Direct(
+                    peerHashHex = "e5f6a7b8",
+                    title = "Константин Константинопольский из соседнего двора",
+                    subtitle = "Очень длинное последнее сообщение, которое не помещается в одну строку списка",
+                    lastActivityMs = 0L,
+                    unread = 0,
+                ),
+                photo = null,
+                onOpen = {}, onTogglePin = {}, onRename = {}, onBlock = {}, onDelete = {},
+            )
+        }
+    }
 }

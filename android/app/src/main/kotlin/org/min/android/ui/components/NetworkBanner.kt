@@ -27,6 +27,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import org.min.android.R
 import org.min.android.ui.theme.minColors
+import androidx.compose.foundation.layout.Column
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 
 /**
  * Полоса сетевого статуса (Min.html NetworkBanner, Variant A). Маппинг 4d:
@@ -62,5 +65,16 @@ fun NetworkBanner(peerCount: Int, modifier: Modifier = Modifier) {
                 .alpha(if (local) pulse else 1f),
         )
         Text(text = label, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
+    }
+}
+
+@MinPreviews
+@Composable
+private fun NetworkBannerPreview() {
+    MinPreviewSurface {
+        Column {
+            NetworkBanner(peerCount = 0)
+            NetworkBanner(peerCount = 3)
+        }
     }
 }

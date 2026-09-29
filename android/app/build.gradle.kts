@@ -5,6 +5,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("io.github.takahirom.roborazzi")
 }
 
 // Release-подпись: creds из gitignored keystore.properties (provision'ит build
@@ -207,6 +208,27 @@ android {
         // VERSION_CODE/GIT_SHA — показываем версию билда на экране «О приложении»).
         buildConfig = true
     }
+    // MOBILE-UI-SKILL: Roborazzi renders every @Preview on the JVM (Robolectric);
+    // generated tests need merged resources to resolve strings and themes.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.systemProperties["robolectric.pixelCopyRenderMode"] = "hardware"
+            }
+        }
+    }
+}
+
+// MOBILE-UI-SKILL: one screenshot test per @Preview under org.min.android.ui —
+// the agent's eyes for UI changes (`scripts/ui-snapshot.sh`), not a gate.
+roborazzi {
+    @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
+    generateComposePreviewRobolectricTests {
+        enable = true
+        packages = listOf("org.min.android.ui")
+        includePrivatePreviews = true
+    }
 }
 
 dependencies {
@@ -218,6 +240,8 @@ dependencies {
     // material3 stopped pulling the icon set in transitively (BOM 2026.09);
     // the screens use Icons.* from here.
     implementation("androidx.compose.material:material-icons-core")
+    // @Preview annotations only (MOBILE-UI-SKILL); no tooling runtime in the APK.
+    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.navigation:navigation-compose:2.10.2")
@@ -240,6 +264,14 @@ dependencies {
     // BUG-NEW-5: suspend AppLockVault.verify() требует runTest для
     // плоских plain-JVM unit-тестов (без instrumented-инфры).
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    // MOBILE-UI-SKILL: JVM screenshots of @Previews (Roborazzi + Robolectric).
+    testImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("org.robolectric:robolectric:4.17")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.75.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.75.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose-preview-scanner-support:1.75.0")
+    testImplementation("io.github.sergio-sastre.ComposablePreviewScanner:android:0.9.3")
 
     // SEC-1c: on-device proof (реальный Keystore-cipher + ciphertext-на-диске
     // + legacy-миграция). Только test-scope, в APK не попадает.

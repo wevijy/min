@@ -47,6 +47,8 @@ import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.AttachmentBlob
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 
 /**
  * Пузырь сообщения (Min.html Bubble, Variant A): асимметричные углы, статус.
@@ -573,4 +575,52 @@ private val REACT_EMOJI_SET =
 private fun hhmm(ms: Long): String {
     val d = java.util.Date(ms)
     return java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(d)
+}
+
+// Fixed timestamp: 2026-09-29 12:34 UTC, so screenshots do not drift with the clock.
+private const val PREVIEW_TIME_MS = 1_790_685_240_000L
+
+@MinPreviews
+@Composable
+private fun BubbleConversationPreview() {
+    MinPreviewSurface {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Bubble(ChatMsg("1", mine = false, text = "Привет! Ты рядом?", timeMs = PREVIEW_TIME_MS))
+            Bubble(
+                ChatMsg(
+                    "2",
+                    mine = true,
+                    text = "Да, в соседнем подъезде. Сообщение дойдёт даже без интернета — через соседние телефоны.",
+                    timeMs = PREVIEW_TIME_MS,
+                    status = MsgStatus.DELIVERED,
+                ),
+            )
+            Bubble(
+                ChatMsg(
+                    "3",
+                    mine = true,
+                    text = "Ок",
+                    timeMs = PREVIEW_TIME_MS,
+                    status = MsgStatus.SENDING,
+                    replyQuote = "Привет! Ты рядом?",
+                ),
+            )
+        }
+    }
+}
+
+@MinPreviews
+@Composable
+private fun BubbleFailedPreview() {
+    MinPreviewSurface {
+        Column(modifier = Modifier.padding(8.dp)) {
+            Bubble(
+                ChatMsg("4", mine = true, text = "Не дошло", timeMs = PREVIEW_TIME_MS, status = MsgStatus.FAILED),
+                onRetry = {},
+            )
+        }
+    }
 }
