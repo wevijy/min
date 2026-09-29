@@ -1012,24 +1012,30 @@ private fun ChatInputBar(
             ),
         )
         val canSend = draft.isNotBlank()
+        // TASK-182 п. 9: an empty field turns send into mic (prototype
+        // `.input-bar` without `has-text`), which opens the same voice
+        // recorder as the attach menu. «Избранное» has no voice path, so there
+        // the button stays a disabled send.
+        val voice = !canSend && attachAllowed
+        val active = canSend || voice
         IconButton(
-            onClick = onSend,
-            enabled = canSend,
+            onClick = if (voice) onVoice else onSend,
+            enabled = active,
         ) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(
-                        if (canSend) MaterialTheme.colorScheme.primary
+                        if (active) MaterialTheme.colorScheme.primary
                         else MaterialTheme.minColors.surface2,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    MinIcons.Send,
-                    "send",
-                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary
+                    if (voice) MinIcons.Mic else MinIcons.Send,
+                    stringResource(if (voice) R.string.chat_voice_cd else R.string.chat_send_cd),
+                    tint = if (active) MaterialTheme.colorScheme.onPrimary
                     else MaterialTheme.minColors.text3,
                     modifier = Modifier.size(18.dp),
                 )

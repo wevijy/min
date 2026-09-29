@@ -317,6 +317,8 @@
     <string name="attach_file">Файл</string>
     <!-- MSGR-VOICE: voice-notes -->
     <string name="attach_voice">Голосовое</string>
+    <string name="chat_send_cd">Отправить</string>
+    <string name="chat_voice_cd">Записать голосовое</string>
     <string name="voice_record_title">Запись голосового</string>
     <string name="voice_record_starting">Подготовка…</string>
     <string name="voice_record_hint">Нажмите «Отправить» когда закончите.</string>
