@@ -3,6 +3,7 @@ package org.min.android.navigation
 
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -10,7 +11,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -113,7 +113,7 @@ fun MinNavGraph(
     }
     // A-S1-S4b: activity-scoped VM на уровне графа — нужен для глобального
     // desync-prompt'а поверх любого экрана (NavHost ниже его хостит).
-    val rootActivity = LocalContext.current as ComponentActivity
+    val rootActivity = LocalActivity.current as ComponentActivity
     val rootNodeVm: NodeViewModel = viewModel(viewModelStoreOwner = rootActivity)
     Box {
     NavHost(
@@ -131,7 +131,7 @@ fun MinNavGraph(
             )
         }
         composable(Routes.MAIN) {
-            val activity = LocalContext.current as ComponentActivity
+            val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             var tab by rememberSaveable { mutableStateOf("chats") }
             val openChat: (String, String) -> Unit = { hash, name ->
@@ -230,7 +230,7 @@ fun MinNavGraph(
             BlockedContactsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.ROSTERS) {
-            val activity = LocalContext.current as ComponentActivity
+            val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             RostersScreen(
                 nodeVm = nodeVm,
@@ -242,7 +242,7 @@ fun MinNavGraph(
             )
         }
         composable(Routes.CHANNEL_DISCOVERY) {
-            val activity = LocalContext.current as ComponentActivity
+            val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             ChannelDiscoveryScreen(
                 nodeVm = nodeVm,
@@ -251,7 +251,7 @@ fun MinNavGraph(
             )
         }
         composable("${Routes.CHANNEL}/{channel}") { entry ->
-            val activity = LocalContext.current as ComponentActivity
+            val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             ChannelScreen(
                 nodeVm = nodeVm,
@@ -260,7 +260,7 @@ fun MinNavGraph(
             )
         }
         composable(Routes.GROUPS) {
-            val activity = LocalContext.current as ComponentActivity
+            val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             GroupsScreen(
                 nodeVm = nodeVm,
@@ -271,7 +271,7 @@ fun MinNavGraph(
             )
         }
         composable("${Routes.GROUP_CHAT}/{gid}/{name}") { entry ->
-            val activity = LocalContext.current as ComponentActivity
+            val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             val gid = entry.arguments?.getString("gid").orEmpty()
             val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
@@ -283,7 +283,7 @@ fun MinNavGraph(
             )
         }
         composable("${Routes.ROSTER_VIEW}/{id}/{name}") { entry ->
-            val activity = LocalContext.current as ComponentActivity
+            val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             val id = entry.arguments?.getString("id").orEmpty()
             val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
@@ -295,12 +295,12 @@ fun MinNavGraph(
             )
         }
         composable(Routes.NET) {
-            val activity = LocalContext.current as ComponentActivity
+            val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             NetSettingsScreen(nodeVm = nodeVm, onBack = { navController.popBackStack() })
         }
         composable("${Routes.CHAT}/{hash}/{name}") { entry ->
-            val activity = LocalContext.current as ComponentActivity
+            val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             val hash = entry.arguments?.getString("hash").orEmpty()
             val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
@@ -315,7 +315,7 @@ fun MinNavGraph(
             )
         }
         composable("${Routes.VERIFY}/{hash}/{name}") { entry ->
-            val activity = LocalContext.current as ComponentActivity
+            val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             val hash = entry.arguments?.getString("hash").orEmpty()
             val name = Uri.decode(entry.arguments?.getString("name").orEmpty())

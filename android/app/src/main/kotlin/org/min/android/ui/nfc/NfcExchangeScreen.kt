@@ -4,6 +4,7 @@ package org.min.android.ui.nfc
 import android.app.Activity
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,7 +32,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
@@ -62,7 +62,7 @@ fun NfcExchangeScreen(
     vm: NfcExchangeViewModel = viewModel(),
 ) {
     val ui by vm.state.collectAsState()
-    val activity = LocalContext.current as Activity
+    val activity = checkNotNull(LocalActivity.current)
 
     // Доступность NFC меняется из системных настроек, пока мы открыты ⇒
     // пересчёт при входе, а не один раз при создании VM. Уход с экрана
