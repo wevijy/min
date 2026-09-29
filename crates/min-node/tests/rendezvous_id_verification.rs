@@ -139,3 +139,65 @@ async fn expect_id_for_unrelated_dest_times_out() {
 
     cancel_b.cancel();
 }
+
+/// TASK-207: a node that is NOT the one the link names answers the
+/// path-request with an announce that carries the named `dest_hash` under
+/// its own key. The signature is valid (it signs its own claim), so the
+/// resolver must still refuse: the address is not the hash of that key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "TASK-207: red until the probe checks the address against the ML-DSA key"]
+async fn expect_id_rejects_an_announce_with_the_named_dest_under_another_key() {
+    use min_packet::announce::AnnouncePacket;
+    use min_transport::{IncomingPacket, ServerEvent};
+
+    // Bob exists only as the address in the link; he is not on the wire.
+    let bob = PrivateIdentity::generate();
+    let bob_dest_hash = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+
+    let mallory = PrivateIdentity::generate();
+    let mut claim = Destination::single_input(&mallory.public(), "lxmf", &["delivery"]).unwrap();
+    claim.hash = bob_dest_hash;
+    let forged = AnnouncePacket::build(&mallory, &claim, [7u8; 10], b"");
+
+    let mut server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let addr = server.local_addr.to_string();
+    let sender = server.sender();
+    // The task keeps the server alive until the test ends: dropping it right
+    // after the send would close the connection before the frame leaves.
+    let answered = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let answered_in = answered.clone();
+    let mallory_task = tokio::spawn(async move {
+        while let Some(ev) = server.events.recv().await {
+            if let ServerEvent::Packet { from, packet } = ev {
+                if matches!(*packet, IncomingPacket::PathRequest(_)) {
+                    sender.send_to_peer(from, forged.to_bytes()).await.unwrap();
+                    answered_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+    });
+
+    let mut alice_client = TcpAnnounceClient::connect(&addr, None)
+        .await
+        .expect("alice connect");
+    let result = resolve_via_path_request_with_retries(
+        &mut alice_client,
+        bob_dest_hash,
+        Duration::from_millis(500),
+    )
+    .await;
+
+    // Execution proof: the forged answer really went out.
+    assert!(
+        answered.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "mallory never saw the path-request"
+    );
+    assert!(
+        result.is_err(),
+        "an announce naming Bob's address under Mallory's key must not verify Bob, got {:?}",
+        result.map(|id| id.hex_hash())
+    );
+    mallory_task.abort();
+}
