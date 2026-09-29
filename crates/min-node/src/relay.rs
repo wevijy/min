@@ -472,6 +472,12 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
 
     /// Запомнить соседа с одной из сторон Link'а. Повторная запись обновляет
     /// и соседа, и время: свежий путь важнее старого (топология меняется).
+    ///
+    /// Исключение (TASK-195): сторона инициатора Link'а, уже подтверждённого
+    /// LinkProof'ом, не переписывается. `hops` в LR не подписаны, и повтор LR
+    /// с меньшим счётом от другого соседа проходит dedup — без этого правила
+    /// он уводил трафик Link'а к повторившему. До LP повтор LR (retry
+    /// инициатора) по-прежнему двигает путь.
     pub fn record(
         &mut self,
         link_id: [u8; min_packet::LINK_ID_LEN],
@@ -489,6 +495,7 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
             last_seen: now,
         });
         match side {
+            LinkSide::Initiator if path.toward_responder.is_some() => return,
             LinkSide::Initiator => path.toward_initiator = Some(via),
             LinkSide::Responder => path.toward_responder = Some(via),
         }
@@ -1978,6 +1985,38 @@ mod tests {
         t.record(L1, LinkSide::Responder, 20, t0);
         t.record(L1, LinkSide::Responder, 30, t0 + Duration::from_secs(1));
         assert_eq!(t.next_hop(&L1, &10, t0 + Duration::from_secs(1)), Some(30));
+    }
+
+    /// TASK-195: hops in an LR are not signed, so a replayed LR with fewer
+    /// hops from another neighbour passes the dedup. Once the verified LP has
+    /// laid the responder side, the initiator side is fixed: the replay must
+    /// not turn the Link's traffic toward the replayer.
+    #[test]
+    fn an_established_link_path_keeps_its_initiator_side() {
+        let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
+        let t0 = Instant::now();
+        t.record(L1, LinkSide::Initiator, 10, t0);
+        t.record(L1, LinkSide::Responder, 20, t0);
+        let t1 = t0 + Duration::from_secs(1);
+        t.record(L1, LinkSide::Initiator, 66, t1);
+        assert_eq!(t.next_hop(&L1, &20, t1), Some(10));
+        assert_eq!(
+            t.next_hop(&L1, &66, t1),
+            None,
+            "the replayer is off the path"
+        );
+    }
+
+    /// Control for TASK-195: before the LP, a repeated LR (the initiator's
+    /// retry after a lost LP) still moves the initiator side.
+    #[test]
+    fn a_pending_link_path_follows_the_repeated_lr() {
+        let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
+        let t0 = Instant::now();
+        t.record(L1, LinkSide::Initiator, 10, t0);
+        t.record(L1, LinkSide::Initiator, 30, t0 + Duration::from_secs(1));
+        t.record(L1, LinkSide::Responder, 20, t0 + Duration::from_secs(1));
+        assert_eq!(t.next_hop(&L1, &20, t0 + Duration::from_secs(1)), Some(30));
     }
 
     // ---- SIM-FIND-13: relay_link_request ----
