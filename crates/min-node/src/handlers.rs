@@ -32,15 +32,30 @@ use crate::nonce_cache::NonceTracker;
 /// исключает пересечение пространств двух приёмников.
 const NONCE_DOMAIN_SINGLE: u8 = 0x01;
 
+/// Unix seconds on the axis announce emission stamps are written on: the
+/// wall clock, not [`Clock`]. A received stamp is bounded on the same axis
+/// (TASK-205); under a virtual clock the two would disagree by however far
+/// the scene's epoch lies from today.
+fn emission_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Test `random_hash` whose emission stamp lies in the past (TASK-205 refuses
+/// stamps ahead of the clock): `tag` in the random half and in the low four
+/// stamp bytes, so a larger tag still means a later stamp.
+#[cfg(test)]
+pub(crate) fn past_stamp(tag: u8) -> [u8; 10] {
+    [tag, tag, tag, tag, tag, 0, tag, tag, tag, tag]
+}
+
 /// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
 pub fn generate_random_hash() -> [u8; 10] {
     let mut out = [0u8; 10];
     rand::rng().fill_bytes(&mut out[..5]);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let bytes = now.to_be_bytes();
+    let bytes = emission_now_secs().to_be_bytes();
     out[5..].copy_from_slice(&bytes[3..8]);
     out
 }
@@ -390,7 +405,7 @@ pub fn handle_incoming_announce(
             // а `PathTable::gc` сравнивает его с `clock.now()` — то есть с
             // виртуальной. Инвариант `Clock` («под Virtual ВСЕ mono-значения
             // узла происходят из `clock.now()`») здесь нарушался.
-            table.record_at(announce, pub_id, clock.now());
+            table.record_announce_at(announce, pub_id, clock.now(), emission_now_secs());
             Some(AnnounceOutcome {
                 destination_hash: announce.destination_hash,
                 identity_hash,
@@ -2216,7 +2231,12 @@ mod envelope_prefix_collision_tests {
         let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
         let mut table = PathTable::new();
         table.record(
-            &min_packet::AnnouncePacket::build(&alice, &alice_lxmf, [0x11; 10], b""),
+            &min_packet::AnnouncePacket::build(
+                &alice,
+                &alice_lxmf,
+                crate::handlers::past_stamp(0x11),
+                b"",
+            ),
             alice.public(),
         );
 
@@ -2439,7 +2459,12 @@ mod proof_after_verify_tests {
         let sender = PrivateIdentity::generate();
         let sender_dest =
             Destination::single_input(&sender.public(), "lxmf", &["delivery"]).unwrap();
-        let announce = min_packet::AnnouncePacket::build(&sender, &sender_dest, [0x51; 10], b"s");
+        let announce = min_packet::AnnouncePacket::build(
+            &sender,
+            &sender_dest,
+            crate::handlers::past_stamp(0x51),
+            b"s",
+        );
         let mut table = PathTable::new();
         // Отправитель известен и PQ-привязан — гейт удержания A5 к нему не
         // применяется, значит вопрос решает ровно подпись.
@@ -3951,7 +3976,7 @@ mod path_admission_tests {
 
     fn announce_with_hops(id: &PrivateIdentity, hops: u8) -> (AnnouncePacket, Destination) {
         let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
-        let mut a = AnnouncePacket::build(id, &dest, [0x31; 10], b"x");
+        let mut a = AnnouncePacket::build(id, &dest, crate::handlers::past_stamp(0x31), b"x");
         a.hops = hops;
         (a, dest)
     }
@@ -4095,7 +4120,12 @@ mod slim_announce_tests {
     fn forge_announce_for(attacker: &PrivateIdentity, victim_dest: &Destination) -> AnnouncePacket {
         let attacker_dest =
             Destination::single_input(&attacker.public(), "lxmf", &["delivery"]).unwrap();
-        let mut forged = AnnouncePacket::build(attacker, &attacker_dest, [0x11; 10], b"");
+        let mut forged = AnnouncePacket::build(
+            attacker,
+            &attacker_dest,
+            crate::handlers::past_stamp(0x11),
+            b"",
+        );
         forged.destination_hash = victim_dest.hash;
         forged.name_hash = victim_dest.name_hash;
         forged.hops = 1;
@@ -4161,7 +4191,7 @@ mod slim_announce_tests {
         let store = min_store::Store::open_in_memory().unwrap();
         let peer = PrivateIdentity::generate();
         let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"]).unwrap();
-        let announce = AnnouncePacket::build(&peer, &dest, [0x22; 10], b"");
+        let announce = AnnouncePacket::build(&peer, &dest, crate::handlers::past_stamp(0x22), b"");
 
         let mut table = PathTable::new();
         let outcome = handle_incoming_announce(clock, &announce, &mut table, Some(&store))
@@ -4204,7 +4234,8 @@ mod slim_announce_tests {
         let mut table = PathTable::new();
         warm_up_path_table(clock, &store, &mut table);
 
-        let mut announce = AnnouncePacket::build(&peer, &dest, [0x33; 10], b"");
+        let mut announce =
+            AnnouncePacket::build(&peer, &dest, crate::handlers::past_stamp(0x33), b"");
         announce.hops = 2;
         let outcome = handle_incoming_announce(clock, &announce, &mut table, Some(&store))
             .expect("подлинная визитка известного пира принимается");
@@ -4248,7 +4279,12 @@ mod slim_announce_tests {
 
         // Сцена: пир известен ТОЛЬКО по core-ключу — PQ-бандл ещё не подтянут.
         // Это штатное состояние после слима A5, а не редкий угол.
-        let mut honest = AnnouncePacket::build(&victim, &victim_dest, [0x01; 10], b"honest");
+        let mut honest = AnnouncePacket::build(
+            &victim,
+            &victim_dest,
+            crate::handlers::past_stamp(0x01),
+            b"honest",
+        );
         honest.hops = 1;
         honest.transport_id = Some([0xAA; ADDRESS_LEN]);
         let mut table = PathTable::new();
@@ -4320,7 +4356,8 @@ mod slim_announce_tests {
         let peer = PrivateIdentity::generate();
         let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"]).unwrap();
 
-        let mut first = AnnouncePacket::build(&peer, &dest, [0x01; 10], b"peer");
+        let mut first =
+            AnnouncePacket::build(&peer, &dest, crate::handlers::past_stamp(0x01), b"peer");
         first.hops = 1;
         first.transport_id = Some([0xAA; ADDRESS_LEN]);
         let mut table = PathTable::new();
@@ -4334,7 +4371,8 @@ mod slim_announce_tests {
         );
 
         // Тот же пир, тот же core-ключ, метка эмиссии выше, ДРУГОЙ релей.
-        let mut moved = AnnouncePacket::build(&peer, &dest, [0x21; 10], b"peer");
+        let mut moved =
+            AnnouncePacket::build(&peer, &dest, crate::handlers::past_stamp(0x21), b"peer");
         moved.hops = 3;
         moved.transport_id = Some([0xBB; ADDRESS_LEN]);
         assert!(
@@ -4392,7 +4430,12 @@ mod slim_announce_tests {
 
         // Настоящий владелец в этот момент протолкнуться не может — так и
         // задумано, иначе привязки не существует.
-        let mut honest = AnnouncePacket::build(&victim, &victim_dest, [0x21; 10], b"honest");
+        let mut honest = AnnouncePacket::build(
+            &victim,
+            &victim_dest,
+            crate::handlers::past_stamp(0x21),
+            b"honest",
+        );
         honest.transport_id = Some([0xAA; ADDRESS_LEN]);
         assert!(
             handle_incoming_announce(clock, &honest, &mut table, Some(&store)).is_none(),
@@ -4512,14 +4555,24 @@ mod pq_binding_gate_tests {
 
         let mut table = PathTable::new();
         let (source_dest, source_pub) = if hold_gate_scene {
-            let announce = min_packet::AnnouncePacket::build(&att, &alias_dest, [0x44; 10], b"");
+            let announce = min_packet::AnnouncePacket::build(
+                &att,
+                &alias_dest,
+                crate::handlers::past_stamp(0x44),
+                b"",
+            );
             assert!(
                 handle_incoming_announce(clock, &announce, &mut table, Some(&store)).is_some(),
                 "самосогласованная слим-визитка принимается как подсказка о пути"
             );
             (alias_dest.hash, core_only)
         } else {
-            let announce = min_packet::AnnouncePacket::build(&att, &bound_dest, [0x45; 10], b"");
+            let announce = min_packet::AnnouncePacket::build(
+                &att,
+                &bound_dest,
+                crate::handlers::past_stamp(0x45),
+                b"",
+            );
             table.record(&announce, att.public());
             (bound_dest.hash, att.public())
         };

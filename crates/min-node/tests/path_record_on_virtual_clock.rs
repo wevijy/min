@@ -58,7 +58,9 @@ async fn announce_record_lands_on_the_node_clock_not_the_wall_clock() {
     let peer = PrivateIdentity::generate();
     let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
         .expect("destination строится");
-    let announce = min_packet::AnnouncePacket::build(&peer, &dest, [7u8; 10], b"");
+    let announce =
+        // Zero high stamp byte: an emission stamp in the past (TASK-205).
+        min_packet::AnnouncePacket::build(&peer, &dest, [7, 7, 7, 7, 7, 0, 7, 7, 7, 7], b"");
 
     let mut table = PathTable::new();
     let outcome = handle_incoming_announce(clock, &announce, &mut table, None)

@@ -231,7 +231,8 @@ async fn assert_only_gate(idx: usize, packets: Vec<IncomingPacket>) {
 // ------------------------------------------------------------- строители
 
 fn announce_of(id: &PrivateIdentity, dest: &Destination, hops: u8) -> AnnouncePacket {
-    let mut a = AnnouncePacket::build(id, dest, [3u8; 10], b"hop-gates");
+    // Zero high stamp byte: an emission stamp in the past (TASK-205).
+    let mut a = AnnouncePacket::build(id, dest, [3, 3, 3, 3, 3, 0, 3, 3, 3, 3], b"hop-gates");
     a.hops = hops;
     a
 }

@@ -47,6 +47,10 @@ pub const MAX_KNOWN_DESTINATIONS: usize = 4096;
 /// длина: единицы, а не 64.
 pub const MAX_RANDOM_BLOBS: usize = 64;
 
+/// TASK-205: how far ahead of our clock an announce's emission stamp may be.
+/// Covers ordinary clock skew between phones; a stamp beyond it is refused.
+pub const MAX_EMITTED_AHEAD: Duration = Duration::from_secs(60 * 60);
+
 /// `NO-PATH-EXPIRY-NO-STATES`: состояние пути. Reference RNS
 /// `Transport.STATE_UNKNOWN` / `STATE_UNRESPONSIVE` (`Transport.py:1757`,
 /// `mark_path_unresponsive`).
@@ -207,7 +211,34 @@ impl PathTable {
         self.record_at(packet, public_identity, Instant::now())
     }
 
+    /// [`PathTable::record_at`] behind a bound on the emission stamp: an
+    /// announce stamped later than `now_unix_secs + MAX_EMITTED_AHEAD` is
+    /// rejected (TASK-205).
+    ///
+    /// The acceptance rule wants a newer stamp than the last one accepted, so
+    /// one announce from the far future — a peer whose clock ran ahead, or a
+    /// deliberate stamp — would make every honest announce "older" and freeze
+    /// the path until TTL-gc, seven days. Refusing it costs a peer whose clock
+    /// is more than [`MAX_EMITTED_AHEAD`] fast its path; accepting it and
+    /// storing a clamped stamp instead would let a replay of it rewrite the
+    /// path again and again.
+    pub fn record_announce_at(
+        &mut self,
+        packet: &AnnouncePacket,
+        public_identity: PublicIdentity,
+        at: Instant,
+        now_unix_secs: u64,
+    ) -> bool {
+        let limit = now_unix_secs.saturating_add(MAX_EMITTED_AHEAD.as_secs());
+        if announce_emitted(packet) > limit {
+            return false;
+        }
+        self.record_at(packet, public_identity, at)
+    }
+
     /// То же что `record`, но с явным timestamp'ом — для тестов.
+    /// Верхней границы на метку эмиссии здесь нет — её ставит
+    /// [`PathTable::record_announce_at`].
     ///
     /// Возвращает `true`, если запись обновлена, и `false`, если визитка
     /// отвергнута как повтор или как устаревшая ([`Record::accepts`]).
@@ -702,6 +733,36 @@ mod tests {
         assert!(t.record_at(&newer, alice.public(), t0));
         assert!(!t.record_at(&older, alice.public(), t0 + Duration::from_secs(1)));
         assert_eq!(t.get(&dest.hash).unwrap().app_data, b"new");
+    }
+
+    /// TASK-205: one announce stamped a day ahead must not freeze the path
+    /// against the honest announces that follow it.
+    #[test]
+    fn a_future_stamp_does_not_freeze_the_path() {
+        let alice = PrivateIdentity::generate();
+        let dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let now = 1_000_000u64;
+        let day = 24 * 60 * 60;
+        let future = AnnouncePacket::build(&alice, &dest, emitted_at(now + day, 0xF0), b"future");
+        let honest = AnnouncePacket::build(&alice, &dest, emitted_at(now + 10, 0x01), b"honest");
+
+        let t0 = Instant::now();
+        let mut t = PathTable::new();
+        assert!(!t.record_announce_at(&future, alice.public(), t0, now));
+        assert!(t.record_announce_at(&honest, alice.public(), t0, now + 10));
+        assert_eq!(t.get(&dest.hash).unwrap().app_data, b"honest");
+    }
+
+    /// Control to the arm above: skew inside the tolerance is accepted.
+    #[test]
+    fn a_stamp_within_the_tolerance_is_accepted() {
+        let alice = PrivateIdentity::generate();
+        let dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let now = 1_000_000u64;
+        let ahead = now + MAX_EMITTED_AHEAD.as_secs();
+        let ann = AnnouncePacket::build(&alice, &dest, emitted_at(ahead, 0x02), b"skewed");
+        let mut t = PathTable::new();
+        assert!(t.record_announce_at(&ann, alice.public(), Instant::now(), now));
     }
 
     /// Две РАЗНЫЕ визитки одной секунды — законны (симулятор с виртуальными
