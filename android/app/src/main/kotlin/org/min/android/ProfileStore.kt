@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
+import org.min.android.ui.components.AvatarColor
+
 /**
  * MSGR-PROFILE: персистентный **локальный** профиль пользователя — статус-
  * текст, выбранный акцент аватара (hue-override) и локально выбранное фото
@@ -25,6 +27,7 @@ class ProfileStore(private val prefs: ContactPrefs) {
 
     private fun statusKey(id: String) = "profile.$id.status"
     private fun hueKey(id: String) = "profile.$id.hue"
+    private fun colorKey(id: String) = "profile.$id.color"
     /// Ключ прежней (опровергнутой) схемы — остался ради очистки в [clear].
     private fun avatarUriKey(id: String) = "profile.$id.avatar_uri"
     private fun avatarPhotoKey(id: String) = "profile.$id.avatar_webp"
@@ -60,6 +63,29 @@ class ProfileStore(private val prefs: ContactPrefs) {
     }
 
     /**
+     * Free avatar colour picked on the wheel, or `null` for auto (the
+     * name-derived gradient, tinted by [avatarHueOverride] when set). A
+     * garbled or out-of-range value reads as auto.
+     */
+    fun avatarColor(id: String): AvatarColor? {
+        val parts = prefs.getString(colorKey(id))?.split(',') ?: return null
+        val nums = parts.mapNotNull { it.toIntOrNull() }
+        if (nums.size != 3 || parts.size != 3) return null
+        return AvatarColor(nums[0], nums[1], nums[2]).takeIf { it.isValid() }
+    }
+
+    /** Set or clear the free avatar colour. `null` or out of range clears it (= auto). */
+    fun setAvatarColor(id: String, color: AvatarColor?) {
+        if (color != null && color.isValid()) {
+            prefs.putString(colorKey(id), "${color.h},${color.s},${color.l}")
+        } else {
+            prefs.remove(colorKey(id))
+        }
+    }
+
+    private fun AvatarColor.isValid() = h in 0..359 && s in 0..100 && l in 0..100
+
+    /**
      * Фото профиля байтами (WebP ≤ потолка провода) либо `null`. Битая
      * base64-строка читается как «фото нет» — экран не роняем.
      */
@@ -81,6 +107,7 @@ class ProfileStore(private val prefs: ContactPrefs) {
     fun clear(id: String) {
         prefs.remove(statusKey(id))
         prefs.remove(hueKey(id))
+        prefs.remove(colorKey(id))
         prefs.remove(avatarUriKey(id))
         prefs.remove(avatarPhotoKey(id))
     }
@@ -95,6 +122,7 @@ class ProfileStore(private val prefs: ContactPrefs) {
         if (oldId == newId) return
         statusText(oldId)?.let { setStatusText(newId, it) }
         avatarHueOverride(oldId)?.let { setAvatarHueOverride(newId, it) }
+        avatarColor(oldId)?.let { setAvatarColor(newId, it) }
         avatarPhoto(oldId)?.let { setAvatarPhoto(newId, it) }
         clear(oldId)
     }

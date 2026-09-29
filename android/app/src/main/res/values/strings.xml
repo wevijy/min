@@ -40,6 +40,8 @@
     <string name="profile_status">Статус</string>
     <string name="profile_status_hint">Чем заняты?</string>
     <string name="profile_avatar_color">Цвет аватара</string>
+    <string name="profile_avatar_color_auto">Цвет аватара: авто</string>
+    <string name="profile_avatar_lightness">Светлота</string>
     <string name="profile_set_photo">Выбрать фото</string>
     <string name="profile_clear_photo">Убрать фото</string>
     <string name="profile_photo_too_big">Не удалось сжать фото до размера, который уходит по сети одним пакетом. Попробуйте другое изображение</string>

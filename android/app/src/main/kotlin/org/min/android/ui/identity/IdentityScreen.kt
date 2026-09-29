@@ -2,22 +2,20 @@
 package org.min.android.ui.identity
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -41,8 +39,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import org.min.android.ui.components.QrImage
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -57,6 +53,7 @@ import org.min.android.ProfileStore
 import org.min.android.R
 import org.min.android.SealingContactPrefs
 import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.AvatarColor
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
@@ -130,7 +127,9 @@ private fun IdentityBody(
     val appContext = LocalContext.current.applicationContext
     var statusDraft by remember(name) { mutableStateOf(profileStore.statusText(name) ?: "") }
     var savedStatus by remember(name) { mutableStateOf(profileStore.statusText(name)) }
-    var hueOverride by remember(name) { mutableStateOf(profileStore.avatarHueOverride(name)) }
+    val hueOverride = remember(name) { profileStore.avatarHueOverride(name) }
+    var avatarColor by remember(name) { mutableStateOf(profileStore.avatarColor(name)) }
+    var showColorSheet by remember { mutableStateOf(false) }
     // Единица 16: фото живёт БАЙТАМИ. Прежняя схема (сохранить content-URI)
     // измерена и опровергнута: грант photo-picker'а исчезает вместе с
     // процессом, и после перезапуска фото молча становилось инициалом.
@@ -194,7 +193,7 @@ private fun IdentityBody(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Avatar(name = name, size = 92.dp, hueOverride = hueOverride, photo = avatarPhoto)
+            Avatar(name = name, size = 92.dp, hueOverride = hueOverride, photo = avatarPhoto, color = avatarColor)
             Spacer(Modifier.height(14.dp))
             Text(
                 name,
@@ -263,19 +262,25 @@ private fun IdentityBody(
             }
 
             Spacer(Modifier.height(8.dp))
-            Text(
-                stringResource(R.string.profile_avatar_color).uppercase(),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.labelMedium,
+            AvatarColorRow(
+                name = name,
+                hueOverride = hueOverride,
+                color = avatarColor,
+                onClick = { showColorSheet = true },
             )
-            Spacer(Modifier.height(8.dp))
-            AvatarHueRow(
-                selected = hueOverride,
-                onSelect = {
-                    hueOverride = it
-                    profileStore.setAvatarHueOverride(name, it)
-                },
-            )
+            if (showColorSheet) {
+                AvatarColorSheet(
+                    name = name,
+                    hueOverride = hueOverride,
+                    saved = avatarColor,
+                    onSave = {
+                        avatarColor = it
+                        profileStore.setAvatarColor(name, it)
+                        showColorSheet = false
+                    },
+                    onDismiss = { showColorSheet = false },
+                )
+            }
 
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -481,48 +486,30 @@ private fun rememberProfileStore(): ProfileStore {
     }
 }
 
-/**
- * MSGR-PROFILE: палитра акцентов аватара. Первый свотч — «авто» (hue из имени,
- * [selected] == null), остальные задают [ProfileStore.avatarHueOverride].
- */
+/** Row that opens [AvatarColorSheet]: title, the current avatar, a chevron. */
 @Composable
-private fun AvatarHueRow(selected: Int?, onSelect: (Int?) -> Unit) {
-    val hues = listOf<Int?>(null, 0, 40, 120, 200, 270, 320)
+private fun AvatarColorRow(name: String, hueOverride: Int?, color: AvatarColor?, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        hues.forEach { hue ->
-            val swatch = if (hue == null) {
-                MaterialTheme.minColors.text2
-            } else {
-                Color.hsl(hue.toFloat(), 0.30f, 0.32f)
-            }
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(swatch)
-                    .then(
-                        if (hue == selected) {
-                            Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .clickable { onSelect(hue) },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (hue == null) {
-                    Text(
-                        "A",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 13.sp,
-                    )
-                }
-            }
-        }
+        Text(
+            stringResource(R.string.profile_avatar_color),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Avatar(name = name, size = 32.dp, hueOverride = hueOverride, color = color)
+        Icon(
+            MinIcons.Chevron,
+            contentDescription = null,
+            tint = MaterialTheme.minColors.text3,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 

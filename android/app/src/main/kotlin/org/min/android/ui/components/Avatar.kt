@@ -38,9 +38,18 @@ import kotlinx.coroutines.withContext
  * заданы и декодируются — рендерим фото (crop в круг); иначе fallback на
  * имя-дериватив (инициал+градиент). [hueOverride] перебивает hue. Декод —
  * off-main (produceState + Dispatchers.IO); битые байты ⇒ инициал.
+ *
+ * [color] — a free colour from the wheel; it overrides [hueOverride] and picks
+ * black or white ink by contrast ([avatarLook]).
  */
 @Composable
-fun Avatar(name: String, size: Dp = 40.dp, hueOverride: Int? = null, photo: ByteArray? = null) {
+fun Avatar(
+    name: String,
+    size: Dp = 40.dp,
+    hueOverride: Int? = null,
+    photo: ByteArray? = null,
+    color: AvatarColor? = null,
+) {
     // См. LINT-APP-GATE-8-ERRORS: `ProduceStateDoesNotAssignValue` не понимает
     // перегрузку `produceState` с ключами (сужено пятью руками). Ключ — сами
     // байты: без него фото не перерисуется при смене аватара.
@@ -58,11 +67,18 @@ fun Avatar(name: String, size: Dp = 40.dp, hueOverride: Int? = null, photo: Byte
         }
     }
 
-    val code0 = name.firstOrNull()?.code ?: 0
-    val code1 = name.getOrNull(1)?.code ?: 0
-    val hue = (hueOverride ?: ((code0 * 37 + code1 * 7) % 360)).toFloat()
-    val c1 = Color.hsl(hue, 0.30f, 0.32f)
-    val c2 = Color.hsl((hue + 25f) % 360f, 0.30f, 0.22f)
+    val hue = (hueOverride ?: nameHue(name)).toFloat()
+    val look = color?.let { avatarLook(it) }
+    val c1: Color
+    val c2: Color
+    if (color != null && look != null) {
+        c1 = Color.hsl(color.h.toFloat(), color.s / 100f, color.l / 100f)
+        c2 = Color.hsl(color.h.toFloat(), color.s / 100f, look.secondLightness / 100f)
+    } else {
+        c1 = Color.hsl(hue, 0.30f, 0.32f)
+        c2 = Color.hsl((hue + 25f) % 360f, 0.30f, 0.22f)
+    }
+    val ink = if (look == null || look.whiteInk) Color.White else Color.Black
     val initial = name.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "?"
     Box(
         modifier = Modifier
@@ -82,7 +98,7 @@ fun Avatar(name: String, size: Dp = 40.dp, hueOverride: Int? = null, photo: Byte
         } else {
             Text(
                 text = initial,
-                color = Color.White,
+                color = ink,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = (size.value * 0.42f).sp,
             )

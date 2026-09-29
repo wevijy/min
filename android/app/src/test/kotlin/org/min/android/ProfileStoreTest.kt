@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
+import org.min.android.ui.components.AvatarColor
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -88,5 +89,36 @@ class ProfileStoreTest {
         assertEquals("hi", s.statusText("new"))
         assertNull(s.avatarHueOverride("new"))
         assertNull(s.avatarPhoto("new"))
+    }
+
+    @Test
+    fun avatar_color_round_trip_and_clear() {
+        val s = ProfileStore(FakeProfilePrefs())
+        assertNull(s.avatarColor("id"))
+        s.setAvatarColor("id", AvatarColor(210, 45, 60))
+        assertEquals(AvatarColor(210, 45, 60), s.avatarColor("id"))
+        s.setAvatarColor("id", null)
+        assertNull(s.avatarColor("id"))
+    }
+
+    @Test
+    fun avatar_color_out_of_range_or_garbled_reads_as_auto() {
+        val prefs = FakeProfilePrefs()
+        val s = ProfileStore(prefs)
+        s.setAvatarColor("id", AvatarColor(360, 45, 60))
+        assertNull(s.avatarColor("id"))
+        prefs.map["profile.id.color"] = "12,abc,40"
+        assertNull(s.avatarColor("id"))
+    }
+
+    @Test
+    fun avatar_color_is_migrated_and_cleared() {
+        val s = ProfileStore(FakeProfilePrefs())
+        s.setAvatarColor("old", AvatarColor(10, 20, 30))
+        s.migrate("old", "new")
+        assertEquals(AvatarColor(10, 20, 30), s.avatarColor("new"))
+        assertNull(s.avatarColor("old"))
+        s.clear("new")
+        assertNull(s.avatarColor("new"))
     }
 }
