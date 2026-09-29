@@ -22,7 +22,7 @@
 //!
 //! Wire-формат cookie: `ts(8, u64 BE secs) ‖ mac(16)` = [`COOKIE_LEN`] байт.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;

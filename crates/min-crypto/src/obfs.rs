@@ -157,7 +157,7 @@ fn dh(
 fn seal_box(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
     XChaCha20Poly1305::new(key.into())
         .encrypt(
-            XNonce::from_slice(&[0u8; NONCE_LEN]),
+            &XNonce::from([0u8; NONCE_LEN]),
             Payload {
                 msg: plaintext,
                 aad,
@@ -169,7 +169,7 @@ fn seal_box(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
 fn open_box(key: &[u8; KEY_LEN], aad: &[u8], ciphertext: &[u8]) -> Option<Vec<u8>> {
     XChaCha20Poly1305::new(key.into())
         .decrypt(
-            XNonce::from_slice(&[0u8; NONCE_LEN]),
+            &XNonce::from([0u8; NONCE_LEN]),
             Payload {
                 msg: ciphertext,
                 aad,
@@ -260,7 +260,7 @@ impl Direction {
 
     fn len_mask(&self) -> [u8; RECORD_HEADER_LEN] {
         let mut mac =
-            <HmacSha256 as Mac>::new_from_slice(&self.len_key[..]).expect("HMAC takes any key");
+            <HmacSha256 as KeyInit>::new_from_slice(&self.len_key[..]).expect("HMAC takes any key");
         mac.update(&self.counter.to_le_bytes());
         let tag = mac.finalize().into_bytes();
         [tag[0], tag[1]]
@@ -315,7 +315,7 @@ impl Sealer {
         let len_bytes = body_len.to_be_bytes();
         let body = XChaCha20Poly1305::new((&*d.data_key).into())
             .encrypt(
-                XNonce::from_slice(&d.nonce()),
+                &XNonce::from(d.nonce()),
                 Payload {
                     msg: &plain,
                     aad: &len_bytes,
@@ -355,7 +355,7 @@ impl Opener {
         }
         let plain = XChaCha20Poly1305::new((&*d.data_key).into())
             .decrypt(
-                XNonce::from_slice(&d.nonce()),
+                &XNonce::from(d.nonce()),
                 Payload {
                     msg: &buf[RECORD_HEADER_LEN..RECORD_HEADER_LEN + body_len],
                     aad: &len_bytes,

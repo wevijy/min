@@ -68,20 +68,20 @@ rc_mutex = "warn"
 # Cryptography
 ed25519-dalek = { version = "2.1", features = ["rand_core"] }
 x25519-dalek = { version = "2.0", features = ["static_secrets"] }
-sha2 = "0.10"
+sha2 = "0.11"
 rand = "0.8"
 rand_core = "0.6"
-aes = "0.8"
-cbc = { version = "0.1", features = ["std"] }
-hmac = "0.12"
-hkdf = "0.12"
+aes = "0.9"
+cbc = "0.2"
+hmac = "0.13"
+hkdf = "0.13"
 subtle = "2.5"
 rmp = "0.8"
 bip39 = "2.1"
 # IDEXPORT #1: Argon2id KEK (pure-Rust); zeroize уже в дереве (transitive).
 # default-features=false → без password-hash/base64ct/rand-фасада; alloc =
 # hash_password_into; zeroize-feature зануляет внутренние memory-блоки.
-argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = "1.8"
 
 # Runtime

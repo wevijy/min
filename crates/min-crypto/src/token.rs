@@ -15,9 +15,9 @@
 //! HMAC покрывает `iv || ciphertext`.
 
 #[cfg(test)]
-use aes::cipher::BlockEncryptMut;
-use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, KeyIvInit};
-use hmac::{Hmac, Mac};
+use aes::cipher::BlockModeEncrypt;
+use aes::cipher::{block_padding::NoPadding, BlockModeDecrypt, KeyIvInit};
+use hmac::{Hmac, KeyInit, Mac};
 #[cfg(test)]
 use rand::{rngs::OsRng, RngCore};
 use sha2::Sha256;
@@ -76,7 +76,7 @@ impl Token {
         let enc = Aes256CbcEnc::new_from_slices(&self.encryption_key, &iv)
             .expect("AES-256 key/iv length valid");
         let n = padded.len();
-        enc.encrypt_padded_mut::<NoPadding>(&mut buf, n)
+        enc.encrypt_padded::<NoPadding>(&mut buf, n)
             .expect("AES-256 encrypt no overflow");
         let mut signed_parts = Vec::with_capacity(IV_LEN + buf.len());
         signed_parts.extend_from_slice(&iv);
@@ -123,7 +123,7 @@ impl Token {
         let dec = Aes256CbcDec::new_from_slices(&self.encryption_key, &iv)
             .expect("AES-256 key/iv length valid");
         let plain_padded = dec
-            .decrypt_padded_mut::<NoPadding>(&mut buf[..n])
+            .decrypt_padded::<NoPadding>(&mut buf[..n])
             .map_err(|_| TokenError::BadCiphertextLen)?;
         pkcs7::unpad(plain_padded).ok_or(TokenError::BadPadding)
     }

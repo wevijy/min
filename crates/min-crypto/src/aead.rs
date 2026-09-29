@@ -63,7 +63,7 @@ fn build_aad(suite_tag: u8, aad_context: &[u8], nonce: &[u8]) -> Vec<u8> {
 pub fn seal(suite: CryptoSuite, key: &[u8; 32], aad_context: &[u8], plaintext: &[u8]) -> Vec<u8> {
     let mut nonce_bytes = [0u8; AEAD_NONCE_LEN];
     OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = XNonce::from_slice(&nonce_bytes);
+    let nonce = XNonce::from(nonce_bytes);
 
     let suite_tag = suite.tag();
     let aad = build_aad(suite_tag, aad_context, &nonce_bytes);
@@ -72,7 +72,7 @@ pub fn seal(suite: CryptoSuite, key: &[u8; 32], aad_context: &[u8], plaintext: &
     // encrypt с AAD не падает на корректных входах (alloc-feature on).
     let ct = cipher
         .encrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: plaintext,
                 aad: &aad,
@@ -114,12 +114,12 @@ pub fn open(key: &[u8; 32], aad_context: &[u8], wire: &[u8]) -> Result<Vec<u8>, 
 
     let nonce_bytes = &wire[SUITE_TAG_LEN..SUITE_TAG_LEN + AEAD_NONCE_LEN];
     let ct = &wire[SUITE_TAG_LEN + AEAD_NONCE_LEN..];
-    let nonce = XNonce::from_slice(nonce_bytes);
+    let nonce = XNonce::try_from(nonce_bytes).expect("the slice is AEAD_NONCE_LEN long");
     let aad = build_aad(suite_tag, aad_context, nonce_bytes);
 
     let cipher = XChaCha20Poly1305::new(key.into());
     cipher
-        .decrypt(nonce, Payload { msg: ct, aad: &aad })
+        .decrypt(&nonce, Payload { msg: ct, aad: &aad })
         .map_err(|_| AeadError::Decrypt)
 }
 

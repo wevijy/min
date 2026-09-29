@@ -131,16 +131,17 @@ pub fn xor_resource_stream(
     resource_hash: &[u8; 32],
     stream: &mut [u8],
 ) {
-    use chacha20poly1305::aead::AeadInPlace;
+    use chacha20poly1305::aead::AeadInOut;
     use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
     let key = derive_array::<32>(base, None, RESOURCE_STREAM_INFO);
     let cipher = XChaCha20Poly1305::new((&*key).into());
-    let nonce = XNonce::from_slice(&resource_hash[..aead::AEAD_NONCE_LEN]);
+    let nonce = XNonce::try_from(&resource_hash[..aead::AEAD_NONCE_LEN])
+        .expect("the slice is AEAD_NONCE_LEN long");
     // The AEAD's in-place encryption is the XChaCha20 keystream XOR; its tag
     // is dropped. It fails only past the cipher's length limit (256 GiB),
     // far above any Resource.
     cipher
-        .encrypt_in_place_detached(nonce, b"", stream)
+        .encrypt_inout_detached(&nonce, b"", stream.into())
         .expect("a Resource stream is far below the XChaCha20 length limit");
 }
 
