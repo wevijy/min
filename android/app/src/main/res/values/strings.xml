@@ -317,6 +317,8 @@
     <string name="attach_file">Файл</string>
     <!-- MSGR-VOICE: voice-notes -->
     <string name="attach_voice">Голосовое</string>
+    <string name="chat_send_cd">Отправить</string>
+    <string name="chat_voice_cd">Записать голосовое</string>
     <string name="voice_record_title">Запись голосового</string>
     <string name="voice_record_starting">Подготовка…</string>
     <string name="voice_record_hint">Нажмите «Отправить» когда закончите.</string>
@@ -452,7 +454,9 @@
     <string name="rosters_members_empty">Участников пока нет</string>
     <string name="rosters_share_invite">Показать QR-приглашение</string>
     <string name="rosters_delete">Удалить</string>
-    <string name="rosters_leave">Покинуть группу</string>
+    <string name="rosters_leave">Покинуть канал</string>
+    <string name="rosters_leave_title">Покинуть канал?</string>
+    <string name="rosters_leave_body">Вы покинете «%1$s». Посты этого канала будут удалены с этого устройства.</string>
     <string name="rosters_member_remove">Удалить</string>
     <string name="rosters_member_block">Заблокировать</string>
     <string name="rosters_member_unblock">Разблокировать</string>

@@ -9,11 +9,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +32,9 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.RecoveryPasswordPolicy
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
@@ -131,12 +132,12 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
     }
 
     if (showLogout) {
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { showLogout = false },
             title = { Text(stringResource(R.string.recovery_logout_title)) },
             text = { Text(stringResource(R.string.recovery_logout_body)) },
             confirmButton = {
-                TextButton(onClick = {
+                DialogPrimaryButton(stop = true, onClick = {
                     showLogout = false
                     // Seq (advisor): (1) atomic prefs write + emit(true).
                     session.logout()
@@ -151,12 +152,11 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
                 }) {
                     Text(
                         stringResource(R.string.recovery_logout_confirm),
-                        color = MaterialTheme.colorScheme.error,
                     )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showLogout = false }) {
+                DialogGhostButton(onClick = { showLogout = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             },
@@ -175,7 +175,7 @@ private fun PasswordSetDialog(
     var confirm by remember { mutableStateOf("") }
     val policyOk = RecoveryPasswordPolicy.isValid(pw)
     val match = pw == confirm
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -200,12 +200,12 @@ private fun PasswordSetDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = policyOk && match, onClick = { onConfirm(pw) }) {
+            DialogPrimaryButton(enabled = policyOk && match, onClick = { onConfirm(pw) }) {
                 Text(stringResource(R.string.applock_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
             }
         },

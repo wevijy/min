@@ -315,6 +315,8 @@
     <string name="attach_file">File</string>
     <!-- MSGR-VOICE: voice-notes -->
     <string name="attach_voice">Voice</string>
+    <string name="chat_send_cd">Send</string>
+    <string name="chat_voice_cd">Record a voice message</string>
     <string name="voice_record_title">Recording voice note</string>
     <string name="voice_record_starting">Preparing…</string>
     <string name="voice_record_hint">Tap «Send» when you\'re done.</string>
@@ -450,7 +452,9 @@
     <string name="rosters_members_empty">No members yet</string>
     <string name="rosters_share_invite">Show invite QR</string>
     <string name="rosters_delete">Delete</string>
-    <string name="rosters_leave">Leave group</string>
+    <string name="rosters_leave">Leave channel</string>
+    <string name="rosters_leave_title">Leave channel?</string>
+    <string name="rosters_leave_body">You will leave \"%1$s\". Posts of this channel will be removed from this device.</string>
     <string name="rosters_member_remove">Remove</string>
     <string name="rosters_member_block">Block</string>
     <string name="rosters_member_unblock">Unblock</string>

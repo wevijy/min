@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +30,9 @@ import org.min.android.AppLockCrypto
 import org.min.android.AppLockVault
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
@@ -165,12 +166,12 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     }
 
     if (showDisable) {
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { showDisable = false },
             title = { Text(stringResource(R.string.applock_disable_title)) },
             text = { Text(stringResource(R.string.applock_disable_body)) },
             confirmButton = {
-                TextButton(onClick = {
+                DialogPrimaryButton(onClick = {
                     vault.disable()
                     enabled = false
                     bio = false
@@ -178,7 +179,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                 }) { Text(stringResource(R.string.applock_disable_confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { showDisable = false }) {
+                DialogGhostButton(onClick = { showDisable = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             },
@@ -186,10 +187,10 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     }
 
     bioError?.let { msg ->
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { bioError = null },
             confirmButton = {
-                TextButton(onClick = { bioError = null }) {
+                DialogPrimaryButton(onClick = { bioError = null }) {
                     Text(stringResource(android.R.string.ok))
                 }
             },
@@ -210,7 +211,7 @@ private fun PinSetDialog(
     val policyOk = AppLockCrypto.isValidPin(pin)
     val match = pin == confirm
     val canOk = policyOk && match
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -231,12 +232,12 @@ private fun PinSetDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = canOk, onClick = { onConfirm(pin) }) {
+            DialogPrimaryButton(enabled = canOk, onClick = { onConfirm(pin) }) {
                 Text(stringResource(R.string.applock_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
             }
         },
@@ -260,7 +261,7 @@ private fun PinVerifyDialog(
     var wrong by remember { mutableStateOf(false) }
     var inFlight by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -279,10 +280,10 @@ private fun PinVerifyDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            DialogPrimaryButton(
                 enabled = AppLockCrypto.isValidPin(pin) && !inFlight,
                 onClick = {
-                    if (inFlight) return@TextButton
+                    if (inFlight) return@DialogPrimaryButton
                     inFlight = true
                     scope.launch {
                         try {
@@ -295,7 +296,7 @@ private fun PinVerifyDialog(
             ) { Text(stringResource(R.string.applock_continue)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
             }
         },

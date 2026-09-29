@@ -17,7 +17,11 @@ import androidx.compose.ui.unit.dp
  */
 object MinIcons {
 
-    private fun stroke(iconName: String, body: PathBuilder.() -> Unit): ImageVector =
+    private fun stroke(
+        iconName: String,
+        strokeWidth: Float = 1.7f,
+        body: PathBuilder.() -> Unit,
+    ): ImageVector =
         ImageVector.Builder(
             name = iconName,
             defaultWidth = 24.dp,
@@ -27,7 +31,7 @@ object MinIcons {
         ).apply {
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.7f,
+                strokeLineWidth = strokeWidth,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
                 pathBuilder = body,
@@ -275,5 +279,116 @@ object MinIcons {
         // низ: горизонтальная стрелка влево
         moveTo(20f, 15f); lineTo(4f, 15f)
         moveTo(7f, 12f); lineTo(4f, 15f); lineTo(7f, 18f)
+    }
+
+    // TASK-182 п. 5: menu glyphs, paths copied from `site/prototype/app.js`
+    // (`PATHS`), same line style as the rest of the set.
+
+    /** «⋮». The prototype draws it with stroke 3.2 so the dots read at 22 px. */
+    val More: ImageVector = stroke("more", strokeWidth = 3.2f) {
+        moveTo(12f, 5.5f); verticalLineToRelative(0.01f)
+        moveTo(12f, 12f); verticalLineToRelative(0.01f)
+        moveTo(12f, 18.5f); verticalLineToRelative(0.01f)
+    }
+
+    val BellOff: ImageVector = stroke("bell_off") {
+        moveTo(9f, 4.5f); arcTo(6f, 6f, 0f, false, true, 18f, 11f); verticalLineToRelative(3f)
+        moveTo(6f, 11f); verticalLineToRelative(3f); lineToRelative(-2f, 3f); horizontalLineToRelative(11f)
+        moveTo(10f, 20f); arcToRelative(2f, 2f, 0f, false, false, 4f, 0f)
+        moveTo(4f, 4f); lineToRelative(16f, 16f)
+    }
+
+    val Users: ImageVector = stroke("users") {
+        moveTo(14f, 8f)
+        arcToRelative(3.5f, 3.5f, 0f, true, true, -7f, 0f)
+        arcToRelative(3.5f, 3.5f, 0f, true, true, 7f, 0f)
+        moveTo(3f, 20f); arcToRelative(7.5f, 7.5f, 0f, false, true, 15f, 0f)
+        moveTo(16.5f, 4.6f); arcToRelative(3.5f, 3.5f, 0f, false, true, 0f, 6.8f)
+        moveTo(21f, 20f); arcToRelative(7.5f, 7.5f, 0f, false, false, -4f, -6.6f)
+    }
+
+    val PersonAdd: ImageVector = stroke("person_add") {
+        moveTo(14f, 8f)
+        arcToRelative(4f, 4f, 0f, true, true, -8f, 0f)
+        arcToRelative(4f, 4f, 0f, true, true, 8f, 0f)
+        moveTo(2f, 21f); arcToRelative(8f, 8f, 0f, false, true, 16f, 0f)
+        moveTo(19f, 8f); verticalLineToRelative(6f)
+        moveTo(16f, 11f); horizontalLineToRelative(6f)
+    }
+
+    /** Not in the prototype: [PersonAdd] without the vertical bar. */
+    val PersonRemove: ImageVector = stroke("person_remove") {
+        moveTo(14f, 8f)
+        arcToRelative(4f, 4f, 0f, true, true, -8f, 0f)
+        arcToRelative(4f, 4f, 0f, true, true, 8f, 0f)
+        moveTo(2f, 21f); arcToRelative(8f, 8f, 0f, false, true, 16f, 0f)
+        moveTo(16f, 11f); horizontalLineToRelative(6f)
+    }
+
+    /** Not in the prototype: a circle with a slash, «заблокировать». */
+    val Block: ImageVector = stroke("block") {
+        moveTo(21f, 12f)
+        arcToRelative(9f, 9f, 0f, true, true, -18f, 0f)
+        arcToRelative(9f, 9f, 0f, true, true, 18f, 0f)
+        moveTo(5.6f, 5.6f); lineToRelative(12.8f, 12.8f)
+    }
+
+    /** Not in the prototype: a circle with a check, «разблокировать». */
+    val Unblock: ImageVector = stroke("unblock") {
+        moveTo(21f, 12f)
+        arcToRelative(9f, 9f, 0f, true, true, -18f, 0f)
+        arcToRelative(9f, 9f, 0f, true, true, 18f, 0f)
+        moveTo(8f, 12f); lineToRelative(3f, 3f); lineToRelative(5f, -6f)
+    }
+
+    val Logout: ImageVector = stroke("logout") {
+        moveTo(9f, 4f); horizontalLineTo(5f); verticalLineToRelative(16f); horizontalLineToRelative(4f)
+        moveTo(13f, 8f); lineToRelative(4f, 4f); lineToRelative(-4f, 4f)
+        moveTo(17f, 12f); horizontalLineTo(8f)
+    }
+
+    val X: ImageVector = stroke("x") {
+        moveTo(6f, 6f); lineToRelative(12f, 12f)
+        moveTo(18f, 6f); lineTo(6f, 18f)
+    }
+
+    val Edit: ImageVector = stroke("edit") {
+        moveTo(4f, 20f); horizontalLineToRelative(4f); lineTo(18.5f, 9.5f)
+        arcToRelative(2.1f, 2.1f, 0f, false, false, -3f, -3f)
+        lineTo(5f, 17f); close()
+        moveTo(13f, 7f); lineToRelative(3f, 3f)
+    }
+
+    val Trash: ImageVector = stroke("trash") {
+        moveTo(4f, 7f); horizontalLineToRelative(16f)
+        moveTo(9f, 7f); verticalLineTo(4f); horizontalLineToRelative(6f); verticalLineToRelative(3f)
+        moveTo(6f, 7f); lineToRelative(1f, 13f); horizontalLineToRelative(10f); lineToRelative(1f, -13f)
+        moveTo(10f, 11f); verticalLineToRelative(6f)
+        moveTo(14f, 11f); verticalLineToRelative(6f)
+    }
+
+    val Reply: ImageVector = stroke("reply") {
+        moveTo(9f, 7f); lineTo(4f, 12f); lineToRelative(5f, 5f)
+        moveTo(4f, 12f); horizontalLineToRelative(9f)
+        arcToRelative(7f, 7f, 0f, false, true, 7f, 7f); verticalLineToRelative(1f)
+    }
+
+    val Retry: ImageVector = stroke("retry") {
+        moveTo(4f, 12f); arcToRelative(8f, 8f, 0f, true, false, 2.3f, -5.7f)
+        moveTo(4f, 4f); verticalLineToRelative(5f); horizontalLineToRelative(5f)
+    }
+
+    val Image: ImageVector = stroke("image") {
+        moveTo(4f, 5f); horizontalLineToRelative(16f); verticalLineToRelative(14f); horizontalLineTo(4f); close()
+        moveTo(4f, 17f); lineToRelative(5f, -5f); lineToRelative(4f, 4f); lineToRelative(3f, -3f); lineToRelative(4f, 4f)
+        moveTo(9f, 9.5f); horizontalLineToRelative(0.01f)
+    }
+
+    val File: ImageVector = stroke("file") {
+        moveTo(14f, 3f); horizontalLineTo(7f)
+        arcToRelative(1f, 1f, 0f, false, false, -1f, 1f); verticalLineToRelative(16f)
+        arcToRelative(1f, 1f, 0f, false, false, 1f, 1f); horizontalLineToRelative(10f)
+        arcToRelative(1f, 1f, 0f, false, false, 1f, -1f); verticalLineTo(8f); close()
+        moveTo(14f, 3f); verticalLineToRelative(5f); horizontalLineToRelative(5f)
     }
 }

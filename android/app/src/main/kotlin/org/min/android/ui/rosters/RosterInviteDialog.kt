@@ -2,10 +2,8 @@
 package org.min.android.ui.rosters
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,6 +17,9 @@ import kotlinx.coroutines.launch
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 
 /**
  * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: global accept/decline prompt for
@@ -39,8 +40,10 @@ fun RosterInviteDialog(nodeVm: NodeViewModel) {
     val scope = rememberCoroutineScope()
     var error by remember(invite.rosterIdHex) { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    MinDialog(
         onDismissRequest = { },
+        // Must be answered: accept or decline, as with the old AlertDialog.
+        dismissible = false,
         title = { Text(stringResource(R.string.rosters_invite_prompt_title)) },
         text = {
             Column {
@@ -49,11 +52,11 @@ fun RosterInviteDialog(nodeVm: NodeViewModel) {
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            DialogPrimaryButton(onClick = {
                 val identity = app.activeIdentity
                 if (identity.isNullOrBlank()) {
                     error = "no active identity"
-                    return@TextButton
+                    return@DialogPrimaryButton
                 }
                 scope.launch {
                     try {
@@ -69,7 +72,7 @@ fun RosterInviteDialog(nodeVm: NodeViewModel) {
             }
         },
         dismissButton = {
-            TextButton(onClick = { nodeVm.dismissRosterInvite(invite.rosterIdHex) }) {
+            DialogGhostButton(onClick = { nodeVm.dismissRosterInvite(invite.rosterIdHex) }) {
                 Text(stringResource(R.string.rosters_invite_decline))
             }
         },

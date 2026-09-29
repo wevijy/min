@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +32,9 @@ import androidx.compose.ui.unit.dp
 import org.min.android.ChannelPostView
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
 
@@ -168,7 +170,7 @@ fun CreateChannelDialog(
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var isPrivate by remember { mutableStateOf(false) }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.channel_create_title)) },
         text = {
@@ -197,7 +199,7 @@ fun CreateChannelDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            DialogPrimaryButton(
                 onClick = { onCreate(name.trim(), description.trim(), isPrivate) },
                 enabled = name.isNotBlank(),
                 modifier = Modifier.testTag(ChannelTags.CREATE_CONFIRM),
@@ -206,7 +208,7 @@ fun CreateChannelDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.rosters_cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.rosters_cancel)) }
         },
     )
 }

@@ -27,8 +27,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -70,6 +68,11 @@ import org.min.android.saveOutOfChatAllowed
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MenuCheck
+import org.min.android.ui.components.MenuIcon
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
@@ -572,7 +575,7 @@ fun ChatScreen(
         // «Изменить»). Pre-fill текущим editContent ?: text; save → sendEdit.
         editingMsg?.let { m ->
             var text by remember(m.id) { mutableStateOf(m.editContent ?: m.text) }
-            androidx.compose.material3.AlertDialog(
+            MinDialog(
                 onDismissRequest = { editingMsg = null },
                 title = { Text(stringResource(R.string.chat_edit_title)) },
                 text = {
@@ -583,7 +586,7 @@ fun ChatScreen(
                     )
                 },
                 confirmButton = {
-                    androidx.compose.material3.TextButton(
+                    DialogPrimaryButton(
                         onClick = {
                             nodeVm.sendEdit(peerHashHex, m.lxmfTimestampF64, text.trim())
                             editingMsg = null
@@ -593,7 +596,7 @@ fun ChatScreen(
                     ) { Text(stringResource(R.string.chat_edit_save)) }
                 },
                 dismissButton = {
-                    androidx.compose.material3.TextButton(onClick = { editingMsg = null }) {
+                    DialogGhostButton(onClick = { editingMsg = null }) {
                         Text(stringResource(R.string.rosters_cancel))
                     }
                 },
@@ -831,7 +834,7 @@ private fun ChatHeader(
             var moreOpen by remember { mutableStateOf(false) }
             IconButton(onClick = { moreOpen = true }) {
                 Icon(
-                    Icons.Default.MoreVert,
+                    MinIcons.More,
                     stringResource(R.string.chat_menu_cd),
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
@@ -841,6 +844,7 @@ private fun ChatHeader(
             DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_ephemeral)) },
+                    leadingIcon = { MenuIcon(MinIcons.Clock) },
                     trailingIcon = {
                         Text(
                             stringResource(ephemeralLabel(ttlSel)),
@@ -855,6 +859,7 @@ private fun ChatHeader(
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_verify_cd)) },
+                    leadingIcon = { MenuIcon(MinIcons.Shield) },
                     onClick = {
                         moreOpen = false
                         onVerify()
@@ -866,6 +871,7 @@ private fun ChatHeader(
                 // The check follows the real session, not a local toggle.
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_secure_session)) },
+                    leadingIcon = { MenuIcon(MinIcons.Lock) },
                     trailingIcon = { if (secureEstablished) MenuCheck() },
                     enabled = !securePending,
                     onClick = {
@@ -877,6 +883,7 @@ private fun ChatHeader(
                 // missed-message notification is silenced.
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_mute_notifs)) },
+                    leadingIcon = { MenuIcon(MinIcons.BellOff) },
                     trailingIcon = { if (muted) MenuCheck() },
                     onClick = {
                         moreOpen = false
@@ -904,6 +911,9 @@ private fun ChatHeader(
                 EPHEMERAL_CHOICES.forEach { secs ->
                     DropdownMenuItem(
                         text = { Text(stringResource(ephemeralLabel(secs))) },
+                        leadingIcon = {
+                            MenuIcon(if (secs == null) MinIcons.X else MinIcons.Clock)
+                        },
                         trailingIcon = { if (ttlSel == secs) MenuCheck() },
                         onClick = { onTtlSelect(secs) },
                     )
@@ -920,16 +930,6 @@ private fun ephemeralLabel(secs: Int?): Int = when (secs) {
     null -> R.string.chat_ephemeral_off
     3600 -> R.string.chat_ephemeral_1h
     else -> R.string.chat_ephemeral_1d
-}
-
-@Composable
-private fun MenuCheck() {
-    Icon(
-        MinIcons.Check2,
-        null,
-        tint = MaterialTheme.minColors.ok,
-        modifier = Modifier.size(16.dp),
-    )
 }
 
 /**
@@ -976,6 +976,7 @@ private fun ChatInputBar(
             ) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.attach_image)) },
+                    leadingIcon = { MenuIcon(MinIcons.Image) },
                     onClick = {
                         onAttachMenu(false)
                         onPickImage()
@@ -983,6 +984,7 @@ private fun ChatInputBar(
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.attach_file)) },
+                    leadingIcon = { MenuIcon(MinIcons.File) },
                     onClick = {
                         onAttachMenu(false)
                         onPickFile()
@@ -990,6 +992,7 @@ private fun ChatInputBar(
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.attach_voice)) },
+                    leadingIcon = { MenuIcon(MinIcons.Mic) },
                     onClick = {
                         onAttachMenu(false)
                         onVoice()
@@ -1012,24 +1015,30 @@ private fun ChatInputBar(
             ),
         )
         val canSend = draft.isNotBlank()
+        // TASK-182 п. 9: an empty field turns send into mic (prototype
+        // `.input-bar` without `has-text`), which opens the same voice
+        // recorder as the attach menu. «Избранное» has no voice path, so there
+        // the button stays a disabled send.
+        val voice = !canSend && attachAllowed
+        val active = canSend || voice
         IconButton(
-            onClick = onSend,
-            enabled = canSend,
+            onClick = if (voice) onVoice else onSend,
+            enabled = active,
         ) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(
-                        if (canSend) MaterialTheme.colorScheme.primary
+                        if (active) MaterialTheme.colorScheme.primary
                         else MaterialTheme.minColors.surface2,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    MinIcons.Send,
-                    "send",
-                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary
+                    if (voice) MinIcons.Mic else MinIcons.Send,
+                    stringResource(if (voice) R.string.chat_voice_cd else R.string.chat_send_cd),
+                    tint = if (active) MaterialTheme.colorScheme.onPrimary
                     else MaterialTheme.minColors.text3,
                     modifier = Modifier.size(18.dp),
                 )
@@ -1091,17 +1100,17 @@ private fun UnverifiedSendDialog(
     onVerify: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    androidx.compose.material3.AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.sec_send_unverified_title)) },
         text = { Text(stringResource(R.string.sec_send_unverified_body, peerName)) },
         confirmButton = {
-            androidx.compose.material3.TextButton(onClick = onSendAnyway) {
+            DialogPrimaryButton(onClick = onSendAnyway) {
                 Text(stringResource(R.string.sec_send_anyway))
             }
         },
         dismissButton = {
-            androidx.compose.material3.TextButton(onClick = onVerify) {
+            DialogGhostButton(onClick = onVerify) {
                 Text(stringResource(R.string.sec_verify_now))
             }
         },

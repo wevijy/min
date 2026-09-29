@@ -10,10 +10,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +26,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.min.android.R
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 
 /**
  * MSGR-VOICE: модальный диалог записи voice-note.
@@ -81,7 +82,7 @@ fun VoiceRecordDialog(
         onDispose { recorder.cancel() }
     }
 
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.voice_record_title)) },
         text = {
@@ -101,7 +102,7 @@ fun VoiceRecordDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            DialogPrimaryButton(
                 onClick = {
                     val payload = recorder.stop()
                     if (payload != null) onSend(payload.first, payload.second)
@@ -111,7 +112,7 @@ fun VoiceRecordDialog(
             ) { Text(stringResource(R.string.voice_record_send)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
             }
         },

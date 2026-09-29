@@ -21,10 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +51,13 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.ChannelPost
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MenuCheck
+import org.min.android.ui.components.MenuIcon
+import org.min.android.ui.components.MinDialog
+import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
@@ -92,6 +98,11 @@ fun RosterViewScreen(
     // known contact instead of a QR code or share link (`showInvite` above).
     var showInviteMember by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showLeaveConfirm by remember { mutableStateOf(false) }
+    // TASK-182 п. 13: «Без уведомлений» for this channel.
+    var muted by remember(rosterIdHex) {
+        mutableStateOf(nodeVm.isChatMuted(FeedItem.channelKey(rosterIdHex.lowercase())))
+    }
 
     LaunchedEffect(rosterIdHex, activeIdentity, state.rostersChangedTick) {
         if (activeIdentity.isEmpty()) return@LaunchedEffect
@@ -130,7 +141,7 @@ fun RosterViewScreen(
             right = {
                 IconButton(onClick = { showMenu = true }) {
                     Icon(
-                        Icons.Default.MoreVert,
+                        MinIcons.More,
                         contentDescription = stringResource(R.string.rosters_view_menu),
                         tint = MaterialTheme.colorScheme.onSurface,
                     )
@@ -138,27 +149,43 @@ fun RosterViewScreen(
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.rosters_members_title)) },
+                        leadingIcon = { MenuIcon(MinIcons.Users) },
                         onClick = { showMenu = false; showMembers = true },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_mute_notifs)) },
+                        leadingIcon = { MenuIcon(MinIcons.BellOff) },
+                        trailingIcon = { if (muted) MenuCheck() },
+                        onClick = {
+                            showMenu = false
+                            muted = !muted
+                            nodeVm.setChatMuted(FeedItem.channelKey(rosterIdHex.lowercase()), muted)
+                        },
                     )
                     if (myRole == FfiRosterRole.OWNER) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.rosters_share_invite)) },
+                            leadingIcon = { MenuIcon(MinIcons.Qr) },
                             onClick = { showMenu = false; showInvite = true },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.rosters_invite_member)) },
+                            leadingIcon = { MenuIcon(MinIcons.PersonAdd) },
                             onClick = { showMenu = false; showInviteMember = true },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.rosters_delete)) },
+                            leadingIcon = { MenuIcon(MinIcons.Trash) },
                             onClick = { showMenu = false; showDeleteConfirm = true },
                         )
                     } else if (myRole != null) {
                         // G-S2: member-side «выйти» — удаляет roster
-                        // локально (owner всё ещё видит member в своём
-                        // списке, в перспективе propagate-уведомления =
-                        // carry). roster_delete уже корректно работает
-                        // member-side через FK CASCADE.
+                        // локально и сигналит owner'у (GROUP-leave-wire S3,
+                        // см. [LeaveConfirmDialog]). roster_delete уже
+                        // корректно работает member-side через FK CASCADE.
+                        // TASK-182 п. 14: destructive item goes last, after a
+                        // divider, in the stop colour (prototype channel menu).
+                        HorizontalDivider()
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -166,7 +193,8 @@ fun RosterViewScreen(
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             },
-                            onClick = { showMenu = false; showDeleteConfirm = true },
+                            leadingIcon = { MenuIcon(MinIcons.Logout, stop = true) },
+                            onClick = { showMenu = false; showLeaveConfirm = true },
                         )
                     }
                 }
@@ -283,7 +311,7 @@ fun RosterViewScreen(
     // screen ended. A refusal is shown with the core's reason, since the send
     // itself returns before the node decides.
     state.rosterInviteNotice?.takeIf { it.rosterIdHex == rosterIdHex }?.let { notice ->
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { nodeVm.dismissRosterInviteNotice() },
             title = { Text(stringResource(R.string.rosters_invite_member)) },
             text = {
@@ -293,7 +321,7 @@ fun RosterViewScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { nodeVm.dismissRosterInviteNotice() }) {
+                DialogGhostButton(onClick = { nodeVm.dismissRosterInviteNotice() }) {
                     Text(stringResource(R.string.close))
                 }
             },
@@ -301,23 +329,16 @@ fun RosterViewScreen(
     }
 
     if (showDeleteConfirm) {
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text(stringResource(R.string.rosters_delete_title)) },
             text = { Text(stringResource(R.string.rosters_delete_confirm, rosterName)) },
             confirmButton = {
-                TextButton(onClick = {
+                DialogPrimaryButton(stop = true, onClick = {
                     scope.launch {
                         try {
-                            // GROUP-leave-wire S3: member выходит ⇒ ПЕРЕД
-                            // локальным удалением сигналим owner'у, чтобы
-                            // он снял нас из своих rosters. Owner-side
-                            // delete не требует wire (своё локальное).
-                            if (myRole != FfiRosterRole.OWNER) {
-                                ownerDestHashHex?.let { ownerDest ->
-                                    nodeVm.sendRosterLeave(ownerDest, rosterIdHex)
-                                }
-                            }
+                            // Owner-side delete не требует wire (своё
+                            // локальное); member-side выход — [LeaveConfirmDialog].
                             nodeVm.rosterDelete(activeIdentity, rosterIdHex)
                             showDeleteConfirm = false
                             onBack()
@@ -329,17 +350,70 @@ fun RosterViewScreen(
                 }) {
                     Text(
                         stringResource(R.string.rosters_delete),
-                        color = MaterialTheme.colorScheme.error,
                     )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
+                DialogGhostButton(onClick = { showDeleteConfirm = false }) {
                     Text(stringResource(R.string.rosters_cancel))
                 }
             },
         )
     }
+
+    if (showLeaveConfirm) {
+        LeaveConfirmDialog(
+            rosterName = rosterName,
+            onConfirm = {
+                showLeaveConfirm = false
+                scope.launch {
+                    try {
+                        // GROUP-leave-wire S3: member выходит ⇒ ПЕРЕД
+                        // локальным удалением сигналим owner'у, чтобы
+                        // он снял нас из своих rosters.
+                        ownerDestHashHex?.let { ownerDest ->
+                            nodeVm.sendRosterLeave(ownerDest, rosterIdHex)
+                        }
+                        nodeVm.rosterDelete(activeIdentity, rosterIdHex)
+                        onBack()
+                    } catch (t: Throwable) {
+                        loadError = t.message
+                    }
+                }
+            },
+            onDismiss = { showLeaveConfirm = false },
+        )
+    }
+}
+
+/**
+ * TASK-182 п. 14: member-side «Покинуть канал». Its own wording instead of the
+ * owner's «Удалить? Это снимет всех участников», which was wrong for a member:
+ * leaving drops only the local copy (posts cascade with the roster row).
+ */
+@Composable
+private fun LeaveConfirmDialog(
+    rosterName: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    MinDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.rosters_leave_title)) },
+        text = { Text(stringResource(R.string.rosters_leave_body, rosterName)) },
+        confirmButton = {
+            DialogPrimaryButton(stop = true, onClick = onConfirm) {
+                Text(
+                    stringResource(R.string.group_leave_confirm),
+                )
+            }
+        },
+        dismissButton = {
+            DialogGhostButton(onClick = onDismiss) {
+                Text(stringResource(R.string.rosters_cancel))
+            }
+        },
+    )
 }
 
 // UI-TELEGRAM-POLISH-V1: канал-пост в прототипе (`.msg--post`) — нейтральная
@@ -454,7 +528,7 @@ private fun MembersDialog(
             try { blocked = blockedProvider().toSet() } catch (_: Throwable) {}
         }
     }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rosters_members_title)) },
         text = {
@@ -530,7 +604,7 @@ private fun MembersDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         },
     )
 }
@@ -554,7 +628,7 @@ private fun InviteDialog(
     LaunchedEffect(Unit) {
         try { inviteHex = inviteProvider() } catch (t: Throwable) { inviteHex = "" }
     }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(rosterName) },
         text = {
@@ -578,7 +652,7 @@ private fun InviteDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         },
     )
 }
@@ -605,7 +679,7 @@ private fun InviteMemberDialog(
         }
         pickable = candidates.filter { (hash, _) -> hash.lowercase() !in known }
     }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rosters_invite_member_title)) },
         text = {
@@ -628,7 +702,7 @@ private fun InviteMemberDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         },
     )
 }

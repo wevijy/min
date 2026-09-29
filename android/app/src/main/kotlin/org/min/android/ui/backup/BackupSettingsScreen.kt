@@ -13,12 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +43,9 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.AppLockVault
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
@@ -440,7 +441,7 @@ internal fun readCapped(
 @Composable
 private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {
     var ack by remember { mutableStateOf(false) }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.backup_warn_title)) },
         text = {
@@ -462,12 +463,12 @@ private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(enabled = ack, onClick = onContinue) {
+            DialogPrimaryButton(enabled = ack, onClick = onContinue) {
                 Text(stringResource(R.string.backup_continue))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
         },
     )
 }
@@ -482,7 +483,7 @@ private fun RecoveryVerifyDialog(
     var error by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.backup_recovery_title)) },
         text = {
@@ -499,7 +500,7 @@ private fun RecoveryVerifyDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = pw.isNotEmpty() && !busy, onClick = {
+            DialogPrimaryButton(enabled = pw.isNotEmpty() && !busy, onClick = {
                 busy = true
                 scope.launch {
                     val ok = verify(pw)
@@ -509,7 +510,7 @@ private fun RecoveryVerifyDialog(
             }) { Text(stringResource(R.string.applock_unlock)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
         },
     )
 }
@@ -520,7 +521,7 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
     var confirm by remember { mutableStateOf("") }
     val policyOk = BackupPasswordPolicy.isValid(pw)
     val match = pw == confirm
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.backup_pw_title)) },
         text = {
@@ -549,12 +550,12 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
             }
         },
         confirmButton = {
-            TextButton(enabled = policyOk && match, onClick = { onConfirm(pw) }) {
+            DialogPrimaryButton(enabled = policyOk && match, onClick = { onConfirm(pw) }) {
                 Text(stringResource(R.string.applock_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
         },
     )
 }
@@ -563,7 +564,7 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
 private fun SecretDialog(onSubmit: (String, String) -> Unit, onDismiss: () -> Unit) {
     var pass by remember { mutableStateOf("") }
     var words by remember { mutableStateOf("") }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.backup_secret_title)) },
         text = {
@@ -589,13 +590,13 @@ private fun SecretDialog(onSubmit: (String, String) -> Unit, onDismiss: () -> Un
             }
         },
         confirmButton = {
-            TextButton(
+            DialogPrimaryButton(
                 enabled = pass.isNotBlank() && words.isNotBlank(),
                 onClick = { onSubmit(pass, words.trim()) },
             ) { Text(stringResource(R.string.backup_open)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
         },
     )
 }
@@ -608,7 +609,7 @@ private fun ConfirmDialog(
     onProceed: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.backup_confirm_title)) },
         text = {
@@ -625,7 +626,8 @@ private fun ConfirmDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onProceed) {
+            // Overwriting an existing account is destructive: stop colour, as the prototype.
+            DialogPrimaryButton(stop = existing, onClick = onProceed) {
                 Text(
                     stringResource(
                         if (existing) R.string.backup_wipe else R.string.backup_confirm_ok,
@@ -634,7 +636,7 @@ private fun ConfirmDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
         },
     )
 }
@@ -643,7 +645,7 @@ private fun ConfirmDialog(
 private fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     val token = stringResource(R.string.backup_wipe_token)
     var typed by remember { mutableStateOf("") }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.backup_wipe_title)) },
         text = {
@@ -658,15 +660,14 @@ private fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(enabled = typed.trim() == token, onClick = onConfirm) {
+            DialogPrimaryButton(stop = true, enabled = typed.trim() == token, onClick = onConfirm) {
                 Text(
                     stringResource(R.string.backup_wipe_confirm),
-                    color = MaterialTheme.colorScheme.error.copy(alpha = if (typed.trim() == token) 1f else 0.38f),
                 )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
         },
     )
 }
