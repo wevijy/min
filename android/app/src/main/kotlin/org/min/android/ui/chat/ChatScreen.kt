@@ -27,6 +27,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -707,7 +709,20 @@ private fun ChatHeader(
                     peerName,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                // The timer left the header for the menu; the clock by the
+                // name keeps an active one visible.
+                if (ttlSel != null && !isSaved) {
+                    Icon(
+                        MinIcons.Clock,
+                        stringResource(R.string.chat_ephemeral),
+                        tint = MaterialTheme.minColors.text2,
+                        modifier = Modifier.padding(start = 6.dp).size(16.dp),
+                    )
+                }
                 if (verified) {
                     Icon(
                         MinIcons.Check2,
@@ -813,13 +828,60 @@ private fun ChatHeader(
             )
         }
         if (!isSaved) Box {
-            val ttlActive = ttlSel != null
-            IconButton(onClick = { onTtlMenuOpen(true) }) {
+            var moreOpen by remember { mutableStateOf(false) }
+            IconButton(onClick = { moreOpen = true }) {
                 Icon(
-                    MinIcons.Clock,
-                    stringResource(R.string.chat_ephemeral),
-                    tint = if (ttlActive) MaterialTheme.minColors.ok
-                    else MaterialTheme.colorScheme.onSurface,
+                    Icons.Default.MoreVert,
+                    stringResource(R.string.chat_menu_cd),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            // One menu for what used to be three header buttons (timer,
+            // shield, lock), in the prototype's order.
+            DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_ephemeral)) },
+                    trailingIcon = {
+                        Text(
+                            stringResource(ephemeralLabel(ttlSel)),
+                            color = MaterialTheme.minColors.text2,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    },
+                    onClick = {
+                        moreOpen = false
+                        onTtlMenuOpen(true)
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_verify_cd)) },
+                    onClick = {
+                        moreOpen = false
+                        onVerify()
+                    },
+                )
+                // A-S4d: tap starts EstablishSecureSession; there is no
+                // "disable secure" — after PQ-BODY-1 P1b the 1-1 body goes
+                // through MLS without an opportunistic fallback (fail-closed).
+                // The check follows the real session, not a local toggle.
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_secure_session)) },
+                    trailingIcon = { if (secureEstablished) MenuCheck() },
+                    enabled = !securePending,
+                    onClick = {
+                        moreOpen = false
+                        onEstablishSecure()
+                    },
+                )
+                // MSGR-BLOCK (mute-only): messages still arrive, only the
+                // missed-message notification is silenced.
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_mute_notifs)) },
+                    trailingIcon = { if (muted) MenuCheck() },
+                    onClick = {
+                        moreOpen = false
+                        onMutedToggle()
+                    },
                 )
             }
             DropdownMenu(
@@ -839,74 +901,35 @@ private fun ChatHeader(
                     onClick = {},
                     enabled = false,
                 )
-                listOf(
-                    null to R.string.chat_ephemeral_off,
-                    3600 to R.string.chat_ephemeral_1h,
-                    86400 to R.string.chat_ephemeral_1d,
-                ).forEach { (secs, label) ->
+                EPHEMERAL_CHOICES.forEach { secs ->
                     DropdownMenuItem(
-                        text = { Text(stringResource(label)) },
-                        trailingIcon = {
-                            if (ttlSel == secs) {
-                                Icon(
-                                    MinIcons.Check2,
-                                    null,
-                                    tint = MaterialTheme.minColors.ok,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        },
+                        text = { Text(stringResource(ephemeralLabel(secs))) },
+                        trailingIcon = { if (ttlSel == secs) MenuCheck() },
                         onClick = { onTtlSelect(secs) },
                     )
                 }
-                HorizontalDivider()
-                // MSGR-BLOCK (mute-only): сообщения по-прежнему
-                // приходят, гасится лишь missed-нотификация.
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_mute_notifs)) },
-                    trailingIcon = {
-                        if (muted) {
-                            Icon(
-                                MinIcons.Check2,
-                                null,
-                                tint = MaterialTheme.minColors.ok,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    },
-                    onClick = onMutedToggle,
-                )
             }
-        }
-        if (!isSaved) {
-            IconButton(onClick = onVerify) {
-                Icon(
-                    MinIcons.Shield,
-                    stringResource(R.string.chat_verify_cd),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
-        // A-S4d: Lock-icon = secure-session indicator.
-        // gray=Off, animated=Pending, green=Established. Tap @ gray →
-        // EstablishSecureSession; @ animated/green → no-op. Явного
-        // «disable secure» нет и не будет: после PQ-BODY-1 P1b тело 1-1
-        // роутится через MLS без opportunistic-fallback'а (fail-closed).
-        if (!isSaved) IconButton(
-            onClick = onEstablishSecure,
-            enabled = !securePending,
-        ) {
-            Icon(
-                MinIcons.Lock,
-                contentDescription = stringResource(R.string.chat_secure_session),
-                tint = when {
-                    secureEstablished -> MaterialTheme.minColors.ok
-                    securePending -> MaterialTheme.minColors.text2
-                    else -> MaterialTheme.colorScheme.onSurface
-                },
-            )
         }
     }
+}
+
+/** Timer choices of the chat menu, in seconds; `null` is "off". */
+private val EPHEMERAL_CHOICES = listOf(null, 3600, 86400)
+
+private fun ephemeralLabel(secs: Int?): Int = when (secs) {
+    null -> R.string.chat_ephemeral_off
+    3600 -> R.string.chat_ephemeral_1h
+    else -> R.string.chat_ephemeral_1d
+}
+
+@Composable
+private fun MenuCheck() {
+    Icon(
+        MinIcons.Check2,
+        null,
+        tint = MaterialTheme.minColors.ok,
+        modifier = Modifier.size(16.dp),
+    )
 }
 
 /**

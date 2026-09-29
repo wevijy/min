@@ -101,6 +101,10 @@ private val LightColors = lightColorScheme(
     outline = PalALightBorder,
     error = PalALightErr,
     onError = PalALightPrimaryFg,
+    // See DarkColors: dialogs, menus and sheets use the prototype's `--surface`.
+    surfaceContainerLow = PalALightSurface,
+    surfaceContainer = PalALightSurface,
+    surfaceContainerHigh = PalALightSurface,
 )
 
 private val DarkColors = darkColorScheme(
@@ -119,6 +123,12 @@ private val DarkColors = darkColorScheme(
     outline = PalADarkBorder,
     error = PalADarkErr,
     onError = PalADarkPrimaryFg,
+    // Dialogs (surfaceContainerHigh), menus (surfaceContainer) and bottom
+    // sheets (surfaceContainerLow) otherwise fall back to M3's baseline
+    // tones; the prototype paints its sheets and menus with `--surface`.
+    surfaceContainerLow = PalADarkSurface,
+    surfaceContainer = PalADarkSurface,
+    surfaceContainerHigh = PalADarkSurface,
 )
 
 /**

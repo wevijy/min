@@ -100,7 +100,9 @@ fun Bubble(
     loadAttachment: (suspend () -> AttachmentBlob?)? = null,
 ) {
     val mine = msg.mine
-    val canRetry = mine && msg.status == MsgStatus.FAILED
+    val canRetry = mine && msg.status == MsgStatus.FAILED && onRetry != null
+    val hasMenu = canRetry || onReply != null || onReact != null
+        || onEdit != null || onDelete != null
     var menuOpen by remember { mutableStateOf(false) }
     // Зависит только от `mine` — мемоизируем (Bubble recompose'ится на каждое
     // изменение status/time в списке; без remember — лишняя аллокация на пузырь).
@@ -125,16 +127,13 @@ fun Bubble(
             modifier = Modifier
                 .fillMaxWidth(0.78f)
                 .background(bg, shape)
+                // Retry lives in the menu, not on a bare tap: a tap on a
+                // failed message opens the menu so the action is still one
+                // tap away, and nothing resends by accident.
                 .combinedClickable(
-                    enabled = canRetry || onReply != null || onReact != null
-                        || onEdit != null || onDelete != null,
-                    onLongClick = if (onReply != null || onReact != null
-                        || onEdit != null || onDelete != null) {
-                        { menuOpen = true }
-                    } else {
-                        null
-                    },
-                    onClick = { if (canRetry) onRetry?.invoke() },
+                    enabled = hasMenu,
+                    onLongClick = { menuOpen = true },
+                    onClick = { if (canRetry) menuOpen = true },
                 )
                 .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
         ) {
@@ -425,8 +424,8 @@ fun Bubble(
                         else -> stringResource(R.string.msg_status_delivered)
                     }
                     // «Не доставлено» подписываем словами: одного значка мало,
-                    // чтобы понять, что сообщение не дошло и по нему можно
-                    // нажать. Остальные состояния остаются значком (подпись у
+                    // чтобы понять, что сообщение не дошло и его можно
+                    // отправить снова из меню. Остальные состояния остаются значком (подпись у
                     // каждого сообщения была бы шумом) — их читает screen
                     // reader через contentDescription.
                     if (msg.status == MsgStatus.FAILED) {
@@ -448,6 +447,15 @@ fun Bubble(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
             ) {
+                if (canRetry) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_retry)) },
+                        onClick = {
+                            menuOpen = false
+                            onRetry?.invoke()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_reply)) },
                     onClick = {

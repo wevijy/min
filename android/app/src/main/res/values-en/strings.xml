@@ -40,6 +40,8 @@
     <string name="profile_status">Status</string>
     <string name="profile_status_hint">What are you up to?</string>
     <string name="profile_avatar_color">Avatar color</string>
+    <string name="profile_avatar_color_auto">Avatar color: auto</string>
+    <string name="profile_avatar_lightness">Lightness</string>
     <string name="profile_set_photo">Set photo</string>
     <string name="profile_clear_photo">Remove photo</string>
     <string name="profile_photo_too_big">Could not shrink this photo to fit a single packet over the mesh. Try another image</string>
@@ -263,6 +265,7 @@
     <string name="chat_ephemeral_badge">Disappearing message</string>
     <!-- UX-D-3 (2026-05-28): per-message via-relay icon. -->
     <string name="chat_via_relay">Via relay</string>
+    <string name="chat_retry">Send again</string>
     <string name="chat_reply">Reply</string>
     <string name="chat_reply_cancel">Cancel reply</string>
     <string name="chat_reply_quoted">Quoted message</string>
@@ -281,6 +284,7 @@
     <string name="chat_verify_cd">Security check</string>
     <!-- Unit 13: in-chat search -->
     <string name="chat_search_cd">Search in chat</string>
+    <string name="chat_menu_cd">Chat menu</string>
     <string name="chat_search_hint">Search this chat</string>
     <string name="saved_subtitle">Only on this device</string>
     <string name="saved_hint">Note to self…</string>
@@ -325,6 +329,7 @@
     <string name="applock_locked_for">Try again in %d s</string>
     <string name="applock_unlock">Unlock</string>
     <string name="applock_delete">Delete</string>
+    <string name="applock_digits_entered">Digits entered: %1$d</string>
     <string name="applock_forgot">Forgot PIN?</string>
     <string name="applock_forgot_body">The PIN cannot be recovered — it only guards against someone accessing an unlocked device. Resetting removes the lock. Your messages stay intact (they are encrypted separately).\n\nAfter a reset the backup phrase is no longer shown on this device: there would be nothing left to prove ownership with.</string>
     <string name="applock_forgot_confirm">Reset lock</string>

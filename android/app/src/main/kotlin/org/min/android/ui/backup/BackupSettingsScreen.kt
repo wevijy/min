@@ -657,7 +657,10 @@ private fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(enabled = typed.trim() == token, onClick = onConfirm) {
-                Text(stringResource(R.string.backup_wipe_confirm))
+                Text(
+                    stringResource(R.string.backup_wipe_confirm),
+                    color = MaterialTheme.colorScheme.error.copy(alpha = if (typed.trim() == token) 1f else 0.38f),
+                )
             }
         },
         dismissButton = {
