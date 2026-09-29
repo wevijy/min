@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -53,6 +52,8 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.ChannelPost
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.MenuIcon
+import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
@@ -132,7 +133,7 @@ fun RosterViewScreen(
             right = {
                 IconButton(onClick = { showMenu = true }) {
                     Icon(
-                        Icons.Default.MoreVert,
+                        MinIcons.More,
                         contentDescription = stringResource(R.string.rosters_view_menu),
                         tint = MaterialTheme.colorScheme.onSurface,
                     )
@@ -140,19 +141,23 @@ fun RosterViewScreen(
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.rosters_members_title)) },
+                        leadingIcon = { MenuIcon(MinIcons.Users) },
                         onClick = { showMenu = false; showMembers = true },
                     )
                     if (myRole == FfiRosterRole.OWNER) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.rosters_share_invite)) },
+                            leadingIcon = { MenuIcon(MinIcons.Qr) },
                             onClick = { showMenu = false; showInvite = true },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.rosters_invite_member)) },
+                            leadingIcon = { MenuIcon(MinIcons.PersonAdd) },
                             onClick = { showMenu = false; showInviteMember = true },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.rosters_delete)) },
+                            leadingIcon = { MenuIcon(MinIcons.Trash) },
                             onClick = { showMenu = false; showDeleteConfirm = true },
                         )
                     } else if (myRole != null) {
@@ -170,6 +175,7 @@ fun RosterViewScreen(
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             },
+                            leadingIcon = { MenuIcon(MinIcons.Logout, stop = true) },
                             onClick = { showMenu = false; showLeaveConfirm = true },
                         )
                     }

@@ -19,9 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -49,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.service.GroupMsg
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
@@ -151,7 +150,7 @@ fun GroupChatScreen(
                     },
                 ) {
                     Icon(
-                        Icons.Default.MoreVert,
+                        MinIcons.More,
                         contentDescription = stringResource(R.string.group_chat_menu),
                         tint = MaterialTheme.colorScheme.primary,
                     )
@@ -164,6 +163,7 @@ fun GroupChatScreen(
                     // действия внутри гейтятся по своей роли.
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.group_members_title)) },
+                        leadingIcon = { MenuIcon(MinIcons.Users) },
                         onClick = {
                             menuOpen = false
                             nodeVm.loadGroupRoles(gid)
@@ -173,6 +173,7 @@ fun GroupChatScreen(
                     if (canInvite) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.group_chat_add_member)) },
+                            leadingIcon = { MenuIcon(MinIcons.PersonAdd) },
                             onClick = {
                                 menuOpen = false
                                 showAddMember = true
@@ -180,6 +181,7 @@ fun GroupChatScreen(
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.group_chat_invite_qr)) },
+                            leadingIcon = { MenuIcon(MinIcons.Qr) },
                             onClick = {
                                 menuOpen = false
                                 // F10 S4b: token one-shot; каждый показ — новый QR.
@@ -189,6 +191,7 @@ fun GroupChatScreen(
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.group_chat_remove_member)) },
+                            leadingIcon = { MenuIcon(MinIcons.PersonRemove) },
                             onClick = {
                                 menuOpen = false
                                 showRemoveMember = true
@@ -196,6 +199,7 @@ fun GroupChatScreen(
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.group_chat_block_member)) },
+                            leadingIcon = { MenuIcon(MinIcons.Block) },
                             onClick = {
                                 menuOpen = false
                                 showBlockMember = true
@@ -206,6 +210,7 @@ fun GroupChatScreen(
                         if (!state.groupBlocked[gid].isNullOrEmpty()) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.group_chat_unblock_member)) },
+                                leadingIcon = { MenuIcon(MinIcons.Unblock) },
                                 onClick = {
                                     menuOpen = false
                                     showUnblockMember = true
@@ -221,6 +226,7 @@ fun GroupChatScreen(
                                 color = MaterialTheme.colorScheme.error,
                             )
                         },
+                        leadingIcon = { MenuIcon(MinIcons.Logout, stop = true) },
                         onClick = {
                             menuOpen = false
                             showLeaveConfirm = true
@@ -561,7 +567,7 @@ private fun MembersRolesDialog(
                                 Box {
                                     IconButton(onClick = { menuOpen = true }) {
                                         Icon(
-                                            Icons.Default.MoreVert,
+                                            MinIcons.More,
                                             contentDescription = stringResource(
                                                 R.string.group_members_actions,
                                             ),

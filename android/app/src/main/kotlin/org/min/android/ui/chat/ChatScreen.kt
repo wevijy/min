@@ -27,8 +27,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -70,6 +68,7 @@ import org.min.android.saveOutOfChatAllowed
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
@@ -831,7 +830,7 @@ private fun ChatHeader(
             var moreOpen by remember { mutableStateOf(false) }
             IconButton(onClick = { moreOpen = true }) {
                 Icon(
-                    Icons.Default.MoreVert,
+                    MinIcons.More,
                     stringResource(R.string.chat_menu_cd),
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
@@ -841,6 +840,7 @@ private fun ChatHeader(
             DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_ephemeral)) },
+                    leadingIcon = { MenuIcon(MinIcons.Clock) },
                     trailingIcon = {
                         Text(
                             stringResource(ephemeralLabel(ttlSel)),
@@ -855,6 +855,7 @@ private fun ChatHeader(
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_verify_cd)) },
+                    leadingIcon = { MenuIcon(MinIcons.Shield) },
                     onClick = {
                         moreOpen = false
                         onVerify()
@@ -866,6 +867,7 @@ private fun ChatHeader(
                 // The check follows the real session, not a local toggle.
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_secure_session)) },
+                    leadingIcon = { MenuIcon(MinIcons.Lock) },
                     trailingIcon = { if (secureEstablished) MenuCheck() },
                     enabled = !securePending,
                     onClick = {
@@ -877,6 +879,7 @@ private fun ChatHeader(
                 // missed-message notification is silenced.
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_mute_notifs)) },
+                    leadingIcon = { MenuIcon(MinIcons.BellOff) },
                     trailingIcon = { if (muted) MenuCheck() },
                     onClick = {
                         moreOpen = false
@@ -904,6 +907,9 @@ private fun ChatHeader(
                 EPHEMERAL_CHOICES.forEach { secs ->
                     DropdownMenuItem(
                         text = { Text(stringResource(ephemeralLabel(secs))) },
+                        leadingIcon = {
+                            MenuIcon(if (secs == null) MinIcons.X else MinIcons.Clock)
+                        },
                         trailingIcon = { if (ttlSel == secs) MenuCheck() },
                         onClick = { onTtlSelect(secs) },
                     )
@@ -976,6 +982,7 @@ private fun ChatInputBar(
             ) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.attach_image)) },
+                    leadingIcon = { MenuIcon(MinIcons.Image) },
                     onClick = {
                         onAttachMenu(false)
                         onPickImage()
@@ -983,6 +990,7 @@ private fun ChatInputBar(
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.attach_file)) },
+                    leadingIcon = { MenuIcon(MinIcons.File) },
                     onClick = {
                         onAttachMenu(false)
                         onPickFile()
@@ -990,6 +998,7 @@ private fun ChatInputBar(
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.attach_voice)) },
+                    leadingIcon = { MenuIcon(MinIcons.Mic) },
                     onClick = {
                         onAttachMenu(false)
                         onVoice()
