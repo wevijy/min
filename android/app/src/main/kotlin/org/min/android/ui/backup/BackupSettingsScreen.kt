@@ -42,6 +42,7 @@ import org.min.android.IdentityDek
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.RecoverySession
 import org.min.android.AppLockVault
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
@@ -336,25 +337,19 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     when (exportStage) {
         ExportStage.ACK -> AcknowledgeDialog(
             onContinue = {
+                // TASK-211: the export gate asks for whatever secret exists —
+                // the recovery password, else the app-lock PIN.
                 exportStage =
-                    if (session.isSet()) ExportStage.RECOVERY else ExportStage.PASS
+                    if (session.proof() == RecoverySession.Proof.NONE) ExportStage.PASS
+                    else ExportStage.RECOVERY
             },
             onDismiss = { exportStage = ExportStage.IDLE },
         )
         ExportStage.RECOVERY -> RecoveryVerifyDialog(
+            pin = session.proof() == RecoverySession.Proof.PIN,
             onVerified = { exportStage = ExportStage.PASS },
             onDismiss = { exportStage = ExportStage.IDLE },
-            verify = { pw ->
-                val blobB64 = session.recoveryBlob() ?: return@RecoveryVerifyDialog false
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        app.nodeRepository.recoveryUnwrapDek(
-                            android.util.Base64.decode(blobB64, android.util.Base64.NO_WRAP),
-                            pw,
-                        )
-                    }.isSuccess
-                }
-            },
+            verify = session::authenticate,
         )
         ExportStage.PASS -> BackupPassDialog(
             onConfirm = {
@@ -475,6 +470,7 @@ private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {
 
 @Composable
 private fun RecoveryVerifyDialog(
+    pin: Boolean,
     onVerified: () -> Unit,
     onDismiss: () -> Unit,
     verify: suspend (String) -> Boolean,
@@ -486,14 +482,20 @@ private fun RecoveryVerifyDialog(
     MinDialog(
         onDismissRequest = onDismiss,
         secure = true, // TASK-194
-        title = { Text(stringResource(R.string.backup_recovery_title)) },
+        title = {
+            Text(stringResource(if (pin) R.string.backup_pin_title else R.string.backup_recovery_title))
+        },
         text = {
             Column {
-                Text(stringResource(R.string.backup_recovery_hint))
-                PassField(pw, { pw = it; error = false }, stringResource(R.string.recovery_pw_label))
+                Text(stringResource(if (pin) R.string.backup_pin_hint else R.string.backup_recovery_hint))
+                PassField(
+                    pw,
+                    { pw = it; error = false },
+                    stringResource(if (pin) R.string.applock_enter_pin else R.string.recovery_pw_label),
+                )
                 if (error) {
                     Text(
-                        stringResource(R.string.recovery_wrong),
+                        stringResource(if (pin) R.string.applock_wrong_pin else R.string.recovery_wrong),
                         color = MaterialTheme.minColors.warn,
                         style = MaterialTheme.typography.bodySmall,
                     )

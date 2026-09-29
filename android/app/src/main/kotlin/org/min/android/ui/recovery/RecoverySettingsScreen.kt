@@ -32,6 +32,7 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.RecoveryPasswordPolicy
+import org.min.android.RecoverySession
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -56,10 +57,11 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
     var isSet by remember { mutableStateOf(session.isSet()) }
     var showSet by remember { mutableStateOf(false) }
     var showLogout by remember { mutableStateOf(false) }
+    var wrongSecret by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    fun persist(password: String) {
+    fun persist(password: String, current: String) {
         // `RECOVERY-PASSWORD-KDF-ON-MAIN-THREAD`: тут синхронно шли открытие
         // Keystore (GCM-unwrap DEK) и Argon2id `m=19456 KiB, t=2, p=1`
         // (`crates/min-crypto/src/recovery.rs`) — прямо на UI-потоке. Зеркальный
@@ -80,9 +82,17 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
                     dek.fill(0)
                 }
             }
+            if (blob == null) {
+                busy = false
+                return@launch
+            }
+            // TASK-211: the current secret is checked inside the session.
+            val ok = session.persistPassword(Base64.encodeToString(blob, Base64.NO_WRAP), current)
             busy = false
-            if (blob == null) return@launch
-            session.persistPassword(Base64.encodeToString(blob, Base64.NO_WRAP))
+            if (!ok) {
+                wrongSecret = true
+                return@launch
+            }
             isSet = true
             showSet = false
         }
@@ -104,12 +114,12 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
                     if (isSet) R.string.recovery_change else R.string.recovery_set,
                 ),
                 subtitle = stringResource(R.string.s_recovery_sub),
-                onClick = { showSet = true },
+                onClick = { wrongSecret = false; showSet = true },
             )
             if (isSet) {
                 MinRow(
                     title = stringResource(R.string.recovery_logout),
-                    onClick = { showLogout = true },
+                    onClick = { wrongSecret = false; showLogout = true },
                 )
             }
         }
@@ -126,29 +136,53 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
             title = stringResource(
                 if (isSet) R.string.recovery_change_title else R.string.recovery_set_title,
             ),
+            proof = session.proof(),
+            wrongSecret = wrongSecret,
+            onEdit = { wrongSecret = false },
             onConfirm = ::persist,
             onDismiss = { showSet = false },
         )
     }
 
     if (showLogout) {
+        var pw by remember { mutableStateOf("") }
         MinDialog(
             onDismissRequest = { showLogout = false },
+            secure = true, // TASK-194
             title = { Text(stringResource(R.string.recovery_logout_title)) },
-            text = { Text(stringResource(R.string.recovery_logout_body)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.recovery_logout_body))
+                    PasswordField(
+                        pw,
+                        { pw = it; wrongSecret = false },
+                        stringResource(R.string.recovery_pw_current),
+                    )
+                    WrongSecret(wrongSecret, R.string.recovery_wrong)
+                }
+            },
             confirmButton = {
-                DialogPrimaryButton(stop = true, onClick = {
-                    showLogout = false
-                    // Seq (advisor): (1) atomic prefs write + emit(true).
-                    session.logout()
-                    // (3)+(4) teardown централизован в Activity (владелец
-                    // bind-lifecycle): stop+unbind → Service onDestroy →
-                    // старый Arc<NodeApi> дропается (Rust Drop зануляет
-                    // DEK + гасит runtime). Без unbind'а bound-Service НЕ
-                    // уничтожается по stopSelf() → на re-auth висел бы
-                    // stale-Service со stopped-узлом. Паттерн
-                    // `(ctx as? MainActivity)` = как applyScreenSecurity.
-                    (ctx as? MainActivity)?.onRecoveryLogout()
+                DialogPrimaryButton(stop = true, enabled = pw.isNotEmpty() && !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        // Seq (advisor): (1) atomic prefs write + emit(true),
+                        // only after the password opens the blob (TASK-211).
+                        val ok = session.logout(pw)
+                        busy = false
+                        if (!ok) {
+                            wrongSecret = true
+                            return@launch
+                        }
+                        showLogout = false
+                        // (3)+(4) teardown централизован в Activity (владелец
+                        // bind-lifecycle): stop+unbind → Service onDestroy →
+                        // старый Arc<NodeApi> дропается (Rust Drop зануляет
+                        // DEK + гасит runtime). Без unbind'а bound-Service НЕ
+                        // уничтожается по stopSelf() → на re-auth висел бы
+                        // stale-Service со stopped-узлом. Паттерн
+                        // `(ctx as? MainActivity)` = как applyScreenSecurity.
+                        (ctx as? MainActivity)?.onRecoveryLogout()
+                    }
                 }) {
                     Text(
                         stringResource(R.string.recovery_logout_confirm),
@@ -164,13 +198,27 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
     }
 }
 
+@Composable
+private fun WrongSecret(shown: Boolean, message: Int) {
+    if (!shown) return
+    Text(
+        stringResource(message),
+        color = MaterialTheme.minColors.warn,
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
+
 /** Ввод нового recovery-пароля + подтверждение (политика + совпадение). */
 @Composable
 private fun PasswordSetDialog(
     title: String,
-    onConfirm: (String) -> Unit,
+    proof: RecoverySession.Proof,
+    wrongSecret: Boolean,
+    onEdit: () -> Unit,
+    onConfirm: (password: String, current: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var current by remember { mutableStateOf("") }
     var pw by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     val policyOk = RecoveryPasswordPolicy.isValid(pw)
@@ -181,6 +229,17 @@ private fun PasswordSetDialog(
         title = { Text(title) },
         text = {
             Column {
+                // TASK-211: whoever changes the password shows the secret that
+                // guards it now — the old password, else the app-lock PIN.
+                if (proof != RecoverySession.Proof.NONE) {
+                    val pin = proof == RecoverySession.Proof.PIN
+                    PasswordField(
+                        current,
+                        { current = it; onEdit() },
+                        stringResource(if (pin) R.string.applock_pin_current else R.string.recovery_pw_current),
+                    )
+                    WrongSecret(wrongSecret, if (pin) R.string.applock_wrong_pin else R.string.recovery_wrong)
+                }
                 PasswordField(pw, { pw = it }, stringResource(R.string.recovery_pw_label))
                 PasswordField(
                     confirm,
@@ -201,7 +260,8 @@ private fun PasswordSetDialog(
             }
         },
         confirmButton = {
-            DialogPrimaryButton(enabled = policyOk && match, onClick = { onConfirm(pw) }) {
+            val currentOk = proof == RecoverySession.Proof.NONE || current.isNotEmpty()
+            DialogPrimaryButton(enabled = policyOk && match && currentOk, onClick = { onConfirm(pw, current) }) {
                 Text(stringResource(R.string.applock_save))
             }
         },

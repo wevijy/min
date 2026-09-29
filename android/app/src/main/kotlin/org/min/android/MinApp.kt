@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.min.android.di.AppContainer
 import org.min.android.nfc.MinCardHolder
 import org.min.android.service.ConscryptTlsConnector
@@ -239,7 +240,16 @@ class MinApp : Application() {
     }
 
     /** IDEXPORT #1 recovery-сеанс (StateFlow + атомарные переходы). */
-    val recoverySession: RecoverySession by lazy { RecoverySession.real(prefs) }
+    val recoverySession: RecoverySession by lazy {
+        RecoverySession.real(prefs) { blobB64, password ->
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val blob = android.util.Base64.decode(blobB64, android.util.Base64.NO_WRAP)
+                    nodeRepository.recoveryUnwrapDek(blob, password).fill(0)
+                }.isSuccess
+            }
+        }
+    }
 
     /** IFACE-BACKING: персистентные UI-настройки экрана «Интерфейс». */
     val interfaceStore: InterfaceStore by lazy { InterfaceStore(prefs) }

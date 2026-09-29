@@ -376,6 +376,7 @@
     <string name="recovery_set_title">Задать пароль</string>
     <string name="recovery_change_title">Новый пароль</string>
     <string name="recovery_pw_label">Пароль</string>
+    <string name="recovery_pw_current">Текущий пароль восстановления</string>
     <string name="recovery_pw_confirm">Повторите пароль</string>
     <string name="recovery_pw_policy">Минимум 8 символов и 2+ типа (буквы/цифры/символы)</string>
     <string name="recovery_pw_mismatch">Пароли не совпадают</string>
@@ -408,6 +409,8 @@
     <string name="backup_continue">Продолжить</string>
     <string name="backup_recovery_title">Подтвердите паролем восстановления</string>
     <string name="backup_recovery_hint">Экспорт защищён вашим паролем восстановления. Введите его.</string>
+    <string name="backup_pin_title">Подтвердите PIN</string>
+    <string name="backup_pin_hint">Экспорт защищён PIN замка приложения. Введите его.</string>
     <string name="backup_pw_title">Пароль резервной копии</string>
     <string name="backup_pw_policy">Минимум 12 символов и 2+ типа символов — либо 20 символов любых</string>
     <string name="backup_pw_hint">Четыре несвязанных слова подряд надёжнее короткого «Пароль123!» и запоминаются легче. Пробелы можно.</string>

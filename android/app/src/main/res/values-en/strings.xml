@@ -374,6 +374,7 @@
     <string name="recovery_set_title">Set a password</string>
     <string name="recovery_change_title">New password</string>
     <string name="recovery_pw_label">Password</string>
+    <string name="recovery_pw_current">Current recovery password</string>
     <string name="recovery_pw_confirm">Repeat password</string>
     <string name="recovery_pw_policy">At least 8 characters and 2+ types (letters/digits/symbols)</string>
     <string name="recovery_pw_mismatch">Passwords do not match</string>
@@ -406,6 +407,8 @@
     <string name="backup_continue">Continue</string>
     <string name="backup_recovery_title">Confirm with recovery password</string>
     <string name="backup_recovery_hint">Export is protected by your recovery password. Enter it.</string>
+    <string name="backup_pin_title">Confirm with your PIN</string>
+    <string name="backup_pin_hint">Export is protected by your app-lock PIN. Enter it.</string>
     <string name="backup_pw_title">Backup password</string>
     <string name="backup_pw_policy">At least 12 chars and 2+ character types — or 20 chars of any kind</string>
     <string name="backup_pw_hint">Four unrelated words in a row beat a short «Passw0rd!» and are easier to remember. Spaces are fine.</string>
