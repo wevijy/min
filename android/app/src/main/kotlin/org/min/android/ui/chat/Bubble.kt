@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -445,88 +443,19 @@ fun Bubble(
                     )
                 }
             }
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-            ) {
-                if (canRetry) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.chat_retry)) },
-                        onClick = {
-                            menuOpen = false
-                            onRetry?.invoke()
-                        },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_reply)) },
-                    onClick = {
-                        menuOpen = false
-                        onReply?.invoke()
-                    },
+            // TASK-182 п. 7: actions live in a bottom sheet (MessageActionSheet).
+            if (menuOpen) {
+                MessageActionSheet(
+                    msg = msg,
+                    canRetry = canRetry,
+                    onDismiss = { menuOpen = false },
+                    onRetry = onRetry,
+                    onReply = onReply,
+                    onReact = onReact,
+                    onEdit = onEdit,
+                    onDelete = onDelete,
+                    onSave = onSave,
                 )
-                // MSGR-EDITDEL B5: Edit/Delete только для own messages с
-                // лежачим в БД (deletedAtMs == null), у которых есть wire-ts.
-                if (onEdit != null && msg.deletedAtMs == null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.chat_edit)) },
-                        onClick = {
-                            menuOpen = false
-                            onEdit.invoke()
-                        },
-                    )
-                }
-                if (onSave != null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.saved_save_message)) },
-                        onClick = {
-                            menuOpen = false
-                            onSave.invoke()
-                        },
-                    )
-                }
-                if (onDelete != null && msg.deletedAtMs == null) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(R.string.chat_delete),
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        },
-                        onClick = {
-                            menuOpen = false
-                            onDelete.invoke()
-                        },
-                    )
-                }
-                // MSGR-REACT (v9): emoji-picker как inline row из 8
-                // Telegram-default emoji. msg.lxmfTimestampF64==null
-                // (legacy/pre-v8) ⇒ onReact==null ⇒ скрываем item.
-                if (onReact != null && msg.lxmfTimestampF64 != null) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (e in REACT_EMOJI_SET) {
-                            Text(
-                                e,
-                                style = MaterialTheme.typography.titleLarge,
-                                modifier = Modifier
-                                    .combinedClickable(
-                                        onClick = {
-                                            menuOpen = false
-                                            // Toggle: тапнул тот же emoji
-                                            // что моя текущая реакция ⇒ unreact.
-                                            val next =
-                                                if (msg.reactionMineEmoji == e) "" else e
-                                            onReact(next)
-                                        },
-                                    )
-                                    .padding(4.dp),
-                            )
-                        }
-                    }
-                }
             }
             // MSGR-REACT (v9): chip-блок с реакциями (mine + theirs),
             // под бабблом, ниже status-row. Видим если хотя бы один
@@ -568,9 +497,6 @@ private fun ReactionChip(emoji: String, isMine: Boolean) {
     }
 }
 
-private val REACT_EMOJI_SET =
-    listOf("👍", "❤️", "😂", "😮",
-           "😢", "👏", "🔥", "💯")
 
 private fun hhmm(ms: Long): String {
     val d = java.util.Date(ms)
