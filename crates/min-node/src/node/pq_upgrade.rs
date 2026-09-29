@@ -451,20 +451,36 @@ pub(super) async fn intercept<T: Transport>(
     }
 }
 
-/// The nonce is recorded before the packet is opened, as on the normal path
+/// The replay check before the packet is opened, as on the normal path
 /// (`handle_incoming_link_data`): a byte copy is a replay. A resend is sealed
-/// afresh, so it passes (N23).
-fn fresh_nonce(data: &DataPacket, clock: Clock, state: &mut NodeLoopState) -> bool {
-    let Some(nonce24) = min_crypto::link_nonce_of(&data.encrypted_token) else {
+/// afresh, so it passes (N23). The nonce is spent only by a packet that
+/// opened — [`record_nonce`] (TASK-197).
+fn fresh_nonce(data: &DataPacket, clock: Clock, state: &NodeLoopState) -> bool {
+    let Some(nonce_id) = nonce_id_of(data) else {
         return false;
     };
-    let mut nonce_id = [0u8; 32];
-    nonce_id[..24].copy_from_slice(&nonce24);
-    if state.nonce_tracker.check(nonce_id, clock.unix_ms_i64()) {
+    if !state
+        .nonce_tracker
+        .is_replay(&nonce_id, clock.unix_ms_i64())
+    {
         return true;
     }
     debug!("LINK-PQ-UPGRADE: replayed upgrade packet dropped");
     false
+}
+
+/// TASK-197: spend the nonce of an upgrade packet that opened.
+fn record_nonce(data: &DataPacket, clock: Clock, state: &mut NodeLoopState) {
+    if let Some(nonce_id) = nonce_id_of(data) {
+        state.nonce_tracker.record(nonce_id, clock.unix_ms_i64());
+    }
+}
+
+fn nonce_id_of(data: &DataPacket) -> Option<[u8; 32]> {
+    let nonce24 = min_crypto::link_nonce_of(&data.encrypted_token)?;
+    let mut nonce_id = [0u8; 32];
+    nonce_id[..24].copy_from_slice(&nonce24);
+    Some(nonce_id)
 }
 
 /// The Link's key, our receiving direction and our role.
@@ -529,6 +545,7 @@ fn on_upgraded_packet(
         match open(&key, &link_id, rx_dir, data) {
             None => note(events_tx, LinkPqCounter::UnopenedAfterSwitch),
             Some(plain) => {
+                record_nonce(data, clock, state);
                 state.link_registry.note_inbound(&link_id, clock.now());
                 note_peer_packet(&link_id, state);
                 // I: R's M4 resend that came after the switch. R: silent —
@@ -583,6 +600,7 @@ async fn on_announce<T: Transport>(
         debug!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: 0x13 did not open");
         return;
     };
+    record_nonce(data, clock, state);
     state.link_registry.note_inbound(&link_id, clock.now());
     if role == link_state::LinkRole::Initiator {
         debug!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: 0x13 on a classical Link we opened");
@@ -679,6 +697,7 @@ async fn on_upgrading_0x13<T: Transport>(
         debug!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: 0x13 did not open");
         return;
     };
+    record_nonce(data, clock, state);
     state.link_registry.note_inbound(&link_id, clock.now());
     let passed = |parsed: Result<u16, lu::CodecError>| match parsed {
         Ok(len) if len == m1_len => LinkPqCounter::StaleDuplicate,
@@ -774,6 +793,7 @@ async fn on_await_done<T: Transport>(
     };
     let pending_base = Zeroizing::new(*done.pending_base());
     if let Some(plain) = open(&pending_base, &link_id, rx_dir, data) {
+        record_nonce(data, clock, state);
         state.link_registry.note_inbound(&link_id, clock.now());
         match lu::initiator_on_m4(done, &plain) {
             Ok(lu::DoneStep::Upgraded(outcome)) => {
@@ -832,6 +852,7 @@ async fn on_await_done<T: Transport>(
         debug!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: 0x13 opened under neither key");
         return;
     };
+    record_nonce(data, clock, state);
     state.link_registry.note_inbound(&link_id, clock.now());
     let counter = match lu::parse_announce_ack(&plain) {
         Ok(len) if len == m1_len => LinkPqCounter::StaleDuplicate,

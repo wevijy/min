@@ -19,11 +19,20 @@ pub const DEFAULT_CAPACITY: usize = 10_000;
 /// Дефолтный TTL — 1 час (решение SEC-8: окно, которое журнал поднимает на boot).
 pub const DEFAULT_TTL_MS: i64 = 60 * 60 * 1_000;
 
+/// A nonce the cache has seen: when, and whether the packet was proven.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    at_ms: i64,
+    /// TASK-197: we sent a delivery proof for this packet, so a byte copy
+    /// (the sender's resend after a lost proof) earns the proof again.
+    proven: bool,
+}
+
 /// In-memory LRU-кэш увиденных nonce'ов.
 #[derive(Debug)]
 pub struct NonceCache {
     order: VecDeque<[u8; 32]>,
-    seen: HashMap<[u8; 32], i64>,
+    seen: HashMap<[u8; 32], Seen>,
     capacity: usize,
     ttl_ms: i64,
 }
@@ -50,10 +59,8 @@ impl NonceCache {
     /// Истёкшие записи лениво не вычищаются — для этого есть
     /// [`Self::evict_expired`] (зовётся периодически из tick'а).
     pub fn check_and_record(&mut self, nonce: [u8; 32], now_ms: i64) -> bool {
-        if let Some(&prev_at) = self.seen.get(&nonce) {
-            if now_ms.saturating_sub(prev_at) < self.ttl_ms {
-                return false;
-            }
+        if self.contains(&nonce, now_ms) {
+            return false;
         }
         while self.seen.len() >= self.capacity {
             if let Some(oldest) = self.order.pop_front() {
@@ -68,16 +75,39 @@ impl NonceCache {
         // `push_back` клал по второму экземпляру на каждый такой приём: `seen`
         // перезаписывался, `order` рос. Форма — та же, что у сиблинга
         // [`Self::populate_from`] тридцатью строками ниже.
-        if self.seen.insert(nonce, now_ms).is_none() {
+        let fresh = Seen {
+            at_ms: now_ms,
+            proven: false,
+        };
+        if self.seen.insert(nonce, fresh).is_none() {
             self.order.push_back(nonce);
         }
         true
     }
 
+    /// Seen within the TTL — a replay. Records nothing.
+    pub fn contains(&self, nonce: &[u8; 32], now_ms: i64) -> bool {
+        self.seen
+            .get(nonce)
+            .is_some_and(|s| now_ms.saturating_sub(s.at_ms) < self.ttl_ms)
+    }
+
+    /// TASK-197: note that the packet under `nonce` was proven.
+    pub fn mark_proven(&mut self, nonce: &[u8; 32]) {
+        if let Some(s) = self.seen.get_mut(nonce) {
+            s.proven = true;
+        }
+    }
+
+    /// TASK-197: was the packet under `nonce` proven (see [`Self::mark_proven`]).
+    pub fn is_proven(&self, nonce: &[u8; 32]) -> bool {
+        self.seen.get(nonce).is_some_and(|s| s.proven)
+    }
+
     /// Удалить записи старше `ttl_ms` относительно `now_ms`.
     pub fn evict_expired(&mut self, now_ms: i64) {
         while let Some(front) = self.order.front() {
-            let Some(&inserted_at) = self.seen.get(front) else {
+            let Some(inserted_at) = self.seen.get(front).map(|s| s.at_ms) else {
                 self.order.pop_front();
                 continue;
             };
@@ -100,7 +130,11 @@ impl NonceCache {
                     self.seen.remove(&oldest);
                 }
             }
-            if self.seen.insert(nonce, at).is_none() {
+            let seen = Seen {
+                at_ms: at,
+                proven: false,
+            };
+            if self.seen.insert(nonce, seen).is_none() {
                 self.order.push_back(nonce);
             }
         }
@@ -138,15 +172,31 @@ impl NonceTracker {
         }
     }
 
-    /// Проверить nonce и записать. `true` — впервые видим, caller продолжает
-    /// decrypt; `false` — replay, caller должен дропнуть пакет.
-    pub fn check(&mut self, nonce: [u8; 32], now_ms: i64) -> bool {
+    /// Seen within the TTL: the caller drops the packet before decrypt.
+    /// Records nothing — see [`Self::record`].
+    pub fn is_replay(&self, nonce: &[u8; 32], now_ms: i64) -> bool {
+        self.cache.contains(nonce, now_ms)
+    }
+
+    /// Record `nonce` once its packet has OPENED (TASK-197).
+    ///
+    /// Recording before the AEAD open let anyone who copied the nonce into
+    /// garbage burn the genuine packet for the whole TTL, and let a stream of
+    /// garbage nonces evict the cache without one valid ciphertext.
+    pub fn record(&mut self, nonce: [u8; 32], now_ms: i64) {
         if self.cache.check_and_record(nonce, now_ms) {
             self.pending.push((nonce, now_ms));
-            true
-        } else {
-            false
         }
+    }
+
+    /// TASK-197: the packet under `nonce` was proven.
+    pub fn mark_proven(&mut self, nonce: &[u8; 32]) {
+        self.cache.mark_proven(nonce);
+    }
+
+    /// TASK-197: a byte copy of a proven packet earns the proof again.
+    pub fn was_proven(&self, nonce: &[u8; 32]) -> bool {
+        self.cache.is_proven(nonce)
     }
 
     /// Забрать накопленные nonce'ы для persist-batch'а (`Store::
@@ -237,12 +287,14 @@ mod tests {
     }
 
     #[test]
-    fn tracker_check_pushes_pending_only_on_fresh() {
+    fn tracker_record_pushes_pending_only_on_fresh() {
         let mut t = NonceTracker::new();
-        assert!(t.check(n(1), 100));
-        assert!(!t.check(n(1), 200));
+        assert!(!t.is_replay(&n(1), 100));
+        t.record(n(1), 100);
+        assert!(t.is_replay(&n(1), 200));
+        t.record(n(1), 200);
         assert_eq!(t.pending_len(), 1);
-        assert!(t.check(n(2), 300));
+        t.record(n(2), 300);
         let drained = t.drain_pending();
         assert_eq!(drained.len(), 2);
         assert_eq!(t.pending_len(), 0);

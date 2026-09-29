@@ -274,9 +274,10 @@ fn replay_beyond_cache_capacity_resurrects_measured_boundary() {
         let mut other = [0u8; 32];
         other[..8].copy_from_slice(&(i as u64).to_be_bytes());
         assert!(
-            tracker.check(other, t0 as i64 + 2),
+            !tracker.is_replay(&other, t0 as i64 + 2),
             "заготовка: вытесняющий nonce #{i} обязан быть новым"
         );
+        tracker.record(other, t0 as i64 + 2);
     }
     assert_eq!(
         tracker.len(),

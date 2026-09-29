@@ -1577,16 +1577,23 @@ async fn n23_corrupt_m4_then_resend_upgrades() {
     n23_scene(Class::M4).await;
 }
 
-/// N23 control: every `ANNOUNCE` resend replaced by a byte copy of the
-/// first, whose corrupted delivery already recorded the nonce at R — a
-/// replay, dropped before opening. No `ACK`; I fails `announce_unacked`.
+/// N23 control: the first `ANNOUNCE` opens at R, which spends its nonce and
+/// ACKs; every `ACK` is lost, and every resend is replaced by a byte copy of
+/// the first — a replay, dropped before opening. R never ACKs again (a resend
+/// sealed afresh would earn one), and the upgrade fails. Which side gives up
+/// first — I on `announce_unacked` or R closing the Link — is timing, not the
+/// replay, so the arm reads the ACK count.
+///
+/// TASK-197: the control used to corrupt the first copy and count on that
+/// copy spending the nonce — the very defect. A copy that does not open
+/// spends nothing now, so the replay must follow a copy that did.
 #[tokio::test(start_paused = true)]
 async fn n23_control_byte_copy_resend_is_a_replay() {
     let mut p = Pair::start(
         |_| {},
         |_| {},
         |s, log| match (s.class, s.nth) {
-            (Class::Announce, 0) => Act::Replace(corrupt_tag(&s.bytes)),
+            (Class::Announce, 0) => Act::Pass,
             (Class::Announce, _) => {
                 let first = log
                     .iter()
@@ -1594,16 +1601,20 @@ async fn n23_control_byte_copy_resend_is_a_replay() {
                     .expect("the first ANNOUNCE");
                 Act::Replace(first.bytes.clone())
             }
+            (Class::Ack, _) => Act::Drop,
             _ => Act::Pass,
         },
     );
     p.open().await;
-    let (reason, _) = p.i.failed(PAST_DEADLINE).await;
+    let _ = p.i.failed(PAST_DEADLINE).await;
     let (_, mr) = p.settle().await;
-    assert_eq!(reason, LinkPqFailure::AnnounceUnacked);
     assert!(p.tap.delivered(Dir::IToR, Class::Announce) >= 2);
-    assert_eq!(p.tap.sent(Dir::RToI, Class::Ack), 0);
-    assert_eq!(mr.link_pq_announce_not_admitted, 0, "nothing opened at R");
+    assert_eq!(
+        p.tap.sent(Dir::RToI, Class::Ack),
+        1,
+        "only the first ANNOUNCE opened at R"
+    );
+    assert_eq!(mr.link_pq_stale_duplicate, 0, "no byte copy opened at R");
     p.stop();
 }
 

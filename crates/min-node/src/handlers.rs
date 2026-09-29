@@ -609,6 +609,19 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.qr_invite_token.is_some()
 }
 
+/// Both delivery proofs — transport and LXMF — for `packet_hash`, in the
+/// order the sender expects them.
+fn push_delivery_proofs(
+    out: &mut DataOutcome,
+    packet_hash: [u8; min_identity::TRUNCATED_HASH_LEN],
+    me: &PrivateIdentity,
+) {
+    for kind in [min_packet::ProofKind::Packet, min_packet::ProofKind::Lxmf] {
+        out.proofs
+            .push(min_packet::ProofPacket::build(packet_hash, kind, me).to_bytes());
+    }
+}
+
 /// Обработать входящий DATA-пакет (single destination).
 ///
 /// Возвращает PROOF-байты + опциональный `LxmfOutcome` (если payload оказался
@@ -666,6 +679,9 @@ pub fn handle_incoming_data(
     let looks_like_envelope = dest_is_propagation
         && min_crypto::propagation::parse_envelope_outer(&data.encrypted_token).is_ok();
 
+    // TASK-197: the single-packet nonce, recorded once the packet opened and
+    // marked proven once the proof went out.
+    let single_nonce: [u8; 32];
     let plaintext = if looks_like_envelope {
         let Some(s) = store else {
             warn!("propagation envelope без store — drop");
@@ -730,8 +746,16 @@ pub fn handle_incoming_data(
         let mut nonce_id = [0u8; 32];
         nonce_id[..24].copy_from_slice(&nonce24);
         nonce_id[24] = NONCE_DOMAIN_SINGLE;
-        if !nonce_tracker.check(nonce_id, clock.unix_ms_i64()) {
-            warn!("replay detected on single data, drop");
+        if nonce_tracker.is_replay(&nonce_id, clock.unix_ms_i64()) {
+            // TASK-197: a byte copy of a packet we proved is the sender's
+            // resend after a lost proof — prove it again, or it resends in
+            // vain. The proof signs `packet_hash` alone and needs no decrypt.
+            if nonce_tracker.was_proven(&nonce_id) {
+                tracing::debug!("replay of a proven single data packet, proof resent");
+                push_delivery_proofs(&mut out, packet_hash, me);
+            } else {
+                warn!("replay detected on single data, drop");
+            }
             return out;
         }
         let pt = match min_crypto::decrypt(me, &data.encrypted_token) {
@@ -741,6 +765,11 @@ pub fn handle_incoming_data(
                 return out;
             }
         };
+        // TASK-197: only an opened packet spends its nonce. Recorded before
+        // the open, a garbage copy carrying the genuine nonce dropped the
+        // genuine packet as a replay for the whole TTL.
+        nonce_tracker.record(nonce_id, clock.unix_ms_i64());
+        single_nonce = nonce_id;
         // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: proof отсюда УБРАН, он уехал за
         // проверку подписи (ниже, под `if verified`). Расшифровка знакомством
         // не является: наш core-публичный ключ едет в каждой визитке, поэтому
@@ -853,13 +882,8 @@ pub fn handle_incoming_data(
         // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: оба proof'а — транспортный и
         // LXMF-овый — уходят ЗДЕСЬ, то есть после `parse` и после того, как
         // подпись отправителя сошлась. Их порядок в `out.proofs` прежний.
-        out.proofs.push(
-            min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
-                .to_bytes(),
-        );
-        out.proofs.push(
-            min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me).to_bytes(),
-        );
+        push_delivery_proofs(&mut out, packet_hash, me);
+        nonce_tracker.mark_proven(&single_nonce);
         // MSGR-READ/REACT: meta-сообщения (empty content+title + либо
         // min:read_to, либо min:react_*) НЕ попадают в inbox — node.rs
         // применит к outbox/inbox через свой dispatcher. PROOF выше уже
@@ -1326,7 +1350,7 @@ pub fn handle_incoming_link_data(
     };
     let mut nonce_id = [0u8; 32];
     nonce_id[..24].copy_from_slice(&nonce24);
-    if !nonce_tracker.check(nonce_id, now_ms) {
+    if nonce_tracker.is_replay(&nonce_id, now_ms) {
         warn!(link_id = %hex::encode(link_id), "replay detected on link-data, drop");
         return LinkDataOutcome::default();
     }
@@ -1338,6 +1362,8 @@ pub fn handle_incoming_link_data(
                 return LinkDataOutcome::default();
             }
         };
+    // TASK-197: the nonce is spent only by a packet that opened.
+    nonce_tracker.record(nonce_id, now_ms);
 
     let now = clock.now();
     let mut outcome = LinkDataOutcome::default();
