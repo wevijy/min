@@ -265,6 +265,7 @@
     <string name="chat_ephemeral_badge">Исчезающее сообщение</string>
     <!-- UX-D-3 (2026-05-28): per-message via-relay icon. -->
     <string name="chat_via_relay">Через ретранслятор</string>
+    <string name="chat_retry">Отправить снова</string>
     <string name="chat_reply">Ответить</string>
     <string name="chat_reply_cancel">Отменить ответ</string>
     <string name="chat_reply_quoted">Цитируемое сообщение</string>
