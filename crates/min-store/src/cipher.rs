@@ -257,6 +257,51 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// (f) SQLCipher authenticates every page: one flipped byte is refused,
+    /// never read back as data. Page 1 fails the open; a page further in
+    /// fails the read that touches it.
+    #[test]
+    fn flipped_byte_in_encrypted_file_is_refused() {
+        const PAGE: usize = 4096;
+        let path = tmp_path("tamper");
+        {
+            let store = Store::open(&path, Some(DEK)).unwrap();
+            store.inbox_insert(PEER, None, b"untouched", 1).unwrap();
+        }
+        let clean = std::fs::read(&path).unwrap();
+        assert!(clean.len() > 2 * PAGE, "scene: more than one page");
+
+        // Byte 100 of page 1 lies past the 16-byte salt, inside its ciphertext.
+        let mut first = clean.clone();
+        first[100] ^= 0x01;
+        std::fs::write(&path, &first).unwrap();
+        assert!(
+            matches!(Store::open(&path, Some(DEK)), Err(StoreError::Decrypt)),
+            "a flipped byte on page 1 must refuse the open"
+        );
+
+        // The same flip on every page past the first: whichever page holds the
+        // inbox row, reading it has to fail.
+        let mut later = clean.clone();
+        for page in (PAGE..later.len()).step_by(PAGE) {
+            later[page + 100] ^= 0x01;
+        }
+        std::fs::write(&path, &later).unwrap();
+        let read = Store::open(&path, Some(DEK)).and_then(|store| store.inbox_list(10));
+        assert!(
+            read.is_err(),
+            "a flipped data page must not read back: {read:?}"
+        );
+
+        // Control: the untouched bytes still open and read.
+        std::fs::write(&path, &clean).unwrap();
+        assert_eq!(
+            one_message(&Store::open(&path, Some(DEK)).unwrap()),
+            b"untouched"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// (d) without a DEK the store stays plain SQLite.
     #[test]
     fn store_without_dek_stays_plain() {
