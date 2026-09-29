@@ -2712,7 +2712,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val binder = AppContainer.binder.value
         if (binder == null) {
             markFailed(peerHashHex, sendId)
-            _state.update { it.copy(error = "Сервис подключается, повторите") }
+            _state.update { it.copy(error = getApplication<Application>().getString(R.string.err_service_connecting)) }
             return
         }
         // E1b-UI: per-chat TTL из sealed-prefs (contact.<hash>.ttl_s).
@@ -2927,7 +2927,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun establishSecure(peerHashHex: String) {
         val binder = AppContainer.binder.value
         if (binder == null) {
-            _state.update { it.copy(error = "Сервис подключается, повторите") }
+            _state.update { it.copy(error = getApplication<Application>().getString(R.string.err_service_connecting)) }
             return
         }
         if (state.value.secureSessions.contains(peerHashHex)) return
@@ -2999,7 +2999,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val binder = AppContainer.binder.value
         if (binder == null) {
             markFailed(peerHashHex, sendId)
-            _state.update { it.copy(error = "Сервис подключается, повторите") }
+            _state.update { it.copy(error = getApplication<Application>().getString(R.string.err_service_connecting)) }
             return
         }
         // E1b-UI: per-chat TTL из sealed-prefs (mirror `send`); secure-путь
@@ -3055,7 +3055,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val binder = AppContainer.binder.value
         if (binder == null) {
             markFailed(peerHashHex, sendId)
-            _state.update { it.copy(error = "Сервис подключается, повторите") }
+            _state.update { it.copy(error = getApplication<Application>().getString(R.string.err_service_connecting)) }
             return
         }
         viewModelScope.launch {
@@ -3126,7 +3126,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             val device: String? =
                 if (wifi) withContext(Dispatchers.IO) { pickWifiInterface() } else null
             if (wifi && device == null) {
-                _state.update { it.copy(error = "Wi-Fi-интерфейс не найден — включите Wi-Fi") }
+                _state.update { it.copy(error = getApplication<Application>().getString(R.string.err_wifi_iface_missing)) }
                 return@launch
             }
             // MulticastLock держит MinService (FGS), не эта VM (FT-net2).

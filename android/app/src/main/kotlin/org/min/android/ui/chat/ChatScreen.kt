@@ -700,7 +700,7 @@ private fun ChatHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) {
-            Icon(MinIcons.Back, "Назад", tint = MaterialTheme.colorScheme.onSurface)
+            Icon(MinIcons.Back, stringResource(R.string.nav_back), tint = MaterialTheme.colorScheme.onSurface)
         }
         Avatar(name = peerName, size = 38.dp, photo = peerPhoto)
         Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
@@ -726,7 +726,7 @@ private fun ChatHeader(
                 if (verified) {
                     Icon(
                         MinIcons.Check2,
-                        "Идентичность подтверждена",
+                        stringResource(R.string.chat_identity_verified),
                         tint = MaterialTheme.minColors.ok,
                         modifier = Modifier.padding(start = 6.dp).size(18.dp),
                     )

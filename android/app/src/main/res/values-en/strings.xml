@@ -645,4 +645,8 @@
     <string name="channel_description">Description</string>
     <string name="channel_create">Create</string>
     <string name="channel_share">Share</string>
+    <string name="nav_back">Back</string>
+    <string name="chat_identity_verified">Identity verified</string>
+    <string name="err_service_connecting">Service is connecting, try again</string>
+    <string name="err_wifi_iface_missing">Wi-Fi interface not found — turn Wi-Fi on</string>
 </resources>

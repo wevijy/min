@@ -652,4 +652,8 @@
     <string name="channel_description">Описание</string>
     <string name="channel_create">Создать</string>
     <string name="channel_share">Поделиться</string>
+    <string name="nav_back">Назад</string>
+    <string name="chat_identity_verified">Идентичность подтверждена</string>
+    <string name="err_service_connecting">Сервис подключается, повторите</string>
+    <string name="err_wifi_iface_missing">Wi-Fi-интерфейс не найден — включите Wi-Fi</string>
 </resources>
