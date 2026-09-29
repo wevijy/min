@@ -4917,6 +4917,31 @@ impl GroupRegistry {
         self.groups.get(group_id)?.dest_hash_map.get(&dest).cloned()
     }
 
+    /// Author dest of a group message whose MLS sender is `sender_cred` and
+    /// whose LXMF envelope came from `carrier` (TASK-208).
+    ///
+    /// The carrier is only who delivered the packet: any member can forward
+    /// another member's ciphertext. The author is the dest that
+    /// `dest_hash_map` binds to `sender_cred`; the carrier stands in only
+    /// when that binding is unknown and nothing contradicts it. `None` when
+    /// the map proves the carrier is someone else — the author is then
+    /// unknown, and naming the carrier would attribute the message to it.
+    pub fn author_of(
+        &self,
+        group_id: &[u8],
+        sender_cred: &[u8],
+        carrier: [u8; ADDRESS_LEN],
+    ) -> Option<[u8; ADDRESS_LEN]> {
+        let map = &self.groups.get(group_id)?.dest_hash_map;
+        if let Some((dest, _)) = map.iter().find(|(_, c)| c.as_slice() == sender_cred) {
+            return Some(*dest);
+        }
+        match map.get(&carrier) {
+            Some(c) if c.as_slice() != sender_cred => None,
+            _ => Some(carrier),
+        }
+    }
+
     /// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: записать пары
     /// `(dest_hash → credential)`, разрешённые вызывающим по
     /// **announce-проверенному** ключу подписи из `path_table`.

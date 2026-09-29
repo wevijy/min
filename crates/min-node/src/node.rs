@@ -1451,36 +1451,47 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     // The senders these messages prove alive.
                     let mut senders: Vec<Vec<u8>> = Vec::new();
                     if let Some(session) = group_registry.session_mut(&out.group_id) {
-                        let mut redelivered = 0;
+                        let mut decrypted = Vec::new();
                         for b in buffered {
                             if let Ok((plaintext, sender_cred)) =
                                 session.decrypt_with_sender(&b.ciphertext)
                             {
-                                senders.push(sender_cred);
-                                // F5-group-history-ffi: persist на тот же ts что emit
-                                // (lxmf.received_at_ms у нас нет в buffered — используем
-                                // текущий тик; buffered-redeliver ≠ оригинальный приём
-                                // по семантике, UI отсортирует по ts_ms).
-                                if let Err(e) = store.group_inbox_insert(
-                                    &out.group_id,
-                                    b.sender_hint,
-                                    false,
-                                    &plaintext,
-                                    clock.unix_ms_i64(),
-                                ) {
-                                    tracing::warn!(error = %e,
-                                        "F5 group_inbox_insert (redeliver) failed");
-                                }
-                                emit(
-                                    tx,
-                                    NodeEvent::GroupMessageReceived {
-                                        group_id: out.group_id.clone(),
-                                        sender: b.sender_hint,
-                                        plaintext,
-                                    },
-                                );
-                                redelivered += 1;
+                                decrypted.push((b.sender_hint, plaintext, sender_cred));
                             }
+                        }
+                        let mut redelivered = 0;
+                        for (carrier, plaintext, sender_cred) in decrypted {
+                            // TASK-208: the author is the MLS sender, not the carrier.
+                            let author =
+                                group_registry.author_of(&out.group_id, &sender_cred, carrier);
+                            senders.push(sender_cred);
+                            let Some(author) = author else {
+                                warn_unattributed(&out.group_id, carrier);
+                                continue;
+                            };
+                            // F5-group-history-ffi: persist на тот же ts что emit
+                            // (lxmf.received_at_ms у нас нет в buffered — используем
+                            // текущий тик; buffered-redeliver ≠ оригинальный приём
+                            // по семантике, UI отсортирует по ts_ms).
+                            if let Err(e) = store.group_inbox_insert(
+                                &out.group_id,
+                                author,
+                                false,
+                                &plaintext,
+                                clock.unix_ms_i64(),
+                            ) {
+                                tracing::warn!(error = %e,
+                                    "F5 group_inbox_insert (redeliver) failed");
+                            }
+                            emit(
+                                tx,
+                                NodeEvent::GroupMessageReceived {
+                                    group_id: out.group_id.clone(),
+                                    sender: author,
+                                    plaintext,
+                                },
+                            );
+                            redelivered += 1;
                         }
                         tracing::debug!(
                             group = %hex::encode(&out.group_id),
@@ -1958,24 +1969,27 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     );
                 }
                 note_group_sender(group_registry, &app.group_id, &sender_cred, store, tx);
+                // TASK-208: the author is the MLS sender, not the carrier.
+                let Some(author) =
+                    group_registry.author_of(&app.group_id, &sender_cred, lxmf.source_hash)
+                else {
+                    warn_unattributed(&app.group_id, lxmf.source_hash);
+                    return true;
+                };
                 // F5-group-history-ffi: persist incoming до emit (lxmf
                 // timestamp как ts — единый для отправителя/нас, mirror
                 // 1:1 inbox.received_at_ms).
                 let recv_ts_ms = (lxmf.timestamp * 1000.0) as i64;
-                if let Err(e) = store.group_inbox_insert(
-                    &app.group_id,
-                    lxmf.source_hash,
-                    false,
-                    &plaintext,
-                    recv_ts_ms,
-                ) {
+                if let Err(e) =
+                    store.group_inbox_insert(&app.group_id, author, false, &plaintext, recv_ts_ms)
+                {
                     tracing::warn!(error = %e, "F5 group_inbox_insert (incoming) failed");
                 }
                 emit(
                     tx,
                     NodeEvent::GroupMessageReceived {
                         group_id: app.group_id.clone(),
-                        sender: lxmf.source_hash,
+                        sender: author,
                         plaintext,
                     },
                 );
@@ -2053,6 +2067,16 @@ async fn dispatch_group_meta_fields<T: Transport>(
 /// A group message from `sender_cred` decrypted. The first one
 /// from a member other than the inviter confirms a group we joined; the
 /// UI hears it once through `GroupLivenessConfirmed`.
+/// TASK-208: a group message whose MLS sender the map places at a dest other
+/// than its carrier, while its own dest is unknown, has no author we can name.
+fn warn_unattributed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
+    warn!(
+        group = %hex::encode(group_id),
+        carrier = %hex::encode(carrier),
+        "group message dropped: its MLS sender is not the carrier and its dest is unknown",
+    );
+}
+
 fn note_group_sender(
     group_registry: &mut crate::group_session::GroupRegistry,
     group_id: &[u8],
