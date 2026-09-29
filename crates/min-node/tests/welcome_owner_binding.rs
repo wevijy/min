@@ -61,7 +61,10 @@ const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 /// C4 took the role-certificate type `0xFF4E` out of the leaf capabilities,
 /// 2 B per leaf: Welcome 1214 → 1208 B (n = 3) and Commit 873 → 869 B (the
 /// two leaves it carries), 10 B in all.
-const OWNER_BURST_WIRE_B: usize = 2395;
+///
+/// openmls 0.9 dropped X-Wing from the default leaf capabilities, the same
+/// 2 B per leaf: 10 B in all again.
+const OWNER_BURST_WIRE_B: usize = 2385;
 
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,

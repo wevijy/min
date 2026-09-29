@@ -980,7 +980,7 @@ impl Session {
     /// сообщение, замешивая PSK-секрет в epoch-1 key-schedule.
     pub fn propose_external_psk(&mut self, handle: &ExternalPskHandle) -> Result<(), RatchetError> {
         self.group
-            .propose_external_psk(
+            .propose_pre_shared_key(
                 &self.identity.provider,
                 &self.identity.signer,
                 handle.psk_id.clone(),

@@ -107,13 +107,13 @@ rusqlite = { version = "0.40", features = ["bundled-sqlcipher"] }
 uniffi = { version = "=0.31.1" }
 uniffi_build = { version = "=0.31.1" }
 
-# A-S1 (RATCHET-1, baseline 1:1): MLS through openmls 0.8. Pure-Rust deps,
+# A-S1 (RATCHET-1, baseline 1:1): MLS through openmls 0.9. Pure-Rust deps,
 # ноль C/NDK (cross-compile-safe).
-openmls = "0.8"
-openmls_rust_crypto = "0.5"
-openmls_traits = "0.5"
-openmls_basic_credential = "0.5"
-tls_codec = { version = "0.4", features = ["derive"] }
+openmls = "0.9"
+openmls_rust_crypto = "0.6"
+openmls_traits = "0.6"
+openmls_basic_credential = "0.6"
+tls_codec = { version = "0.5", features = ["derive"] }
 # A-S2 (PQXDH): NIST FIPS-203 ML-KEM (Kyber). Pure-Rust RustCrypto.
 ml-kem = "0.3"
 
@@ -224,7 +224,7 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.libcrux-sha2]
 opt-level = 2
-[profile.dev.package.libcrux-aesgcm]
+[profile.dev.package.libcrux-aes]
 opt-level = 2
 # Боевой AEAD провода (suite-tag 0x02) и его настоящие работяги. Фасад
 # `chacha20poly1305` в одиночку даёт ноль — см. таблицу выше.

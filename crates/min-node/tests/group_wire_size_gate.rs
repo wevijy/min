@@ -401,8 +401,13 @@ fn short_group_text_is_422_bytes_on_the_wire() {
 ///
 /// C4 убрал `0xFF4E` из capabilities листа. Замер 2026-09-25: **1903 / 1151
 /// Б** — минус 2 Б на лист: 6 листов в Welcome, 2 в Commit.
-const WELCOME_6_B: usize = 1903;
-const COMMIT_6_B: usize = 1151;
+///
+/// openmls 0.9 no longer lists the X-Wing ciphersuite in a leaf's default
+/// capabilities (it sits behind the draft PQ feature), 2 B per leaf again:
+/// 1891 / 1147 B. Restoring the 0.8 list in `leaf_capabilities` brings back
+/// 1903 / 1151.
+const WELCOME_6_B: usize = 1891;
+const COMMIT_6_B: usize = 1147;
 
 /// Инструмент, а не проверка арифметики: пинит ЗАМЕРЕННЫЙ запас Welcome и
 /// Commit до cap'ов поля. Пока запас есть, `GROUP-WIRE-NO-SIZE-GATE` для
@@ -485,6 +490,8 @@ fn welcome_and_commit_headroom_is_measured() {
 ///
 /// Measured 2026-09-25: the full registry adds 1553 B to the Welcome
 /// (6309 against 4756), the figure §7.2 derived for it on bare openmls.
+/// openmls 0.9 dropped X-Wing from the default leaf capabilities, 2 B per
+/// leaf: 3605 / 6271 / 4718, the registry still 1553 B of the Welcome.
 /// Pinned, not bounded: a moved number is a changed registry encoding, and
 /// what it costs is read here before the pin is bumped.
 #[test]
@@ -501,7 +508,7 @@ fn a_full_role_registry_rides_under_the_single_packet_caps() {
             full.next_welcome,
             empty.next_welcome
         ),
-        (3607, 6309, 4756),
+        (3605, 6271, 4718),
         "the measured sizes moved off the pin"
     );
     assert!(
