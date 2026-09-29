@@ -87,20 +87,12 @@ type MlkemCt = Ciphertext<MlKem1024>;
 
 /// Эфемерное состояние инициатора PQXDH. Уничтожается после `complete`.
 ///
-/// Zeroize approach: `MlkemDk` implements `ZeroizeOnDrop` (but not `Zeroize`
-/// directly), so `#[derive(ZeroizeOnDrop)]` cannot be used on the whole struct.
-/// Instead we provide a manual `Drop` that zeroizes `x25519_priv` explicitly;
-/// `mlkem_dk` is zeroized by its own `ZeroizeOnDrop` impl when dropped.
+/// Zeroize approach: both fields implement `ZeroizeOnDrop` (x25519-dalek 3
+/// `StaticSecret`, ml-kem `DecapsulationKey`), so each wipes itself when the
+/// struct is dropped and no manual `Drop` is needed.
 pub struct InitiatorEphemeral {
     x25519_priv: X25519Secret,
     mlkem_dk: MlkemDk,
-}
-
-impl Drop for InitiatorEphemeral {
-    fn drop(&mut self) {
-        self.x25519_priv.zeroize();
-        // mlkem_dk is zeroized by its own ZeroizeOnDrop impl.
-    }
 }
 
 /// Public-bundle инициатора, передаётся ответчику.

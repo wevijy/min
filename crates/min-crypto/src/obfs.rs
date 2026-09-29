@@ -106,7 +106,7 @@ pub struct StaticKey(StaticSecret);
 impl StaticKey {
     /// A fresh random key.
     pub fn generate() -> Self {
-        Self(StaticSecret::random_from_rng(OsRng))
+        Self(StaticSecret::random())
     }
 
     /// Restore a key saved with [`Self::to_bytes`].
@@ -395,7 +395,7 @@ pub fn client_start(
     if pad > MAX_HELLO_PAD {
         return Err(ObfsError::HelloPad(pad));
     }
-    let eph = StaticSecret::random_from_rng(OsRng);
+    let eph = StaticSecret::random();
     let eph_pub = PublicKey::from(&eph).to_bytes();
     let ss1 = dh(&eph, server_pub)?;
 
@@ -501,7 +501,7 @@ pub fn server_accept(
         return Err(ObfsError::HelloPad(client_pad));
     }
 
-    let eph_f = StaticSecret::random_from_rng(OsRng);
+    let eph_f = StaticSecret::random();
     let f_pub = PublicKey::from(&eph_f).to_bytes();
     let ss2 = dh(&eph_f, &eph_pub).map_err(|_| ObfsError::ClientHello)?;
     let f_mask = derive_array::<KEY_LEN>(&ss1[..], Some(nonce), INFO_F_MASK);

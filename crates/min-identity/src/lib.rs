@@ -22,7 +22,7 @@ pub mod storage;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
-use rand::rngs::OsRng;
+use rand::{rngs::OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -182,20 +182,15 @@ pub struct PrivateIdentity {
     enc_secret: StaticSecret,
 }
 
-/// SEC-4 compile-time check: оба dalek-ключевых типа имеют zero-on-drop
-/// поведение, но через РАЗНЫЕ интерфейсы (исторический shift в crate
-/// `zeroize` 1.x): `SigningKey` (ed25519-dalek 2.x) — marker
-/// `ZeroizeOnDrop`; `StaticSecret` (x25519-dalek 2.0) — `Zeroize` +
-/// `#[zeroize(drop)]` (генерит `impl Drop`, но БЕЗ marker'а
-/// ZeroizeOnDrop). Поведенчески эквивалентно: при drop ключевой
-/// материал зануляется. Если будущий апгрейд dalek отключит feature
-/// `zeroize` — обе проверки упадут, и gate это поймает.
+/// SEC-4 compile-time check: both dalek key types wipe their key material on
+/// drop. Since dalek 3 both carry the `ZeroizeOnDrop` marker (x25519-dalek 2.0
+/// had `Zeroize` plus a hand-written `Drop` instead). Should a future dalek
+/// upgrade turn the `zeroize` feature off, this check fails the gate.
 #[allow(dead_code)]
 fn _assert_dalek_zeroize_on_drop() {
     fn _check_marker<T: ZeroizeOnDrop>() {}
     _check_marker::<SigningKey>();
-    fn _check_zeroize<T: Zeroize>() {}
-    _check_zeroize::<StaticSecret>();
+    _check_marker::<StaticSecret>();
 }
 
 impl std::fmt::Debug for PrivateIdentity {
@@ -210,8 +205,11 @@ impl std::fmt::Debug for PrivateIdentity {
 impl PrivateIdentity {
     /// Сгенерировать новую identity с криптографически стойкой случайностью.
     pub fn generate() -> Self {
-        let sign_key = SigningKey::generate(&mut OsRng);
-        let enc_secret = StaticSecret::random_from_rng(OsRng);
+        // Same as dalek's `SigningKey::generate`: the secret key is 32 random bytes.
+        let mut sign_seed = Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(&mut *sign_seed);
+        let sign_key = SigningKey::from_bytes(&sign_seed);
+        let enc_secret = StaticSecret::random();
         Self {
             sign_key,
             enc_secret,
