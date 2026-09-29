@@ -399,11 +399,16 @@ fn a_card_with_the_full_publisher_list_has_a_known_size() {
 }
 
 /// `CHANNEL-S7`: the stamp pays for one channel address, not for any.
+///
+/// The addresses are fixed: a stamp of cost 6 is also valid for a random
+/// other address with probability 2^-6, so random addresses made this test
+/// fail once in 64 runs. Generation is a deterministic counter search, so
+/// with fixed addresses the verdict is too.
 #[test]
 fn a_card_stamp_pays_for_its_own_channel_only() {
     let cost = 6;
-    let mine = channel_destination(&PrivateIdentity::generate().public()).hash;
-    let other = channel_destination(&PrivateIdentity::generate().public()).hash;
+    let mine = [0x11; ADDRESS_LEN];
+    let other = [0x22; ADDRESS_LEN];
     let stamp = generate_card_stamp(&mine, cost);
     assert!(card_stamp_valid(&mine, &stamp, cost));
     assert!(!card_stamp_valid(&other, &stamp, cost));
