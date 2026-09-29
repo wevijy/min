@@ -101,6 +101,10 @@ private val LightColors = lightColorScheme(
     outline = PalALightBorder,
     error = PalALightErr,
     onError = PalALightPrimaryFg,
+    // See DarkColors: dialogs, menus and sheets use the prototype's `--surface`.
+    surfaceContainerLow = PalALightSurface,
+    surfaceContainer = PalALightSurface,
+    surfaceContainerHigh = PalALightSurface,
 )
 
 private val DarkColors = darkColorScheme(
