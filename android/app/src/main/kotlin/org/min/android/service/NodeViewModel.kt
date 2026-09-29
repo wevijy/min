@@ -22,6 +22,7 @@ import org.min.android.ChannelFeed
 import org.min.android.ChannelHideStore
 import org.min.android.ChannelPostView
 import org.min.android.ChannelUri
+import org.min.android.ChatMuteStore
 import org.min.android.ChatPinStore
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
@@ -507,6 +508,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * пересекается ни с `contact.*`, ни с `group.*`.
      */
     private val chatPinStore = ChatPinStore(sealedPrefs())
+
+    /** TASK-182 п. 13: muted groups and channels. Namespace `chats.muted`. */
+    private val chatMuteStore = ChatMuteStore(sealedPrefs())
 
     /** Hidden channels. Namespace `channels.hidden`. */
     private val channelHideStore = ChannelHideStore(sealedPrefs())
@@ -1650,6 +1654,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 else it.pinnedChats - stableKey,
             )
         }
+    }
+
+    /**
+     * TASK-182 п. 13: «Без уведомлений» for a group or channel, by its feed
+     * key (`FeedItem.groupKey` / `FeedItem.channelKey`). Messages still
+     * arrive; `MinService` skips only the missed-message notification.
+     */
+    fun isChatMuted(stableKey: String): Boolean = chatMuteStore.isMuted(stableKey)
+
+    fun setChatMuted(stableKey: String, muted: Boolean) {
+        chatMuteStore.setMuted(stableKey, muted)
     }
 
     /** MSGR-BLOCK (mute-only): заглушены ли missed-нотификации контакта. */

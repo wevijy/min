@@ -68,6 +68,7 @@ import org.min.android.saveOutOfChatAllowed
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.chatWallpaperColor
@@ -926,16 +927,6 @@ private fun ephemeralLabel(secs: Int?): Int = when (secs) {
     null -> R.string.chat_ephemeral_off
     3600 -> R.string.chat_ephemeral_1h
     else -> R.string.chat_ephemeral_1d
-}
-
-@Composable
-private fun MenuCheck() {
-    Icon(
-        MinIcons.Check2,
-        null,
-        tint = MaterialTheme.minColors.ok,
-        modifier = Modifier.size(16.dp),
-    )
 }
 
 /**

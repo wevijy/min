@@ -32,8 +32,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.min.android.AddressWidth
 import org.min.android.AppLockVault
+import org.min.android.ChatMuteStore
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
+import org.min.android.GroupStore
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.nodeEndpointOf
@@ -47,6 +49,7 @@ import org.min.android.R
 import org.min.android.SealingContactPrefs
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
+import org.min.android.ui.chats.FeedItem
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -107,23 +110,28 @@ class MinService : Service() {
         AppLockVault.real(MinApp.from(this).prefs)
     }
 
-    private val contacts: ContactStore by lazy {
-        ContactStore(
-            SealingContactPrefs(
-                object : ContactPrefs {
-                    private val p = getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-                    override fun getString(key: String): String? = p.getString(key, null)
-                    override fun putString(key: String, value: String) {
-                        p.edit().putString(key, value).apply()
-                    }
-                    override fun remove(key: String) {
-                        p.edit().remove(key).apply()
-                    }
-                },
-                PrefSealer,
-            ),
+    private val sealedPrefs: ContactPrefs by lazy {
+        SealingContactPrefs(
+            object : ContactPrefs {
+                private val p = getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
+                override fun getString(key: String): String? = p.getString(key, null)
+                override fun putString(key: String, value: String) {
+                    p.edit().putString(key, value).apply()
+                }
+                override fun remove(key: String) {
+                    p.edit().remove(key).apply()
+                }
+            },
+            PrefSealer,
         )
     }
+
+    private val contacts: ContactStore by lazy { ContactStore(sealedPrefs) }
+
+    // TASK-182 п. 13: group names for the notification lines and the
+    // group/channel mutes — same sealed prefs as [NodeViewModel]'s stores.
+    private val groups: GroupStore by lazy { GroupStore(sealedPrefs) }
+    private val chatMutes: ChatMuteStore by lazy { ChatMuteStore(sealedPrefs) }
 
     // FT-net bug-2: сериализует смену транспорта — быстрые флипы тогглов
     // (ACTION_SET_TRANSPORT) не должны гонять stop/start одного node_loop'а.
@@ -421,13 +429,16 @@ class MinService : Service() {
             when (ev) {
                 is NodeEvent.PeerConnected -> peers.add(ev.addr)
                 is NodeEvent.PeerDisconnected -> peers.remove(ev.addr)
-                is NodeEvent.LxmfReceived -> notifyMissed(ev.sourceHashHex)
-                // FT-net4 bug-2/7: входящее ушло в sealed spool, пока DEK
-                // залочен (приложение свёрнуто). Та же missed-нотификация
-                // (контент доедет в чат на drain после unlock); снимается на
-                // возврат в foreground (observeForegroundClear → cancel).
-                is NodeEvent.BackgroundMessageSpooled -> notifyMissed(ev.sourceHashHex)
                 else -> {}
+            }
+            // LxmfReceived / BackgroundMessageSpooled (FT-net4 bug-2/7: DEK
+            // залочен, контент доедет на drain после unlock) — по отправителю;
+            // TASK-182 п. 13: сообщение группы и пост канала — по чату, со
+            // своим «Без уведомлений». Снимается на возврат в foreground
+            // (observeForegroundClear → cancel).
+            if (AppContainer.binder.value == null) {
+                MissedSource.keyFor(ev, contacts::isMuted, chatMutes::isMuted)
+                    ?.let(::notifyMissed)
             }
             updateNotification()
             eventFanout.emit(ev)
@@ -648,14 +659,12 @@ class MinService : Service() {
      * (generic «новые сообщения»). N2: один отправитель → tap deep-
      * link'ит прямо в его чат (intent-extra → nav-arg), несколько → app.
      */
-    private fun notifyMissed(sourceHashHex: String) {
-        if (AppContainer.binder.value != null) return
+    private fun notifyMissed(missedKey: String) {
         // MSGR-BLOCK (mute-only): сообщение принимается обычным путём
         // (event-loop → NodeViewModel reduce), но missed-нотификация от
-        // заглушённого отправителя подавляется — НЕ record'им (не попадёт
-        // ни в счётчик, ни в InboxStyle).
-        if (contacts.isMuted(sourceHashHex)) return
-        missed.record(sourceHashHex)
+        // заглушённого отправителя (TASK-182 п. 13: или чата) подавляется
+        // ещё в [MissedSource.keyFor] — сюда не доходит, НЕ record'им.
+        missed.record(missedKey)
         val perSender = missed.bySender()
         // N2 atomicity: summary «N» из ТОГО ЖЕ снимка, что и строки —
         // без второго @Synchronized-вызова (race reset() между bySender()
@@ -684,14 +693,13 @@ class MinService : Service() {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP,
         )
-        if (perSender.size == 1) {
-            val soleHash = perSender.keys.first()
+        // TASK-182 п. 13: deep-link ведёт только в 1:1-чат; группа или
+        // канал открывают приложение (nav-arg у них другой).
+        val soleKey = perSender.keys.singleOrNull()
+        if (soleKey != null && MissedSource.isDirect(soleKey)) {
             tapIntent
-                .putExtra(EXTRA_OPEN_CHAT_HASH, soleHash)
-                .putExtra(
-                    EXTRA_OPEN_CHAT_NAME,
-                    contacts.nameFor(soleHash) ?: soleHash.take(8),
-                )
+                .putExtra(EXTRA_OPEN_CHAT_HASH, soleKey)
+                .putExtra(EXTRA_OPEN_CHAT_NAME, missedName(soleKey))
         }
         val tap = PendingIntent.getActivity(
             this,
@@ -720,14 +728,36 @@ class MinService : Service() {
         } else {
             val summary = getString(R.string.msgs_notif_text, total)
             val style = NotificationCompat.InboxStyle().setSummaryText(summary)
-            for ((hash, count) in perSender) {
-                val name = contacts.nameFor(hash) ?: hash.take(8)
-                style.addLine(getString(R.string.msgs_notif_line, name, count))
+            for ((key, count) in perSender) {
+                style.addLine(getString(R.string.msgs_notif_line, missedName(key), count))
             }
             builder.setContentText(summary).setStyle(style)
         }
         getSystemService(NotificationManager::class.java)
             .notify(MSGR_NOTIF_ID, builder.build())
+    }
+
+    /**
+     * Line name for a [MissedTracker] key: contact alias, group name, or
+     * channel name; fallback — the id's first 8 hex chars, as before.
+     */
+    private fun missedName(key: String): String {
+        val id = key.substringAfter(':')
+        val name = when {
+            MissedSource.isDirect(key) -> contacts.nameFor(key)
+            key == FeedItem.groupKey(id) -> groups.nameFor(id)
+            else -> channelName(id)
+        }
+        return name ?: id.take(8)
+    }
+
+    /** Channel names live in the node store, not in prefs; a miss falls back. */
+    private fun channelName(rosterIdHex: String): String? {
+        val identity = MinApp.from(this).activeIdentity ?: return null
+        return runCatching { nodeApi.rosterList(identity) }
+            .getOrNull()
+            ?.firstOrNull { it.rosterIdHex.equals(rosterIdHex, ignoreCase = true) }
+            ?.name
     }
 
     private fun notifText(): String = when {

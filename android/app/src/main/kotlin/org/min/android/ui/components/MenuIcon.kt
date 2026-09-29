@@ -24,3 +24,14 @@ fun MenuIcon(icon: ImageVector, stop: Boolean = false) {
         modifier = Modifier.size(18.dp),
     )
 }
+
+/** Trailing check of a toggled menu item (chat, group and channel mute). */
+@Composable
+fun MenuCheck() {
+    Icon(
+        MinIcons.Check2,
+        null,
+        tint = MaterialTheme.minColors.ok,
+        modifier = Modifier.size(16.dp),
+    )
+}

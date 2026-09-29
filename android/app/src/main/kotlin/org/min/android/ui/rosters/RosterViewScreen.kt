@@ -52,6 +52,8 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.ChannelPost
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
@@ -95,6 +97,10 @@ fun RosterViewScreen(
     var showInviteMember by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
+    // TASK-182 п. 13: «Без уведомлений» for this channel.
+    var muted by remember(rosterIdHex) {
+        mutableStateOf(nodeVm.isChatMuted(FeedItem.channelKey(rosterIdHex.lowercase())))
+    }
 
     LaunchedEffect(rosterIdHex, activeIdentity, state.rostersChangedTick) {
         if (activeIdentity.isEmpty()) return@LaunchedEffect
@@ -143,6 +149,16 @@ fun RosterViewScreen(
                         text = { Text(stringResource(R.string.rosters_members_title)) },
                         leadingIcon = { MenuIcon(MinIcons.Users) },
                         onClick = { showMenu = false; showMembers = true },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_mute_notifs)) },
+                        leadingIcon = { MenuIcon(MinIcons.BellOff) },
+                        trailingIcon = { if (muted) MenuCheck() },
+                        onClick = {
+                            showMenu = false
+                            muted = !muted
+                            nodeVm.setChatMuted(FeedItem.channelKey(rosterIdHex.lowercase()), muted)
+                        },
                     )
                     if (myRole == FfiRosterRole.OWNER) {
                         DropdownMenuItem(

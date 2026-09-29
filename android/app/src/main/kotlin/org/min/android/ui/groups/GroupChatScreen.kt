@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.service.GroupMsg
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
@@ -88,6 +90,8 @@ fun GroupChatScreen(
     var showUnblockMember by remember { mutableStateOf(false) }
     // F10 S4b: показ свежего invite-QR.
     var showInviteQr by remember { mutableStateOf(false) }
+    // TASK-182 п. 13: «Без уведомлений» for this group.
+    var muted by remember(gid) { mutableStateOf(nodeVm.isChatMuted(FeedItem.groupKey(gid))) }
     // F11-S6: только owner/admin может приглашать. На welcomed-нам пути роль
     // Member (см. GroupReducer) — соответствующие пункты прячем.
     // GROUP-ROLES S7: своя роль авторитетна (GroupRolesSnapshot синкает её в
@@ -218,6 +222,16 @@ fun GroupChatScreen(
                             )
                         }
                     }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_mute_notifs)) },
+                        leadingIcon = { MenuIcon(MinIcons.BellOff) },
+                        trailingIcon = { if (muted) MenuCheck() },
+                        onClick = {
+                            menuOpen = false
+                            muted = !muted
+                            nodeVm.setChatMuted(FeedItem.groupKey(gid), muted)
+                        },
+                    )
                     HorizontalDivider()
                     DropdownMenuItem(
                         text = {
