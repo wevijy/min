@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -44,6 +45,7 @@ import org.min.android.ui.theme.minColors
 @Composable
 fun AboutScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val resources = LocalResources.current
 
     // PROD-OBS-CRASH Part 2: snapshot lifetime-счётчиков узла (rx/tx/dropped/
     // spooled) для on-device диагностики тихой потери (FT-net4-2/7). Чтение
@@ -79,7 +81,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 }
             }
             ctx.startActivity(
-                Intent.createChooser(send, ctx.getString(R.string.about_log_chooser))
+                Intent.createChooser(send, resources.getString(R.string.about_log_chooser))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }

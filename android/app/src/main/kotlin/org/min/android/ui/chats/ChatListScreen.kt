@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -769,7 +770,7 @@ private fun SearchResultRow(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 Text(
-                    java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault())
+                    java.text.SimpleDateFormat("dd.MM HH:mm", LocalLocale.current.platformLocale)
                         .format(java.util.Date(hit.timeMs)),
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.labelSmall,

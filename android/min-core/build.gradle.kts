@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -16,24 +15,21 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 
     // .so собираются scripts/build-android.sh (Phase 4a); bindings генерятся ниже.
-    sourceSets["main"].jniLibs.srcDirs("src/main/jniLibs")
-    sourceSets["main"].kotlin.srcDirs("src/main/kotlin")
+    // Both land in AGP's default source dirs (src/main/jniLibs, src/main/kotlin);
+    // AGP 9 cannot resolve the old `sourceSets["main"]` accessor here.
 }
 
 dependencies {
-    // UniFFI 0.31.1 Kotlin runtime; @aar — Android-вариант с нативными либами.
+    // UniFFI 0.32.2 Kotlin runtime; @aar — Android-вариант с нативными либами.
     implementation("net.java.dev.jna:jna:5.14.0@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     // `LINT-UNIFFI-CLEANER`: Android-вариант UniffiCleaner (см.
     // crates/min-ffi/uniffi.toml) генерится с `@RequiresApi`, а модуль тянул
     // только JNA + korutiny. Версия совпадает с той, что уже приезжала сюда
     // транзитивно, — новый артефакт не заводим.
-    implementation("androidx.annotation:annotation:1.8.1")
+    implementation("androidx.annotation:annotation:1.11.0")
 }
 
 // Repo root = на уровень выше android/ (rootProject = android/).
@@ -107,4 +103,10 @@ val generateBindings by tasks.registering(Exec::class) {
 
 tasks.named("preBuild").configure {
     dependsOn(generateBindings)
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }

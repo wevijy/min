@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Root build script — версии плагинов пинятся здесь, применяются в модулях.
 // Отклонения от blueprint-таблицы (задокументированы внутри, как и NDK r29):
-//   AGP 8.13.2            — latest 8.x (its test platform brings CVE-flagged netty; floored below).
-//   Kotlin 2.0.21         — требуется для org.jetbrains.kotlin.plugin.compose.
+//   AGP 9.4.1             — built-in Kotlin; its test platform brings CVE-flagged netty (floored below).
+//   Kotlin 2.4.20         — AGP 9 depends on KGP 2.2.10 at runtime; declaring
+//                           kotlin.android here (never applied) lifts the KGP on
+//                           the classpath to match the compose compiler plugin.
 plugins {
-    id("com.android.application") version "8.13.2" apply false
-    id("com.android.library") version "8.13.2" apply false
-    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+    id("com.android.application") version "9.4.1" apply false
+    id("com.android.library") version "9.4.1" apply false
+    id("org.jetbrains.kotlin.android") version "2.4.20" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.20" apply false
 }
 
 // Транзитивные зависимости — та половина графа, где CVE и живут: прямых
@@ -32,11 +34,21 @@ plugins {
 // unified test platform (_internal-unified-test-platform-*) brings netty and
 // protobuf with known advisories; those configurations extend nothing of ours,
 // so dependency constraints cannot reach them, and resolutionStrategy can.
+// Under AGP 9.4.1 no project configuration resolves netty any more (0 lock
+// lines); the floor stays for whatever the connected-test run brings.
 // A floor, not a pin: a newer version arriving with an AGP bump is kept rather
 // than dragged back down. Raise a floor when check-maven-cve flags it.
+// AGP 9.4.1's lint tool (androidLintTool) brings the rest: bouncycastle
+// 1.80.2, commons-lang3 3.16.0, httpclient 4.5.6. A key is a whole group when
+// the group moves in lockstep, `group:name` when it does not (org.apache.commons
+// also holds commons-compress, whose versions are unrelated).
 val securityFloors = mapOf(
     "io.netty" to "4.1.138.Final",
     "com.google.protobuf" to "3.25.9",
+    "org.bouncycastle" to "1.86",
+    "org.apache.commons:commons-lang3" to "3.20.0",
+    "org.apache.httpcomponents:httpclient" to "4.5.14",
+    "org.apache.httpcomponents:httpmime" to "4.5.14",
 )
 
 fun versionParts(version: String): List<Int> =
@@ -59,7 +71,9 @@ allprojects {
     }
     configurations.configureEach {
         resolutionStrategy.eachDependency {
-            val floor = securityFloors[requested.group] ?: return@eachDependency
+            val floor = securityFloors["${requested.group}:${requested.name}"]
+                ?: securityFloors[requested.group]
+                ?: return@eachDependency
             val version = requested.version ?: return@eachDependency
             if (isBelow(version, floor)) {
                 useVersion(floor)

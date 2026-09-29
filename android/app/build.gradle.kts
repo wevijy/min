@@ -4,7 +4,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -127,7 +126,10 @@ val rustRoleWireBytes: String = run {
 
 android {
     namespace = "org.min.android"
-    compileSdk = 35
+    // Compose BOM 2026.09 and navigation 2.10 refuse to compile against less
+    // than API 37. compileSdk only widens the API surface we may call;
+    // targetSdk (runtime behaviour) stays put.
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "org.min.android"
@@ -199,9 +201,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
         // AGP 8 требует явный флаг для генерации BuildConfig (VERSION_NAME/
@@ -213,23 +212,26 @@ android {
 dependencies {
     implementation(project(":min-core"))
 
-    implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.activity:activity-compose:1.9.2")
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.navigation:navigation-compose:2.8.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
+    // material3 stopped pulling the icon set in transitively (BOM 2026.09);
+    // the screens use Icons.* from here.
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.navigation:navigation-compose:2.10.2")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
     // MSGR-APPLOCK A4: ProcessLifecycleOwner (relock ТОЛЬКО при фоне
     // всего процесса — не при picker/scanner external-Activity; иначе
     // ломался бы каждый attach, advisor) + BiometricPrompt (требует
     // FragmentActivity; тянет androidx.fragment транзитивно).
-    implementation("androidx.lifecycle:lifecycle-process:2.8.6")
+    implementation("androidx.lifecycle:lifecycle-process:2.11.0")
     implementation("androidx.biometric:biometric:1.1.0")
     // biometric:1.1.0 тянет fragment:1.2.5 (старый — ломает
     // registerForActivityResult lint/runtime). Явно поднимаем до
-    // версии, выровненной с activity-compose 1.9.x / lifecycle 2.8.x.
-    implementation("androidx.fragment:fragment:1.8.4")
+    // версии, выровненной с activity-compose 1.13.x / lifecycle 2.11.x.
+    implementation("androidx.fragment:fragment:1.9.1")
     implementation("com.google.zxing:core:3.5.3") // QR encode (no camera)
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // QR scan (UX-C)
     implementation("com.jakewharton.timber:timber:5.0.1") // structured logging
@@ -241,10 +243,10 @@ dependencies {
 
     // SEC-1c: on-device proof (реальный Keystore-cipher + ciphertext-на-диске
     // + legacy-миграция). Только test-scope, в APK не попадает.
-    androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
     // Compose ui-test, versions from compose-bom.
-    androidTestImplementation(platform("androidx.compose:compose-bom:2024.09.00"))
+    androidTestImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
@@ -320,4 +322,10 @@ val checkNoHttpClientLibraries by tasks.registering {
 
 tasks.named("preBuild").configure {
     dependsOn(checkNoHttpClientLibraries)
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }

@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -95,6 +96,7 @@ internal fun backupCapBytes(maxHeapBytes: Long): Long =
 @Composable
 fun BackupSettingsScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val resources = LocalResources.current
     val app = remember { MinApp.from(ctx) }
     val session = remember { app.recoverySession }
     val store = remember { AppLockVault.sharedStore(app.prefs) }
@@ -118,8 +120,8 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         if (uri == null || bytes == null) return@rememberLauncherForActivityResult
         runCatching {
             ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-        }.onSuccess { note = ctx.getString(R.string.backup_exported) }
-            .onFailure { note = ctx.getString(R.string.backup_export_fail) }
+        }.onSuccess { note = resources.getString(R.string.backup_exported) }
+            .onFailure { note = resources.getString(R.string.backup_export_fail) }
     }
 
     // MSGR-IDEXPORT share-file: best-effort cleanup на выходе с экрана.
@@ -136,7 +138,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     fun shareViaProvider(bytes: ByteArray) {
         runCatching {
             val dir = File(ctx.cacheDir, "backups").apply { mkdirs() }
-            val file = File(dir, ctx.getString(R.string.backup_save_name))
+            val file = File(dir, resources.getString(R.string.backup_save_name))
             file.writeBytes(bytes)
             val uri = FileProvider.getUriForFile(
                 ctx,
@@ -149,10 +151,10 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             ctx.startActivity(
-                Intent.createChooser(send, ctx.getString(R.string.backup_share_chooser))
+                Intent.createChooser(send, resources.getString(R.string.backup_share_chooser))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-        }.onFailure { note = ctx.getString(R.string.backup_share_fail) }
+        }.onFailure { note = resources.getString(R.string.backup_share_fail) }
     }
 
     fun produceAndDeliver(passphrase: String) {
@@ -181,11 +183,11 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 when (exportMode) {
                     ExportMode.SAVE -> {
                         exportBytes = bytes
-                        saveLauncher.launch(ctx.getString(R.string.backup_save_name))
+                        saveLauncher.launch(resources.getString(R.string.backup_save_name))
                     }
                     ExportMode.SHARE -> shareViaProvider(bytes)
                 }
-            }.onFailure { note = ctx.getString(R.string.backup_export_fail) }
+            }.onFailure { note = resources.getString(R.string.backup_export_fail) }
         }
     }
 
@@ -205,7 +207,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 }.getOrNull()
             }
             if (bytes == null) {
-                note = ctx.getString(R.string.backup_too_big)
+                note = resources.getString(R.string.backup_too_big)
             } else {
                 importBlob = bytes
                 importSecret = true
@@ -261,14 +263,14 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 // F: свежий Service+NodeApi (getOrCreate загрузит backup-DEK).
                 app.resetNode()
                 (ctx as? MainActivity)?.onOnboardingComplete()
-                note = ctx.getString(R.string.backup_restored)
+                note = resources.getString(R.string.backup_restored)
             } else {
                 // Откат вернул прежний аккаунт и указатели, но узел уже снят
                 // шагом A — поднять заново, иначе «неудача» выглядит как
                 // потеря аккаунта, которой больше нет.
                 app.resetNode()
                 (ctx as? MainActivity)?.onOnboardingComplete()
-                note = ctx.getString(R.string.backup_restore_fail)
+                note = resources.getString(R.string.backup_restore_fail)
             }
         }
     }
@@ -376,7 +378,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     }
                     busy = false
                     res.onSuccess { parsed = it }
-                        .onFailure { note = ctx.getString(R.string.backup_bad) }
+                        .onFailure { note = resources.getString(R.string.backup_bad) }
                 }
             },
             onDismiss = { importSecret = false; importBlob = null },

@@ -2,6 +2,7 @@
 package org.min.android.ui.blocked
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +18,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -34,7 +34,7 @@ import org.min.android.ui.components.ScreenHeader
  */
 @Composable
 fun BlockedContactsScreen(onBack: () -> Unit) {
-    val activity = LocalContext.current as ComponentActivity
+    val activity = LocalActivity.current as ComponentActivity
     val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
     val ui by nodeVm.state.collectAsState()
     val blocked = ui.blocked.toList().sorted()

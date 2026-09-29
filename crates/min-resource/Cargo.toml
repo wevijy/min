@@ -12,7 +12,7 @@ min-packet = { path = "../min-packet" }
 min-identity = { path = "../min-identity" }
 min-crypto = { path = "../min-crypto" }
 thiserror = { workspace = true }
-zstd = "0.13.3"
+zstd = "0.14"
 
 [dev-dependencies]
 hex = { workspace = true }
