@@ -105,7 +105,8 @@ const COMMANDS_BUFFER: usize = 64;
 /// over a multi-hop relay mesh, while this leg dials the node the link named
 /// directly (one hop), so a real path-response is expected within
 /// milliseconds — 5s comfortably covers mobile-network jitter. Not exposed
-/// to Kotlin: nothing in the UI needs to tune it.
+/// to Kotlin: nothing in the UI needs to tune it. The part-A bind that
+/// follows (TASK-207) gets its own window of the same length.
 const NODE_ID_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// SEC-13: считать (или создать на лету при first-install) per-install
@@ -4679,8 +4680,8 @@ impl NodeApi {
     /// (Kotlin `NodeUri.id`), если она была дана. Fail-closed, тот же
     /// механизм, что `min-cli run --expect-id`
     /// (`resolve_via_path_request_with_retries`, [`min_node::pathfinder`]):
-    /// путь-ответ приходит announce'ом с уже проверенной внутри подписью, так
-    /// что подменивший IP MITM без приватного ключа адрес не подделает.
+    /// адрес сверяется с частью А PQ-бандла по Link'у (TASK-207), так что
+    /// подменивший IP MITM без приватных ключей адрес не подделает.
     ///
     /// Точка зацепа: `Iface::Client` заворачивает [`TcpClientHandle`] (соединение с
     /// фоновым handler-task'ом внутри), а не `TcpAnnounceClient` — тем

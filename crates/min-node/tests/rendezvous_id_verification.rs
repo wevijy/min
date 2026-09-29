@@ -55,9 +55,20 @@ async fn spawn_bob() -> (
     CancellationToken,
 ) {
     let bob = PrivateIdentity::generate();
-    let bob_pub_bytes = bob.public().to_bytes();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-    let bob_dest_hash = bob_lxmf.hash;
+    let (addr, pub_bytes, cancel) = spawn_node(bob, bob_lxmf.clone()).await;
+    (addr, pub_bytes, bob_lxmf.hash, cancel)
+}
+
+/// Full `node_loop` answering under `lxmf` — which may name an address that
+/// is not the hash of `me` (the TASK-207 impostor).
+async fn spawn_node(
+    me: PrivateIdentity,
+    lxmf: Destination,
+) -> (String, [u8; 64], CancellationToken) {
+    let bob = me;
+    let bob_pub_bytes = bob.public().to_bytes();
+    let bob_lxmf = lxmf;
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let bob_addr = server.local_addr.to_string();
@@ -78,7 +89,7 @@ async fn spawn_bob() -> (
     };
     tokio::spawn(async move { node_loop(server, ctx_b).await });
 
-    (bob_addr, bob_pub_bytes, bob_dest_hash, cancel_b)
+    (bob_addr, bob_pub_bytes, cancel_b)
 }
 
 /// Успешный случай: `id` из ссылки совпадает с тем, кто ответил.
@@ -105,6 +116,15 @@ async fn expect_id_matching_dest_resolves_and_verifies() {
         resolved.to_bytes(),
         bob_pub_bytes,
         "резолвнутый identity должен совпадать с identity Bob'а"
+    );
+    // TASK-207: the address is bound by part A, so the ML-DSA key is known.
+    assert!(resolved.is_pq_bound(), "the resolved identity is PQ-bound");
+    assert_eq!(
+        Destination::single_input(&resolved, "lxmf", &["delivery"])
+            .unwrap()
+            .hash,
+        bob_dest_hash,
+        "the resolved keys hash to the address from the link"
     );
 
     cancel_b.cancel();
@@ -145,7 +165,6 @@ async fn expect_id_for_unrelated_dest_times_out() {
 /// its own key. The signature is valid (it signs its own claim), so the
 /// resolver must still refuse: the address is not the hash of that key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "TASK-207: red until the probe checks the address against the ML-DSA key"]
 async fn expect_id_rejects_an_announce_with_the_named_dest_under_another_key() {
     use min_packet::announce::AnnouncePacket;
     use min_transport::{IncomingPacket, ServerEvent};
@@ -194,10 +213,49 @@ async fn expect_id_rejects_an_announce_with_the_named_dest_under_another_key() {
         answered.load(std::sync::atomic::Ordering::SeqCst) > 0,
         "mallory never saw the path-request"
     );
+    let err = result
+        .map(|id| id.hex_hash())
+        .expect_err("an announce naming Bob's address under Mallory's key must not verify Bob");
     assert!(
-        result.is_err(),
-        "an announce naming Bob's address under Mallory's key must not verify Bob, got {:?}",
-        result.map(|id| id.hex_hash())
+        !err.to_string().contains("path-request timeout"),
+        "the path-request was answered, so the refusal comes from the bind: {err:#}"
     );
     mallory_task.abort();
+}
+
+/// TASK-207, the impostor as a full node: Mallory announces Bob's address
+/// under her own key and serves a Link and part A under it. Everything she
+/// signs is valid; only the address is not the hash of her keys, and that is
+/// what the bind must catch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn expect_id_rejects_a_node_serving_the_named_dest_under_another_key() {
+    let bob = PrivateIdentity::generate();
+    let bob_dest_hash = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
+    let mallory = PrivateIdentity::generate();
+    let mut claim = Destination::single_input(&mallory.public(), "lxmf", &["delivery"]).unwrap();
+    claim.hash = bob_dest_hash;
+    let (addr, _mallory_pub, cancel) = spawn_node(mallory, claim).await;
+
+    let mut alice_client = TcpAnnounceClient::connect(&addr, None)
+        .await
+        .expect("alice connect");
+    let err = resolve_via_path_request_with_retries(
+        &mut alice_client,
+        bob_dest_hash,
+        Duration::from_secs(3),
+    )
+    .await
+    .map(|id| id.hex_hash())
+    .expect_err("Mallory's keys do not hash to Bob's address");
+
+    // Execution proof: the Link came up and part A arrived; the refusal is
+    // the address check, not a lost step before it.
+    assert!(
+        err.to_string()
+            .contains("does not commit to the announced key"),
+        "expected the address check to refuse, got: {err:#}"
+    );
+    cancel.cancel();
 }

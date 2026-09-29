@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Path-request resolver: отправить path-request, дождаться path-response (announce
-//! от relay), вернуть `PublicIdentity` адресата.
+//! от relay), затем привязать адрес к ключу частью А PQ-бандла по Link'у и
+//! вернуть PQ-bound `PublicIdentity` адресата.
 //!
 //! Используется одноразовыми CLI-командами (`min send`), не event-loop'ом.
 //! Поэтому работает поверх [`TcpAnnounceClient`], а не [`Transport`].
@@ -14,7 +15,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use min_identity::PublicIdentity;
+use min_packet::{DataPacket, DataTarget};
+use min_ratchet::pq_bundle::{PqBundlePartA, PqBundleWant};
 use min_transport::{IncomingPacket, TcpAnnounceClient};
+
+use crate::link_initiator::{build_direct_link_request, complete_initiated_link};
+use crate::link_state::{build_linkclose_packet, LinkRole};
+use crate::pq_bundle_session::{is_pq_bundle_part_a_payload, seal_split_request};
+use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use rand::{Rng, RngExt};
 use tracing::{info, warn};
 
@@ -37,8 +45,15 @@ pub(crate) fn random_tag() -> [u8; TAG_LEN] {
 /// Resolve через path-request с retries (3e Task #34, G4).
 ///
 /// До `PATHFINDER_R + 1 = 2` попыток. Между ними sleep `PATHFINDER_G + jitter(0..RW)`.
-/// Per-attempt timeout = `per_attempt`. Возвращает `PublicIdentity` первой удачной
-/// попытки или ошибку, если все попытки превышены.
+/// Per-attempt timeout = `per_attempt`, отдельно на path-request и на привязку.
+/// Возвращает PQ-bound `PublicIdentity` первой удачной попытки или ошибку,
+/// если все попытки превышены.
+///
+/// TASK-207: announce доказывает только владение подписанным core-ключом, а
+/// адрес — хеш от core **и** ML-DSA-ключа. Relay или сосед, повторивший чужой
+/// `destination_hash` под своим ключом, проходил `verify(None)`, и `--expect-id`
+/// принимал подделку. Теперь адрес сверяется с частью А бандла, которую
+/// отдаёт владелец этого core-ключа по Link'у.
 pub async fn resolve_via_path_request_with_retries(
     client: &mut TcpAnnounceClient,
     target_hash: [u8; ADDRESS_LEN],
@@ -46,7 +61,12 @@ pub async fn resolve_via_path_request_with_retries(
 ) -> Result<PublicIdentity> {
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 0..=PATHFINDER_R {
-        match resolve_via_path_request(client, target_hash, per_attempt).await {
+        let attempt_result =
+            match resolve_core_via_path_request(client, target_hash, per_attempt).await {
+                Ok(core) => bind_via_part_a(client, target_hash, &core, per_attempt).await,
+                Err(e) => Err(e),
+            };
+        match attempt_result {
             Ok(id) => {
                 if attempt > 0 {
                     info!(attempt, "path-request succeeded after retry");
@@ -79,7 +99,10 @@ pub async fn resolve_via_path_request_with_retries(
 /// с матчем `destination_hash == target_hash`. Принимает оба context'а
 /// (NONE / PATH_RESPONSE) и оба header (HEADER_1 / HEADER_2) — `verify()` + dest-match
 /// является основным gate'ом.
-pub(crate) async fn resolve_via_path_request(
+///
+/// Возвращает только core-ключи: адрес ими не доказан (см.
+/// [`bind_via_part_a`]).
+pub(crate) async fn resolve_core_via_path_request(
     client: &mut TcpAnnounceClient,
     target_hash: [u8; ADDRESS_LEN],
     timeout: Duration,
@@ -118,14 +141,10 @@ pub(crate) async fn resolve_via_path_request(
                     );
                     continue;
                 }
-                // ANNOUNCE-A5: одноразовая CLI-команда работает поверх голого
-                // TCP-клиента — ни `PathTable`, ни store'а под рукой нет,
-                // значит и ML-DSA-ключа адресата тоже (`None`). Проверяется
-                // только подпись, адрес остаётся непроверенным: мы получаем
-                // core-ключи для классического пути (`min_crypto::encrypt` у
-                // вызывающего), а не доказательство личности. Secure-путь этой
-                // веткой не пользуется — он идёт через `node_loop`, где бандл
-                // подтягивается лениво (A4).
+                // ANNOUNCE-A5: ML-DSA-ключа адресата здесь нет (`None`), так
+                // что проверяется только подпись, а адрес — нет. Core-ключ —
+                // лишь подсказка, с кем поднять Link; адрес к нему привязывает
+                // часть А в `bind_via_part_a` (TASK-207).
                 let verified = announce
                     .verify(None)
                     .map_err(|e| anyhow::anyhow!("path-response announce.verify: {e}"))?;
@@ -147,4 +166,121 @@ pub(crate) async fn resolve_via_path_request(
             }
         }
     }
+}
+
+/// TASK-207: привязать `target` к `core` частью А PQ-бандла.
+///
+/// Link поднимается к владельцу `core` (LinkProof подписан его Ed25519), по
+/// нему просится часть А для `target`, и она сверяется с адресом: адрес —
+/// хеш от core и ML-DSA-ключа, так что чужой ключ под этим адресом
+/// проверку не пройдёт. Link закрывается в любом исходе.
+pub(crate) async fn bind_via_part_a(
+    client: &mut TcpAnnounceClient,
+    target: [u8; ADDRESS_LEN],
+    core: &PublicIdentity,
+    timeout: Duration,
+) -> Result<PublicIdentity> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let built = build_direct_link_request(target, core.to_bytes());
+    let link_id = built.pending.expected_link_id;
+    client
+        .send_link_request(&built.lr)
+        .await
+        .context("send link-request")?;
+    let key = loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            anyhow::bail!("part-A bind: no LinkProof from {}", hex::encode(target));
+        }
+        match client.recv_packet(remaining).await? {
+            Some(IncomingPacket::LinkProof(lp)) if lp.link_id == link_id => {
+                break complete_initiated_link(&built.pending, &lp).ok_or_else(|| {
+                    anyhow::anyhow!("part-A bind: LinkProof is not signed by the announced key")
+                })?;
+            }
+            Some(_) => continue,
+            None => anyhow::bail!("part-A bind: no LinkProof from {}", hex::encode(target)),
+        }
+    };
+
+    let result = fetch_and_verify_part_a(client, target, core, link_id, key, deadline).await;
+    if let Ok(close) = build_linkclose_packet(link_id, &key, LinkRole::Initiator.tx_dir()) {
+        let _ = client.send_data(&close).await;
+    }
+    result
+}
+
+/// Ask for part A over an established Link and verify it against `target`.
+async fn fetch_and_verify_part_a(
+    client: &mut TcpAnnounceClient,
+    target: [u8; ADDRESS_LEN],
+    core: &PublicIdentity,
+    link_id: [u8; 16],
+    key: [u8; 64],
+    deadline: tokio::time::Instant,
+) -> Result<PublicIdentity> {
+    const RECV_SLICE: Duration = Duration::from_millis(250);
+    let mut rctx = ResourceLinkContext::new(key, link_id, LinkRole::Initiator);
+    let req = seal_split_request(
+        &target,
+        PqBundleWant::Verify,
+        &link_id,
+        LinkRole::Initiator,
+        &key,
+    );
+    client
+        .send_data(&DataPacket::new_for_link(
+            link_id,
+            req,
+            min_packet::CONTEXT_PQ_BUNDLE_REQ,
+        ))
+        .await
+        .context("send part-A request")?;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            anyhow::bail!(
+                "part-A bind: timeout waiting for part A of {}",
+                hex::encode(target)
+            );
+        }
+        let sends = match client.recv_packet(remaining.min(RECV_SLICE)).await? {
+            Some(IncomingPacket::Data(d))
+                if d.target == DataTarget::Link(link_id) && is_resource_context(d.context) =>
+            {
+                let out = rctx.on_link_packet(d.context, &d.encrypted_token, unix_now_f64());
+                if let Some(raw) = out.completed_lxmf {
+                    if !is_pq_bundle_part_a_payload(&raw) {
+                        anyhow::bail!("part-A bind: the peer answered with something else");
+                    }
+                    let part_a = PqBundlePartA::from_bytes(&raw)
+                        .map_err(|e| anyhow::anyhow!("part-A bind: {e}"))?;
+                    return part_a.verify(&target, core).map_err(|e| {
+                        anyhow::anyhow!(
+                            "part-A bind: address {} does not commit to the announced key: {e}",
+                            hex::encode(target)
+                        )
+                    });
+                }
+                out.sends
+            }
+            Some(_) => continue,
+            None => rctx.tick(unix_now_f64()).sends,
+        };
+        for (ctx, payload) in sends {
+            client
+                .send_data(&DataPacket::new_for_link(link_id, payload, ctx))
+                .await
+                .context("send resource packet")?;
+        }
+    }
+}
+
+/// Resource timers run on wall-clock seconds, like the node loop's driver.
+fn unix_now_f64() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
