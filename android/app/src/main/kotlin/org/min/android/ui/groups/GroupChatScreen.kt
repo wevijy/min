@@ -26,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -159,6 +160,16 @@ fun GroupChatScreen(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                 ) {
+                    // GROUP-ROLES S7: «Участники» виден всем (просмотр ролей);
+                    // действия внутри гейтятся по своей роли.
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.group_members_title)) },
+                        onClick = {
+                            menuOpen = false
+                            nodeVm.loadGroupRoles(gid)
+                            showMembers = true
+                        },
+                    )
                     if (canInvite) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.group_chat_add_member)) },
@@ -202,18 +213,14 @@ fun GroupChatScreen(
                             )
                         }
                     }
-                    // GROUP-ROLES S7: «Участники» виден всем (просмотр ролей);
-                    // действия внутри гейтятся по своей роли.
+                    HorizontalDivider()
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.group_members_title)) },
-                        onClick = {
-                            menuOpen = false
-                            nodeVm.loadGroupRoles(gid)
-                            showMembers = true
+                        text = {
+                            Text(
+                                stringResource(R.string.group_chat_leave),
+                                color = MaterialTheme.colorScheme.error,
+                            )
                         },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.group_chat_leave)) },
                         onClick = {
                             menuOpen = false
                             showLeaveConfirm = true
