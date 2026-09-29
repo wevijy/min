@@ -145,7 +145,7 @@ pub enum SendError {
     PeerNotFound(SocketAddr),
     #[error("peer {0} disconnected during send")]
     PeerClosed(SocketAddr),
-    #[error("outbound queue for {0} full for {}s (peer not reading)", SEND_ENQUEUE_TIMEOUT.as_secs())]
+    #[error("outbound queue for {0} full for {secs}s (peer not reading)", secs = SEND_ENQUEUE_TIMEOUT.as_secs())]
     EnqueueTimeout(SocketAddr),
 }
 
