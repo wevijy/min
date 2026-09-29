@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -30,7 +29,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -48,8 +46,11 @@ import org.min.android.R
 import org.min.android.service.GroupMsg
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
@@ -463,7 +464,7 @@ private fun RemoveGroupMemberDialog(
     confirmLabel: String = stringResource(R.string.group_remove_confirm),
 ) {
     val selected = remember { mutableStateOf(setOf<String>()) }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -507,7 +508,7 @@ private fun RemoveGroupMemberDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            DialogPrimaryButton(
                 onClick = { onRemove(selected.value.toList()) },
                 enabled = selected.value.isNotEmpty(),
             ) {
@@ -515,7 +516,7 @@ private fun RemoveGroupMemberDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(R.string.groups_cancel))
             }
         },
@@ -538,7 +539,7 @@ private fun MembersRolesDialog(
     onKick: (destHex: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.group_members_title)) },
         text = {
@@ -628,7 +629,7 @@ private fun MembersRolesDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(R.string.close))
             }
         },
@@ -645,7 +646,7 @@ private fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
 
 @Composable
 private fun InviteQrDialog(url: String?, onDismiss: () -> Unit) {
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.group_invite_qr_title)) },
         text = {
@@ -666,7 +667,7 @@ private fun InviteQrDialog(url: String?, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(R.string.close))
             }
         },
@@ -679,7 +680,7 @@ private fun LeaveGroupConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.group_leave_title)) },
         text = {
@@ -689,12 +690,12 @@ private fun LeaveGroupConfirmDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            DialogPrimaryButton(stop = true, onClick = onConfirm) {
                 Text(stringResource(R.string.group_leave_confirm))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(R.string.groups_cancel))
             }
         },
@@ -708,7 +709,7 @@ private fun AddGroupMemberDialog(
     onAdd: (selected: List<String>) -> Unit,
 ) {
     val selected = remember { mutableStateOf(setOf<String>()) }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.group_add_title)) },
         text = {
@@ -753,7 +754,7 @@ private fun AddGroupMemberDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            DialogPrimaryButton(
                 onClick = { onAdd(selected.value.toList()) },
                 enabled = selected.value.isNotEmpty(),
             ) {
@@ -761,7 +762,7 @@ private fun AddGroupMemberDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(R.string.groups_cancel))
             }
         },

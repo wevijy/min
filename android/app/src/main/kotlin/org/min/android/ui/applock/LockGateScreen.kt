@@ -16,7 +16,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,6 +42,9 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 import timber.log.Timber
 import org.min.android.AppLockCrypto
 import org.min.android.AppLockVault
@@ -262,12 +264,12 @@ fun LockGateScreen(
     }
 
     if (showForgot) {
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { showForgot = false },
             title = { Text(stringResource(R.string.applock_forgot)) },
             text = { Text(stringResource(R.string.applock_forgot_body)) },
             confirmButton = {
-                TextButton(onClick = {
+                DialogPrimaryButton(stop = true, onClick = {
                     showForgot = false
                     // `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: НЕ `disable()`.
                     // Оба снимают замок, но `forgotPinReset` оставляет метку «владение
@@ -278,12 +280,11 @@ fun LockGateScreen(
                 }) {
                     Text(
                         stringResource(R.string.applock_forgot_confirm),
-                        color = MaterialTheme.colorScheme.error,
                     )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showForgot = false }) {
+                DialogGhostButton(onClick = { showForgot = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             },

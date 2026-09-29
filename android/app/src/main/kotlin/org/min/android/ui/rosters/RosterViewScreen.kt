@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -53,8 +52,11 @@ import org.min.android.R
 import org.min.android.service.ChannelPost
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
@@ -309,7 +311,7 @@ fun RosterViewScreen(
     // screen ended. A refusal is shown with the core's reason, since the send
     // itself returns before the node decides.
     state.rosterInviteNotice?.takeIf { it.rosterIdHex == rosterIdHex }?.let { notice ->
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { nodeVm.dismissRosterInviteNotice() },
             title = { Text(stringResource(R.string.rosters_invite_member)) },
             text = {
@@ -319,7 +321,7 @@ fun RosterViewScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { nodeVm.dismissRosterInviteNotice() }) {
+                DialogGhostButton(onClick = { nodeVm.dismissRosterInviteNotice() }) {
                     Text(stringResource(R.string.close))
                 }
             },
@@ -327,12 +329,12 @@ fun RosterViewScreen(
     }
 
     if (showDeleteConfirm) {
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text(stringResource(R.string.rosters_delete_title)) },
             text = { Text(stringResource(R.string.rosters_delete_confirm, rosterName)) },
             confirmButton = {
-                TextButton(onClick = {
+                DialogPrimaryButton(stop = true, onClick = {
                     scope.launch {
                         try {
                             // Owner-side delete не требует wire (своё
@@ -348,12 +350,11 @@ fun RosterViewScreen(
                 }) {
                     Text(
                         stringResource(R.string.rosters_delete),
-                        color = MaterialTheme.colorScheme.error,
                     )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
+                DialogGhostButton(onClick = { showDeleteConfirm = false }) {
                     Text(stringResource(R.string.rosters_cancel))
                 }
             },
@@ -396,20 +397,19 @@ private fun LeaveConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rosters_leave_title)) },
         text = { Text(stringResource(R.string.rosters_leave_body, rosterName)) },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            DialogPrimaryButton(stop = true, onClick = onConfirm) {
                 Text(
                     stringResource(R.string.group_leave_confirm),
-                    color = MaterialTheme.colorScheme.error,
                 )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(R.string.rosters_cancel))
             }
         },
@@ -528,7 +528,7 @@ private fun MembersDialog(
             try { blocked = blockedProvider().toSet() } catch (_: Throwable) {}
         }
     }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rosters_members_title)) },
         text = {
@@ -604,7 +604,7 @@ private fun MembersDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         },
     )
 }
@@ -628,7 +628,7 @@ private fun InviteDialog(
     LaunchedEffect(Unit) {
         try { inviteHex = inviteProvider() } catch (t: Throwable) { inviteHex = "" }
     }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(rosterName) },
         text = {
@@ -652,7 +652,7 @@ private fun InviteDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         },
     )
 }
@@ -679,7 +679,7 @@ private fun InviteMemberDialog(
         }
         pickable = candidates.filter { (hash, _) -> hash.lowercase() !in known }
     }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rosters_invite_member_title)) },
         text = {
@@ -702,7 +702,7 @@ private fun InviteMemberDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         },
     )
 }

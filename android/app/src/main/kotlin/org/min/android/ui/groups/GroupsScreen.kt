@@ -17,14 +17,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,6 +37,9 @@ import org.min.android.GroupRole
 import org.min.android.R
 import org.min.android.service.GroupSummary
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.ScreenHeader
 
 /**
@@ -118,7 +119,7 @@ private fun CreateGroupDialog(
     var name by remember { mutableStateOf("") }
     val selected = remember { mutableStateOf(setOf<String>()) }
 
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.groups_create_title)) },
         text = {
@@ -179,7 +180,7 @@ private fun CreateGroupDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            DialogPrimaryButton(
                 onClick = { onCreate(name.trim(), selected.value.toList()) },
                 enabled = name.trim().isNotEmpty(),
             ) {
@@ -187,7 +188,7 @@ private fun CreateGroupDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(R.string.groups_cancel))
             }
         },

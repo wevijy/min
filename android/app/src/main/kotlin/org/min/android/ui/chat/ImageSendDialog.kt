@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import org.min.android.ImageAttachment
 import org.min.android.R
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 
 /**
  * MEDIA-IMAGE-RECOMPRESS: спросить, отправлять ужатое фото или оригинал.
@@ -30,7 +31,7 @@ fun ImageSendDialog(
     onSend: (type: String, bytes: ByteArray) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.image_send_title)) },
         text = {
@@ -45,12 +46,12 @@ fun ImageSendDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = { onSend(encoded.type, encoded.bytes) }) {
+            DialogPrimaryButton(onClick = { onSend(encoded.type, encoded.bytes) }) {
                 Text(stringResource(R.string.image_send_compressed))
             }
         },
         dismissButton = {
-            TextButton(
+            DialogGhostButton(
                 onClick = { onSend(ImageAttachment.typeOf(original), original) },
             ) {
                 Text(stringResource(R.string.image_send_original))

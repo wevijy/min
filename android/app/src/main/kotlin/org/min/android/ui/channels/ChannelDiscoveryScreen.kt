@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -33,6 +32,8 @@ import org.min.android.ChannelUri
 import org.min.android.FoundChannel
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
@@ -211,7 +212,7 @@ fun ChannelDiscoveryScreen(
 
     sharing?.let { (channelHex, cardHashHex) ->
         val uri = ChannelUri(channelHex, cardHashHex).format()
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { sharing = null },
             title = { Text(stringResource(R.string.channels_share_title)) },
             text = {
@@ -221,13 +222,13 @@ fun ChannelDiscoveryScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { sharing = null }) {
+                DialogGhostButton(onClick = { sharing = null }) {
                     Text(stringResource(R.string.channels_close))
                 }
             },
             dismissButton = if (ui.hostedChannels.none { it.channelHex == channelHex }) {
                 {
-                    TextButton(onClick = {
+                    DialogGhostButton(onClick = {
                         sharing = null
                         nodeVm.setChannelHidden(channelHex, true)
                     }) {

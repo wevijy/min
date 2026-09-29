@@ -18,13 +18,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,6 +55,9 @@ import org.min.android.nodeIsVerified
 import org.min.android.endpointHostPort
 import org.min.android.tcpPeerIs
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
@@ -214,12 +215,12 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     }
 
     nodeToDelete?.let { addr ->
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { nodeToDelete = null },
             title = { Text(stringResource(R.string.net_node_delete_title)) },
             text = { Text(stringResource(R.string.net_node_delete_body)) },
             confirmButton = {
-                TextButton(onClick = {
+                DialogPrimaryButton(stop = true, onClick = {
                     if (addr in ui.activeNodes) nodeVm.disconnect(addr)
                     nodes = nodes.filterNot { it == addr }
                     app.nodeAddresses = nodes
@@ -227,7 +228,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 }) { Text(stringResource(R.string.net_node_delete_confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { nodeToDelete = null }) {
+                DialogGhostButton(onClick = { nodeToDelete = null }) {
                     Text(stringResource(R.string.net_add_cancel))
                 }
             },
@@ -444,7 +445,7 @@ private fun AddDialog(
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.let { value = it }
     }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -487,13 +488,13 @@ private fun AddDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            DialogPrimaryButton(
                 onClick = { onConfirm(value) },
                 enabled = validate(value),
             ) { Text(stringResource(R.string.net_add_confirm)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.net_add_cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.net_add_cancel)) }
         },
     )
 }

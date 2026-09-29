@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -54,6 +53,9 @@ import org.min.android.service.NodeViewModel
 import org.min.android.service.PendingGroupInvite
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.StatusChip
@@ -163,14 +165,14 @@ fun ChatListScreen(
     pendingInvite?.let { invite ->
         val inviterDisplay = nodeVm.contactName(invite.inviterHashHex)
             ?: invite.inviterHashHex.take(8)
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { pendingInvite = null },
             title = { Text(stringResource(R.string.invite_accept_title)) },
             text = {
                 Text(stringResource(R.string.invite_accept_body, inviterDisplay))
             },
             confirmButton = {
-                TextButton(onClick = {
+                DialogPrimaryButton(onClick = {
                     nodeVm.acceptInviteByQr(
                         invite.inviterHashHex,
                         invite.inviterKeyHex,
@@ -183,7 +185,7 @@ fun ChatListScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingInvite = null }) {
+                DialogGhostButton(onClick = { pendingInvite = null }) {
                     Text(stringResource(R.string.invite_accept_cancel))
                 }
             },
@@ -495,12 +497,12 @@ private fun DirectRow(
         )
     }
     if (deleteOpen) {
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { deleteOpen = false },
             title = { Text(stringResource(R.string.chat_delete_dialog_title)) },
             text = { Text(stringResource(R.string.chat_delete_dialog_body, item.title)) },
             confirmButton = {
-                TextButton(onClick = {
+                DialogPrimaryButton(stop = true, onClick = {
                     deleteOpen = false
                     onDelete()
                 }) {
@@ -508,7 +510,7 @@ private fun DirectRow(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteOpen = false }) {
+                DialogGhostButton(onClick = { deleteOpen = false }) {
                     Text(stringResource(R.string.chat_delete_cancel))
                 }
             },
@@ -801,7 +803,7 @@ private fun RenameContactDialog(
     onConfirm: (String) -> Unit,
 ) {
     var input by remember { mutableStateOf(currentName) }
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.chat_rename_dialog_title)) },
         text = {
@@ -813,12 +815,12 @@ private fun RenameContactDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(input.trim()) }) {
+            DialogPrimaryButton(onClick = { onConfirm(input.trim()) }) {
                 Text(stringResource(R.string.chat_rename_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(R.string.chat_rename_cancel))
             }
         },

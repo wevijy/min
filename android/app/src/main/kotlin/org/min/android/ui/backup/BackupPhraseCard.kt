@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -51,6 +50,9 @@ import org.min.android.AppLockCrypto
 import org.min.android.AppLockVault
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.identity.IdentityViewModel
 import org.min.android.ui.identity.MnemonicUi
@@ -154,12 +156,12 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
         )
     }
     if (showDenied) {
-        AlertDialog(
+        MinDialog(
             onDismissRequest = { showDenied = false },
             title = { Text(stringResource(R.string.id_gate_denied_title)) },
             text = { Text(stringResource(R.string.id_gate_denied_body)) },
             confirmButton = {
-                TextButton(onClick = { showDenied = false }) {
+                DialogGhostButton(onClick = { showDenied = false }) {
                     Text(stringResource(R.string.close))
                 }
             },
@@ -287,7 +289,7 @@ private fun BackupGateDialog(
     }
     LaunchedEffect(Unit) { if (bioOk) promptBiometric() }
 
-    AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.id_gate_title)) },
         text = {
@@ -327,10 +329,10 @@ private fun BackupGateDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            DialogPrimaryButton(
                 enabled = AppLockCrypto.isValidPin(pin) && !inFlight,
                 onClick = {
-                    if (inFlight) return@TextButton
+                    if (inFlight) return@DialogPrimaryButton
                     inFlight = true
                     scope.launch {
                         try {
@@ -346,7 +348,7 @@ private fun BackupGateDialog(
             ) { Text(stringResource(R.string.applock_unlock)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            DialogGhostButton(onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
             }
         },

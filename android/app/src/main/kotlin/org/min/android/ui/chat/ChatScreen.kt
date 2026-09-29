@@ -68,8 +68,11 @@ import org.min.android.saveOutOfChatAllowed
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
@@ -572,7 +575,7 @@ fun ChatScreen(
         // «Изменить»). Pre-fill текущим editContent ?: text; save → sendEdit.
         editingMsg?.let { m ->
             var text by remember(m.id) { mutableStateOf(m.editContent ?: m.text) }
-            androidx.compose.material3.AlertDialog(
+            MinDialog(
                 onDismissRequest = { editingMsg = null },
                 title = { Text(stringResource(R.string.chat_edit_title)) },
                 text = {
@@ -583,7 +586,7 @@ fun ChatScreen(
                     )
                 },
                 confirmButton = {
-                    androidx.compose.material3.TextButton(
+                    DialogPrimaryButton(
                         onClick = {
                             nodeVm.sendEdit(peerHashHex, m.lxmfTimestampF64, text.trim())
                             editingMsg = null
@@ -593,7 +596,7 @@ fun ChatScreen(
                     ) { Text(stringResource(R.string.chat_edit_save)) }
                 },
                 dismissButton = {
-                    androidx.compose.material3.TextButton(onClick = { editingMsg = null }) {
+                    DialogGhostButton(onClick = { editingMsg = null }) {
                         Text(stringResource(R.string.rosters_cancel))
                     }
                 },
@@ -1097,17 +1100,17 @@ private fun UnverifiedSendDialog(
     onVerify: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    androidx.compose.material3.AlertDialog(
+    MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.sec_send_unverified_title)) },
         text = { Text(stringResource(R.string.sec_send_unverified_body, peerName)) },
         confirmButton = {
-            androidx.compose.material3.TextButton(onClick = onSendAnyway) {
+            DialogPrimaryButton(onClick = onSendAnyway) {
                 Text(stringResource(R.string.sec_send_anyway))
             }
         },
         dismissButton = {
-            androidx.compose.material3.TextButton(onClick = onVerify) {
+            DialogGhostButton(onClick = onVerify) {
                 Text(stringResource(R.string.sec_verify_now))
             }
         },
