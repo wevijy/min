@@ -452,7 +452,9 @@
     <string name="rosters_members_empty">Участников пока нет</string>
     <string name="rosters_share_invite">Показать QR-приглашение</string>
     <string name="rosters_delete">Удалить</string>
-    <string name="rosters_leave">Покинуть группу</string>
+    <string name="rosters_leave">Покинуть канал</string>
+    <string name="rosters_leave_title">Покинуть канал?</string>
+    <string name="rosters_leave_body">Вы покинете «%1$s». Посты этого канала будут удалены с этого устройства.</string>
     <string name="rosters_member_remove">Удалить</string>
     <string name="rosters_member_block">Заблокировать</string>
     <string name="rosters_member_unblock">Разблокировать</string>

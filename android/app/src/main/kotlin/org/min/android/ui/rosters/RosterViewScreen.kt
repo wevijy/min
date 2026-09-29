@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -92,6 +93,7 @@ fun RosterViewScreen(
     // known contact instead of a QR code or share link (`showInvite` above).
     var showInviteMember by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showLeaveConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(rosterIdHex, activeIdentity, state.rostersChangedTick) {
         if (activeIdentity.isEmpty()) return@LaunchedEffect
@@ -155,10 +157,12 @@ fun RosterViewScreen(
                         )
                     } else if (myRole != null) {
                         // G-S2: member-side «выйти» — удаляет roster
-                        // локально (owner всё ещё видит member в своём
-                        // списке, в перспективе propagate-уведомления =
-                        // carry). roster_delete уже корректно работает
-                        // member-side через FK CASCADE.
+                        // локально и сигналит owner'у (GROUP-leave-wire S3,
+                        // см. [LeaveConfirmDialog]). roster_delete уже
+                        // корректно работает member-side через FK CASCADE.
+                        // TASK-182 п. 14: destructive item goes last, after a
+                        // divider, in the stop colour (prototype channel menu).
+                        HorizontalDivider()
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -166,7 +170,7 @@ fun RosterViewScreen(
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             },
-                            onClick = { showMenu = false; showDeleteConfirm = true },
+                            onClick = { showMenu = false; showLeaveConfirm = true },
                         )
                     }
                 }
@@ -309,15 +313,8 @@ fun RosterViewScreen(
                 TextButton(onClick = {
                     scope.launch {
                         try {
-                            // GROUP-leave-wire S3: member выходит ⇒ ПЕРЕД
-                            // локальным удалением сигналим owner'у, чтобы
-                            // он снял нас из своих rosters. Owner-side
-                            // delete не требует wire (своё локальное).
-                            if (myRole != FfiRosterRole.OWNER) {
-                                ownerDestHashHex?.let { ownerDest ->
-                                    nodeVm.sendRosterLeave(ownerDest, rosterIdHex)
-                                }
-                            }
+                            // Owner-side delete не требует wire (своё
+                            // локальное); member-side выход — [LeaveConfirmDialog].
                             nodeVm.rosterDelete(activeIdentity, rosterIdHex)
                             showDeleteConfirm = false
                             onBack()
@@ -340,6 +337,61 @@ fun RosterViewScreen(
             },
         )
     }
+
+    if (showLeaveConfirm) {
+        LeaveConfirmDialog(
+            rosterName = rosterName,
+            onConfirm = {
+                showLeaveConfirm = false
+                scope.launch {
+                    try {
+                        // GROUP-leave-wire S3: member выходит ⇒ ПЕРЕД
+                        // локальным удалением сигналим owner'у, чтобы
+                        // он снял нас из своих rosters.
+                        ownerDestHashHex?.let { ownerDest ->
+                            nodeVm.sendRosterLeave(ownerDest, rosterIdHex)
+                        }
+                        nodeVm.rosterDelete(activeIdentity, rosterIdHex)
+                        onBack()
+                    } catch (t: Throwable) {
+                        loadError = t.message
+                    }
+                }
+            },
+            onDismiss = { showLeaveConfirm = false },
+        )
+    }
+}
+
+/**
+ * TASK-182 п. 14: member-side «Покинуть канал». Its own wording instead of the
+ * owner's «Удалить? Это снимет всех участников», which was wrong for a member:
+ * leaving drops only the local copy (posts cascade with the roster row).
+ */
+@Composable
+private fun LeaveConfirmDialog(
+    rosterName: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.rosters_leave_title)) },
+        text = { Text(stringResource(R.string.rosters_leave_body, rosterName)) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    stringResource(R.string.group_leave_confirm),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.rosters_cancel))
+            }
+        },
+    )
 }
 
 // UI-TELEGRAM-POLISH-V1: канал-пост в прототипе (`.msg--post`) — нейтральная
