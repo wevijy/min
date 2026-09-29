@@ -726,9 +726,9 @@ Notes on non-Apache entries:
   or later, or the Apache License, version 2.0 -- you can freely decide which
   license you want to apply" (JNA POM). This project takes the Apache-2.0
   option, consistent with the r-efi precedent above; no LGPL term applies to
-  it or to anything linked against it. It is present on the app's
-  runtime classpath as a transitive dependency; no direct JNI usage of it was
-  found in android/app or android/min-core source.
+  it or to anything linked against it. It is a direct dependency of
+  android/min-core: the Kotlin bindings UniFFI generates call the native
+  library through it.
 
   The Android Lint engine (androidLintTool) brings its own classpath:
   net.java.dev.jna:jna and jna-platform 5.6.0 (LGPL-2.1 or Apache-2.0),
