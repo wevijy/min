@@ -55,6 +55,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     var showChangeVerify by remember { mutableStateOf(false) }
     var showChangeNew by remember { mutableStateOf(false) }
     var showDisable by remember { mutableStateOf(false) }
+    var showBioVerify by remember { mutableStateOf(false) }
     var bioError by remember { mutableStateOf<String?>(null) }
 
     val biometricAvailable = remember {
@@ -114,8 +115,13 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                         checked = bio,
                         enabled = bioToggleEnabled,
                         onCheckedChange = { on ->
-                            vault.setBiometricEnabled(on)
-                            bio = vault.isBiometricEnabled()
+                            // TASK-210: turning it on costs the PIN.
+                            if (on) {
+                                showBioVerify = true
+                            } else {
+                                vault.disableBiometric()
+                                bio = vault.isBiometricEnabled()
+                            }
                         },
                     )
                 },
@@ -165,24 +171,30 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
         )
     }
 
+    // TASK-210: the lock comes off only with the current PIN.
     if (showDisable) {
-        MinDialog(
-            onDismissRequest = { showDisable = false },
-            title = { Text(stringResource(R.string.applock_disable_title)) },
-            text = { Text(stringResource(R.string.applock_disable_body)) },
-            confirmButton = {
-                DialogPrimaryButton(onClick = {
-                    vault.disable()
-                    enabled = false
-                    bio = false
-                    showDisable = false
-                }) { Text(stringResource(R.string.applock_disable_confirm)) }
+        PinVerifyDialog(
+            title = stringResource(R.string.applock_disable_title),
+            verify = vault::disable,
+            onSuccess = {
+                enabled = false
+                bio = false
+                showDisable = false
             },
-            dismissButton = {
-                DialogGhostButton(onClick = { showDisable = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
+            onDismiss = { showDisable = false },
+            body = stringResource(R.string.applock_disable_body),
+            confirmLabel = stringResource(R.string.applock_disable_confirm),
+        )
+    }
+    if (showBioVerify) {
+        PinVerifyDialog(
+            title = stringResource(R.string.applock_biometric),
+            verify = vault::enableBiometric,
+            onSuccess = {
+                bio = vault.isBiometricEnabled()
+                showBioVerify = false
             },
+            onDismiss = { showBioVerify = false },
         )
     }
 
@@ -256,6 +268,8 @@ private fun PinVerifyDialog(
     verify: suspend (String) -> Boolean,
     onSuccess: () -> Unit,
     onDismiss: () -> Unit,
+    body: String? = null,
+    confirmLabel: String? = null,
 ) {
     var pin by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
@@ -266,6 +280,7 @@ private fun PinVerifyDialog(
         title = { Text(title) },
         text = {
             Column {
+                body?.let { Text(it, modifier = Modifier.padding(bottom = 8.dp)) }
                 NumberField(pin, {
                     pin = it
                     wrong = false
@@ -293,7 +308,7 @@ private fun PinVerifyDialog(
                         }
                     }
                 },
-            ) { Text(stringResource(R.string.applock_continue)) }
+            ) { Text(confirmLabel ?: stringResource(R.string.applock_continue)) }
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {

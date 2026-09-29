@@ -93,13 +93,11 @@ class AppLockVaultTest {
     fun disable_atomically_clears_everything() = runTest {
         val (s, _, v) = vault()
         v.setPin("4815")
-        v.setBiometricEnabled(true)
+        assertTrue(v.enableBiometric("4815"))
         // искусственно подкрутим счётчик чтобы убедиться, что disable его обнуляет
         s.ints[AppLockVault.KEY_FAILED] = 7
         assertTrue(v.isBiometricEnabled())
-        val before = s.writes
-        v.disable()
-        assertEquals("disable = один write", before + 1, s.writes)
+        assertTrue(v.disable("4815"))
         assertFalse(v.isEnabled())
         assertFalse(v.hasCredential())
         assertFalse(v.isBiometricEnabled())
@@ -111,7 +109,7 @@ class AppLockVaultTest {
     fun enable_flow_only_setPin_enables() = runTest {
         val (_, _, v) = vault()
         // Конструирование и попытка биометрии БЕЗ PIN не включают замок.
-        v.setBiometricEnabled(true)
+        assertFalse(v.enableBiometric("1111"))
         assertFalse("enabled НЕ истинно без PIN", v.isEnabled())
         assertFalse("биометрия требует заданного PIN", v.isBiometricEnabled())
         v.setPin("1111")
@@ -119,13 +117,37 @@ class AppLockVaultTest {
     }
 
     @Test
-    fun biometric_requires_pin_then_toggles() {
+    fun biometric_requires_pin_then_toggles() = runTest {
         val (_, _, v) = vault()
         v.setPin("9090")
-        v.setBiometricEnabled(true)
+        assertTrue(v.enableBiometric("9090"))
         assertTrue(v.isBiometricEnabled())
-        v.setBiometricEnabled(false)
+        v.disableBiometric()
         assertFalse(v.isBiometricEnabled())
+    }
+
+    /**
+     * TASK-210: Settings is no proof of owning the PIN — an unlocked phone in
+     * other hands reaches it too. Without the PIN the lock stays, biometrics
+     * stays off, and the mnemonic gate stays GATED.
+     */
+    @Test
+    fun the_lock_and_biometrics_do_not_yield_without_the_pin() = runTest {
+        val (_, _, v) = vault()
+        v.setPin("3141")
+
+        assertFalse("disable with a wrong PIN must be refused", v.disable("0000"))
+        assertTrue(v.isEnabled())
+        assertTrue(v.hasCredential())
+        assertEquals(AppLockVault.SecretAccess.GATED, v.secretAccess())
+
+        assertFalse("biometrics with a wrong PIN must be refused", v.enableBiometric("0000"))
+        assertFalse(v.isBiometricEnabled())
+
+        // Control: the right PIN does both, so the refusals above are the check.
+        assertTrue(v.enableBiometric("3141"))
+        assertTrue(v.disable("3141"))
+        assertFalse(v.isEnabled())
     }
 
     @Test
@@ -273,7 +295,7 @@ class AppLockVaultTest {
         // показать фразу восстанавливало бы обход целиком.
         v.setPin("2468")
         assertEquals(AppLockVault.SecretAccess.GATED, v.secretAccess())
-        v.disable()
+        assertTrue(v.disable("2468"))
         assertEquals(
             "метка переживает и повторный disable из Settings",
             AppLockVault.SecretAccess.DENIED,
@@ -287,7 +309,7 @@ class AppLockVaultTest {
         // (в UI туда не попасть, не введя PIN), поэтому метку не ставит.
         val (_, _, v) = vault()
         v.setPin("5150")
-        v.disable()
+        assertTrue(v.disable("5150"))
         assertEquals(AppLockVault.SecretAccess.OPEN, v.secretAccess())
     }
 

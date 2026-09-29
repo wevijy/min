@@ -99,7 +99,7 @@ class AppLockSealerInstrumentedTest {
         val v = AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer)
         v.setPin("4815")
         assertTrue(v.isEnabled())
-        v.disable()
+        assertTrue(runBlocking { v.disable("4815") })
         assertNull("credential стёрт с диска", realPrefs().getString(AppLockVault.KEY_CRED, null))
         assertFalse(realPrefs().getBoolean(AppLockVault.KEY_ENABLED, false))
         val reopened = AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer)

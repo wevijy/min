@@ -212,25 +212,41 @@ class AppLockVault(
         return ok
     }
 
-    /** Включить/выключить биометрию (только при уже заданном PIN). */
-    fun setBiometricEnabled(on: Boolean) {
-        store.write(bools = mapOf(KEY_BIO to (on && isEnabled())))
+    /**
+     * Turn biometric unlock on — only with a PIN set and proven by [pin]
+     * (TASK-210): biometrics is a second way through the gate, and adding
+     * one must cost the same proof as removing the gate. `false` = wrong PIN
+     * or no PIN, nothing changed.
+     */
+    suspend fun enableBiometric(pin: String): Boolean {
+        if (!isEnabled() || !verify(pin)) return false
+        store.write(bools = mapOf(KEY_BIO to true))
+        return true
+    }
+
+    /** Turn biometric unlock off. Narrows access, so no proof is asked. */
+    fun disableBiometric() {
+        store.write(bools = mapOf(KEY_BIO to false))
     }
 
     /**
      * Полностью отключить замок: атомарно стереть credential + флаги +
      * счётчик неудачных попыток (PIN ушёл — счётчик dead state).
      *
-     * Это путь **из Settings**, то есть уже за гейтом: владение PIN'ом
-     * доказано ранее в этой же сессии. Путь «Забыли PIN?» — [forgotPinReset],
+     * TASK-210: only with the current [pin]. Being inside Settings proves
+     * nothing — an unlocked phone in someone else's hands is there too, and
+     * a disabled lock opens the mnemonic ([secretAccess] = OPEN). `false` =
+     * wrong PIN, nothing changed. Путь «Забыли PIN?» — [forgotPinReset],
      * и он отдельный именно потому, что там владение НЕ доказано.
      */
-    fun disable() {
+    suspend fun disable(pin: String): Boolean {
+        if (!verify(pin)) return false
         store.write(
             strings = mapOf(KEY_CRED to null),
             bools = mapOf(KEY_ENABLED to false, KEY_BIO to false),
             ints = mapOf(KEY_FAILED to 0),
         )
+        return true
     }
 
     /**
