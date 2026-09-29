@@ -67,7 +67,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rand::rngs::StdRng;
-use rand::Rng;
+use rand::RngExt;
 use serde::Serialize;
 
 use crate::clock::VIRTUAL_CLOCK_TICK_US;
@@ -157,7 +157,7 @@ impl MediumModel {
     /// и не пере-фазируют поток потерь канала.
     pub fn backoff_us(&self, attempt: u32, rng: &mut StdRng) -> u64 {
         let cw = self.contention_window(attempt);
-        let slots = rng.gen_range(0..cw.max(1)) as u64;
+        let slots = rng.random_range(0..cw.max(1)) as u64;
         slots.saturating_mul(self.slot_us)
     }
 

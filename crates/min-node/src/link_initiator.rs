@@ -23,7 +23,7 @@ use min_packet::link::{
     LinkRequest, RestoreMarker, MODE_AES256_CBC, RNS_MTU,
 };
 use min_ratchet::StateFingerprint;
-use rand::RngCore;
+use rand::Rng;
 
 /// Pending-инициированный Link: ждём `LRPROOF` (`link_id`-match).
 pub struct PendingLink {
@@ -111,7 +111,7 @@ pub fn build_restore_link_request(
     my_ed25519_pub.copy_from_slice(&ephemeral.public().to_bytes()[32..]);
 
     let mut salt = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut salt);
     let blinded = blind_restore_fingerprint(&fingerprint.fingerprint, &salt);
 
     let lr = LinkRequest {

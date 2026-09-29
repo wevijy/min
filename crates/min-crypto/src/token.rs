@@ -19,7 +19,7 @@ use aes::cipher::BlockModeEncrypt;
 use aes::cipher::{block_padding::NoPadding, BlockModeDecrypt, KeyIvInit};
 use hmac::{Hmac, KeyInit, Mac};
 #[cfg(test)]
-use rand::{rngs::OsRng, RngCore};
+use rand::{rand_core::UnwrapErr, rngs::SysRng, Rng};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -91,7 +91,7 @@ impl Token {
     #[cfg(test)]
     pub(crate) fn encrypt(&self, plaintext: &[u8]) -> Vec<u8> {
         let mut iv = [0u8; IV_LEN];
-        OsRng.fill_bytes(&mut iv);
+        UnwrapErr(SysRng).fill_bytes(&mut iv);
         self.encrypt_with_iv(plaintext, iv)
     }
 

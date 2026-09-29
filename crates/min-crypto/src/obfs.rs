@@ -31,8 +31,9 @@
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hmac::{Hmac, Mac};
-use rand::rngs::OsRng;
-use rand::{Rng, RngCore};
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
+use rand::{Rng, RngExt};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -128,12 +129,12 @@ impl StaticKey {
 /// A uniform pick from `lo..=hi`; `lo > hi` is read as `hi..=lo`.
 pub fn pick(lo: usize, hi: usize) -> usize {
     let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
-    OsRng.gen_range(lo..=hi)
+    UnwrapErr(SysRng).random_range(lo..=hi)
 }
 
 fn random_bytes(len: usize) -> Vec<u8> {
     let mut out = vec![0u8; len];
-    OsRng.fill_bytes(&mut out);
+    UnwrapErr(SysRng).fill_bytes(&mut out);
     out
 }
 
@@ -400,7 +401,7 @@ pub fn client_start(
     let ss1 = dh(&eph, server_pub)?;
 
     let mut header = [0u8; CLIENT_HELLO_LEN];
-    OsRng.fill_bytes(&mut header[..NONCE_LEN]);
+    UnwrapErr(SysRng).fill_bytes(&mut header[..NONCE_LEN]);
     let nonce = header[..NONCE_LEN].to_vec();
     let mask = derive_array::<KEY_LEN>(server_pub, Some(&nonce), INFO_E_MASK);
     header[NONCE_LEN..CLIENT_BOX_OFFSET].copy_from_slice(&eph_pub);

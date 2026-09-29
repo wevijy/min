@@ -51,7 +51,7 @@ use min_identity::{
 };
 use min_ratchet::offline_envelope::{open_offline_envelope, seal_offline_envelope};
 use min_ratchet::pqxdh::{derive_static_mlkem_from_seed, MLKEM1024_EK_LEN};
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -344,7 +344,7 @@ impl Membership {
     /// Start a new key; the oldest beyond [`MAX_CONTENT_KEYS`] goes.
     pub fn rotate(&mut self, now_s: u64) {
         let mut key = Zeroizing::new([0u8; CONTENT_KEY_LEN]);
-        rand::thread_rng().fill_bytes(key.as_mut());
+        rand::rng().fill_bytes(key.as_mut());
         self.keys.insert(0, key);
         self.keys.truncate(MAX_CONTENT_KEYS);
         self.rotated_at = now_s;

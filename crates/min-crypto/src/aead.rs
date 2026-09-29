@@ -22,8 +22,9 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
+use rand::Rng;
 use thiserror::Error;
 
 use crate::suite::{CryptoSuite, SuiteError};
@@ -62,7 +63,7 @@ fn build_aad(suite_tag: u8, aad_context: &[u8], nonce: &[u8]) -> Vec<u8> {
 /// Возвращает wire `suite_tag(1) || nonce(24) || ct || tag(16)`.
 pub fn seal(suite: CryptoSuite, key: &[u8; 32], aad_context: &[u8], plaintext: &[u8]) -> Vec<u8> {
     let mut nonce_bytes = [0u8; AEAD_NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    UnwrapErr(SysRng).fill_bytes(&mut nonce_bytes);
     let nonce = XNonce::from(nonce_bytes);
 
     let suite_tag = suite.tag();

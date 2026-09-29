@@ -5,7 +5,7 @@
 //! профильного [`LinkModel`], дистанция масштабирует только потери.
 
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 use crate::link::{LinkModel, LossModel};
 use crate::net::NodeId;
@@ -74,8 +74,8 @@ pub fn layout_positions(
             Ok((0..count)
                 .map(|_| {
                     // r = R·√u даёт равномерность по ПЛОЩАДИ.
-                    let r = radius_m * rng.gen::<f64>().sqrt();
-                    let theta = rng.gen::<f64>() * std::f64::consts::TAU;
+                    let r = radius_m * rng.random::<f64>().sqrt();
+                    let theta = rng.random::<f64>() * std::f64::consts::TAU;
                     Position {
                         x_m: r * theta.cos(),
                         y_m: r * theta.sin(),

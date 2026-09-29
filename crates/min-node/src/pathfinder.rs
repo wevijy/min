@@ -15,7 +15,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use min_identity::PublicIdentity;
 use min_transport::{IncomingPacket, TcpAnnounceClient};
-use rand::{Rng, RngCore};
+use rand::{Rng, RngExt};
 use tracing::{info, warn};
 
 /// Reference: `RNS/Transport.py: PATHFINDER_R = 1` (числу retries; всего попыток = R+1).
@@ -30,7 +30,7 @@ pub(crate) const PATHFINDER_RW_MS: u64 = 500;
 /// (`Identity.get_random_hash()`).
 pub(crate) fn random_tag() -> [u8; TAG_LEN] {
     let mut out = [0u8; TAG_LEN];
-    rand::thread_rng().fill_bytes(&mut out);
+    rand::rng().fill_bytes(&mut out);
     out
 }
 
@@ -55,7 +55,7 @@ pub async fn resolve_via_path_request_with_retries(
             }
             Err(e) => {
                 if attempt < PATHFINDER_R {
-                    let jitter_ms = rand::thread_rng().gen_range(0..=PATHFINDER_RW_MS);
+                    let jitter_ms = rand::rng().random_range(0..=PATHFINDER_RW_MS);
                     let grace = PATHFINDER_G + Duration::from_millis(jitter_ms);
                     warn!(
                         attempt,

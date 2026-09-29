@@ -15,7 +15,7 @@ use min_packet::link::{
 use min_packet::{AnnouncePacket, DataPacket};
 use min_path::PathTable;
 use min_transport::{Transport, TransportAddr};
-use rand::RngCore;
+use rand::Rng;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
@@ -35,7 +35,7 @@ const NONCE_DOMAIN_SINGLE: u8 = 0x01;
 /// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
 pub fn generate_random_hash() -> [u8; 10] {
     let mut out = [0u8; 10];
-    rand::thread_rng().fill_bytes(&mut out[..5]);
+    rand::rng().fill_bytes(&mut out[..5]);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())

@@ -23,8 +23,9 @@
 //! старый blob распознаётся по магии и расшифровывается старыми
 //! параметрами).
 
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
+use rand::Rng;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -66,7 +67,7 @@ fn derive_kek(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; DEK_LEN]>, 
 /// КАЖДЫЙ вызов (один пароль → разные blob'ы; KDF не реюзится).
 pub fn wrap(dek: &[u8; DEK_LEN], password: &str) -> Result<Vec<u8>, RecoveryError> {
     let mut salt = [0u8; SALT_LEN];
-    OsRng.fill_bytes(&mut salt);
+    UnwrapErr(SysRng).fill_bytes(&mut salt);
     let kek = derive_kek(password.as_bytes(), &salt)?;
     let inner = at_rest::seal(dek, &kek, RECOVERY_DOMAIN, RECOVERY_PLACE);
     let mut out = Vec::with_capacity(HEADER_LEN + inner.len());
@@ -174,7 +175,7 @@ mod tests {
         // place, so its inner v1 envelope must keep opening on import.
         let k = dek();
         let mut salt = [0u8; SALT_LEN];
-        OsRng.fill_bytes(&mut salt);
+        UnwrapErr(SysRng).fill_bytes(&mut salt);
         let kek = derive_kek(b"passw0rd-strong", &salt).unwrap();
         let mut blob = Vec::new();
         blob.extend_from_slice(&MAGIC);

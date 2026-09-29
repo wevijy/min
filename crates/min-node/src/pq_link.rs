@@ -47,7 +47,7 @@ use min_ratchet::pqxdh::{
     initiator_finish, initiator_start, link_handshake_context, responder_complete, InitiatorBundle,
     InitiatorEphemeral, ResponderResponse,
 };
-use rand::RngCore;
+use rand::Rng;
 use zeroize::Zeroizing;
 
 /// Pending-инициированный PQ-Link: ждём PQ-`LRPROOF` (`link_id`-match).
@@ -154,7 +154,7 @@ pub fn build_pq_restore_link_request(
     // RESTORE-MARKER-UNLINKABLE (волна 4 рука N): свежий salt на каждый
     // вызов — mirror classical `link_initiator::build_restore_link_request`.
     let mut salt = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut salt);
     let blinded = blind_restore_fingerprint(&fingerprint.fingerprint, &salt);
 
     let lr = LinkRequest {

@@ -4058,7 +4058,7 @@ impl GroupRegistry {
         group_id: &[u8],
         now_ms: i64,
     ) -> Result<[u8; 32], GroupRegistryError> {
-        use rand::RngCore;
+        use rand::Rng;
         if !self.groups.contains_key(group_id) {
             return Err(GroupRegistryError::Registry(format!(
                 "unknown group_id={}",
@@ -4066,7 +4066,7 @@ impl GroupRegistry {
             )));
         }
         let mut token = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut token);
+        rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut token);
         let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
         self.pending_qr_tokens.insert(
             token,

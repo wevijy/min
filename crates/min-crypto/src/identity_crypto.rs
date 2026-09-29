@@ -14,8 +14,9 @@
 //! decrypt-fallback УДАЛЕНЫ — oracle-окно закрыто жёстким cutover'ом (P2-b).
 
 use min_identity::{PrivateIdentity, PublicIdentity};
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
+use rand::Rng;
 use thiserror::Error;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
@@ -51,7 +52,7 @@ pub enum IdentityCryptoError {
 /// derived-key (random nonce безопасен — ключ уникален).
 pub fn encrypt(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
     let mut seed = [0u8; 32];
-    OsRng.fill_bytes(&mut seed);
+    UnwrapErr(SysRng).fill_bytes(&mut seed);
     // SEC-zeroize: StaticSecret::from копирует Copy-массив; local seed-копия
     // зануляется после consume.
     let ephemeral_priv = StaticSecret::from(seed);

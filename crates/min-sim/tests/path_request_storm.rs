@@ -157,7 +157,7 @@ use min_sim::{
 };
 use min_transport::tcp_client::IncomingPacket;
 use min_transport::{Transport, TransportEvent};
-use rand::{RngCore, SeedableRng};
+use rand::{Rng, SeedableRng};
 
 /// Длина линии честных узлов. Потолок усиления — ровно она: дедуп по
 /// `(target, tag)` даёт по одной ретрансляции с узла.
@@ -241,7 +241,7 @@ fn relay_config() -> Config {
 }
 
 /// Собрать пакет `PathRequest` со свежими `target_hash` и `tag`.
-fn fresh_request(rng: &mut impl RngCore) -> (Vec<u8>, [u8; TAG_LEN]) {
+fn fresh_request(rng: &mut impl Rng) -> (Vec<u8>, [u8; TAG_LEN]) {
     let mut target = [0u8; ADDRESS_LEN];
     let mut tag = [0u8; TAG_LEN];
     rng.fill_bytes(&mut target);
