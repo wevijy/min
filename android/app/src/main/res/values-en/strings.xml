@@ -281,6 +281,7 @@
     <string name="chat_verify_cd">Security check</string>
     <!-- Unit 13: in-chat search -->
     <string name="chat_search_cd">Search in chat</string>
+    <string name="chat_menu_cd">Chat menu</string>
     <string name="chat_search_hint">Search this chat</string>
     <string name="saved_subtitle">Only on this device</string>
     <string name="saved_hint">Note to self…</string>

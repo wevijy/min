@@ -283,6 +283,7 @@
     <string name="chat_verify_cd">Сверка безопасности</string>
     <!-- Единица 13: поиск внутри чата -->
     <string name="chat_search_cd">Поиск в чате</string>
+    <string name="chat_menu_cd">Меню чата</string>
     <string name="chat_search_hint">Искать в этом чате</string>
     <string name="saved_subtitle">Только на этом устройстве</string>
     <string name="saved_hint">Заметка себе…</string>
