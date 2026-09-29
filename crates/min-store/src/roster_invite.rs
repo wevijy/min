@@ -418,4 +418,25 @@ mod tests {
         assert_ne!(p1.roster_id, p2.roster_id);
         assert_eq!(p1.name, p2.name);
     }
+
+    /// TASK-199: an invite that reuses the owner's X25519 half and
+    /// `created_at` under the forger's own signing keys is a valid invite of
+    /// the forger's roster — never of the owner's.
+    #[test]
+    fn a_forger_with_the_owners_x25519_gets_a_different_roster_id() {
+        let owner = fake_priv(0xA1);
+        let forger = fake_priv(0xA2);
+        let mut spliced = forger.public_hybrid_bytes();
+        spliced[..32].copy_from_slice(&owner.public_hybrid_bytes()[..32]);
+        let mut blob = pack_invite_payload(&spliced, b"g", RosterPolicy::Group, 500);
+        let sig = forger.sign(&blob);
+        blob.extend_from_slice(&sig);
+
+        let forged = parse_invite(&blob).expect("execution proof: the forgery verifies");
+        assert_ne!(
+            forged.roster_id,
+            derive_roster_id(&owner.public_hybrid_bytes(), 500),
+            "the forger does not land on the owner's roster"
+        );
+    }
 }

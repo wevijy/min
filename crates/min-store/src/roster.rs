@@ -116,16 +116,17 @@ pub struct MemberRow {
     pub added_at_ms: i64,
 }
 
-/// `roster_id = sha256(owner_identity[..32] || created_at_ms_be8)[..16]`.
+/// `roster_id = sha256(owner_identity || created_at_ms_be8)[..16]`.
 /// Контент-адресуемо: тот же owner+момент даёт одинаковый id (важно для
-/// invite-uri, чтобы receiver мог сверить id с пересчётом). Берём первые 32B
-/// (X25519 pub) — стабильно и достаточно (Ed25519 половина тоже стабильна, но
-/// fix на X25519 однозначно).
+/// invite-uri, чтобы receiver мог сверить id с пересчётом).
+///
+/// TASK-199: хешируется вся identity владельца. Прежде брались только первые
+/// 32 Б (X25519), а invite подписан Ed25519: знающий X25519-pub и
+/// `created_at` владельца выпускал под своей подписью invite с тем же
+/// `roster_id`, и принявший его первым держал ростер с чужим владельцем.
 pub fn derive_roster_id(owner_identity: &[u8], created_at_ms: i64) -> [u8; 16] {
     let mut h = Sha256::new();
-    // Первые 32B = X25519 pub (стабильны и в 64B-core, и в 2016B-hybrid) ⇒
-    // roster_id неизменен при переходе 64B→2016B (S8c).
-    h.update(&owner_identity[..32]);
+    h.update(owner_identity);
     h.update(created_at_ms.to_be_bytes());
     let full = h.finalize();
     let mut out = [0u8; 16];
