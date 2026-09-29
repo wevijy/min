@@ -212,16 +212,23 @@ impl Store {
         Ok(affected > 0)
     }
 
-    /// PROD-STORE-RETENTION: оставить только `keep_last_n` самых свежих строк
-    /// `group_inbox` (по `ts_ms` DESC, tie-break по `id`), остальные удалить.
-    /// Глобально по всем группам — простой cap на рост таблицы. `keep_last_n
-    /// <= 0` удаляет всё. Возвращает число удалённых строк. Вызывается с
-    /// periodic-тика в node.rs (`MESSAGE_RETENTION_KEEP_LAST`) и покрыта
-    /// unit-тестом.
+    /// PROD-STORE-RETENTION: в каждой группе оставить только `keep_last_n`
+    /// самых свежих строк (по `ts_ms` DESC, tie-break по `id`), остальные
+    /// удалить. `keep_last_n <= 0` удаляет всё. Возвращает число удалённых
+    /// строк. Вызывается с periodic-тика в node.rs
+    /// (`MESSAGE_RETENTION_KEEP_LAST`).
+    ///
+    /// TASK-200: лимит на группу, а не на таблицу. Общий кап по `ts_ms`
+    /// отдавал историю всех групп любому участнику любой из них: поток его
+    /// сообщений вытеснял чужие группы.
     pub fn group_inbox_gc(&self, keep_last_n: i64) -> Result<usize> {
         let affected = self.conn.execute(
-            "DELETE FROM group_inbox WHERE id NOT IN ( \
-                 SELECT id FROM group_inbox ORDER BY ts_ms DESC, id DESC LIMIT ?1 \
+            "DELETE FROM group_inbox WHERE id IN ( \
+                 SELECT id FROM ( \
+                     SELECT id, ROW_NUMBER() OVER ( \
+                         PARTITION BY group_id ORDER BY ts_ms DESC, id DESC \
+                     ) AS rank FROM group_inbox \
+                 ) WHERE rank > ?1 \
              )",
             params![keep_last_n.max(0)],
         )?;
@@ -280,35 +287,32 @@ mod tests {
     }
 
     #[test]
-    fn group_inbox_gc_keeps_newest_n() {
-        // PROD-STORE-RETENTION: глобальный cap по ts_ms через границы групп.
+    fn group_inbox_gc_keeps_newest_n_per_group() {
+        // TASK-200: the cap is per group. A flood in g1, newer than anything
+        // in g2, trims g1 only.
         let store = Store::open_in_memory().unwrap();
         let g1 = vec![1u8; 32];
         let g2 = vec![2u8; 32];
-        store
-            .group_inbox_insert(&g1, [9u8; ADDRESS_LEN], false, b"a", 100)
-            .unwrap();
-        store
-            .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, b"b", 200)
-            .unwrap();
-        store
-            .group_inbox_insert(&g1, [9u8; ADDRESS_LEN], false, b"c", 300)
-            .unwrap();
-        store
-            .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, b"d", 400)
-            .unwrap();
-        // Оставить 2 самых свежих (ts 400, 300) → удалить 2.
-        let removed = store.group_inbox_gc(2).unwrap();
-        assert_eq!(removed, 2);
-        // g1 хранит только "c" (300), g2 — только "d" (400).
+        for (text, ts) in [(&b"b"[..], 100), (b"d", 200)] {
+            store
+                .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, text, ts)
+                .unwrap();
+        }
+        for ts in 1_000..1_005 {
+            store
+                .group_inbox_insert(&g1, [8u8; ADDRESS_LEN], false, b"flood", ts)
+                .unwrap();
+        }
+        assert_eq!(store.group_inbox_gc(2).unwrap(), 3, "g1 loses its 3 oldest");
         let h1 = store.group_history(&g1, 100).unwrap();
-        assert_eq!(h1.len(), 1);
-        assert_eq!(h1[0].plaintext, b"c");
+        assert_eq!(
+            h1.iter().map(|e| e.ts_ms).collect::<Vec<_>>(),
+            vec![1_003, 1_004]
+        );
         let h2 = store.group_history(&g2, 100).unwrap();
-        assert_eq!(h2.len(), 1);
-        assert_eq!(h2[0].plaintext, b"d");
+        assert_eq!(h2.len(), 2, "g2 keeps its history");
         assert_eq!(store.group_inbox_gc(2).unwrap(), 0, "повторный GC — no-op");
-        assert_eq!(store.group_inbox_gc(0).unwrap(), 2);
+        assert_eq!(store.group_inbox_gc(0).unwrap(), 4);
     }
 
     /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: ждущая строка видна в

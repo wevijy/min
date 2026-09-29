@@ -615,8 +615,9 @@ const PREKEY_ROTATION_TICK_SECS: u64 = 60 * 60;
 /// outbox / group_inbox) — periodic-GC (на `proof_gc_tick`) удаляет старейшие
 /// сверх него. Защита от неограниченного роста БД / OOM (флуд); cap намеренно
 /// высок (UI-окно ~500 на диалог) ⇒ при нормальном использовании ничего не
-/// удаляет, срабатывает лишь на патологическом росте. Глобально per-table
-/// (не per-peer/per-group — простой growth-cap, см. `inbox_gc`).
+/// удаляет, срабатывает лишь на патологическом росте. inbox/outbox — глобально
+/// per-table (простой growth-cap, см. `inbox_gc`); group_inbox — на группу
+/// (TASK-200, см. `group_inbox_gc`).
 const MESSAGE_RETENTION_KEEP_LAST: i64 = 50_000;
 
 /// `PREKEY-WANTED-NEVER-EXPIRES`: срок годности отметки «мне понадобится
@@ -1977,9 +1978,8 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     return true;
                 };
                 // F5-group-history-ffi: persist incoming до emit (lxmf
-                // timestamp как ts — единый для отправителя/нас, mirror
-                // 1:1 inbox.received_at_ms).
-                let recv_ts_ms = (lxmf.timestamp * 1000.0) as i64;
+                // timestamp как ts — единый для отправителя/нас).
+                let recv_ts_ms = group_recv_ts_ms(lxmf.timestamp, clock.unix_ms_i64());
                 if let Err(e) =
                     store.group_inbox_insert(&app.group_id, author, false, &plaintext, recv_ts_ms)
                 {
@@ -7288,6 +7288,13 @@ fn apply_incoming_roster_invite(
             invite_bytes: blob.to_vec(),
         },
     );
+}
+
+/// TASK-200: the sender's timestamp, never later than our clock. A message
+/// "from the future" otherwise sat above every real one in the history and
+/// outlived it in `group_inbox_gc`.
+fn group_recv_ts_ms(sender_ts_s: f64, now_ms: i64) -> i64 {
+    ((sender_ts_s * 1000.0) as i64).min(now_ms)
 }
 
 /// GROUP-FS F4: LXMF dest_hash нашей identity (helper для GroupCreated event).
