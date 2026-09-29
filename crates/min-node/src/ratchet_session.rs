@@ -708,6 +708,7 @@ impl RatchetRegistry {
         link_key: [u8; 64],
         peer_dir: u8,
         wrapped: &[u8],
+        link_peer: Option<[u8; ADDRESS_LEN]>,
         me: &PrivateIdentity,
         peer_pub_lookup: impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]>,
         store: &mut min_store::Store,
@@ -727,7 +728,7 @@ impl RatchetRegistry {
             return Err(RatchetSessionError::Wrap("ratchet plain пуст".into()));
         }
         if flags & F_MLS_HANDSHAKE != 0 {
-            self.dispatch_handshake(link_id, &plain, me, &peer_pub_lookup, store)
+            self.dispatch_handshake(link_id, &plain, link_peer, me, &peer_pub_lookup, store)
         } else if flags & F_MLS_APP_MESSAGE != 0 {
             self.dispatch_app(link_id, &plain, store)
         } else {
@@ -771,6 +772,7 @@ impl RatchetRegistry {
         &mut self,
         link_id: [u8; 16],
         plain: &[u8],
+        link_peer: Option<[u8; ADDRESS_LEN]>,
         me: &PrivateIdentity,
         peer_pub_lookup: impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]>,
         store: &mut min_store::Store,
@@ -781,7 +783,7 @@ impl RatchetRegistry {
                 "resource-handshake plain пуст".into(),
             ));
         }
-        self.dispatch_handshake(link_id, plain, me, &peer_pub_lookup, store)
+        self.dispatch_handshake(link_id, plain, link_peer, me, &peer_pub_lookup, store)
     }
 
     /// A-S1-persist S3: snapshot Established-сессии в store. CAS-save с
@@ -837,6 +839,7 @@ impl RatchetRegistry {
         &mut self,
         link_id: [u8; 16],
         plain: &[u8],
+        link_peer: Option<[u8; ADDRESS_LEN]>,
         me: &PrivateIdentity,
         peer_pub_lookup: &impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]>,
         store: &mut min_store::Store,
@@ -849,6 +852,16 @@ impl RatchetRegistry {
                 }
                 let mut peer_dest = [0u8; ADDRESS_LEN];
                 peer_dest.copy_from_slice(&plain[1..1 + INITIATOR_DEST_HASH_LEN]);
+                // `BUNDLE-REQUEST-PEER-DEST-UNBOUND`: every slot below is
+                // keyed by `peer_dest`, so a Link peer naming someone else
+                // would replace that peer's pending handshake or rekey. The
+                // claim must be the address the Link's upgrade proved.
+                if link_peer != Some(peer_dest) {
+                    return Err(RatchetSessionError::Wrap(format!(
+                        "BUNDLE_REQUEST: peer_dest {} is not the Link's proven peer",
+                        hex::encode(peer_dest)
+                    )));
+                }
                 // SIM-FIND-4 (ratchet-слой): дубль того же BUNDLE_REQUEST
                 // (flood в петлевой топологии: прямая копия + relay) НЕ должен
                 // пересоздавать HandshakeResponder — второй RESPONSE с новыми
@@ -1811,6 +1824,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &marker,
+                None,
                 &_bob_pid,
                 |_| None,
                 &mut store_b,
@@ -1874,6 +1888,7 @@ mod tests {
             link_key,
             min_crypto::LINK_DIR_INITIATOR,
             &marker,
+            Some(alice_dest),
             &bob_pid,
             alice_lookup,
             &mut store_b,
@@ -1885,6 +1900,7 @@ mod tests {
             .on_resource_handshake_message(
                 link_id,
                 bundle_req,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -1907,6 +1923,7 @@ mod tests {
             .on_resource_handshake_message(
                 link_id,
                 response_kp,
+                Some(bob_dest),
                 &alice_pid,
                 bob_lookup,
                 &mut store_a,
@@ -1934,6 +1951,7 @@ mod tests {
             .on_resource_handshake_message(
                 link_id,
                 welcome_plain,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -1996,6 +2014,7 @@ mod tests {
             link_key,
             min_crypto::LINK_DIR_INITIATOR,
             &wire,
+            Some(alice_dest),
             &bob_pid,
             lookup,
             &mut store_b,
@@ -2017,6 +2036,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire,
+                Some(alice_dest),
                 &bob_pid,
                 lookup,
                 &mut store_b,
@@ -2092,6 +2112,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_bundle,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2125,6 +2146,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire_response,
+                Some(bob_dest),
                 &alice_pid,
                 bob_lookup,
                 &mut store_a,
@@ -2161,6 +2183,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_welcome,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2203,6 +2226,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_app,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2266,6 +2290,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_bundle,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2277,6 +2302,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_bundle,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2307,6 +2333,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire_response,
+                Some(bob_dest),
                 &alice_pid,
                 bob_lookup,
                 &mut store_a,
@@ -2332,6 +2359,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_welcome,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2390,6 +2418,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_bundle,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2422,6 +2451,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire_response,
+                Some(bob_dest),
                 &alice_pid,
                 bob_lookup,
                 &mut store_a,
@@ -2453,6 +2483,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_welcome,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2502,6 +2533,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_bundle,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2526,6 +2558,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire_response,
+                Some(bob_dest),
                 &alice_pid,
                 bob_lookup,
                 &mut store_a,
@@ -2547,6 +2580,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire_response,
+                Some(bob_dest),
                 &alice_pid,
                 bob_lookup,
                 &mut store_a,
@@ -2613,6 +2647,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_bundle,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup_true,
                 &mut store_b,
@@ -2638,6 +2673,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire_response,
+                Some(bob_dest),
                 &alice_pid,
                 alice_lookup_attacker,
                 &mut store_a,
@@ -2713,6 +2749,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire,
+                Some(dest_b),
                 &pid_a,
                 |_| Some([0u8; 32]),
                 &mut store_low,
@@ -2742,6 +2779,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire2,
+                Some(dest_a),
                 &pid_b,
                 |_| Some([0u8; 32]),
                 &mut store_high,
@@ -2812,6 +2850,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_bundle,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2843,6 +2882,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire_response,
+                Some(bob_dest),
                 &alice_pid,
                 bob_lookup,
                 &mut store_a,
@@ -2876,6 +2916,7 @@ mod tests {
             link_key,
             min_crypto::LINK_DIR_INITIATOR,
             &wire_welcome,
+            Some(alice_dest),
             &bob_pid,
             alice_lookup,
             &mut store_b,
@@ -2943,6 +2984,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_bundle,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -2965,6 +3007,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire_response,
+                Some(bob_dest),
                 &alice_pid,
                 bob_lookup,
                 &mut store_a,
@@ -2985,6 +3028,7 @@ mod tests {
             link_key,
             min_crypto::LINK_DIR_INITIATOR,
             &wire_welcome,
+            Some(alice_dest),
             &bob_pid,
             alice_lookup,
             &mut store_b,
@@ -3010,6 +3054,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_a1,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -3058,6 +3103,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire_a2,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -3088,6 +3134,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire_b1,
+                Some(bob_dest),
                 &alice_pid,
                 bob_lookup,
                 &mut store_a,
@@ -3404,6 +3451,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -3428,6 +3476,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire,
+                Some(bob_dest),
                 &alice_pid,
                 bob_lookup,
                 &mut store_a,
@@ -3452,6 +3501,7 @@ mod tests {
             link_key,
             min_crypto::LINK_DIR_INITIATOR,
             &wire,
+            Some(alice_dest),
             &bob_pid,
             alice_lookup,
             &mut store_b,
@@ -3524,6 +3574,7 @@ mod tests {
                 new_link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire,
+                Some(alice_dest),
                 &bob_pid,
                 alice_lookup,
                 &mut store_b,
@@ -3571,6 +3622,7 @@ mod tests {
             key1,
             min_crypto::LINK_DIR_INITIATOR,
             &wire1,
+            Some(alice_dest),
             &bob_pid,
             no_lookup,
             &mut store_b,
@@ -3598,6 +3650,7 @@ mod tests {
             key2,
             min_crypto::LINK_DIR_INITIATOR,
             &wire2,
+            Some(alice_dest),
             &bob_pid,
             no_lookup,
             &mut store_b,
@@ -3676,6 +3729,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire,
+                Some(init.dest),
                 &resp.pid,
                 lookup_for(init),
                 &mut resp.store,
@@ -3701,6 +3755,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_RESPONDER,
                 &wire,
+                Some(resp.dest),
                 &init.pid,
                 lookup_for(resp),
                 &mut init.store,
@@ -3730,6 +3785,7 @@ mod tests {
                 link_key,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire,
+                Some(init.dest),
                 &resp.pid,
                 lookup_for(init),
                 &mut resp.store,
@@ -3773,6 +3829,7 @@ mod tests {
                 link_key,
                 sender_dir,
                 &wire,
+                Some(sender.dest),
                 &receiver.pid,
                 lookup_for(sender),
                 &mut receiver.store,
@@ -3813,6 +3870,7 @@ mod tests {
                 key2,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire,
+                Some(b.dest),
                 &a.pid,
                 lookup_for(b),
                 &mut a.store,
@@ -3999,6 +4057,7 @@ mod tests {
                 key2,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire,
+                Some(b.dest),
                 &a.pid,
                 lookup_for(&b),
                 &mut a.store,
@@ -4025,6 +4084,7 @@ mod tests {
                 key2,
                 min_crypto::LINK_DIR_INITIATOR,
                 &wire,
+                Some(b.dest),
                 &a.pid,
                 lookup_for(&b),
                 &mut a.store,
@@ -4192,6 +4252,7 @@ mod tests {
             link_key,
             min_crypto::LINK_DIR_INITIATOR,
             &wire,
+            Some(alice.dest),
             &bob.pid,
             lookup_for(alice),
             &mut bob.store,
@@ -4331,17 +4392,19 @@ mod tests {
             F_MLS_HANDSHAKE,
             &mkey,
         );
-        bob.reg
-            .on_link_message(
-                mlid,
-                mkey,
-                min_crypto::LINK_DIR_INITIATOR,
-                &wire,
-                &bob.pid,
-                lookup_for(&alice),
-                &mut bob.store,
-            )
-            .expect("на сам bundle Боб отвечает — здесь ещё ничего не решено");
+        // `BUNDLE-REQUEST-PEER-DEST-UNBOUND`: Mallory's Link proved Mallory,
+        // so a bundle naming Alice is refused before any slot is touched.
+        let refused = bob.reg.on_link_message(
+            mlid,
+            mkey,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire,
+            Some(mallory.dest),
+            &bob.pid,
+            lookup_for(&alice),
+            &mut bob.store,
+        );
+        assert!(refused.is_err(), "bundle naming Alice over Mallory's Link");
 
         // Приговор: кадры по link'у Мэллори не попадают в сессию Алисы,
         // сколько бы их ни было — порог DESYNC_DECRYPT_FAILURES перейдён
@@ -4365,5 +4428,103 @@ mod tests {
             min_crypto::LINK_DIR_INITIATOR,
             b"alice is still audible",
         );
+    }
+
+    /// `BUNDLE-REQUEST-PEER-DEST-UNBOUND`: a Link peer naming Alice in its
+    /// BUNDLE_REQUEST used to replace the PendingResponder of Alice's own
+    /// handshake, and Alice's WELCOME then failed on Bob. The Link's proven
+    /// peer is Mallory, so the claim is refused and Alice's handshake ends.
+    #[test]
+    fn a_link_peer_cannot_replace_anothers_pending_handshake() {
+        let (mut alice, mut bob, mut mallory) = (side(), side(), side());
+        let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
+        let (mlid, mkey) = ([0x99u8; 16], [0xAAu8; 64]);
+        let bundle_of = |s: &mut Side, link: [u8; 16], to: [u8; ADDRESS_LEN]| {
+            s.reg.start_initiator(to, &s.pid).expect("start");
+            let acts = s
+                .reg
+                .on_link_established_as_initiator(to, link)
+                .expect("lp");
+            let RatchetAction::SendOnLink { plain, .. } = &acts[0] else {
+                panic!("expected BUNDLE_REQUEST")
+            };
+            plain.clone()
+        };
+        let hs = |plain: &[u8], link: &[u8; 16], dir: u8, k: &[u8; 64]| {
+            wrap_for_ratchet(plain, link, dir, F_MLS_HANDSHAKE, k)
+        };
+
+        let bundle = bundle_of(&mut alice, lid, bob.dest);
+        let racts = bob
+            .reg
+            .on_link_message(
+                lid,
+                key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &hs(&bundle, &lid, min_crypto::LINK_DIR_INITIATOR, &key),
+                Some(alice.dest),
+                &bob.pid,
+                lookup_for(&alice),
+                &mut bob.store,
+            )
+            .expect("bob takes Alice's bundle");
+        let RatchetAction::SendOnLink {
+            plain: response, ..
+        } = &racts[0]
+        else {
+            panic!("expected RESPONSE")
+        };
+
+        // Mallory, on her own Link, names Alice while Alice's handshake is
+        // still pending on Bob.
+        let mut spoofed = bundle_of(&mut mallory, mlid, bob.dest);
+        spoofed[1..1 + INITIATOR_DEST_HASH_LEN].copy_from_slice(&alice.dest);
+        let _ = bob.reg.on_link_message(
+            mlid,
+            mkey,
+            min_crypto::LINK_DIR_INITIATOR,
+            &hs(&spoofed, &mlid, min_crypto::LINK_DIR_INITIATOR, &mkey),
+            Some(mallory.dest),
+            &bob.pid,
+            lookup_for(&alice),
+            &mut bob.store,
+        );
+
+        let iacts = alice
+            .reg
+            .on_link_message(
+                lid,
+                key,
+                min_crypto::LINK_DIR_RESPONDER,
+                &hs(response, &lid, min_crypto::LINK_DIR_RESPONDER, &key),
+                Some(bob.dest),
+                &alice.pid,
+                lookup_for(&bob),
+                &mut alice.store,
+            )
+            .expect("alice takes the response");
+        let RatchetAction::SendOnLink { plain: welcome, .. } = &iacts[0] else {
+            panic!("expected WELCOME")
+        };
+        let wacts = bob
+            .reg
+            .on_link_message(
+                lid,
+                key,
+                min_crypto::LINK_DIR_INITIATOR,
+                &hs(welcome, &lid, min_crypto::LINK_DIR_INITIATOR, &key),
+                Some(alice.dest),
+                &bob.pid,
+                lookup_for(&alice),
+                &mut bob.store,
+            )
+            .expect("Alice's WELCOME lands on her own pending handshake");
+        assert!(matches!(
+            wacts[0],
+            RatchetAction::Established {
+                role: LinkRole::Responder,
+                ..
+            }
+        ));
     }
 }

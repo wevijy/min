@@ -413,6 +413,7 @@ fn establish_one_session() -> Vec<Frame> {
         bob_ratchet.on_resource_handshake_message(
             link_id,
             &bundle_req,
+            None,
             &bob_pid,
             move |dh: &[u8; ADDRESS_LEN]| (*dh == alice_hash).then_some(alice_pub),
             &mut store_b,
@@ -430,6 +431,7 @@ fn establish_one_session() -> Vec<Frame> {
             link_key,
             min_crypto::LINK_DIR_INITIATOR,
             &wire,
+            None,
             &bob_pid,
             move |dh: &[u8; ADDRESS_LEN]| (*dh == alice_hash).then_some(alice_pub),
             &mut store_b,
@@ -463,6 +465,7 @@ fn establish_one_session() -> Vec<Frame> {
         alice_ratchet.on_resource_handshake_message(
             link_id,
             &response_kp,
+            None,
             &alice_pid,
             move |dh: &[u8; ADDRESS_LEN]| (*dh == bob_hash).then_some(bob_pub),
             &mut store_a,
@@ -480,6 +483,7 @@ fn establish_one_session() -> Vec<Frame> {
             link_key,
             min_crypto::LINK_DIR_RESPONDER,
             &wire,
+            None,
             &alice_pid,
             move |dh: &[u8; ADDRESS_LEN]| (*dh == bob_hash).then_some(bob_pub),
             &mut store_a,
@@ -527,6 +531,7 @@ fn establish_one_session() -> Vec<Frame> {
         bob_ratchet.on_resource_handshake_message(
             link_id,
             &welcome_plain,
+            None,
             &bob_pid,
             move |dh: &[u8; ADDRESS_LEN]| (*dh == alice_hash).then_some(alice_pub),
             &mut store_b,
@@ -544,6 +549,7 @@ fn establish_one_session() -> Vec<Frame> {
             link_key,
             min_crypto::LINK_DIR_INITIATOR,
             &wire,
+            None,
             &bob_pid,
             move |dh: &[u8; ADDRESS_LEN]| (*dh == alice_hash).then_some(alice_pub),
             &mut store_b,

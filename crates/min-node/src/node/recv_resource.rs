@@ -765,6 +765,12 @@ pub(super) async fn on_resource_data<T: Transport>(
             let peer_pub_misses = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let misses_bg = Arc::clone(&peer_pub_misses);
             let me_bg = Arc::clone(me);
+            // `BUNDLE-REQUEST-PEER-DEST-UNBOUND`: the address the Link's
+            // upgrade proved; a BUNDLE_REQUEST must name it.
+            let link_peer = state
+                .link_registry
+                .verified_peer(&link_id)
+                .map(|p| p.address);
             let mut st = std::mem::take(&mut state.store);
             let mut reg = std::mem::take(&mut state.ratchet_registry);
             let (res, st_back, reg_back) =
@@ -775,6 +781,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     reg.on_resource_handshake_message(
                         link_id,
                         &plain_owned,
+                        link_peer,
                         &me_bg,
                         |dh| {
                             let got = peer_pubs.get(dh).copied();

@@ -596,6 +596,12 @@ pub(super) async fn on_ratchet_data<T: Transport>(
         let peer_dir = link_role.rx_dir();
         let my_dir = link_role.tx_dir();
         let me_bg = Arc::clone(me);
+        // `BUNDLE-REQUEST-PEER-DEST-UNBOUND`: the address the Link's upgrade
+        // proved; a BUNDLE_REQUEST must name it.
+        let link_peer = state
+            .link_registry
+            .verified_peer(&link_id)
+            .map(|p| p.address);
         let token = data.encrypted_token;
         let mut st = std::mem::take(&mut state.store);
         let mut reg = std::mem::take(&mut state.ratchet_registry);
@@ -624,6 +630,7 @@ pub(super) async fn on_ratchet_data<T: Transport>(
                         dk,
                         peer_dir,
                         &token,
+                        link_peer,
                         &me_bg,
                         |dh| {
                             let got = peer_pubs.get(dh).copied();
