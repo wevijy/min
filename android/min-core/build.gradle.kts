@@ -23,7 +23,7 @@ android {
 
 dependencies {
     // UniFFI 0.32.2 Kotlin runtime; @aar — Android-вариант с нативными либами.
-    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     // `LINT-UNIFFI-CLEANER`: Android-вариант UniffiCleaner (см.
     // crates/min-ffi/uniffi.toml) генерится с `@RequiresApi`, а модуль тянул
