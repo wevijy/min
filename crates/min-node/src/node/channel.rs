@@ -913,6 +913,10 @@ pub(super) async fn on_request<T: Transport>(
                 .filter(|_| req.path_hash == posts_path_hash())
                 .and_then(channel_post::decode_posts_request)
                 .map(|r| r.channel)
+                // TASK-192: only a channel the archive holds is counted; a
+                // Link to it is unauthenticated, and any other channel id
+                // would grow the sketch map and the table for free.
+                .filter(|c| matches!(state.store.channel_archive_card(c), Ok(Some(_))))
             {
                 count_reader(channel, req, week, state);
             }

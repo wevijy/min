@@ -8,7 +8,9 @@
 //!   owner's count over both sketches is within ±10 % of 50;
 //! - one reader pulls 10 times from each node: the count rises by exactly 1;
 //! - counterfactual «without merging» (the count is the sum of the sketches'
-//!   estimates): the first arm gives about 60, the second +2.
+//!   estimates): the first arm gives about 60, the second +2;
+//! - TASK-192: a pull of a channel the archive does not hold is not counted,
+//!   so anyone with a Link cannot grow the archive's sketch map at will.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -339,5 +341,80 @@ async fn repeated_pulls_of_one_reader_count_once() {
     }
     let after = count(&mut nodes, channel).await;
     assert_eq!(after - before, 1, "{before} → {after}");
+    shutdown(nodes).await;
+}
+
+/// TASK-192: the archive counts readers only of the channels it holds. The
+/// owner hosts a second channel that was never archived; a reader pulls it
+/// from P1 anyway, and P1's sketch of it stays empty.
+#[tokio::test(start_paused = true)]
+async fn a_pull_of_a_channel_the_archive_lacks_is_not_counted() {
+    let (_net, mut nodes) = spawn_scene(
+        1921,
+        &[Via {
+            p1: true,
+            p2: false,
+        }],
+    );
+    let archived_key = Arc::new(PrivateIdentity::generate());
+    let archived_card = card(&archived_key);
+    host_and_archive(&mut nodes, &archived_key, &archived_card).await;
+
+    let key = Arc::new(PrivateIdentity::generate());
+    let card = card(&key);
+    let channel = channel_destination(&key.public()).hash;
+    let owner = &mut nodes[OWNER];
+    owner
+        .cmd_tx
+        .send(NodeCommand::HostChannel {
+            key: key.clone(),
+            card: card.clone(),
+        })
+        .await
+        .unwrap();
+    wait_for(&mut owner.ev_rx, "ChannelHosted", |e| match e {
+        NodeEvent::ChannelHosted { .. } => Some(()),
+        NodeEvent::ChannelHostRefused { reason } => panic!("host refused: {reason}"),
+        _ => None,
+    })
+    .await;
+
+    let p1 = nodes[P1].archive;
+    let reader = &mut nodes[FIRST_READER];
+    reader
+        .cmd_tx
+        .send(NodeCommand::PullChannelPosts {
+            destination_hash: channel,
+            card: card.clone(),
+            cursor: Vec::new(),
+            from: Some(p1),
+        })
+        .await
+        .unwrap();
+    // Execution proof: P1 answered the posts request (with nothing).
+    let pulled = wait_for(&mut reader.ev_rx, "pull outcome", |e| match e {
+        NodeEvent::ChannelPostsPulled { posts, .. } => Some(posts.len()),
+        NodeEvent::ChannelPullFailed { reason, .. } => panic!("pull failed: {reason}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(pulled, 0, "the archive holds no post of this channel");
+
+    let owner = &mut nodes[OWNER];
+    owner
+        .cmd_tx
+        .send(NodeCommand::CountChannelReaders {
+            destination_hash: channel,
+            from: Some(p1),
+        })
+        .await
+        .unwrap();
+    let estimate = wait_for(&mut owner.ev_rx, "readers count", |e| match e {
+        NodeEvent::ChannelReadersCounted { estimate, .. } => Some(estimate),
+        NodeEvent::ChannelReadersFailed { reason, .. } => panic!("count failed: {reason}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(estimate, 0, "a pull of an unarchived channel was counted");
     shutdown(nodes).await;
 }
