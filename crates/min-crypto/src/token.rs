@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Token: AES-256-CBC + HMAC-SHA256 envelope.
 //!
+//! Nothing writes it any more. It survives only to read at-rest blobs of
+//! version 1 while they are resealed as version 2; encryption is kept for
+//! the tests that need such a blob.
+//!
 //! The 64-byte derived key splits as signing_key = derived[..32],
 //! encryption_key = derived[32..].
 //!
@@ -10,10 +14,12 @@
 //! ```
 //! HMAC покрывает `iv || ciphertext`.
 
-use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+#[cfg(test)]
+use aes::cipher::BlockEncryptMut;
+use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, KeyIvInit};
 use hmac::{Hmac, Mac};
-use rand::rngs::OsRng;
-use rand::RngCore;
+#[cfg(test)]
+use rand::{rngs::OsRng, RngCore};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -21,6 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::pkcs7;
 
+#[cfg(test)]
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 
@@ -62,7 +69,8 @@ impl Token {
     }
 
     /// Зашифровать с явным IV. Возвращает `iv || ciphertext || hmac`.
-    pub fn encrypt_with_iv(&self, plaintext: &[u8], iv: [u8; IV_LEN]) -> Vec<u8> {
+    #[cfg(test)]
+    pub(crate) fn encrypt_with_iv(&self, plaintext: &[u8], iv: [u8; IV_LEN]) -> Vec<u8> {
         let padded = pkcs7::pad(plaintext);
         let mut buf = padded.clone();
         let enc = Aes256CbcEnc::new_from_slices(&self.encryption_key, &iv)
@@ -80,7 +88,8 @@ impl Token {
     }
 
     /// Зашифровать со случайным IV (стандартный путь для encrypt).
-    pub fn encrypt(&self, plaintext: &[u8]) -> Vec<u8> {
+    #[cfg(test)]
+    pub(crate) fn encrypt(&self, plaintext: &[u8]) -> Vec<u8> {
         let mut iv = [0u8; IV_LEN];
         OsRng.fill_bytes(&mut iv);
         self.encrypt_with_iv(plaintext, iv)

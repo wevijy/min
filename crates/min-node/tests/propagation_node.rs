@@ -76,7 +76,7 @@ fn session(kind: LinkTargetKind) -> LinkSession {
 }
 
 /// Зашифрованный Link-DataPacket с `0xC0 || msgpack([timebase,[m1,m2]])`.
-/// C-S1b (scope=2 non-Resource Link-data): payload обёрнут `WireToken::wrap`.
+/// Payload запечатан `seal_link` (Link AEAD).
 fn batch_datapacket(messages: &[Vec<u8>]) -> DataPacket {
     let mut plain = vec![0xC0u8];
     plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages).unwrap());

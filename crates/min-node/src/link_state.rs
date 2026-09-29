@@ -691,9 +691,7 @@ impl LinkRegistry {
 
 /// Построить KEEPALIVE-пакет: DataPacket(LINK, context=0xFA, payload=wrap(encrypt([0xFF]))).
 /// SEC-11: type-enforced 256 — Link session key всегда 64 байта (X25519+HKDF).
-/// C-S1b (provisional, scope=2 non-Resource Link-data): payload обёрнут
-/// `WireToken::wrap` (external wrapper, anti-downgrade, см.
-/// `min_crypto::wrapper`).
+/// Payload запечатан `seal_link` (Link AEAD, anti-downgrade через suite-tag).
 /// `Result` сохранён сурджично для совместимости call-сайтов; ветка `Err`
 /// недостижима по конструкции `&[u8; 64]`.
 pub fn build_keepalive_packet(
@@ -851,7 +849,7 @@ pub fn build_identify_packet(
 /// Построить LINKCLOSE-пакет: DataPacket(LINK, context=0xFC, payload=wrap(encrypt(link_id))).
 /// Receiver unwrap'ит + decrypt'ит и проверит `plaintext == link_id` (proof владения session key).
 /// SEC-11: type-enforced 256 — Link session key всегда 64 байта (X25519+HKDF).
-/// C-S1b (provisional, scope=2): payload обёрнут `WireToken::wrap`.
+/// Payload запечатан `seal_link` (Link AEAD).
 /// `Result` сохранён сурджично для совместимости call-сайтов; ветка `Err`
 /// недостижима по конструкции `&[u8; 64]`.
 pub fn build_linkclose_packet(

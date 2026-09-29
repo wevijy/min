@@ -3,6 +3,7 @@
 
 const BLOCK: usize = 16;
 
+#[cfg(test)]
 pub fn pad(data: &[u8]) -> Vec<u8> {
     let pad_len = BLOCK - (data.len() % BLOCK);
     let mut out = Vec::with_capacity(data.len() + pad_len);

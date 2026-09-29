@@ -3,7 +3,7 @@
 //! app-message encrypt/decrypt поверх direct-Link (sans-io).
 //!
 //! Wire — `DataPacket-over-Link` с `ctx = CONTEXT_RATCHET` (0x10):
-//!   `WireToken::wrap(Token(link_key).encrypt(plain), V1, flags, link_key)`
+//!   `seal_link(link_key, link_id, dir, flags, plain)`
 //!   - `flags = F_MLS_HANDSHAKE` ⇒ `plain` = handshake-stream
 //!     (subtype-prefixed, см. [`min_ratchet::handshake`]);
 //!   - `flags = F_MLS_APP_MESSAGE` ⇒ `plain` = TLS-bytes MLS PrivateMessage

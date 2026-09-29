@@ -23,7 +23,7 @@ use crate::mtu;
 
 pub const CONTEXT_NONE: u8 = 0x00;
 /// A-S4c2 (Min-extension, НЕ RNS): DataPacket-over-Link с этим context
-/// несёт PQXDH→MLS handshake/app-сообщение, обёрнутое в WireToken
+/// несёт PQXDH→MLS handshake/app-сообщение под Link AEAD (`seal_link`)
 /// (см. `min_crypto::wrapper::flags::F_MLS_HANDSHAKE / F_MLS_APP_MESSAGE`).
 /// Зарезервирован вне диапазона Resource 0x01–0x07 / Channel 0x0E /
 /// RNS 0xFA–0xFE; dispatch-peek в `min-node::handlers::handle_incoming_link_data`.

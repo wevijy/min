@@ -91,15 +91,24 @@ async fn resource_2node_loopback_100kb_byte_equal() {
                         let Some((rls, lid, dk)) = st.as_mut() else {
                             continue;
                         };
-                        // SEC-11: dk: [u8; 64] — type-enforced AES-256.
-                        let tok = min_crypto::Token::from_derived_key_256(dk);
-                        let Ok(plain) = tok.decrypt(&dp.encrypted_token) else {
+                        let Ok((_, plain)) = min_crypto::open_link(
+                            dk,
+                            lid,
+                            min_crypto::LINK_DIR_INITIATOR,
+                            &dp.encrypted_token,
+                        ) else {
                             continue;
                         };
                         let r = rls.route(dp.context, &plain, 0.0);
                         for (ctx, pl) in r.sends {
-                            let wire =
-                                DataPacket::new_for_link(*lid, tok.encrypt(&pl), ctx).to_bytes();
+                            let sealed = min_crypto::seal_link(
+                                dk,
+                                lid,
+                                min_crypto::LINK_DIR_RESPONDER,
+                                0,
+                                &pl,
+                            );
+                            let wire = DataPacket::new_for_link(*lid, sealed, ctx).to_bytes();
                             sender.send_to_peer(from, wire).await.expect("send pkt");
                         }
                         if let Some((_h, data)) = r.completed {
@@ -136,8 +145,8 @@ async fn resource_2node_loopback_100kb_byte_equal() {
     };
 
     let lid = built.pending.expected_link_id;
-    // SEC-11: dk_a — complete_initiated_link → [u8; 64], type-enforced AES-256.
-    let tok_a = min_crypto::Token::from_derived_key_256(&dk_a);
+    let seal_a =
+        |pl: &[u8]| min_crypto::seal_link(&dk_a, &lid, min_crypto::LINK_DIR_INITIATOR, 0, pl);
     let mut a_state = ResourceLinkState::new(dk_a);
     let (_h, (ctx0, adv0)) = a_state
         .start_send(
@@ -146,19 +155,24 @@ async fn resource_2node_loopback_100kb_byte_equal() {
             &[0xC1, 0xC2, 0xC3, 0xC4],
         )
         .expect("start_send");
-    let adv_pkt = DataPacket::new_for_link(lid, tok_a.encrypt(&adv0), ctx0);
+    let adv_pkt = DataPacket::new_for_link(lid, seal_a(&adv0), ctx0);
     client.send_data(&adv_pkt).await.expect("send ADV");
 
     let drive = async {
         loop {
             match client.recv_packet(Duration::from_secs(25)).await {
                 Ok(Some(IncomingPacket::Data(dp))) => {
-                    let Ok(plain) = tok_a.decrypt(&dp.encrypted_token) else {
+                    let Ok((_, plain)) = min_crypto::open_link(
+                        &dk_a,
+                        &lid,
+                        min_crypto::LINK_DIR_RESPONDER,
+                        &dp.encrypted_token,
+                    ) else {
                         continue;
                     };
                     let r = a_state.route(dp.context, &plain, 0.0);
                     for (ctx, pl) in r.sends {
-                        let pkt = DataPacket::new_for_link(lid, tok_a.encrypt(&pl), ctx);
+                        let pkt = DataPacket::new_for_link(lid, seal_a(&pl), ctx);
                         if client.send_data(&pkt).await.is_err() {
                             return;
                         }

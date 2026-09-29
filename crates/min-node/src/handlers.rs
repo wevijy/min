@@ -3383,8 +3383,8 @@ mod link_context_tests {
         let mut registry = link_state::LinkRegistry::new();
         let _ = registry.insert(fresh_session(link_id, key));
 
-        // Сборка валидного пакета, потом порчим plaintext-подпись через
-        // прямой codec — encrypt'им «битый» proof тем же session-key'ом.
+        // Build the proof by hand, spoil the signature, and seal it under the
+        // real link AEAD so the packet reaches the signature check.
         let pubkey64 = initiator.public_bytes();
         let mut signed = [0u8; 16 + 64];
         signed[..16].copy_from_slice(&link_id);
@@ -3396,15 +3396,12 @@ mod link_context_tests {
             pubkey64,
             signature,
         };
-        let plain = proof.pack();
-        let token = min_crypto::Token::from_derived_key_256(&key);
-        let cipher_inner = token.encrypt(&plain);
-        let cipher =
-            min_crypto::WireToken::wrap(&cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, &key);
-        let pkt = min_packet::DataPacket::new_for_link(
+        let pkt = encrypt_link_packet(
             link_id,
-            cipher,
+            &key,
+            &proof.pack(),
             min_packet::identify::LINKIDENTIFY_CONTEXT,
+            link_state::LinkRole::Responder,
         );
 
         let mut nonce = NonceTracker::new();
@@ -3436,14 +3433,12 @@ mod link_context_tests {
 
         // 100 байт мусора (PROOF_DATA_LEN=128, длина не сойдётся).
         let garbage = vec![0xCDu8; 100];
-        let token = min_crypto::Token::from_derived_key_256(&key);
-        let cipher_inner = token.encrypt(&garbage);
-        let cipher =
-            min_crypto::WireToken::wrap(&cipher_inner, min_crypto::WRAPPER_VERSION_V1, 0, &key);
-        let pkt = min_packet::DataPacket::new_for_link(
+        let pkt = encrypt_link_packet(
             link_id,
-            cipher,
+            &key,
+            &garbage,
             min_packet::identify::LINKIDENTIFY_CONTEXT,
+            link_state::LinkRole::Responder,
         );
 
         let mut nonce = NonceTracker::new();

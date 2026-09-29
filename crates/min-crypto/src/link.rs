@@ -8,8 +8,8 @@
 //! `salt = link_id` (16 байт) и пустым `info`. Длина derived key —
 //! 64 байта для `MODE_AES256_CBC` (32 байта HMAC + 32 байта AES-256).
 //!
-//! Полученный `derived_key` совместим с `min_crypto::Token::new` —
-//! см. `RNS/Link.py::encrypt` (`Token(self.derived_key).encrypt`).
+//! В RNS этим ключом шифрует `Token` (`RNS/Link.py::encrypt`); здесь из него
+//! выводится ключ Link AEAD ([`seal_link`]).
 
 use crate::aead::{self, AeadError};
 use crate::hkdf_kdf::derive_array;

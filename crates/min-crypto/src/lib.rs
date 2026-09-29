@@ -40,5 +40,4 @@ pub use link::{
     derive_session_key, link_nonce_of, open_link, seal_link, LINK_DIR_INITIATOR,
     LINK_DIR_RESPONDER, SESSION_KEY_LEN_AES256,
 };
-pub use token::{Token, TokenError};
-pub use wrapper::{WireToken, WrapperError, WRAPPER_HEADER_LEN, WRAPPER_VERSION_V1};
+pub use token::TokenError;
