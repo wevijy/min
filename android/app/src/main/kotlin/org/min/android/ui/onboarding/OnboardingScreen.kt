@@ -29,15 +29,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
+import org.min.android.SensitiveClipboard
 import org.min.android.ui.components.MinLogo
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.components.Toggle
@@ -70,7 +69,6 @@ fun OnboardingScreen(
             if (ui.mnemonic != null) step = 1 else onComplete()
         }
     }
-    val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
 
     Column(
@@ -139,24 +137,9 @@ fun OnboardingScreen(
                 else -> {
                     TextButton(
                         onClick = {
-                            // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: обычный
-                            // LocalClipboardManager.setText не помечает клип
-                            // как sensitive (Android 13+ прячет превью и не
-                            // показывает уведомление "скопировано") — платформенный
-                            // ClipboardManager напрямую, с фолбэком на Compose
-                            // ниже API 33 (EXTRA_IS_SENSITIVE появился в 33).
-                            val mnemonic = ui.mnemonic.orEmpty()
-                            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                                    as android.content.ClipboardManager
-                                val clip = android.content.ClipData.newPlainText("", mnemonic)
-                                clip.description.extras = android.os.PersistableBundle().apply {
-                                    putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
-                                }
-                                cm.setPrimaryClip(clip)
-                            } else {
-                                clipboard.setText(AnnotatedString(mnemonic))
-                            }
+                            // TASK-193: marked sensitive on every API level and
+                            // cleared after a timeout.
+                            SensitiveClipboard.copy(ctx, ui.mnemonic.orEmpty())
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {

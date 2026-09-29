@@ -32,10 +32,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -50,6 +48,7 @@ import org.min.android.AppLockCrypto
 import org.min.android.AppLockVault
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.SensitiveClipboard
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -79,7 +78,6 @@ import timber.log.Timber
 @Composable
 fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
     val mnem by vm.mnemonic.collectAsState()
-    val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
     val vault = remember { AppLockVault.real(MinApp.from(ctx).prefs) }
     var showGate by rememberSaveable { mutableStateOf(false) }
@@ -89,7 +87,7 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
     if (shown is MnemonicUi.Shown) {
         MnemonicDialog(
             phrase = shown.phrase,
-            onCopy = { clipboard.setText(AnnotatedString(it)) },
+            onCopy = { SensitiveClipboard.copy(ctx, it) },
             onDismiss = { vm.hideMnemonic() },
         )
     }
