@@ -970,9 +970,9 @@ pub(super) async fn handle_command<T: Transport>(
             // реассемблит → respond_pq_link → шлёт LP-фрагменты обратно;
             // на их reassembly initiator finish'ит сессию (см. recv-arm).
             let hs_id: [u8; 16] = {
-                use rand::RngCore;
+                use rand::Rng;
                 let mut h = [0u8; 16];
-                rand::thread_rng().fill_bytes(&mut h);
+                rand::rng().fill_bytes(&mut h);
                 h
             };
             let init = state.pq_link_state.initiate(

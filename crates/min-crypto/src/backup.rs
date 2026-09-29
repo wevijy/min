@@ -53,8 +53,9 @@
 //! Параметры Argon2id ОБЯЗАНЫ совпадать с [`crate::recovery`] (OWASP
 //! Password Storage Cheat Sheet, mobile-минимум): `m=19456 KiB, t=2, p=1`.
 
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
+use rand::Rng;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -129,11 +130,11 @@ pub fn wrap(
 ) -> Result<Vec<u8>, BackupError> {
     let cek = Zeroizing::new({
         let mut k = [0u8; DEK_LEN];
-        OsRng.fill_bytes(&mut k);
+        UnwrapErr(SysRng).fill_bytes(&mut k);
         k
     });
     let mut salt = [0u8; SALT_LEN];
-    OsRng.fill_bytes(&mut salt);
+    UnwrapErr(SysRng).fill_bytes(&mut salt);
 
     let sealed_content = at_rest::seal(content, &cek, BACKUP_CONTENT_DOMAIN, BACKUP_CONTENT_PLACE);
 
@@ -297,7 +298,7 @@ mod tests {
         // both inner v1 envelopes must keep opening on import.
         let cek = [0x42u8; DEK_LEN];
         let mut salt = [0u8; SALT_LEN];
-        OsRng.fill_bytes(&mut salt);
+        UnwrapErr(SysRng).fill_bytes(&mut salt);
         let kek = wrap_kek(PASS, &entropy(), &salt).unwrap();
         let arm = at_rest::seal_legacy_v1(&cek, &kek, BACKUP_WRAP_DOMAIN);
         let content = at_rest::seal_legacy_v1(CONTENT, &cek, BACKUP_CONTENT_DOMAIN);

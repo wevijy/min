@@ -22,8 +22,6 @@
 //! KeyPackage-extension) — design choice; A-S2 scaffold реализует чистую
 //! crypto-сторону без wire-кодеков. Привязка к LXMF/Link-arm = A-S3/A-S4.
 
-use core::convert::Infallible;
-
 use hkdf::Hkdf;
 use ml_kem::array::Array;
 use ml_kem::kem::Key;
@@ -31,35 +29,13 @@ use ml_kem::ml_kem_1024 as mlk;
 use ml_kem::{
     Ciphertext, Decapsulate, Encapsulate, FromSeed, Kem, KeyExport, MlKem1024, Seed, TryKeyInit,
 };
-use rand_core::{TryCryptoRng, TryRng};
+use rand::rngs::SysRng;
+use rand_core::{TryRng, UnwrapErr};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::RatchetError;
-
-/// `rand_core@0.10`-совместимый OS RNG поверх `getrandom 0.3`. ml-kem 0.3
-/// требует `CryptoRng` нового trait-семейства, а workspace всё ещё на
-/// `rand@0.8` / `rand_core@0.6` — поэтому здесь мини-обёртка вместо
-/// массового апгрейда всего дерева.
-#[derive(Debug, Default, Clone, Copy)]
-struct OsRandom;
-
-impl TryRng for OsRandom {
-    type Error = Infallible;
-    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-        Ok(getrandom::u32().expect("getrandom u32"))
-    }
-    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-        Ok(getrandom::u64().expect("getrandom u64"))
-    }
-    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-        getrandom::fill(dst).expect("getrandom fill");
-        Ok(())
-    }
-}
-
-impl TryCryptoRng for OsRandom {}
 
 /// Длина итогового hybrid-секрета (в байтах). 32B = достаточно для ChaCha20-
 /// Poly1305 / AES-256, соответствует MLS PSK-секрету.
@@ -186,7 +162,7 @@ impl ResponderResponse {
 /// Шаг 1 (инициатор): генерирует эфемерные X25519/ML-KEM пары и публичные
 /// материалы для отправки responder'у.
 pub fn initiator_start() -> (InitiatorEphemeral, InitiatorBundle) {
-    let mut rng = OsRandom;
+    let mut rng = UnwrapErr(SysRng);
     let (dk, ek) = MlKem1024::generate_keypair_from_rng(&mut rng);
     let mut x_seed = [0u8; 32];
     rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
@@ -222,7 +198,7 @@ pub fn responder_complete(
         .map_err(|_| RatchetError::Library("ml-kem ek длина не 1568".into()))?;
     let ek = <MlkemEk as TryKeyInit>::new(&ek_arr)
         .map_err(|e| RatchetError::Library(format!("ml-kem ek decode: {e:?}")))?;
-    let mut rng = OsRandom;
+    let mut rng = UnwrapErr(SysRng);
     let (mlkem_ct, mlkem_ss) = ek.encapsulate_with_rng(&mut rng);
 
     let mut x_seed = [0u8; 32];
@@ -354,7 +330,7 @@ pub fn offline_seal_derive(
         .map_err(|_| RatchetError::Library("offline-seal: ek длина не 1568".into()))?;
     let ek = <MlkemEk as TryKeyInit>::new(&ek_arr)
         .map_err(|e| RatchetError::Library(format!("offline-seal: ek decode: {e:?}")))?;
-    let mut rng = OsRandom;
+    let mut rng = UnwrapErr(SysRng);
     let (mlkem_ct, mlkem_ss) = ek.encapsulate_with_rng(&mut rng);
 
     let mut x_seed = [0u8; 32];
@@ -675,7 +651,7 @@ mod tests {
         X25519Secret,
         [u8; 32],
     ) {
-        let mut rng = OsRandom;
+        let mut rng = UnwrapErr(SysRng);
         let (dk, ek) = MlKem1024::generate_keypair_from_rng(&mut rng);
         let mut ek_arr = [0u8; MLKEM1024_EK_LEN];
         ek_arr.copy_from_slice(ek.to_bytes().as_slice());

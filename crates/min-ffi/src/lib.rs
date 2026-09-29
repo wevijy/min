@@ -121,9 +121,9 @@ fn name_salt(config_dir: &std::path::Path) -> Result<[u8; IDENTITY_NAME_SALT_LEN
         // ничего полезного не даст: legacy fallback миграции тут не нужен,
         // т.к. файл-маркер сам генерим мы).
     }
-    use rand::RngCore;
+    use rand::Rng;
     let mut buf = [0u8; IDENTITY_NAME_SALT_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
+    rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut buf);
     NodeApi::atomic_write_0600(&salt_path, &buf)?;
     Ok(buf)
 }
@@ -6604,13 +6604,13 @@ fn ble_mtu(mtu: u16) -> Result<u16, FfiError> {
 /// уникальность в рамках одного `NodeApi`-инстанса для корреляции
 /// `SendReceipt`. Формат: `snd-<unix_ms>-<rand>`.
 fn generate_send_id() -> String {
-    use rand::RngCore;
+    use rand::Rng;
     let unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let mut rnd = [0u8; 6];
-    rand::thread_rng().fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
     format!("snd-{unix_ms}-{}", hex::encode(rnd))
 }
 

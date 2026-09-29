@@ -44,7 +44,7 @@ use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_packet::{hdlc, mtu, DataPacket};
 use min_store::Store;
 use min_transport::{serve, try_parse_packet, Iface, IncomingPacket, MultiTransport};
-use rand::RngCore;
+use rand::Rng;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::mpsc;
@@ -131,7 +131,7 @@ async fn connect_receiver(addr: std::net::SocketAddr, throttle: Option<Throttle>
 
 fn frame(dest: [u8; ADDRESS_LEN]) -> Vec<u8> {
     let mut token = vec![0u8; mtu::ORIGINATOR_WIRE_MAX - mtu::HEADER_MINSIZE_SINGLE];
-    rand::thread_rng().fill_bytes(&mut token);
+    rand::rng().fill_bytes(&mut token);
     let wire = DataPacket::new(dest, token, min_packet::CONTEXT_NONE).to_bytes();
     assert_eq!(wire.len(), mtu::ORIGINATOR_WIRE_MAX);
     hdlc::hdlc_encode(&wire)
@@ -171,7 +171,7 @@ async fn run_arm(name: &str, target_count: usize, slow: Option<Throttle>) -> Vec
     let targets: Vec<[u8; ADDRESS_LEN]> = (0..target_count)
         .map(|_| {
             let mut dest = [0u8; ADDRESS_LEN];
-            rand::thread_rng().fill_bytes(&mut dest);
+            rand::rng().fill_bytes(&mut dest);
             dest
         })
         .collect();

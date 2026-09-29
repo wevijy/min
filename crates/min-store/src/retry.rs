@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use rand::Rng;
+use rand::RngExt;
 
 /// Базовый интервал — первый retry через ~BASE после первого fail.
 pub const BASE: Duration = Duration::from_secs(30);
@@ -43,7 +43,7 @@ pub fn next_backoff(attempt: u32) -> Option<Duration> {
     let capped = exp.min(MAX);
     // Симметричный jitter: capped ± JITTER/2.
     let span_ms = JITTER.as_millis() as u64;
-    let offset_ms = rand::thread_rng().gen_range(0..span_ms);
+    let offset_ms = rand::rng().random_range(0..span_ms);
     let final_ms = capped.as_millis() as u64 + offset_ms - span_ms / 2;
     Some(Duration::from_millis(final_ms))
 }

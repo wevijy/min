@@ -15,7 +15,7 @@ use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_packet::{DataPacket, PathRequest};
 use min_path::PathTable;
 use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
-use rand::Rng;
+use rand::RngExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -3941,9 +3941,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // = A4c-followup). Транспортный PQ-Link слой ортогонален ratchet/MLS
     // (in-tunnel PQXDH цел — advisor P1-B).
     let pq_link_state = {
-        use rand::RngCore;
+        use rand::Rng;
         let mut secret = [0u8; min_crypto::cookie::COOKIE_SECRET_LEN];
-        rand::thread_rng().fill_bytes(&mut secret);
+        rand::rng().fill_bytes(&mut secret);
         crate::pq_link::PqLinkState::new(secret)
     };
     // A-S4c2-miss-resume: dest'ы с отложенным EstablishSecureSession, ждущие
@@ -7318,7 +7318,7 @@ async fn drive_pending_path<T: Transport>(
                     let jitter_ms = if pathfinder_cfg.retry_jitter_ms == 0 {
                         0
                     } else {
-                        rand::thread_rng().gen_range(0..=pathfinder_cfg.retry_jitter_ms)
+                        rand::rng().random_range(0..=pathfinder_cfg.retry_jitter_ms)
                     };
                     let grace = Duration::from_secs(pathfinder_cfg.retry_grace_secs)
                         + Duration::from_millis(jitter_ms);
@@ -9271,14 +9271,14 @@ async fn handle_send_edit_or_delete<T: Transport>(
 /// One draw for the peer tick's random shift (`PROP-PEER-SYNC-DRIVER`, F3(в)).
 /// The node's generator, unseeded, over the whole span the interval may slide.
 fn peer_sync_roll() -> u64 {
-    use rand::Rng;
-    rand::thread_rng().gen_range(0..=2 * crate::peer_sync::PEER_SYNC_TICK_JITTER_MS)
+    use rand::RngExt;
+    rand::rng().random_range(0..=2 * crate::peer_sync::PEER_SYNC_TICK_JITTER_MS)
 }
 
 fn random4() -> [u8; 4] {
-    use rand::RngCore;
+    use rand::Rng;
     let mut r = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut r);
+    rand::rng().fill_bytes(&mut r);
     r
 }
 
@@ -9287,13 +9287,13 @@ fn random4() -> [u8; 4] {
 /// от FFI-сгенерированных `snd-` в Phase 3a — caller на Kotlin может
 /// игнорировать receipt'ы, send_id которых он не клал в map отслеживания.
 pub(crate) fn generate_replay_send_id() -> String {
-    use rand::RngCore;
+    use rand::Rng;
     let unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let mut rnd = [0u8; 6];
-    rand::thread_rng().fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
     format!("snd-replay-{unix_ms}-{}", hex::encode(rnd))
 }
 
@@ -10487,8 +10487,8 @@ async fn send_group_meta_segmented<T: Transport>(
     }
     let mut blob_id = [0u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
     {
-        use rand::RngCore;
-        rand::thread_rng().fill_bytes(&mut blob_id);
+        use rand::Rng;
+        rand::rng().fill_bytes(&mut blob_id);
     }
     let timestamp = now_ms as f64 / 1000.0;
     let mut lost = 0usize;

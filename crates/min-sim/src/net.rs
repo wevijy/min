@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use min_transport::{TransportAddr, TransportEvent};
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use tokio::sync::mpsc;
 
 use crate::clock::VirtualClock;
@@ -810,17 +810,17 @@ impl SimNet {
             return;
         }
         let loss_p = link.loss.packet_loss_p(len);
-        if inner.rng.gen_bool(loss_p.clamp(0.0, 1.0)) {
+        if inner.rng.random_bool(loss_p.clamp(0.0, 1.0)) {
             drop_with(inner, PktOutcome::Loss);
             return;
         }
 
-        let jitter_ms = if inner.rng.gen_bool(link.reorder_p.clamp(0.0, 1.0)) {
-            inner.rng.gen_range(0..=link.latency_ms.max(1))
+        let jitter_ms = if inner.rng.random_bool(link.reorder_p.clamp(0.0, 1.0)) {
+            inner.rng.random_range(0..=link.latency_ms.max(1))
         } else {
             0
         };
-        let dup = inner.rng.gen_bool(link.dup_p.clamp(0.0, 1.0));
+        let dup = inner.rng.random_bool(link.dup_p.clamp(0.0, 1.0));
         let collided = inner
             .radios
             .entry(target)
@@ -910,7 +910,7 @@ impl SimNet {
             // `SYNC-IDENTIFY-RETRY`: точечный дроп, не завязанный на `LinkModel.loss`.
             let injected_drop = inner.take_injected_drop(meta.ctx, target);
             let loss_p = link.loss.packet_loss_p(bytes.len());
-            let drop_pkt = injected_drop || inner.rng.gen_bool(loss_p.clamp(0.0, 1.0));
+            let drop_pkt = injected_drop || inner.rng.random_bool(loss_p.clamp(0.0, 1.0));
             if drop_pkt {
                 inner.report.lost += 1;
                 inner.emit_trace(TraceEvent::Pkt {
@@ -926,12 +926,12 @@ impl SimNet {
                 (true, 0, 0)
             } else {
                 let base_delay = link.base_delay_ms(bytes.len());
-                let jitter = if inner.rng.gen_bool(link.reorder_p.clamp(0.0, 1.0)) {
-                    inner.rng.gen_range(0..=base_delay.max(1))
+                let jitter = if inner.rng.random_bool(link.reorder_p.clamp(0.0, 1.0)) {
+                    inner.rng.random_range(0..=base_delay.max(1))
                 } else {
                     0
                 };
-                let dup = inner.rng.gen_bool(link.dup_p.clamp(0.0, 1.0));
+                let dup = inner.rng.random_bool(link.dup_p.clamp(0.0, 1.0));
                 (
                     false,
                     base_delay.saturating_add(jitter),
@@ -1502,7 +1502,7 @@ mod medium_tests {
             for _ in 0..backoff_draws {
                 let _ = model.backoff_us(0, &mut inner.backoff_rng);
             }
-            let loss: Vec<bool> = (0..24).map(|_| inner.rng.gen_bool(0.5)).collect();
+            let loss: Vec<bool> = (0..24).map(|_| inner.rng.random_bool(0.5)).collect();
             let backoff: Vec<u64> = (0..8)
                 .map(|_| model.backoff_us(0, &mut inner.backoff_rng))
                 .collect();

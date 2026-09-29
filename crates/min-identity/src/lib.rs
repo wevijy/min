@@ -22,7 +22,8 @@ pub mod storage;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
-use rand::{rngs::OsRng, RngCore};
+use rand::rand_core::UnwrapErr;
+use rand::{rngs::SysRng, Rng};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -207,7 +208,7 @@ impl PrivateIdentity {
     pub fn generate() -> Self {
         // Same as dalek's `SigningKey::generate`: the secret key is 32 random bytes.
         let mut sign_seed = Zeroizing::new([0u8; 32]);
-        OsRng.fill_bytes(&mut *sign_seed);
+        UnwrapErr(SysRng).fill_bytes(&mut *sign_seed);
         let sign_key = SigningKey::from_bytes(&sign_seed);
         let enc_secret = StaticSecret::random();
         Self {

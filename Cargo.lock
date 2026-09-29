@@ -560,7 +560,7 @@ checksum = "ee3344d349528f449816cfa85e558c439bdca5a6d8a738cfb21e69f0b2b1952f"
 dependencies = [
  "hax-lib",
  "pastey",
- "rand 0.10.3",
+ "rand",
 ]
 
 [[package]]
@@ -1024,25 +1024,13 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
-dependencies = [
- "cfg-if",
- "libc",
- "r-efi 5.3.0",
- "wasip2",
-]
-
-[[package]]
-name = "getrandom"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
  "libc",
- "r-efi 6.0.0",
+ "r-efi",
  "rand_core 0.10.1",
 ]
 
@@ -1228,7 +1216,7 @@ version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2c461da2e0c9c93d875b597f0c78214fb0d2d5c57834b2ef2a2fa057fa20e24"
 dependencies = [
- "rand 0.10.3",
+ "rand",
  "zeroize",
 ]
 
@@ -1244,7 +1232,7 @@ dependencies = [
  "libcrux-hkdf",
  "libcrux-kem",
  "libcrux-traits",
- "rand 0.10.3",
+ "rand",
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
  "zeroize",
@@ -1264,7 +1252,7 @@ dependencies = [
  "ml-kem",
  "p256",
  "p384",
- "rand 0.10.3",
+ "rand",
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
  "sha2 0.11.0",
@@ -1501,7 +1489,7 @@ checksum = "4a227590b89ff55ce7cd97b5a7468c82d231db8f3b890bb4d4fb6d271e7524d7"
 dependencies = [
  "libcrux-curve25519",
  "libcrux-p256",
- "rand 0.10.3",
+ "rand",
  "tls_codec",
 ]
 
@@ -1559,7 +1547,7 @@ dependencies = [
  "libcrux-p256",
  "libcrux-sha3",
  "libcrux-traits",
- "rand 0.10.3",
+ "rand",
 ]
 
 [[package]]
@@ -1584,7 +1572,7 @@ dependencies = [
  "libcrux-secrets",
  "libcrux-sha3",
  "libcrux-traits",
- "rand 0.10.3",
+ "rand",
  "tls_codec",
 ]
 
@@ -1660,7 +1648,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3fa7a21e8c2e8baa8b40f0b176740f2ca4baadd79d1b00e48d6b1e363c42085a"
 dependencies = [
  "libcrux-secrets",
- "rand 0.10.3",
+ "rand",
 ]
 
 [[package]]
@@ -1749,7 +1737,7 @@ dependencies = [
  "min-store",
  "min-transport",
  "qrcode",
- "rand 0.8.8",
+ "rand",
  "serde",
  "tokio",
  "toml",
@@ -1769,7 +1757,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hmac 0.13.0",
  "min-identity",
- "rand 0.8.8",
+ "rand",
  "serde_json",
  "sha2 0.11.0",
  "subtle",
@@ -1791,7 +1779,7 @@ dependencies = [
  "min-store",
  "min-transport",
  "paranoid-android",
- "rand 0.8.8",
+ "rand",
  "sha2 0.11.0",
  "thiserror",
  "tokio",
@@ -1812,8 +1800,8 @@ dependencies = [
  "hex",
  "hkdf 0.13.0",
  "ml-dsa",
- "rand 0.8.8",
- "rand_core 0.6.4",
+ "rand",
+ "rand_core 0.10.1",
  "sha2 0.11.0",
  "thiserror",
  "x25519-dalek 3.0.0",
@@ -1848,7 +1836,7 @@ dependencies = [
  "min-resource",
  "min-store",
  "min-transport",
- "rand 0.8.8",
+ "rand",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -1887,7 +1875,7 @@ dependencies = [
 name = "min-ratchet"
 version = "0.0.16"
 dependencies = [
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "hkdf 0.13.0",
  "min-crypto",
  "min-identity",
@@ -1896,7 +1884,7 @@ dependencies = [
  "openmls_basic_credential",
  "openmls_rust_crypto",
  "openmls_traits",
- "rand 0.8.8",
+ "rand",
  "rand_core 0.10.1",
  "sha2 0.11.0",
  "thiserror",
@@ -1930,7 +1918,7 @@ dependencies = [
  "min-ratchet",
  "min-store",
  "min-transport",
- "rand 0.8.8",
+ "rand",
  "serde",
  "serde_json",
  "thiserror",
@@ -1949,7 +1937,7 @@ dependencies = [
  "libsqlite3-sys",
  "min-crypto",
  "min-identity",
- "rand 0.8.8",
+ "rand",
  "rusqlite",
  "sha2 0.11.0",
  "thiserror",
@@ -2487,26 +2475,9 @@ dependencies = [
 
 [[package]]
 name = "r-efi"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
-
-[[package]]
-name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
-
-[[package]]
-name = "rand"
-version = "0.8.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
-dependencies = [
- "libc",
- "rand_chacha 0.3.1",
- "rand_core 0.6.4",
-]
 
 [[package]]
 name = "rand"
@@ -3468,15 +3439,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
-name = "wasip2"
-version = "1.0.4+wasi-0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
-dependencies = [
- "wit-bindgen",
-]
-
-[[package]]
 name = "wasm-bindgen"
 version = "0.2.129"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3559,12 +3521,6 @@ checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 dependencies = [
  "memchr",
 ]
-
-[[package]]
-name = "wit-bindgen"
-version = "0.57.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "x-wing"

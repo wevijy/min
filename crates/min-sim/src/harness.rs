@@ -19,7 +19,7 @@ use min_node::config::Config;
 use min_node::{node_loop, Clock, EventSink, NodeCommand, NodeContext, NodeEvent, SendStatus};
 use min_store::Store;
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -733,10 +733,10 @@ impl SimRun {
         let nodes = self.nodes.len() as u32;
         match pairs {
             PairSelection::RandomPairs => {
-                let sender = rng.gen_range(0..nodes);
-                let mut recipient = rng.gen_range(0..nodes);
+                let sender = rng.random_range(0..nodes);
+                let mut recipient = rng.random_range(0..nodes);
                 while recipient == sender {
-                    recipient = rng.gen_range(0..nodes);
+                    recipient = rng.random_range(0..nodes);
                 }
                 (NodeId(sender), NodeId(recipient))
             }

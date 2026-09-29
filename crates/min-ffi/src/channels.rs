@@ -16,7 +16,7 @@ use min_node::channel_card::{self, CardDraft, ChannelKind, CONTENT_KEY_LEN};
 use min_node::events::NodeCommand as CoreCommand;
 use min_node::{channel_post, channel_state};
 use min_store::channel_hosted::HostedRow;
-use rand::RngCore;
+use rand::Rng;
 
 use crate::{current_time_ms, parse_dest_hash, FfiError, NodeApi};
 
@@ -99,7 +99,7 @@ impl NodeApi {
                 (ChannelKind::Private, None)
             } else {
                 let mut content_key = [0u8; CONTENT_KEY_LEN];
-                rand::rngs::OsRng.fill_bytes(&mut content_key);
+                rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut content_key);
                 (ChannelKind::Public, Some(content_key))
             };
             let card = channel_card::sign_card(

@@ -32,11 +32,9 @@ x25519-dalek = { workspace = true }
 hkdf = { workspace = true }
 sha2 = { workspace = true }
 rand = { workspace = true }
-# ml-kem 0.3 требует rand_core 0.10 — НЕ совместим с workspace rand_core 0.6
-# (новый CryptoRng trait). OsRng в 0.10 не impl'ится в самом crate — делаем
-# 15-строчный wrapper поверх getrandom 0.3.
-rand_core = "0.10"
-getrandom = "0.3"
+# ml-kem 0.3 takes a rand_core 0.10 CryptoRng; getrandom fills seeds directly.
+rand_core = { workspace = true }
+getrandom = "0.4"
 zeroize = { workspace = true }
 
 [dev-dependencies]

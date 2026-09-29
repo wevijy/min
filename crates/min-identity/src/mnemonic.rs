@@ -25,8 +25,9 @@
 
 use bip39::Mnemonic;
 use hkdf::Hkdf;
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
+use rand::Rng;
 use sha2::Sha256;
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
@@ -57,14 +58,14 @@ pub enum MnemonicError {
 /// Сгенерировать новую 128-бит entropy из OS CSPRNG (12-слов default).
 pub fn generate_entropy() -> [u8; ENTROPY_LEN] {
     let mut e = [0u8; ENTROPY_LEN];
-    OsRng.fill_bytes(&mut e);
+    UnwrapErr(SysRng).fill_bytes(&mut e);
     e
 }
 
 /// SEC-17: сгенерировать 256-бит entropy (24-слов high-security).
 pub fn generate_entropy_hs() -> [u8; ENTROPY_LEN_HS] {
     let mut e = [0u8; ENTROPY_LEN_HS];
-    OsRng.fill_bytes(&mut e);
+    UnwrapErr(SysRng).fill_bytes(&mut e);
     e
 }
 
