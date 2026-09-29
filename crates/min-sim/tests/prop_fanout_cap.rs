@@ -34,6 +34,10 @@ const SCENARIO: &str = include_str!("../scenarios/prop_fanout_concurrency.toml")
 const SEND_AT_MS: u64 = 5_000;
 const PAYLOAD_BYTES: usize = 128;
 
+// The diagnostic fields below are read only through `Debug`, in assertion
+// messages, which dead-code analysis does not count as a read.
+#[derive(Debug)]
+#[allow(dead_code)]
 struct Measured {
     /// Пик одновременных `LinkRequest`'ов доставки на ноде C(1) — фаза 1,
     /// ровно та величина, о которой говорит строка бэклога.
@@ -51,6 +55,15 @@ struct Measured {
     announce_rx: u64,
     /// Сколько Resource'ов нода C(1) начала — цена слива.
     resource_tx_started: u64,
+    /// `PROP-FANOUT-CAP-FLAKE`: сколько конвертов C(1) сохранила. Падение
+    /// `links_max` не воспроизвелось за ~315 прогонов, поэтому эти поля едут в
+    /// текст утверждения — следующий красный прогон сам скажет, дошли ли все
+    /// конверты до C и сколько апгрейдов стоила заливка с A(0).
+    stored: u64,
+    /// PQ-апгрейды Link'ов, начатые узлом A(0) (заливка на C с повторами).
+    a_upgrades_started: u64,
+    /// Из них завершившиеся успешно.
+    a_upgrades_ok: u64,
 }
 
 /// Прогнать сцену ровно с `n` одномоментными отправками A->B.
@@ -114,6 +127,9 @@ fn run_full(
         delivered: m[2].rx,
         announce_rx: m[1].announce_rx,
         resource_tx_started: m[1].resource_tx_started,
+        stored: m[1].prop_ingest_stored,
+        a_upgrades_started: m[0].link_pq_upgrade_started,
+        a_upgrades_ok: m[0].link_pq_upgrade_ok,
     }
 }
 
@@ -172,10 +188,13 @@ fn uncapped_arm_fans_out_one_link_per_envelope() {
     assert_eq!(
         r.links_max, N as u64,
         "снятый потолок обязан дать Link на КАЖДЫЙ конверт разом; \
-         меньше — значит сцена перестала выражать веер, и гейт ниже пуст"
+         меньше — значит сцена перестала выражать веер, и гейт ниже пуст\n{r:?}"
     );
-    assert_eq!(r.deferred, 0, "потолка нет — придерживать нечем");
-    assert_eq!(r.delivered, N as u64, "без потолка сцена доставляет всё");
+    assert_eq!(r.deferred, 0, "потолка нет — придерживать нечем\n{r:?}");
+    assert_eq!(
+        r.delivered, N as u64,
+        "без потолка сцена доставляет всё\n{r:?}"
+    );
 }
 
 /// Приёмка потолка — ПАРА чисел, и вторая половина здесь главная.
