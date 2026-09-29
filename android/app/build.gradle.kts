@@ -256,7 +256,7 @@ dependencies {
     // registerForActivityResult lint/runtime). Явно поднимаем до
     // версии, выровненной с activity-compose 1.13.x / lifecycle 2.11.x.
     implementation("androidx.fragment:fragment:1.9.1")
-    implementation("com.google.zxing:core:3.5.3") // QR encode (no camera)
+    implementation("com.google.zxing:core:3.5.4") // QR encode (no camera)
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // QR scan (UX-C)
     implementation("com.jakewharton.timber:timber:5.0.1") // structured logging
 
