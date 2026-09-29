@@ -16,7 +16,7 @@
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
-use crate::{Result, Store};
+use crate::{cells, Result, Store};
 
 /// Распарсенная строка `group_inbox` (с расшифрованным plaintext).
 #[derive(Debug, Clone)]
@@ -65,7 +65,7 @@ impl Store {
         // SEC-1 Tier-2: plaintext sealed под device-DEK (mirror inbox.content).
         // SEC-9: locked-Store ⇒ Err(Locked) (caller warn+drop, эпохой ниже
         // mls-state есть persistence-замок).
-        let sealed = self.seal_col(plaintext)?;
+        let sealed = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, plaintext)?;
         self.conn.execute(
             "INSERT INTO group_inbox (group_id, sender, mine, plaintext, ts_ms) \
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -138,9 +138,10 @@ impl Store {
     fn group_inbox_open(&self, raws: Vec<RawGroupInbox>) -> Result<Vec<GroupInboxEntry>> {
         let mut out: Vec<GroupInboxEntry> = Vec::with_capacity(raws.len());
         for raw in raws {
-            let (plaintext, was_legacy) = self.open_col(&raw.plaintext)?;
+            let (plaintext, was_legacy) =
+                self.open_col(cells::GROUP_INBOX_PLAINTEXT, &raw.plaintext)?;
             if was_legacy {
-                let sq = self.seal_col(&plaintext)?;
+                let sq = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, &plaintext)?;
                 self.conn.execute(
                     "UPDATE group_inbox SET plaintext = ?1 WHERE id = ?2",
                     params![sq, raw.id],
@@ -173,7 +174,7 @@ impl Store {
         ts_ms: i64,
         send_id: &str,
     ) -> Result<i64> {
-        let sealed = self.seal_col(plaintext)?;
+        let sealed = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, plaintext)?;
         self.conn.execute(
             "INSERT INTO group_inbox (group_id, sender, mine, plaintext, ts_ms, pending_send_id) \
              VALUES (?1, ?2, 1, ?3, ?4, ?5)",

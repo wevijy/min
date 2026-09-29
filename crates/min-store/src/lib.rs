@@ -19,10 +19,12 @@
 use min_identity::ADDRESS_LEN;
 use std::path::Path;
 
+use cells::Cell;
 use rusqlite::Connection;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+pub(crate) mod cells;
 pub mod channel_archive;
 pub mod channel_discovered;
 pub mod channel_hosted;
@@ -145,29 +147,28 @@ pub enum ReactionSide {
     Theirs,
 }
 
-/// SEC-1 Tier-2 HKDF domain-separation для messages.db BLOB-колонок.
-/// Отличается от identity-домена (`min-ffi` `min-identity-at-rest-v1`) →
-/// тот же device-DEK криптографически изолированно ключует оба контекста
-/// (unit-proven `min_crypto::at_rest` `domain_separation_same_dek_isolated`).
-const STORE_BLOB_DOMAIN: &[u8] = b"min-store-blob-v1";
-
-/// Запечатать колонку под `dek` (free fn — `outbox_claim_due` зовёт её с
-/// извлечённым `dek` внутри активного `tx`, где `&self`-метод недоступен:
-/// `tx` держит `&mut self.conn`). `None` → passthrough (legacy).
-pub(crate) fn seal_with(dek: Option<&[u8; 32]>, plain: &[u8]) -> Vec<u8> {
+/// Seal `plain` into `cell` under `dek` (a free fn: `outbox_claim_due` calls
+/// it inside an open transaction, where `&self` methods are unavailable
+/// because the transaction borrows `self.conn`). `None` → passthrough.
+pub(crate) fn seal_with(dek: Option<&[u8; 32]>, cell: Cell, plain: &[u8]) -> Vec<u8> {
     match dek {
-        Some(d) => min_crypto::at_rest::seal(plain, d, STORE_BLOB_DOMAIN),
+        Some(d) => min_crypto::at_rest::seal(plain, d, cell.domain, cell.place()),
         None => plain.to_vec(),
     }
 }
 
-/// Распечатать колонку → `(plaintext, was_legacy)`. Битый sealed-blob →
-/// `StoreError::Decrypt` (loud). См. [`seal_with`] про free-fn.
-pub(crate) fn open_with(dek: Option<&[u8; 32]>, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
+/// Open a value of `cell` → `(plaintext, was_legacy)`. A sealed blob that
+/// fails to open → `StoreError::Decrypt` (loud). Unsealed bytes under a DEK
+/// are legacy plaintext the caller migrates. See [`seal_with`].
+pub(crate) fn open_with(
+    dek: Option<&[u8; 32]>,
+    cell: Cell,
+    stored: &[u8],
+) -> Result<(Vec<u8>, bool)> {
     match dek {
         Some(d) => {
             if min_crypto::at_rest::is_sealed(stored) {
-                let pt = min_crypto::at_rest::unseal(stored, d, STORE_BLOB_DOMAIN)
+                let pt = min_crypto::at_rest::unseal(stored, d, cell.domain, cell.place())
                     .map_err(|_| StoreError::Decrypt)?;
                 Ok((pt, false))
             } else {
@@ -175,37 +176,6 @@ pub(crate) fn open_with(dek: Option<&[u8; 32]>, stored: &[u8]) -> Result<(Vec<u8
             }
         }
         None => Ok((stored.to_vec(), false)), // legacy mode, no DEK
-    }
-}
-
-/// Запечатать blob под `dek` с явным HKDF-доменом. Общий примитив для
-/// per-модульных sealed-blob'ов (`mls_state`/`mls_groups`), различающихся
-/// только доменом изоляции. `None` → passthrough (legacy). См. [`seal_with`]
-/// (фиксированный `STORE_BLOB_DOMAIN`) про free-fn мотивацию.
-pub(crate) fn seal_with_domain(dek: Option<&[u8; 32]>, plain: &[u8], domain: &[u8]) -> Vec<u8> {
-    match dek {
-        Some(d) => min_crypto::at_rest::seal(plain, d, domain),
-        None => plain.to_vec(),
-    }
-}
-
-/// Распечатать sealed-blob с явным HKDF-доменом. Битый sealed-blob →
-/// `StoreError::Decrypt` (loud). Non-sealed при заданном DEK → legacy
-/// passthrough (in-memory тесты, DEK=None при save). Парен к [`seal_with_domain`].
-pub(crate) fn unseal_with_domain(
-    dek: Option<&[u8; 32]>,
-    stored: &[u8],
-    domain: &[u8],
-) -> Result<Vec<u8>> {
-    match dek {
-        Some(d) => {
-            if min_crypto::at_rest::is_sealed(stored) {
-                min_crypto::at_rest::unseal(stored, d, domain).map_err(|_| StoreError::Decrypt)
-            } else {
-                Ok(stored.to_vec())
-            }
-        }
-        None => Ok(stored.to_vec()),
     }
 }
 
@@ -230,7 +200,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 38;
+pub const LATEST_SCHEMA_VERSION: i64 = 39;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -478,6 +448,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (36, include_str!("migrations/0036_channel_hosted.sql")),
     (37, include_str!("migrations/0037_channel_readers.sql")),
     (38, include_str!("migrations/0038_roster_channels_drop.sql")),
+    (39, include_str!("migrations/0039_at_rest_v2_reseal.sql")),
 ];
 
 /// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым
@@ -516,12 +487,13 @@ fn harden_db_file_mode(_path: &Path) -> Result<()> {
 /// mirroring [`open_with`].
 pub(crate) fn open_text_with(
     dek: Option<&[u8; 32]>,
+    cell: Cell,
     stored: Option<Vec<u8>>,
 ) -> Result<Option<String>> {
     let Some(stored) = stored else {
         return Ok(None);
     };
-    let plain = open_with(dek, &stored)?.0;
+    let plain = open_with(dek, cell, &stored)?.0;
     String::from_utf8(plain)
         .map(Some)
         .map_err(|_| StoreError::Decrypt)
@@ -529,13 +501,13 @@ pub(crate) fn open_text_with(
 
 /// META-1: `TEXT` columns sealed by [`Store::seal_text`]. Table and column
 /// names are interpolated into SQL, so they live only in this whitelist.
-const TEXT_SEALED_COLS: [(&str, &str); 6] = [
-    ("inbox", "reaction_mine_emoji"),
-    ("inbox", "reaction_theirs_emoji"),
-    ("inbox", "image_type"),
-    ("outbox", "reaction_mine_emoji"),
-    ("outbox", "reaction_theirs_emoji"),
-    ("outbox", "image_type"),
+const TEXT_SEALED_COLS: [Cell; 6] = [
+    cells::INBOX_REACTION_MINE,
+    cells::INBOX_REACTION_THEIRS,
+    cells::INBOX_IMAGE_TYPE,
+    cells::OUTBOX_REACTION_MINE,
+    cells::OUTBOX_REACTION_THEIRS,
+    cells::OUTBOX_IMAGE_TYPE,
 ];
 
 impl Store {
@@ -560,6 +532,7 @@ impl Store {
         };
         store.migrate()?;
         if store.dek.is_some() {
+            store.reseal_v1_cells()?;
             store.reseal_plain_text_cols()?;
         }
         Ok(store)
@@ -605,11 +578,11 @@ impl Store {
     /// Запечатать чувствительную колонку под device-DEK (если задан).
     /// `dek=None && !locked` → passthrough (legacy plaintext, backward-compat).
     /// `locked=true` → `Err(Locked)` (SEC-9 anti-downgrade).
-    pub(crate) fn seal_col(&self, plain: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) fn seal_col(&self, cell: Cell, plain: &[u8]) -> Result<Vec<u8>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        Ok(seal_with(self.dek.as_deref(), plain))
+        Ok(seal_with(self.dek.as_deref(), cell, plain))
     }
 
     /// Распечатать колонку. Возвращает `(plaintext, was_legacy)`:
@@ -619,28 +592,88 @@ impl Store {
     /// `locked=true` → `Err(Locked)` (SEC-9: иначе passthrough вернул бы
     /// ciphertext-as-plaintext, а на unlock сработал бы ложный was_legacy=true
     /// и re-seal по уже-sealed данным — двойная порча, advisor).
-    pub(crate) fn open_col(&self, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
+    pub(crate) fn open_col(&self, cell: Cell, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        open_with(self.dek.as_deref(), stored)
+        open_with(self.dek.as_deref(), cell, stored)
     }
 
     /// META-1: seal a short TEXT column (reaction emoji, image MIME tag).
     /// The sealed value is a BLOB inside a `TEXT`-typed column; readers
     /// select it with `CAST(col AS BLOB)` and decode via [`Store::open_text`].
-    pub(crate) fn seal_text(&self, plain: Option<&str>) -> Result<Option<Vec<u8>>> {
-        plain.map(|p| self.seal_col(p.as_bytes())).transpose()
+    pub(crate) fn seal_text(&self, cell: Cell, plain: Option<&str>) -> Result<Option<Vec<u8>>> {
+        plain.map(|p| self.seal_col(cell, p.as_bytes())).transpose()
     }
 
     /// META-1: open a column written by [`Store::seal_text`]. Plain text left
     /// by rows written before META-1 passes through ([`Store::open_col`]);
     /// [`Store::reseal_plain_text_cols`] migrates it when a DEK is present.
-    pub(crate) fn open_text(&self, stored: Option<Vec<u8>>) -> Result<Option<String>> {
+    pub(crate) fn open_text(&self, cell: Cell, stored: Option<Vec<u8>>) -> Result<Option<String>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        open_text_with(self.dek.as_deref(), stored)
+        open_text_with(self.dek.as_deref(), cell, stored)
+    }
+
+    /// Reseal every version-1 value of [`cells::ALL`] as version 2, once.
+    ///
+    /// Migration 39 leaves a row in `at_rest_reseal_pending`; the first keyed
+    /// open walks the cells in one transaction and deletes it. Afterwards a
+    /// keyed open only reads that the table is empty, so an open stays a read.
+    /// The v1 reader is used here and nowhere else in the store: a v1 blob
+    /// planted after the walk is refused, because v1 binds no place.
+    fn reseal_v1_cells(&mut self) -> Result<()> {
+        let pending: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM at_rest_reseal_pending)",
+            [],
+            |r| r.get(0),
+        )?;
+        if !pending {
+            return Ok(());
+        }
+        let Some(dek) = self.dek.as_deref().copied().map(Zeroizing::new) else {
+            return Ok(());
+        };
+        // IMMEDIATE: parallel openers each see the marker; a deferred
+        // transaction would have them all hold a read lock and deadlock on
+        // the upgrade. The winner walks, the rest wait and find it done.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let still_pending: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM at_rest_reseal_pending)",
+            [],
+            |r| r.get(0),
+        )?;
+        if !still_pending {
+            return Ok(());
+        }
+        for cell in cells::ALL {
+            let (table, col) = (cell.table, cell.column);
+            let legacy: Vec<(i64, Vec<u8>)> = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT rowid, CAST({col} AS BLOB) FROM {table} WHERE {col} IS NOT NULL"
+                ))?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<(i64, Vec<u8>)>>>()?;
+                rows.into_iter()
+                    .filter(|(_, v)| min_crypto::at_rest::is_legacy_v1(v))
+                    .collect()
+            };
+            for (rowid, blob) in legacy {
+                let plain = min_crypto::at_rest::unseal_legacy_v1(&blob, &dek, cell.domain)
+                    .map_err(|_| StoreError::Decrypt)?;
+                tx.execute(
+                    &format!("UPDATE {table} SET {col} = ?1 WHERE rowid = ?2"),
+                    rusqlite::params![seal_with(Some(&dek), *cell, &plain), rowid],
+                )?;
+            }
+        }
+        tx.execute("DELETE FROM at_rest_reseal_pending", [])?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// META-1: seal every unsealed value in the [`TEXT_SEALED_COLS`] columns.
@@ -648,7 +681,8 @@ impl Store {
     /// store wrote without a DEK (`DekState::Absent`) is unsealed too, so the
     /// check is `is_sealed` on the bytes rather than `typeof(...) = 'text'`.
     fn reseal_plain_text_cols(&self) -> Result<()> {
-        for (table, col) in TEXT_SEALED_COLS {
+        for cell in TEXT_SEALED_COLS {
+            let (table, col) = (cell.table, cell.column);
             let plain: Vec<(i64, Vec<u8>)> = {
                 let mut stmt = self.conn.prepare(&format!(
                     "SELECT id, CAST({col} AS BLOB) FROM {table} WHERE {col} IS NOT NULL"
@@ -663,7 +697,7 @@ impl Store {
             for (id, value) in plain {
                 self.conn.execute(
                     &format!("UPDATE {table} SET {col} = ?1 WHERE id = ?2"),
-                    rusqlite::params![self.seal_col(&value)?, id],
+                    rusqlite::params![self.seal_col(cell, &value)?, id],
                 )?;
             }
         }
@@ -695,14 +729,14 @@ impl Store {
     /// «пользователей нет ⇒ корректность важнее страха регрессии»; если такой
     /// переход понадобится, лечение — разовая миграция при выдаче DEK, а не
     /// бессрочный приём.
-    pub(crate) fn open_col_sealed_only(&self, stored: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) fn open_col_sealed_only(&self, cell: Cell, stored: &[u8]) -> Result<Vec<u8>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         if self.dek.is_some() && !min_crypto::at_rest::is_sealed(stored) {
             return Err(StoreError::Decrypt);
         }
-        Ok(self.open_col(stored)?.0)
+        Ok(self.open_col(cell, stored)?.0)
     }
 
     fn configure(conn: &Connection) -> Result<()> {
@@ -1817,7 +1851,7 @@ mod tests {
         }
 
         const DEK: [u8; 32] = [0x3D; 32];
-        let sealed_raw_lxmf = seal_with(Some(&DEK), &raw_lxmf);
+        let sealed_raw_lxmf = seal_with(Some(&DEK), cells::OUTBOX_PAYLOAD, &raw_lxmf);
         assert!(min_crypto::at_rest::is_sealed(&sealed_raw_lxmf));
 
         let tmp = tempdir_path();
@@ -2009,6 +2043,111 @@ mod tests {
             std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Version-1 blobs as the v1 writer left them on disk, sealed under
+    /// `[0x3D; 32]`. Captured from the v1 writer and opened by the reader of
+    /// the commit before version 2, so the fixture does not check the new
+    /// code against itself.
+    const V1_STORE_BLOB: &str = "4d4e4b3101c95b341fbde8fcd7872cbc61018a9c9e4576c7e5307153b1d6c5f3b190d86f5c8585568e91763f64b83e45787407348d224bce69a74822db3d71667b6395f9c314996f00c90c8d42ada2d204f7bd631b";
+    const V1_MLS_STATE: &str = "4d4e4b310190aec30698962cf39eb7045a967f68396cf71c86e9101a974dd7c19819fb13cfb421dc61c51bce7d6e34bb926113dff9155ecc097b29cb3a49e38b7539f4f09c";
+    const V1_PROP: &str = "4d4e4b3101808d38901f6594a1035956054f6bb348b3358a2798db3a21a7e427315a944db8370e5f14d8904f22a6d4e5f530f052281c812bc819d0898124143e76bc849671";
+
+    /// A v38 database holds one v1 value in each key domain. The first keyed
+    /// open reseals all three as v2, clears the marker, and the rows read back
+    /// through the public API. A v1 value planted after the walk is refused.
+    #[test]
+    fn keyed_open_reseals_version_1_values_once() {
+        const DEK: [u8; 32] = [0x3D; 32];
+        let v1 = |h: &str| hex::decode(h).unwrap();
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        let pk: &[u8] = b"credential-pk";
+        let tid = [0x11u8; 16];
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            Store::configure(&conn).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+                .unwrap();
+            for &(n, sql) in MIGRATIONS.iter().filter(|&&(n, _)| n <= 38) {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    rusqlite::params![n],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO inbox (from_hash, content, received_at_ms) VALUES (?1, ?2, 1)",
+                rusqlite::params![&[7u8; ADDRESS_LEN][..], v1(V1_STORE_BLOB)],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO mls_state (credential_pk, blob, version, updated_at_ms) \
+                 VALUES (?1, ?2, 1, 1)",
+                rusqlite::params![pk, v1(V1_MLS_STATE)],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO propagation_queue (transient_id, dest_hash, payload, \
+                 received_at_ms, msg_size, ingest_seq) VALUES (?1, ?2, ?3, 1, 1, 1)",
+                rusqlite::params![&tid[..], &[8u8; ADDRESS_LEN][..], v1(V1_PROP)],
+            )
+            .unwrap();
+        }
+
+        let s = Store::open(&tmp, Some(DEK)).expect("keyed open after v38");
+        let pending: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM at_rest_reseal_pending", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(pending, 0, "the walk clears its marker");
+        let mut resealed = 0;
+        for cell in [
+            cells::INBOX_CONTENT,
+            cells::MLS_STATE_BLOB,
+            cells::PROPAGATION_PAYLOAD,
+        ] {
+            let raw: Vec<u8> = s
+                .conn
+                .query_row(
+                    &format!("SELECT {} FROM {}", cell.column, cell.table),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(min_crypto::at_rest::is_sealed(&raw), "{}", cell.table);
+            assert!(
+                !min_crypto::at_rest::is_legacy_v1(&raw),
+                "{} still v1",
+                cell.table
+            );
+            resealed += 1;
+        }
+        assert_eq!(resealed, 3, "execution record: every cell checked");
+        assert_eq!(s.inbox_list(10).unwrap()[0].content, b"v1 inbox content");
+        assert_eq!(s.mls_state_load(pk).unwrap().unwrap().blob, b"v1 mls state");
+        assert_eq!(
+            s.propagation_body(&tid).unwrap().unwrap(),
+            b"v1 prop payload"
+        );
+
+        s.conn
+            .execute(
+                "UPDATE inbox SET content = ?1",
+                rusqlite::params![v1(V1_STORE_BLOB)],
+            )
+            .unwrap();
+        drop(s);
+        let s = Store::open(&tmp, Some(DEK)).expect("keyed re-open");
+        assert!(
+            matches!(s.inbox_list(10), Err(StoreError::Decrypt)),
+            "a v1 value planted after the walk must not open"
+        );
+        drop(s);
         let _ = std::fs::remove_file(&tmp);
     }
 

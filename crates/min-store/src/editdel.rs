@@ -20,7 +20,7 @@
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
-use crate::{seal_with, Result, Store, StoreError};
+use crate::{cells, seal_with, Result, Store, StoreError};
 
 impl Store {
     /// Применить edit к нашему inbox-row (peer-author редактирует своё
@@ -36,7 +36,7 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        let sealed = seal_with(self.dek.as_deref(), new_content);
+        let sealed = seal_with(self.dek.as_deref(), cells::INBOX_EDIT_CONTENT, new_content);
         let n = self.conn.execute(
             "UPDATE inbox SET edit_content = ?3, edit_at_ms = ?4 \
              WHERE from_hash = ?1 \
@@ -81,7 +81,7 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        let sealed = seal_with(self.dek.as_deref(), new_content);
+        let sealed = seal_with(self.dek.as_deref(), cells::OUTBOX_EDIT_CONTENT, new_content);
         let n = self.conn.execute(
             "UPDATE outbox SET edit_content = ?3, edit_at_ms = ?4 \
              WHERE dest_hash = ?1 \

@@ -87,6 +87,10 @@ const MNEMONIC_AT_REST_DOMAIN: &[u8] = b"min-identity-mnemonic-at-rest-v1";
 /// SEC-1 HKDF domain-separation для identity-key envelope. Tier-2
 /// messages.db возьмёт другую строку → тот же device-DEK изолированно.
 const ID_AT_REST_DOMAIN: &[u8] = b"min-identity-at-rest-v1";
+/// Places bound into the at-rest AAD, so the identity key and the mnemonic
+/// entropy cannot stand in for each other even under one domain mix-up.
+const ID_AT_REST_PLACE: &[u8] = b"identity.private";
+const MNEMONIC_AT_REST_PLACE: &[u8] = b"identity.entropy";
 const LXMF_APP: &str = "lxmf";
 const LXMF_ASPECTS: &[&str] = &["delivery"];
 /// Канал событий. При полном буфере `try_send` дропает event и пишет warn.
@@ -257,6 +261,24 @@ impl From<at_rest::AtRestError> for FfiError {
         // Неверный DEK/домен/порча/версия — целостность ключа нарушена.
         FfiError::Identity(err.to_string())
     }
+}
+
+/// Open an at-rest file sealed under `domain`/`place`. A file the v1 writer
+/// left is opened once by the legacy reader and rewritten in place as v2.
+fn unseal_file(
+    path: &std::path::Path,
+    buf: &[u8],
+    dek: &[u8; 32],
+    domain: &[u8],
+    place: &[u8],
+) -> Result<Vec<u8>, FfiError> {
+    if !at_rest::is_legacy_v1(buf) {
+        return Ok(at_rest::unseal(buf, dek, domain, place)?);
+    }
+    let plain = at_rest::unseal_legacy_v1(buf, dek, domain)?;
+    NodeApi::atomic_write_0600(path, &at_rest::seal(&plain, dek, domain, place))?;
+    tracing::info!(path = %path.display(), "resealed a v1 at-rest file as v2");
+    Ok(plain)
 }
 
 impl From<recovery::RecoveryError> for FfiError {
@@ -821,7 +843,13 @@ pub fn backup_export(
         )));
     }
     let seed_blob = std::fs::read(&seed_path).map_err(|e| FfiError::Io(e.to_string()))?;
-    let entropy_v = at_rest::unseal(&seed_blob, &dek, MNEMONIC_AT_REST_DOMAIN)?;
+    let entropy_v = unseal_file(
+        &seed_path,
+        &seed_blob,
+        &dek,
+        MNEMONIC_AT_REST_DOMAIN,
+        MNEMONIC_AT_REST_PLACE,
+    )?;
     // SEC-17: entropy переменной длины (16 для legacy 12-слов, 32 для
     // high-security 24-слов). backup_bundle_encode определяет V1/V2 по len.
     if entropy_v.len() != mnemonic::ENTROPY_LEN && entropy_v.len() != mnemonic::ENTROPY_LEN_HS {
@@ -924,7 +952,12 @@ pub fn backup_import_apply(
     }
     // 2) seed = entropy под backup-DEK (MNEMONIC_AT_REST_DOMAIN).
     let seed_path = seed_file_path(&base, &content.name)?;
-    let seed_blob = at_rest::seal(entropy, &dek, MNEMONIC_AT_REST_DOMAIN);
+    let seed_blob = at_rest::seal(
+        entropy,
+        &dek,
+        MNEMONIC_AT_REST_DOMAIN,
+        MNEMONIC_AT_REST_PLACE,
+    );
     NodeApi::atomic_write_0600(&seed_path, &seed_blob)?;
     // 3) identity ПОСЛЕДНИМ = commit-marker (re-derive из entropy,
     //    model-A; derive_seeds V1/V2 ↔ BACKUP_BUNDLE_VER).
@@ -934,7 +967,7 @@ pub fn backup_import_apply(
     // удерживает Zeroizing-обёртку до конца оператора (зануление при
     // drop), `&id_priv[..]` коэрсит в &[u8] для at_rest::seal.
     let id_priv = id.private_bytes();
-    let id_blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN);
+    let id_blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
     NodeApi::atomic_write_0600(&id_path, &id_blob)?;
     Ok(())
 }
@@ -3534,7 +3567,13 @@ impl NodeApi {
             .dek_unlocked()?
             .ok_or_else(|| FfiError::Identity("sealed mnemonic, но DEK не предоставлен".into()))?;
         let buf = std::fs::read(&path).map_err(|e| FfiError::Io(e.to_string()))?;
-        let entropy_bytes = at_rest::unseal(&buf, &dek, MNEMONIC_AT_REST_DOMAIN)?;
+        let entropy_bytes = unseal_file(
+            &path,
+            &buf,
+            &dek,
+            MNEMONIC_AT_REST_DOMAIN,
+            MNEMONIC_AT_REST_PLACE,
+        )?;
         // SEC-17: entropy переменной длины (16 либо 32). entropy_to_phrase
         // принимает slice — выдаёт 12 или 24 слов соответственно.
         if entropy_bytes.len() != mnemonic::ENTROPY_LEN
@@ -6170,7 +6209,7 @@ impl NodeApi {
                 }
                 // SEC-4: см. id_priv-binding выше в init_with_mnemonic.
                 let id_priv = id.private_bytes();
-                let blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN);
+                let blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
                 Self::atomic_write_0600(path, &blob)
             }
             None => Ok(save_identity(path, id, force)?),
@@ -6197,7 +6236,7 @@ impl NodeApi {
             let dek = dek_opt.as_ref().ok_or_else(|| {
                 FfiError::Identity("identity sealed, но DEK не предоставлен".into())
             })?;
-            let bytes = at_rest::unseal(&buf, dek, ID_AT_REST_DOMAIN)?;
+            let bytes = unseal_file(path, &buf, dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE)?;
             let arr = <[u8; 64]>::try_from(bytes.as_slice()).map_err(|_| {
                 FfiError::Identity(format!("sealed identity bad len {}", bytes.len()))
             })?;
@@ -6210,7 +6249,7 @@ impl NodeApi {
         if let Some(dek) = dek_opt.as_ref() {
             // SEC-4: см. id_priv-binding выше.
             let id_priv = id.private_bytes();
-            let blob = at_rest::seal(&id_priv[..], dek, ID_AT_REST_DOMAIN);
+            let blob = at_rest::seal(&id_priv[..], dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
             Self::atomic_write_0600(path, &blob)?;
             tracing::info!(
                 path = %path.display(),
@@ -6243,7 +6282,12 @@ impl NodeApi {
         }
         let entropy =
             mnemonic::phrase_to_entropy(phrase).map_err(|e| FfiError::Identity(e.to_string()))?;
-        let blob = at_rest::seal(&entropy, &dek, MNEMONIC_AT_REST_DOMAIN);
+        let blob = at_rest::seal(
+            &entropy,
+            &dek,
+            MNEMONIC_AT_REST_DOMAIN,
+            MNEMONIC_AT_REST_PLACE,
+        );
         Self::atomic_write_0600(&path, &blob)
     }
 
@@ -6868,6 +6912,44 @@ mod backup_tests {
             backup_bundle_decode(&evil).unwrap_err(),
             FfiError::InvalidArgument(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod at_rest_file_tests {
+    use super::*;
+
+    /// "v1 identity" sealed by the v1 writer under DEK `[0x3D; 32]` and the
+    /// identity domain; opened by the pre-v2 reader when it was taken.
+    const V1_IDENTITY: &str = "4d4e4b3101b8d948b0c1cf1677039069a8f6a4cadda4e7b24cb2d0d2def70df17f5f646f367cf653c4e08e13a18a922ebb5cb6ac2e53270abb66bf46f68faddcf33a3e548f";
+
+    #[test]
+    fn a_version_1_file_opens_once_and_is_rewritten_as_version_2() {
+        let dek = [0x3Du8; 32];
+        let dir = std::env::temp_dir().join(format!(
+            "min-ffi-at-rest-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v1.identity");
+        let v1 = hex::decode(V1_IDENTITY).unwrap();
+        std::fs::write(&path, &v1).unwrap();
+
+        let plain = unseal_file(&path, &v1, &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE).unwrap();
+        assert_eq!(plain, b"v1 identity");
+
+        let rewritten = std::fs::read(&path).unwrap();
+        assert!(!at_rest::is_legacy_v1(&rewritten), "file left as v1");
+        assert_eq!(
+            at_rest::unseal(&rewritten, &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE).unwrap(),
+            b"v1 identity"
+        );
+        // The rewritten file is bound to its place: the mnemonic slot rejects it.
+        assert!(
+            at_rest::unseal(&rewritten, &dek, ID_AT_REST_DOMAIN, MNEMONIC_AT_REST_PLACE).is_err()
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 

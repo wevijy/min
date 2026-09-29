@@ -26,7 +26,7 @@
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
-use crate::{Result, Store};
+use crate::{cells, Result, Store};
 
 /// Придержанное одного пира: адрес, очередь в порядке постановки и отметка
 /// ПЕРВОЙ записи по стенным часам.
@@ -84,7 +84,7 @@ impl Store {
         wire: &[u8],
         now_ms: i64,
     ) -> Result<()> {
-        let sealed = self.seal_col(wire)?;
+        let sealed = self.seal_col(cells::BLOCKED_SEND_WIRE, wire)?;
         self.conn.execute(
             "INSERT INTO blocked_sends_spool (dest_hash, wire, queued_at) VALUES (?1, ?2, ?3)",
             params![dest_hash.as_slice(), sealed, now_ms],
@@ -111,7 +111,7 @@ impl Store {
             let Some(addr) = addr_from_blob(addr) else {
                 continue;
             };
-            let (wire, _legacy) = self.open_col(&sealed)?;
+            let (wire, _legacy) = self.open_col(cells::BLOCKED_SEND_WIRE, &sealed)?;
             out.push((addr, wire, ts));
         }
         Ok(group_rows(out))
@@ -168,7 +168,7 @@ impl Store {
         wire: &[u8],
         now_ms: i64,
     ) -> Result<()> {
-        let sealed = self.seal_col(wire)?;
+        let sealed = self.seal_col(cells::HELD_INBOUND_WIRE, wire)?;
         self.conn.execute(
             "INSERT INTO held_inbound_spool (sender, wire, held_at) VALUES (?1, ?2, ?3)",
             params![sender.as_slice(), sealed, now_ms],
@@ -195,7 +195,7 @@ impl Store {
             let Some(addr) = addr_from_blob(addr) else {
                 continue;
             };
-            let (wire, _legacy) = self.open_col(&sealed)?;
+            let (wire, _legacy) = self.open_col(cells::HELD_INBOUND_WIRE, &sealed)?;
             out.push((addr, wire, ts));
         }
         Ok(group_rows(out))
@@ -371,7 +371,7 @@ mod tests {
     fn a_row_of_the_wrong_width_is_skipped_not_fatal() {
         let s = store();
         s.blocked_send_push(&addr(3), b"good", 1).unwrap();
-        let sealed = s.seal_col(b"bad").unwrap();
+        let sealed = s.seal_col(crate::cells::BLOCKED_SEND_WIRE, b"bad").unwrap();
         s.conn
             .execute(
                 "INSERT INTO blocked_sends_spool (dest_hash, wire, queued_at) VALUES (?1, ?2, ?3)",

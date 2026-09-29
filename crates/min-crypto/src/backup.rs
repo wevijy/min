@@ -8,10 +8,11 @@
 //!
 //! **Чисто симметричный (ml-kem УБРАН 2026-05-19, advisor-чекпоинт):**
 //! обмена ключами здесь нет, ML-KEM дал бы ноль дельты = PQ-театр по
-//! red-line проекта. Шифр везде — проверенный [`crate::at_rest`]-Token
-//! (AES-256-CBC + HMAC-SHA256, encrypt-then-MAC): DRY, без нового
-//! AEAD/PQ-крейта (набор крипто-примитивов не расширен —
-//! Argon2id/HKDF выводят ТОЛЬКО key-encryption-key).
+//! red-line проекта. Шифр везде — [`crate::at_rest`] (XChaCha20-Poly1305,
+//! заголовок и место под тегом); Argon2id/HKDF выводят ТОЛЬКО
+//! key-encryption-key. Копия, записанная до версии 2 конверта (Token,
+//! AES-256-CBC + HMAC-SHA256), открывается при импорте: файл живёт вне
+//! устройства, и перезапечатать его на месте нечем.
 //!
 //! Конструкция KEM-DEM: случайный 32-байтовый **CEK** запечатывает
 //! содержимое один раз; CEK обёрнут единственным плечом под ключом
@@ -32,13 +33,13 @@
 //! ```
 //! `arm_len` — явное поле (плечо запечатывает ровно 32-байтовый CEK).
 //! Девиация vs ранней план-заметки «length-поля не нужны»: 2 байта
-//! декаплят фрейминг от PKCS7-внутренностей `at_rest` (урок SEC-12:
+//! декаплят фрейминг от внутренностей `at_rest` (урок SEC-12:
 //! явный фрейминг > вывод длины из формата шифра).
 //!
 //! **Целостность само-аутентифицирована HMAC'ом содержимого.** Arm-swap
-//! (подмена плеча так, чтобы распечатался другой CEK) → HMAC `at_rest`
+//! (подмена плеча так, чтобы распечатался другой CEK) → тег `at_rest`
 //! на содержимом не сойдётся ⇒ [`BackupError::Corrupt`]. Плечо
-//! само-валидируется trial-decrypt'ом своего HMAC — внешний MAC не нужен.
+//! само-валидируется trial-decrypt'ом своего тега — внешний MAC не нужен.
 //!
 //! **Про версию.** До 2026-08-18 существовал OR-gate-формат (`VERSION`=1,
 //! два плеча, хватало любого). Он **не дожил до релиза** — пользовательских
@@ -70,10 +71,13 @@ use crate::pwkdf::SALT_LEN;
 /// MAGIC(4) + VERSION(1) + salt(16) + arm_len(u16) = 23.
 const HEADER_LEN: usize = 4 + 1 + SALT_LEN + 2;
 
-/// HKDF-домены внутренних `at_rest`-Token'ов. Изолируют содержимое и
+/// HKDF-домены внутренних `at_rest`-конвертов. Изолируют содержимое и
 /// плечо друг от друга и от identity/store/recovery-доменов.
 const BACKUP_CONTENT_DOMAIN: &[u8] = b"min-backup-content-v1";
 const BACKUP_WRAP_DOMAIN: &[u8] = b"min-backup-wrap-and-v2";
+/// Places of the two sealed parts inside a backup blob.
+const BACKUP_CONTENT_PLACE: &[u8] = b"backup.content";
+const BACKUP_ARM_PLACE: &[u8] = b"backup.arm";
 /// HKDF-info, под которым Argon2id-выход смешивается с entropy.
 const AND_KEK_INFO: &[u8] = b"min-backup-and-kek-v2";
 
@@ -131,10 +135,10 @@ pub fn wrap(
     let mut salt = [0u8; SALT_LEN];
     OsRng.fill_bytes(&mut salt);
 
-    let sealed_content = at_rest::seal(content, &cek, BACKUP_CONTENT_DOMAIN);
+    let sealed_content = at_rest::seal(content, &cek, BACKUP_CONTENT_DOMAIN, BACKUP_CONTENT_PLACE);
 
     let kek = wrap_kek(passphrase, mnemonic_entropy, &salt)?;
-    let arm = at_rest::seal(&cek[..], &kek, BACKUP_WRAP_DOMAIN);
+    let arm = at_rest::seal(&cek[..], &kek, BACKUP_WRAP_DOMAIN, BACKUP_ARM_PLACE);
     let arm_len = u16::try_from(arm.len()).expect("arm-блоб 32B << u16::MAX");
 
     let mut out = Vec::with_capacity(HEADER_LEN + arm.len() + sealed_content.len());
@@ -189,14 +193,15 @@ pub fn unwrap(
 ) -> Result<Vec<u8>, BackupError> {
     let p = parse(blob)?;
     let kek = wrap_kek(passphrase, mnemonic_entropy, p.salt)?;
-    let plain =
-        at_rest::unseal(p.arm, &kek, BACKUP_WRAP_DOMAIN).map_err(|_| BackupError::WrongSecrets)?;
+    let plain = at_rest::unseal_importing_v1(p.arm, &kek, BACKUP_WRAP_DOMAIN, BACKUP_ARM_PLACE)
+        .map_err(|_| BackupError::WrongSecrets)?;
     let cek: [u8; DEK_LEN] = plain
         .as_slice()
         .try_into()
         .map_err(|_| BackupError::WrongSecrets)?;
     let cek = Zeroizing::new(cek);
-    at_rest::unseal(p.content, &cek, BACKUP_CONTENT_DOMAIN).map_err(|_| BackupError::Corrupt)
+    at_rest::unseal_importing_v1(p.content, &cek, BACKUP_CONTENT_DOMAIN, BACKUP_CONTENT_PLACE)
+        .map_err(|_| BackupError::Corrupt)
 }
 
 #[cfg(test)]
@@ -282,8 +287,42 @@ mod tests {
         assert_eq!(&blob[..4], b"MNB1");
         assert_eq!(blob[4], VERSION);
         let p = parse(&blob).unwrap();
-        assert_eq!(&p.arm[..4], b"MNK1", "плечо — at_rest-Token");
-        assert_eq!(&p.content[..4], b"MNK1", "содержимое — at_rest-Token");
+        assert_eq!(&p.arm[..4], b"MNK1", "плечо — at_rest-конверт");
+        assert_eq!(&p.content[..4], b"MNK1", "содержимое — at_rest-конверт");
+    }
+
+    #[test]
+    fn backup_written_before_v2_still_opens() {
+        // A backup lives off the device and cannot be resealed in place, so
+        // both inner v1 envelopes must keep opening on import.
+        let cek = [0x42u8; DEK_LEN];
+        let mut salt = [0u8; SALT_LEN];
+        OsRng.fill_bytes(&mut salt);
+        let kek = wrap_kek(PASS, &entropy(), &salt).unwrap();
+        let arm = at_rest::seal_legacy_v1(&cek, &kek, BACKUP_WRAP_DOMAIN);
+        let content = at_rest::seal_legacy_v1(CONTENT, &cek, BACKUP_CONTENT_DOMAIN);
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&MAGIC);
+        blob.push(VERSION);
+        blob.extend_from_slice(&salt);
+        blob.extend_from_slice(&u16::try_from(arm.len()).unwrap().to_be_bytes());
+        blob.extend_from_slice(&arm);
+        blob.extend_from_slice(&content);
+        assert_eq!(unwrap(&blob, PASS, &entropy()).unwrap(), CONTENT);
+    }
+
+    #[test]
+    fn swapped_arm_and_content_are_rejected() {
+        // Place binding: the content envelope moved into the arm slot fails
+        // even though both sit in the same file.
+        let blob = wrap(CONTENT, PASS, &entropy()).unwrap();
+        let p = parse(&blob).unwrap();
+        let kek = wrap_kek(PASS, &entropy(), p.salt).unwrap();
+        let cek: [u8; DEK_LEN] = at_rest::unseal(p.arm, &kek, BACKUP_WRAP_DOMAIN, BACKUP_ARM_PLACE)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert!(at_rest::unseal(p.content, &cek, BACKUP_CONTENT_DOMAIN, BACKUP_ARM_PLACE).is_err());
     }
 
     #[test]

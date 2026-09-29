@@ -15,17 +15,12 @@
 //! более нового state».
 //!
 //! Sealing: при `dek=Some` blob seal/unseal через `min_crypto::at_rest`
-//! с HKDF domain `MLS_STATE_DOMAIN` — изолирован от прочих store-blob'ов
+//! с HKDF domain `cells::MLS_STATE_BLOB` — изолирован от прочих store-blob'ов
 //! даже на одном DEK (unit-proven `at_rest::domain_separation_*`).
 
 use rusqlite::params;
 
-use crate::{now_ms, Result, Store, StoreError};
-
-/// HKDF domain для MLS-state blob'а. Отделён от `STORE_BLOB_DOMAIN`
-/// (inbox/outbox bodies) — атакующий не сможет переиспользовать
-/// extracted MLS-blob как inbox-row или наоборот.
-pub const MLS_STATE_DOMAIN: &[u8] = b"min-ratchet-state-v1";
+use crate::{cells, now_ms, Result, Store, StoreError};
 
 /// Длина `fingerprint`-половины restore-маркера. Зеркалит
 /// `min_ratchet::StateFingerprint::fingerprint`; дублируется здесь, чтобы
@@ -291,11 +286,11 @@ fn blind(
 }
 
 fn seal_state(dek: Option<&[u8; 32]>, plain: &[u8]) -> Vec<u8> {
-    crate::seal_with_domain(dek, plain, MLS_STATE_DOMAIN)
+    crate::seal_with(dek, cells::MLS_STATE_BLOB, plain)
 }
 
 fn unseal_state(dek: Option<&[u8; 32]>, stored: &[u8]) -> Result<Vec<u8>> {
-    crate::unseal_with_domain(dek, stored, MLS_STATE_DOMAIN)
+    Ok(crate::open_with(dek, cells::MLS_STATE_BLOB, stored)?.0)
 }
 
 #[cfg(test)]

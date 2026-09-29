@@ -6,7 +6,7 @@
 //! (UX-различение fresh-join vs rejoin при приёме Welcome, F11).
 //!
 //! Sealing: `dek=Some` → blob sealed через `min_crypto::at_rest::seal` с
-//! HKDF domain [`MLS_GROUPS_DOMAIN`] (отделён от `mls_state` MLS_STATE_DOMAIN
+//! HKDF domain `cells::MLS_GROUPS_BLOB` (отделён от `mls_state`
 //! доменом — компрометация одного blob'а не даёт unseal другого даже на
 //! одном DEK; unit-proven `at_rest::domain_separation_*`).
 //!
@@ -15,11 +15,7 @@
 
 use rusqlite::params;
 
-use crate::{now_ms, Result, Store, StoreError};
-
-/// HKDF domain для per-group MLS-blob'а. Отделён от
-/// [`crate::mls_state::MLS_STATE_DOMAIN`].
-pub const MLS_GROUPS_DOMAIN: &[u8] = b"min-ratchet-group-state-v1";
+use crate::{cells, now_ms, Result, Store, StoreError};
 
 /// Промежуточный row для query → разбираем поля в [`MlsGroupRow`] после
 /// unseal. Существует чтоб не таскать сложный кортеж (clippy::type_complexity).
@@ -228,11 +224,11 @@ impl Store {
 }
 
 fn seal_state(dek: Option<&[u8; 32]>, plain: &[u8]) -> Vec<u8> {
-    crate::seal_with_domain(dek, plain, MLS_GROUPS_DOMAIN)
+    crate::seal_with(dek, cells::MLS_GROUPS_BLOB, plain)
 }
 
 fn unseal_state(dek: Option<&[u8; 32]>, stored: &[u8]) -> Result<Vec<u8>> {
-    crate::unseal_with_domain(dek, stored, MLS_GROUPS_DOMAIN)
+    Ok(crate::open_with(dek, cells::MLS_GROUPS_BLOB, stored)?.0)
 }
 
 #[cfg(test)]

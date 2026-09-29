@@ -4,6 +4,7 @@
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
+use crate::cells::{self, AttachCells};
 use crate::{ReactionSide, Result, Store};
 
 #[derive(Debug, Clone)]
@@ -87,22 +88,26 @@ impl Store {
     /// Re-seal на диск не делаем (read-only).
     /// Колонки post-SEC-1 ⇒ незапечатанное отвергается
     /// (`STORE-ACCEPTS-UNSEALED-BLOBS`).
-    pub(crate) fn open_attachment(&self, s: SealedAttach) -> Result<AttachmentRow> {
+    pub(crate) fn open_attachment(
+        &self,
+        at: AttachCells,
+        s: SealedAttach,
+    ) -> Result<AttachmentRow> {
         let image_bytes = match &s.image_bytes {
-            Some(b) => Some(self.open_col_sealed_only(b)?),
+            Some(b) => Some(self.open_col_sealed_only(at.image_bytes, b)?),
             None => None,
         };
         let file_name = match &s.file_name {
-            Some(b) => Some(self.open_col_sealed_only(b)?),
+            Some(b) => Some(self.open_col_sealed_only(at.file_name, b)?),
             None => None,
         };
         let file_bytes = match &s.file_bytes {
-            Some(b) => Some(self.open_col_sealed_only(b)?),
+            Some(b) => Some(self.open_col_sealed_only(at.file_bytes, b)?),
             None => None,
         };
         Ok(AttachmentRow {
             image_bytes,
-            image_type: self.open_text(s.image_type)?,
+            image_type: self.open_text(at.image_type, s.image_type)?,
             file_name,
             file_bytes,
         })
@@ -179,10 +184,10 @@ impl Store {
         // SEC-9: при locked-Store seal_col вернёт Err(Locked) → caller
         // warn+drop (higher-layer retransmit покрывает).
         let sealed_title: Option<Vec<u8>> = match title {
-            Some(t) => Some(self.seal_col(t)?),
+            Some(t) => Some(self.seal_col(cells::INBOX_TITLE, t)?),
             None => None,
         };
-        let sealed_content = self.seal_col(content)?;
+        let sealed_content = self.seal_col(cells::INBOX_CONTENT, content)?;
         self.conn.execute(
             "INSERT INTO inbox (from_hash, title, content, received_at_ms, read) \
              VALUES (?1, ?2, ?3, ?4, 0)",
@@ -211,13 +216,13 @@ impl Store {
     /// «потеря»** — caller обязан всё равно подтвердить приём (иначе
     /// отправитель будет слать повтор до самого TTL очереди).
     pub fn inbox_insert_full(&self, a: InboxInsertFull) -> Result<Option<i64>> {
-        let sealed_content = self.seal_col(a.content)?;
+        let sealed_content = self.seal_col(cells::INBOX_CONTENT, a.content)?;
         let sealed_title: Option<Vec<u8>> = match a.title {
-            Some(t) => Some(self.seal_col(t)?),
+            Some(t) => Some(self.seal_col(cells::INBOX_TITLE, t)?),
             None => None,
         };
         let sealed_quote: Option<Vec<u8>> = match a.reply_quote {
-            Some(q) => Some(self.seal_col(q)?),
+            Some(q) => Some(self.seal_col(cells::INBOX_REPLY_QUOTE, q)?),
             None => None,
         };
         // Oversized ⇒ отбрасываем ОБА вложения (mirror `inbox_set_attachment`,
@@ -229,17 +234,17 @@ impl Store {
         } else {
             (None, None, None, None)
         };
-        let sealed_img_t = self.seal_text(img_t)?;
+        let sealed_img_t = self.seal_text(cells::INBOX_IMAGE_TYPE, img_t)?;
         let sealed_img: Option<Vec<u8>> = match img_b {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::INBOX_IMAGE_BYTES, b)?),
             None => None,
         };
         let sealed_fname: Option<Vec<u8>> = match fname {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::INBOX_FILE_NAME, b)?),
             None => None,
         };
         let sealed_fbytes: Option<Vec<u8>> = match fbytes {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::INBOX_FILE_BYTES, b)?),
             None => None,
         };
         let changes = self.conn.execute(
@@ -353,29 +358,29 @@ impl Store {
 
         let mut out = Vec::with_capacity(raw.len());
         for r in raw {
-            let (content, c_legacy) = self.open_col(&r.content)?;
+            let (content, c_legacy) = self.open_col(cells::INBOX_CONTENT, &r.content)?;
             let (title, t_legacy) = match &r.title {
                 Some(tb) => {
-                    let (p, l) = self.open_col(tb)?;
+                    let (p, l) = self.open_col(cells::INBOX_TITLE, tb)?;
                     (Some(p), l)
                 }
                 None => (None, false),
             };
             let (reply_quote, q_legacy) = match &r.reply_quote {
                 Some(qb) => {
-                    let (p, l) = self.open_col(qb)?;
+                    let (p, l) = self.open_col(cells::INBOX_REPLY_QUOTE, qb)?;
                     (Some(p), l)
                 }
                 None => (None, false),
             };
             if self.dek.is_some() && (c_legacy || t_legacy || q_legacy) {
                 let st: Option<Vec<u8>> = match title.as_deref() {
-                    Some(t) => Some(self.seal_col(t)?),
+                    Some(t) => Some(self.seal_col(cells::INBOX_TITLE, t)?),
                     None => None,
                 };
-                let sc = self.seal_col(&content)?;
+                let sc = self.seal_col(cells::INBOX_CONTENT, &content)?;
                 let sq: Option<Vec<u8>> = match reply_quote.as_deref() {
-                    Some(q) => Some(self.seal_col(q)?),
+                    Some(q) => Some(self.seal_col(cells::INBOX_REPLY_QUOTE, q)?),
                     None => None,
                 };
                 self.conn.execute(
@@ -388,22 +393,22 @@ impl Store {
             // БД колонки нет вовсе, поэтому незапечатанное в ней отвергается
             // (`open_col_sealed_only`, `STORE-ACCEPTS-UNSEALED-BLOBS`).
             let edit_content = match &r.edit_content {
-                Some(eb) => Some(self.open_col_sealed_only(eb)?),
+                Some(eb) => Some(self.open_col_sealed_only(cells::INBOX_EDIT_CONTENT, eb)?),
                 None => None,
             };
             // MSGR-ATTACH/FILE persist (v17): sealed-колонки unseal'ятся как
             // edit_content — и так же требуют печати (post-SEC-1 колонки).
             // image_type и реакции sealed как TEXT-колонки (META-1).
             let image_bytes = match &r.image_bytes {
-                Some(b) => Some(self.open_col_sealed_only(b)?),
+                Some(b) => Some(self.open_col_sealed_only(cells::INBOX_IMAGE_BYTES, b)?),
                 None => None,
             };
             let file_name = match &r.file_name {
-                Some(b) => Some(self.open_col_sealed_only(b)?),
+                Some(b) => Some(self.open_col_sealed_only(cells::INBOX_FILE_NAME, b)?),
                 None => None,
             };
             let file_bytes = match &r.file_bytes {
-                Some(b) => Some(self.open_col(b)?.0),
+                Some(b) => Some(self.open_col(cells::INBOX_FILE_BYTES, b)?.0),
                 None => None,
             };
             out.push(InboxEntry {
@@ -415,15 +420,17 @@ impl Store {
                 read: r.read,
                 reply_quote,
                 lxmf_timestamp_f64: r.lxmf_timestamp_f64,
-                reaction_mine_emoji: self.open_text(r.reaction_mine_emoji)?,
+                reaction_mine_emoji: self
+                    .open_text(cells::INBOX_REACTION_MINE, r.reaction_mine_emoji)?,
                 reaction_mine_at_ms: r.reaction_mine_at_ms,
-                reaction_theirs_emoji: self.open_text(r.reaction_theirs_emoji)?,
+                reaction_theirs_emoji: self
+                    .open_text(cells::INBOX_REACTION_THEIRS, r.reaction_theirs_emoji)?,
                 reaction_theirs_at_ms: r.reaction_theirs_at_ms,
                 edit_content,
                 edit_at_ms: r.edit_at_ms,
                 deleted_at_ms: r.deleted_at_ms,
                 image_bytes,
-                image_type: self.open_text(r.image_type)?,
+                image_type: self.open_text(cells::INBOX_IMAGE_TYPE, r.image_type)?,
                 file_name,
                 file_bytes,
                 image_size: r.image_size.map(|n| n as u32),
@@ -461,7 +468,7 @@ impl Store {
             )
             .optional()?;
         match sealed {
-            Some(s) => Ok(Some(self.open_attachment(s)?)),
+            Some(s) => Ok(Some(self.open_attachment(cells::INBOX_ATTACH, s)?)),
             None => Ok(None),
         }
     }
@@ -485,18 +492,18 @@ impl Store {
         crate::check_attach_size(image_bytes)?;
         crate::check_attach_size(file_bytes)?;
         let s_img: Option<Vec<u8>> = match image_bytes {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::INBOX_IMAGE_BYTES, b)?),
             None => None,
         };
         let s_fname: Option<Vec<u8>> = match file_name {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::INBOX_FILE_NAME, b)?),
             None => None,
         };
         let s_fbytes: Option<Vec<u8>> = match file_bytes {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::INBOX_FILE_BYTES, b)?),
             None => None,
         };
-        let s_type = self.seal_text(image_type)?;
+        let s_type = self.seal_text(cells::INBOX_IMAGE_TYPE, image_type)?;
         self.conn.execute(
             "UPDATE inbox SET image_bytes = ?1, image_type = ?2, file_name = ?3, file_bytes = ?4 \
              WHERE id = ?5",
@@ -549,7 +556,7 @@ impl Store {
     /// SEC-9: при locked-Store seal_col вернёт Err(Locked).
     pub fn inbox_set_reply_quote(&self, id: i64, quote: Option<&[u8]>) -> Result<()> {
         let sealed: Option<Vec<u8>> = match quote {
-            Some(q) => Some(self.seal_col(q)?),
+            Some(q) => Some(self.seal_col(cells::INBOX_REPLY_QUOTE, q)?),
             None => None,
         };
         self.conn.execute(
@@ -601,16 +608,17 @@ impl Store {
         emoji: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        let (emoji_col, at_col) = match side {
-            ReactionSide::Mine => ("reaction_mine_emoji", "reaction_mine_at_ms"),
-            ReactionSide::Theirs => ("reaction_theirs_emoji", "reaction_theirs_at_ms"),
+        let (emoji_cell, at_col) = match side {
+            ReactionSide::Mine => (cells::INBOX_REACTION_MINE, "reaction_mine_at_ms"),
+            ReactionSide::Theirs => (cells::INBOX_REACTION_THEIRS, "reaction_theirs_at_ms"),
         };
+        let emoji_col = emoji_cell.column;
         let (emoji_val, at_val): (Option<&str>, Option<i64>) = if emoji.is_empty() {
             (None, None)
         } else {
             (Some(emoji), Some(now_ms))
         };
-        let emoji_val = self.seal_text(emoji_val)?;
+        let emoji_val = self.seal_text(emoji_cell, emoji_val)?;
         // SQL формируется из enum-маппа (whitelist колонок), НЕ из user-
         // input — injection невозможен (только две константных пары).
         let sql = format!(
@@ -1374,7 +1382,12 @@ mod tests {
                 .conn
                 .execute(
                     "UPDATE inbox SET edit_content = ?1 WHERE id = ?2",
-                    params![store.seal_col(b"edited").unwrap(), id],
+                    params![
+                        store
+                            .seal_col(cells::INBOX_EDIT_CONTENT, b"edited")
+                            .unwrap(),
+                        id
+                    ],
                 )
                 .unwrap();
 

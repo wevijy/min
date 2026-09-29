@@ -1,41 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SEC-1 at-rest envelope: запечатать произвольный секрет под 32-байтовый
-//! device-DEK. AES-256-CBC + HMAC-SHA256 (encrypt-then-MAC) через
-//! [`crate::token::Token`] (RNS-Token-семантика) — DRY, без новой крипто и
-//! без смены стека (SQLCipher/aes-gcm отвергнуты как stack-change).
+//! At-rest envelope: seal an arbitrary secret under a 32-byte device DEK.
 //!
-//! Формат blob'а:
+//! Blob format, version 2:
 //! ```text
-//! MAGIC(4)=b"MNK1" || VERSION(1) || Token( iv(16) || ct(PKCS7) || hmac(32) )
+//! MAGIC(4)=b"MNK1" || VERSION(1)=2 || aead::seal(key, AAD, plaintext)
+//! key = HKDF-SHA256(ikm = dek, salt = domain, info = "min-at-rest-v2-key")
+//! AAD = MAGIC || VERSION || len32(domain) || domain || len32(place) || place
 //! ```
+//! The AEAD is XChaCha20-Poly1305 from [`crate::aead`]. The header sits under
+//! the tag, so a rewritten version byte fails the open. `place` names where
+//! the blob lives (a table and column, a file role): a blob moved into another
+//! place fails the open too. It does not tell two rows of one column apart —
+//! the page HMAC of SQLCipher covers that for the database.
 //!
-//! Pure bytes-in / bytes-out — НИКАКИХ identity-типов (иначе цикл
-//! min-identity ↔ min-crypto, т.к. min-crypto уже зависит от min-identity).
+//! Version 1 (`Token`, AES-256-CBC + HMAC-SHA256) had its header outside the
+//! MAC and no place binding. It is read only by [`unseal_legacy_v1`]: the
+//! one-shot reseal of local storage and the import of a backup or recovery
+//! file written before version 2. [`unseal`] rejects it.
 //!
-//! **Domain-separation:** HKDF-salt = `domain`-аргумент. Разные контексты
-//! (`min-identity-at-rest` для ключа vs `min-store` для messages.db Tier-2)
-//! передают разную `domain`-строку → один device-DEK криптографически
-//! изолированно ключует оба, без key-reuse.
+//! **Domain separation:** the HKDF salt is `domain`, so one device DEK keys
+//! the identity file, the message store and the MLS state independently.
 //!
-//! Девиация vs RNS: `RNS.Identity.to_file` пишет ключ plaintext (docstring
-//! явно предупреждает). At-rest — платформенная отв-сть, RNS делегирует
-//! caller'у; мы её закрываем. Расшифрованные байты byte-identical входу →
-//! identity-hash / wire-совместимость не затрагиваются.
+//! Pure bytes in, bytes out: no identity types (min-crypto already depends on
+//! min-identity, the other direction would be a cycle).
 
 use thiserror::Error;
 
+use crate::aead;
 use crate::hkdf_kdf;
+use crate::suite::CryptoSuite;
 use crate::token::Token;
 
-/// Маркер запечатанного blob'а: `MNK1` (Min Key, v1). Отличает at-rest от
-/// legacy-plaintext (для identity — ровно 64 байта без префикса).
+/// Sealed-blob marker; tells a sealed blob from legacy plaintext.
 const MAGIC: [u8; 4] = *b"MNK1";
-const VERSION: u8 = 1;
-/// 64-байтовый derived → `Token` режим AES-256 (sign[..32] ‖ enc[32..]).
-const SEALED_KEY_LEN: usize = 64;
-/// Длина device-DEK (соответствует AES-256-ключу Android Keystore).
+/// Current format.
+const VERSION: u8 = 2;
+/// Token format, readable only through [`unseal_legacy_v1`].
+const VERSION_V1: u8 = 1;
+/// Device DEK length (an AES-256 key in Android Keystore).
 pub const DEK_LEN: usize = 32;
 const HEADER_LEN: usize = 5; // MAGIC(4) + VERSION(1)
+/// HKDF info of the version 2 key; differs from version 1 (empty info,
+/// 64-byte output), so the two formats never share a key.
+const V2_KEY_INFO: &[u8] = b"min-at-rest-v2-key";
+/// Version 1: 64-byte derived key for `Token` (sign[..32] || enc[32..]).
+const V1_KEY_LEN: usize = 64;
 
 #[derive(Debug, Error)]
 pub enum AtRestError {
@@ -43,25 +52,49 @@ pub enum AtRestError {
     NotSealed,
     #[error("неподдерживаемая версия запечатывания: {0}")]
     UnsupportedVersion(u8),
-    #[error("расшифровка не удалась (неверный DEK, домен или повреждение)")]
+    #[error("расшифровка не удалась (неверный DEK, домен, место или повреждение)")]
     Decrypt,
 }
 
-/// HKDF-расширение DEK → 64-байтовый ключ `Token` с domain-separation.
-fn token_for(dek: &[u8; DEK_LEN], domain: &[u8]) -> Token {
-    // SEC-11: type-enforced 256 — at-rest sealing wire всегда AES-256.
-    let derived = hkdf_kdf::derive_array::<SEALED_KEY_LEN>(dek, Some(domain), &[]);
-    Token::from_derived_key_256(&derived)
+fn key_v2(dek: &[u8; DEK_LEN], domain: &[u8]) -> zeroize::Zeroizing<[u8; 32]> {
+    hkdf_kdf::derive_array::<32>(dek, Some(domain), V2_KEY_INFO)
 }
 
-/// `true`, если blob начинается маркером `MNK1` (детект миграции).
+fn push_len_prefixed(out: &mut Vec<u8>, part: &[u8]) {
+    let len = u32::try_from(part.len()).expect("domain and place are short labels");
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(part);
+}
+
+fn aad_v2(domain: &[u8], place: &[u8]) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(HEADER_LEN + 8 + domain.len() + place.len());
+    aad.extend_from_slice(&MAGIC);
+    aad.push(VERSION);
+    push_len_prefixed(&mut aad, domain);
+    push_len_prefixed(&mut aad, place);
+    aad
+}
+
+/// `true` if the blob starts with the `MNK1` marker, whatever its version.
 pub fn is_sealed(blob: &[u8]) -> bool {
     blob.len() >= MAGIC.len() && blob[..MAGIC.len()] == MAGIC
 }
 
-/// Запечатать `plaintext` под `dek` в контексте `domain`.
-pub fn seal(plaintext: &[u8], dek: &[u8; DEK_LEN], domain: &[u8]) -> Vec<u8> {
-    let body = token_for(dek, domain).encrypt(plaintext);
+/// `true` if the blob is a version 1 envelope that the reseal pass must
+/// rewrite.
+pub fn is_legacy_v1(blob: &[u8]) -> bool {
+    is_sealed(blob) && blob.len() >= HEADER_LEN && blob[MAGIC.len()] == VERSION_V1
+}
+
+/// Seal `plaintext` under `dek` for `domain`, bound to `place`.
+pub fn seal(plaintext: &[u8], dek: &[u8; DEK_LEN], domain: &[u8], place: &[u8]) -> Vec<u8> {
+    let key = key_v2(dek, domain);
+    let body = aead::seal(
+        CryptoSuite::XChaChaPqHybrid,
+        &key,
+        &aad_v2(domain, place),
+        plaintext,
+    );
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
     out.push(VERSION);
@@ -69,19 +102,76 @@ pub fn seal(plaintext: &[u8], dek: &[u8; DEK_LEN], domain: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Распечатать blob. Ошибка (не паника/мусор) при неверном DEK/домене,
-/// порче, отсутствии маркера или неизвестной версии.
-pub fn unseal(blob: &[u8], dek: &[u8; DEK_LEN], domain: &[u8]) -> Result<Vec<u8>, AtRestError> {
-    if !is_sealed(blob) || blob.len() < HEADER_LEN {
-        return Err(AtRestError::NotSealed);
-    }
-    let version = blob[MAGIC.len()];
+/// Open a version 2 blob. Fails, never returns garbage, on a wrong DEK,
+/// domain or place, on tampering, on a missing marker and on any other
+/// version, version 1 included.
+pub fn unseal(
+    blob: &[u8],
+    dek: &[u8; DEK_LEN],
+    domain: &[u8],
+    place: &[u8],
+) -> Result<Vec<u8>, AtRestError> {
+    let version = header_version(blob)?;
     if version != VERSION {
         return Err(AtRestError::UnsupportedVersion(version));
     }
-    token_for(dek, domain)
+    aead::open(
+        &key_v2(dek, domain),
+        &aad_v2(domain, place),
+        &blob[HEADER_LEN..],
+    )
+    .map_err(|_| AtRestError::Decrypt)
+}
+
+/// Open a version 1 blob. Only for rewriting stored data into version 2 and
+/// for importing a file written before it; everything else goes through
+/// [`unseal`].
+pub fn unseal_legacy_v1(
+    blob: &[u8],
+    dek: &[u8; DEK_LEN],
+    domain: &[u8],
+) -> Result<Vec<u8>, AtRestError> {
+    let version = header_version(blob)?;
+    if version != VERSION_V1 {
+        return Err(AtRestError::UnsupportedVersion(version));
+    }
+    let derived = hkdf_kdf::derive_array::<V1_KEY_LEN>(dek, Some(domain), &[]);
+    Token::from_derived_key_256(&derived)
         .decrypt(&blob[HEADER_LEN..])
         .map_err(|_| AtRestError::Decrypt)
+}
+
+/// Open a blob that may predate version 2: a backup or recovery file carried
+/// in from outside, which the device cannot rewrite in place.
+pub fn unseal_importing_v1(
+    blob: &[u8],
+    dek: &[u8; DEK_LEN],
+    domain: &[u8],
+    place: &[u8],
+) -> Result<Vec<u8>, AtRestError> {
+    if is_legacy_v1(blob) {
+        return unseal_legacy_v1(blob, dek, domain);
+    }
+    unseal(blob, dek, domain, place)
+}
+
+fn header_version(blob: &[u8]) -> Result<u8, AtRestError> {
+    if !is_sealed(blob) || blob.len() < HEADER_LEN {
+        return Err(AtRestError::NotSealed);
+    }
+    Ok(blob[MAGIC.len()])
+}
+
+/// Version 1 sealing, kept for tests that need a stored v1 blob.
+#[cfg(test)]
+pub(crate) fn seal_legacy_v1(plaintext: &[u8], dek: &[u8; DEK_LEN], domain: &[u8]) -> Vec<u8> {
+    let derived = hkdf_kdf::derive_array::<V1_KEY_LEN>(dek, Some(domain), &[]);
+    let body = Token::from_derived_key_256(&derived).encrypt(plaintext);
+    let mut out = Vec::with_capacity(HEADER_LEN + body.len());
+    out.extend_from_slice(&MAGIC);
+    out.push(VERSION_V1);
+    out.extend_from_slice(&body);
+    out
 }
 
 #[cfg(test)]
@@ -90,6 +180,8 @@ mod tests {
 
     const DOM_ID: &[u8] = b"min-identity-at-rest-v1";
     const DOM_DB: &[u8] = b"min-store-blob-v1";
+    const PLACE_A: &[u8] = b"inbox.content";
+    const PLACE_B: &[u8] = b"inbox.title";
 
     fn dek_a() -> [u8; DEK_LEN] {
         [0xA5; DEK_LEN]
@@ -100,74 +192,133 @@ mod tests {
 
     #[test]
     fn seal_unseal_roundtrips_exact_bytes() {
-        // RNS-compat red-line: байты ОБЯЗАНЫ быть byte-identical входу.
         let secret = (0u8..64).collect::<Vec<u8>>();
-        let blob = seal(&secret, &dek_a(), DOM_ID);
-        assert_eq!(unseal(&blob, &dek_a(), DOM_ID).unwrap(), secret);
+        let blob = seal(&secret, &dek_a(), DOM_ID, PLACE_A);
+        assert_eq!(unseal(&blob, &dek_a(), DOM_ID, PLACE_A).unwrap(), secret);
     }
 
     #[test]
     fn empty_plaintext_roundtrips() {
-        let blob = seal(&[], &dek_a(), DOM_ID);
-        assert_eq!(unseal(&blob, &dek_a(), DOM_ID).unwrap(), Vec::<u8>::new());
+        let blob = seal(&[], &dek_a(), DOM_ID, PLACE_A);
+        assert_eq!(
+            unseal(&blob, &dek_a(), DOM_ID, PLACE_A).unwrap(),
+            Vec::<u8>::new()
+        );
     }
 
     #[test]
     fn sealed_blob_is_not_plaintext() {
         let secret = vec![0x11u8; 64];
-        let blob = seal(&secret, &dek_a(), DOM_ID);
+        let blob = seal(&secret, &dek_a(), DOM_ID, PLACE_A);
         assert_eq!(&blob[..4], b"MNK1");
         assert_eq!(blob[4], VERSION);
         assert!(blob.len() > secret.len());
         assert!(
             !blob.windows(secret.len()).any(|w| w == &secret[..]),
-            "raw secret не должен утечь в blob"
+            "raw secret must not leak into the blob"
         );
         assert!(is_sealed(&blob));
+        assert!(!is_legacy_v1(&blob));
         assert!(!is_sealed(&secret));
     }
 
     #[test]
     fn wrong_dek_errs_not_garbage() {
-        let blob = seal(b"topsecret", &dek_a(), DOM_ID);
+        let blob = seal(b"topsecret", &dek_a(), DOM_ID, PLACE_A);
         assert!(matches!(
-            unseal(&blob, &dek_b(), DOM_ID).unwrap_err(),
+            unseal(&blob, &dek_b(), DOM_ID, PLACE_A).unwrap_err(),
             AtRestError::Decrypt
         ));
     }
 
     #[test]
     fn domain_separation_same_dek_isolated() {
-        // Тот же DEK, другой домен → другой ключ → HMAC ловит (Tier-2 не
-        // расшифрует Tier-1 blob и наоборот). Док-во изоляции контекстов.
-        let blob = seal(b"identity-key-material", &dek_a(), DOM_ID);
+        let blob = seal(b"identity-key-material", &dek_a(), DOM_ID, PLACE_A);
         assert!(matches!(
-            unseal(&blob, &dek_a(), DOM_DB).unwrap_err(),
+            unseal(&blob, &dek_a(), DOM_DB, PLACE_A).unwrap_err(),
             AtRestError::Decrypt
         ));
     }
 
     #[test]
+    fn blob_moved_to_another_place_is_rejected() {
+        let blob = seal(b"message body", &dek_a(), DOM_DB, PLACE_A);
+        assert!(matches!(
+            unseal(&blob, &dek_a(), DOM_DB, PLACE_B).unwrap_err(),
+            AtRestError::Decrypt
+        ));
+    }
+
+    #[test]
+    fn place_and_domain_boundary_is_unambiguous() {
+        // Without length prefixes ("ab", "c") and ("a", "bc") would share an AAD.
+        let blob = seal(b"x", &dek_a(), b"ab", b"c");
+        assert_eq!(unseal(&blob, &dek_a(), b"ab", b"c").unwrap(), b"x");
+        assert!(matches!(
+            unseal(&blob, &dek_a(), b"ab", b"bc").unwrap_err(),
+            AtRestError::Decrypt
+        ));
+        assert_ne!(aad_v2(b"ab", b"c"), aad_v2(b"a", b"bc"));
+    }
+
+    #[test]
     fn tampered_blob_errs() {
-        let mut blob = seal(b"data", &dek_a(), DOM_ID);
+        let mut blob = seal(b"data", &dek_a(), DOM_ID, PLACE_A);
         let last = blob.len() - 1;
         blob[last] ^= 0x01;
         assert!(matches!(
-            unseal(&blob, &dek_a(), DOM_ID).unwrap_err(),
+            unseal(&blob, &dek_a(), DOM_ID, PLACE_A).unwrap_err(),
             AtRestError::Decrypt
+        ));
+    }
+
+    #[test]
+    fn rewritten_version_byte_is_rejected_by_both_readers() {
+        let mut blob = seal(b"x", &dek_a(), DOM_ID, PLACE_A);
+        blob[4] = VERSION_V1;
+        assert!(matches!(
+            unseal(&blob, &dek_a(), DOM_ID, PLACE_A).unwrap_err(),
+            AtRestError::UnsupportedVersion(VERSION_V1)
+        ));
+        assert!(matches!(
+            unseal_legacy_v1(&blob, &dek_a(), DOM_ID).unwrap_err(),
+            AtRestError::Decrypt
+        ));
+    }
+
+    #[test]
+    fn version_1_is_read_only_by_the_legacy_reader() {
+        let blob = seal_legacy_v1(b"old secret", &dek_a(), DOM_ID);
+        assert!(is_legacy_v1(&blob));
+        assert!(matches!(
+            unseal(&blob, &dek_a(), DOM_ID, PLACE_A).unwrap_err(),
+            AtRestError::UnsupportedVersion(VERSION_V1)
+        ));
+        assert_eq!(
+            unseal_legacy_v1(&blob, &dek_a(), DOM_ID).unwrap(),
+            b"old secret"
+        );
+    }
+
+    #[test]
+    fn legacy_reader_refuses_version_2() {
+        let blob = seal(b"x", &dek_a(), DOM_ID, PLACE_A);
+        assert!(matches!(
+            unseal_legacy_v1(&blob, &dek_a(), DOM_ID).unwrap_err(),
+            AtRestError::UnsupportedVersion(VERSION)
         ));
     }
 
     #[test]
     fn not_sealed_and_bad_version() {
         assert!(matches!(
-            unseal(b"plain-not-sealed", &dek_a(), DOM_ID).unwrap_err(),
+            unseal(b"plain-not-sealed", &dek_a(), DOM_ID, PLACE_A).unwrap_err(),
             AtRestError::NotSealed
         ));
-        let mut blob = seal(b"x", &dek_a(), DOM_ID);
-        blob[4] = 0xFF; // версия
+        let mut blob = seal(b"x", &dek_a(), DOM_ID, PLACE_A);
+        blob[4] = 0xFF;
         assert!(matches!(
-            unseal(&blob, &dek_a(), DOM_ID).unwrap_err(),
+            unseal(&blob, &dek_a(), DOM_ID, PLACE_A).unwrap_err(),
             AtRestError::UnsupportedVersion(0xFF)
         ));
     }

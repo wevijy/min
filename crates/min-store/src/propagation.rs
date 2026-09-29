@@ -13,13 +13,7 @@
 use min_identity::ADDRESS_LEN;
 use rusqlite::OptionalExtension;
 
-use crate::{Result, Store, StoreError};
-
-/// SEC-14 HKDF domain-separation для propagation_queue.payload — отличается
-/// от identity (`min-identity-at-rest-v1`) и inbox/outbox (`min-store-blob-v1`).
-/// Тот же device-DEK ключует все три контекста криптографически изолированно
-/// (unit-proven `min_crypto::at_rest` `domain_separation_same_dek_isolated`).
-const PROP_BLOB_DOMAIN: &[u8] = b"min-store-prop-v1";
+use crate::{cells, Result, Store};
 
 /// `PROP-NODE-STATS-ABSENT`: снимок очереди пересылки для оператора.
 ///
@@ -82,13 +76,7 @@ impl Store {
     /// passthrough (legacy plaintext, backward-compat). `locked=true` →
     /// `Err(Locked)` (зеркало `seal_col`).
     fn seal_propagation_payload(&self, plain: &[u8]) -> Result<Vec<u8>> {
-        if self.locked {
-            return Err(StoreError::Locked);
-        }
-        Ok(match self.dek.as_deref() {
-            Some(dek) => min_crypto::at_rest::seal(plain, dek, PROP_BLOB_DOMAIN),
-            None => plain.to_vec(),
-        })
+        self.seal_col(cells::PROPAGATION_PAYLOAD, plain)
     }
 
     /// SEC-14: расшифровать propagation `payload`. Возвращает `(plain,
@@ -96,21 +84,7 @@ impl Store {
     /// задан → caller мигрирует (re-seal UPDATE). Битый sealed-blob →
     /// `StoreError::Decrypt` (loud).
     fn open_propagation_payload(&self, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
-        if self.locked {
-            return Err(StoreError::Locked);
-        }
-        match self.dek.as_deref() {
-            Some(dek) => {
-                if min_crypto::at_rest::is_sealed(stored) {
-                    let pt = min_crypto::at_rest::unseal(stored, dek, PROP_BLOB_DOMAIN)
-                        .map_err(|_| StoreError::Decrypt)?;
-                    Ok((pt, false))
-                } else {
-                    Ok((stored.to_vec(), true)) // legacy plaintext → migrate
-                }
-            }
-            None => Ok((stored.to_vec(), false)), // legacy mode, no DEK
-        }
+        self.open_col(cells::PROPAGATION_PAYLOAD, stored)
     }
 
     /// Положить сообщение в очередь пересылки. Идемпотентно по `transient_id`:

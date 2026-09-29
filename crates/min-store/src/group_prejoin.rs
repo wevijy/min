@@ -20,12 +20,7 @@
 
 use rusqlite::params;
 
-use crate::{now_ms, Result, Store, StoreError};
-
-/// HKDF-домен снимка pre-join состояния. Отделён и от `MLS_STATE_DOMAIN`, и от
-/// `MLS_GROUPS_DOMAIN`: извлечённый blob нельзя подставить как снимок другого
-/// слоя (unit-proven `at_rest::domain_separation_*`).
-pub const GROUP_PREJOIN_DOMAIN: &[u8] = b"min-group-prejoin-v1";
+use crate::{cells, now_ms, Result, Store, StoreError};
 
 /// Snapshot, как он живёт на диске.
 #[derive(Debug, Clone)]
@@ -43,8 +38,7 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        let sealed =
-            crate::seal_with_domain(self.dek.as_deref(), state_bytes, GROUP_PREJOIN_DOMAIN);
+        let sealed = crate::seal_with(self.dek.as_deref(), cells::GROUP_PREJOIN_BLOB, state_bytes);
         let tx = self.conn.transaction()?;
         let current: i64 = tx
             .query_row(
@@ -85,7 +79,7 @@ impl Store {
             None => Ok(None),
             Some((stored, version)) => {
                 let blob =
-                    crate::unseal_with_domain(self.dek.as_deref(), &stored, GROUP_PREJOIN_DOMAIN)?;
+                    crate::open_with(self.dek.as_deref(), cells::GROUP_PREJOIN_BLOB, &stored)?.0;
                 Ok(Some(GroupPrejoinRow {
                     blob,
                     version: version as u64,
@@ -172,10 +166,13 @@ mod tests {
             )
             .unwrap();
         assert!(
-            crate::unseal_with_domain(
+            crate::open_with(
                 Some(&[7u8; 32]),
+                crate::cells::Cell {
+                    domain: crate::cells::MLS_STATE_BLOB.domain,
+                    ..crate::cells::GROUP_PREJOIN_BLOB
+                },
                 &sealed,
-                crate::mls_state::MLS_STATE_DOMAIN
             )
             .is_err(),
             "снимок pre-join не имеет права открываться доменом mls_state"

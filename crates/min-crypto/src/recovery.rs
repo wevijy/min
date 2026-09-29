@@ -3,10 +3,10 @@
 //! device-DEK под паролём, чтобы пользователь мог **выйти из аккаунта**
 //! (Keystore-обёртка DEK стирается) и **войти обратно по паролю**.
 //!
-//! Шифр — проверенный `at_rest`-Token (AES-256-CBC + HMAC-SHA256,
-//! encrypt-then-MAC): DRY, **без нового AEAD и без PQ**. Argon2id выводит
-//! ТОЛЬКО KEK (key-encryption-key) из пароля — wire/at-rest red-line
-//! (выбор примитивов провода и хранения) не затрагивается.
+//! Шифр — `at_rest` (XChaCha20-Poly1305), **без PQ**: обмена ключами нет.
+//! Argon2id выводит ТОЛЬКО KEK (key-encryption-key) из пароля. Blob,
+//! записанный до версии 2 конверта, открывается: без пароля его не
+//! перезапечатать.
 //!
 //! **#1 ≠ BIP39 25-е слово-passphrase** — это разные звери: #1 = локальная
 //! ре-аутентификация в sealed-аккаунт на этом устройстве; мнемоника =
@@ -14,7 +14,7 @@
 //!
 //! Формат blob'а:
 //! ```text
-//! MAGIC(4)=b"MNR1" || VERSION(1) || salt(16) || at_rest::seal(dek, kek, RECOVERY_DOMAIN)
+//! MAGIC(4)=b"MNR1" || VERSION(1) || salt(16) || at_rest::seal(dek, kek, RECOVERY_DOMAIN, RECOVERY_PLACE)
 //! ```
 //!
 //! Параметры Argon2id запинены по OWASP Password Storage Cheat Sheet
@@ -37,9 +37,11 @@ const VERSION: u8 = 1;
 use crate::pwkdf::SALT_LEN;
 const HEADER_LEN: usize = 4 + 1 + SALT_LEN; // MAGIC(4) + VERSION(1) + salt(16)
 
-/// HKDF-домен внутреннего `at_rest`-Token'а. Изолирует recovery-обёрнутый
+/// HKDF-домен внутреннего `at_rest`-конверта. Изолирует recovery-обёрнутый
 /// DEK от identity (`min-identity-at-rest-v1`) и store (`min-store-blob-v1`).
 const RECOVERY_DOMAIN: &[u8] = b"min-recovery-dek-v1";
+/// Place of the sealed DEK inside a recovery blob.
+const RECOVERY_PLACE: &[u8] = b"recovery.dek";
 
 #[derive(Debug, Error)]
 pub enum RecoveryError {
@@ -66,7 +68,7 @@ pub fn wrap(dek: &[u8; DEK_LEN], password: &str) -> Result<Vec<u8>, RecoveryErro
     let mut salt = [0u8; SALT_LEN];
     OsRng.fill_bytes(&mut salt);
     let kek = derive_kek(password.as_bytes(), &salt)?;
-    let inner = at_rest::seal(dek, &kek, RECOVERY_DOMAIN);
+    let inner = at_rest::seal(dek, &kek, RECOVERY_DOMAIN, RECOVERY_PLACE);
     let mut out = Vec::with_capacity(HEADER_LEN + inner.len());
     out.extend_from_slice(&MAGIC);
     out.push(VERSION);
@@ -77,7 +79,7 @@ pub fn wrap(dek: &[u8; DEK_LEN], password: &str) -> Result<Vec<u8>, RecoveryErro
 
 /// Распечатать recovery-blob. Неверный пароль / порча / подмена →
 /// [`RecoveryError::WrongPassword`] (НЕ паника и НЕ мусорный ключ —
-/// HMAC `at_rest`-Token'а ловит это до возврата).
+/// тег `at_rest`-конверта ловит это до возврата).
 pub fn unwrap(blob: &[u8], password: &str) -> Result<[u8; DEK_LEN], RecoveryError> {
     if blob.len() < HEADER_LEN || blob[..MAGIC.len()] != MAGIC {
         return Err(RecoveryError::NotRecovery);
@@ -88,8 +90,9 @@ pub fn unwrap(blob: &[u8], password: &str) -> Result<[u8; DEK_LEN], RecoveryErro
     }
     let salt = &blob[MAGIC.len() + 1..HEADER_LEN];
     let kek = derive_kek(password.as_bytes(), salt)?;
-    let plain = at_rest::unseal(&blob[HEADER_LEN..], &kek, RECOVERY_DOMAIN)
-        .map_err(|_| RecoveryError::WrongPassword)?;
+    let plain =
+        at_rest::unseal_importing_v1(&blob[HEADER_LEN..], &kek, RECOVERY_DOMAIN, RECOVERY_PLACE)
+            .map_err(|_| RecoveryError::WrongPassword)?;
     plain
         .as_slice()
         .try_into()
@@ -138,7 +141,7 @@ mod tests {
 
     #[test]
     fn tampered_salt_rejected() {
-        // Подмена соли → другой KEK → HMAC at_rest ловит (не мусор).
+        // Подмена соли → другой KEK → тег at_rest ловит (не мусор).
         let mut blob = wrap(&dek(), "passw0rd-strong").unwrap();
         blob[MAGIC.len() + 1] ^= 0xFF;
         assert!(matches!(
@@ -166,6 +169,22 @@ mod tests {
     }
 
     #[test]
+    fn recovery_file_written_before_v2_still_opens() {
+        // A recovery file lives off the device and cannot be resealed in
+        // place, so its inner v1 envelope must keep opening on import.
+        let k = dek();
+        let mut salt = [0u8; SALT_LEN];
+        OsRng.fill_bytes(&mut salt);
+        let kek = derive_kek(b"passw0rd-strong", &salt).unwrap();
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&MAGIC);
+        blob.push(VERSION);
+        blob.extend_from_slice(&salt);
+        blob.extend_from_slice(&at_rest::seal_legacy_v1(&k, &kek, RECOVERY_DOMAIN));
+        assert_eq!(unwrap(&blob, "passw0rd-strong").unwrap(), k);
+    }
+
+    #[test]
     fn distinct_salt_per_wrap_both_valid() {
         let k = dek();
         let b1 = wrap(&k, "same-password-123").unwrap();
@@ -182,7 +201,7 @@ mod tests {
         assert_eq!(&blob[..4], b"MNR1");
         assert_eq!(blob[4], VERSION);
         assert!(blob.len() > HEADER_LEN);
-        // inner начинается at_rest-маркером MNK1 (переиспользование Token).
+        // inner начинается at_rest-маркером MNK1.
         assert_eq!(&blob[HEADER_LEN..HEADER_LEN + 4], b"MNK1");
         assert!(
             !blob.windows(DEK_LEN).any(|w| w == k),

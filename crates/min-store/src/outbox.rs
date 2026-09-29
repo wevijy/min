@@ -24,7 +24,7 @@
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
-use crate::{ReactionSide, Result, Store};
+use crate::{cells, ReactionSide, Result, Store};
 
 /// Полный список колонок outbox в порядке, ожидаемом [`row_to_raw`]
 /// (индексы 0..=24). Один источник для всех пяти full-read SELECT'ов
@@ -300,7 +300,7 @@ impl Store {
         payload: &[u8],
         now_ms: i64,
     ) -> Result<i64> {
-        let sealed_payload = self.seal_col(payload)?;
+        let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, payload)?;
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, payload_kind) \
              VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4)",
@@ -330,10 +330,10 @@ impl Store {
         // SEC-9: pre-seal все три blob'а — если Store locked, не делаем
         // никакой INSERT (warn+drop). Альтернатива (lazy seal в params!)
         // потребовала бы fallible-`map`, params!-макрос не поддерживает `?`.
-        let sealed_payload = self.seal_col(payload)?;
-        let sealed_content = self.seal_col(content)?;
+        let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, payload)?;
+        let sealed_content = self.seal_col(cells::OUTBOX_CONTENT, content)?;
         let sealed_title: Option<Vec<u8>> = match title {
-            Some(t) => Some(self.seal_col(t)?),
+            Some(t) => Some(self.seal_col(cells::OUTBOX_TITLE, t)?),
             None => None,
         };
         self.conn.execute(
@@ -383,14 +383,14 @@ impl Store {
     }
 
     fn outbox_insert_row(&self, a: OutboxInsertFull, status: Status) -> Result<i64> {
-        let sealed_payload = self.seal_col(a.payload)?;
-        let sealed_content = self.seal_col(a.content)?;
+        let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, a.payload)?;
+        let sealed_content = self.seal_col(cells::OUTBOX_CONTENT, a.content)?;
         let sealed_title: Option<Vec<u8>> = match a.title {
-            Some(t) => Some(self.seal_col(t)?),
+            Some(t) => Some(self.seal_col(cells::OUTBOX_TITLE, t)?),
             None => None,
         };
         let sealed_quote: Option<Vec<u8>> = match a.reply_quote {
-            Some(q) => Some(self.seal_col(q)?),
+            Some(q) => Some(self.seal_col(cells::OUTBOX_REPLY_QUOTE, q)?),
             None => None,
         };
         let attach_ok = crate::check_attach_size(a.image_bytes).is_ok()
@@ -400,17 +400,17 @@ impl Store {
         } else {
             (None, None, None, None)
         };
-        let sealed_img_t = self.seal_text(img_t)?;
+        let sealed_img_t = self.seal_text(cells::OUTBOX_IMAGE_TYPE, img_t)?;
         let sealed_img: Option<Vec<u8>> = match img_b {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::OUTBOX_IMAGE_BYTES, b)?),
             None => None,
         };
         let sealed_fname: Option<Vec<u8>> = match fname {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::OUTBOX_FILE_NAME, b)?),
             None => None,
         };
         let sealed_fbytes: Option<Vec<u8>> = match fbytes {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::OUTBOX_FILE_BYTES, b)?),
             None => None,
         };
         self.conn.execute(
@@ -488,7 +488,7 @@ impl Store {
     /// Err(Locked). Несуществующий id = no-op.
     pub fn outbox_set_reply_quote(&self, id: i64, quote: Option<&[u8]>) -> Result<()> {
         let sealed: Option<Vec<u8>> = match quote {
-            Some(q) => Some(self.seal_col(q)?),
+            Some(q) => Some(self.seal_col(cells::OUTBOX_REPLY_QUOTE, q)?),
             None => None,
         };
         self.conn.execute(
@@ -517,21 +517,27 @@ impl Store {
         crate::check_attach_size(image_bytes)?;
         crate::check_attach_size(file_bytes)?;
         let s_img: Option<Vec<u8>> = match image_bytes {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::OUTBOX_IMAGE_BYTES, b)?),
             None => None,
         };
         let s_fname: Option<Vec<u8>> = match file_name {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::OUTBOX_FILE_NAME, b)?),
             None => None,
         };
         let s_fbytes: Option<Vec<u8>> = match file_bytes {
-            Some(b) => Some(self.seal_col(b)?),
+            Some(b) => Some(self.seal_col(cells::OUTBOX_FILE_BYTES, b)?),
             None => None,
         };
         self.conn.execute(
             "UPDATE outbox SET image_bytes = ?1, image_type = ?2, file_name = ?3, file_bytes = ?4 \
              WHERE id = ?5",
-            params![s_img, self.seal_text(image_type)?, s_fname, s_fbytes, id],
+            params![
+                s_img,
+                self.seal_text(cells::OUTBOX_IMAGE_TYPE, image_type)?,
+                s_fname,
+                s_fbytes,
+                id
+            ],
         )?;
         Ok(())
     }
@@ -588,16 +594,17 @@ impl Store {
         emoji: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        let (emoji_col, at_col) = match side {
-            ReactionSide::Mine => ("reaction_mine_emoji", "reaction_mine_at_ms"),
-            ReactionSide::Theirs => ("reaction_theirs_emoji", "reaction_theirs_at_ms"),
+        let (emoji_cell, at_col) = match side {
+            ReactionSide::Mine => (cells::OUTBOX_REACTION_MINE, "reaction_mine_at_ms"),
+            ReactionSide::Theirs => (cells::OUTBOX_REACTION_THEIRS, "reaction_theirs_at_ms"),
         };
+        let emoji_col = emoji_cell.column;
         let (emoji_val, at_val): (Option<&str>, Option<i64>) = if emoji.is_empty() {
             (None, None)
         } else {
             (Some(emoji), Some(now_ms))
         };
-        let emoji_val = self.seal_text(emoji_val)?;
+        let emoji_val = self.seal_text(emoji_cell, emoji_val)?;
         let sql = format!(
             "UPDATE outbox SET {emoji_col} = ?3, {at_col} = ?4 \
              WHERE dest_hash = ?1 AND lxmf_timestamp_f64 = ?2"
@@ -622,7 +629,7 @@ impl Store {
         payload: &[u8],
         payload_kind: PayloadKind,
     ) -> Result<()> {
-        let sealed_payload = self.seal_col(payload)?;
+        let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, payload)?;
         self.conn.execute(
             "UPDATE outbox SET payload = ?1, payload_kind = ?3 WHERE id = ?2",
             params![sealed_payload, id, payload_kind.as_i64()],
@@ -875,8 +882,8 @@ impl Store {
         content: &[u8],
         now_ms: i64,
     ) -> Result<i64> {
-        let sealed_payload = self.seal_col(&[])?;
-        let sealed_content = self.seal_col(content)?;
+        let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, &[])?;
+        let sealed_content = self.seal_col(cells::OUTBOX_CONTENT, content)?;
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
              next_attempt_at_ms, send_id, content, payload_kind) \
@@ -1128,24 +1135,24 @@ impl Store {
         };
         let mut entries = Vec::with_capacity(raws.len());
         for raw in raws {
-            let (payload, pl) = crate::open_with(dek, &raw.payload)?;
+            let (payload, pl) = crate::open_with(dek, cells::OUTBOX_PAYLOAD, &raw.payload)?;
             let (content, cl) = match &raw.content {
                 Some(c) => {
-                    let (p, l) = crate::open_with(dek, c)?;
+                    let (p, l) = crate::open_with(dek, cells::OUTBOX_CONTENT, c)?;
                     (Some(p), l)
                 }
                 None => (None, false),
             };
             let (title, tl) = match &raw.title {
                 Some(t) => {
-                    let (p, l) = crate::open_with(dek, t)?;
+                    let (p, l) = crate::open_with(dek, cells::OUTBOX_TITLE, t)?;
                     (Some(p), l)
                 }
                 None => (None, false),
             };
             let (reply_quote, ql) = match &raw.reply_quote {
                 Some(q) => {
-                    let (p, l) = crate::open_with(dek, q)?;
+                    let (p, l) = crate::open_with(dek, cells::OUTBOX_REPLY_QUOTE, q)?;
                     (Some(p), l)
                 }
                 None => (None, false),
@@ -1157,10 +1164,10 @@ impl Store {
                 tx.execute(
                     "UPDATE outbox SET payload = ?1, content = ?2, title = ?3, reply_quote = ?4 WHERE id = ?5",
                     params![
-                        crate::seal_with(dek, &payload),
-                        content.as_deref().map(|c| crate::seal_with(dek, c)),
-                        title.as_deref().map(|t| crate::seal_with(dek, t)),
-                        reply_quote.as_deref().map(|q| crate::seal_with(dek, q)),
+                        crate::seal_with(dek, cells::OUTBOX_PAYLOAD, &payload),
+                        content.as_deref().map(|c| crate::seal_with(dek, cells::OUTBOX_CONTENT, c)),
+                        title.as_deref().map(|t| crate::seal_with(dek, cells::OUTBOX_TITLE, t)),
+                        reply_quote.as_deref().map(|q| crate::seal_with(dek, cells::OUTBOX_REPLY_QUOTE, q)),
                         id
                     ],
                 )?;
@@ -1185,9 +1192,17 @@ impl Store {
                 reply_quote,
                 lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
                 read_at_ms: raw.read_at_ms,
-                reaction_mine_emoji: crate::open_text_with(dek, raw.reaction_mine_emoji)?,
+                reaction_mine_emoji: crate::open_text_with(
+                    dek,
+                    cells::OUTBOX_REACTION_MINE,
+                    raw.reaction_mine_emoji,
+                )?,
                 reaction_mine_at_ms: raw.reaction_mine_at_ms,
-                reaction_theirs_emoji: crate::open_text_with(dek, raw.reaction_theirs_emoji)?,
+                reaction_theirs_emoji: crate::open_text_with(
+                    dek,
+                    cells::OUTBOX_REACTION_THEIRS,
+                    raw.reaction_theirs_emoji,
+                )?,
                 reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
                 // MSGR-EDITDEL (v12): outbox_claim_due — pending → in-flight
                 // path, edit/deleted state не релевантен (отправляем оригинал).
@@ -1436,7 +1451,7 @@ impl Store {
             )
             .optional()?;
         match sealed {
-            Some(s) => Ok(Some(self.open_attachment(s)?)),
+            Some(s) => Ok(Some(self.open_attachment(cells::OUTBOX_ATTACH, s)?)),
             None => Ok(None),
         }
     }
@@ -1447,24 +1462,24 @@ impl Store {
     /// если хоть одна была plaintext при заданном DEK (→ caller мигрирует).
     /// Битый sealed-blob → `StoreError::Decrypt` (loud, как S2/S3).
     fn decrypt_outbox(&self, raw: RawOutbox) -> Result<(OutboxEntry, bool)> {
-        let (payload, pl) = self.open_col(&raw.payload)?;
+        let (payload, pl) = self.open_col(cells::OUTBOX_PAYLOAD, &raw.payload)?;
         let (content, cl) = match &raw.content {
             Some(c) => {
-                let (p, l) = self.open_col(c)?;
+                let (p, l) = self.open_col(cells::OUTBOX_CONTENT, c)?;
                 (Some(p), l)
             }
             None => (None, false),
         };
         let (title, tl) = match &raw.title {
             Some(t) => {
-                let (p, l) = self.open_col(t)?;
+                let (p, l) = self.open_col(cells::OUTBOX_TITLE, t)?;
                 (Some(p), l)
             }
             None => (None, false),
         };
         let (reply_quote, ql) = match &raw.reply_quote {
             Some(q) => {
-                let (p, l) = self.open_col(q)?;
+                let (p, l) = self.open_col(cells::OUTBOX_REPLY_QUOTE, q)?;
                 (Some(p), l)
             }
             None => (None, false),
@@ -1472,22 +1487,22 @@ impl Store {
         // MSGR-EDITDEL (v12): edit_content sealed под тем же DEK; legacy
         // (pre-v12) → NULL, distillation тривиальна.
         let edit_content = match &raw.edit_content {
-            Some(eb) => Some(self.open_col_sealed_only(eb)?),
+            Some(eb) => Some(self.open_col_sealed_only(cells::OUTBOX_EDIT_CONTENT, eb)?),
             None => None,
         };
         // MSGR-ATTACH/FILE persist (v17): sealed-колонки unseal'ятся как
         // edit_content — и так же требуют печати (post-SEC-1 колонки,
         // `STORE-ACCEPTS-UNSEALED-BLOBS`); re-seal на диск не делаем.
         let image_bytes = match &raw.image_bytes {
-            Some(b) => Some(self.open_col_sealed_only(b)?),
+            Some(b) => Some(self.open_col_sealed_only(cells::OUTBOX_IMAGE_BYTES, b)?),
             None => None,
         };
         let file_name = match &raw.file_name {
-            Some(b) => Some(self.open_col_sealed_only(b)?),
+            Some(b) => Some(self.open_col_sealed_only(cells::OUTBOX_FILE_NAME, b)?),
             None => None,
         };
         let file_bytes = match &raw.file_bytes {
-            Some(b) => Some(self.open_col_sealed_only(b)?),
+            Some(b) => Some(self.open_col_sealed_only(cells::OUTBOX_FILE_BYTES, b)?),
             None => None,
         };
         // PROD-ANDROID-ATTACH-RAM: lite-путь даёт размер из length(); full-путь
@@ -1517,15 +1532,17 @@ impl Store {
                 reply_quote,
                 lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
                 read_at_ms: raw.read_at_ms,
-                reaction_mine_emoji: self.open_text(raw.reaction_mine_emoji)?,
+                reaction_mine_emoji: self
+                    .open_text(cells::OUTBOX_REACTION_MINE, raw.reaction_mine_emoji)?,
                 reaction_mine_at_ms: raw.reaction_mine_at_ms,
-                reaction_theirs_emoji: self.open_text(raw.reaction_theirs_emoji)?,
+                reaction_theirs_emoji: self
+                    .open_text(cells::OUTBOX_REACTION_THEIRS, raw.reaction_theirs_emoji)?,
                 reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
                 edit_content,
                 edit_at_ms: raw.edit_at_ms,
                 deleted_at_ms: raw.deleted_at_ms,
                 image_bytes,
-                image_type: self.open_text(raw.image_type)?,
+                image_type: self.open_text(cells::OUTBOX_IMAGE_TYPE, raw.image_type)?,
                 file_name,
                 file_bytes,
                 image_size,
@@ -1542,17 +1559,17 @@ impl Store {
     fn migrate_outbox(&self, e: &OutboxEntry) -> Result<()> {
         // SEC-9: pre-seal — params!-макрос не пробрасывает `?`. Locked ⇒
         // Err(Locked) на первом же seal_col.
-        let sealed_payload = self.seal_col(&e.payload)?;
+        let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, &e.payload)?;
         let sealed_content: Option<Vec<u8>> = match e.content.as_deref() {
-            Some(c) => Some(self.seal_col(c)?),
+            Some(c) => Some(self.seal_col(cells::OUTBOX_CONTENT, c)?),
             None => None,
         };
         let sealed_title: Option<Vec<u8>> = match e.title.as_deref() {
-            Some(t) => Some(self.seal_col(t)?),
+            Some(t) => Some(self.seal_col(cells::OUTBOX_TITLE, t)?),
             None => None,
         };
         let sealed_quote: Option<Vec<u8>> = match e.reply_quote.as_deref() {
-            Some(q) => Some(self.seal_col(q)?),
+            Some(q) => Some(self.seal_col(cells::OUTBOX_REPLY_QUOTE, q)?),
             None => None,
         };
         self.conn.execute(

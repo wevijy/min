@@ -15,10 +15,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::{seal_with_domain, unseal_with_domain, Result, Store, StoreError};
-
-/// HKDF domain of the sealed sidecar; isolated from every column domain.
-pub const OWN_PREKEYS_DOMAIN: &[u8] = b"min-store-own-prekeys-v1";
+use crate::{cells, open_with, seal_with, Result, Store, StoreError};
 
 /// Suffix appended to the database file name to name the sidecar.
 pub const OWN_PREKEYS_SUFFIX: &str = "-offline-prekeys";
@@ -55,7 +52,20 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        unseal_with_domain(self.dek.as_deref(), &stored, OWN_PREKEYS_DOMAIN).map(Some)
+        if let Some(dek) = self.dek.as_deref() {
+            if min_crypto::at_rest::is_legacy_v1(&stored) {
+                // Written before the v2 envelope: open it once and write it
+                // back as v2, so the v1 reader is never needed for it again.
+                let domain = cells::OWN_PREKEYS_FILE.domain;
+                let slots = min_crypto::at_rest::unseal_legacy_v1(&stored, dek, domain)
+                    .map_err(|_| StoreError::Decrypt)?;
+                self.own_prekeys_save(&slots)?;
+                return Ok(Some(slots));
+            }
+        }
+        Ok(Some(
+            open_with(self.dek.as_deref(), cells::OWN_PREKEYS_FILE, &stored)?.0,
+        ))
     }
 
     /// Persist this node's own offline prekey slots, replacing the previous
@@ -68,7 +78,7 @@ impl Store {
         let Some(path) = self.own_prekeys_path() else {
             return Ok(());
         };
-        let blob = seal_with_domain(self.dek.as_deref(), slots, OWN_PREKEYS_DOMAIN);
+        let blob = seal_with(self.dek.as_deref(), cells::OWN_PREKEYS_FILE, slots);
         let mut tmp_name = path.as_os_str().to_os_string();
         tmp_name.push(".tmp");
         let tmp = PathBuf::from(tmp_name);
@@ -111,7 +121,7 @@ impl Store {
         let Some(path) = self.own_prekeys_path() else {
             return Ok(true);
         };
-        let blob = seal_with_domain(self.dek.as_deref(), slots, OWN_PREKEYS_DOMAIN);
+        let blob = seal_with(self.dek.as_deref(), cells::OWN_PREKEYS_FILE, slots);
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -201,6 +211,33 @@ mod tests {
 
         let reopened = Store::open(&db, Some(DEK)).unwrap();
         assert_eq!(reopened.own_prekeys_load().unwrap().as_deref(), Some(SLOTS));
+        cleanup(&db);
+    }
+
+    /// A sidecar the v1 writer left (golden, sealed under `[0x3D; 32]` and
+    /// opened by the reader before version 2) loads once and is rewritten as
+    /// version 2, so the v1 reader is not needed for it again.
+    #[test]
+    fn a_version_1_sidecar_loads_and_is_rewritten_as_version_2() {
+        const V1_DEK: [u8; 32] = [0x3D; 32];
+        const V1_SIDECAR: &str = "4d4e4b3101b6f6b90e949aa26d0897a241f11f0f5d1f51216ad6377507ef01be8cafe08a7eb5408f40cb5527f1ce3a0fb0dc0d722f8888d7c9c8ac06b56f9e355c4510cc4a";
+        let db = db_path("v1");
+        cleanup(&db);
+        let store = Store::open(&db, Some(V1_DEK)).unwrap();
+        let path = own_prekeys_path_for(&db);
+        std::fs::write(&path, hex::decode(V1_SIDECAR).unwrap()).unwrap();
+
+        assert_eq!(
+            store.own_prekeys_load().unwrap().as_deref(),
+            Some(&b"v1 own prekeys"[..])
+        );
+        let raw = std::fs::read(&path).unwrap();
+        assert!(min_crypto::at_rest::is_sealed(&raw));
+        assert!(!min_crypto::at_rest::is_legacy_v1(&raw), "rewritten as v2");
+        assert_eq!(
+            store.own_prekeys_load().unwrap().as_deref(),
+            Some(&b"v1 own prekeys"[..])
+        );
         cleanup(&db);
     }
 

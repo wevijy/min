@@ -19,7 +19,7 @@ use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
 
-use crate::{open_with, seal_with, Result, Store, StoreError};
+use crate::{cells, open_with, seal_with, Result, Store, StoreError};
 
 /// Запись одного channel-поста (R-S4 persisted). НЕ `Eq` — содержит f64
 /// (`lxmf_timestamp_f64`); `PartialEq` достаточно для тестов и UI.
@@ -147,7 +147,7 @@ impl Store {
             return Err(StoreError::Locked);
         }
         let roster_id = derive_roster_id(owner_identity, created_at_ms);
-        let sealed_name = seal_with(self.dek.as_deref(), name.as_bytes());
+        let sealed_name = seal_with(self.dek.as_deref(), cells::ROSTER_NAME, name.as_bytes());
         // PROD-STORE-TX: rosters + roster_members = 2 INSERT в разные таблицы ⇒
         // транзакция (краш между ними оставил бы roster без owner-member-строки).
         // `unchecked_transaction` — методы Store на `&self`.
@@ -187,7 +187,7 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        let sealed_name = seal_with(self.dek.as_deref(), name.as_bytes());
+        let sealed_name = seal_with(self.dek.as_deref(), cells::ROSTER_NAME, name.as_bytes());
         // PROD-STORE-TX: rosters + roster_members в одной транзакции (см.
         // roster_create) — иначе краш между INSERT'ами оставит roster без
         // owner-member-строки.
@@ -241,7 +241,7 @@ impl Store {
         for (rid, oid, sealed, policy_s, role_s, created, joined) in rows {
             let roster_id = bytes_to_array16(&rid)?;
             let owner_identity = oid; // S8c: raw hybrid bytes (store length-agnostic)
-            let (plain, _was_legacy) = open_with(dek_ref, &sealed)?;
+            let (plain, _was_legacy) = open_with(dek_ref, cells::ROSTER_NAME, &sealed)?;
             let name = String::from_utf8(plain)
                 .map_err(|e| StoreError::Migration(format!("roster.name utf8: {e}")))?;
             out.push(RosterRow {
@@ -277,7 +277,7 @@ impl Store {
         let role_s: String = r.get(3)?;
         let created: i64 = r.get(4)?;
         let joined: i64 = r.get(5)?;
-        let (plain, _) = open_with(dek_ref, &sealed)?;
+        let (plain, _) = open_with(dek_ref, cells::ROSTER_NAME, &sealed)?;
         let name = String::from_utf8(plain)
             .map_err(|e| StoreError::Migration(format!("roster.name utf8: {e}")))?;
         Ok(Some(RosterRow {
@@ -401,7 +401,7 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        let sealed = seal_with(self.dek.as_deref(), content);
+        let sealed = seal_with(self.dek.as_deref(), cells::ROSTER_POST_CONTENT, content);
         let changes = self.conn.execute(
             "INSERT OR IGNORE INTO roster_posts \
              (roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms) \
@@ -483,7 +483,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut out = Vec::with_capacity(rows.len());
         for (id, rid, sh, sealed, ts, ra, pending) in rows {
-            let (plain, _) = open_with(dek_ref, &sealed)?;
+            let (plain, _) = open_with(dek_ref, cells::ROSTER_POST_CONTENT, &sealed)?;
             out.push(RosterPostRow {
                 id,
                 roster_id: bytes_to_roster_id(&rid)?,
@@ -518,7 +518,7 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        let sealed = seal_with(self.dek.as_deref(), content);
+        let sealed = seal_with(self.dek.as_deref(), cells::ROSTER_POST_CONTENT, content);
         self.conn.execute(
             "INSERT INTO roster_posts \
              (roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms, \
