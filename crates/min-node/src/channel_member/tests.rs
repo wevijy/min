@@ -206,6 +206,75 @@ fn a_removed_member_cannot_read_what_follows() {
     }
 }
 
+/// TASK-191: an invite admits once. A removed member who still holds the
+/// invite he joined with, within its term, is refused; a fresh invite after
+/// the removal admits him again.
+#[test]
+fn a_removed_member_is_not_readmitted_by_his_old_invite() {
+    let key = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let card = private_card(&key, &[]);
+    let mut membership = Membership::new(NOW);
+    let old_invite = invite(&key, &card, &bob);
+    join(&mut membership, &card, &bob, Some(&old_invite)).unwrap();
+    assert!(membership.remove(&lxmf(&bob), NOW));
+
+    assert_eq!(
+        join(&mut membership, &card, &bob, Some(&old_invite)),
+        Err(GrantError::Refused(JoinRefusal::InviteUsed))
+    );
+    assert!(!membership.is_member(&lxmf(&bob)));
+
+    let fresh = sign_invite(&key, &card, &lxmf(&bob), NOW + 7200).unwrap();
+    assert_eq!(
+        join(&mut membership, &card, &bob, Some(&fresh)).unwrap(),
+        membership.keys()
+    );
+}
+
+/// A member who sends his invite again is still a member: the invite was
+/// redeemed by him, and he may have the keys anyway.
+#[test]
+fn a_member_may_repeat_his_invite() {
+    let key = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let card = private_card(&key, &[]);
+    let mut membership = Membership::new(NOW);
+    let bob_invite = invite(&key, &card, &bob);
+    join(&mut membership, &card, &bob, Some(&bob_invite)).unwrap();
+    assert_eq!(
+        join(&mut membership, &card, &bob, Some(&bob_invite)).unwrap(),
+        membership.keys()
+    );
+}
+
+/// A redeemed invite is forgotten once it expires: past its term it admits
+/// nobody anyway.
+#[test]
+fn a_redeemed_invite_is_forgotten_after_its_term() {
+    let key = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let dave = PrivateIdentity::generate();
+    let card = private_card(&key, &[]);
+    let mut membership = Membership::new(NOW);
+    join(
+        &mut membership,
+        &card,
+        &bob,
+        Some(&invite(&key, &card, &bob)),
+    )
+    .unwrap();
+    assert_eq!(membership.redeemed_count(), 1);
+    let channel = card.destination().hash;
+    let later = sign_invite(&key, &card, &lxmf(&dave), NOW + 7 * 3600).unwrap();
+    membership.answer(
+        &build_join(&dave, &channel, Some(&later)),
+        &card,
+        NOW + 3600,
+    );
+    assert_eq!(membership.redeemed_count(), 1, "Bob's expired, Dave's kept");
+}
+
 /// Acceptance arm 3: the planned rotation is due after a week, not before.
 #[test]
 fn the_planned_rotation_is_due_after_a_week() {
@@ -314,6 +383,26 @@ fn a_membership_survives_its_snapshot() {
     assert_eq!(
         join(&mut restored, &card, &bob, None).unwrap(),
         membership.keys()
+    );
+}
+
+/// TASK-191: the redeemed invites survive the snapshot, so a restart does
+/// not reopen the door for a removed member.
+#[test]
+fn a_redeemed_invite_survives_the_snapshot() {
+    let key = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let card = private_card(&key, &[]);
+    let mut membership = Membership::new(NOW);
+    let old_invite = invite(&key, &card, &bob);
+    join(&mut membership, &card, &bob, Some(&old_invite)).unwrap();
+    assert!(membership.remove(&lxmf(&bob), NOW));
+
+    let mut restored = Membership::decode(&membership.encode()).unwrap();
+    assert_eq!(restored.redeemed_count(), 1);
+    assert_eq!(
+        join(&mut restored, &card, &bob, Some(&old_invite)),
+        Err(GrantError::Refused(JoinRefusal::InviteUsed))
     );
 }
 

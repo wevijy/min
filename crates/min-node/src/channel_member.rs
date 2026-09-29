@@ -24,7 +24,9 @@
 //!
 //! A forwarded invite is worthless: the host admits only the requester whose
 //! `lxmf.delivery` address, computed from the identity the join proves, is
-//! `invitee`.
+//! `invitee`. An invite admits once (TASK-191): the host remembers the
+//! invites redeemed until they expire, so a removed member cannot come back
+//! with the one he joined by.
 //!
 //! # Join (a Resource on a Link to the channel)
 //!
@@ -81,6 +83,9 @@ pub const KEY_ROTATION_SECS: u64 = 7 * 24 * 60 * 60;
 pub const MAX_CONTENT_KEYS: usize = 64;
 /// Members of one private channel at most.
 pub const MAX_MEMBERS: usize = 1024;
+/// Redeemed invites a host remembers at most, until they expire; room for
+/// the whole member list turning over several times within an invite term.
+pub const MAX_REDEEMED_INVITES: usize = 4 * MAX_MEMBERS;
 
 /// A content key of a private channel.
 pub type ContentKey = [u8; CONTENT_KEY_LEN];
@@ -117,10 +122,12 @@ pub enum JoinRefusal {
     Full,
     #[error("the host failed to seal the keys")]
     HostFault,
+    #[error("the invite was already redeemed")]
+    InviteUsed,
 }
 
 impl JoinRefusal {
-    const ALL: [JoinRefusal; 10] = [
+    const ALL: [JoinRefusal; 11] = [
         JoinRefusal::Malformed,
         JoinRefusal::WrongChannel,
         JoinRefusal::NotPrivate,
@@ -131,6 +138,7 @@ impl JoinRefusal {
         JoinRefusal::NotAMember,
         JoinRefusal::Full,
         JoinRefusal::HostFault,
+        JoinRefusal::InviteUsed,
     ];
 
     fn code(self) -> u8 {
@@ -220,6 +228,13 @@ pub fn verify_invite(bytes: &[u8], card: &ChannelCard) -> Result<Invite, JoinRef
     })
 }
 
+/// What identifies an invite for redemption: the digest of its signed part.
+/// The signature is left out, so a second signature over the same fields is
+/// the same invite.
+fn invite_id(invite: &[u8]) -> [u8; 32] {
+    Sha256::digest(&invite[..INVITE_LEN - HYBRID_SIG_LEN]).into()
+}
+
 /// Build a join of `channel` as `me`: with an invite to become a member, or
 /// without one to fetch the keys again.
 pub fn build_join(
@@ -303,12 +318,14 @@ struct Member {
     mlkem_ek: Box<[u8; MLKEM1024_EK_LEN]>,
 }
 
-/// A host's side of a private channel: the keys, newest first, and who may
-/// have them.
+/// A host's side of a private channel: the keys, newest first, who may
+/// have them, and the invites already redeemed.
 pub struct Membership {
     keys: Vec<Zeroizing<ContentKey>>,
     members: HashMap<[u8; ADDRESS_LEN], Member>,
     rotated_at: u64,
+    /// [`invite_id`] → the invite's `expires`.
+    redeemed: HashMap<[u8; 32], u64>,
 }
 
 impl Membership {
@@ -318,6 +335,7 @@ impl Membership {
             keys: Vec::new(),
             members: HashMap::new(),
             rotated_at: now_s,
+            redeemed: HashMap::new(),
         };
         membership.rotate(now_s);
         membership
@@ -339,6 +357,11 @@ impl Membership {
 
     pub fn member_count(&self) -> usize {
         self.members.len()
+    }
+
+    #[cfg(test)]
+    fn redeemed_count(&self) -> usize {
+        self.redeemed.len()
     }
 
     /// Start a new key; the oldest beyond [`MAX_CONTENT_KEYS`] goes.
@@ -390,18 +413,31 @@ impl Membership {
         let lxmf = Destination::single_input(&join.requester, "lxmf", &["delivery"])
             .map_err(|_| JoinRefusal::Malformed)?
             .hash;
+        let mut redeems = None;
         match &join.invite {
-            Some(invite) => {
-                let invite = verify_invite(invite, card)?;
+            Some(invite_bytes) => {
+                let invite = verify_invite(invite_bytes, card)?;
                 if invite.expires <= now_s {
                     return Err(JoinRefusal::InviteExpired);
                 }
                 if invite.invitee != lxmf {
                     return Err(JoinRefusal::NotTheInvitee);
                 }
-                if !self.is_member(&lxmf) && self.members.len() >= MAX_MEMBERS {
+                self.redeemed.retain(|_, expires| *expires > now_s);
+                let id = invite_id(invite_bytes);
+                let known = self.redeemed.contains_key(&id);
+                if !self.is_member(&lxmf) {
+                    if known {
+                        return Err(JoinRefusal::InviteUsed);
+                    }
+                    if self.members.len() >= MAX_MEMBERS {
+                        return Err(JoinRefusal::Full);
+                    }
+                }
+                if !known && self.redeemed.len() >= MAX_REDEEMED_INVITES {
                     return Err(JoinRefusal::Full);
                 }
+                redeems = Some((id, invite.expires));
             }
             None if !self.is_member(&lxmf) => return Err(JoinRefusal::NotAMember),
             None => {}
@@ -412,6 +448,9 @@ impl Membership {
         };
         let grant = self.seal_keys(&channel, &lxmf, &member)?;
         self.members.insert(lxmf, member);
+        if let Some((id, expires)) = redeems {
+            self.redeemed.insert(id, expires);
+        }
         Ok(grant)
     }
 
@@ -439,13 +478,17 @@ impl Membership {
 
     /// The host's snapshot for its store: `rotated_at` u64, key
     /// count u8, keys, member count u16, then each member's `lxmf.delivery`
-    /// address, X25519 key and ML-KEM key, in address order.
+    /// address, X25519 key and ML-KEM key, in address order; then the
+    /// redeemed invite count u16 and each invite's id and `expires` u64, in
+    /// id order.
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::with_capacity(
             8 + 1
                 + self.keys.len() * CONTENT_KEY_LEN
                 + 2
-                + self.members.len() * (ADDRESS_LEN + 32 + MLKEM1024_EK_LEN),
+                + self.members.len() * (ADDRESS_LEN + 32 + MLKEM1024_EK_LEN)
+                + 2
+                + self.redeemed.len() * (32 + 8),
         ));
         out.extend_from_slice(&self.rotated_at.to_be_bytes());
         out.push(self.keys.len() as u8);
@@ -459,6 +502,13 @@ impl Membership {
             out.extend_from_slice(lxmf);
             out.extend_from_slice(&member.x25519);
             out.extend_from_slice(member.mlkem_ek.as_ref());
+        }
+        out.extend_from_slice(&(self.redeemed.len() as u16).to_be_bytes());
+        let mut redeemed: Vec<_> = self.redeemed.iter().collect();
+        redeemed.sort_by_key(|(id, _)| **id);
+        for (id, expires) in redeemed {
+            out.extend_from_slice(id);
+            out.extend_from_slice(&expires.to_be_bytes());
         }
         out
     }
@@ -491,13 +541,24 @@ impl Membership {
             };
             members.insert(lxmf, member);
         }
-        if !reader.0.is_empty() || members.len() != member_count {
+        let redeemed_count = usize::from(u16::from_be_bytes(reader.take(2)?.try_into().ok()?));
+        if redeemed_count > MAX_REDEEMED_INVITES {
+            return None;
+        }
+        let mut redeemed = HashMap::with_capacity(redeemed_count);
+        for _ in 0..redeemed_count {
+            let id: [u8; 32] = reader.take(32)?.try_into().ok()?;
+            redeemed.insert(id, reader.u64()?);
+        }
+        if !reader.0.is_empty() || members.len() != member_count || redeemed.len() != redeemed_count
+        {
             return None;
         }
         Some(Membership {
             keys,
             members,
             rotated_at,
+            redeemed,
         })
     }
 }
