@@ -136,6 +136,9 @@ impl HandshakeInitiator {
 pub struct HandshakeResponder {
     identity: Option<Identity>,
     session: Option<Session>,
+    /// The PSK id registered in [`Self::on_bundle_request`]; the Welcome must
+    /// carry it (TASK-198).
+    psk_id: Option<Vec<u8>>,
 }
 
 impl HandshakeResponder {
@@ -143,6 +146,7 @@ impl HandshakeResponder {
         Self {
             identity: Some(identity),
             session: None,
+            psk_id: None,
         }
     }
 
@@ -171,6 +175,7 @@ impl HandshakeResponder {
         let psk_id_bytes = psk_handle.id_bytes()?;
 
         let kp_bytes = identity_ref.keypackage()?;
+        self.psk_id = Some(psk_id_bytes.clone());
         Ok((
             initiator_dest_hash,
             encode_response_and_kp(&response, &psk_id_bytes, &kp_bytes),
@@ -180,11 +185,15 @@ impl HandshakeResponder {
     /// Шаг 4 (после получения `WELCOME` от Alice'ы): join'ится → Established.
     pub fn on_welcome(&mut self, msg: &[u8]) -> Result<(), RatchetError> {
         let welcome_bytes = decode_welcome(msg)?;
+        let psk_id = self
+            .psk_id
+            .as_deref()
+            .ok_or_else(|| RatchetError::Library("on_welcome без on_bundle_request".into()))?;
         let identity = self
             .identity
             .take()
             .ok_or_else(|| RatchetError::Library("identity уже потреблена".into()))?;
-        let session = Session::join_from_welcome(identity, &welcome_bytes)?;
+        let session = Session::join_from_welcome_with_psk(identity, &welcome_bytes, psk_id)?;
         self.session = Some(session);
         Ok(())
     }

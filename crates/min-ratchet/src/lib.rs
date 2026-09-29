@@ -42,14 +42,15 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::Mutex;
 
 use openmls::group::{
-    GroupId, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, StagedCommit, StagedWelcome,
+    GroupId, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, ProcessedWelcome, StagedCommit,
+    StagedWelcome,
 };
 use openmls::prelude::GroupContext;
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, Extension, Extensions, KeyPackage,
     KeyPackageIn, LeafNode, LeafNodeIndex, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut,
     ProcessedMessageContent, Proposal, ProposalOrRefType, ProtocolMessage, ProtocolVersion,
-    QueuedProposal, Sender, UnknownExtension,
+    QueuedProposal, Sender, UnknownExtension, Welcome,
 };
 use openmls::schedule::{ExternalPsk, PreSharedKeyId, Psk};
 use openmls_basic_credential::SignatureKeyPair;
@@ -150,6 +151,11 @@ pub enum RatchetError {
     /// list is empty.
     #[error("leaf carries a forbidden extension type {0:#06x}")]
     ForbiddenLeafExtension(u16),
+    /// A handshake `Welcome` does not carry the PQXDH external PSK the
+    /// responder registered (TASK-198): joining would give a classical-only
+    /// session, so the join is refused.
+    #[error("handshake welcome lacks the registered PQXDH psk")]
+    MissingHandshakePsk,
     /// `V` refused the commit (design §5.2). Its own variant rather than
     /// [`RatchetError::Unauthorized`], because the two verdicts differ in
     /// what a node may do next: the node's gate reads records that can still
@@ -873,6 +879,35 @@ impl Session {
         welcome_bytes: &[u8],
     ) -> Result<Self, RatchetError> {
         let staged = stage_welcome(&identity, welcome_bytes)?;
+        let group = staged.into_group(&identity.provider).map_err(lib_err)?;
+        Ok(Self { identity, group })
+    }
+
+    /// Joins by a handshake `Welcome` that must carry the external PSK
+    /// `psk_id` (a TLS-serialized `PreSharedKeyId`, see
+    /// [`ExternalPskHandle::id_bytes`]). Without it the key schedule has no
+    /// PQXDH secret and the session would be classical — TASK-198.
+    pub fn join_from_welcome_with_psk(
+        identity: Identity,
+        welcome_bytes: &[u8],
+        psk_id: &[u8],
+    ) -> Result<Self, RatchetError> {
+        let processed = ProcessedWelcome::new_from_welcome(
+            &identity.provider,
+            &welcome_join_config(),
+            parse_welcome(welcome_bytes)?,
+        )
+        .map_err(lib_err)?;
+        let carries_psk = processed
+            .psks()
+            .iter()
+            .any(|p| p.tls_serialize_detached().is_ok_and(|b| b == psk_id));
+        if !carries_psk {
+            return Err(RatchetError::MissingHandshakePsk);
+        }
+        let staged = processed
+            .into_staged_welcome(&identity.provider, None)
+            .map_err(lib_err)?;
         let group = staged.into_group(&identity.provider).map_err(lib_err)?;
         Ok(Self { identity, group })
     }
@@ -1737,19 +1772,25 @@ impl Session {
 
 /// Parses and stages a Welcome for `identity` without creating the group.
 fn stage_welcome(identity: &Identity, welcome_bytes: &[u8]) -> Result<StagedWelcome, RatchetError> {
+    let welcome = parse_welcome(welcome_bytes)?;
+    StagedWelcome::new_from_welcome(&identity.provider, &welcome_join_config(), welcome, None)
+        .map_err(lib_err)
+}
+
+fn parse_welcome(welcome_bytes: &[u8]) -> Result<Welcome, RatchetError> {
     let msg_in = MlsMessageIn::tls_deserialize_exact(welcome_bytes).map_err(codec_err)?;
-    let welcome = match msg_in.extract() {
-        MlsMessageBodyIn::Welcome(w) => w,
-        _ => {
-            return Err(RatchetError::UnexpectedBody {
-                expected: "Welcome",
-            })
-        }
-    };
-    let join_cfg = MlsGroupJoinConfig::builder()
+    match msg_in.extract() {
+        MlsMessageBodyIn::Welcome(w) => Ok(w),
+        _ => Err(RatchetError::UnexpectedBody {
+            expected: "Welcome",
+        }),
+    }
+}
+
+fn welcome_join_config() -> MlsGroupJoinConfig {
+    MlsGroupJoinConfig::builder()
         .use_ratchet_tree_extension(true)
-        .build();
-    StagedWelcome::new_from_welcome(&identity.provider, &join_cfg, welcome, None).map_err(lib_err)
+        .build()
 }
 
 /// Designs R6 and V0 for one leaf of an owned group: its credential is its

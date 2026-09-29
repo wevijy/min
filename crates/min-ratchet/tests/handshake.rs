@@ -156,3 +156,50 @@ fn other_member_credential_matches_peer_ed25519() {
         "bob видит Ed25519 Alice'ы"
     );
 }
+
+/// Bob's KeyPackage from `RESPONSE_AND_KP`:
+/// `subtype | response | psk_id_len(4 BE) | psk_id | kp_len(4 BE) | kp`.
+fn kp_from_response(msg: &[u8]) -> Vec<u8> {
+    let psk_len_off = 1 + min_ratchet::pqxdh::PQXDH_RESPONSE_WIRE_LEN;
+    let psk_len = u32::from_be_bytes(msg[psk_len_off..psk_len_off + 4].try_into().unwrap());
+    let kp_len_off = psk_len_off + 4 + psk_len as usize;
+    let kp_len = u32::from_be_bytes(msg[kp_len_off..kp_len_off + 4].try_into().unwrap());
+    msg[kp_len_off + 4..kp_len_off + 4 + kp_len as usize].to_vec()
+}
+
+/// `WELCOME` framing: `subtype | len(4 BE) | welcome`.
+fn frame_welcome(welcome: &[u8]) -> Vec<u8> {
+    let mut out = vec![min_ratchet::handshake::HS_TYPE_WELCOME];
+    out.extend_from_slice(&(welcome.len() as u32).to_be_bytes());
+    out.extend_from_slice(welcome);
+    out
+}
+
+/// TASK-198: a modified initiator skips the PQXDH PSK proposal and adds Bob
+/// by his KeyPackage alone. The Welcome is valid MLS, but the session is
+/// classical — the hybrid baseline is gone without a signal. Bob must refuse.
+#[test]
+fn welcome_without_the_registered_psk_is_refused() {
+    let (alice_id, bob_id, alice_dest) = make_identities();
+    let mut alice = HandshakeInitiator::new(alice_id, alice_dest);
+    let mut bob = HandshakeResponder::new(bob_id);
+
+    let bundle_req = alice.start().expect("start");
+    let (_, response_kp) = bob.on_bundle_request(&bundle_req).expect("bob processes");
+
+    let (downgrader, _, _) = make_identities();
+    let mut session = min_ratchet::Session::create_group(downgrader).expect("group");
+    let artifacts = session
+        .add_member(&kp_from_response(&response_kp))
+        .expect("add bob without psk");
+
+    let joined = bob.on_welcome(&frame_welcome(&artifacts.welcome));
+    assert!(
+        matches!(joined, Err(min_ratchet::RatchetError::MissingHandshakePsk)),
+        "Welcome without the PQXDH PSK must not join: {joined:?}"
+    );
+    assert!(
+        bob.into_session().is_none(),
+        "no session after a refused Welcome"
+    );
+}
