@@ -4552,9 +4552,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     }
 }
 
-/// Открыть SQLite-store по пути и обернуть ошибку с контекстом.
-pub fn open_store(path: &std::path::Path) -> Result<min_store::Store> {
-    min_store::Store::open(path, None).with_context(|| format!("open min-store {}", path.display()))
+/// Open the SQLite store at `path` under `dek`, encrypting a plain
+/// database on the way; the error carries the path.
+pub fn open_store(path: &std::path::Path, dek: [u8; 32]) -> Result<min_store::Store> {
+    min_store::Store::open(path, Some(dek))
+        .with_context(|| format!("open min-store {}", path.display()))
 }
 
 /// A-S4c2-link-reuse (lifetime-sync): Link выселен из LinkRegistry (локальный

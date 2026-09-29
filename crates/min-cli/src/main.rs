@@ -443,6 +443,53 @@ fn create_secret_file(path: &std::path::Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
+/// Name of the database key file, next to `messages.db`.
+const DB_KEY_FILE: &str = "db.key";
+
+/// Where the node's database key lives: next to its database.
+fn db_key_path(name: &str) -> Result<PathBuf> {
+    let db = store_path(name)?;
+    Ok(db.with_file_name(DB_KEY_FILE))
+}
+
+/// Load the database key, or make one if there is none yet.
+///
+/// The file holds 64 hex characters and must be a regular file only its
+/// owner can read or write: a key the group can read is refused rather
+/// than used, so a mistaken `chmod` does not pass silently.
+fn load_or_create_db_key(path: &std::path::Path) -> Result<[u8; 32]> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !path.exists() {
+        let key: [u8; 32] = rand::random();
+        create_secret_file(path, &hex::encode(key))?;
+        return Ok(key);
+    }
+    let meta =
+        std::fs::symlink_metadata(path).with_context(|| format!("stat {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!("{} is not a regular file", path.display());
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        anyhow::bail!(
+            "{} is readable by others — run `chmod 600 {}`",
+            path.display(),
+            path.display()
+        );
+    }
+    let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let bytes = hex::decode(text.trim()).with_context(|| format!("parse {}", path.display()))?;
+    <[u8; 32]>::try_from(bytes.as_slice())
+        .map_err(|_| anyhow::anyhow!("{} must hold 64 hex characters", path.display()))
+}
+
+/// Open the node's database under its key, encrypting a plain one on the
+/// way.
+fn open_node_store(name: &str) -> Result<min_store::Store> {
+    let key = load_or_create_db_key(&db_key_path(name)?)?;
+    min_node::node::open_store(&store_path(name)?, key)
+}
+
 /// Load the node's wrapper state, or make and store a new one.
 fn load_or_create_wrap_state(name: &str) -> Result<ServerObfs> {
     let path = wrap_state_path(name)?;
@@ -1004,8 +1051,7 @@ async fn run_server(
     let lxmf_aspects = [aspect.as_str()];
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
 
-    let store_p = store_path(&identity_name)?;
-    let store = min_node::node::open_store(&store_p)?;
+    let store = open_node_store(&identity_name)?;
 
     let ifac = cfg.resolve_ifac().context("resolve IFAC segment")?;
     let server = min_transport::serve_obfs(&listen_addr, ifac, wrap)
@@ -1016,7 +1062,7 @@ async fn run_server(
         identity = %my_pub.hex_hash(),
         lxmf_destination = %my_lxmf_dest.hex_hash(),
         listen = %server.local_addr,
-        store = %store_p.display(),
+        store = %store_path(&identity_name)?.display(),
         "started run-server loop"
     );
 
@@ -1070,8 +1116,7 @@ async fn run_auto(
     let lxmf_aspects = [aspect.as_str()];
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
 
-    let store_p = store_path(&identity_name)?;
-    let store = min_node::node::open_store(&store_p)?;
+    let store = open_node_store(&identity_name)?;
 
     // `IFACE-AUTO-LIMITS` п.2 / `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: имя
     // интерфейса больше не обязано приходить от человека, а без явного имени
@@ -1169,9 +1214,7 @@ fn format_propagation_stats(
 /// закрывают гонку с работающим узлом) — не нужен отдельный wire-протокол,
 /// снимок нужен оператору локально, на той же машине, где лежит БД.
 fn propagation_stats_cmd(identity_name: String, cfg: &Config) -> Result<()> {
-    let store_p = store_path(&identity_name)?;
-    let store = min_node::node::open_store(&store_p)
-        .with_context(|| format!("open min-store {}", store_p.display()))?;
+    let store = open_node_store(&identity_name)?;
     let stats = store.propagation_stats().context("propagation_stats")?;
     print!(
         "{}",
@@ -1451,9 +1494,7 @@ async fn send(
     // 3f: outbox-first. Открываем per-identity store, фиксируем сообщение и mapping
     // packet_hash → outbox_id для входящего PROOF. claim_due сразу промоут'ит запись
     // в `in_flight` (attempts=1). Если send упадёт — mark_failed с adaptive backoff.
-    let store_p = store_path(&identity_name)?;
-    let mut store = min_store::Store::open(&store_p, None)
-        .with_context(|| format!("open min-store {}", store_p.display()))?;
+    let mut store = open_node_store(&identity_name)?;
     let now_ms = min_store::now_ms();
     let outbox_id = store.outbox_insert(to_arr, &wire, now_ms)?;
     let _due = store.outbox_claim_due(now_ms, 16)?;
@@ -1769,5 +1810,71 @@ mod tests {
     #[test]
     fn parse_expect_id_rejects_non_hex() {
         assert!(parse_expect_id(Some("zz".repeat(min_identity::ADDRESS_LEN))).is_err());
+    }
+
+    /// A scratch directory of its own per test.
+    fn scratch_dir(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("min-cli-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// No key file yet: one is made, owner-only, and the next load returns
+    /// the same key.
+    #[test]
+    fn db_key_is_created_owner_only_and_reloaded() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = scratch_dir("key-create").join(DB_KEY_FILE);
+        let made = load_or_create_db_key(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(load_or_create_db_key(&path).unwrap(), made);
+    }
+
+    /// A key file the group or others can read is refused, not used.
+    #[test]
+    fn db_key_readable_by_others_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = scratch_dir("key-mode").join(DB_KEY_FILE);
+        load_or_create_db_key(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let err = load_or_create_db_key(&path).unwrap_err().to_string();
+        assert!(err.contains("chmod 600"), "{err}");
+    }
+
+    /// Anything but 64 hex characters is refused.
+    #[test]
+    fn db_key_malformed_is_refused() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = scratch_dir("key-malformed").join(DB_KEY_FILE);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        std::fs::write(&path, "ab".repeat(31)).unwrap();
+        assert!(load_or_create_db_key(&path).is_err());
+    }
+
+    /// The database opened with the key is encrypted on disk: no plain
+    /// SQLite header, and it does not open without the key.
+    #[test]
+    fn store_opened_with_the_key_is_encrypted() {
+        let dir = scratch_dir("store-key");
+        let key = load_or_create_db_key(&dir.join(DB_KEY_FILE)).unwrap();
+        let db = dir.join("messages.db");
+        {
+            let store = min_node::node::open_store(&db, key).unwrap();
+            store
+                .outbox_insert([7u8; min_identity::ADDRESS_LEN], b"wire", 1)
+                .unwrap();
+        }
+        let bytes = std::fs::read(&db).unwrap();
+        assert!(!bytes.starts_with(b"SQLite format 3"));
+        assert!(min_store::Store::open(&db, None)
+            .and_then(|s| s.outbox_list(10))
+            .is_err());
     }
 }
