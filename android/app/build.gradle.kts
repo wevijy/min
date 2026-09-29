@@ -263,7 +263,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // BUG-NEW-5: suspend AppLockVault.verify() требует runTest для
     // плоских plain-JVM unit-тестов (без instrumented-инфры).
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     // MOBILE-UI-SKILL: JVM screenshots of @Previews (Roborazzi + Robolectric).
     testImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
