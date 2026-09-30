@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -378,10 +379,13 @@ private fun BubbleStatus(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (!mine && !msg.verified) {
+            // TASK-190: named, so TalkBack says what the sign warns of.
+            val unverified = stringResource(R.string.chat_unverified)
             Text(
                 "⚠",
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.clearAndSetSemantics { contentDescription = unverified },
             )
         }
         if (ephemeral) {
