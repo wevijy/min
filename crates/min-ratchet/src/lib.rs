@@ -1719,6 +1719,25 @@ impl Session {
             .collect()
     }
 
+    /// TASK-170 §5: is there a leaf other than ours whose signature key is
+    /// `signature_key` and, when `credential` is given, whose credential
+    /// content is those bytes — both on the same leaf. openmls checks a
+    /// leaf's signature key always (the leaf is signed by it); R6
+    /// (credential = signature key) only in an owned group, so this check
+    /// holds in a group without an owner too.
+    pub fn has_member_signature_key(
+        &self,
+        signature_key: &[u8],
+        credential: Option<&[u8]>,
+    ) -> bool {
+        let me = self.group.own_leaf_index();
+        self.group.members().any(|m| {
+            m.index != me
+                && m.signature_key == signature_key
+                && credential.is_none_or(|c| m.credential.serialized_content() == c)
+        })
+    }
+
     /// 1:1 модель ⇒ ожидается ровно 2 члена (свой + чужой). Любое другое
     /// число членов = ошибка контракта (group N>2 вне scope A-S4).
     ///

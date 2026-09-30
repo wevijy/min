@@ -236,6 +236,10 @@ pub struct LxmfMessage {
     /// the receive handler clears only that target's outstanding retry
     /// entry. `None` for ordinary, non-Min and malformed messages.
     pub group_ack: Option<GroupAckRef>,
+    /// TASK-170 §5: `Some(GroupCatchup)` ⇒ group messages a member sent us
+    /// outside MLS, over our PQ pair (`min:group_catchup`). Empty
+    /// content/title. `None` for ordinary, non-Min and malformed messages.
+    pub group_catchup: Option<GroupCatchup>,
 }
 
 /// `GROUP-CONTROL-NO-APPLY-ACK`: the pair `(group_id, epoch)` from

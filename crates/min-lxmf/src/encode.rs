@@ -72,6 +72,9 @@ pub(crate) struct EncodePayloadArgs<'a> {
     /// `GROUP-CONTROL-NO-APPLY-ACK`: `(group_id, epoch)` — a member's
     /// confirmation that it applied a Welcome/Commit.
     pub(crate) group_ack: Option<(&'a [u8], u64)>,
+    /// TASK-170 §5: the encoded value of `min:group_catchup`, checked by
+    /// [`crate::GroupCatchup::encode`].
+    pub(crate) group_catchup: Option<&'a [u8]>,
 }
 
 /// Значение мета-ключа `fields[0xFD]` в стадированном виде.
@@ -147,6 +150,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         group_meta_frag,
         roster_invite_blob,
         group_ack,
+        group_catchup,
         pad_len,
     } = args;
     let mut buf = Vec::new();
@@ -397,6 +401,9 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
             MIN_GROUP_ACK_KEY,
             MetaVal::Arr(vec![MetaVal::Bin(group_id), MetaVal::Uint(epoch)]),
         ));
+    }
+    if let Some(value) = group_catchup {
+        meta.push((MIN_GROUP_CATCHUP_KEY, MetaVal::Bin(value)));
     }
     // `META-PADDING-POLICY`: набивка — ПОСЛЕДНИЙ ключ. Тогда сообщение без
     // набивки байт-идентично прежнему, и ни один golden не сдвигается.

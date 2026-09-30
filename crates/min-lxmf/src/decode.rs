@@ -79,6 +79,8 @@ pub(crate) struct MinFields {
     /// `GROUP-CONTROL-NO-APPLY-ACK`: a member's confirmation that it applied
     /// a Welcome/Commit at some epoch (`min:group_ack`).
     pub(crate) group_ack: Option<GroupAckRef>,
+    /// TASK-170 §5: `min:group_catchup`.
+    pub(crate) group_catchup: Option<GroupCatchup>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -357,6 +359,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             out.roster_invite_blob = parse_roster_invite_slice(val);
         } else if key == MIN_GROUP_ACK_KEY.as_bytes() {
             out.group_ack = parse_group_ack_slice(val);
+        } else if key == MIN_GROUP_CATCHUP_KEY.as_bytes() {
+            out.group_catchup = parse_group_catchup_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —

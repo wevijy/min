@@ -482,3 +482,7 @@ pub const MAX_ROSTER_INVITE_BYTES: u64 = 2560;
 /// no extra telemetry beyond what the retry queue needs to clear one
 /// target's entry). `min:` namespace ⇒ python-LXMF ignores it.
 pub(crate) const MIN_GROUP_ACK_KEY: &str = "min:group_ack";
+
+/// TASK-170 §5: group messages sent one peer outside MLS, over the PQ
+/// pair (`crate::group_catchup`). `min:` namespace ⇒ python-LXMF ignores it.
+pub(crate) const MIN_GROUP_CATCHUP_KEY: &str = "min:group_catchup";
