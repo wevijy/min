@@ -24,6 +24,7 @@ use rusqlite::Connection;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+pub mod bundle_cache;
 pub(crate) mod cells;
 pub mod channel_archive;
 pub mod channel_discovered;
@@ -201,7 +202,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 39;
+pub const LATEST_SCHEMA_VERSION: i64 = 40;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -450,6 +451,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (37, include_str!("migrations/0037_channel_readers.sql")),
     (38, include_str!("migrations/0038_roster_channels_drop.sql")),
     (39, include_str!("migrations/0039_at_rest_v2_reseal.sql")),
+    (40, include_str!("migrations/0040_pq_bundle_cache.sql")),
 ];
 
 /// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым
