@@ -4,7 +4,8 @@
 //! the message that rode along, takes the pair and acks it. The topology
 //! mirrors `pq_offline_delivery_open_e2e.rs`; the envelope is sealed to the
 //! slot the node will load at boot, not to the seed-derived epoch 0, which
-//! carries no pair.
+//! carries no pair. When B does not know A, the message is held for A's
+//! bundle and the pair waits with it (§3.2 step 3).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +30,16 @@ fn fast_announce_config() -> Config {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pair_body_through_a_node_is_delivered_taken_and_acked() {
+    scene(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pair_body_from_an_unknown_sender_waits_with_its_held_message() {
+    scene(false).await;
+}
+
+/// `alice_known`: B's store holds A's identity, so A's signature checks.
+async fn scene(alice_known: bool) {
     let bob = PrivateIdentity::generate(); // B — офлайн-получатель (потом онлайн)
     let alice = PrivateIdentity::generate(); // A — исходный отправитель конверта
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
@@ -92,7 +103,7 @@ async fn a_pair_body_through_a_node_is_delivered_taken_and_acked() {
     let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
 
     // --- node-B: получатель (client). Store засеян identity A → verify пройдёт.
-    {
+    if alice_known {
         let s = Store::open(&b_db, None).unwrap();
         s.known_dest_upsert(&KnownDest {
             dest_hash: alice_lxmf.hash,
@@ -125,38 +136,59 @@ async fn a_pair_body_through_a_node_is_delivered_taken_and_acked() {
         .expect("bob connect to C");
     let jb = tokio::spawn(async move { node_loop(b_client, ctx_b).await });
 
-    // Ждём, пока B откроет ver=3 конверт и эмитит LxmfReceived с телом A→B.
-    let wait_recv = async {
-        loop {
-            match evb_rx.recv().await {
-                Some(NodeEvent::LxmfReceived {
-                    content: got,
-                    verified,
-                    ..
-                }) => break (got, verified),
-                Some(_) => continue,
-                None => panic!("B events закрыты до LxmfReceived"),
+    if !alice_known {
+        // Nothing goes up: the message waits for A's bundle, the pair with it.
+        let wait_held = async {
+            while metrics.snapshot().pair_held == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        }
-    };
-    let (got_content, verified) = tokio::time::timeout(Duration::from_secs(25), wait_recv)
-        .await
-        .expect("B открыл ver=3 конверт и доставил LXMF в UI (P3-D)");
-    assert_eq!(got_content, content, "расшифрованное тело A→B");
-    assert!(verified, "подпись A проверена (source засеян в path_table)");
+        };
+        tokio::time::timeout(Duration::from_secs(25), wait_held)
+            .await
+            .expect("B opened the envelope and held the pair with its message");
+        let counts = metrics.snapshot();
+        assert_eq!(counts.pair_held, 1);
+        assert_eq!(counts.pair_refused_unverified, 0, "held, not lost");
+        assert_eq!(counts.pair_ack_sent_single + counts.pair_ack_sent_link, 0);
+        assert!(
+            !std::iter::from_fn(|| evb_rx.try_recv().ok())
+                .any(|e| matches!(e, NodeEvent::LxmfReceived { .. })),
+            "the held message does not go up"
+        );
+    } else {
+        // Ждём, пока B откроет ver=3 конверт и эмитит LxmfReceived с телом A→B.
+        let wait_recv = async {
+            loop {
+                match evb_rx.recv().await {
+                    Some(NodeEvent::LxmfReceived {
+                        content: got,
+                        verified,
+                        ..
+                    }) => break (got, verified),
+                    Some(_) => continue,
+                    None => panic!("B events закрыты до LxmfReceived"),
+                }
+            }
+        };
+        let (got_content, verified) = tokio::time::timeout(Duration::from_secs(25), wait_recv)
+            .await
+            .expect("B открыл ver=3 конверт и доставил LXMF в UI (P3-D)");
+        assert_eq!(got_content, content, "расшифрованное тело A→B");
+        assert!(verified, "подпись A проверена (source засеян в path_table)");
 
-    // The ack goes out after the pair is recorded, in the same turn of B's
-    // loop as the delivery.
-    let counts = metrics.snapshot();
-    assert_eq!(
-        counts.pair_refused_legacy_epoch, 0,
-        "opened by the live slot"
-    );
-    assert_eq!(counts.pair_refused_unverified, 0);
-    assert_eq!(
-        counts.pair_ack_sent_single, 1,
-        "the delivery Link is not a Link to A: the ack goes as a single packet"
-    );
+        // The ack goes out after the pair is recorded, in the same turn of B's
+        // loop as the delivery.
+        let counts = metrics.snapshot();
+        assert_eq!(
+            counts.pair_refused_legacy_epoch, 0,
+            "opened by the live slot"
+        );
+        assert_eq!(counts.pair_refused_unverified, 0);
+        assert_eq!(
+            counts.pair_ack_sent_single, 1,
+            "the delivery Link is not a Link to A: the ack goes as a single packet"
+        );
+    }
 
     cancel_c.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), jc).await;

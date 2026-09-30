@@ -908,10 +908,14 @@ pub(super) async fn on_resource_data<T: Transport>(
                     state.background_delivery,
                     rhash_hex,
                 );
-                if let Some(pair) = carried_pair {
+                // A message held for its sender's bundle keeps its pair
+                // (§3.2 step 3): the pair goes with it into the hold below.
+                let held_back = ingested.as_ref().is_some_and(|lxmf| lxmf.needs_bundle);
+                let mut carried_pair = carried_pair;
+                if let Some(pair) = carried_pair.take_if(|_| !held_back) {
                     super::recv_pair::take_carried_pair(
                         pair,
-                        ingested.as_ref(),
+                        super::recv_pair::verified_sender(ingested.as_ref()),
                         link_id,
                         clock,
                         transport,
@@ -957,6 +961,17 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 &lxmf.source_hash,
                                 &lxmf_bytes,
                                 clock.unix_ms_i64(),
+                            );
+                        }
+                        if let Some(pair) = carried_pair {
+                            super::recv_pair::hold_with_message(
+                                pair,
+                                lxmf.source_hash,
+                                &lxmf_bytes,
+                                link_id,
+                                held == crate::held_inbound::HoldOutcome::Held,
+                                events_tx,
+                                state,
                             );
                         }
                         if held != crate::held_inbound::HoldOutcome::Held {

@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 
 use min_crypto::pair_envelope::{
-    pair_ack_matches, pair_id, pair_seeds_equal, PAIR_ACK_LEN, PAIR_ID_LEN, PAIR_SEED_LEN,
+    pair_ack, pair_ack_matches, pair_id, pair_seeds_equal, PAIR_ACK_LEN, PAIR_ID_LEN, PAIR_SEED_LEN,
 };
 use min_identity::ADDRESS_LEN;
 use thiserror::Error;
@@ -289,6 +289,16 @@ impl PairRegistry {
             .filter(|held| held.sender == *sender)
             .max_by_key(|held| held.established_at)
             .map(|held| held.trust)
+    }
+
+    /// The acks of every inbound pair of `sender` still live at `now`, for a
+    /// repeat over a Link the sender raised (§7.3). An ack is not a use.
+    pub fn inbound_acks_of(&self, sender: &Address, now: u64) -> Vec<[u8; PAIR_ACK_LEN]> {
+        self.inbound
+            .values()
+            .filter(|held| held.sender == *sender && held.expires_at > now)
+            .map(|held| pair_ack(&held.seed))
+            .collect()
     }
 
     /// Seed of an inbound pair, marking it used at `now`; the registry turns
@@ -598,7 +608,7 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use min_crypto::pair_envelope::{pair_ack, PAIR_ACK_LEN};
+    use min_crypto::pair_envelope::PAIR_ACK_LEN;
 
     const NOW: u64 = 1_800_000_000;
     const DAY: u64 = 24 * 60 * 60;
@@ -921,6 +931,26 @@ mod tests {
         assert_eq!(reg.inbound(&pair_id(&seed(1))).unwrap().trust, CONTACT);
         assert_eq!(reg.inbound(&pair_id(&seed(2))).unwrap().trust, CONTACT);
         assert_eq!(reg.inbound(&pair_id(&seed(3))).unwrap().trust, STRANGER);
+    }
+
+    #[test]
+    fn the_acks_of_a_sender_are_those_of_its_live_pairs_only() {
+        let mut reg = PairRegistry::default();
+        assert!(reg.inbound_acks_of(&addr(1), NOW).is_empty());
+        reg.accept_inbound(inbound(1, 1, NOW - 22 * DAY, CONTACT), NOW);
+        reg.accept_inbound(inbound(1, 2, NOW, CONTACT), NOW);
+        reg.accept_inbound(inbound(2, 3, NOW, CONTACT), NOW);
+        assert_eq!(
+            reg.inbound_acks_of(&addr(1), NOW),
+            vec![pair_ack(&seed(2))],
+            "an expired pair and another sender's pair are not acked"
+        );
+        reg.accept_inbound(inbound(1, 4, NOW + 1, CONTACT), NOW);
+        let mut acks = reg.inbound_acks_of(&addr(1), NOW);
+        acks.sort();
+        let mut want = vec![pair_ack(&seed(2)), pair_ack(&seed(4))];
+        want.sort();
+        assert_eq!(acks, want);
     }
 
     #[test]

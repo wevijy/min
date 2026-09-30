@@ -6267,7 +6267,16 @@ mod pair_transfer_node_tests {
     }
 
     async fn take_at_b(b: &mut Side, pair: CarriedPair, wire: &[u8], out: &Capture) {
-        let clock = Clock::real();
+        take_at_b_on(Clock::real(), b, pair, wire, out).await;
+    }
+
+    async fn take_at_b_on(
+        clock: Clock,
+        b: &mut Side,
+        pair: CarriedPair,
+        wire: &[u8],
+        out: &Capture,
+    ) {
         let lxmf = crate::handlers::ingest_link_lxmf(
             clock,
             wire,
@@ -6279,7 +6288,7 @@ mod pair_transfer_node_tests {
         );
         super::recv_pair::take_carried_pair(
             pair,
-            lxmf.as_ref(),
+            super::recv_pair::verified_sender(lxmf.as_ref()),
             NO_LINK,
             clock,
             out,
@@ -6412,5 +6421,230 @@ mod pair_transfer_node_tests {
         assert_eq!(counts.pair_refused_unverified, 1);
         assert_eq!(counts.pair_bind_rejected, 0, "refused before the binding");
         assert!(out.0.lock().unwrap().is_empty());
+    }
+
+    /// §3.2 step 3: the pair waits with its message for A's bundle.
+    fn hold_at_b(b: &mut Side, a: &Side, pair: CarriedPair, wire: &[u8]) {
+        super::recv_pair::hold_with_message(
+            pair,
+            a.lxmf.hash,
+            wire,
+            NO_LINK,
+            true,
+            &b.sink,
+            &mut b.state,
+        );
+    }
+
+    async fn release_at_b(b: &mut Side, a: &Side, wires: Vec<Vec<u8>>, out: &Capture) {
+        let me = Arc::clone(&b.me);
+        super::replay_held_inbound(
+            Clock::real(),
+            a.lxmf.hash,
+            wires,
+            &me,
+            out,
+            &b.sink,
+            false,
+            &mut b.state,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_pair_held_with_its_message_is_taken_when_the_message_is_released() {
+        let now = Clock::real().unix_ms() / 1000;
+        let a = Side::new();
+        let mut b = Side::new();
+        let out = Capture::default();
+        let id = min_crypto::pair_envelope::pair_id(&SEED);
+
+        let (pair, wire) = opened_at_b(&a, &b, 1, now);
+        hold_at_b(&mut b, &a, pair, &wire);
+        assert_eq!(b.metrics.snapshot().pair_held, 1);
+        assert!(b.state.pairs.registry.inbound(&id).is_none(), "not yet");
+
+        b.knows(&a);
+        release_at_b(&mut b, &a, vec![wire], &out).await;
+        assert!(
+            b.state.pairs.registry.inbound(&id).is_some(),
+            "taken with its message"
+        );
+        let counts = b.metrics.snapshot();
+        assert_eq!(counts.pair_ack_sent_single, 1);
+        assert_eq!(counts.pair_refused_unverified, 0);
+    }
+
+    #[tokio::test]
+    async fn a_held_pair_is_lost_when_its_own_message_does_not_verify_on_release() {
+        let now = Clock::real().unix_ms() / 1000;
+        let a = Side::new();
+        let mut b = Side::new();
+        let out = Capture::default();
+        let id = min_crypto::pair_envelope::pair_id(&SEED);
+
+        // Another verified message of A is released; the pair's is not.
+        let (pair, _its_wire) = opened_at_b(&a, &b, 1, now);
+        hold_at_b(&mut b, &a, pair, b"the message it rode with");
+        b.knows(&a);
+        let other = min_lxmf::build(&a.me, b.lxmf.hash, now as f64, b"another message");
+        release_at_b(&mut b, &a, vec![other], &out).await;
+        assert!(b.state.pairs.registry.inbound(&id).is_none());
+        let counts = b.metrics.snapshot();
+        assert_eq!(counts.pair_refused_unverified, 1, "counted as lost");
+        assert_eq!(counts.pair_ack_sent_single, 0);
+
+        // The pair's own message, signed by another key under A's address.
+        let impostor = Side::new();
+        let mut b = Side::new();
+        let (pair, wire) = opened_at_b(&a, &b, 1, now);
+        hold_at_b(&mut b, &a, pair, &wire);
+        b.state.path_table.seed(
+            a.lxmf.hash,
+            min_path::PathEntry {
+                public_identity: impostor.me.public(),
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        release_at_b(&mut b, &a, vec![wire], &out).await;
+        assert!(b.state.pairs.registry.inbound(&id).is_none());
+        let counts = b.metrics.snapshot();
+        assert_eq!(counts.pair_refused_unverified, 1);
+        assert_eq!(counts.pair_ack_sent_single, 0);
+    }
+
+    #[tokio::test]
+    async fn a_held_pair_goes_when_its_message_expires_unreleased() {
+        let now = Clock::real().unix_ms() / 1000;
+        let a = Side::new();
+        let mut b = Side::new();
+        let out = Capture::default();
+
+        let (pair, wire) = opened_at_b(&a, &b, 1, now);
+        let at = tokio::time::Instant::now();
+        let held = b.state.awaiting_sender_bundle.hold(
+            a.lxmf.hash,
+            wire.clone(),
+            at,
+            crate::held_inbound::SenderKnowledge::Unknown,
+        );
+        assert_eq!(held, crate::held_inbound::HoldOutcome::Held, "scene");
+        hold_at_b(&mut b, &a, pair, &wire);
+
+        let me = Arc::clone(&b.me);
+        let later = at + crate::held_inbound::HELD_INBOUND_TTL;
+        super::drive_held_inbound(
+            Clock::real(),
+            &me,
+            &out,
+            &b.sink,
+            false,
+            later,
+            &mut b.state,
+        )
+        .await;
+        assert!(b.state.awaiting_sender_bundle.is_empty(), "scene: expired");
+        assert_eq!(b.metrics.snapshot().pair_refused_unverified, 1);
+        assert!(
+            b.state.pairs.intake.take_held(&a.lxmf.hash).is_empty(),
+            "no pair left without its message"
+        );
+    }
+
+    /// B's end of a Link A raised and proved itself on.
+    fn upgraded_link_from(b: &mut Side, a: &Side, link_id: [u8; 16], key: [u8; 64]) {
+        let now = std::time::Instant::now();
+        let _ = b
+            .state
+            .link_registry
+            .insert(crate::link_state::LinkSession {
+                link_id,
+                derived_key: zeroize::Zeroizing::new([0x2B; 64]),
+                role: crate::link_state::LinkRole::Responder,
+                target_kind: crate::link_state::LinkTargetKind::Delivery,
+                state: crate::link_state::LinkState::Active,
+                activated_at: now,
+                last_inbound: now,
+                last_keepalive_sent: None,
+                verified_identity: None,
+                rtt: None,
+                responder_lp_wire: None,
+                source: None,
+                pq: Default::default(),
+            });
+        let registry = &mut b.state.link_registry;
+        assert!(registry.set_upgrading(&link_id, crate::link_state::UpgradeStage::AwaitFin));
+        assert!(registry.upgrade(
+            &link_id,
+            &key,
+            min_ratchet::link_upgrade::VerifiedPeer {
+                address: a.lxmf.hash,
+                identity: a.me.public(),
+            },
+        ));
+    }
+
+    async fn reack_at_b(
+        b: &mut Side,
+        link_id: [u8; 16],
+        peer: [u8; ADDRESS_LEN],
+        clock: Clock,
+        out: &Capture,
+    ) {
+        super::recv_pair::reack_on_link(link_id, peer, clock, out, &b.sink, &mut b.state).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_acks_of_a_senders_pairs_are_repeated_over_its_link_once_per_interval() {
+        let clock = Clock::virtual_paused(Clock::real().unix_ms());
+        let now = clock.unix_ms() / 1000;
+        let a = Side::new();
+        let mut b = Side::new();
+        b.knows(&a);
+        let out = Capture::default();
+        let (pair, wire) = opened_at_b(&a, &b, 1, now);
+        take_at_b_on(clock, &mut b, pair, &wire, &out).await;
+        assert_eq!(b.metrics.snapshot().pair_ack_sent_single, 1);
+        out.0.lock().unwrap().clear();
+
+        const LINK: [u8; 16] = [0x7A; 16];
+        const KEY: [u8; 64] = [0x3C; 64];
+        upgraded_link_from(&mut b, &a, LINK, KEY);
+        let peer = a.lxmf.hash;
+        reack_at_b(&mut b, LINK, peer, clock, &out).await;
+        assert!(
+            out.0.lock().unwrap().is_empty(),
+            "the transfer ack just went: the spacing holds the repeat back"
+        );
+
+        tokio::time::advance(std::time::Duration::from_millis(
+            crate::pair_intake::PAIR_REACK_MIN_MS + 1,
+        ))
+        .await;
+        reack_at_b(&mut b, LINK, peer, clock, &out).await;
+        let sent = std::mem::take(&mut *out.0.lock().unwrap());
+        assert_eq!(sent.len(), 1, "one live pair, one ack");
+        let pkt = DataPacket::from_bytes(&sent[0]).unwrap();
+        assert_eq!(pkt.context, min_packet::CONTEXT_PAIR_ACK);
+        assert!(
+            matches!(pkt.target, min_packet::DataTarget::Link(id) if id == LINK),
+            "over A's Link"
+        );
+        let (_, plain) = min_crypto::open_link(
+            &KEY,
+            &LINK,
+            crate::link_state::LinkRole::Responder.tx_dir(),
+            &pkt.encrypted_token,
+        )
+        .unwrap();
+        assert_eq!(plain, min_crypto::pair_envelope::pair_ack(&SEED).to_vec());
+        assert_eq!(b.metrics.snapshot().pair_reack_sent_link, 1);
+
+        reack_at_b(&mut b, LINK, peer, clock, &out).await;
+        assert!(out.0.lock().unwrap().is_empty(), "once per interval");
     }
 }

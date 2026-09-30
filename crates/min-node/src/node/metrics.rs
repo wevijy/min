@@ -360,12 +360,16 @@ pub struct Metrics {
     pub pair_refused_legacy_epoch: AtomicU64,
     /// TASK-170 §3.2 step 3: a pair whose message is unverified or waits for its sender's bundle.
     pub pair_refused_unverified: AtomicU64,
+    /// TASK-170 §3.2 step 3: a pair held with a message that waits for its sender's bundle.
+    pub pair_held: AtomicU64,
     /// TASK-170 §3.3: an ack sent over the Link the transfer came by.
     pub pair_ack_sent_link: AtomicU64,
     /// TASK-170 §3.3: an ack sent as a single Data packet to the sender's LXMF address.
     pub pair_ack_sent_single: AtomicU64,
     /// TASK-170 §3.3: a re-ack withheld, the peer acked under `PAIR_REACK_MIN_MS` ago.
     pub pair_ack_throttled: AtomicU64,
+    /// TASK-170 §7.3: the acks of a sender's live pairs repeated over a Link it raised.
+    pub pair_reack_sent_link: AtomicU64,
     /// TASK-170 §3.3 at A: an ack that confirmed an outbound pair.
     pub pair_ack_confirmed: AtomicU64,
     /// TASK-170 §3.3 at A: an ack naming no outbound pair, or with a wrong tag.
@@ -863,9 +867,11 @@ impl Metrics {
             inbound_pair_evicted_contact: self.inbound_pair_evicted_contact.load(Ordering::Relaxed),
             pair_refused_legacy_epoch: self.pair_refused_legacy_epoch.load(Ordering::Relaxed),
             pair_refused_unverified: self.pair_refused_unverified.load(Ordering::Relaxed),
+            pair_held: self.pair_held.load(Ordering::Relaxed),
             pair_ack_sent_link: self.pair_ack_sent_link.load(Ordering::Relaxed),
             pair_ack_sent_single: self.pair_ack_sent_single.load(Ordering::Relaxed),
             pair_ack_throttled: self.pair_ack_throttled.load(Ordering::Relaxed),
+            pair_reack_sent_link: self.pair_reack_sent_link.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
             pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
             opportunistic_dropped_no_path: self
@@ -1103,9 +1109,11 @@ pub struct MetricsSnapshot {
     pub inbound_pair_evicted_contact: u64,
     pub pair_refused_legacy_epoch: u64,
     pub pair_refused_unverified: u64,
+    pub pair_held: u64,
     pub pair_ack_sent_link: u64,
     pub pair_ack_sent_single: u64,
     pub pair_ack_throttled: u64,
+    pub pair_reack_sent_link: u64,
     pub pair_ack_confirmed: u64,
     pub pair_ack_unmatched: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).

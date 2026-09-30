@@ -6,12 +6,19 @@ use super::*;
 use crate::events::LxmfOutcome;
 use crate::pair_intake::{sender_trust, CarriedPair, IntakeVerdict, PairCounter, TransferSender};
 
-/// Take `pair`, carried by the message `lxmf` (`None`: the message was
-/// dropped), which came over `link_id`. The message goes on either way.
+/// The sender whose signature on `lxmf` checked, if it did (§3.2 step 3).
+pub(super) fn verified_sender(lxmf: Option<&LxmfOutcome>) -> Option<[u8; ADDRESS_LEN]> {
+    lxmf.filter(|lxmf| lxmf.verified && !lxmf.needs_bundle)
+        .map(|lxmf| lxmf.source_hash)
+}
+
+/// Take `pair`, carried by a message from `sender` whose signature checked
+/// (`None`: it did not, or the message was dropped), which came over
+/// `link_id`. The message goes on either way.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn take_carried_pair<T: Transport>(
     pair: CarriedPair,
-    lxmf: Option<&LxmfOutcome>,
+    sender: Option<[u8; ADDRESS_LEN]>,
     link_id: [u8; 16],
     clock: Clock,
     transport: &T,
@@ -27,12 +34,9 @@ pub(super) async fn take_carried_pair<T: Transport>(
         note(PairCounter::LegacyEpoch);
         return;
     }
-    // TODO(TASK-170 5d-2): a message held for its sender's bundle keeps
-    // its pair and takes it on release.
-    let verified = lxmf.filter(|lxmf| lxmf.verified && !lxmf.needs_bundle);
-    let Some((sender, identity)) = verified.and_then(|lxmf| {
-        let entry = state.path_table.get(&lxmf.source_hash)?;
-        Some((lxmf.source_hash, entry.public_identity.clone()))
+    let Some((sender, identity)) = sender.and_then(|sender| {
+        let entry = state.path_table.get(&sender)?;
+        Some((sender, entry.public_identity.clone()))
     }) else {
         note(PairCounter::Unverified);
         return;
@@ -64,6 +68,75 @@ pub(super) async fn take_carried_pair<T: Transport>(
     let (wire, sent) = pair_ack_packet(&ack, &sender, &identity, link_id, &state.link_registry);
     transport.broadcast(wire).await;
     note(sent);
+}
+
+/// §3.2 step 3: `pair` rode with `wire` from `sender`, which is held for the
+/// sender's bundle (`held`) or was refused a place. A held pair waits with
+/// its message and is taken when it is released; otherwise it is lost, and
+/// A sends it again.
+pub(super) fn hold_with_message(
+    pair: CarriedPair,
+    sender: [u8; ADDRESS_LEN],
+    wire: &[u8],
+    link_id: [u8; 16],
+    held: bool,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let counter = if pair.legacy {
+        PairCounter::LegacyEpoch
+    } else if held && state.pairs.intake.hold_pair(sender, wire, link_id, pair) {
+        PairCounter::Held
+    } else {
+        PairCounter::Unverified
+    };
+    if let Some(sink) = events_tx {
+        sink.note_pair(counter);
+    }
+}
+
+/// §3.2 step 3: `count` held pairs whose messages were dropped from the hold
+/// or did not verify as their sender's. A sends them again.
+pub(super) fn note_pairs_lost(count: usize, events_tx: &Option<EventSink>) {
+    let Some(sink) = events_tx else {
+        return;
+    };
+    for _ in 0..count {
+        sink.note_pair(PairCounter::Unverified);
+    }
+}
+
+/// §7.3: repeat the acks of `peer`'s live pairs over `link_id`, a Link `peer`
+/// raised and proved itself on, at most once per `PAIR_REACK_MIN_MS` per
+/// peer. An ack lost on its first way is thus carried by the next Link.
+pub(super) async fn reack_on_link<T: Transport>(
+    link_id: [u8; 16],
+    peer: [u8; ADDRESS_LEN],
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let now_ms = clock.unix_ms();
+    let acks = state.pairs.registry.inbound_acks_of(&peer, now_ms / 1000);
+    if acks.is_empty() || !state.pairs.intake.may_reack(peer, now_ms) {
+        return;
+    }
+    let links = &state.link_registry;
+    let Some((key, dir)) = links
+        .derived_key(&link_id)
+        .zip(links.get(&link_id).map(|s| s.role.tx_dir()))
+    else {
+        return;
+    };
+    for ack in acks {
+        let sealed = min_crypto::seal_link(&key, &link_id, dir, 0, &ack);
+        let pkt = DataPacket::new_for_link(link_id, sealed, min_packet::CONTEXT_PAIR_ACK);
+        transport.broadcast(pkt.to_bytes()).await;
+        if let Some(sink) = events_tx {
+            sink.note_pair(PairCounter::ReackSentLink);
+        }
+    }
 }
 
 /// §3.3: the ack goes over `link_id` when it is a Link to the sender, else

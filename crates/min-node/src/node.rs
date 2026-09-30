@@ -10071,6 +10071,10 @@ async fn replay_held_inbound<T: Transport>(
     background_delivery: bool,
     state: &mut NodeLoopState,
 ) {
+    // TASK-170 §3.2 step 3: the pairs that rode with these messages, each
+    // taken below only if its own message now verifies as `peer`'s.
+    let mut held_pairs = state.pairs.intake.take_held(&peer);
+    let mut released_pairs = Vec::new();
     let path_table = &state.path_table;
     let store = &mut state.store;
     let group_registry = &mut state.group_registry;
@@ -10096,6 +10100,7 @@ async fn replay_held_inbound<T: Transport>(
         );
     }
     if wires.is_empty() {
+        recv_pair::note_pairs_lost(held_pairs.len(), events_tx);
         return;
     }
     let total = wires.len();
@@ -10124,6 +10129,11 @@ async fn replay_held_inbound<T: Transport>(
             continue;
         }
         parsed += 1;
+        if lxmf.verified && lxmf.source_hash == peer {
+            let (rode, rest) = held_pairs.into_iter().partition(|p| p.rode_with(&wire));
+            held_pairs = rest;
+            released_pairs.extend(rode);
+        }
         let relay_pkts = prepare_relay_packets(clock, &lxmf, store, me);
         let consumed = handle_incoming_group_meta_pushing(
             clock,
@@ -10152,6 +10162,19 @@ async fn replay_held_inbound<T: Transport>(
         parsed,
         "A5: придержанное разобрано после привязки"
     );
+    for held in released_pairs {
+        recv_pair::take_carried_pair(
+            held.pair,
+            Some(peer),
+            held.link_id,
+            clock,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+    }
+    recv_pair::note_pairs_lost(held_pairs.len(), events_tx);
 }
 
 /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: двигатель очереди придержанных ВХОДЯЩИХ.
@@ -10187,6 +10210,7 @@ async fn drive_held_inbound<T: Transport>(
         if let Some(sink) = events_tx {
             sink.note_held_inbound_expired(dropped);
         }
+        recv_pair::note_pairs_lost(state.pairs.intake.take_held(&peer).len(), events_tx);
         if let Err(e) = state.store.held_inbound_clear_sender(&peer) {
             warn!(
                 source = %hex::encode(peer),

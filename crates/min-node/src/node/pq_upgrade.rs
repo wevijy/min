@@ -1236,6 +1236,10 @@ async fn on_m3<T: Transport>(
                 "LINK-PQ-UPGRADE: Link upgraded (R)"
             );
             emit(events_tx, NodeEvent::LinkPqUpgraded { link_id, peer });
+            // TASK-170 §7.3: the peer raised this Link and proved itself on
+            // it, so it can take the acks of its pairs here, after M4.
+            super::recv_pair::reack_on_link(link_id, peer, clock, transport, events_tx, state)
+                .await;
             // A peer known only by its card's core is kept too. Its
             // A4 check would otherwise pull the part A that M3 just proved.
             // A stranger with no card gets no row: that is §6.4 item 6's

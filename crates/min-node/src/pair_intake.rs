@@ -20,6 +20,7 @@ use min_store::Store;
 use tracing::warn;
 
 use crate::group_session::GroupRegistry;
+use crate::held_inbound::{MAX_HELD_PER_SENDER, MAX_HELD_SENDERS};
 
 /// Minimum spacing of two acks to one peer for a pair already held (§3.3):
 /// every companion envelope of a pair A has not seen confirmed asks again.
@@ -110,27 +111,107 @@ pub(crate) enum PairCounter {
     Refused(PairRefusal),
     /// A pair body opened by the legacy epoch 0 key, which carries no pair.
     LegacyEpoch,
-    /// The message that carried the pair is not verified, or waits for the
-    /// sender's bundle.
+    /// The message that carried the pair is not verified, or its sender's
+    /// bundle never came and it was dropped from the hold.
     Unverified,
+    /// The message that carried the pair waits for its sender's bundle; the
+    /// pair waits with it.
+    Held,
     /// A held pair of a sender of this trust made room for a new one.
     Evicted(SenderTrust),
     AckSentLink,
     AckSentSingle,
     AckThrottled,
+    /// A repeat of the acks of a sender's live pairs over the Link it raised
+    /// (§7.3).
+    ReackSentLink,
     /// At A: an ack confirmed an outbound pair.
     AckConfirmed,
     /// At A: an ack that names no outbound pair, or a wrong tag.
     AckUnmatched,
 }
 
-/// The re-ack limiter: when each peer was last acked.
+/// A pair that rode with a message held for its sender's bundle (§3.2
+/// step 3), taken when that message is released.
+pub(crate) struct HeldPair {
+    /// `min_lxmf::transient_id` of the message it rode with.
+    wire_id: [u8; 32],
+    /// The Link the envelope came over: the ack route at release.
+    pub(crate) link_id: [u8; 16],
+    pub(crate) pair: CarriedPair,
+}
+
+impl HeldPair {
+    /// Whether this pair rode with the message `wire`.
+    pub(crate) fn rode_with(&self, wire: &[u8]) -> bool {
+        self.wire_id == min_lxmf::transient_id(wire)
+    }
+}
+
+/// The re-ack limiter, and the pairs held with their messages. Memory only:
+/// after a restart the held message is released without its pair, and A
+/// sends the pair again.
 #[derive(Default)]
 pub(crate) struct PairIntake {
     last_ack_ms: HashMap<Address, u64>,
+    held: HashMap<Address, Vec<HeldPair>>,
 }
 
 impl PairIntake {
+    /// Hold `pair`, which rode with the held message `wire` from `sender`.
+    /// The caps are those of the held messages, so a pair is refused only
+    /// when this map drifted from them; the pair is then lost, and A sends
+    /// it again.
+    pub(crate) fn hold_pair(
+        &mut self,
+        sender: Address,
+        wire: &[u8],
+        link_id: [u8; 16],
+        pair: CarriedPair,
+    ) -> bool {
+        if !self.held.contains_key(&sender) && self.held.len() >= MAX_HELD_SENDERS {
+            return false;
+        }
+        let own = self.held.entry(sender).or_default();
+        if own.len() >= MAX_HELD_PER_SENDER {
+            return false;
+        }
+        own.push(HeldPair {
+            wire_id: min_lxmf::transient_id(wire),
+            link_id,
+            pair,
+        });
+        true
+    }
+
+    /// Every pair held for `sender`, taken: its messages are released or
+    /// dropped.
+    pub(crate) fn take_held(&mut self, sender: &Address) -> Vec<HeldPair> {
+        self.held.remove(sender).unwrap_or_default()
+    }
+
+    /// Charge the per-peer ack spacing at `now_ms`: `true` when `peer` may be
+    /// acked now, and the ack is recorded.
+    pub(crate) fn may_reack(&mut self, peer: Address, now_ms: u64) -> bool {
+        if self.recently_acked(&peer, now_ms) {
+            return false;
+        }
+        self.record_ack(peer, now_ms);
+        true
+    }
+
+    fn recently_acked(&self, peer: &Address, now_ms: u64) -> bool {
+        self.last_ack_ms
+            .get(peer)
+            .is_some_and(|at| now_ms.saturating_sub(*at) < PAIR_REACK_MIN_MS)
+    }
+
+    fn record_ack(&mut self, peer: Address, now_ms: u64) {
+        self.last_ack_ms
+            .retain(|_, at| now_ms.saturating_sub(*at) < PAIR_REACK_MIN_MS);
+        self.last_ack_ms.insert(peer, now_ms);
+    }
+
     /// Check `transfer` (§3.2 steps 4–6), record it (step 7) and say
     /// whether to ack. `slot_accept_until` bounds the pair's life by the
     /// prekey slot that opened it.
@@ -168,8 +249,7 @@ impl PairIntake {
             InboundOutcome::Stored => None,
             InboundOutcome::StoredEvicting { trust, .. } => Some(trust),
             InboundOutcome::AlreadyKnown => {
-                let last = self.last_ack_ms.get(&sender.dest).copied();
-                if last.is_some_and(|at| now_ms.saturating_sub(at) < PAIR_REACK_MIN_MS) {
+                if self.recently_acked(&sender.dest, now_ms) {
                     return IntakeVerdict::AckThrottled;
                 }
                 None
@@ -178,9 +258,7 @@ impl PairIntake {
             InboundOutcome::Older => return IntakeVerdict::Refused(PairRefusal::Older),
             InboundOutcome::Full => return IntakeVerdict::Refused(PairRefusal::Full),
         };
-        self.last_ack_ms
-            .retain(|_, at| now_ms.saturating_sub(*at) < PAIR_REACK_MIN_MS);
-        self.last_ack_ms.insert(sender.dest, now_ms);
+        self.record_ack(sender.dest, now_ms);
         IntakeVerdict::Ack {
             ack: pair_ack(&transfer.pair_seed),
             evicted,
@@ -439,6 +517,91 @@ mod tests {
         assert_eq!(
             scene.take(&newer, SenderTrust::Contact, slot, later + 2),
             ack_of(2)
+        );
+    }
+
+    fn carried(scene: &Scene, n: u8) -> CarriedPair {
+        CarriedPair {
+            transfer: transfer(&scene.a, &scene.b_dest, NOW, n),
+            my_dest: scene.b_dest,
+            accept_until: OPEN_SLOT,
+            legacy: false,
+        }
+    }
+
+    #[test]
+    fn a_held_pair_is_given_back_only_for_the_message_it_rode_with() {
+        let mut scene = Scene::new();
+        let a = lxmf_dest(&scene.a);
+        let link = [7u8; 16];
+        assert!(scene
+            .intake
+            .hold_pair(a, b"wire one", link, carried(&scene, 1)));
+        assert!(scene
+            .intake
+            .take_held(&lxmf_dest(&PrivateIdentity::generate()))
+            .is_empty());
+
+        let held = scene.intake.take_held(&a);
+        assert_eq!(held.len(), 1);
+        assert!(held[0].rode_with(b"wire one"));
+        assert!(!held[0].rode_with(b"wire two"));
+        assert_eq!(held[0].link_id, link);
+        assert_eq!(held[0].pair.transfer.pair_id(), seed_pair_id(1));
+        assert!(scene.intake.take_held(&a).is_empty(), "taken once");
+    }
+
+    fn seed_pair_id(n: u8) -> [u8; 8] {
+        min_crypto::pair_envelope::pair_id(&seed(n))
+    }
+
+    #[test]
+    fn held_pairs_are_bounded_per_sender_and_in_senders() {
+        let mut scene = Scene::new();
+        let a = lxmf_dest(&scene.a);
+        for n in 0..MAX_HELD_PER_SENDER as u8 {
+            assert!(scene.intake.hold_pair(a, &[n], [0; 16], carried(&scene, n)));
+        }
+        assert!(!scene
+            .intake
+            .hold_pair(a, b"one more", [0; 16], carried(&scene, 99)));
+        for n in 1..MAX_HELD_SENDERS as u32 {
+            let mut sender = [0x22u8; ADDRESS_LEN];
+            sender[..4].copy_from_slice(&n.to_be_bytes());
+            assert!(scene
+                .intake
+                .hold_pair(sender, b"w", [0; 16], carried(&scene, 1)));
+        }
+        let newcomer = [0x33u8; ADDRESS_LEN];
+        assert!(!scene
+            .intake
+            .hold_pair(newcomer, b"w", [0; 16], carried(&scene, 1)));
+        assert_eq!(scene.intake.take_held(&a).len(), MAX_HELD_PER_SENDER);
+        assert!(scene
+            .intake
+            .hold_pair(newcomer, b"w", [0; 16], carried(&scene, 1)));
+    }
+
+    #[test]
+    fn a_link_reack_shares_the_per_peer_spacing_with_a_transfer_ack() {
+        let mut scene = Scene::new();
+        let a = lxmf_dest(&scene.a);
+        let other = [0x44u8; ADDRESS_LEN];
+        assert!(scene.intake.may_reack(a, NOW_MS));
+        assert!(!scene.intake.may_reack(a, NOW_MS + PAIR_REACK_MIN_MS - 1));
+        assert!(scene.intake.may_reack(other, NOW_MS + 1));
+        let later = NOW_MS + PAIR_REACK_MIN_MS;
+        assert!(scene.intake.may_reack(a, later));
+
+        let t = transfer(&scene.a, &scene.b_dest, NOW, 1);
+        let after = later + PAIR_REACK_MIN_MS;
+        assert_eq!(
+            scene.take(&t, SenderTrust::Contact, OPEN_SLOT, after),
+            ack_of(1)
+        );
+        assert!(
+            !scene.intake.may_reack(a, after + 1),
+            "a transfer ack counts"
         );
     }
 

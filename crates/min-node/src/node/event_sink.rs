@@ -545,9 +545,11 @@ impl EventSink {
             C::Evicted(T::Contact) => &m.inbound_pair_evicted_contact,
             C::LegacyEpoch => &m.pair_refused_legacy_epoch,
             C::Unverified => &m.pair_refused_unverified,
+            C::Held => &m.pair_held,
             C::AckSentLink => &m.pair_ack_sent_link,
             C::AckSentSingle => &m.pair_ack_sent_single,
             C::AckThrottled => &m.pair_ack_throttled,
+            C::ReackSentLink => &m.pair_reack_sent_link,
             C::AckConfirmed => &m.pair_ack_confirmed,
             C::AckUnmatched => &m.pair_ack_unmatched,
         };
