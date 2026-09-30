@@ -40,6 +40,10 @@ pub const PAIR_EVICT_WINDOW_SECS: u64 = 10 * 60;
 /// A co-member evicts only a pair unused this long: a sybil inside the
 /// window's budget still cannot sweep active pairs.
 pub const PAIR_EVICT_IDLE_SECS: u64 = 24 * 60 * 60;
+/// A use moving `last_used` further than this from its written value marks
+/// the registry dirty: a restart must not make an active pair look idle,
+/// and a write per use would cost a sealed sidecar per message.
+pub const PAIR_LAST_USED_WRITE_SECS: u64 = PAIR_EVICT_IDLE_SECS / 4;
 /// Serialised registry format.
 pub const PAIR_REGISTRY_FORMAT_VER: u8 = 2;
 
@@ -130,6 +134,9 @@ pub struct PairRegistry {
     outbound: HashMap<Address, Vec<OutboundPair>>,
     /// Kept in memory only: a restart grants a fresh budget.
     co_member_evictions: EvictionWindow,
+    /// `last_used` of each inbound pair as last read or marked for write.
+    last_used_written: HashMap<PairId, u64>,
+    dirty: bool,
 }
 
 /// Evictions counted in the current window.
@@ -212,7 +219,9 @@ impl PairRegistry {
 
         for gone in replaced.iter().chain(evicted.iter()) {
             self.inbound.remove(gone);
+            self.last_used_written.remove(gone);
         }
+        self.last_used_written.insert(id, pair.last_used);
         self.inbound.insert(id, pair);
         match evicted {
             Some(evicted) => InboundOutcome::StoredEvicting { evicted },
@@ -262,11 +271,24 @@ impl PairRegistry {
         }
     }
 
-    /// Seed of an inbound pair, marking it used at `now`.
+    /// Seed of an inbound pair, marking it used at `now`; the registry turns
+    /// dirty once `last_used` moves past [`PAIR_LAST_USED_WRITE_SECS`] from
+    /// its written value.
     pub fn inbound_seed(&mut self, id: &PairId, now: u64) -> Option<Seed> {
         let held = self.inbound.get_mut(id)?;
         held.last_used = held.last_used.max(now);
+        let written = self.last_used_written.entry(*id).or_insert(0);
+        if held.last_used.saturating_sub(*written) > PAIR_LAST_USED_WRITE_SECS {
+            *written = held.last_used;
+            self.dirty = true;
+        }
         Some(held.seed.clone())
+    }
+
+    /// Whether a use since the last call needs the registry written; the
+    /// caller that gets `true` writes [`Self::to_bytes`].
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
     }
 
     /// Inbound pair by id, without marking it used.
@@ -342,6 +364,9 @@ impl PairRegistry {
     /// Erase pairs expired at `now`, both directions.
     pub fn prune(&mut self, now: u64) {
         self.inbound.retain(|_, held| now < held.expires_at);
+        let inbound = &self.inbound;
+        self.last_used_written
+            .retain(|id, _| inbound.contains_key(id));
         self.outbound.retain(|_, pairs| {
             pairs.retain(|held| now < held.expires_at);
             !pairs.is_empty()
@@ -396,7 +421,9 @@ impl PairRegistry {
                 last_used: reader.u64()?,
                 trust: reader.trust()?,
             };
-            if registry.inbound.insert(pair_id(&pair.seed), pair).is_some() {
+            let id = pair_id(&pair.seed);
+            registry.last_used_written.insert(id, pair.last_used);
+            if registry.inbound.insert(id, pair).is_some() {
                 return Err(PairRegistryError::Malformed { at });
             }
         }
@@ -883,6 +910,55 @@ mod tests {
             "empty peer entry removed"
         );
         assert!(reg.outbound.contains_key(&addr(10)));
+    }
+
+    #[test]
+    fn use_marks_the_registry_dirty_only_past_the_write_threshold() {
+        let mut reg = PairRegistry::default();
+        reg.accept_inbound(inbound(1, 1, NOW, CO), NOW);
+        let id = pair_id(&seed(1));
+        let step = PAIR_LAST_USED_WRITE_SECS;
+        reg.inbound_seed(&id, NOW + step);
+        assert!(
+            !reg.take_dirty(),
+            "a use within the threshold stays in memory"
+        );
+        reg.inbound_seed(&id, NOW + step + 1);
+        assert!(reg.take_dirty());
+        assert!(!reg.take_dirty(), "taken");
+        reg.inbound_seed(&id, NOW + 2 * step);
+        assert!(
+            !reg.take_dirty(),
+            "measured from the value marked for write"
+        );
+
+        let mut back = PairRegistry::from_bytes(&reg.to_bytes()).unwrap();
+        back.inbound_seed(&id, NOW + 2 * step + 1);
+        assert!(!back.take_dirty(), "measured from the value read back");
+    }
+
+    #[test]
+    fn a_restart_after_a_day_of_activity_leaves_the_pair_active() {
+        let mut reg = PairRegistry::default();
+        reg.accept_inbound(inbound(1, 1, NOW, CO), NOW);
+        let id = pair_id(&seed(1));
+        let mut on_disk = reg.to_bytes();
+        let hour = 60 * 60;
+        let last_use = NOW + 25 * hour;
+        for t in (NOW + hour..=last_use).step_by(hour as usize) {
+            reg.inbound_seed(&id, t);
+            if reg.take_dirty() {
+                on_disk = reg.to_bytes();
+            }
+        }
+
+        let back = PairRegistry::from_bytes(&on_disk).unwrap();
+        let restored = back.inbound(&id).unwrap().last_used;
+        assert!(
+            last_use - restored <= PAIR_LAST_USED_WRITE_SECS,
+            "restored last_used {restored} lags the last use {last_use}"
+        );
+        assert!(last_use + hour - restored < PAIR_EVICT_IDLE_SECS);
     }
 
     #[test]
