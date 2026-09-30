@@ -89,7 +89,7 @@ fun IdentityScreen(
                 )
             is IdentityUi.Error ->
                 Text(
-                    s.message,
+                    stringResource(s.message),
                     modifier = Modifier.padding(16.dp),
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -394,10 +394,9 @@ private fun NfcEntryButton(onClick: () -> Unit) {
 }
 
 /**
- * FT-4: смена имени профиля. Имя редактируется, но сохранение упирается в
- * отсутствие FFI-метода переименования (см. [IdentityViewModel.renameProfile]).
- * При [RenameUi.Blocked] показываем честное сообщение, что сохранение пока
- * недоступно — не имитируем успешный сейв.
+ * FT-4: смена имени профиля (см. [IdentityViewModel.renameProfile]).
+ * При [RenameUi.Blocked] говорим, что имя сменить не удалось — не имитируем
+ * успешный сейв.
  */
 @Composable
 private fun EditNameDialog(
@@ -431,7 +430,7 @@ private fun EditNameDialog(
                 if (renameState is RenameUi.Blocked) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        stringResource(R.string.id_rename_unavailable),
+                        stringResource(R.string.id_rename_failed),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )

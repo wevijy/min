@@ -2,6 +2,7 @@
 package org.min.android.ui.onboarding
 
 import android.app.Application
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -12,11 +13,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
+import org.min.android.R
+import timber.log.Timber
 
 data class OnboardingState(
     val creating: Boolean = false,
     val done: Boolean = false,
-    val error: String? = null,
+    /** TASK-190: a string resource; the technical cause goes to the log. */
+    @StringRes val error: Int? = null,
     /** M4: 12-словная backup-фраза. Non-null ТОЛЬКО при свежем
      * `identityCreate` (модель A) — UI обязан показать до выхода из
      * онбординга. Null при повторном входе (загружена существующая). */
@@ -55,7 +59,8 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 },
                 onFailure = { e ->
-                    _state.update { it.copy(creating = false, error = e.message ?: "identity error") }
+                    Timber.w(e, "onboarding: identity create/load failed")
+                    _state.update { it.copy(creating = false, error = R.string.onb_err_create) }
                 },
             )
         }

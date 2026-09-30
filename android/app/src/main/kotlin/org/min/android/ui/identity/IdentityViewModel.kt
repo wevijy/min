@@ -3,6 +3,7 @@ package org.min.android.ui.identity
 
 import android.app.Application
 import android.content.Intent
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -12,12 +13,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
+import org.min.android.R
 import org.min.android.service.MinService
+import timber.log.Timber
 
 sealed interface IdentityUi {
     data object Loading : IdentityUi
     data class Ready(val name: String, val hashGrouped: String) : IdentityUi
-    data class Error(val message: String) : IdentityUi
+    /** TASK-190: a string resource; the technical cause goes to the log. */
+    data class Error(@StringRes val message: Int) : IdentityUi
 }
 
 /** Состояние повторного показа backup-фразы (IDEXPORT base-3). */
@@ -39,7 +43,7 @@ sealed interface RenameUi {
     data object Idle : RenameUi
     data object Saving : RenameUi
     data object Saved : RenameUi
-    data class Blocked(val message: String) : RenameUi
+    data object Blocked : RenameUi
 }
 
 /** Грузит активную identity (имя из prefs → `identityLoad` → destination hash). */
@@ -120,7 +124,8 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
                     _rename.value = RenameUi.Saved
                 },
                 onFailure = { e ->
-                    _rename.value = RenameUi.Blocked(e.message ?: "rename failed")
+                    Timber.w(e, "identity rename failed")
+                    _rename.value = RenameUi.Blocked
                 },
             )
         }
@@ -134,7 +139,7 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<MinApp>()
         val name = app.activeIdentity
         if (name == null) {
-            _state.value = IdentityUi.Error("no active identity")
+            _state.value = IdentityUi.Error(R.string.id_err_no_profile)
         } else {
             viewModelScope.launch {
                 val info = withContext(Dispatchers.IO) {
@@ -146,7 +151,8 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
                         _state.value = IdentityUi.Ready(it.name, grouped)
                     },
                     onFailure = { e ->
-                        _state.value = IdentityUi.Error(e.message ?: "load error")
+                        Timber.w(e, "identity load failed")
+                        _state.value = IdentityUi.Error(R.string.id_err_load)
                     },
                 )
             }

@@ -10,6 +10,7 @@
     <string name="onb_name_label">Your name</string>
     <string name="onb_name_hint">How others nearby will see you</string>
     <string name="onb_gen_keys">Creating your keys…</string>
+    <string name="onb_err_create">Couldn\'t create the profile. Try again.</string>
     <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
     <string name="onb_backup_title">Your backup phrase</string>
     <string name="onb_backup_hint">This is the only way to recover your account. Write the words down offline, in order, and keep them safe.</string>
@@ -28,8 +29,10 @@
     <string name="id_backup_warn">Never share the backup phrase. Whoever has it is you, on the network.</string>
     <string name="id_change_name">Change name</string>
     <string name="id_name_hint">Profile name</string>
+    <string name="id_err_no_profile">No profile found.</string>
+    <string name="id_err_load">Couldn\'t load the profile.</string>
+    <string name="id_rename_failed">Couldn\'t change the name. It may already be taken — try another one.</string>
     <string name="id_save">Save</string>
-    <string name="id_rename_unavailable">Renaming is not available yet: it needs core (FFI) support. The name is your account identifier on the network.</string>
     <string name="id_backup_unavailable">Backup phrase is unavailable for this account (created on an older version or imported).</string>
     <!-- U6 FT-3: gate before revealing the backup phrase when app-lock is on -->
     <string name="id_gate_title">Confirm access</string>
@@ -598,7 +601,8 @@
     <string name="nfc_err_not_armed">Your friend has not tapped “Show” yet.</string>
     <string name="nfc_err_not_ours">That is not a Min card.</string>
     <string name="nfc_err_interrupted">The tap was interrupted. Tap again and hold.</string>
-    <string name="nfc_err_rejected">The card failed verification — its keys do not match its address.</string>
+    <string name="nfc_err_rejected">The card failed verification. Tap the phones together again.</string>
+    <string name="nfc_err_import">Couldn\'t save the contact on this phone.</string>
     <string name="nfc_err_expired">This card is out of date — its key has already been replaced. Ask your friend for a fresh one.</string>
     <string name="nfc_err_export">Could not build your card.</string>
     <!-- ONBOARD-1: the card link — a second carrier for the same material. -->
@@ -622,7 +626,6 @@
     <string name="about_license_manual">This list is maintained by hand and may lag behind the build.</string>
     <string name="verify_title">Security verification</string>
     <string name="verify_loading">Loading identity…</string>
-    <string name="verify_error">Error: %1$s</string>
     <string name="verify_instruction">Compare this number with the other person over a trusted channel (in person or by call). If it matches, end-to-end encryption is confirmed and no key has been substituted.</string>
     <string name="verify_bad_hash">— malformed hash —</string>
     <string name="verify_qr_hint">Your QR — have the other person scan it when you meet in person (this confirms the contact automatically):</string>

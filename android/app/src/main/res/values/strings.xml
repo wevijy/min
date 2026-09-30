@@ -10,6 +10,7 @@
     <string name="onb_name_label">Ваше имя</string>
     <string name="onb_name_hint">Как вас увидят рядом</string>
     <string name="onb_gen_keys">Создаём ваши ключи…</string>
+    <string name="onb_err_create">Не удалось создать профиль. Попробуйте ещё раз.</string>
     <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
     <string name="onb_backup_title">Ваша backup-фраза</string>
     <string name="onb_backup_hint">Это единственный способ восстановить аккаунт. Запишите слова офлайн по порядку и храните в надёжном месте.</string>
@@ -28,8 +29,10 @@
     <string name="id_backup_warn">Не делитесь backup-фразой ни с кем. Кто-то с этой фразой = это вы в сети.</string>
     <string name="id_change_name">Изменить имя</string>
     <string name="id_name_hint">Имя профиля</string>
+    <string name="id_err_no_profile">Профиль не найден.</string>
+    <string name="id_err_load">Не удалось загрузить профиль.</string>
+    <string name="id_rename_failed">Не удалось сменить имя. Возможно, оно уже занято — попробуйте другое.</string>
     <string name="id_save">Сохранить</string>
-    <string name="id_rename_unavailable">Смена имени пока недоступна: нужна поддержка со стороны ядра (FFI). Имя — это идентификатор аккаунта в сети.</string>
     <string name="id_backup_unavailable">Для этого аккаунта backup-фраза недоступна (создан в старой версии или импортирован).</string>
     <!-- U6 FT-3: gate перед показом backup-фразы при включённом app-lock -->
     <string name="id_gate_title">Подтвердите доступ</string>
@@ -600,7 +603,8 @@
     <string name="nfc_err_not_armed">Друг ещё не нажал «Показать».</string>
     <string name="nfc_err_not_ours">Это не визитка Min.</string>
     <string name="nfc_err_interrupted">Касание прервалось. Приложите ещё раз и подержите.</string>
-    <string name="nfc_err_rejected">Визитка не прошла проверку — ключи не сходятся с адресом.</string>
+    <string name="nfc_err_rejected">Визитка не прошла проверку. Приложите телефоны ещё раз.</string>
+    <string name="nfc_err_import">Не удалось сохранить контакт на этом телефоне.</string>
     <string name="nfc_err_expired">Визитка устарела — ключ в ней уже сменился. Попросите у друга свежую.</string>
     <string name="nfc_err_export">Не удалось собрать визитку.</string>
     <!-- ONBOARD-1: ссылка-визитка — второй носитель того же материала. -->
@@ -628,7 +632,6 @@
     <!-- UI-HARDCODED-RU-STRINGS: экран сверки говорил по-русски в любой локали. -->
     <string name="verify_title">Сверка безопасности</string>
     <string name="verify_loading">Загрузка identity…</string>
-    <string name="verify_error">Ошибка: %1$s</string>
     <string name="verify_instruction">Сверьте это число с собеседником по доверенному каналу (личная встреча или звонок). Совпало — сквозное шифрование подтверждено, подмены ключа нет.</string>
     <string name="verify_bad_hash">— некорректный hash —</string>
     <string name="verify_qr_hint">Ваш QR — пусть собеседник отсканирует при личной встрече (это подтвердит контакт автоматически):</string>

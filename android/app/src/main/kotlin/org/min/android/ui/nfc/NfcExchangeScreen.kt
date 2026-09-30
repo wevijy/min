@@ -287,6 +287,7 @@ private fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Unit
         is NfcNotice.NotOurCard -> NoticeText(stringResource(R.string.nfc_err_not_ours))
         is NfcNotice.Interrupted -> NoticeText(stringResource(R.string.nfc_err_interrupted))
         is NfcNotice.Rejected -> NoticeText(stringResource(R.string.nfc_err_rejected))
+        is NfcNotice.ImportFailed -> NoticeText(stringResource(R.string.nfc_err_import))
         is NfcNotice.Expired -> NoticeText(stringResource(R.string.nfc_err_expired))
         is NfcNotice.ExportFailed -> NoticeText(stringResource(R.string.nfc_err_export))
 

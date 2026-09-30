@@ -79,7 +79,7 @@ fun VerifyScreen(
         )
         when (val s = state) {
             is VerifyUi.Loading -> Centered(stringResource(R.string.verify_loading))
-            is VerifyUi.Error -> Centered(stringResource(R.string.verify_error, s.message))
+            is VerifyUi.Error -> Centered(stringResource(s.message))
             is VerifyUi.Ready -> {
                 val number = rememberSafetyNumber(s.ownDestHashHex, peerHashHex)
                 Column(

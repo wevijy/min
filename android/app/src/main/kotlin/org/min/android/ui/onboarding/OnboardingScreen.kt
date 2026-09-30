@@ -140,7 +140,7 @@ fun OnboardingScreen(
                     }
                     ui.error?.let {
                         Text(
-                            it,
+                            stringResource(it),
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall,
                         )
