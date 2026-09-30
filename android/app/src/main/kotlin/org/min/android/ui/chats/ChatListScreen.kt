@@ -315,7 +315,7 @@ fun ChatListScreen(
                         }
                     }
                 }
-            } else if (filteredFeed.isEmpty()) {
+            } else if (!chatListHasRows(filteredFeed.size, ui.pendingGroupInvites.size, ui.refusedGroupInvites)) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         stringResource(R.string.chats_empty),
@@ -874,3 +874,11 @@ private fun DirectRowPreview() {
         }
     }
 }
+
+/**
+ * Whether the chat list has anything to show (TASK-190). Group invitations
+ * sit above the feed, so an empty feed with pending or refused invitations
+ * still shows the list — a newcomer's first invitation arrives exactly then.
+ */
+internal fun chatListHasRows(feedSize: Int, pendingInvites: Int, refusedInvites: Long): Boolean =
+    feedSize > 0 || pendingInvites > 0 || refusedInvites > 0L
