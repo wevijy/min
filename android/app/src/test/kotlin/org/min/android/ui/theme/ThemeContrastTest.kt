@@ -92,11 +92,34 @@ class ThemeContrastTest {
                 Triple("okInk on surface", contrast(palette.okInk, scheme.surface), aa),
                 Triple("okInk on background", contrast(palette.okInk, scheme.background), aa),
                 Triple("okInk check on bubbleMe", contrast(palette.okInk, palette.bubbleMe), glyph),
+                Triple("bubbleMeErrInk on bubbleMe", contrast(palette.bubbleMeErrInk, palette.bubbleMe), aa),
             )
             for ((name, ratio, floor) in checks) {
                 if (ratio < floor) failures += "dark=$dark $name %.2f".format(ratio)
             }
         }
         assertTrue("below AA: $failures", failures.isEmpty())
+    }
+
+    /**
+     * The border and thumb of an unchecked Switch are `outline`; it sat at
+     * 1.1..1.3:1 on the page and the Switch track. A control boundary needs 3:1.
+     */
+    @Test
+    fun outline_is_visible_on_every_ground() {
+        val failures = mutableListOf<String>()
+        for (dark in listOf(false, true)) {
+            val scheme = minColorScheme(dark, 0)
+            val grounds = listOf(
+                "surface" to scheme.surface,
+                "background" to scheme.background,
+                "surfaceContainerHighest" to scheme.surfaceContainerHighest,
+            )
+            for ((name, ground) in grounds) {
+                val ratio = contrast(scheme.outline, ground)
+                if (ratio < 3.0) failures += "dark=$dark outline on $name %.2f".format(ratio)
+            }
+        }
+        assertTrue("below 3:1: $failures", failures.isEmpty())
     }
 }

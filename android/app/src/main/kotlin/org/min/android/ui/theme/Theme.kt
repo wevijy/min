@@ -37,6 +37,8 @@ data class MinColors(
     val bubbleMeMeta: Color,
     // TASK-190: the ok tone where it is text or a small glyph.
     val okInk: Color,
+    // TASK-190: error text on the mine bubble ("not sent").
+    val bubbleMeErrInk: Color,
 )
 
 private val LightMinColors = MinColors(
@@ -53,6 +55,7 @@ private val LightMinColors = MinColors(
     bubbleMeInk = PalALightBubbleMeInk,
     bubbleMeMeta = PalALightBubbleMeMeta,
     okInk = PalALightOkInk,
+    bubbleMeErrInk = PalALightBubbleMeErrInk,
 )
 
 private val DarkMinColors = MinColors(
@@ -69,6 +72,7 @@ private val DarkMinColors = MinColors(
     bubbleMeInk = PalADarkBubbleMeInk,
     bubbleMeMeta = PalADarkText2,
     okInk = PalADarkOk,
+    bubbleMeErrInk = PalADarkBubbleMeErrInk,
 )
 
 val LocalMinColors = staticCompositionLocalOf { LightMinColors }
@@ -107,7 +111,7 @@ private val LightColors = lightColorScheme(
     onSurface = PalALightText,
     surfaceVariant = PalALightSurface2,
     onSurfaceVariant = PalALightText2,
-    outline = PalALightBorder,
+    outline = PalALightOutline,
     error = PalALightErr,
     onError = PalALightPrimaryFg,
     // See DarkColors: dialogs, menus and sheets use the prototype's `--surface`.
@@ -146,7 +150,7 @@ private val DarkColors = darkColorScheme(
     onSurface = PalADarkText,
     surfaceVariant = PalADarkSurface2,
     onSurfaceVariant = PalADarkText2,
-    outline = PalADarkBorder,
+    outline = PalADarkOutline,
     error = PalADarkErr,
     onError = PalADarkPrimaryFg,
     // Dialogs (surfaceContainerHigh), menus (surfaceContainer) and bottom

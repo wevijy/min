@@ -829,7 +829,7 @@ internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: (
             if (msg.failed) {
                 Text(
                     stringResource(R.string.group_msg_not_sent),
-                    color = MaterialTheme.colorScheme.error,
+                    color = MaterialTheme.minColors.bubbleMeErrInk,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.align(Alignment.End),
                 )

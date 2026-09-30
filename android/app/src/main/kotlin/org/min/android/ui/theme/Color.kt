@@ -20,6 +20,9 @@ val PalALightBg = Color(0xFFF7F8FA)
 val PalALightSurface = Color(0xFFFFFFFF)
 val PalALightSurface2 = Color(0xFFEDF0F4)
 val PalALightBorder = Color(0xFFE2E6EB)
+// TASK-190: control boundaries (unchecked Switch, text field). The border
+// tone read 1.1..1.25:1; this is 3:1 on the page, surface and surface2.
+val PalALightOutline = Color(0xFF808A95)
 val PalALightPrimary = Color(0xFF2D6B6B)
 val PalALightPrimaryFg = Color(0xFFFFFFFF)
 val PalALightAccent = Color(0xFFB88748)
@@ -44,12 +47,16 @@ val PalALightBubbleMeMeta = Color(0xFF4E5760)
 // swatch and fill colour; as text it read 3.44:1 on white and the
 // delivered check 2.49:1 on the mine bubble.
 val PalALightOkInk = Color(0xFF2B7040)
+// TASK-190: "not sent" on the mine bubble. err read 4.16:1 on it.
+val PalALightBubbleMeErrInk = Color(0xFFA63A36)
 
 // --- dark: 1:1 из site/prototype/app.css :root + app.js ACCENTS[0] ---
 val PalADarkBg = Color(0xFF0A0E16) // --ground
 val PalADarkSurface = Color(0xFF111726) // --surface
 val PalADarkSurface2 = Color(0xFF161D2E) // --surface-2
 val PalADarkBorder = Color(0xFF1E2739) // --rule
+// TASK-190: see PalALightOutline; --rule read 1.1..1.3:1.
+val PalADarkOutline = Color(0xFF5C6884)
 val PalADarkPrimary = Color(0xFFE8944A) // --signal / ACCENTS[0] «сигнал»
 val PalADarkPrimaryFg = Color(0xFF17110A) // --accent-ink
 val PalADarkAccent = PalADarkPrimary
@@ -62,6 +69,8 @@ val PalADarkText3 = Color(0xFF7E88A9) // --dim
 val PalADarkBubbleMe = Color(0xFF2E241E) // --bubble-me
 val PalADarkBubbleThem = PalADarkSurface2 // --bubble-them: var(--surface-2)
 val PalADarkBubbleMeInk = Color(0xFFF6E4D2) // --bubble-me-ink
+// TASK-190: "not sent" on the mine bubble. err read 4.17:1 on it.
+val PalADarkBubbleMeErrInk = Color(0xFFD4746B)
 // «Покой» — идле/спокойный тон (ACCENTS[1], --idle): вкладка «Каналы» в
 // ленте чатов и статус-тона, отдельные от accent/ok/error.
 val PalADarkIdle = Color(0xFF6FA8B8)

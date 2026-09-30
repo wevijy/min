@@ -66,10 +66,6 @@
     <string name="tab_nearby">Nearby</string>
     <string name="tab_settings">Settings</string>
 
-    <!-- network banner -->
-    <string name="ban_none">Network unavailable · turn on Wi-Fi or connect to a node</string>
-    <string name="ban_local">Nearby: %1$d · messages going local</string>
-
     <!-- FFI-CONFIG-ERRORS-SWALLOWED: the node started, but not on your settings -->
     <string name="cfg_ignored_title">Node settings were not applied</string>
     <string name="cfg_ignored_read">The settings file could not be read. The node is running on defaults.</string>
