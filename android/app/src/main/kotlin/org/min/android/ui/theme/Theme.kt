@@ -33,6 +33,10 @@ data class MinColors(
     // «Чернила» текста на mine-пузыре (прототип --bubble-me-ink):
     // на тёмном bubbleMe отдельный тёплый оттенок, а не onSurface.
     val bubbleMeInk: Color,
+    // TASK-190: time, badges and neutral status glyphs on the mine bubble.
+    val bubbleMeMeta: Color,
+    // TASK-190: the ok tone where it is text or a small glyph.
+    val okInk: Color,
 )
 
 private val LightMinColors = MinColors(
@@ -47,6 +51,8 @@ private val LightMinColors = MinColors(
     bubbleThem = PalALightBubbleThem,
     idle = PalALightIdle,
     bubbleMeInk = PalALightBubbleMeInk,
+    bubbleMeMeta = PalALightBubbleMeMeta,
+    okInk = PalALightOkInk,
 )
 
 private val DarkMinColors = MinColors(
@@ -61,6 +67,8 @@ private val DarkMinColors = MinColors(
     bubbleThem = PalADarkBubbleThem,
     idle = PalADarkIdle,
     bubbleMeInk = PalADarkBubbleMeInk,
+    bubbleMeMeta = PalADarkText2,
+    okInk = PalADarkOk,
 )
 
 val LocalMinColors = staticCompositionLocalOf { LightMinColors }

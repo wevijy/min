@@ -766,7 +766,7 @@ private fun ChatHeader(
             } else if (isPeerTyping) {
                 Text(
                     text = stringResource(R.string.chat_typing),
-                    color = MaterialTheme.minColors.ok,
+                    color = MaterialTheme.minColors.okInk,
                     style = MaterialTheme.typography.labelMedium,
                 )
             } else if (pqBinding != null && pqBinding != uniffi.min_ffi.PqBinding.BOUND) {
@@ -797,7 +797,7 @@ private fun ChatHeader(
                 )
             } else {
                 val statusColor = when (conn) {
-                    ConnStatus.CONNECTED -> MaterialTheme.minColors.ok
+                    ConnStatus.CONNECTED -> MaterialTheme.minColors.okInk
                     ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
                     ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
                 }

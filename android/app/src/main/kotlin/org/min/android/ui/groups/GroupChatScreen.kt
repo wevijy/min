@@ -836,7 +836,8 @@ internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: (
             }
             Text(
                 time,
-                color = MaterialTheme.minColors.text2,
+                color = if (msg.mine) MaterialTheme.minColors.bubbleMeMeta
+                        else MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.align(Alignment.End),
             )

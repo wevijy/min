@@ -38,6 +38,12 @@ val PalALightBubbleThem = Color(0xFFEDF0F4)
 // без эталона.
 val PalALightIdle = PalALightPrimary
 val PalALightBubbleMeInk = PalALightText
+// TASK-190: time and status on the mine bubble. text2 read 4.23:1 on it.
+val PalALightBubbleMeMeta = Color(0xFF4E5760)
+// TASK-190: the ok tone as text and small glyphs. ok itself stays the
+// swatch and fill colour; as text it read 3.44:1 on white and the
+// delivered check 2.49:1 on the mine bubble.
+val PalALightOkInk = Color(0xFF2B7040)
 
 // --- dark: 1:1 из site/prototype/app.css :root + app.js ACCENTS[0] ---
 val PalADarkBg = Color(0xFF0A0E16) // --ground

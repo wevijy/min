@@ -350,7 +350,7 @@ internal fun NodeRow(
             )
             Text(
                 sub,
-                color = if (connected) MaterialTheme.minColors.ok else MaterialTheme.minColors.text3,
+                color = if (connected) MaterialTheme.minColors.okInk else MaterialTheme.minColors.text3,
                 style = MaterialTheme.typography.bodySmall,
             )
         }

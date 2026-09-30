@@ -118,6 +118,8 @@ fun Bubble(
         )
     }
     val bg = if (mine) MaterialTheme.minColors.bubbleMe else MaterialTheme.minColors.bubbleThem
+    // TASK-190: secondary text on the mine bubble takes its own ink (AA there).
+    val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
     val time = remember(msg.timeMs) { hhmm(msg.timeMs) }
     val quotedDesc = stringResource(R.string.chat_reply_quoted)
     Row(
@@ -164,7 +166,7 @@ fun Bubble(
                         )
                         Text(
                             text = quote,
-                            color = MaterialTheme.minColors.text2,
+                            color = meta,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -288,7 +290,7 @@ fun Bubble(
                 if (msg.deletedAtMs != null) {
                     Text(
                         text = stringResource(R.string.chat_msg_deleted),
-                        color = MaterialTheme.minColors.text2,
+                        color = meta,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
                         ),
@@ -309,7 +311,7 @@ fun Bubble(
                     if (msg.editContent != null) {
                         Text(
                             text = stringResource(R.string.chat_msg_edited),
-                            color = MaterialTheme.minColors.text2,
+                            color = meta,
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(top = 2.dp),
                         )
@@ -374,6 +376,7 @@ private fun BubbleStatus(
     deliveryDetailed: Boolean,
 ) {
     val mine = msg.mine
+    val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -392,7 +395,7 @@ private fun BubbleStatus(
             Icon(
                 MinIcons.Clock,
                 contentDescription = stringResource(R.string.chat_ephemeral_badge),
-                tint = MaterialTheme.minColors.text2,
+                tint = meta,
                 modifier = Modifier.size(11.dp),
             )
         }
@@ -400,13 +403,13 @@ private fun BubbleStatus(
             Icon(
                 MinIcons.ViaRelay,
                 contentDescription = stringResource(R.string.chat_via_relay),
-                tint = MaterialTheme.minColors.text2,
+                tint = meta,
                 modifier = Modifier.size(11.dp),
             )
         }
         Text(
             time,
-            color = MaterialTheme.minColors.text2,
+            color = meta,
             style = MaterialTheme.typography.labelSmall,
         )
         // Единица 12: у заметки «Избранного» состояния доставки не
@@ -444,18 +447,18 @@ private fun BubbleStatus(
                 // `WAITING` — не ошибка: письмо живо и уедет само.
                 // Тот же нейтральный оттенок, что у «в пути»; вся
                 // разница несётся глифом.
-                msg.status == MsgStatus.WAITING -> MaterialTheme.minColors.text2
+                msg.status == MsgStatus.WAITING -> meta
                 // Тоже не ошибка: письмо цело и уедет, когда включат
                 // транспорт. Нейтральный оттенок, разница — в глифе.
                 msg.status == MsgStatus.AWAITING_TRANSPORT ->
-                    MaterialTheme.minColors.text2
+                    meta
                 // Не ошибка и не доставка: письмо на полпути.
                 msg.status == MsgStatus.STORED_ON_NODE ->
-                    MaterialTheme.minColors.text2
-                msg.status == MsgStatus.SENDING -> MaterialTheme.minColors.text2
+                    meta
+                msg.status == MsgStatus.SENDING -> meta
                 read -> MaterialTheme.colorScheme.primary
-                deliveryDetailed -> MaterialTheme.minColors.ok
-                else -> MaterialTheme.minColors.text2
+                deliveryDetailed -> MaterialTheme.minColors.okInk
+                else -> meta
             }
             val desc = when {
                 msg.status == MsgStatus.FAILED ->

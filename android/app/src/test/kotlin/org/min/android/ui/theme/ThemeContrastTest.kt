@@ -74,4 +74,29 @@ class ThemeContrastTest {
         }
         assertTrue("below AA: $failures", failures.isEmpty())
     }
+
+    /**
+     * Time and status on the mine bubble, and the ok tone where it is text
+     * (typing, online): text2 read 4.23:1 on the light mine bubble, ok 3.44:1
+     * on white, and the delivered check 2.49:1 on the bubble. A glyph needs 3:1.
+     */
+    @Test
+    fun bubble_meta_and_ok_text_are_readable() {
+        val glyph = 3.0
+        val failures = mutableListOf<String>()
+        for (dark in listOf(false, true)) {
+            val scheme = minColorScheme(dark, 0)
+            val palette = minPalette(dark)
+            val checks = listOf(
+                Triple("bubbleMeMeta on bubbleMe", contrast(palette.bubbleMeMeta, palette.bubbleMe), aa),
+                Triple("okInk on surface", contrast(palette.okInk, scheme.surface), aa),
+                Triple("okInk on background", contrast(palette.okInk, scheme.background), aa),
+                Triple("okInk check on bubbleMe", contrast(palette.okInk, palette.bubbleMe), glyph),
+            )
+            for ((name, ratio, floor) in checks) {
+                if (ratio < floor) failures += "dark=$dark $name %.2f".format(ratio)
+            }
+        }
+        assertTrue("below AA: $failures", failures.isEmpty())
+    }
 }
