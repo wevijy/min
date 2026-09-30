@@ -14,7 +14,7 @@
 //! Замер зеркалит реальный send-path группового app-msg
 //! (`NodeCommand::SendGroupMessage` → `send_opportunistic`):
 //!   build_mls_app_msg(me, dest, ts, group_id, ciphertext)
-//!     → min_crypto::encrypt(recipient_pub, ·)      // identity-envelope
+//!     → min_crypto::pair_envelope::seal(recipient_pub, seed, ·) // v3 envelope
 //!     → DataPacket::new(dest, envelope, CONTEXT_NONE).to_bytes()
 //!
 //! MLS в измерение не втягивается намеренно: `ciphertext` подаётся
@@ -23,7 +23,10 @@
 //! открытым телом, верхняя граница = `MLS_APP_OVERHEAD_MAX`). Так замер
 //! остаётся non-circular и не зависит от `group_session.rs`.
 
-use min_crypto::encrypt as identity_encrypt;
+/// TASK-170 §4: the budget carrier is the v3 envelope under a pair.
+fn identity_encrypt(recipient: &min_identity::PublicIdentity, plain: &[u8]) -> Vec<u8> {
+    min_crypto::pair_envelope::seal(recipient, &[0x5E; 32], plain)
+}
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::group_app::GROUP_APP_HEADER_LEN;
 use min_packet::{mtu, DataPacket, CONTEXT_NONE};
@@ -109,7 +112,7 @@ fn group_app_msg_wire_overhead_is_measured() {
             mtu::SINGLE_ENVELOPE_OVERHEAD,
             LXMF_HEADER_LEN
         ),
-        (27, 73, 112),
+        (27, 81, 112),
         "составные части накладных",
     );
     assert_eq!(
@@ -122,15 +125,16 @@ fn group_app_msg_wire_overhead_is_measured() {
     // ниже про потолок текста, поэтому пинятся здесь, а не в комментарии.
     assert_eq!(
         (ovh_lo, ovh_hi),
-        (267, 268),
+        (275, 276),
         "накладные над ШИФРОТЕКСТОМ (bin8 / bin16)",
     );
     assert_eq!(msgpack_frame, 55, "msgpack-каркас fields[0xFD]+group_id");
 }
 
 /// Правило «текст + накладные»: подтверждается ли оно, и на какой длине.
-/// `wire = text + GROUP_APP_HEADER_LEN(9) + MLS(145..=146) + ovh(267..=268)`;
-/// до заголовка живого сообщения (TASK-170 §5) правило было `text + 412`.
+/// `wire = text + GROUP_APP_HEADER_LEN(9) + MLS(145..=146) + ovh(275..=276)`;
+/// до конверта v3 (TASK-170 §4) — `text + 421`, до заголовка живого
+/// сообщения (TASK-170 §5) — `text + 412`.
 #[test]
 fn plaintext_to_wire_rule_is_measured() {
     let ovh_bin8 = wire_len_for_ciphertext(255) - 255;
@@ -142,18 +146,18 @@ fn plaintext_to_wire_rule_is_measured() {
     let rule_high = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MAX + ovh_bin16;
 
     assert_eq!(
-        rule_low, 421,
-        "«text + 421» верно для КОРОТКОГО текста (ct ≤ 255 ⇒ bin8)",
+        rule_low, 429,
+        "«text + 429» верно для КОРОТКОГО текста (ct ≤ 255 ⇒ bin8)",
     );
     assert_eq!(
-        rule_high, 423,
-        "для длинного текста правило даёт 423, а не 421 — расхождение реально",
+        rule_high, 431,
+        "для длинного текста правило даёт 431, а не 429 — расхождение реально",
     );
 
-    // «hello mesh» (10 Б): 422 Б до заголовка, шапка
+    // «hello mesh» (10 Б): 431 Б до конверта v3, 422 Б до заголовка, шапка
     // `group_wire_size_gate.rs` когда-то утверждала 432.
     let hello_mesh = 10 + rule_low;
-    assert_eq!(hello_mesh, 431, "«hello mesh» = 431 Б на проводе");
+    assert_eq!(hello_mesh, 439, "«hello mesh» = 439 Б на проводе");
 }
 
 /// Потолок открытого текста, который ещё уезжает ОДНИМ пакетом, и то,
@@ -170,11 +174,11 @@ fn single_packet_text_budget_is_measured() {
 
     let max_text = budget - per_msg;
     assert_eq!(
-        max_text, 54,
-        "потолок текста в одном пакете — 54 байта (63 до заголовка TASK-170)",
+        max_text, 46,
+        "потолок текста в одном пакете — 46 байт (54 до конверта v3, 63 до заголовка TASK-170)",
     );
 
-    // Проверка не арифметикой, а сборкой: 54 Б текста влезают, 55 — нет.
+    // Проверка не арифметикой, а сборкой: 46 Б текста влезают, 47 — нет.
     let fits = wire_len_for_ciphertext(max_text + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN);
     let overflows =
         wire_len_for_ciphertext(max_text + 1 + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN);

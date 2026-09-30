@@ -15,7 +15,10 @@
 //! Вывод, ради которого замер делается: сколько частей Resource'а
 //! потребует каждый класс трафика. Это и есть вход в решение «где резать».
 
-use min_crypto::encrypt as identity_encrypt;
+/// TASK-170 §4: the budget carrier is the v3 envelope under a pair.
+fn identity_encrypt(recipient: &min_identity::PublicIdentity, plain: &[u8]) -> Vec<u8> {
+    min_crypto::pair_envelope::seal(recipient, &[0x5E; 32], plain)
+}
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_packet::{mtu, DataPacket, CONTEXT_NONE};
 
@@ -92,7 +95,7 @@ fn group_meta_wire_overhead_is_measured() {
     // key name, `min:mls_welcome` against `min:mls_commit`.
     assert_eq!(
         (c_lo, w_lo),
-        (248, 249),
+        (256, 257),
         "накладные над артефактом: Commit / Welcome",
     );
     assert_eq!(
@@ -114,8 +117,8 @@ fn welcome_and_commit_never_fit_one_packet() {
     let c2 = commit_wire_len(COMMIT_ARTIFACT_2_MEMBERS);
     let c6 = commit_wire_len(COMMIT_ARTIFACT_6_MEMBERS);
 
-    assert_eq!((w2, w6), (1096, 2052), "Welcome на проводе: 2 / 6 членов");
-    assert_eq!((c2, c6), (991, 1391), "Commit на проводе: 2 / 6 членов");
+    assert_eq!((w2, w6), (1104, 2060), "Welcome на проводе: 2 / 6 членов");
+    assert_eq!((c2, c6), (999, 1399), "Commit на проводе: 2 / 6 членов");
 
     for (label, len) in [
         ("Welcome@2", w2),
@@ -220,10 +223,10 @@ fn group_meta_frag_overhead_is_measured() {
     let hi = frag_wire_len(200, 1022, 1023) - 200;
     assert_eq!(
         (lo_big, mid, hi),
-        (265, 267, 269),
+        (273, 275, 277),
         "накладные фрагмента на проводе: малые / u8-большие / u16 index+total",
     );
-    // Из них 100 Б — заголовок пакета и конверт, остальное LXMF-обвязка.
+    // Из них 108 Б — заголовок пакета и конверт v3, остальное LXMF-обвязка.
     assert_eq!(
         hi - mtu::HEADER_MINSIZE_SINGLE - mtu::SINGLE_ENVELOPE_OVERHEAD,
         169,
@@ -241,7 +244,10 @@ fn group_meta_frag_overhead_is_measured() {
 #[test]
 fn group_meta_frag_chunk_is_the_exact_boundary() {
     let chunk = min_node::GROUP_META_FRAG_CHUNK_BYTES;
-    assert_eq!(chunk, 206, "чанк нарезки (замер 2026-09-25, u16-индекс)");
+    assert_eq!(
+        chunk, 198,
+        "чанк нарезки (замер 2026-10-01, u16-индекс, конверт v3)"
+    );
 
     // Худший случай индексации — им и меряем: он же и самый длинный.
     let last = min_lxmf::MAX_GROUP_META_FRAG_PARTS;
@@ -335,7 +341,7 @@ fn carried_caps_fit_the_segmented_carrier() {
     // до этой строки выглядели одинаково.
     assert_eq!(
         (parts, min_node::MAX_GROUP_META_FRAG_PARTS - parts),
-        (877, 147),
+        (913, 111),
         "частей у залпа на потолках и запас до потолка индекса",
     );
 }

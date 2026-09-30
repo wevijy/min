@@ -78,9 +78,15 @@ pub const HEADER_MAXSIZE_LINK: usize = HEADER_MINSIZE_LINK + RELAY_GROWTH;
 /// Равенство проверяется не глазами, а тестом `aead_overhead_matches_min_crypto`.
 pub const AEAD_WIRE_OVERHEAD: usize = 1 + 24 + 16;
 
-/// Накладные конверта к SINGLE-адресату (`min_crypto::encrypt`):
-/// `ephemeral_x25519_pub(32) || suite_tag(1) || nonce(24) || tag(16)`.
-pub const SINGLE_ENVELOPE_OVERHEAD: usize = 32 + AEAD_WIRE_OVERHEAD;
+/// Masked pair hint of the v3 envelope (`min_crypto::pair_envelope`).
+pub const PAIR_HINT_LEN: usize = 8;
+
+/// Накладные конверта к SINGLE-адресату — однопакетного конверта v3 под
+/// парой (`min_crypto::pair_envelope::seal`, TASK-170 §4):
+/// `ephemeral_x25519_pub(32) || pair_hint(8) || suite_tag(1) || nonce(24) ||
+/// tag(16)`. Классический `min_crypto::encrypt` на 8 Б короче и до шага 6
+/// укладывается в тот же бюджет.
+pub const SINGLE_ENVELOPE_OVERHEAD: usize = 32 + PAIR_HINT_LEN + AEAD_WIRE_OVERHEAD;
 
 /// Накладные конверта поверх Link (`min_crypto::seal_link`):
 /// `flags(1) || suite_tag(1) || nonce(24) || tag(16)`.
@@ -167,10 +173,10 @@ mod tests {
         assert_eq!(HEADER_MINSIZE_LINK, 19);
         assert_eq!(HEADER_MAXSIZE_LINK, 43);
         assert_eq!(AEAD_WIRE_OVERHEAD, 41);
-        assert_eq!(SINGLE_ENVELOPE_OVERHEAD, 73);
+        assert_eq!(SINGLE_ENVELOPE_OVERHEAD, 81);
         assert_eq!(LINK_ENVELOPE_OVERHEAD, 42);
         assert_eq!(MDU, 448);
-        assert_eq!(ENCRYPTED_MDU, 375);
+        assert_eq!(ENCRYPTED_MDU, 367);
         assert_eq!(LINK_MDU, 414);
         assert_eq!(ORIGINATOR_WIRE_MAX, 475);
     }

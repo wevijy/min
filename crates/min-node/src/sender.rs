@@ -460,17 +460,23 @@ mod tests {
         // Накладные пакета не зависят от длины текста.
         let empty_lxmf = min_lxmf::build_with_fields(&alice, bob_dest.hash, 1.0, b"", None, None);
         assert_eq!(empty_lxmf.len(), 127, "пустое LXMF-тело");
+        // The budget is the v3 envelope (TASK-170 §4); this builder still
+        // seals the classic one, shorter by the pair hint, until step 6.
+        let classic_slack = mtu::PAIR_HINT_LEN;
         assert_eq!(
             build(b"").len() - empty_lxmf.len(),
-            mtu::HEADER_MINSIZE_SINGLE + mtu::SINGLE_ENVELOPE_OVERHEAD,
+            mtu::HEADER_MINSIZE_SINGLE + mtu::SINGLE_ENVELOPE_OVERHEAD - classic_slack,
         );
 
         // Граница по тексту — там, где wire упирается в relay-safe бюджет.
         let text_max = mtu::ENCRYPTED_MDU - empty_lxmf.len();
-        assert_eq!(text_max, 248);
-        assert_eq!(build(&vec![b'x'; text_max]).len(), mtu::ORIGINATOR_WIRE_MAX);
-        assert!(mtu::ensure_relayable(&build(&vec![b'x'; text_max])).is_ok());
-        assert!(mtu::ensure_relayable(&build(&vec![b'x'; text_max + 1])).is_err());
+        assert_eq!(text_max, 240);
+        assert_eq!(
+            build(&vec![b'x'; text_max]).len(),
+            mtu::ORIGINATOR_WIRE_MAX - classic_slack
+        );
+        assert!(mtu::ensure_relayable(&build(&vec![b'x'; text_max + classic_slack])).is_ok());
+        assert!(mtu::ensure_relayable(&build(&vec![b'x'; text_max + classic_slack + 1])).is_err());
 
         // Но сборщик всё равно отдаёт пакет: превышение — запись в логе.
         assert!(!build(&vec![b'x'; 1000]).is_empty());

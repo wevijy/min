@@ -10857,6 +10857,9 @@ async fn send_group_meta_segmented<T: Transport>(
     recipient_pub: &PublicIdentity,
     signed_lxmf: &[u8],
     now_ms: i64,
+    // TASK-170 §4: the confirmed pair the whole message was sealed under;
+    // each fragment is sealed under it too.
+    pair_seed: Option<&[u8; min_crypto::pair_envelope::PAIR_SEED_LEN]>,
 ) -> Option<usize> {
     // Тот же `parse_carried`, что у приёмной стороны: собственный wire с
     // Welcome'ом за cap'ом одиночного пакета иначе прочитался бы здесь как
@@ -10922,7 +10925,10 @@ async fn send_group_meta_segmented<T: Transport>(
             total as u16,
             chunk,
         );
-        let envelope = min_crypto::encrypt(recipient_pub, &frag);
+        let envelope = match pair_seed {
+            Some(seed) => min_crypto::pair_envelope::seal(recipient_pub, seed, &frag),
+            None => min_crypto::encrypt(recipient_pub, &frag),
+        };
         let wire = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE).to_bytes();
         // Различитель самой нарезки: если хоть один фрагмент вылез за бюджет,
         // лечение не состоялось, и молчать об этом нельзя — снаружи это
@@ -11104,6 +11110,7 @@ async fn send_opportunistic<T: Transport>(
     // carrying envelope with no Link up, and a peer with no prekey fit to
     // carry a pair, fall back to the classic envelope.
     let mut sealed = None;
+    let mut pair_seed = None;
     if let Some(p) = push.as_mut() {
         let prekey = store.known_dest_prekey(dest_hash).unwrap_or_else(|e| {
             warn!(error = %e, "TASK-170: peer prekey unreadable, sealing without it");
@@ -11116,7 +11123,14 @@ async fn send_opportunistic<T: Transport>(
         };
         let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
         match crate::pair_send::seal_for_peer(me, &target, p.pairs, signed_lxmf, now_s) {
-            crate::pair_send::PeerSeal::Packet(envelope) => sealed = Some(envelope),
+            crate::pair_send::PeerSeal::Packet(envelope) => {
+                // The funnel seals a packet only under the confirmed pair.
+                pair_seed = p
+                    .pairs
+                    .outbound_confirmed(&dest_hash, now_s)
+                    .map(|pair| pair.seed.clone());
+                sealed = Some(envelope);
+            }
             crate::pair_send::PeerSeal::Envelope(carrying) => {
                 if push_group_meta_via_resource(transport, p, dest_hash, &carrying, "pair-carry")
                     .await
@@ -11133,8 +11147,8 @@ async fn send_opportunistic<T: Transport>(
     // GROUP-WIRE-NO-SIZE-GATE: до этой правки opportunistic-путь звал
     // `to_bytes()` и НЕ проверял размерный бюджет ни разу — весь групповой
     // трафик (app-msg, Welcome, Commit, kp_resp) уезжал за MTU молча.
-    // Замерено: короткий групповой текст («hello mesh») = 431 Б, потолок текста
-    // в одном пакете — ровно 54 байта (`ORIGINATOR_WIRE_MAX` = 475), Welcome
+    // Замерено: короткий групповой текст («hello mesh») = 439 Б, потолок текста
+    // в одном пакете — ровно 46 байт (`ORIGINATOR_WIRE_MAX` = 475), Welcome
     // 2-члена — 847 Б. Числа не заморожены комментарием: их пинит
     // `tests/group_wire_size_gate.rs` (`GROUP-WIRE-SIZE-GATE-STALE-432`).
     //
@@ -11173,9 +11187,17 @@ async fn send_opportunistic<T: Transport>(
                 return OpportunisticSend::Sent;
             }
         }
-        if send_group_meta_segmented(transport, me, dest_hash, recipient_pub, signed_lxmf, now_ms)
-            .await
-            .is_some()
+        if send_group_meta_segmented(
+            transport,
+            me,
+            dest_hash,
+            recipient_pub,
+            signed_lxmf,
+            now_ms,
+            pair_seed.as_deref(),
+        )
+        .await
+        .is_some()
         {
             return OpportunisticSend::Sent;
         }

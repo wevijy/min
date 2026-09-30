@@ -5686,6 +5686,26 @@ mod group_meta_resource_push {
                 );
             }
         }
+
+        /// With no Link, oversize meta is cut; under a confirmed pair every
+        /// fragment is a v3 packet in the originator's budget.
+        #[tokio::test]
+        async fn fragments_under_a_confirmed_pair_are_sealed_with_it() {
+            let mut scene = Scene::new(false, true);
+            let seed = [0x5E; PAIR_SEED_LEN];
+            scene.confirm(seed);
+            let wire = oversize_group_meta(&scene.alice, scene.bob_dest);
+            let frames = scene.send(&wire).await;
+            assert!(frames.len() >= 4, "cut into parts: {}", frames.len());
+            for frame in &frames {
+                assert!(frame.len() <= min_packet::mtu::ORIGINATOR_WIRE_MAX);
+                let token = single_token(std::slice::from_ref(frame));
+                min_crypto::pair_envelope::open(&scene.bob, &token, |id| {
+                    (*id == pair_id(&seed)).then(|| Zeroizing::new(seed))
+                })
+                .expect("each fragment opens under the pair");
+            }
+        }
     }
 }
 

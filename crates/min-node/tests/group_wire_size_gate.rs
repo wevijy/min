@@ -356,7 +356,8 @@ fn short_group_text_size_on_the_wire() {
             .encrypt(&min_node::group_app::frame_live(1_700_000_000_000, text))
             .expect("encrypt");
         let signed = min_lxmf::build_mls_app_msg(&alice, dest.hash, 1_700_000_000.0, &gid, &ct);
-        let envelope = min_crypto::encrypt(&bob.public(), &signed);
+        // TASK-170 §4: the v3 envelope under a pair is the carrier.
+        let envelope = min_crypto::pair_envelope::seal(&bob.public(), &[0x5E; 32], &signed);
         min_packet::DataPacket::new(dest.hash, envelope, min_packet::CONTEXT_NONE)
             .to_bytes()
             .len()
@@ -364,9 +365,10 @@ fn short_group_text_size_on_the_wire() {
 
     assert_eq!(
         wire_len(b"hello mesh", &mut reg),
-        431,
-        "«hello mesh» на проводе — 431 Б: 422 Б до TASK-170 плюс 9 Б \
-         заголовка живого сообщения (`GROUP_APP_VER` ‖ `msg_ts_ms`)"
+        439,
+        "«hello mesh» на проводе — 439 Б: 422 Б до TASK-170, плюс 9 Б \
+         заголовка живого сообщения (`GROUP_APP_VER` ‖ `msg_ts_ms`), плюс 8 Б \
+         подсказки пары в конверте v3"
     );
 
     // Потолок ищем перебором, а не делением: outer-шифр добивает до
@@ -382,9 +384,9 @@ fn short_group_text_size_on_the_wire() {
         }
     }
     assert_eq!(
-        largest_fitting, 54,
-        "потолок текста в одном пакете съехал (бюджет {budget} Б; 63 Б до \
-         заголовка живого сообщения TASK-170)"
+        largest_fitting, 46,
+        "потолок текста в одном пакете съехал (бюджет {budget} Б; 54 Б до \
+         конверта v3, 63 Б до заголовка живого сообщения TASK-170)"
     );
 }
 
