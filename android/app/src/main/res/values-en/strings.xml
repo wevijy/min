@@ -114,6 +114,7 @@
     <string name="iface_title">Interface</string>
     <string name="iface_appearance">Appearance</string>
     <string name="iface_accent">Accent color</string>
+    <string name="iface_accent_option">Color %1$d of %2$d</string>
     <string name="iface_dark_theme">Dark theme</string>
     <string name="iface_wallpaper">Chat wallpaper</string>
     <string name="iface_wallpaper_sub">Message feed background</string>

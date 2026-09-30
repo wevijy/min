@@ -114,6 +114,7 @@
     <string name="iface_title">Интерфейс</string>
     <string name="iface_appearance">Оформление</string>
     <string name="iface_accent">Цвет акцента</string>
+    <string name="iface_accent_option">Цвет %1$d из %2$d</string>
     <string name="iface_dark_theme">Тёмная тема</string>
     <string name="iface_wallpaper">Обои чата</string>
     <string name="iface_wallpaper_sub">Фон ленты сообщений</string>

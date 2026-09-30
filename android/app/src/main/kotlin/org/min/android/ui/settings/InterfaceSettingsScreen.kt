@@ -3,7 +3,6 @@ package org.min.android.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,12 +11,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -39,6 +47,8 @@ import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.AccentChoicesDark
 import org.min.android.ui.theme.AccentChoicesLight
 import org.min.android.ui.theme.LocalIsDarkTheme
+import org.min.android.ui.theme.PalADarkPrimaryFg
+import org.min.android.ui.theme.PalALightPrimaryFg
 import org.min.android.ui.theme.minColors
 
 /**
@@ -160,15 +170,17 @@ private fun ToggleRow(
 }
 
 @Composable
-private fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
+internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
     // IFACE-BACKING: свотчи — стабильная accent-палитра (как в MinTheme-ремапе),
     // НЕ живой colorScheme.primary: иначе выбранный акцент перезаписывал бы
     // primary и свотч 0 дублировал бы выбранный цвет.
-    val swatches = if (LocalIsDarkTheme.current) AccentChoicesDark else AccentChoicesLight
+    val dark = LocalIsDarkTheme.current
+    val swatches = if (dark) AccentChoicesDark else AccentChoicesLight
+    val checkTint = if (dark) PalADarkPrimaryFg else PalALightPrimaryFg
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -178,27 +190,45 @@ private fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.weight(1f),
         )
-        swatches.forEachIndexed { i, c ->
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(c)
-                    .then(
-                        if (i == selected) {
-                            Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .clickable { onSelect(i) },
-            )
+        // TASK-190: each swatch is a radio button with a 48 dp target around the
+        // 28 dp circle; the check mark carries the selection besides the colour.
+        Row(modifier = Modifier.selectableGroup()) {
+            swatches.forEachIndexed { i, c ->
+                val label = stringResource(R.string.iface_accent_option, i + 1, swatches.size)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .selectable(selected = i == selected, role = Role.RadioButton, onClick = { onSelect(i) })
+                        .semantics { contentDescription = label }
+                        .padding(10.dp)
+                        .clip(CircleShape)
+                        .background(c)
+                        .then(
+                            if (i == selected) {
+                                Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (i == selected) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = null,
+                            tint = checkTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun SegmentRow(
+internal fun SegmentRow(
     title: String,
     options: List<String>,
     selected: Int,
@@ -217,21 +247,25 @@ private fun SegmentRow(
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.weight(1f),
         )
+        // TASK-190: segments are radio buttons; the 3 dp inset lives inside each
+        // one, so the touch target spans the full 48 dp height of the strip.
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
                 .background(MaterialTheme.minColors.surface2)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                .selectableGroup(),
         ) {
             options.forEachIndexed { i, label ->
                 val active = i == selected
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(i) })
+                        .padding(3.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
-                        .clickable { onSelect(i) }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         label,
