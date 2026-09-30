@@ -30,6 +30,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         &state.bundle_pulls,
         &state.link_pq.pending,
         &state.channels,
+        &state.pairs.carry,
     ) {
         if let Some(sink) = events_tx.as_ref() {
             sink.note_link_proof_verify_rejected();
@@ -91,6 +92,9 @@ pub(super) async fn on_link_proof<T: Transport>(
                 );
             }
         }
+    // TASK-170 §3.1: a classic Link raised to carry envelopes.
+    } else if let Some(carry) = state.pairs.carry.take(&lp.link_id) {
+        on_carry_proof(carry, &lp, clock, transport, events_tx, state).await;
     } else if let Some(pull) = state.bundle_pulls.remove(&lp.link_id) {
         // ANNOUNCE-A3b: Link под подтяжку бандла
         // поднялся → шлём запрос и переходим в
@@ -247,5 +251,84 @@ pub(super) async fn on_link_proof<T: Transport>(
         super::channel::on_link_proof(&lp, clock, transport, events_tx, state).await;
     } else {
         tracing::debug!(?from, "LP без pending match, игнор");
+    }
+}
+
+/// TASK-170 §3.1: the Link raised to carry `carry`'s envelopes proved. It
+/// stays classic — each envelope protects what it carries — and every
+/// envelope goes on it as a Resource; it carries the peer's later envelopes
+/// while it lives.
+async fn on_carry_proof<T: Transport>(
+    carry: crate::pair_carry::PendingCarry,
+    lp: &min_packet::LinkProof,
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let note = |counter| {
+        if let Some(sink) = events_tx.as_ref() {
+            sink.note_pair(counter);
+        }
+    };
+    let Some(dk) = crate::link_initiator::complete_initiated_link(&carry.link, lp) else {
+        for _ in &carry.envelopes {
+            note(crate::pair_intake::PairCounter::CarryLost);
+        }
+        return;
+    };
+    let link_id = carry.link.expected_link_id;
+    let now = clock.now();
+    let _ = state.link_registry.insert(link_state::LinkSession {
+        link_id,
+        derived_key: Zeroizing::new(dk),
+        role: link_state::LinkRole::Initiator,
+        target_kind: link_state::LinkTargetKind::Delivery,
+        state: link_state::LinkState::Active,
+        activated_at: now,
+        last_inbound: now,
+        last_keepalive_sent: None,
+        verified_identity: None,
+        rtt: None,
+        responder_lp_wire: None,
+        source: None,
+        pq: Default::default(),
+    });
+    note_and_send_link_rtt(
+        transport,
+        link_id,
+        handshake_rtt_secs(carry.raised_at),
+        state,
+    )
+    .await;
+    emit(
+        events_tx,
+        NodeEvent::LinkEstablished {
+            link_id,
+            role: crate::events::LinkRole::Initiator,
+        },
+    );
+    state.pairs.carry.note_open(carry.dest, link_id);
+    let mut push = MetaResourcePush::new(
+        &state.ratchet_registry,
+        &state.link_registry,
+        &mut state.resource_links,
+        &mut state.pairs,
+    );
+    for envelope in carry.envelopes {
+        let sent = push_resource_on_link(
+            transport,
+            &mut push,
+            link_id,
+            carry.dest,
+            &envelope,
+            "pair-carry-direct",
+        )
+        .await;
+        note(if sent {
+            crate::pair_intake::PairCounter::CarrySentDirect
+        } else {
+            crate::pair_intake::PairCounter::CarryLost
+        });
     }
 }

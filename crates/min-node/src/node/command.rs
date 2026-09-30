@@ -1094,7 +1094,7 @@ pub(super) async fn handle_command<T: Transport>(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
-                    &mut state.pairs.registry,
+                    &mut state.pairs,
                 )),
             )
             .await;
@@ -1188,7 +1188,7 @@ pub(super) async fn handle_command<T: Transport>(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
-                    &mut state.pairs.registry,
+                    &mut state.pairs,
                 )),
             )
             .await;
@@ -1229,7 +1229,7 @@ pub(super) async fn handle_command<T: Transport>(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
-                    &mut state.pairs.registry,
+                    &mut state.pairs,
                 )),
             )
             .await;
@@ -1279,7 +1279,7 @@ pub(super) async fn handle_command<T: Transport>(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
-                    &mut state.pairs.registry,
+                    &mut state.pairs,
                 )),
             )
             .await;
@@ -1324,7 +1324,7 @@ pub(super) async fn handle_command<T: Transport>(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
-                    &mut state.pairs.registry,
+                    &mut state.pairs,
                 )),
             )
             .await;
@@ -1364,7 +1364,7 @@ pub(super) async fn handle_command<T: Transport>(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
-                    &mut state.pairs.registry,
+                    &mut state.pairs,
                 )),
             )
             .await;
@@ -1480,7 +1480,7 @@ pub(super) async fn handle_command<T: Transport>(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
-                    &mut state.pairs.registry,
+                    &mut state.pairs,
                 )),
             )
             .await;
@@ -1658,7 +1658,7 @@ pub(super) async fn handle_command<T: Transport>(
                             &state.ratchet_registry,
                             &state.link_registry,
                             &mut state.resource_links,
-                            &mut state.pairs.registry,
+                            &mut state.pairs,
                         )),
                     )
                     .await;
@@ -1756,7 +1756,7 @@ pub(super) async fn handle_command<T: Transport>(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
-                        &mut state.pairs.registry,
+                        &mut state.pairs,
                     )),
                 )
                 .await;
@@ -1833,7 +1833,7 @@ pub(super) async fn handle_command<T: Transport>(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
-                        &mut state.pairs.registry,
+                        &mut state.pairs,
                     )),
                 )
                 .await;
@@ -1992,7 +1992,7 @@ pub(super) async fn handle_command<T: Transport>(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
-                        &mut state.pairs.registry,
+                        &mut state.pairs,
                     )),
                 )
                 .await;
@@ -2151,7 +2151,7 @@ pub(super) async fn handle_command<T: Transport>(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
-                    &mut state.pairs.registry,
+                    &mut state.pairs,
                 )),
             )
             .await;
@@ -2240,7 +2240,7 @@ pub(super) async fn handle_command<T: Transport>(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
-                        &mut state.pairs.registry,
+                        &mut state.pairs,
                     )),
                 )
                 .await;
@@ -2292,7 +2292,7 @@ pub(super) async fn handle_command<T: Transport>(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
-                        &mut state.pairs.registry,
+                        &mut state.pairs,
                     )),
                 )
                 .await;
@@ -2370,7 +2370,7 @@ pub(super) async fn handle_command<T: Transport>(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
-                        &mut state.pairs.registry,
+                        &mut state.pairs,
                     )),
                 )
                 .await;
@@ -2538,7 +2538,7 @@ pub(super) async fn handle_command<T: Transport>(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
-                    &mut state.pairs.registry,
+                    &mut state.pairs,
                 )),
             )
             .await;
@@ -2602,7 +2602,7 @@ pub(super) async fn handle_command<T: Transport>(
                                     &state.ratchet_registry,
                                     &state.link_registry,
                                     &mut state.resource_links,
-                                    &mut state.pairs.registry,
+                                    &mut state.pairs,
                                 )),
                             )
                             .await;
@@ -2786,7 +2786,7 @@ async fn dispatch_member_block<T: Transport>(
         &state.ratchet_registry,
         &state.link_registry,
         &mut state.resource_links,
-        &mut state.pairs.registry,
+        &mut state.pairs,
     );
     let actor_dest = lxmf_dest_hash_of(&me.public());
     let actor_identity = me.public().hash();
@@ -2944,7 +2944,7 @@ async fn fan_out_group_commit<T: Transport>(
                 &state.ratchet_registry,
                 &state.link_registry,
                 &mut state.resource_links,
-                &mut state.pairs.registry,
+                &mut state.pairs,
             )),
         )
         .await;

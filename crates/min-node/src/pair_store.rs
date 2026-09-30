@@ -37,6 +37,8 @@ pub(crate) struct NodePairs {
     pub(crate) registry: PairRegistry,
     /// Taking transfers at B; memory only, a restart re-acks freely.
     pub(crate) intake: PairIntake,
+    /// Classic Links raised to carry envelopes (§3.1); memory only.
+    pub(crate) carry: crate::pair_carry::CarryLegs,
     /// The sidecar was read (or found absent or unreadable); until then a
     /// write would replace the pairs on disk with the ones in memory.
     loaded: bool,

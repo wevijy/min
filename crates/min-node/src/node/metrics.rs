@@ -370,6 +370,12 @@ pub struct Metrics {
     pub pair_ack_throttled: AtomicU64,
     /// TASK-170 §7.3: the acks of a sender's live pairs repeated over a Link it raised.
     pub pair_reack_sent_link: AtomicU64,
+    /// TASK-170 §3.1 at A: a classic Link raised to carry an envelope.
+    pub pair_carry_link_raised: AtomicU64,
+    /// TASK-170 §3.1 at A: an envelope sent on a Link raised to carry it.
+    pub pair_carry_sent_direct: AtomicU64,
+    /// TASK-170 §3.1 at A: an envelope the direct leg lost (cap, no proof, bad proof).
+    pub pair_carry_lost: AtomicU64,
     /// TASK-170 §3.3 at A: an ack that confirmed an outbound pair.
     pub pair_ack_confirmed: AtomicU64,
     /// TASK-170 §3.3 at A: an ack naming no outbound pair, or with a wrong tag.
@@ -879,6 +885,9 @@ impl Metrics {
             pair_ack_sent_single: self.pair_ack_sent_single.load(Ordering::Relaxed),
             pair_ack_throttled: self.pair_ack_throttled.load(Ordering::Relaxed),
             pair_reack_sent_link: self.pair_reack_sent_link.load(Ordering::Relaxed),
+            pair_carry_link_raised: self.pair_carry_link_raised.load(Ordering::Relaxed),
+            pair_carry_sent_direct: self.pair_carry_sent_direct.load(Ordering::Relaxed),
+            pair_carry_lost: self.pair_carry_lost.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
             pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
             pair_envelope_opened: self.pair_envelope_opened.load(Ordering::Relaxed),
@@ -1126,6 +1135,9 @@ pub struct MetricsSnapshot {
     pub pair_ack_sent_single: u64,
     pub pair_ack_throttled: u64,
     pub pair_reack_sent_link: u64,
+    pub pair_carry_link_raised: u64,
+    pub pair_carry_sent_direct: u64,
+    pub pair_carry_lost: u64,
     pub pair_ack_confirmed: u64,
     pub pair_ack_unmatched: u64,
     pub pair_envelope_opened: u64,

@@ -39,6 +39,7 @@ pub mod link_restore;
 pub mod link_state;
 pub mod node;
 pub mod nonce_cache;
+pub(crate) mod pair_carry;
 pub(crate) mod pair_intake;
 pub(crate) mod pair_send;
 pub(crate) mod pair_store;

@@ -559,7 +559,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                 &state.ratchet_registry,
                 &state.link_registry,
                 &mut state.resource_links,
-                &mut state.pairs.registry,
+                &mut state.pairs,
             )),
         )
         .await;

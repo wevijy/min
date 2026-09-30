@@ -29,10 +29,21 @@
 //!
 //! 1. **Боб оказался в группе с тем же `group_id`** — мета доехала и
 //!    разобралась, то есть склейка на приёмной стороне исполнилась;
-//! 2. **кадры Алисы расшифрованы ключом Боба и разобраны**: среди них есть
-//!    нарезка из `total >= 2` частей, и присутствуют ВСЕ её индексы. Это
-//!    утверждение «путь нарезки исполнен», а не «ничего не упало» — без него
-//!    ноль негабарита читался бы и как «мету вообще не слали».
+//! 2. **путь, которым мета уехала, исполнен**, а не «ничего не упало» — без
+//!    этого ноль негабарита читался бы и как «мету вообще не слали». До
+//!    TASK-170 это была нарезка из `total >= 2` частей со ВСЕМИ индексами;
+//!    теперь это прямое плечо пары (раздел ниже), а нарезка, если случилась,
+//!    обязана быть целой.
+//!
+//! ## TASK-170 step 5f-4: the meta rides the pair's direct leg
+//!
+//! Alice holds Bob's prekey after the bundle pull, so her first message to
+//! him carries a pair: one offline envelope, sent as a Resource on a classic
+//! Link raised to Bob. Nothing is cut any more. The second proof of execution
+//! is that leg, read from the counters: the Link raised, the envelope sent
+//! on it, and Bob's ack confirming the pair at Alice. A cut that does happen
+//! must still be whole. Measured 2026-10-01: raised=1 direct=1 lost=0,
+//! Bob's single-packet ack=1, confirmed=1, cuts=0, oversize frames 0.
 //!
 //! ## Что показал замер сверх самого размера
 //!
@@ -331,6 +342,16 @@ async fn group_meta_leaves_no_oversize_single_packet() {
         snap_b.rx,
     );
 
+    println!(
+        "пара: raised={} direct={} lost={} ack_single_у_Боба={} ack_link_у_Боба={} \
+         confirmed={}",
+        snap_a.pair_carry_link_raised,
+        snap_a.pair_carry_sent_direct,
+        snap_a.pair_carry_lost,
+        snap_b.pair_ack_sent_single,
+        snap_b.pair_ack_sent_link,
+        snap_a.pair_ack_confirmed,
+    );
     assert!(
         oversize_a.is_empty(),
         "негабаритных SINGLE-кадров обязано не остаться; получено {oversize_a:?} \
@@ -348,16 +369,11 @@ async fn group_meta_leaves_no_oversize_single_packet() {
             .map(|(id, (total, seen))| (hex::encode(id), *total, seen.len()))
             .collect::<Vec<_>>(),
     );
-    let biggest = frags
-        .values()
-        .map(|(total, _)| *total)
-        .max()
-        .expect("Алиса обязана была нарезать групповую мету хотя бы раз");
     assert!(
-        biggest >= 2,
-        "нарезка из {biggest} части — это не нарезка; мета уехала мимо \
-         сегментации",
+        snap_a.pair_carry_sent_direct >= 1 && snap_a.pair_ack_confirmed >= 1,
+        "the meta rode the direct leg and Bob confirmed the pair",
     );
+    assert_eq!(snap_a.pair_carry_lost, 0);
     for (blob_id, (total, seen)) in &frags {
         assert_eq!(
             seen.len(),

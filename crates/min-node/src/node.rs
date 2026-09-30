@@ -2081,7 +2081,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
         let source = source_resolved.as_ref().map(|(_, public)| public);
         let no_pairs = min_ratchet::pair_registry::PairRegistry::default();
         let pairs = ctx_pairs
-            .or(push.as_deref().map(|p| &*p.pairs))
+            .or(push.as_deref().map(|p| &p.pairs.registry))
             .unwrap_or(&no_pairs);
         receive_group_catchup(
             clock,
@@ -3661,6 +3661,7 @@ fn lp_matches_pending_handshake(
     bundle_pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     pending_pq_links: &HashMap<[u8; min_packet::LINK_ID_LEN], crate::link_pq::PendingPqLink>,
     channels: &channel::Channels,
+    carry: &crate::pair_carry::CarryLegs,
 ) -> bool {
     let verifies = |pending: &crate::link_initiator::PendingLink| {
         crate::link_initiator::complete_initiated_link(pending, lp).is_some()
@@ -3673,6 +3674,9 @@ fn lp_matches_pending_handshake(
     }
     if let Some(prl) = pending_ratchet_links.get(&lp.link_id) {
         return verifies(&prl.pending);
+    }
+    if let Some(pending) = carry.awaiting(&lp.link_id) {
+        return verifies(pending);
     }
     if let Some(pull) = bundle_pulls.get(&lp.link_id) {
         return match &pull.phase {
@@ -9335,7 +9339,7 @@ async fn ingest_secure_app_body<T: Transport>(
         &state.ratchet_registry,
         &state.link_registry,
         &mut state.resource_links,
-        &mut state.pairs.registry,
+        &mut state.pairs,
     );
     let consumed = handle_incoming_group_meta_pushing(
         clock,
@@ -10094,7 +10098,7 @@ async fn replay_held_inbound<T: Transport>(
         &state.ratchet_registry,
         &state.link_registry,
         &mut state.resource_links,
-        &mut state.pairs.registry,
+        &mut state.pairs,
     );
     // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь забрана из ОЗУ — снимаем и
     // зеркало. Здесь, а не у двух вызывающих: `take` и снятие зеркала обязаны
@@ -10382,7 +10386,7 @@ async fn drive_blocked_sends<T: Transport>(
         &state.ratchet_registry,
         &state.link_registry,
         &mut state.resource_links,
-        &mut state.pairs.registry,
+        &mut state.pairs,
     );
     // Метки заводим до обхода, снимаем — после: ключ, ушедший из очереди на
     // этом же проходе, не должен оставить за собой вечную метку.
@@ -10730,9 +10734,9 @@ pub(crate) struct MetaResourcePush<'a> {
     pub ratchet: &'a RatchetRegistry,
     pub links: &'a LinkRegistry,
     pub resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
-    /// TASK-170 §6: the pairs a send is sealed under, and where a new
-    /// outbound pair is recorded.
-    pub pairs: &'a mut min_ratchet::pair_registry::PairRegistry,
+    /// TASK-170 §6: the pairs a send is sealed under, where a new outbound
+    /// pair is recorded, and the direct legs that carry it (§3.1).
+    pub pairs: &'a mut crate::pair_store::NodePairs,
 }
 
 impl<'a> MetaResourcePush<'a> {
@@ -10740,7 +10744,7 @@ impl<'a> MetaResourcePush<'a> {
         ratchet: &'a RatchetRegistry,
         links: &'a LinkRegistry,
         resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
-        pairs: &'a mut min_ratchet::pair_registry::PairRegistry,
+        pairs: &'a mut crate::pair_store::NodePairs,
     ) -> Self {
         Self {
             ratchet,
@@ -10793,6 +10797,20 @@ async fn push_group_meta_via_resource<T: Transport>(
     let Some(link_id) = push.ratchet.established_link_id(&dest_hash) else {
         return false;
     };
+    push_resource_on_link(transport, push, link_id, dest_hash, signed_lxmf, what).await
+}
+
+/// The Resource push of [`push_group_meta_via_resource`] on `link_id`, any
+/// Link to `dest_hash` this node holds. `false`: the Link is gone, or the
+/// transfer did not start.
+async fn push_resource_on_link<T: Transport>(
+    transport: &T,
+    push: &mut MetaResourcePush<'_>,
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    dest_hash: [u8; ADDRESS_LEN],
+    signed_lxmf: &[u8],
+    what: &'static str,
+) -> bool {
     // Ключ и роль — одним lookup'ом, как на `PKT-F12-mtu-policy`-пути: AAD
     // внешнего слоя направленный (anti-reflection), и угаданная роль означала
     // бы, что пир не откроет ни одной части.
@@ -10994,6 +11012,63 @@ async fn send_group_meta_segmented<T: Transport>(
     Some(total)
 }
 
+/// TASK-170 §3.1: the direct leg. A Link to `dest_hash` raised here that
+/// proved carries `envelope` at once; otherwise it waits for the Link being
+/// raised, or a classic Link is raised for it. `false`: none can take it.
+async fn carry_direct<T: Transport>(
+    transport: &T,
+    push: &mut MetaResourcePush<'_>,
+    dest_hash: [u8; ADDRESS_LEN],
+    recipient_pub: &PublicIdentity,
+    envelope: Vec<u8>,
+    events_tx: &Option<EventSink>,
+) -> bool {
+    let note = |counter| {
+        if let Some(sink) = events_tx {
+            sink.note_pair(counter);
+        }
+    };
+    if let Some(link_id) = push.pairs.carry.open_link(&dest_hash) {
+        if push_resource_on_link(
+            transport,
+            push,
+            link_id,
+            dest_hash,
+            &envelope,
+            "pair-carry-direct",
+        )
+        .await
+        {
+            note(crate::pair_intake::PairCounter::CarrySentDirect);
+            return true;
+        }
+        push.pairs.carry.forget_open(&dest_hash);
+    }
+    let envelope = match push.pairs.carry.enqueue(dest_hash, envelope) {
+        crate::pair_carry::Enqueued::Joined => return true,
+        crate::pair_carry::Enqueued::Full => {
+            note(crate::pair_intake::PairCounter::CarryLost);
+            return false;
+        }
+        crate::pair_carry::Enqueued::NoLink(envelope) => envelope,
+    };
+    let built =
+        crate::link_initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
+    let lr_wire = built.lr.to_bytes();
+    if !push.pairs.carry.raise(
+        dest_hash,
+        built.pending,
+        envelope,
+        tokio::time::Instant::now(),
+    ) {
+        note(crate::pair_intake::PairCounter::CarryLost);
+        return false;
+    }
+    transport.broadcast(lr_wire).await;
+    note(crate::pair_intake::PairCounter::CarryLinkRaised);
+    true
+}
+
 /// REFACTOR-2: best-effort opportunistic LXMF hint send. Encrypts the already
 /// signed LXMF bytes to `recipient_pub` (AES-256-CBC envelope via
 /// `min_crypto::encrypt`), wraps in a `DataPacket{dest, CONTEXT_NONE}` and
@@ -11106,9 +11181,9 @@ async fn send_opportunistic<T: Transport>(
         return OpportunisticSend::Held;
     }
     // TASK-170 §7.1: with the node's pairs at hand the seal goes through the
-    // funnel. Interim until 5f-4 (direct leg) and 5е3 (bundle queue): a
-    // carrying envelope with no Link up, and a peer with no prekey fit to
-    // carry a pair, fall back to the classic envelope.
+    // funnel. Interim until 5е3 (bundle queue) and step 6: a peer with no
+    // prekey fit to carry a pair, and a carrying envelope the direct leg
+    // cannot take, fall back to the classic envelope.
     let mut sealed = None;
     let mut pair_seed = None;
     if let Some(p) = push.as_mut() {
@@ -11122,11 +11197,18 @@ async fn send_opportunistic<T: Transport>(
             prekey: prekey.as_ref(),
         };
         let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
-        match crate::pair_send::seal_for_peer(me, &target, p.pairs, signed_lxmf, now_s) {
+        match crate::pair_send::seal_for_peer(
+            me,
+            &target,
+            &mut p.pairs.registry,
+            signed_lxmf,
+            now_s,
+        ) {
             crate::pair_send::PeerSeal::Packet(envelope) => {
                 // The funnel seals a packet only under the confirmed pair.
                 pair_seed = p
                     .pairs
+                    .registry
                     .outbound_confirmed(&dest_hash, now_s)
                     .map(|pair| pair.seed.clone());
                 sealed = Some(envelope);
@@ -11134,6 +11216,8 @@ async fn send_opportunistic<T: Transport>(
             crate::pair_send::PeerSeal::Envelope(carrying) => {
                 if push_group_meta_via_resource(transport, p, dest_hash, &carrying, "pair-carry")
                     .await
+                    || carry_direct(transport, p, dest_hash, recipient_pub, carrying, events_tx)
+                        .await
                 {
                     return OpportunisticSend::Sent;
                 }

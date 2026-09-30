@@ -125,6 +125,13 @@ pub(crate) enum PairCounter {
     /// A repeat of the acks of a sender's live pairs over the Link it raised
     /// (§7.3).
     ReackSentLink,
+    /// At A: a classic Link raised to carry an envelope (§3.1).
+    CarryLinkRaised,
+    /// At A: an envelope sent as a Resource on a Link raised to carry it.
+    CarrySentDirect,
+    /// At A: an envelope the direct leg lost — a cap, no proof in time, or
+    /// a proof that did not verify.
+    CarryLost,
     /// At A: an ack confirmed an outbound pair.
     AckConfirmed,
     /// At A: an ack that names no outbound pair, or a wrong tag.

@@ -761,7 +761,7 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
                 &state.ratchet_registry,
                 &state.link_registry,
                 &mut state.resource_links,
-                &mut state.pairs.registry,
+                &mut state.pairs,
             )),
         )
         .await;
@@ -983,6 +983,19 @@ pub(super) async fn on_path_retry<T: Transport>(
         }
     }
     super::channel::on_tick(now, clock.unix_ms() / 1000, transport, events_tx, state).await;
+    // TASK-170 §3.1: a Link raised to carry envelopes that got no proof in
+    // time takes them with it; a proved one that is gone is forgotten.
+    let lost = state.pairs.carry.expire(now);
+    if let Some(sink) = events_tx.as_ref() {
+        for _ in 0..lost {
+            sink.note_pair(crate::pair_intake::PairCounter::CarryLost);
+        }
+    }
+    let links = &state.link_registry;
+    state
+        .pairs
+        .carry
+        .prune_open(|link_id| links.get(link_id).is_some());
     // ANNOUNCE-A3b: подтяжка бандла не уложилась в
     // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
     // доехал). Одно окно на обе фазы: наружу это один
@@ -1456,7 +1469,7 @@ pub(super) async fn on_group_pending<T: Transport>(
                 &state.ratchet_registry,
                 &state.link_registry,
                 &mut state.resource_links,
-                &mut state.pairs.registry,
+                &mut state.pairs,
             )),
         )
         .await;
