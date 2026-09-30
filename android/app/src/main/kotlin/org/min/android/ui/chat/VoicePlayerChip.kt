@@ -27,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.ui.theme.minColors
+import timber.log.Timber
 
 /**
  * `VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE`: сколько байт отдать в буфер
@@ -86,18 +87,43 @@ fun VoicePlayerChip(
     modifier: Modifier = Modifier,
 ) {
     var playing by remember { mutableStateOf(false) }
+    // TASK-190: the player is prepared on the first tap and off the main
+    // thread (prepareAsync), not in composition; a failure is shown, not
+    // swallowed into a pause button with no sound.
+    var failed by remember(bytes) { mutableStateOf(false) }
+    var prepared by remember(bytes) { mutableStateOf(false) }
+    var preparing by remember(bytes) { mutableStateOf(false) }
+    val fail: (Throwable?) -> Unit = { cause ->
+        Timber.w(cause, "voice note cannot be played")
+        failed = true
+        playing = false
+        preparing = false
+    }
     // MEDIA-VOICE-OPUS: контейнер MediaPlayer определяет по содержимому, а не
     // по имени — расширение здесь больше ни на что не влияет и потому не
     // участвует (прежде оно задавало имя временного файла).
     val player = remember(bytes) {
-        MediaPlayer().apply {
-            setDataSource(ByteArrayMediaSource(bytes))
-            setOnCompletionListener { playing = false }
-            runCatching { prepare() }
-        }
+        runCatching {
+            MediaPlayer().apply {
+                setDataSource(ByteArrayMediaSource(bytes))
+                setOnCompletionListener { playing = false }
+                setOnErrorListener { _, what, extra ->
+                    fail(IllegalStateException("MediaPlayer error $what/$extra"))
+                    true
+                }
+                setOnPreparedListener {
+                    prepared = true
+                    preparing = false
+                    runCatching { it.start() }
+                        .onSuccess { playing = true }
+                        .onFailure(fail)
+                }
+            }
+        }.onFailure { Timber.w(it, "voice note cannot be played") }.getOrNull()
     }
+    val unplayable = failed || player == null
     DisposableEffect(player) {
-        onDispose { runCatching { player.release() } }
+        onDispose { runCatching { player?.release() } }
     }
 
     Row(
@@ -111,14 +137,22 @@ fun VoicePlayerChip(
         val cd = stringResource(if (playing) R.string.voice_pause else R.string.voice_play)
         IconButton(
             onClick = {
-                if (playing) {
-                    runCatching { player.pause() }
-                    playing = false
-                } else {
-                    runCatching { player.start() }
-                    playing = true
+                when {
+                    player == null -> Unit
+                    playing -> {
+                        runCatching { player.pause() }
+                        playing = false
+                    }
+                    prepared -> runCatching { player.start() }
+                        .onSuccess { playing = true }
+                        .onFailure(fail)
+                    !preparing -> {
+                        preparing = true
+                        runCatching { player.prepareAsync() }.onFailure(fail)
+                    }
                 }
             },
+            enabled = !unplayable,
             modifier = Modifier
                 .size(36.dp)
                 .semantics { contentDescription = cd },
@@ -130,10 +164,18 @@ fun VoicePlayerChip(
                 style = MaterialTheme.typography.titleLarge,
             )
         }
-        Text(
-            text = "$filename  ·  $size",
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        if (unplayable) {
+            Text(
+                text = stringResource(R.string.voice_failed),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        } else {
+            Text(
+                text = "$filename  ·  $size",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
     }
 }

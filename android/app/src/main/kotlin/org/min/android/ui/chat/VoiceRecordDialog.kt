@@ -84,6 +84,9 @@ fun VoiceRecordDialog(
 
     MinDialog(
         onDismissRequest = onDismiss,
+        // TASK-190: a stray tap beside the sheet, a swipe or Back no longer
+        // throws a recording away; only «Cancel» does.
+        dismissible = !recording,
         title = { Text(stringResource(R.string.voice_record_title)) },
         text = {
             Column {

@@ -336,6 +336,7 @@
     <string name="voice_record_perm_denied">Микрофон недоступен — разрешите доступ в настройках.</string>
     <string name="voice_play">Воспроизвести</string>
     <string name="voice_pause">Пауза</string>
+    <string name="voice_failed">Не удаётся воспроизвести</string>
     <!-- MSGR-APPLOCK: экран-замок (honest: PIN — deterrent поверх SEC-1,
          recovery нет; сброс снимает замок, сообщения целы) -->
     <string name="applock_enter_pin">Введите PIN</string>

@@ -334,6 +334,7 @@
     <string name="voice_record_perm_denied">Microphone unavailable — grant access in settings.</string>
     <string name="voice_play">Play</string>
     <string name="voice_pause">Pause</string>
+    <string name="voice_failed">Can\'t play this</string>
     <!-- MSGR-APPLOCK: lock screen (honest: PIN = deterrent over SEC-1,
          no recovery; reset removes the lock, messages stay intact) -->
     <string name="applock_enter_pin">Enter PIN</string>
