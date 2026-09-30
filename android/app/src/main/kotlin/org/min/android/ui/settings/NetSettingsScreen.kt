@@ -36,6 +36,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -390,18 +394,21 @@ private fun PropagationNodeRow(node: PropagationNodeInfo, active: Boolean, onSel
 }
 
 @Composable
-private fun DeleteButton(onClick: () -> Unit) {
+internal fun DeleteButton(onClick: () -> Unit) {
+    val label = stringResource(R.string.net_node_delete_cd)
     Box(
         modifier = Modifier
             .size(40.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         Text(
             "✕",
             color = MaterialTheme.minColors.text3,
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }

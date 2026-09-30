@@ -199,6 +199,7 @@
     <string name="net_node_delete_title">Remove server?</string>
     <string name="net_node_delete_body">You will stop communicating through it. Other people\'s link to this server keeps working — it cannot be revoked.</string>
     <string name="net_node_delete_confirm">Remove</string>
+    <string name="net_node_delete_cd">Remove server</string>
     <string name="net_prop_body">Holds messages while the recipient is offline and delivers them later. Paste the node hex address (32 chars) or leave empty.</string>
     <string name="net_prop_save">Save</string>
     <string name="net_prop_invalid">Need 32 hex chars (0–9, a–f)</string>
@@ -253,6 +254,7 @@
     <!-- MSGR-BLOCK (mute-only): toggle in chat header menu -->
     <string name="chat_mute_notifs">Mute notifications</string>
     <string name="qr_title">Your QR code</string>
+    <string name="qr_image_cd">QR code</string>
     <string name="qr_hint">Show it to a friend nearby so they can add you.</string>
     <string name="close">Close</string>
 
@@ -318,6 +320,7 @@
     <!-- MSGR-VOICE: voice-notes -->
     <string name="attach_voice">Voice</string>
     <string name="chat_send_cd">Send</string>
+    <string name="chat_attach_cd">Attach</string>
     <string name="chat_voice_cd">Record a voice message</string>
     <string name="voice_record_title">Recording voice note</string>
     <string name="voice_record_starting">Preparing…</string>

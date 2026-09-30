@@ -983,7 +983,11 @@ private fun ChatInputBar(
     ) {
         if (attachAllowed) Box {
             IconButton(onClick = { onAttachMenu(true) }) {
-                Icon(MinIcons.Paperclip, null, tint = MaterialTheme.minColors.text2)
+                Icon(
+                    MinIcons.Paperclip,
+                    stringResource(R.string.chat_attach_cd),
+                    tint = MaterialTheme.minColors.text2,
+                )
             }
             DropdownMenu(
                 expanded = attachMenu,
