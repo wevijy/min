@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.min.android.R
@@ -37,9 +38,21 @@ import org.min.android.ui.theme.minColors
  * Три состояния. Зелёный «В сети» требует сигнала достижимости интернета,
  * которого в [org.min.android.service.NodeUiState] пока нет → выводится только
  * при явном `online = true` (forward-looking). Иначе: peers>0 → amber
- * «Локально» (пульс), peers==0 → red «Нет сети».
+ * «Локально» (пульс), peers==0 → спокойный «Нет сети».
  */
 enum class NetState { Online, Local, Offline }
+
+/**
+ * Tone of a network state. No peers is a normal state of a mesh messenger
+ * (messages wait and leave later), so it takes the quiet text tone, not the
+ * error colour (TASK-190).
+ */
+@Composable
+internal fun netStateColor(state: NetState): Color = when (state) {
+    NetState.Online -> MaterialTheme.minColors.ok
+    NetState.Local -> MaterialTheme.minColors.accent
+    NetState.Offline -> MaterialTheme.minColors.text2
+}
 
 @Composable
 fun StatusChip(
@@ -53,11 +66,7 @@ fun StatusChip(
         peerCount > 0 -> NetState.Local
         else -> NetState.Offline
     }
-    val color = when (state) {
-        NetState.Online -> MaterialTheme.minColors.ok
-        NetState.Local -> MaterialTheme.minColors.accent
-        NetState.Offline -> MaterialTheme.colorScheme.error
-    }
+    val color = netStateColor(state)
     val label = when (state) {
         NetState.Online -> stringResource(R.string.status_online, peerCount)
         NetState.Local -> stringResource(R.string.status_local, peerCount)
