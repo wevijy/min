@@ -114,6 +114,23 @@ private val LightColors = lightColorScheme(
     surfaceContainerLow = PalALightSurface,
     surfaceContainer = PalALightSurface,
     surfaceContainerHigh = PalALightSurface,
+    // TASK-190: the rest of the roles, so no M3 component falls back to the
+    // baseline purple (Switch track, divider, selected chip, tooltip).
+    // Secondary follows the primary; tertiary is the warm accent.
+    secondary = PalALightPrimary,
+    onSecondary = PalALightPrimaryFg,
+    secondaryContainer = PalALightSurface2,
+    onSecondaryContainer = PalALightText,
+    tertiary = PalALightAccent,
+    onTertiary = PalALightText,
+    tertiaryContainer = PalALightSurface2,
+    onTertiaryContainer = PalALightText,
+    outlineVariant = PalALightBorder,
+    surfaceContainerLowest = PalALightSurface,
+    surfaceContainerHighest = PalALightSurface2,
+    inverseSurface = PalALightText,
+    inverseOnSurface = PalALightSurface,
+    inversePrimary = PalADarkIdle,
 )
 
 private val DarkColors = darkColorScheme(
@@ -138,6 +155,23 @@ private val DarkColors = darkColorScheme(
     surfaceContainerLow = PalADarkSurface,
     surfaceContainer = PalADarkSurface,
     surfaceContainerHigh = PalADarkSurface,
+    // TASK-190: the rest of the roles, so no M3 component falls back to the
+    // baseline purple (Switch track, divider, selected chip, tooltip).
+    // Secondary follows the primary; tertiary is the warm accent.
+    secondary = PalADarkPrimary,
+    onSecondary = PalADarkPrimaryFg,
+    secondaryContainer = PalADarkSurface2,
+    onSecondaryContainer = PalADarkText,
+    tertiary = PalADarkAccent,
+    onTertiary = PalADarkPrimaryFg,
+    tertiaryContainer = PalADarkSurface2,
+    onTertiaryContainer = PalADarkText,
+    outlineVariant = PalADarkBorder,
+    surfaceContainerLowest = PalADarkSurface,
+    surfaceContainerHighest = PalADarkSurface2,
+    inverseSurface = PalADarkText,
+    inverseOnSurface = PalADarkSurface,
+    inversePrimary = PalALightPrimary,
 )
 
 /** The scheme for a mode and an accent swatch; index 0 (or unknown) is the brand primary. */
@@ -152,6 +186,8 @@ internal fun minColorScheme(dark: Boolean, accentIndex: Int): ColorScheme {
         onPrimary = ink,
         primaryContainer = accent,
         onPrimaryContainer = ink,
+        secondary = accent,
+        onSecondary = ink,
     )
 }
 
