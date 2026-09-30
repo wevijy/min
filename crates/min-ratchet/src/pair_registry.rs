@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 
 use min_crypto::pair_envelope::{
-    pair_ack_matches, pair_id, pair_seeds_equal, PAIR_ID_LEN, PAIR_SEED_LEN,
+    pair_ack_matches, pair_id, pair_seeds_equal, PAIR_ACK_LEN, PAIR_ID_LEN, PAIR_SEED_LEN,
 };
 use min_identity::ADDRESS_LEN;
 use thiserror::Error;
@@ -107,7 +107,11 @@ pub enum InboundOutcome {
     Stored,
     /// Stored after evicting the least recently used pair the sender's
     /// trust may evict.
-    StoredEvicting { evicted: PairId },
+    StoredEvicting {
+        evicted: PairId,
+        /// Trust of the evicted pair's sender.
+        trust: SenderTrust,
+    },
     /// The same seed is already stored: nothing changed, ack again.
     AlreadyKnown,
     /// Another seed already has this pair id: refused, no ack.
@@ -217,7 +221,11 @@ impl PairRegistry {
             None
         };
 
-        for gone in replaced.iter().chain(evicted.iter()) {
+        let evicted = evicted.map(|victim| (victim, self.inbound[&victim].trust));
+        for gone in replaced
+            .iter()
+            .chain(evicted.iter().map(|(victim, _)| victim))
+        {
             self.inbound.remove(gone);
             self.last_used_written.remove(gone);
         }
@@ -225,7 +233,7 @@ impl PairRegistry {
         self.inbound.insert(id, pair);
         self.dirty = true;
         match evicted {
-            Some(evicted) => InboundOutcome::StoredEvicting { evicted },
+            Some((evicted, trust)) => InboundOutcome::StoredEvicting { evicted, trust },
             None => InboundOutcome::Stored,
         }
     }
@@ -384,6 +392,24 @@ impl PairRegistry {
         });
         self.dirty = true;
         true
+    }
+
+    /// Confirm the outbound pair `ack` names, whoever relayed it (§3.3): the
+    /// ack proves the seed, not the path. The peer it confirmed, or `None`.
+    pub fn confirm_ack(&mut self, ack: &[u8]) -> Option<Address> {
+        if ack.len() != PAIR_ACK_LEN {
+            return None;
+        }
+        let peer = self.outbound.iter().find_map(|(peer, pairs)| {
+            pairs
+                .iter()
+                .any(|held| {
+                    pair_id(&held.seed)[..] == ack[..PAIR_ID_LEN]
+                        && pair_ack_matches(ack, &held.seed)
+                })
+                .then_some(*peer)
+        })?;
+        self.confirm_outbound(&peer, ack).then_some(peer)
     }
 
     /// The newest confirmed pair to `peer` still usable at `now`.
@@ -572,7 +598,7 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use min_crypto::pair_envelope::pair_ack;
+    use min_crypto::pair_envelope::{pair_ack, PAIR_ACK_LEN};
 
     const NOW: u64 = 1_800_000_000;
     const DAY: u64 = 24 * 60 * 60;
@@ -614,6 +640,29 @@ mod tests {
             expires_at: established_at + 21 * DAY,
             confirmed: false,
         }
+    }
+
+    #[test]
+    fn an_ack_from_any_sender_confirms_the_pair_it_names() {
+        let mut reg = PairRegistry::default();
+        reg.start_outbound(addr(1), outbound(1, NOW));
+        reg.start_outbound(addr(2), outbound(2, NOW));
+        reg.take_dirty();
+        assert_eq!(reg.confirm_ack(&pair_ack(&seed(2))), Some(addr(2)));
+        assert!(reg.take_dirty());
+        assert!(reg.outbound_confirmed(&addr(2), NOW).is_some());
+        assert!(reg.outbound_confirmed(&addr(1), NOW).is_none());
+        // A forged tag under a known pair id, a short ack, an unknown pair.
+        let mut forged = pair_ack(&seed(1));
+        forged[PAIR_ACK_LEN - 1] ^= 1;
+        assert_eq!(reg.confirm_ack(&forged), None);
+        assert_eq!(
+            reg.confirm_ack(&pair_ack(&seed(1))[..PAIR_ACK_LEN - 1]),
+            None
+        );
+        assert_eq!(reg.confirm_ack(&pair_ack(&seed(3))), None);
+        assert!(reg.outbound_confirmed(&addr(1), NOW).is_none());
+        assert!(!reg.take_dirty());
     }
 
     #[test]
@@ -783,7 +832,10 @@ mod tests {
         // A contact evicts a contact when no co-member pair is left.
         assert!(matches!(
             reg.accept_inbound(inbound(full + 1, full + 1, NOW, CONTACT), NOW),
-            InboundOutcome::StoredEvicting { .. }
+            InboundOutcome::StoredEvicting {
+                trust: SenderTrust::Contact,
+                ..
+            }
         ));
         assert_eq!(reg.inbound_len(), INBOUND_PAIR_MAX);
     }
@@ -797,7 +849,10 @@ mod tests {
         let full = INBOUND_PAIR_MAX as u32;
         assert!(matches!(
             reg.accept_inbound(inbound(full, full, NOW, CONTACT), NOW),
-            InboundOutcome::StoredEvicting { .. }
+            InboundOutcome::StoredEvicting {
+                trust: SenderTrust::CoMember,
+                ..
+            }
         ));
         assert_eq!(count(&reg, CONTACT), 101);
         assert_eq!(count(&reg, CO), co_members - 1);
@@ -901,7 +956,8 @@ mod tests {
         assert_eq!(
             reg.accept_inbound(inbound(full, full, NOW, CO), LATER),
             InboundOutcome::StoredEvicting {
-                evicted: pair_id(&seed(strangers + 7))
+                evicted: pair_id(&seed(strangers + 7)),
+                trust: SenderTrust::CoMember,
             }
         );
         assert_eq!(reg.inbound_len(), INBOUND_PAIR_MAX);

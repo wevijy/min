@@ -76,6 +76,11 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     assert_eq!(opened.epoch, PREKEY_EPOCH_FIRST);
     assert_eq!(opened.dest_hash, DEST);
     assert_eq!(opened.body, b"epoch-1 letter");
+    assert_eq!(
+        opened.accept_until,
+        T0 + PREKEY_ROTATION_PERIOD_SECS + PREKEY_GRACE_SECS,
+        "a pair transferred under this slot expires with it (§3.2 step 5)"
+    );
 
     // ── Срок ещё не вышел ⇒ ротации НЕТ. Отрицательная половина расписания:
     //    без неё «ротируется по сроку» неотличимо от «ротируется всегда». ──
@@ -254,6 +259,7 @@ fn epoch_zero_stays_decrypt_only_through_the_store() {
         "открылось не фолбэком ⇒ читаем не тот путь"
     );
     assert_eq!(opened.body, b"parked-on-node");
+    assert_eq!(opened.accept_until, 0, "epoch 0 bounds no pair");
 
     // Объявляется при этом НЕ она: текущая эпоха — своя, и после ротации тоже.
     assert_ne!(store.current().mlkem_ek, legacy_ek);

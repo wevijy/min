@@ -21,6 +21,8 @@ use tokio::time::Instant;
 use tracing::warn;
 use zeroize::Zeroizing;
 
+use crate::pair_intake::PairIntake;
+
 /// Minimum spacing of two sidecar writes (§6): a burst of transfers costs
 /// one write, not one per transfer.
 pub(crate) const PAIR_FLUSH_DEBOUNCE: Duration = Duration::from_secs(2);
@@ -33,6 +35,8 @@ pub(crate) const PAIR_FLUSH_RETRY: Duration = Duration::from_secs(60);
 #[derive(Default)]
 pub(crate) struct NodePairs {
     pub(crate) registry: PairRegistry,
+    /// Taking transfers at B; memory only, a restart re-acks freely.
+    pub(crate) intake: PairIntake,
     /// The sidecar was read (or found absent or unreadable); until then a
     /// write would replace the pairs on disk with the ones in memory.
     loaded: bool,

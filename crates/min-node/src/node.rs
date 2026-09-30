@@ -66,6 +66,7 @@ mod recv_announce;
 mod recv_data;
 mod recv_link;
 mod recv_link_proof;
+mod recv_pair;
 mod recv_resource;
 mod ticks;
 

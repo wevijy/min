@@ -1434,6 +1434,9 @@ pub struct DataOutcome {
     /// разобрала — исход приёма. Флаг наружу по той же причине, что у
     /// [`Self::not_our_destination`]: `EventSink` обработчику не виден.
     pub propagation_ingest: Option<crate::propagation::IngestOutcome>,
+    /// TASK-170 §3.3: the packet carried a pair ack (`CONTEXT_PAIR_ACK`).
+    /// The node loop matches it against the outbound pairs; no proof went.
+    pub pair_ack: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]

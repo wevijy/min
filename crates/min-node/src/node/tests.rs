@@ -4080,7 +4080,7 @@ mod delivery_tick_establish_tests {
     /// образцу `node_helper_tests::sync_scene_state`: пусто везде, кроме
     /// `ratchet_registry` (нужен `my_dest`); нужные поля правит вызывающий
     /// после конструирования.
-    fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
+    pub(super) fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
         super::NodeLoopState {
             path_table: min_path::PathTable::new(),
             group_registry: crate::group_session::GroupRegistry::new(),
@@ -6172,5 +6172,245 @@ mod group_dedup_eviction_tests {
         assert_eq!(metrics.snapshot().group_dedup_mem_evicted_young, 0);
         assert!(deliver(b"two"));
         assert_eq!(metrics.snapshot().group_dedup_mem_evicted_young, 1);
+    }
+}
+
+/// TASK-170 §3.2–§3.3 through the node: B takes the pair an opened envelope
+/// carried and acks it; the ack, run through A's receive path, confirms A's
+/// outbound pair.
+#[cfg(test)]
+mod pair_transfer_node_tests {
+    use super::delivery_tick_establish_tests::minimal_state;
+    use super::*;
+    use crate::pair_intake::{split_opened, CarriedPair};
+    use crate::propagation::PropagationGate;
+    use min_ratchet::pair_registry::OutboundPair;
+    use min_ratchet::pair_secret::encode_pair_body;
+    use min_ratchet::prekey_rotation::{OpenedOfflineEnvelope, PREKEY_EPOCH_LEGACY};
+    use std::sync::Mutex;
+
+    const SEED: [u8; 32] = [0x5E; 32];
+    /// No Link: the ack goes as a single packet.
+    const NO_LINK: [u8; 16] = [0x11; 16];
+
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<Vec<u8>>>);
+    impl Transport for Capture {
+        async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+            self.0.lock().unwrap().push(bytes);
+            1
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, bytes: Vec<u8>) -> usize {
+            self.broadcast(bytes).await
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    struct Side {
+        me: Arc<PrivateIdentity>,
+        lxmf: Destination,
+        state: NodeLoopState,
+        metrics: Arc<Metrics>,
+        sink: Option<EventSink>,
+        _events: mpsc::Receiver<NodeEvent>,
+    }
+
+    impl Side {
+        fn new() -> Self {
+            let me = PrivateIdentity::generate();
+            let lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+            let metrics = Arc::new(Metrics::default());
+            let (tx, events) = mpsc::channel::<NodeEvent>(64);
+            Self {
+                state: minimal_state(lxmf.hash),
+                me: Arc::new(me),
+                lxmf,
+                sink: Some(EventSink::test(tx).with_metrics(Arc::clone(&metrics))),
+                metrics,
+                _events: events,
+            }
+        }
+
+        fn knows(&mut self, other: &Side) {
+            self.state.path_table.seed(
+                other.lxmf.hash,
+                min_path::PathEntry {
+                    public_identity: other.me.public(),
+                    hops: 1,
+                    transport_id: None,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+        }
+    }
+
+    /// A pair body from `a` to `b`, opened under `epoch`: the pair and the
+    /// message that rode along, as B's receive path sees them.
+    fn opened_at_b(a: &Side, b: &Side, epoch: u32, now: u64) -> (CarriedPair, Vec<u8>) {
+        let lxmf = min_lxmf::build(&a.me, b.lxmf.hash, now as f64, b"hello with a pair");
+        let body = encode_pair_body(&a.me, &b.lxmf.hash, now, &SEED, &lxmf);
+        let opened = OpenedOfflineEnvelope {
+            epoch,
+            dest_hash: b.lxmf.hash,
+            body,
+            accept_until: u64::MAX,
+        };
+        let (wire, pair) = split_opened(opened).unwrap();
+        (pair.unwrap(), wire)
+    }
+
+    async fn take_at_b(b: &mut Side, pair: CarriedPair, wire: &[u8], out: &Capture) {
+        let clock = Clock::real();
+        let lxmf = crate::handlers::ingest_link_lxmf(
+            clock,
+            wire,
+            &b.state.path_table,
+            None,
+            &b.me,
+            false,
+            None,
+        );
+        super::recv_pair::take_carried_pair(
+            pair,
+            lxmf.as_ref(),
+            NO_LINK,
+            clock,
+            out,
+            &b.sink,
+            &mut b.state,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_pair_is_recorded_acked_once_per_interval_and_confirmed_at_a() {
+        let clock = Clock::real();
+        let now = clock.unix_ms() / 1000;
+        let mut a = Side::new();
+        let mut b = Side::new();
+        b.knows(&a);
+        a.state.pairs.registry.start_outbound(
+            b.lxmf.hash,
+            OutboundPair {
+                seed: zeroize::Zeroizing::new(SEED),
+                established_at: now,
+                expires_at: min_ratchet::pair_secret::pair_expires_at(now, u64::MAX),
+                confirmed: false,
+            },
+        );
+        let out = Capture::default();
+
+        let (pair, wire) = opened_at_b(&a, &b, 1, now);
+        take_at_b(&mut b, pair, &wire, &out).await;
+        let id = min_crypto::pair_envelope::pair_id(&SEED);
+        assert!(
+            b.state.pairs.registry.inbound(&id).is_some(),
+            "B holds the pair"
+        );
+        let sent = std::mem::take(&mut *out.0.lock().unwrap());
+        assert_eq!(sent.len(), 1, "one ack");
+        let b_counts = b.metrics.snapshot();
+        assert_eq!(b_counts.pair_ack_sent_single, 1);
+
+        let (pair, wire) = opened_at_b(&a, &b, 1, now);
+        take_at_b(&mut b, pair, &wire, &out).await;
+        assert!(
+            out.0.lock().unwrap().is_empty(),
+            "no re-ack within the interval"
+        );
+        assert_eq!(b.metrics.snapshot().pair_ack_throttled, 1);
+
+        let ack = DataPacket::from_bytes(&sent[0]).unwrap();
+        assert_eq!(ack.context, min_packet::CONTEXT_PAIR_ACK);
+        assert!(a
+            .state
+            .pairs
+            .registry
+            .outbound_confirmed(&b.lxmf.hash, now)
+            .is_none());
+        let from = TransportAddr::Tcp("127.0.0.1:1".parse().unwrap());
+        let gate = PropagationGate::from_config(&crate::config::PropagationConfig::default());
+        super::recv_data::on_nonlink_data(
+            ack,
+            from,
+            clock,
+            &a.me,
+            &a.lxmf,
+            &None,
+            &gate,
+            &out,
+            &a.sink,
+            &mut a.state,
+        )
+        .await;
+        assert!(
+            a.state
+                .pairs
+                .registry
+                .outbound_confirmed(&b.lxmf.hash, now)
+                .is_some(),
+            "the ack B sent confirms A's pair"
+        );
+        assert_eq!(a.metrics.snapshot().pair_ack_confirmed, 1);
+        assert_eq!(a.metrics.snapshot().pair_ack_unmatched, 0);
+    }
+
+    #[tokio::test]
+    async fn a_legacy_epoch_or_an_unverified_message_gets_no_pair() {
+        let now = Clock::real().unix_ms() / 1000;
+        let a = Side::new();
+        let mut b = Side::new();
+        let out = Capture::default();
+        let id = min_crypto::pair_envelope::pair_id(&SEED);
+
+        let (pair, wire) = opened_at_b(&a, &b, 1, now);
+        take_at_b(&mut b, pair, &wire, &out).await;
+        assert_eq!(b.metrics.snapshot().pair_refused_unverified, 1, "A unknown");
+
+        b.knows(&a);
+        let (pair, wire) = opened_at_b(&a, &b, PREKEY_EPOCH_LEGACY, now);
+        take_at_b(&mut b, pair, &wire, &out).await;
+        assert_eq!(b.metrics.snapshot().pair_refused_legacy_epoch, 1);
+
+        assert!(b.state.pairs.registry.inbound(&id).is_none());
+        assert!(
+            out.0.lock().unwrap().is_empty(),
+            "no ack for a pair not taken"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_message_whose_signature_does_not_check_gets_no_pair() {
+        let now = Clock::real().unix_ms() / 1000;
+        let a = Side::new();
+        let mut b = Side::new();
+        // B holds another key under A's address: the message is unverified.
+        let impostor = Side::new();
+        b.state.path_table.seed(
+            a.lxmf.hash,
+            min_path::PathEntry {
+                public_identity: impostor.me.public(),
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let out = Capture::default();
+
+        let (pair, wire) = opened_at_b(&a, &b, 1, now);
+        take_at_b(&mut b, pair, &wire, &out).await;
+        let counts = b.metrics.snapshot();
+        assert_eq!(counts.pair_refused_unverified, 1);
+        assert_eq!(counts.pair_bind_rejected, 0, "refused before the binding");
+        assert!(out.0.lock().unwrap().is_empty());
     }
 }

@@ -855,7 +855,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             // кодом: штамп оплачивал вход на ноду, а
             // получателю он не нужен и в AEAD не входит.
             // Иначе это обычный LXMF-Resource (as-is).
-            let lxmf_owned: Option<Vec<u8>> = if raw.first()
+            let (lxmf_owned, carried_pair) = if raw.first()
                 == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
                 && raw
                     .get(1)
@@ -874,16 +874,24 @@ pub(super) async fn on_resource_data<T: Transport>(
                             epoch = opened.epoch,
                             "P3-D: PQ offline envelope opened → LXMF"
                         );
-                        Some(opened.body)
+                        // TASK-170 §3.2 step 2: a pair body carries the
+                        // message after its header.
+                        match crate::pair_intake::split_opened(opened) {
+                            Ok((wire, pair)) => (Some(wire), pair),
+                            Err(e) => {
+                                warn!(error = %e, "P3-D: opened body unrecognised, drop");
+                                (None, None)
+                            }
+                        }
                     }
                     Err(e) => {
                         warn!(error = %e,
                                                         "P3-D: open_offline_envelope failed, drop");
-                        None
+                        (None, None)
                     }
                 }
             } else {
-                Some(raw)
+                (Some(raw), None)
             };
             // MSGR-ATTACH-progress receiver-bar:
             // Resource-path → выдать rhash_hex
@@ -891,7 +899,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             // ResourceReceiveProgress).
             if let Some(lxmf_bytes) = lxmf_owned {
                 let rhash_hex = r.completed_rhash_hex.clone();
-                if let Some(lxmf) = crate::handlers::ingest_link_lxmf(
+                let ingested = crate::handlers::ingest_link_lxmf(
                     clock,
                     &lxmf_bytes,
                     &state.path_table,
@@ -899,7 +907,20 @@ pub(super) async fn on_resource_data<T: Transport>(
                     me,
                     state.background_delivery,
                     rhash_hex,
-                ) {
+                );
+                if let Some(pair) = carried_pair {
+                    super::recv_pair::take_carried_pair(
+                        pair,
+                        ingested.as_ref(),
+                        link_id,
+                        clock,
+                        transport,
+                        events_tx,
+                        state,
+                    )
+                    .await;
+                }
+                if let Some(lxmf) = ingested {
                     // `A5-OPPORTUNISTIC-HOLD-LIMITS`:
                     // отправителя нечем проверить —
                     // придерживаем ровно так же, как

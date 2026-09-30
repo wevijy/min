@@ -527,6 +527,33 @@ impl EventSink {
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
+    /// TASK-170 §3.2–§3.3, §6: one pair transfer or ack event.
+    pub(crate) fn note_pair(&self, counter: crate::pair_intake::PairCounter) {
+        use crate::pair_intake::{PairCounter as C, PairRefusal as R};
+        use min_ratchet::pair_registry::SenderTrust as T;
+        let m = &self.metrics;
+        let field = match counter {
+            C::Refused(R::BindRejected) => &m.pair_bind_rejected,
+            C::Refused(R::TooOld) => &m.pair_refused_too_old,
+            C::Refused(R::InFuture) => &m.pair_refused_in_future,
+            C::Refused(R::Blocked) => &m.pair_refused_blocked,
+            C::Refused(R::Collision) => &m.pair_id_collision,
+            C::Refused(R::Older) => &m.pair_refused_older,
+            C::Refused(R::Full) => &m.inbound_pair_refused_full,
+            C::Evicted(T::Stranger) => &m.inbound_pair_evicted_stranger,
+            C::Evicted(T::CoMember) => &m.inbound_pair_evicted_co_member,
+            C::Evicted(T::Contact) => &m.inbound_pair_evicted_contact,
+            C::LegacyEpoch => &m.pair_refused_legacy_epoch,
+            C::Unverified => &m.pair_refused_unverified,
+            C::AckSentLink => &m.pair_ack_sent_link,
+            C::AckSentSingle => &m.pair_ack_sent_single,
+            C::AckThrottled => &m.pair_ack_throttled,
+            C::AckConfirmed => &m.pair_ack_confirmed,
+            C::AckUnmatched => &m.pair_ack_unmatched,
+        };
+        field.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// `QUEUE-3`: `count` сообщений вытеснено из быстрой очереди 1-1 на
     /// durable-путь.
     pub fn note_pending_secure_send_evicted(&self, count: usize) {

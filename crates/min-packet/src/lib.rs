@@ -30,7 +30,7 @@ pub use channel::{
 };
 pub use data::{
     DataPacket, DataParseError, DataTarget, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
-    CONTEXT_PQ_BUNDLE_REQ, CONTEXT_RATCHET,
+    CONTEXT_PAIR_ACK, CONTEXT_PQ_BUNDLE_REQ, CONTEXT_RATCHET,
 };
 pub use hdlc::{
     drain_hdlc_frames, hdlc_decode_frame, hdlc_encode, split_hdlc_frames_consumed, HdlcError,

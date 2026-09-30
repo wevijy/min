@@ -35,6 +35,12 @@ pub const CONTEXT_RATCHET: u8 = 0x10;
 /// Соседний с [`CONTEXT_RATCHET`] и так же вне диапазонов Resource 0x01–0x07 /
 /// Channel 0x0E / RNS 0xFA–0xFE.
 pub const CONTEXT_PQ_BUNDLE_REQ: u8 = 0x11;
+/// TASK-170 (Min extension, not RNS): a Data packet with this context carries
+/// a pair ack (`min_crypto::pair_envelope::pair_ack`, 24 B), over a Link
+/// under `seal_link` or single under the identity envelope
+/// (`plans/pq-pair-envelope.md` §3.3). `0x12` is the propagation verdict,
+/// `0x13` the Link PQ upgrade.
+pub const CONTEXT_PAIR_ACK: u8 = 0x14;
 /// Link keepalive: DataPacket-over-Link с этим context и payload = `encrypt([0xFF])`.
 /// Reference: `RNS/Packet.py: KEEPALIVE = 0xFA`.
 pub const CONTEXT_KEEPALIVE: u8 = 0xFA;

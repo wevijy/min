@@ -5273,6 +5273,15 @@ impl GroupRegistry {
             .is_some_and(|e| e.blocked.get(dest_hash).is_some_and(|(b, _)| *b))
     }
 
+    /// Whether `dest` is a known member of any group held here, by the rule
+    /// of [`Self::known_member_dests`]: the `CoMember` trust of a pair
+    /// sender (`plans/pq-pair-envelope.md` §6).
+    pub fn shares_a_group_with(&self, dest: &[u8; ADDRESS_LEN]) -> bool {
+        self.groups
+            .keys()
+            .any(|group_id| self.known_member_dests(group_id).contains(dest))
+    }
+
     /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` хотя бы в одной из
     /// активных групп. Используется в node.rs kp_req handler'е для
     /// silent-drop: если sender заблокирован где-то у нас — не отвечаем

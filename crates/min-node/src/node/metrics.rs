@@ -336,6 +336,40 @@ pub struct Metrics {
     pub group_catchup_held_expired_ttl: AtomicU64,
     /// TASK-170 §5: a held catch-up dropped because this node left its group.
     pub group_catchup_held_expired_left: AtomicU64,
+    /// TASK-170 §3.2 step 4: a pair transfer whose `bind_sig` fails; the message still goes on.
+    pub pair_bind_rejected: AtomicU64,
+    /// TASK-170 §3.2 step 5: a pair transfer established before the window.
+    pub pair_refused_too_old: AtomicU64,
+    /// TASK-170 §3.2 step 5: a pair transfer established past the clock skew.
+    pub pair_refused_in_future: AtomicU64,
+    /// TASK-170 §3.2 step 6: a pair transfer from a blocked sender.
+    pub pair_refused_blocked: AtomicU64,
+    /// TASK-170 §3.3: a pair id already held under another seed; no ack.
+    pub pair_id_collision: AtomicU64,
+    /// TASK-170 §6: a pair transfer older than the sender's held pairs.
+    pub pair_refused_older: AtomicU64,
+    /// TASK-170 §6: a pair transfer with no room its sender's trust may take.
+    pub inbound_pair_refused_full: AtomicU64,
+    /// TASK-170 §6: a stranger's held pair pushed out by a new one.
+    pub inbound_pair_evicted_stranger: AtomicU64,
+    /// TASK-170 §6: a co-member's held pair pushed out by a new one.
+    pub inbound_pair_evicted_co_member: AtomicU64,
+    /// TASK-170 §6: a contact's held pair pushed out by a new one.
+    pub inbound_pair_evicted_contact: AtomicU64,
+    /// TASK-170 §3.2 step 1: a pair body opened by the legacy epoch 0 key.
+    pub pair_refused_legacy_epoch: AtomicU64,
+    /// TASK-170 §3.2 step 3: a pair whose message is unverified or waits for its sender's bundle.
+    pub pair_refused_unverified: AtomicU64,
+    /// TASK-170 §3.3: an ack sent over the Link the transfer came by.
+    pub pair_ack_sent_link: AtomicU64,
+    /// TASK-170 §3.3: an ack sent as a single Data packet to the sender's LXMF address.
+    pub pair_ack_sent_single: AtomicU64,
+    /// TASK-170 §3.3: a re-ack withheld, the peer acked under `PAIR_REACK_MIN_MS` ago.
+    pub pair_ack_throttled: AtomicU64,
+    /// TASK-170 §3.3 at A: an ack that confirmed an outbound pair.
+    pub pair_ack_confirmed: AtomicU64,
+    /// TASK-170 §3.3 at A: an ack naming no outbound pair, or with a wrong tag.
+    pub pair_ack_unmatched: AtomicU64,
     /// `QUEUE-1`: очередь придержанных к пиру уничтожена целиком, потому что
     /// путь к нему пропал (`PqReadiness::Unknown`).
     ///
@@ -813,6 +847,27 @@ impl Metrics {
             group_catchup_held_expired_left: self
                 .group_catchup_held_expired_left
                 .load(Ordering::Relaxed),
+            pair_bind_rejected: self.pair_bind_rejected.load(Ordering::Relaxed),
+            pair_refused_too_old: self.pair_refused_too_old.load(Ordering::Relaxed),
+            pair_refused_in_future: self.pair_refused_in_future.load(Ordering::Relaxed),
+            pair_refused_blocked: self.pair_refused_blocked.load(Ordering::Relaxed),
+            pair_id_collision: self.pair_id_collision.load(Ordering::Relaxed),
+            pair_refused_older: self.pair_refused_older.load(Ordering::Relaxed),
+            inbound_pair_refused_full: self.inbound_pair_refused_full.load(Ordering::Relaxed),
+            inbound_pair_evicted_stranger: self
+                .inbound_pair_evicted_stranger
+                .load(Ordering::Relaxed),
+            inbound_pair_evicted_co_member: self
+                .inbound_pair_evicted_co_member
+                .load(Ordering::Relaxed),
+            inbound_pair_evicted_contact: self.inbound_pair_evicted_contact.load(Ordering::Relaxed),
+            pair_refused_legacy_epoch: self.pair_refused_legacy_epoch.load(Ordering::Relaxed),
+            pair_refused_unverified: self.pair_refused_unverified.load(Ordering::Relaxed),
+            pair_ack_sent_link: self.pair_ack_sent_link.load(Ordering::Relaxed),
+            pair_ack_sent_single: self.pair_ack_sent_single.load(Ordering::Relaxed),
+            pair_ack_throttled: self.pair_ack_throttled.load(Ordering::Relaxed),
+            pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
+            pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
             opportunistic_dropped_no_path: self
                 .opportunistic_dropped_no_path
                 .load(Ordering::Relaxed),
@@ -1036,6 +1091,23 @@ pub struct MetricsSnapshot {
     pub group_catchup_held_evicted_age: u64,
     pub group_catchup_held_expired_ttl: u64,
     pub group_catchup_held_expired_left: u64,
+    pub pair_bind_rejected: u64,
+    pub pair_refused_too_old: u64,
+    pub pair_refused_in_future: u64,
+    pub pair_refused_blocked: u64,
+    pub pair_id_collision: u64,
+    pub pair_refused_older: u64,
+    pub inbound_pair_refused_full: u64,
+    pub inbound_pair_evicted_stranger: u64,
+    pub inbound_pair_evicted_co_member: u64,
+    pub inbound_pair_evicted_contact: u64,
+    pub pair_refused_legacy_epoch: u64,
+    pub pair_refused_unverified: u64,
+    pub pair_ack_sent_link: u64,
+    pub pair_ack_sent_single: u64,
+    pub pair_ack_throttled: u64,
+    pub pair_ack_confirmed: u64,
+    pub pair_ack_unmatched: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).

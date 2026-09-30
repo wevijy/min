@@ -787,6 +787,12 @@ pub fn handle_incoming_data(
             warn!("legacy propagation batch (без envelope) — drop под CC-1");
             return out;
         }
+        // TASK-170 §3.3: a pair ack. It carries no LXMF and is not proved:
+        // the ack is itself the answer.
+        if data.context == min_packet::CONTEXT_PAIR_ACK {
+            out.pair_ack = Some(pt.to_vec());
+            return out;
+        }
         pt
     };
 
@@ -1308,6 +1314,9 @@ pub struct LinkDataOutcome {
     /// [`Self::upload_verdict_out`]: вердикт склеивает `Stored` и `Duplicate`
     /// в один `Accepted`, а прибору нужны оба.
     pub propagation_ingest: Option<crate::propagation::IngestOutcome>,
+    /// TASK-170 §3.3: a pair ack arrived on this Link; see
+    /// [`crate::events::DataOutcome::pair_ack`].
+    pub pair_ack: Option<Vec<u8>>,
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
@@ -1478,6 +1487,12 @@ pub fn handle_incoming_link_data(
                     );
                 }
             }
+        }
+        min_packet::CONTEXT_PAIR_ACK => {
+            // TASK-170 §3.3: matched against the outbound pairs by the node
+            // loop, whoever sent it.
+            registry.note_inbound(&link_id, now);
+            outcome.pair_ack = Some(plain.to_vec());
         }
         min_packet::CONTEXT_PQ_BUNDLE_REQ => {
             // ANNOUNCE-A3b: «дай PQ-бандл вот этого адреса». Ответ строит
@@ -3545,6 +3560,39 @@ mod link_context_tests {
         min_packet::DataPacket::new_for_link(link_id, cipher, context)
     }
 
+    /// TASK-170 §3.3: a pair ack over a Link reaches the node loop as bytes;
+    /// matching it against the outbound pairs is the loop's.
+    #[test]
+    fn pair_ack_arm_surfaces_the_ack() {
+        let link_id = [0xB3u8; 16];
+        let key = [0xB4u8; 64];
+        let mut registry = link_state::LinkRegistry::new();
+        let _ = registry.insert(session_with_role(
+            link_id,
+            key,
+            link_state::LinkRole::Responder,
+        ));
+        let ack = min_crypto::pair_envelope::pair_ack(&[0x42u8; 32]);
+        let pkt = encrypt_link_packet(
+            link_id,
+            &key,
+            &ack,
+            min_packet::CONTEXT_PAIR_ACK,
+            link_state::LinkRole::Responder,
+        );
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut NonceTracker::new(),
+            0,
+            &no_stamp_gate(),
+        );
+        assert_eq!(outcome.pair_ack.as_deref(), Some(&ack[..]));
+        assert_eq!(outcome.unknown_context, None);
+    }
+
     /// ANNOUNCE-A3b: запрос бандла доезжает до node_loop'а вместе с адресом,
     /// который просят, — решение «наш ли это адрес» принимается выше.
     #[test]
@@ -4703,5 +4751,42 @@ mod pq_binding_gate_tests {
             2,
             "принятому сообщению уходит пара proof'ов: транспортный и LXMF-овый"
         );
+    }
+}
+
+#[cfg(test)]
+mod pair_ack_tests {
+    //! TASK-170 §3.3: a single pair ack is surfaced and proved by nothing —
+    //! the ack is the answer, and no sender waits for its delivery.
+    use super::*;
+    use min_identity::{Destination, PrivateIdentity};
+
+    #[test]
+    fn a_single_pair_ack_is_surfaced_without_a_proof() {
+        let me = PrivateIdentity::generate();
+        let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let ack = min_crypto::pair_envelope::pair_ack(&[0x42u8; 32]);
+        let take = |context: u8| {
+            let token = min_crypto::encrypt(&me.public(), &ack);
+            let data = min_packet::DataPacket::new(my_lxmf.hash, token, context);
+            handle_incoming_data(
+                Clock::real(),
+                &data,
+                &me,
+                &my_lxmf.hash,
+                None,
+                &PathTable::new(),
+                None,
+                true,
+                &no_stamp_gate(),
+                &mut NonceTracker::new(),
+            )
+        };
+        let out = take(min_packet::CONTEXT_PAIR_ACK);
+        assert_eq!(out.pair_ack.as_deref(), Some(&ack[..]));
+        assert!(out.proofs.is_empty(), "an ack is not proved");
+        assert!(out.lxmf.is_none());
+        // Live control: the same bytes under another context are no ack.
+        assert_eq!(take(min_packet::CONTEXT_NONE).pair_ack, None);
     }
 }

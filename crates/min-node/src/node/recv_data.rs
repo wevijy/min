@@ -38,6 +38,9 @@ pub(super) async fn on_link_data<T: Transport>(
             sink.note_link_data_dropped_no_session();
         }
     }
+    if let Some(ack) = &ld_outcome.pair_ack {
+        take_pair_ack(ack, events_tx, state);
+    }
     if let Some((link_id, pubkey64)) = ld_outcome.identified {
         // `LINK-PQ-UPGRADE` rule E (§5.4): decided once, when the core is
         // bound. The next packet of this Link is routed after this line.
@@ -395,6 +398,18 @@ pub(super) async fn on_link_data<T: Transport>(
     }
 }
 
+/// TASK-170 §3.3 at A: an ack confirms the outbound pair it names, whoever
+/// sent it — only the seed's holder can make its tag.
+fn take_pair_ack(ack: &[u8], events_tx: &Option<EventSink>, state: &mut NodeLoopState) {
+    let counter = match state.pairs.registry.confirm_ack(ack) {
+        Some(_) => crate::pair_intake::PairCounter::AckConfirmed,
+        None => crate::pair_intake::PairCounter::AckUnmatched,
+    };
+    if let Some(sink) = events_tx {
+        sink.note_pair(counter);
+    }
+}
+
 /// `IncomingPacket::Data` addressed to a single destination, not a Link.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn on_nonlink_data<T: Transport>(
@@ -427,6 +442,9 @@ pub(super) async fn on_nonlink_data<T: Transport>(
         if let Some(sink) = &events_tx {
             sink.note_data_dropped_not_our_dest();
         }
+    }
+    if let Some(ack) = &outcome.pair_ack {
+        take_pair_ack(ack, events_tx, state);
     }
     // `PROP-PEER-SYNC-INSTRUMENT`: вход приёма «одиночный пакет».
     if let (Some(ingest), Some(sink)) = (outcome.propagation_ingest, events_tx.as_ref()) {
