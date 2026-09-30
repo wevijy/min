@@ -54,7 +54,8 @@
 
 use min_identity::{
     compute_destination_hash_from_name_hash, mldsa_verify, Destination, PrivateIdentity,
-    PublicIdentity, ADDRESS_LEN, ML_DSA_65_PUB_LEN, ML_DSA_65_SIG_LEN, NAME_HASH_LEN,
+    PublicIdentity, ADDRESS_LEN, CORE_PUBLIC_LEN, ML_DSA_65_PUB_LEN, ML_DSA_65_SIG_LEN,
+    NAME_HASH_LEN,
 };
 use thiserror::Error;
 
@@ -110,6 +111,11 @@ pub enum PqBundleError {
     /// wrong expected value for one of them.
     #[error("PQ bundle, part B: unsupported version {got} (supported {PQ_BUNDLE_PART_B_VER})")]
     UnsupportedPartBVersion { got: u8 },
+    /// TASK-170 §3.0: length of a cache answer; both parts have fixed sizes.
+    #[error(
+        "PQ bundle, cache answer: bad length (expected {PQ_BUNDLE_CACHED_WIRE_LEN}, got {got})"
+    )]
+    BadCachedLength { got: usize },
     #[error("PQ-бандл: неизвестный код запрашиваемой части {got:#04x}")]
     UnknownWant { got: u8 },
     /// S4: часть Б пришла для пира, у которого ещё нет ML-DSA-ключа. Проверять
@@ -212,16 +218,21 @@ pub enum PqBundleWant {
     Verify,
     /// Часть Б — статический ML-KEM пре-ключ для офлайн-пути.
     Prekey,
+    /// TASK-170 §3.0: both parts plus the core key, answered by anyone who
+    /// holds the bundle ([`PqBundleCached`]), the owner included.
+    Cached,
 }
 
 impl PqBundleWant {
     const WIRE_VERIFY: u8 = 0x01;
     const WIRE_PREKEY: u8 = 0x02;
+    const WIRE_CACHED: u8 = 0x03;
 
     pub fn to_wire(self) -> u8 {
         match self {
             Self::Verify => Self::WIRE_VERIFY,
             Self::Prekey => Self::WIRE_PREKEY,
+            Self::Cached => Self::WIRE_CACHED,
         }
     }
 
@@ -229,6 +240,7 @@ impl PqBundleWant {
         match byte {
             Self::WIRE_VERIFY => Ok(Self::Verify),
             Self::WIRE_PREKEY => Ok(Self::Prekey),
+            Self::WIRE_CACHED => Ok(Self::Cached),
             got => Err(PqBundleError::UnknownWant { got }),
         }
     }
@@ -487,6 +499,92 @@ impl PqBundlePartB {
             x25519_pub: self.spk_x25519,
             mlkem_ek: self.spk_mlkem_ek,
         })
+    }
+}
+
+/// TASK-170 §3.0: prefix of a cache answer (`want = Cached`).
+pub const PQ_BUNDLE_CACHED_PREFIX: u8 = 0xC9;
+
+/// Width of the `len_a` field of a cache answer.
+const CACHED_LEN_A_LEN: usize = 2;
+
+/// 7034 B: `prefix ‖ core_pub ‖ len_a ‖ part_a ‖ part_b`.
+pub const PQ_BUNDLE_CACHED_WIRE_LEN: usize =
+    1 + CORE_PUBLIC_LEN + CACHED_LEN_A_LEN + PQ_BUNDLE_PART_A_WIRE_LEN + PQ_BUNDLE_PART_B_WIRE_LEN;
+
+/// A whole bundle as a cache hands it out (plan `pq-pair-envelope.md` §3.0):
+///
+/// ```text
+/// 0xC9 ‖ core_pub (64) ‖ len_a (2, BE) ‖ part_a ‖ part_b
+/// ```
+///
+/// Self-verifying, so the node that serves it needs no trust: part A closes
+/// the address equation over `core_pub`, part B is signed by the identity
+/// part A binds. The core key rides along because the asker may never have
+/// heard the owner's announce.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PqBundleCached {
+    pub core_pub: [u8; CORE_PUBLIC_LEN],
+    pub part_a: PqBundlePartA,
+    pub part_b: PqBundlePartB,
+}
+
+impl PqBundleCached {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(PQ_BUNDLE_CACHED_WIRE_LEN);
+        out.push(PQ_BUNDLE_CACHED_PREFIX);
+        out.extend_from_slice(&self.core_pub);
+        out.extend_from_slice(&(PQ_BUNDLE_PART_A_WIRE_LEN as u16).to_be_bytes());
+        out.extend_from_slice(&self.part_a.to_bytes());
+        out.extend_from_slice(&self.part_b.to_bytes());
+        out
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PqBundleError> {
+        if bytes.len() != PQ_BUNDLE_CACHED_WIRE_LEN {
+            return Err(PqBundleError::BadCachedLength { got: bytes.len() });
+        }
+        if bytes[0] != PQ_BUNDLE_CACHED_PREFIX {
+            return Err(PqBundleError::BadPrefix { got: bytes[0] });
+        }
+        let (core, rest) = bytes[1..].split_at(CORE_PUBLIC_LEN);
+        let (len_a, parts) = rest.split_at(CACHED_LEN_A_LEN);
+        let len_a = usize::from(u16::from_be_bytes([len_a[0], len_a[1]]));
+        if len_a != PQ_BUNDLE_PART_A_WIRE_LEN {
+            return Err(PqBundleError::BadPartALength { got: len_a });
+        }
+        let (part_a, part_b) = parts.split_at(len_a);
+        let mut core_pub = [0u8; CORE_PUBLIC_LEN];
+        core_pub.copy_from_slice(core);
+        Ok(Self {
+            core_pub,
+            part_a: PqBundlePartA::from_bytes(part_a)?,
+            part_b: PqBundlePartB::from_bytes(part_b)?,
+        })
+    }
+
+    /// The address this answer is for, derived from `core_pub` and part A.
+    /// Only a key for the pull registry: [`Self::verify`] is what accepts.
+    pub fn address(&self) -> Result<[u8; ADDRESS_LEN], PqBundleError> {
+        let bound = PublicIdentity::from_core_and_mldsa(&self.core_pub, &self.part_a.mldsa_public)
+            .map_err(|_| PqBundleError::InvalidPublicKey)?;
+        Ok(compute_destination_hash_from_name_hash(
+            &self.part_a.name_hash,
+            &bound.hash(),
+        ))
+    }
+
+    /// Verify both parts for the address the asker requested: the bound
+    /// identity part A yields, and the prekey part B carries.
+    pub fn verify(
+        &self,
+        expected_dest_hash: &[u8; ADDRESS_LEN],
+    ) -> Result<(PublicIdentity, SignedPrekey), PqBundleError> {
+        let core = PublicIdentity::from_bytes(&self.core_pub)
+            .map_err(|_| PqBundleError::InvalidPublicKey)?;
+        let bound = self.part_a.verify(expected_dest_hash, &core)?;
+        let prekey = self.part_b.verify(expected_dest_hash, &bound)?;
+        Ok((bound, prekey))
     }
 }
 
@@ -855,6 +953,7 @@ mod tests {
             PQ_BUNDLE_REQUEST_PREFIX,
             PQ_BUNDLE_PART_A_PREFIX,
             PQ_BUNDLE_PART_B_PREFIX,
+            PQ_BUNDLE_CACHED_PREFIX,
         ];
         for (i, a) in prefixes.iter().enumerate() {
             for b in &prefixes[i + 1..] {
@@ -894,7 +993,11 @@ mod tests {
     #[test]
     fn split_request_carries_address_and_which_part() {
         let p = peer();
-        for want in [PqBundleWant::Verify, PqBundleWant::Prekey] {
+        for want in [
+            PqBundleWant::Verify,
+            PqBundleWant::Prekey,
+            PqBundleWant::Cached,
+        ] {
             let wire = encode_split_bundle_request(&p.dest.hash, want);
             assert_eq!(wire.len(), PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN);
             assert_eq!(
@@ -902,6 +1005,9 @@ mod tests {
                 (p.dest.hash, want),
             );
         }
+
+        // The want byte is wire: pinned, not derived from the enum order.
+        assert_eq!(PqBundleWant::Cached.to_wire(), 0x03);
 
         let mut bad = encode_split_bundle_request(&p.dest.hash, PqBundleWant::Verify);
         bad[2] = 0x09;
@@ -950,6 +1056,111 @@ mod tests {
             dest.hash,
         );
     }
+    // ─────────── TASK-170 §3.0: the bundle from a cache ───────────
+
+    impl Peer {
+        fn cached(&self) -> PqBundleCached {
+            PqBundleCached {
+                core_pub: self.priv_id.public().to_bytes(),
+                part_a: self.part_a(),
+                part_b: self.part_b(),
+            }
+        }
+    }
+
+    /// The answer carries the core key, so a node that never heard the
+    /// owner's announce verifies it and ends up where parts A and B lead.
+    #[test]
+    fn cached_answer_roundtrips_and_verifies_to_the_bound_identity_and_prekey() {
+        let p = peer();
+        let wire = p.cached().to_bytes();
+        assert_eq!(wire.len(), PQ_BUNDLE_CACHED_WIRE_LEN);
+        assert_eq!(PQ_BUNDLE_CACHED_WIRE_LEN, 7034);
+        assert_eq!(wire[0], PQ_BUNDLE_CACHED_PREFIX);
+        assert_eq!(&wire[1..1 + CORE_PUBLIC_LEN], &p.core().to_bytes()[..]);
+        assert_eq!(
+            &wire[1 + CORE_PUBLIC_LEN..3 + CORE_PUBLIC_LEN],
+            &(PQ_BUNDLE_PART_A_WIRE_LEN as u16).to_be_bytes()[..],
+        );
+
+        let parsed = PqBundleCached::from_bytes(&wire).expect("parse");
+        assert_eq!(parsed, p.cached());
+        let (bound, prekey) = parsed.verify(&p.dest.hash).expect("verify");
+        assert_eq!(bound, p.bound());
+        assert_eq!(prekey, p.part_b().verify(&p.dest.hash, &p.bound()).unwrap());
+    }
+
+    /// The answer names its own address; the pull registry keys on it.
+    #[test]
+    fn cached_answer_names_its_address_and_refuses_another() {
+        let p = peer();
+        let other = peer();
+        assert_eq!(p.cached().address(), Ok(p.dest.hash));
+        assert_eq!(
+            p.cached().verify(&other.dest.hash),
+            Err(PqBundleError::AddressMismatch),
+        );
+    }
+
+    /// A cache cannot glue parts of two identities: a foreign core key breaks
+    /// the address equation, a foreign part B breaks the signature.
+    #[test]
+    fn cached_answer_does_not_verify_with_foreign_parts() {
+        let p = peer();
+        let other = peer();
+
+        let mut foreign_core = p.cached();
+        foreign_core.core_pub = other.priv_id.public().to_bytes();
+        assert_eq!(
+            foreign_core.verify(&p.dest.hash),
+            Err(PqBundleError::AddressMismatch),
+        );
+
+        let mut foreign_b = p.cached();
+        foreign_b.part_b = other.part_b();
+        assert_eq!(
+            foreign_b.verify(&p.dest.hash),
+            Err(PqBundleError::BadSignature),
+        );
+    }
+
+    #[test]
+    fn malformed_cached_answers_are_refused_by_field() {
+        let wire = peer().cached().to_bytes();
+
+        assert_eq!(
+            PqBundleCached::from_bytes(&wire[..wire.len() - 1]),
+            Err(PqBundleError::BadCachedLength {
+                got: PQ_BUNDLE_CACHED_WIRE_LEN - 1
+            }),
+        );
+
+        let mut bad = wire.clone();
+        bad[0] = PQ_BUNDLE_PART_A_PREFIX;
+        assert_eq!(
+            PqBundleCached::from_bytes(&bad),
+            Err(PqBundleError::BadPrefix {
+                got: PQ_BUNDLE_PART_A_PREFIX
+            }),
+        );
+
+        let mut bad = wire.clone();
+        bad[1 + CORE_PUBLIC_LEN..3 + CORE_PUBLIC_LEN].copy_from_slice(&7u16.to_be_bytes());
+        assert_eq!(
+            PqBundleCached::from_bytes(&bad),
+            Err(PqBundleError::BadPartALength { got: 7 }),
+        );
+
+        let mut bad = wire.clone();
+        bad[3 + CORE_PUBLIC_LEN + PQ_BUNDLE_PART_A_WIRE_LEN] = PQ_BUNDLE_PART_A_PREFIX;
+        assert_eq!(
+            PqBundleCached::from_bytes(&bad),
+            Err(PqBundleError::BadPrefix {
+                got: PQ_BUNDLE_PART_A_PREFIX
+            }),
+        );
+    }
+
     /// Пережившее удаление монолита покрытие №1: подмена CORE-ключей.
     /// Уравнение адреса замыкается на всю тройку, поэтому чужой X25519/Ed25519
     /// с верным ML-DSA не сходится так же, как и обратная подмена.

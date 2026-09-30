@@ -58,8 +58,8 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_path::{PathEntry, PathTable};
 use min_ratchet::pq_bundle::{
-    encode_split_bundle_request, PqBundleError, PqBundlePartA, PqBundlePartB, PqBundleWant,
-    SignedPrekey, FRESHNESS_LEN, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN,
+    encode_split_bundle_request, PqBundleCached, PqBundleError, PqBundlePartA, PqBundlePartB,
+    PqBundleWant, SignedPrekey, FRESHNESS_LEN, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN,
     PQ_BUNDLE_PART_B_PREFIX, PQ_BUNDLE_PART_B_WIRE_LEN,
 };
 use min_ratchet::prekey_rotation::{
@@ -525,6 +525,26 @@ pub fn serve_own_part_b(
 ) -> Vec<u8> {
     rotate_own_prekeys(own, store, now_secs);
     build_own_part_b(me, my_dest, &own.current(), freshness)
+}
+
+/// TASK-170 §3.0: this node's own bundle as a cache answer (`0xC9`), so an
+/// asker receives the owner and a cache through one path. Rotates first, as
+/// [`serve_own_part_b`] does.
+pub fn serve_own_cached(
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+    own: &mut OfflinePrekeyStore,
+    store: &min_store::Store,
+    now_secs: u64,
+    freshness: [u8; FRESHNESS_LEN],
+) -> Vec<u8> {
+    rotate_own_prekeys(own, store, now_secs);
+    PqBundleCached {
+        core_pub: me.public().to_bytes(),
+        part_a: PqBundlePartA::build(me, my_dest),
+        part_b: PqBundlePartB::build(me, my_dest, &own.current(), freshness),
+    }
+    .to_bytes()
 }
 
 /// A verified signed prekey in its stored form.
@@ -1188,13 +1208,23 @@ mod tests {
             pick(&delivery.hash, PqBundleWant::Prekey),
             Some(delivery.hash)
         );
+        // TASK-170 §3.0: a cache answer carries part B, so it follows part B.
+        assert_eq!(pick(&prop.hash, PqBundleWant::Cached), None);
+        assert_eq!(
+            pick(&delivery.hash, PqBundleWant::Cached),
+            Some(delivery.hash)
+        );
     }
 
     #[test]
     fn foreign_address_and_a_node_without_propagation_answer_nothing() {
         let (_, delivery, prop) = prop_node();
         let (_, _, other_prop) = prop_node();
-        for want in [PqBundleWant::Verify, PqBundleWant::Prekey] {
+        for want in [
+            PqBundleWant::Verify,
+            PqBundleWant::Prekey,
+            PqBundleWant::Cached,
+        ] {
             assert!(own_bundle_dest(&other_prop.hash, want, &delivery, Some(&prop)).is_none());
             assert!(
                 own_bundle_dest(&prop.hash, want, &delivery, None).is_none(),
@@ -1383,6 +1413,32 @@ mod tests {
     }
 
     // -- PREKEY-ROTATION S2 -------------------------------------------------
+
+    /// TASK-170 §3.0: the owner answers `want = Cached` for its own address,
+    /// so an asker has one receive path whoever answers. The answer verifies
+    /// for the delivery address with no prior knowledge of the owner, and its
+    /// part B is the epoch the serve rotated to, as with plain part B.
+    #[test]
+    fn own_cached_answer_verifies_and_carries_the_rotated_spk() {
+        let owner = peer();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut own = OfflinePrekeyStore::new(T0);
+        let wire = serve_own_cached(
+            &owner.priv_id,
+            &owner.dest,
+            &mut own,
+            &store,
+            T0 + PREKEY_ROTATION_PERIOD_SECS,
+            [0x5A; FRESHNESS_LEN],
+        );
+        assert_eq!(own.current().epoch, 2, "serve rotated before signing");
+
+        let cached = PqBundleCached::from_bytes(&wire).expect("parse");
+        assert_eq!(cached.address(), Ok(owner.dest.hash));
+        let (bound, prekey) = cached.verify(&owner.dest.hash).expect("verify");
+        assert!(bound.is_pq_bound());
+        assert_eq!(stored_prekey(&prekey), stored(&own.current()));
+    }
 
     /// T4: the key a sender binds from part B is the receiver's CURRENT rotated
     /// epoch, and an envelope sealed to it still opens after the receiver has

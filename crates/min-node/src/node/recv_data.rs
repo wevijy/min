@@ -142,6 +142,14 @@ pub(super) async fn on_link_data<T: Transport>(
                     clock.unix_ms() / 1000,
                     crate::handlers::generate_random_hash(),
                 ),
+                PqBundleWant::Cached => crate::pq_bundle_session::serve_own_cached(
+                    me,
+                    own_dest,
+                    own_prekeys,
+                    &state.store,
+                    clock.unix_ms() / 1000,
+                    crate::handlers::generate_random_hash(),
+                ),
             };
             // `PKT-F6b`: освежить RTT ДО
             // создания sender'а. LRRTT приезжает
