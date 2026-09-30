@@ -103,6 +103,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         // announce остаётся осмысленным ровно до
         // прихода бандла.
         let lr_wire = pull.lr_wire;
+        let challenge = pull.challenge;
         let last_lr_sent = pull.last_lr_sent;
         // S3: LP — это признак жизни: пир на связи,
         // и тишину отсчитываем заново.
@@ -123,6 +124,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                         created_at,
                         phase: awaiting,
                         lr_wire,
+                        challenge,
                         last_lr_sent,
                         last_progress,
                     },
@@ -187,6 +189,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                         let payload = seal_split_request(
                             &peer,
                             want,
+                            &challenge,
                             &link_id,
                             crate::events::LinkRole::Initiator,
                             &dk,
@@ -211,6 +214,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                                     attempts: 0,
                                 },
                                 lr_wire,
+                                challenge,
                                 last_lr_sent,
                                 last_progress,
                             },

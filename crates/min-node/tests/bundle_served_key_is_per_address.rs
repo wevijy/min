@@ -23,7 +23,7 @@ use min_node::link_initiator::{build_direct_link_request, complete_initiated_lin
 use min_node::link_state::LinkRole;
 use min_node::{node_loop, EventSink, Metrics, NodeContext, NodeEvent};
 use min_packet::DataPacket;
-use min_ratchet::pq_bundle::{encode_split_bundle_request, PqBundleWant};
+use min_ratchet::pq_bundle::{encode_split_bundle_request, PqBundleWant, FRESHNESS_LEN};
 use min_store::Store;
 use min_transport::{IncomingPacket, TcpAnnounceClient};
 use tokio::sync::mpsc;
@@ -95,7 +95,7 @@ async fn one_link_serves_part_a_for_both_addresses_of_a_node() {
 
     // Both requests go over this one Link, part A for each address in turn.
     for wanted in [delivery_hash, propagation_hash] {
-        let req = encode_split_bundle_request(&wanted, PqBundleWant::Verify);
+        let req = encode_split_bundle_request(&wanted, PqBundleWant::Verify, &[0; FRESHNESS_LEN]);
         let sealed = min_crypto::seal_link(&key, &link_id, LinkRole::Initiator.tx_dir(), 0, &req);
         client
             .send_data(&DataPacket::new_for_link(

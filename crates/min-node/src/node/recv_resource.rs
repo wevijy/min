@@ -191,9 +191,9 @@ pub(super) async fn on_resource_data<T: Transport>(
         let awaited_peer = state
             .bundle_pulls
             .get(&link_id)
-            .map(|p| p.peer)
+            .map(|p| (p.peer, p.challenge))
             .filter(|_| is_part_a || is_part_b);
-        if let Some(peer) = awaited_peer {
+        if let Some((peer, challenge)) = awaited_peer {
             if is_part_b {
                 // Пре-ключ — последнее, что нам
                 // от пира нужно.
@@ -327,9 +327,12 @@ pub(super) async fn on_resource_data<T: Transport>(
                     }
                     if prekey_wanted {
                         if let Some(dk) = state.link_registry.derived_key(&link_id) {
+                            // Part B continues the same pull, so it asks
+                            // with the same challenge (TASK-170 §3.0).
                             let req = seal_split_request(
                                 &peer,
                                 PqBundleWant::Prekey,
+                                &challenge,
                                 &link_id,
                                 crate::events::LinkRole::Initiator,
                                 &dk,
@@ -359,6 +362,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                         attempts: 0,
                                     },
                                     lr_wire: Vec::new(),
+                                    challenge,
                                     last_lr_sent: now_b,
                                     last_progress: now_b,
                                 },

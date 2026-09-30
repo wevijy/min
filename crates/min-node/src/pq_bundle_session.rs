@@ -139,6 +139,10 @@ pub struct BundlePull {
     /// после слима им начинается КАЖДЫЙ первый контакт, и потерянный LR стоит
     /// целого окна [`PQ_BUNDLE_PULL_TTL`] молчания.
     pub lr_wire: Vec<u8>,
+    /// TASK-170 §3.0: the challenge every request of this pull carries. Fixed
+    /// for the whole pull (it lives inside `req_wire` and repeats with it);
+    /// the owner answering about itself puts it into part B's `freshness`.
+    pub challenge: [u8; FRESHNESS_LEN],
     /// Когда `lr_wire` уходил в эфир последний раз.
     pub last_lr_sent: tokio::time::Instant,
     /// `SIM-FIND-13-S3`: когда по этой подтяжке последний раз пришёл хоть один
@@ -327,10 +331,11 @@ pub fn is_pq_bundle_part_b_payload(raw: &[u8]) -> bool {
 }
 
 /// Запечатать запрос части бандла. Отличается от [`seal_request`] тем, что
-/// называет, КАКУЮ часть просим.
+/// называет, КАКУЮ часть просим, и несёт вызов подтяжки (TASK-170 §3.0).
 pub fn seal_split_request(
     wanted: &[u8; ADDRESS_LEN],
     want: PqBundleWant,
+    challenge: &[u8; FRESHNESS_LEN],
     link_id: &[u8; 16],
     role: LinkRole,
     link_key: &[u8; 64],
@@ -340,8 +345,16 @@ pub fn seal_split_request(
         link_id,
         role.tx_dir(),
         0,
-        &encode_split_bundle_request(wanted, want),
+        &encode_split_bundle_request(wanted, want, challenge),
     )
+}
+
+/// A fresh challenge for one bundle pull: random bytes only, so the owner's
+/// answer carrying it cannot have been issued before the request.
+pub fn new_pull_challenge() -> [u8; FRESHNESS_LEN] {
+    let mut challenge = [0u8; FRESHNESS_LEN];
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut challenge);
+    challenge
 }
 
 /// Собрать часть А О СЕБЕ. Подписей у неё нет — ни RNG, ни часов не нужно.
@@ -981,6 +994,7 @@ mod tests {
                 attempts: 0,
             },
             lr_wire: Vec::new(),
+            challenge: [0; FRESHNESS_LEN],
             last_lr_sent: t0,
             last_progress: t0,
         };

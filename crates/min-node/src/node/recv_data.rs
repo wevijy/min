@@ -96,7 +96,12 @@ pub(super) async fn on_link_data<T: Transport>(
     // addresses and once per Link (a repeat is healed by the Resource's ARQ,
     // not by a second request). `PROP-PEER-KEY-FROM-BUNDLE`: the delivery
     // address answers both parts, the propagation address part A only.
-    if let Some((link_id, wanted, want)) = ld_outcome.pq_bundle_request {
+    if let Some((link_id, request)) = ld_outcome.pq_bundle_request {
+        let min_ratchet::pq_bundle::PqBundleRequest {
+            wanted,
+            want,
+            challenge,
+        } = request;
         if let Some(sink) = events_tx.as_ref() {
             sink.note_pq_bundle_request_rx();
         }
@@ -132,6 +137,10 @@ pub(super) async fn on_link_data<T: Transport>(
             // запрос. Часть А идёт при первом
             // контакте, часть Б — фоновым
             // запросом, пока Link ещё жив.
+            // TASK-170 §3.0: part B about our own
+            // address carries the asker's
+            // challenge as `freshness` — the proof
+            // it was issued by us after the request.
             let wire = match want {
                 PqBundleWant::Verify => build_own_part_a(me, own_dest),
                 PqBundleWant::Prekey => crate::pq_bundle_session::serve_own_part_b(
@@ -140,7 +149,7 @@ pub(super) async fn on_link_data<T: Transport>(
                     own_prekeys,
                     &state.store,
                     clock.unix_ms() / 1000,
-                    crate::handlers::generate_random_hash(),
+                    challenge,
                 ),
                 PqBundleWant::Cached => crate::pq_bundle_session::serve_own_cached(
                     me,
@@ -148,7 +157,7 @@ pub(super) async fn on_link_data<T: Transport>(
                     own_prekeys,
                     &state.store,
                     clock.unix_ms() / 1000,
-                    crate::handlers::generate_random_hash(),
+                    challenge,
                 ),
             };
             // `PKT-F6b`: освежить RTT ДО

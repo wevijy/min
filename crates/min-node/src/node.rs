@@ -5220,6 +5220,7 @@ async fn initiate_bundle_pull<T: Transport>(
             created_at: sent_at,
             phase: BundlePullPhase::AwaitingLinkProof(Box::new(built.pending)),
             lr_wire,
+            challenge: crate::pq_bundle_session::new_pull_challenge(),
             last_lr_sent: sent_at,
             last_progress: sent_at,
         },

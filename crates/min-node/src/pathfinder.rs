@@ -224,6 +224,7 @@ async fn fetch_and_verify_part_a(
     let req = seal_split_request(
         &target,
         PqBundleWant::Verify,
+        &crate::pq_bundle_session::new_pull_challenge(),
         &link_id,
         LinkRole::Initiator,
         &key,

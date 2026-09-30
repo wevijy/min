@@ -1262,15 +1262,11 @@ pub struct LinkDataOutcome {
     /// зависимые state'ы (`RatchetRegistry::on_link_closed`).
     pub closed_link_id: Option<[u8; 16]>,
     /// ANNOUNCE-A3b + `SIM-FIND-13-S4`: пир просит часть PQ-бандла —
-    /// `(link_id, запрошенный адрес, какую часть)`. Адрес НЕ проверен на «наш»
+    /// `(link_id, запрос: адрес, какая часть, вызов)`. Адрес НЕ проверен на «наш»
     /// намеренно: узел держит несколько destination'ов, и решать, чей бандл он
     /// вправе выдать, должен слой, который эти destination'ы знает (node_loop),
     /// а не декодер пакета.
-    pub pq_bundle_request: Option<(
-        [u8; 16],
-        [u8; ADDRESS_LEN],
-        min_ratchet::pq_bundle::PqBundleWant,
-    )>,
+    pub pq_bundle_request: Option<([u8; 16], min_ratchet::pq_bundle::PqBundleRequest)>,
     /// `PKT-F10d` **G1**: пришёл REQUEST по установленному Link'у —
     /// `(link_id, request_id, запрос)`. Реестра `path_hash → handler` нет:
     /// caller ровно один — propagation-синк.
@@ -1486,14 +1482,14 @@ pub fn handle_incoming_link_data(
             // этого же Link'а) — здесь только разбор.
             registry.note_inbound(&link_id, now);
             match min_ratchet::pq_bundle::decode_split_bundle_request(&plain) {
-                Ok((wanted, want)) => {
+                Ok(request) => {
                     tracing::debug!(
                         link_id = %hex::encode(link_id),
-                        wanted = %hex::encode(wanted),
-                        part = ?want,
+                        wanted = %hex::encode(request.wanted),
+                        part = ?request.want,
                         "A3b: PQ-bundle request received"
                     );
-                    outcome.pq_bundle_request = Some((link_id, wanted, want));
+                    outcome.pq_bundle_request = Some((link_id, request));
                 }
                 Err(e) => {
                     warn!(
@@ -3529,6 +3525,7 @@ mod link_context_tests {
         let link_id = [0xB1u8; 16];
         let key = [0xB2u8; 64];
         let wanted = [0x77u8; ADDRESS_LEN];
+        let challenge = [0x5Cu8; min_ratchet::pq_bundle::FRESHNESS_LEN];
         let mut registry = link_state::LinkRegistry::new();
         let _ = registry.insert(session_with_role(
             link_id,
@@ -3542,6 +3539,7 @@ mod link_context_tests {
             &min_ratchet::pq_bundle::encode_split_bundle_request(
                 &wanted,
                 min_ratchet::pq_bundle::PqBundleWant::Verify,
+                &challenge,
             ),
             min_packet::CONTEXT_PQ_BUNDLE_REQ,
             link_state::LinkRole::Responder,
@@ -3560,8 +3558,11 @@ mod link_context_tests {
             outcome.pq_bundle_request,
             Some((
                 link_id,
-                wanted,
-                min_ratchet::pq_bundle::PqBundleWant::Verify
+                min_ratchet::pq_bundle::PqBundleRequest {
+                    wanted,
+                    want: min_ratchet::pq_bundle::PqBundleWant::Verify,
+                    challenge,
+                }
             ))
         );
 

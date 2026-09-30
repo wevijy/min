@@ -17,7 +17,8 @@
 //! mldsa_public (1952)
 //! mlkem_prekey (1568)
 //! name_hash (10)
-//! freshness (10)         = 5 random + 5 BE unix-seconds (как random_hash announce'а)
+//! freshness (10)         = random bytes, or the asker's challenge when the
+//!                          owner answers about itself (TASK-170 §3.0)
 //! signature (64)         = Ed25519(bundle_signed)
 //! mldsa_signature (3309) = ML-DSA-65(bundle_signed)
 //! ```
@@ -68,8 +69,9 @@ use crate::prekey_rotation::PrekeyPublic;
 /// стороны должны различаться по ЯВНОМУ тегу, а не по длине.
 pub const PQ_BUNDLE_REQUEST_PREFIX: u8 = 0xC2;
 
-/// Длина freshness-поля: 5 random + 5 BE unix-seconds, как `random_hash`
-/// announce'а (`min_packet::announce::RANDOM_HASH_LEN`).
+/// Length of the freshness field: random bytes, or the asker's challenge when
+/// the owner answers about itself (TASK-170 §3.0). Same width as an
+/// announce's `random_hash` (`min_packet::announce::RANDOM_HASH_LEN`).
 pub const FRESHNESS_LEN: usize = 10;
 
 /// Длина Ed25519-подписи.
@@ -83,6 +85,12 @@ pub enum PqBundleError {
     BadPrefix { got: u8 },
     #[error("PQ-бандл: неподдерживаемая версия {got} (поддерживается {PQ_BUNDLE_SPLIT_VER})")]
     UnsupportedVersion { got: u8 },
+    /// The request has its own version (TASK-170 §3.0 S1): a request of
+    /// another version carries no challenge and is refused by name.
+    #[error(
+        "PQ-бандл: неподдерживаемая версия запроса {got} (поддерживается {PQ_BUNDLE_REQUEST_VER})"
+    )]
+    UnsupportedRequestVersion { got: u8 },
     /// Пересчитанный из бандла адрес не совпал с запрошенным. **Основной
     /// отказ**: именно он ловит подмену ML-DSA-ключа, подстановку чужого
     /// `name_hash` и переигрывание бандла на другой адрес.
@@ -246,8 +254,24 @@ impl PqBundleWant {
     }
 }
 
-/// Длина запроса разделённого бандла: `prefix ‖ ver ‖ want ‖ destination_hash`.
-pub const PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN: usize = 1 + 1 + 1 + ADDRESS_LEN;
+/// Version of the bundle REQUEST, separate from the answer's
+/// [`PQ_BUNDLE_SPLIT_VER`] (TASK-170 §3.0 S1). 3 — the request carries the
+/// asker's challenge.
+pub const PQ_BUNDLE_REQUEST_VER: u8 = 3;
+
+/// Length of a split bundle request:
+/// `prefix ‖ ver ‖ want ‖ destination_hash ‖ challenge`.
+pub const PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN: usize = 1 + 1 + 1 + ADDRESS_LEN + FRESHNESS_LEN;
+
+/// A decoded bundle request. `challenge` is fixed for the whole pull; the
+/// owner answering about itself puts it into part B's `freshness`, which is
+/// what lets the asker accept that part B past the forward-only rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PqBundleRequest {
+    pub wanted: [u8; ADDRESS_LEN],
+    pub want: PqBundleWant,
+    pub challenge: [u8; FRESHNESS_LEN],
+}
 
 /// Часть А: ML-DSA-ключ личности и её `name_hash`. Самопроверяема против
 /// адреса, подписей не несёт.
@@ -588,33 +612,42 @@ impl PqBundleCached {
     }
 }
 
-/// Запрос разделённого бандла: адрес И какая часть нужна.
-pub fn encode_split_bundle_request(wanted: &[u8; ADDRESS_LEN], want: PqBundleWant) -> Vec<u8> {
+/// Split bundle request: the address, which part, and the asker's challenge.
+pub fn encode_split_bundle_request(
+    wanted: &[u8; ADDRESS_LEN],
+    want: PqBundleWant,
+    challenge: &[u8; FRESHNESS_LEN],
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN);
     out.push(PQ_BUNDLE_REQUEST_PREFIX);
-    out.push(PQ_BUNDLE_SPLIT_VER);
+    out.push(PQ_BUNDLE_REQUEST_VER);
     out.push(want.to_wire());
     out.extend_from_slice(wanted);
+    out.extend_from_slice(challenge);
     out
 }
 
-/// Разобрать запрос → (адрес, какая часть).
-pub fn decode_split_bundle_request(
-    bytes: &[u8],
-) -> Result<([u8; ADDRESS_LEN], PqBundleWant), PqBundleError> {
+/// Decode a split bundle request.
+pub fn decode_split_bundle_request(bytes: &[u8]) -> Result<PqBundleRequest, PqBundleError> {
     if bytes.len() != PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN {
         return Err(PqBundleError::BadLength { got: bytes.len() });
     }
     if bytes[0] != PQ_BUNDLE_REQUEST_PREFIX {
         return Err(PqBundleError::BadPrefix { got: bytes[0] });
     }
-    if bytes[1] != PQ_BUNDLE_SPLIT_VER {
-        return Err(PqBundleError::UnsupportedVersion { got: bytes[1] });
+    if bytes[1] != PQ_BUNDLE_REQUEST_VER {
+        return Err(PqBundleError::UnsupportedRequestVersion { got: bytes[1] });
     }
     let want = PqBundleWant::from_wire(bytes[2])?;
     let mut wanted = [0u8; ADDRESS_LEN];
-    wanted.copy_from_slice(&bytes[3..]);
-    Ok((wanted, want))
+    wanted.copy_from_slice(&bytes[3..3 + ADDRESS_LEN]);
+    let mut challenge = [0u8; FRESHNESS_LEN];
+    challenge.copy_from_slice(&bytes[3 + ADDRESS_LEN..]);
+    Ok(PqBundleRequest {
+        wanted,
+        want,
+        challenge,
+    })
 }
 
 /// Signed material of part B with an EXPLICIT version, in plan §4 order:
@@ -991,34 +1024,59 @@ mod tests {
     }
 
     #[test]
-    fn split_request_carries_address_and_which_part() {
+    fn split_request_carries_address_which_part_and_challenge() {
         let p = peer();
+        let challenge = [0x3C; FRESHNESS_LEN];
         for want in [
             PqBundleWant::Verify,
             PqBundleWant::Prekey,
             PqBundleWant::Cached,
         ] {
-            let wire = encode_split_bundle_request(&p.dest.hash, want);
+            let wire = encode_split_bundle_request(&p.dest.hash, want, &challenge);
             assert_eq!(wire.len(), PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN);
             assert_eq!(
                 decode_split_bundle_request(&wire).expect("decode"),
-                (p.dest.hash, want),
+                PqBundleRequest {
+                    wanted: p.dest.hash,
+                    want,
+                    challenge,
+                },
             );
         }
 
         // The want byte is wire: pinned, not derived from the enum order.
         assert_eq!(PqBundleWant::Cached.to_wire(), 0x03);
 
-        let mut bad = encode_split_bundle_request(&p.dest.hash, PqBundleWant::Verify);
+        let mut bad = encode_split_bundle_request(&p.dest.hash, PqBundleWant::Verify, &challenge);
         bad[2] = 0x09;
         assert_eq!(
             decode_split_bundle_request(&bad),
             Err(PqBundleError::UnknownWant { got: 0x09 }),
         );
 
-        // «Какая часть» — поле, а не догадка по длине: запрос ровно на байт
-        // длиннее пары `prefix ‖ ver` с адресом.
-        assert_eq!(PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN, 3 + ADDRESS_LEN);
+        // «Какая часть» — поле, а не догадка по длине; вызов идёт хвостом.
+        assert_eq!(
+            PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN,
+            3 + ADDRESS_LEN + FRESHNESS_LEN
+        );
+        assert_eq!(PQ_BUNDLE_REQUEST_VER, 3);
+    }
+
+    /// TASK-170 §3.0 S1: the request has its own version, so a request
+    /// without a challenge (the split-era `ver = 2`) is refused by name
+    /// rather than read as a shorter request.
+    #[test]
+    fn request_of_the_split_version_is_refused() {
+        let p = peer();
+        let mut old =
+            encode_split_bundle_request(&p.dest.hash, PqBundleWant::Prekey, &[0; FRESHNESS_LEN]);
+        old[1] = PQ_BUNDLE_SPLIT_VER;
+        assert_eq!(
+            decode_split_bundle_request(&old),
+            Err(PqBundleError::UnsupportedRequestVersion {
+                got: PQ_BUNDLE_SPLIT_VER
+            }),
+        );
     }
 
     /// Golden: раскладка части А пинится дайджестом при фиксированных сидах.
