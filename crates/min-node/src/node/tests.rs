@@ -958,6 +958,7 @@ mod node_helper_tests {
     ) -> LxmfOutcome {
         LxmfOutcome {
             source_hash,
+            destination_hash: [0; ADDRESS_LEN],
             timestamp: 1.0,
             title: Vec::new(),
             content: content.to_vec(),
@@ -994,6 +995,7 @@ mod node_helper_tests {
             group_meta_frag: None,
             roster_invite_blob: None,
             group_ack: None,
+            group_catchup: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1223,6 +1225,7 @@ mod node_helper_tests {
     ) -> LxmfOutcome {
         LxmfOutcome {
             source_hash,
+            destination_hash: [0; ADDRESS_LEN],
             timestamp: 1.0,
             title: Vec::new(),
             content: Vec::new(),
@@ -1259,6 +1262,7 @@ mod node_helper_tests {
             group_meta_frag: None,
             roster_invite_blob: None,
             group_ack: None,
+            group_catchup: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1274,6 +1278,7 @@ mod node_helper_tests {
     ) -> LxmfOutcome {
         LxmfOutcome {
             source_hash,
+            destination_hash: [0; ADDRESS_LEN],
             timestamp: 1.0,
             title: Vec::new(),
             content: Vec::new(),
@@ -1313,6 +1318,7 @@ mod node_helper_tests {
             group_meta_frag: None,
             roster_invite_blob: None,
             group_ack: None,
+            group_catchup: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -5156,6 +5162,24 @@ mod group_meta_resource_push {
             "предусловие сцены: без этого гейта не исполнится ни одна из двух веток"
         );
         wire
+    }
+
+    /// TASK-170 §5: a catch-up (up to 64 KiB) is cut like other group meta.
+    #[test]
+    fn a_catchup_is_segmentable_group_meta() {
+        let catchup = min_lxmf::GroupCatchup {
+            group_id: vec![0xE1; 32],
+            messages: vec![min_lxmf::CatchupMessage {
+                msg_ts_ms: 1,
+                body: b"late".to_vec(),
+            }],
+        };
+        let me = PrivateIdentity::generate();
+        let wire =
+            min_lxmf::build_group_catchup(&me, [0xD0; ADDRESS_LEN], 1.0, &catchup).expect("build");
+        assert!(is_segmentable_group_meta(
+            &min_lxmf::parse(&wire).expect("parse")
+        ));
     }
 
     /// Кадр разобрать и сказать, кому он адресован. `None` — это не Data

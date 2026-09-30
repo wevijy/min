@@ -318,6 +318,14 @@ pub struct Metrics {
     /// TASK-170 §5: the in-memory dedup set pushed out an entry younger than
     /// `GROUP_CATCHUP_MAX_AGE_MS`; a late copy of it would pass that layer.
     pub group_dedup_mem_evicted_young: AtomicU64,
+    /// TASK-170 §5 step 1: a catch-up signed for another dest, dropped.
+    pub group_catchup_wrong_dest: AtomicU64,
+    /// TASK-170 §5 step 2: a catch-up message older than
+    /// `GROUP_CATCHUP_MAX_AGE_MS`, dropped (the rest of its batch is not).
+    pub group_catchup_stale: AtomicU64,
+    /// TASK-170 §5 step 3, §9: a catch-up for a group this node does not
+    /// hold (it came before the Welcome was read), dropped.
+    pub group_catchup_unheld: AtomicU64,
     /// `QUEUE-1`: очередь придержанных к пиру уничтожена целиком, потому что
     /// путь к нему пропал (`PqReadiness::Unknown`).
     ///
@@ -777,6 +785,9 @@ impl Metrics {
             group_dedup_mem_evicted_young: self
                 .group_dedup_mem_evicted_young
                 .load(Ordering::Relaxed),
+            group_catchup_wrong_dest: self.group_catchup_wrong_dest.load(Ordering::Relaxed),
+            group_catchup_stale: self.group_catchup_stale.load(Ordering::Relaxed),
+            group_catchup_unheld: self.group_catchup_unheld.load(Ordering::Relaxed),
             opportunistic_dropped_no_path: self
                 .opportunistic_dropped_no_path
                 .load(Ordering::Relaxed),
@@ -992,6 +1003,9 @@ pub struct MetricsSnapshot {
     pub group_mls_encrypted: u64,
     pub group_msg_unknown_group: u64,
     pub group_dedup_mem_evicted_young: u64,
+    pub group_catchup_wrong_dest: u64,
+    pub group_catchup_stale: u64,
+    pub group_catchup_unheld: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).

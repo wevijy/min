@@ -478,6 +478,27 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-170 §5 step 1: a catch-up for another dest, dropped.
+    pub fn note_group_catchup_wrong_dest(&self) {
+        self.metrics
+            .group_catchup_wrong_dest
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-170 §5 step 2: a catch-up message too old, dropped.
+    pub fn note_group_catchup_stale(&self) {
+        self.metrics
+            .group_catchup_stale
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-170 §5 step 3: a catch-up for a group not held, dropped.
+    pub fn note_group_catchup_unheld(&self) {
+        self.metrics
+            .group_catchup_unheld
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// `QUEUE-3`: `count` сообщений вытеснено из быстрой очереди 1-1 на
     /// durable-путь.
     pub fn note_pending_secure_send_evicted(&self, count: usize) {

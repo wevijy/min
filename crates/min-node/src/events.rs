@@ -1439,6 +1439,10 @@ pub struct DataOutcome {
 #[derive(Debug, Clone)]
 pub struct LxmfOutcome {
     pub source_hash: [u8; ADDRESS_LEN],
+    /// TASK-170 §5 step 1: the dest the sender signed the message for. Kept
+    /// in both branches of `from_parsed`: a catch-up is taken only when it
+    /// names this node, so a member cannot hand one on to another.
+    pub destination_hash: [u8; ADDRESS_LEN],
     pub timestamp: f64,
     pub title: Vec<u8>,
     pub content: Vec<u8>,
@@ -1629,6 +1633,9 @@ pub struct LxmfOutcome {
     /// outstanding retry entry. SEC-5 strip: unverified ⇒ `None` (a forged
     /// ack could otherwise silence a real retry).
     pub group_ack: Option<min_lxmf::GroupAckRef>,
+    /// TASK-170 §5: deferred group messages (`lxmf.group_catchup`), sent
+    /// in the sender's PQ pair. Unverified is dropped (`from_parsed`).
+    pub group_catchup: Option<min_lxmf::GroupCatchup>,
     /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
     /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
     /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
@@ -1670,6 +1677,7 @@ impl LxmfOutcome {
         if verified {
             Self {
                 source_hash: lxmf.source_hash,
+                destination_hash: lxmf.destination_hash,
                 timestamp: lxmf.timestamp,
                 title: lxmf.title,
                 content: lxmf.content,
@@ -1706,6 +1714,7 @@ impl LxmfOutcome {
                 group_meta_frag: lxmf.group_meta_frag,
                 roster_invite_blob: lxmf.roster_invite_blob,
                 group_ack: lxmf.group_ack,
+                group_catchup: lxmf.group_catchup,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,
@@ -1714,6 +1723,7 @@ impl LxmfOutcome {
         } else {
             Self {
                 source_hash: lxmf.source_hash,
+                destination_hash: lxmf.destination_hash,
                 timestamp: lxmf.timestamp,
                 title: Vec::new(),
                 content: Vec::new(),
@@ -1750,6 +1760,7 @@ impl LxmfOutcome {
                 group_meta_frag: None,
                 roster_invite_blob: None,
                 group_ack: None,
+                group_catchup: None,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,

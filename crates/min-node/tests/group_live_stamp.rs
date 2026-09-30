@@ -3,7 +3,9 @@
 //! `GROUP_APP_VER ‖ msg_ts_ms ‖ body` in its MLS plaintext, the history row
 //! takes its time from `msg_ts_ms` (not from the LXMF envelope, not from the
 //! moment of a flush), and every refused decrypt is counted by kind. A
-//! message is delivered once however many copies arrive (dedup).
+//! message is delivered once however many copies arrive (dedup). A catch-up
+//! (`min:group_catchup`) is taken only when addressed to Bob, young enough,
+//! and from a member of a group Bob holds.
 //!
 //! Bob's receive handler (`handle_incoming_group_meta`) is driven directly;
 //! Alice is a bare registry that encrypts and commits.
@@ -11,8 +13,9 @@
 use std::sync::Arc;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
+use min_lxmf::{CatchupMessage, GroupCatchup};
 use min_node::events::LxmfOutcome;
-use min_node::group_app::frame_live;
+use min_node::group_app::{frame_live, GROUP_CATCHUP_MAX_AGE_MS};
 use min_node::group_session::GroupRegistry;
 use min_node::{handle_incoming_group_meta, EventSink, Metrics, NodeEvent};
 use min_path::{PathEntry, PathTable};
@@ -184,6 +187,42 @@ impl Scene {
         )
         .expect("fits the cap");
         (carol, carol_reg, commit)
+    }
+
+    /// Bob learns `id`'s path, so a message signed by `id` verifies.
+    fn know(&mut self, id: &PrivateIdentity) {
+        self.path.seed(
+            lxmf_dest(&id.public()),
+            PathEntry {
+                public_identity: id.public(),
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+    }
+
+    /// A verified catch-up from `from` to `to` with `messages` of `gid`.
+    fn catchup(
+        from: &PrivateIdentity,
+        to: [u8; ADDRESS_LEN],
+        gid: &[u8],
+        messages: &[(i64, &[u8])],
+    ) -> LxmfOutcome {
+        let catchup = GroupCatchup {
+            group_id: gid.to_vec(),
+            messages: messages
+                .iter()
+                .map(|(msg_ts_ms, body)| CatchupMessage {
+                    msg_ts_ms: *msg_ts_ms,
+                    body: body.to_vec(),
+                })
+                .collect(),
+        };
+        let wire = min_lxmf::build_group_catchup(from, to, ENVELOPE_TS, &catchup).expect("build");
+        LxmfOutcome::from_parsed(min_lxmf::parse(&wire).expect("parse"), true)
     }
 
     async fn feed(&mut self, wire: Vec<u8>) {
@@ -425,4 +464,110 @@ async fn feed_two_carriers(s: &mut Scene, lock: bool) {
         outcome.source_hash = carrier;
         s.feed_outcome(outcome).await;
     }
+}
+
+/// §5 step 5: a catch-up message is delivered at its sender's stamp.
+#[tokio::test(start_paused = true)]
+async fn a_catchup_is_delivered_at_its_stamp() {
+    let mut s = scene();
+    let gid = s.gid.clone();
+    let outcome = Scene::catchup(&s.alice, s.bob_dest(), &gid, &[(NOW_MS - 5_000, b"late")]);
+    s.feed_outcome(outcome).await;
+    assert_eq!(s.received(), vec![b"late".to_vec()]);
+    assert_eq!(s.history(), vec![(NOW_MS - 5_000, b"late".to_vec())]);
+}
+
+/// §5 step 1: a catch-up signed for another member, handed on to Bob, is
+/// not taken, though Alice's signature on it is real.
+#[tokio::test(start_paused = true)]
+async fn a_catchup_for_another_dest_is_dropped() {
+    let mut s = scene();
+    let gid = s.gid.clone();
+    let yan = lxmf_dest(&PrivateIdentity::generate().public());
+    let outcome = Scene::catchup(&s.alice, yan, &gid, &[(NOW_MS - 5_000, b"not yours")]);
+    s.feed_outcome(outcome).await;
+    assert!(s.received().is_empty());
+    assert_eq!(s.metrics.snapshot().group_catchup_wrong_dest, 1);
+}
+
+/// §5 step 2: a message older than `GROUP_CATCHUP_MAX_AGE_MS` is refused
+/// alone; the rest of the batch is taken.
+#[tokio::test(start_paused = true)]
+async fn a_stale_message_in_a_catchup_is_dropped_alone() {
+    let mut s = scene();
+    let gid = s.gid.clone();
+    let stale = NOW_MS - GROUP_CATCHUP_MAX_AGE_MS - 1;
+    let outcome = Scene::catchup(
+        &s.alice,
+        s.bob_dest(),
+        &gid,
+        &[(stale, b"stale"), (NOW_MS - 5_000, b"fresh")],
+    );
+    s.feed_outcome(outcome).await;
+    assert_eq!(s.received(), vec![b"fresh".to_vec()]);
+    assert_eq!(s.metrics.snapshot().group_catchup_stale, 1);
+}
+
+/// §5 step 3: a catch-up for a group Bob does not hold is dropped and
+/// counted (a message before the join is not kept, §9).
+#[tokio::test(start_paused = true)]
+async fn a_catchup_for_a_group_not_held_is_counted() {
+    let mut s = scene();
+    let outcome = Scene::catchup(
+        &s.alice,
+        s.bob_dest(),
+        &[0xEE; 32],
+        &[(NOW_MS - 5_000, b"elsewhere")],
+    );
+    s.feed_outcome(outcome).await;
+    assert!(s.received().is_empty());
+    assert_eq!(s.metrics.snapshot().group_catchup_unheld, 1);
+}
+
+/// §5 step 3: Carol's catch-up is taken while she is a member and not
+/// once Bob has merged her removal.
+#[tokio::test(start_paused = true)]
+async fn a_catchup_from_a_removed_member_is_not_delivered() {
+    let mut s = scene();
+    let (carol, _carol_reg, commit) = s.add_carol();
+    s.feed(commit).await;
+    s.know(&carol);
+    let gid = s.gid.clone();
+    let bob_dest = s.bob_dest();
+    let before = Scene::catchup(&carol, bob_dest, &gid, &[(NOW_MS - 5_000, b"member")]);
+    s.feed_outcome(before).await;
+    assert_eq!(s.received(), vec![b"member".to_vec()], "the control");
+
+    let carol_dest = lxmf_dest(&carol.public());
+    let removal = s
+        .alice_reg
+        .remove_member(&s.alice, &gid, carol_dest, &mut s.alice_store)
+        .expect("remove carol");
+    let commit = min_lxmf::build_mls_commit(&s.alice, bob_dest, ENVELOPE_TS, &removal.commit_bytes)
+        .expect("fits the cap");
+    s.feed(commit).await;
+    let after = Scene::catchup(&carol, bob_dest, &gid, &[(NOW_MS - 4_000, b"removed")]);
+    s.feed_outcome(after).await;
+    assert!(s.received().is_empty());
+}
+
+/// An unverified outcome carries no catch-up: Alice's name on it proves
+/// nothing.
+#[test]
+fn an_unverified_catchup_carries_nothing() {
+    let alice = PrivateIdentity::generate();
+    let catchup = GroupCatchup {
+        group_id: vec![0xE1; 32],
+        messages: vec![CatchupMessage {
+            msg_ts_ms: NOW_MS,
+            body: b"forged".to_vec(),
+        }],
+    };
+    let bob = lxmf_dest(&PrivateIdentity::generate().public());
+    let wire = min_lxmf::build_group_catchup(&alice, bob, ENVELOPE_TS, &catchup).expect("build");
+    let parsed = min_lxmf::parse(&wire).expect("parse");
+    assert!(parsed.group_catchup.is_some(), "the wire carries it");
+    assert!(LxmfOutcome::from_parsed(parsed, false)
+        .group_catchup
+        .is_none());
 }

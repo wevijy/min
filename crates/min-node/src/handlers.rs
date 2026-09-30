@@ -603,6 +603,7 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.mls_welcome.is_some()
         || lxmf.mls_commit.is_some()
         || lxmf.group_msg.is_some()
+        || lxmf.group_catchup.is_some()
         || lxmf.welcome_relay.is_some()
         || lxmf.mls_left.is_some()
         || lxmf.mls_kicked.is_some()
@@ -957,6 +958,7 @@ pub fn handle_incoming_data(
                             || lxmf.mls_welcome.is_some()
                             || lxmf.mls_commit.is_some()
                             || lxmf.group_msg.is_some()
+                            || lxmf.group_catchup.is_some()
                             || lxmf.welcome_relay.is_some()
                             || lxmf.mls_left.is_some()
                             || lxmf.mls_kicked.is_some()
@@ -1151,6 +1153,7 @@ pub fn ingest_link_lxmf(
                             || lxmf.mls_welcome.is_some()
                             || lxmf.mls_commit.is_some()
                             || lxmf.group_msg.is_some()
+                            || lxmf.group_catchup.is_some()
                             || lxmf.welcome_relay.is_some()
                             || lxmf.mls_left.is_some()
                             || lxmf.mls_kicked.is_some()
@@ -2566,6 +2569,30 @@ mod proof_after_verify_tests {
             out.proofs.is_empty(),
             "подтверждать приём сообщения с несошедшейся подписью нельзя"
         );
+    }
+}
+
+#[cfg(test)]
+mod group_catchup_meta_tests {
+    //! TASK-170 §5: a catch-up is meta, not an empty letter.
+    use super::*;
+    use min_identity::PrivateIdentity;
+    use min_lxmf::{CatchupMessage, GroupCatchup};
+
+    #[test]
+    fn a_catchup_carries_meta() {
+        let catchup = GroupCatchup {
+            group_id: vec![0xE1; 32],
+            messages: vec![CatchupMessage {
+                msg_ts_ms: 1,
+                body: b"late".to_vec(),
+            }],
+        };
+        let me = PrivateIdentity::generate();
+        let wire =
+            min_lxmf::build_group_catchup(&me, [0xD0; ADDRESS_LEN], 1.0, &catchup).expect("build");
+        let parsed = min_lxmf::parse(&wire).expect("parse");
+        assert!(carries_meta_payload(&parsed));
     }
 }
 

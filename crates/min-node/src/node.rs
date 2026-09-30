@@ -2032,6 +2032,14 @@ async fn dispatch_group_meta_fields<T: Transport>(
         return true;
     }
 
+    // (5b) TASK-170 §5: deferred group messages, sent in the sender's PQ
+    // pair rather than re-encrypted in MLS.
+    if let Some(catchup) = &lxmf.group_catchup {
+        let source = source_resolved.as_ref().map(|(_, public)| public);
+        receive_group_catchup(clock, tx, me, store, group_registry, lxmf, catchup, source);
+        return true;
+    }
+
     // (6) `GROUP-CONTROL-NO-APPLY-ACK`: incoming `min:group_ack` — a member
     // confirms it decrypted+applied the Welcome/Commit we sent it, at
     // `epoch`. Unicast, receiver-only (decision 2026-09-14): resolve the
@@ -2079,6 +2087,98 @@ async fn dispatch_group_meta_fields<T: Transport>(
 /// UI hears it once through `GroupLivenessConfirmed`.
 /// TASK-208: a group message whose MLS sender the map places at a dest other
 /// than its carrier, while its own dest is unknown, has no author we can name.
+/// TASK-170 §5, steps 1–5: take a catch-up from `lxmf.source_hash`, which
+/// signed it for this node. `source` is the identity it verified against.
+///
+/// Taken only when addressed here (a member could otherwise hand a copy on
+/// to another), per message only when younger than
+/// `GROUP_CATCHUP_MAX_AGE_MS`, and only from a leaf of a group held here
+/// whose signature key and credential are the source's Ed25519. That key
+/// is the dedup key too; the author shown still comes from `author_of`.
+/// The sender is noted alive, but no outstanding retry is acked: a
+/// catch-up does not prove it reached this node's epoch.
+#[allow(clippy::too_many_arguments)]
+fn receive_group_catchup(
+    clock: Clock,
+    tx: &Option<EventSink>,
+    me: &PrivateIdentity,
+    store: &mut min_store::Store,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    lxmf: &crate::events::LxmfOutcome,
+    catchup: &min_lxmf::GroupCatchup,
+    source: Option<&PublicIdentity>,
+) {
+    let group_id = catchup.group_id.as_slice();
+    if lxmf.destination_hash != my_lxmf_dest_hash(me) {
+        if let Some(sink) = tx.as_ref() {
+            sink.note_group_catchup_wrong_dest();
+        }
+        debug!(
+            source = %hex::encode(lxmf.source_hash),
+            dest = %hex::encode(lxmf.destination_hash),
+            "group catch-up for another dest — drop",
+        );
+        return;
+    }
+    let now_ms = clock.unix_ms_i64();
+    let oldest_ms = now_ms.saturating_sub(crate::group_app::GROUP_CATCHUP_MAX_AGE_MS);
+    let (fresh, stale): (Vec<_>, Vec<_>) = catchup
+        .messages
+        .iter()
+        .partition(|m| m.msg_ts_ms >= oldest_ms);
+    for _ in &stale {
+        if let Some(sink) = tx.as_ref() {
+            sink.note_group_catchup_stale();
+        }
+    }
+    if fresh.is_empty() {
+        return;
+    }
+    let Some(session) = group_registry.session_mut(group_id) else {
+        if let Some(sink) = tx.as_ref() {
+            sink.note_group_catchup_unheld();
+        }
+        debug!(
+            source = %hex::encode(lxmf.source_hash),
+            group = %hex::encode(group_id),
+            "group catch-up for a group not held — drop",
+        );
+        return;
+    };
+    // Verified means verified against the path table's identity.
+    let Some(source) = source else {
+        debug!(source = %hex::encode(lxmf.source_hash), "group catch-up, no path — drop");
+        return;
+    };
+    let sender_key = source.sign_pub_bytes();
+    if !session.has_member_signature_key(&sender_key, Some(&sender_key)) {
+        debug!(
+            source = %hex::encode(lxmf.source_hash),
+            group = %hex::encode(group_id),
+            "group catch-up from a non-member at our epoch — drop",
+        );
+        return;
+    }
+    note_group_sender(group_registry, group_id, &sender_key, store, tx);
+    let Some(author) = group_registry.author_of(group_id, &sender_key, lxmf.source_hash) else {
+        warn_unattributed(group_id, lxmf.source_hash);
+        return;
+    };
+    for message in fresh {
+        deliver_group_message(
+            group_registry,
+            store,
+            tx,
+            group_id,
+            author,
+            &sender_key,
+            message.msg_ts_ms,
+            message.body.clone(),
+            now_ms,
+        );
+    }
+}
+
 fn warn_unattributed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
     warn!(
         group = %hex::encode(group_id),
@@ -10382,6 +10482,7 @@ fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
         || m.mls_welcome.is_some()
         || m.mls_commit.is_some()
         || m.group_msg.is_some()
+        || m.group_catchup.is_some()
         || m.welcome_relay.is_some()
         || m.mls_left.is_some()
         || m.mls_kicked.is_some()
