@@ -106,9 +106,9 @@ pub(super) fn note_pairs_lost(count: usize, events_tx: &Option<EventSink>) {
     }
 }
 
-/// §7.3: repeat the acks of `peer`'s live pairs over `link_id`, a Link `peer`
-/// raised and proved itself on, at most once per `PAIR_REACK_MIN_MS` per
-/// peer. An ack lost on its first way is thus carried by the next Link.
+/// §7.3: repeat the acks of `peer`'s live pairs over `link_id`, an upgraded
+/// Link that proved `peer`, at most once per `PAIR_REACK_MIN_MS` per peer.
+/// An ack lost on its first way is thus carried by the next Link.
 pub(super) async fn reack_on_link<T: Transport>(
     link_id: [u8; 16],
     peer: [u8; ADDRESS_LEN],

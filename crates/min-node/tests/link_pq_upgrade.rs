@@ -3315,6 +3315,16 @@ struct NodeAsI {
 /// `bound` — the node holds R's proved identity; otherwise only R's core
 /// keys, and M1 will ask for part A (§4.1).
 fn node_as_i(bound: bool) -> NodeAsI {
+    let store = Store::open_in_memory().expect("in-memory store");
+    node_as_i_on(bound, store, |_, _| {})
+}
+
+/// The same on `store`; `seed` writes it knowing R's proved address.
+fn node_as_i_on(
+    bound: bool,
+    store: Store,
+    seed: impl FnOnce(&Store, [u8; ADDRESS_LEN]),
+) -> NodeAsI {
     let me = PrivateIdentity::generate();
     let lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
     let propagation = Destination::single_input(&me.public(), "lxmf", &["propagation"]).unwrap();
@@ -3330,12 +3340,15 @@ fn node_as_i(bound: bool) -> NodeAsI {
             prekey: None,
         }
     };
-    let mut node = Node::start("i", PrivateIdentity::generate(), Config::default(), true, {
-        let row = row.clone();
-        move |store| {
-            store.known_dest_upsert(&row).unwrap();
-        }
-    });
+    store.known_dest_upsert(&row).unwrap();
+    seed(&store, propagation.hash);
+    let mut node = Node::start_with_store(
+        "i",
+        PrivateIdentity::generate(),
+        Config::default(),
+        true,
+        store,
+    );
     let frames = Frames::of(&mut node);
     NodeAsI {
         node,
@@ -4734,5 +4747,116 @@ async fn t149_control_stranger_without_a_card_gets_no_row() {
         store.known_dest_get(p.delivery.hash).unwrap().is_none(),
         "a stranger's upgrade wrote a row"
     );
+    common::discard_scene_dirs(&[db]);
+}
+
+// ─────────────────────── TASK-170 §7.3: re-ack after the switch ─────────────
+
+/// The seed of the one pair a scene's node holds.
+const PAIR_SEED: [u8; 32] = [0x5E; 32];
+
+/// `store` holds one live pair that `sender` gave its node.
+fn save_inbound_pair(store: &Store, sender: [u8; ADDRESS_LEN]) {
+    use min_ratchet::pair_registry::{InboundPair, PairRegistry, SenderTrust};
+    let now = unix_now() as u64;
+    let mut registry = PairRegistry::default();
+    registry.accept_inbound(
+        InboundPair {
+            sender,
+            seed: Zeroizing::new(PAIR_SEED),
+            established_at: now,
+            expires_at: now + min_ratchet::pair_secret::PAIR_LIFETIME_SECS,
+            trust: SenderTrust::Contact,
+            last_used: now,
+        },
+        now,
+    );
+    store
+        .pair_secrets_save(&registry.to_bytes())
+        .expect("the sidecar is written");
+}
+
+/// The pair acks the node sent on `link` so far, opened under its key now.
+fn pair_acks(frames: &mut Frames, link: &ScriptedLink) -> Vec<Vec<u8>> {
+    let link_id = link.link_id;
+    let key = link.key.clone();
+    frames.seen(|frame| match try_parse_packet(frame) {
+        Some(IncomingPacket::Data(data))
+            if data.target.as_link() == Some(&link_id)
+                && data.context == min_packet::CONTEXT_PAIR_ACK =>
+        {
+            link.open_with(&key, &data)
+        }
+        _ => None,
+    })
+}
+
+/// R holds a pair of I. Its ack goes after I's first packet under `base'`,
+/// not with M4: an I still in `AwaitDone` drops it, and M4 may be the lost
+/// one. Once only — a later packet of I sends nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r_acks_the_pairs_of_i_after_its_first_packet_under_the_new_key() {
+    let p = Client::new();
+    let db = common::tmp_db("r");
+    let store = Store::open(&db, None).expect("a store of its own file");
+    save_inbound_pair(&store, p.delivery.hash);
+    let mut config = Config::default();
+    config.propagation.enabled = true;
+    let mut r = Node::start_with_store("r", PrivateIdentity::generate(), config, true, store);
+    let mut frames = Frames::of(&mut r);
+    let dest = r.propagation_dest();
+    let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
+    link.i_upgrade(&r, &mut frames, &p.me, &p.delivery, false, bound_key(&r))
+        .await
+        .expect("the upgrade finishes");
+    let (_, who) = r.upgraded().await;
+    assert_eq!(who, p.delivery.hash, "scene: R proved I's address");
+    r.barrier().await;
+    assert!(pair_acks(&mut frames, &link).is_empty(), "no ack with M4");
+
+    let probe = [min_node::link_state::KEEPALIVE_PROBE];
+    for _ in 0..2 {
+        link.send(&r, min_packet::CONTEXT_KEEPALIVE, &probe).await;
+        link.expect(&mut frames, min_packet::CONTEXT_KEEPALIVE)
+            .await;
+        r.barrier().await;
+    }
+    let ack = min_crypto::pair_envelope::pair_ack(&PAIR_SEED).to_vec();
+    assert_eq!(pair_acks(&mut frames, &link), vec![ack], "one ack, once");
+    assert_eq!(r.snapshot().pair_reack_sent_link, 1);
+    r.stop();
+    common::discard_scene_dirs(&[db]);
+}
+
+/// I holds a pair of R. R switched at M3, so the ack goes as soon as M4
+/// switches I too. The pair is keyed by the address this leg proves, R's
+/// propagation one; on a chat Link that is R's delivery address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn i_acks_the_pairs_of_r_once_m4_switches_it() {
+    let db = common::tmp_db("i");
+    let store = Store::open(&db, None).expect("a store of its own file");
+    let mut peer = node_as_i_on(true, store, save_inbound_pair);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    let Got::Message(m3) = got else {
+        panic!("no M3: {got:?}")
+    };
+    peer.finish_m3(&mut link, fin, &m3).await;
+    peer.node.upgraded().await;
+    let ack = link
+        .expect(&mut peer.frames, min_packet::CONTEXT_PAIR_ACK)
+        .await;
+    assert_eq!(
+        ack,
+        min_crypto::pair_envelope::pair_ack(&PAIR_SEED).to_vec()
+    );
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().pair_reack_sent_link, 1);
+    peer.node.stop();
     common::discard_scene_dirs(&[db]);
 }

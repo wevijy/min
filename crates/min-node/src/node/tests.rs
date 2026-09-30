@@ -6884,4 +6884,119 @@ mod pair_transfer_node_tests {
         reack_at_b(&mut b, LINK, peer, clock, &out).await;
         assert!(out.0.lock().unwrap().is_empty(), "once per interval");
     }
+    /// B holds a live pair of `a`, never acked yet.
+    fn pair_of_at_b(b: &mut Side, a: &Side, now: u64) {
+        use min_ratchet::pair_registry::{InboundPair, SenderTrust};
+        b.state.pairs.registry.accept_inbound(
+            InboundPair {
+                sender: a.lxmf.hash,
+                seed: zeroize::Zeroizing::new(SEED),
+                established_at: now,
+                expires_at: now + min_ratchet::pair_secret::PAIR_LIFETIME_SECS,
+                trust: SenderTrust::Contact,
+                last_used: now,
+            },
+            now,
+        );
+    }
+
+    /// B switched `link_id` and sent M4; `resends_left` copies remain.
+    fn done_flight_at_b(
+        b: &mut Side,
+        link_id: [u8; 16],
+        resends_left: u32,
+        last_sent: std::time::Instant,
+    ) {
+        b.state.link_pq.flights.insert(
+            link_id,
+            crate::link_pq::Flight {
+                started: last_sent,
+                m1_len: 0,
+                dest: None,
+                needs_bundle: false,
+                neighbour: None,
+                stage: crate::link_pq::Stage::Done {
+                    version: 1,
+                    resends_left,
+                    last_sent,
+                },
+            },
+        );
+    }
+
+    /// The pair acks `out` holds on `link_id`.
+    fn pair_acks_on(out: &Capture, link_id: [u8; 16]) -> usize {
+        out.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|bytes| DataPacket::from_bytes(bytes).ok())
+            .filter(|pkt| {
+                pkt.context == min_packet::CONTEXT_PAIR_ACK
+                    && matches!(pkt.target, min_packet::DataTarget::Link(id) if id == link_id)
+            })
+            .count()
+    }
+
+    const SWITCHED: [u8; 16] = [0x7B; 16];
+
+    /// TASK-170 §7.3: I's first Resource packet under `base'` ends B's M4
+    /// resends as any packet does, and the acks go with it.
+    #[tokio::test]
+    async fn the_first_resource_packet_under_the_new_key_sends_the_acks() {
+        let clock = Clock::real();
+        let a = Side::new();
+        let mut b = Side::new();
+        let out = Capture::default();
+        pair_of_at_b(&mut b, &a, clock.unix_ms() / 1000);
+        upgraded_link_from(&mut b, &a, SWITCHED, [0x3C; 64]);
+        done_flight_at_b(
+            &mut b,
+            SWITCHED,
+            min_ratchet::link_upgrade::LINK_PQ_DONE_RESENDS,
+            std::time::Instant::now(),
+        );
+        let me = Arc::clone(&b.me);
+        super::pq_upgrade::on_resource_outcome(
+            SWITCHED,
+            super::pq_upgrade::Phase::Upgraded,
+            super::pq_upgrade::ResourceUpgrade {
+                opened: true,
+                quarantine_drops: 0,
+                message: None,
+                rx_failed: false,
+            },
+            clock,
+            &me,
+            &None,
+            false,
+            &out,
+            &b.sink,
+            &mut b.state,
+        )
+        .await;
+        assert!(b.state.link_pq.flights.is_empty(), "the resends ended");
+        assert_eq!(pair_acks_on(&out, SWITCHED), 1);
+        assert_eq!(b.metrics.snapshot().pair_reack_sent_link, 1);
+    }
+
+    /// TASK-170 §7.3: I sent nothing under `base'` while B resent M4; the
+    /// acks go with the end of the resends.
+    #[tokio::test]
+    async fn the_last_m4_resend_sends_the_acks_when_i_stayed_silent() {
+        let clock = Clock::real();
+        let a = Side::new();
+        let mut b = Side::new();
+        let out = Capture::default();
+        pair_of_at_b(&mut b, &a, clock.unix_ms() / 1000);
+        upgraded_link_from(&mut b, &a, SWITCHED, [0x3C; 64]);
+        let long_ago = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .expect("the host is up a minute");
+        done_flight_at_b(&mut b, SWITCHED, 0, long_ago);
+        super::pq_upgrade::on_tick(Vec::new(), clock, &out, &b.sink, &mut b.state).await;
+        assert!(b.state.link_pq.flights.is_empty(), "the resends ran out");
+        assert_eq!(pair_acks_on(&out, SWITCHED), 1);
+        assert_eq!(b.metrics.snapshot().pair_reack_sent_link, 1);
+    }
 }

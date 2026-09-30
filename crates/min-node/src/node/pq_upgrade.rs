@@ -446,7 +446,11 @@ pub(super) async fn intercept<T: Transport>(
             if is_resource_context(data.context) {
                 return false;
             }
-            on_upgraded_packet(data, link_id, clock, events_tx, state)
+            let (consumed, first) = on_upgraded_packet(data, link_id, clock, events_tx, state);
+            if first {
+                reack_after_switch(link_id, clock, transport, events_tx, state).await;
+            }
+            consumed
         }
     }
 }
@@ -527,54 +531,76 @@ fn is_m4(plain: &[u8]) -> bool {
         && plain[2] == lu::MSG_UPG_DONE
 }
 
-/// After the switch (§5.3 item 4, §3.2 item 6). `true` consumes the packet.
+/// After the switch (§5.3 item 4, §3.2 item 6): whether the packet is
+/// consumed, and whether it was I's first under `base'` at R.
 fn on_upgraded_packet(
     data: &DataPacket,
     link_id: [u8; 16],
     clock: Clock,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
-) -> bool {
+) -> (bool, bool) {
     let Some((key, rx_dir, role)) = link_keys(state, &link_id) else {
-        return false;
+        return (false, false);
     };
     if data.context == CTX {
         if !fresh_nonce(data, clock, state) {
-            return true;
+            return (true, false);
         }
-        match open(&key, &link_id, rx_dir, data) {
-            None => note(events_tx, LinkPqCounter::UnopenedAfterSwitch),
-            Some(plain) => {
-                record_nonce(data, clock, state);
-                state.link_registry.note_inbound(&link_id, clock.now());
-                note_peer_packet(&link_id, state);
-                // I: R's M4 resend that came after the switch. R: silent —
-                // I sends no `0x13` after `Upgraded` (I1).
-                if role == link_state::LinkRole::Initiator && is_m4(&plain) {
-                    note(events_tx, LinkPqCounter::StaleDuplicate);
-                }
-            }
+        let Some(plain) = open(&key, &link_id, rx_dir, data) else {
+            note(events_tx, LinkPqCounter::UnopenedAfterSwitch);
+            return (true, false);
+        };
+        record_nonce(data, clock, state);
+        state.link_registry.note_inbound(&link_id, clock.now());
+        let first = note_peer_packet(&link_id, state);
+        // I: R's M4 resend that came after the switch. R: silent — I sends
+        // no `0x13` after `Upgraded` (I1).
+        if role == link_state::LinkRole::Initiator && is_m4(&plain) {
+            note(events_tx, LinkPqCounter::StaleDuplicate);
         }
-        return true;
+        return (true, first);
     }
     if open(&key, &link_id, rx_dir, data).is_some() {
-        note_peer_packet(&link_id, state);
-        return false;
+        return (false, note_peer_packet(&link_id, state));
     }
     note(events_tx, LinkPqCounter::UnopenedAfterSwitch);
-    true
+    (true, false)
 }
 
-/// R: I's first packet under `base'` ends the M4 resends (§6.2).
-fn note_peer_packet(link_id: &[u8; 16], state: &mut NodeLoopState) {
-    if state
+/// R: I's first packet under `base'` ends the M4 resends (§6.2). `true`
+/// when this was that packet.
+fn note_peer_packet(link_id: &[u8; 16], state: &mut NodeLoopState) -> bool {
+    let first = state
         .link_pq
         .flights
         .get(link_id)
-        .is_some_and(Flight::is_done)
-    {
+        .is_some_and(Flight::is_done);
+    if first {
         state.link_pq.flights.remove(link_id);
     }
+    first
+}
+
+/// R, TASK-170 §7.3: the acks of I's pairs go once I is known to have
+/// switched — its first packet under `base'` — or, when none came, after
+/// the last M4 resend. Sent with M4 they would reach an I still in
+/// `AwaitDone`, which drops them whenever that M4 is the one lost.
+async fn reack_after_switch<T: Transport>(
+    link_id: [u8; 16],
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(peer) = state
+        .link_registry
+        .verified_peer(&link_id)
+        .map(|peer| peer.address)
+    else {
+        return;
+    };
+    super::recv_pair::reack_on_link(link_id, peer, clock, transport, events_tx, state).await;
 }
 
 // ─────────────────────────────── `0x13` packets ──────────────────────────────
@@ -825,6 +851,10 @@ async fn on_await_done<T: Transport>(
                 // so both are asked and at most one answers.
                 super::client_channel::on_upgraded(link_id, clock, transport, events_tx, state)
                     .await;
+                // TASK-170 §7.3: R switched at M3, so the acks of its pairs
+                // open there now.
+                super::recv_pair::reack_on_link(link_id, peer, clock, transport, events_tx, state)
+                    .await;
             }
             Ok(lu::DoneStep::NotM4(done)) => {
                 flight.stage = Stage::AwaitDone { done };
@@ -892,7 +922,9 @@ pub(super) async fn on_resource_outcome<T: Transport>(
     let stage = match before {
         Phase::Upgraded => {
             if out.opened {
-                note_peer_packet(&link_id, state);
+                if note_peer_packet(&link_id, state) {
+                    reack_after_switch(link_id, clock, transport, events_tx, state).await;
+                }
             } else {
                 note(events_tx, LinkPqCounter::UnopenedAfterSwitch);
             }
@@ -1236,10 +1268,6 @@ async fn on_m3<T: Transport>(
                 "LINK-PQ-UPGRADE: Link upgraded (R)"
             );
             emit(events_tx, NodeEvent::LinkPqUpgraded { link_id, peer });
-            // TASK-170 §7.3: the peer raised this Link and proved itself on
-            // it, so it can take the acks of its pairs here, after M4.
-            super::recv_pair::reack_on_link(link_id, peer, clock, transport, events_tx, state)
-                .await;
             // A peer known only by its card's core is kept too. Its
             // A4 check would otherwise pull the part A that M3 just proved.
             // A stranger with no card gets no row: that is §6.4 item 6's
@@ -1639,6 +1667,7 @@ pub(super) async fn on_tick<T: Transport>(
             {
                 if resends_left == 0 {
                     state.link_pq.flights.remove(&link_id);
+                    reack_after_switch(link_id, clock, transport, events_tx, state).await;
                     continue;
                 }
                 send_0x13(transport, link_id, &lu::encode_m4(version), state).await;
