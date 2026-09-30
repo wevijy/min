@@ -55,6 +55,7 @@ import org.min.android.service.PendingGroupInvite
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.FabClearance
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.MinDialog
@@ -300,7 +301,7 @@ fun ChatListScreen(
                 if (searchResults.isEmpty()) {
                     NoSearchResults(search.pending, Modifier.fillMaxSize().padding(32.dp))
                 } else {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
                         items(searchResults, key = { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }) { hit ->
                             SearchResultRow(
                                 hit = hit,
@@ -319,7 +320,7 @@ fun ChatListScreen(
                     )
                 }
             } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
                     // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: invitations
                     // nobody pinned are questions, not chats — the node has
                     // joined nothing yet. They sit at the top of the list and

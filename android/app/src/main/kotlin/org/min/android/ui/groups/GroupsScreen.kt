@@ -38,6 +38,7 @@ import org.min.android.R
 import org.min.android.service.GroupSummary
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.FabClearance
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.ScreenHeader
@@ -73,7 +74,7 @@ fun GroupsScreen(
                     modifier = Modifier.padding(16.dp),
                 )
             } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
                     items(groups, key = { it.groupIdHex }) { g ->
                         GroupRow(g, onClick = { onOpenGroup(g.groupIdHex, g.name) })
                     }
