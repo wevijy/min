@@ -32,6 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -111,7 +114,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
 
     var busy by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf<BackupNote?>(null) }
 
     // ── Export pipeline state ──
     // exportMode фиксируется при тапе по строке («сохранить» ИЛИ «поделиться»);
@@ -125,11 +128,18 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     ) { uri: Uri? ->
         val bytes = exportBytes
         exportBytes = null
-        if (uri == null || bytes == null) return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (bytes == null) {
+            // TASK-190: the screen was recreated while the picker was open and
+            // the backup it held is gone; say so instead of leaving an empty
+            // file behind in silence.
+            note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
+            return@rememberLauncherForActivityResult
+        }
         runCatching {
             ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-        }.onSuccess { note = resources.getString(R.string.backup_exported) }
-            .onFailure { note = resources.getString(R.string.backup_export_fail) }
+        }.onSuccess { note = BackupNote(resources.getString(R.string.backup_exported), failed = false) }
+            .onFailure { note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true) }
     }
 
     // MSGR-IDEXPORT share-file: best-effort cleanup на выходе с экрана.
@@ -162,7 +172,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 Intent.createChooser(send, resources.getString(R.string.backup_share_chooser))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-        }.onFailure { note = resources.getString(R.string.backup_share_fail) }
+        }.onFailure { note = BackupNote(resources.getString(R.string.backup_share_fail), failed = true) }
     }
 
     fun produceAndDeliver(passphrase: String) {
@@ -195,7 +205,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     }
                     ExportMode.SHARE -> shareViaProvider(bytes)
                 }
-            }.onFailure { note = resources.getString(R.string.backup_export_fail) }
+            }.onFailure { note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true) }
         }
     }
 
@@ -215,7 +225,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 }.getOrNull()
             }
             if (bytes == null) {
-                note = resources.getString(R.string.backup_too_big)
+                note = BackupNote(resources.getString(R.string.backup_too_big), failed = true)
             } else {
                 importBlob = bytes
                 importSecret = true
@@ -275,14 +285,14 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 // F: свежий Service+NodeApi (getOrCreate загрузит backup-DEK).
                 app.resetNode()
                 (ctx as? MainActivity)?.onOnboardingComplete()
-                note = resources.getString(R.string.backup_restored)
+                note = BackupNote(resources.getString(R.string.backup_restored), failed = false)
             } else {
                 // Откат вернул прежний аккаунт и указатели, но узел уже снят
                 // шагом A — поднять заново, иначе «неудача» выглядит как
                 // потеря аккаунта, которой больше нет.
                 app.resetNode()
                 (ctx as? MainActivity)?.onOnboardingComplete()
-                note = resources.getString(R.string.backup_restore_fail)
+                note = BackupNote(resources.getString(R.string.backup_restore_fail), failed = true)
             }
         }
     }
@@ -331,14 +341,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 onClick = if (busy) null else { { openLauncher.launch(arrayOf("*/*")) } },
             )
         }
-        note?.let {
-            Text(
-                it,
-                color = MaterialTheme.minColors.warn,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(16.dp),
-            )
-        }
+        note?.let { BackupNoteText(it) }
         Text(
             stringResource(R.string.backup_footer),
             color = MaterialTheme.minColors.text3,
@@ -388,7 +391,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     }
                     busy = false
                     res.onSuccess { parsed = it }
-                        .onFailure { note = resources.getString(R.string.backup_bad) }
+                        .onFailure { note = BackupNote(resources.getString(R.string.backup_bad), failed = true) }
                 }
             },
             onDismiss = { importSecret = false; importBlob = null },
@@ -722,5 +725,25 @@ private fun PassField(value: String, onChange: (String) -> Unit, label: String) 
         // который выставляет keyboardType. Через это поле проходят и
         // backup-пароль, и recovery-пароль.
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+    )
+}
+
+/** Outcome of the last backup action, shown under the rows. */
+internal data class BackupNote(val text: String, val failed: Boolean)
+
+/**
+ * TASK-190: a saved or restored backup was painted in the warning tone, and
+ * TalkBack said nothing when a result appeared. Failures use the error colour,
+ * success the readable green, and the text is announced when it appears.
+ */
+@Composable
+internal fun BackupNoteText(note: BackupNote) {
+    Text(
+        note.text,
+        color = if (note.failed) MaterialTheme.colorScheme.error else MaterialTheme.minColors.okInk,
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier
+            .padding(16.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
     )
 }
