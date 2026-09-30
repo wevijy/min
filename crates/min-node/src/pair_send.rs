@@ -73,7 +73,7 @@ pub(crate) fn seal_for_peer(
 
 /// Seal the message with a pair seed to the peer's prekey: the pending seed
 /// if one is unconfirmed, else a new one recorded in `registry`. `None` when
-/// the prekey is absent, unfit to carry a pair, or malformed.
+/// the prekey is absent, unfit to carry a pair, epoch 0, or malformed.
 fn carry_pair(
     me: &PrivateIdentity,
     target: &SealTarget<'_>,
@@ -83,6 +83,10 @@ fn carry_pair(
 ) -> Option<Vec<u8>> {
     let prekey = target.prekey?;
     if !prekey_fits_pair(prekey.valid_until, now) {
+        return None;
+    }
+    // Epoch 0 sits on the identity X25519 key; a slot's key is its own.
+    if prekey.x25519_pub == target.identity.encryption_pub_bytes() {
         return None;
     }
     let mlkem_ek: &[u8; MLKEM1024_EK_LEN] = prekey.mlkem_ek.as_slice().try_into().ok()?;
@@ -130,14 +134,16 @@ fn carry_pair(
 mod tests {
     use super::*;
     use min_crypto::pair_envelope::{self, pair_ack, PAIR_SEED_LEN};
-    use min_ratchet::offline_envelope::open_offline_envelope;
     use min_ratchet::pair_registry::{OutboundPair, PAIR_EXPIRY_MARGIN_SECS};
     use min_ratchet::pair_secret::{
         classify_offline_body, pair_expires_at, prekey_accept_until, OfflineBody, PairTransfer,
         PAIR_LIFETIME_SECS, PAIR_MIN_LIFE_SECS,
     };
     use min_ratchet::pqxdh::{derive_static_mlkem_from_seed, OfflineDecapKey};
-    use min_ratchet::prekey_rotation::{PREKEY_GRACE_SECS, PREKEY_ROTATION_PERIOD_SECS};
+    use min_ratchet::prekey_rotation::{
+        LegacyEpochZero, OfflinePrekeyStore, PREKEY_EPOCH_LEGACY, PREKEY_GRACE_SECS,
+        PREKEY_ROTATION_PERIOD_SECS,
+    };
     use zeroize::Zeroizing;
 
     const NOW: u64 = 1_800_000_000;
@@ -150,6 +156,7 @@ mod tests {
         bob: PrivateIdentity,
         bob_pub: PublicIdentity,
         bob_dk: OfflineDecapKey,
+        bob_prekeys: OfflinePrekeyStore,
         prekey: PeerPrekey,
         registry: PairRegistry,
     }
@@ -158,10 +165,12 @@ mod tests {
         fn new() -> Self {
             let alice = PrivateIdentity::from_seeds([0xA1; 32], [0xA2; 32]);
             let bob = PrivateIdentity::from_seeds([0xB1; 32], [0xB2; 32]);
-            let (bob_dk, ek) = derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+            let (bob_dk, _) = derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+            let bob_prekeys = OfflinePrekeyStore::new(NOW);
+            let slot = bob_prekeys.current();
             let prekey = PeerPrekey {
-                x25519_pub: bob.public().encryption_pub_bytes(),
-                mlkem_ek: ek.to_vec(),
+                x25519_pub: slot.x25519_pub,
+                mlkem_ek: slot.mlkem_ek.to_vec(),
                 valid_until: VALID_UNTIL,
             };
             Scene {
@@ -169,6 +178,7 @@ mod tests {
                 alice,
                 bob,
                 bob_dk,
+                bob_prekeys,
                 prekey,
                 registry: PairRegistry::default(),
             }
@@ -194,10 +204,17 @@ mod tests {
 
         /// Open a carrying envelope as Bob: the transfer and the message.
         fn open_carrying(&self, envelope: &[u8]) -> (PairTransfer, Vec<u8>) {
-            let (dest, body) = open_offline_envelope(&self.bob, &self.bob_dk, envelope)
+            let legacy = LegacyEpochZero {
+                me: &self.bob,
+                mlkem_dk: &self.bob_dk,
+            };
+            let opened = self
+                .bob_prekeys
+                .open_offline_envelope(legacy, envelope)
                 .expect("the envelope opens under Bob's prekey");
-            assert_eq!(dest, DEST);
-            match classify_offline_body(&DEST, &body).expect("a known body") {
+            assert_ne!(opened.epoch, PREKEY_EPOCH_LEGACY, "a live slot opened it");
+            assert_eq!(opened.dest_hash, DEST);
+            match classify_offline_body(&DEST, &opened.body).expect("a known body") {
                 OfflineBody::Pair {
                     transfer,
                     lxmf_wire,
@@ -354,6 +371,25 @@ mod tests {
         };
         assert!(matches!(
             scene.seal(Some(&malformed), NOW),
+            PeerSeal::NeedsBundle
+        ));
+        assert!(scene.registry.outbound_pending(&DEST, NOW).is_none());
+    }
+
+    /// Epoch 0 is not an addressee (§3.2 step 1: B starts no pair from it). A
+    /// prekey on the peer's identity X25519 key is epoch 0, however long it
+    /// claims to live: an old record, or a seeded one.
+    #[test]
+    fn an_epoch_zero_prekey_never_carries_a_pair() {
+        let mut scene = Scene::new();
+        let (_, ek) = derive_static_mlkem_from_seed(&scene.bob.mlkem_derivation_seed());
+        let epoch_zero = PeerPrekey {
+            x25519_pub: scene.bob_pub.encryption_pub_bytes(),
+            mlkem_ek: ek.to_vec(),
+            valid_until: u64::MAX,
+        };
+        assert!(matches!(
+            scene.seal(Some(&epoch_zero), NOW),
             PeerSeal::NeedsBundle
         ));
         assert!(scene.registry.outbound_pending(&DEST, NOW).is_none());
