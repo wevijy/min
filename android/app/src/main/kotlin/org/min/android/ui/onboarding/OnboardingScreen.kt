@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.onboarding
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -74,6 +75,9 @@ fun OnboardingScreen(
         }
     }
     val ctx = LocalContext.current
+    // TASK-190: the phrase step is mandatory. The account is already marked
+    // onboarded, so Back here would leave without ever showing the phrase.
+    BackHandler(enabled = step == 1) {}
 
     Column(
         modifier = Modifier

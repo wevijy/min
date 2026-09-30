@@ -2,6 +2,7 @@
 package org.min.android.ui.chats
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -109,6 +110,11 @@ fun ChatListScreen(
     var searchResults by remember { mutableStateOf<List<MsgSearchResult>>(emptyList()) }
     // UI-REDESIGN M1: search свёрнут под иконку (design-track); folder-tabs фильтр.
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    // TASK-190: Back closes the search before it leaves the app.
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        searchQuery = ""
+    }
     var folderIdx by rememberSaveable { mutableStateOf(0) }
     // Debounce: не дёргаем FFI на каждый символ (decode-on-query расшифровывает).
     LaunchedEffect(searchQuery) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -230,6 +231,11 @@ fun ChatScreen(
     var searchQuery by remember(peerHashHex) { mutableStateOf("") }
     var searchHits by remember(peerHashHex) {
         mutableStateOf<List<MsgSearchResult>>(emptyList())
+    }
+    // TASK-190: Back closes the search before it leaves the chat.
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        searchQuery = ""
     }
     // Debounce как в списке чатов: decode-on-query расшифровывает тела, дёргать
     // FFI на каждый символ дорого.
