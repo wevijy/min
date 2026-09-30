@@ -41,9 +41,9 @@ use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
 };
 use crate::relay::{
-    prepare_relayed_data, prepare_relayed_path_request, prepare_relayed_proof, relay_announce,
-    relay_link_proof, relay_link_request, AnnounceRelay, LinkProofRelay, LinkRequestRelay,
-    LinkSide, LinkTransit, RelayState,
+    prepare_relayed_data, prepare_relayed_path_request, relay_announce, relay_link_proof,
+    relay_link_request, relay_proof, AnnounceRelay, LinkProofRelay, LinkRequestRelay, LinkSide,
+    LinkTransit, ProofRelay, ProofTransit, RelayState,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use crate::sender::build_lxmf_datapacket;
@@ -3073,7 +3073,19 @@ async fn relay_packet<T: Transport>(
                     // PROOF: он адресован
                     // packet_hash'ем и иначе
                     // маршрутизируется только флудом.
-                    relay.reverse_table.record(id, from, now);
+                    // Proof выпускается только на одиночный
+                    // Data (`handlers::push_delivery_proofs`),
+                    // пакету Link'а запись не нужна.
+                    if let Some(dest_hash) = d.target.as_single() {
+                        relay.reverse_table.record(
+                            id,
+                            ProofTransit {
+                                via: from,
+                                dest_hash: *dest_hash,
+                            },
+                            now,
+                        );
+                    }
                     // SIM-FIND-13 S2: пакет Link'а идёт
                     // по проложенному handshake'ом
                     // пути. Это 96% эфира плотной
@@ -3284,9 +3296,11 @@ async fn relay_packet<T: Transport>(
                 }
             }
         }
-        IncomingPacket::Proof(proof) => match relay.reverse_table.take(&proof.packet_hash, now) {
-            Some(via) => {
-                if let Some(r) = prepare_relayed_proof(proof) {
+        IncomingPacket::Proof(proof) => {
+            let prover_of =
+                |dest: &[u8; ADDRESS_LEN]| path_table.get(dest).map(|e| e.public_identity.clone());
+            match relay_proof(&mut relay.reverse_table, proof, prover_of, now) {
+                ProofRelay::Send { proof: r, via } => {
                     match transport.send_to(via, r.to_bytes()).await {
                         Ok(()) => tracing::debug!(
                             ?from,
@@ -3297,14 +3311,19 @@ async fn relay_packet<T: Transport>(
                         Err(e) => tracing::debug!(?via, error = %e,
                                 "Proof reverse-path send failed"),
                     }
-                } else {
-                    note_relay_hop_limit(events_tx, from, RelayHopKind::Proof)
                 }
+                ProofRelay::NoReversePath => tracing::trace!(?from,
+                        packet_hash = %hex::encode(proof.packet_hash),
+                        "Proof без обратного пути, drop"),
+                ProofRelay::UnknownProver => tracing::debug!(?from,
+                        packet_hash = %hex::encode(proof.packet_hash),
+                        "ключа адресата Data нет — Proof не пересылаем"),
+                ProofRelay::Unverified => tracing::warn!(?from,
+                        packet_hash = %hex::encode(proof.packet_hash),
+                        "подпись Proof не сошлась — подделка, drop"),
+                ProofRelay::HopLimit => note_relay_hop_limit(events_tx, from, RelayHopKind::Proof),
             }
-            None => tracing::trace!(?from,
-                    packet_hash = %hex::encode(proof.packet_hash),
-                    "Proof без обратного пути, drop"),
-        },
+        }
         // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
         // (point-to-point pre-auth handshake).
         IncomingPacket::PreauthFragment(_) => {}

@@ -1056,6 +1056,82 @@ pub fn prepare_relayed_proof(src: &ProofPacket) -> Option<ProofPacket> {
     Some(relayed)
 }
 
+/// `PROOF-BURNS-REVERSE-PATH-UNVERIFIED`: запись [`RelayState::reverse_table`]
+/// о прошедшем через нас одиночном Data.
+///
+/// Proof адресован `packet_hash`'ем, а подписан ключом ПОЛУЧАТЕЛЯ Data
+/// (`handlers::push_delivery_proofs`, приём на propagation-ноде) — его адрес
+/// есть только в самом Data. Без второго поля проверить Proof нечем.
+#[derive(Debug, Clone)]
+pub struct ProofTransit<A> {
+    /// Сосед, от которого пришёл Data ⇒ туда возвращать Proof.
+    pub via: A,
+    /// Адресат Data: по нему ищется ключ, которым проверяется Proof.
+    pub dest_hash: [u8; ADDRESS_LEN],
+}
+
+/// Исход [`relay_proof`].
+#[derive(Debug)]
+pub enum ProofRelay<A> {
+    /// Переслать эту копию соседу `via` (обратный путь Data).
+    Send { proof: ProofPacket, via: A },
+    /// Через нас этот Data не проходил либо запись уже потреблена.
+    NoReversePath,
+    /// Data проходил, но ключа его адресата у нас нет — проверить нечем.
+    UnknownProver,
+    /// Подпись не сошлась с ключом адресата — подделка.
+    Unverified,
+    /// Счётчик хопов исчерпан.
+    HopLimit,
+}
+
+/// Решение о пересылке `Proof` транзитным узлом — **запись обратного пути
+/// потребляется только после проверки подписи**.
+///
+/// **Что было.** Ветка Proof цикла узла снимала одноразовую запись первой
+/// строкой. `packet_hash` вычисляет любой, кто слышал Data, так что один
+/// поддельный Proof сжигал обратный путь, и настоящий уходил в «без обратного
+/// пути, drop»: отправитель не получал подтверждения доставки.
+///
+/// **Порядок** — как у [`relay_link_proof`] (PKT-F14): запись есть → счётчик
+/// хопов не исчерпан → ключ адресата Data есть → подпись сошлась → только
+/// теперь `take`.
+///
+/// **Расхождение с RNS осознанное.** `Transport.py:2245-2256` подпись Proof на
+/// транзите не смотрит: его гейт — «Proof пришёл с того интерфейса, куда ушёл
+/// пакет». Мы одиночный Data флудим (`broadcast_except`), единственного
+/// исходящего соседа нет, и вес несёт подпись.
+///
+/// **Цена честного отказа** та же, что у LP: ключа адресата в RAM нет —
+/// Proof не пересылаем ([`ProofRelay::UnknownProver`]), запись остаётся для
+/// следующей копии.
+pub fn relay_proof<A: Clone>(
+    table: &mut ReversePathTable<ProofTransit<A>>,
+    proof: &ProofPacket,
+    prover_of: impl FnOnce(&[u8; ADDRESS_LEN]) -> Option<min_identity::PublicIdentity>,
+    now: Instant,
+) -> ProofRelay<A> {
+    let Some(transit) = table.peek(&proof.packet_hash, now).cloned() else {
+        return ProofRelay::NoReversePath;
+    };
+    // `hops` вне подписи: исчерпанный счётчик тоже не вправе потребить
+    // запись, а подпись пакета, который всё равно не уйдёт, не проверяем.
+    let Some(relayed) = prepare_relayed_proof(proof) else {
+        return ProofRelay::HopLimit;
+    };
+    let Some(prover) = prover_of(&transit.dest_hash) else {
+        return ProofRelay::UnknownProver;
+    };
+    if !proof.verify(&prover) {
+        return ProofRelay::Unverified;
+    }
+    table.take(&proof.packet_hash, now);
+    ProofRelay::Send {
+        proof: relayed,
+        via: transit.via,
+    }
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: детектор всплеска path-request'ов.
 // ───────────────────────────────────────────────────────────────────────────
@@ -1321,8 +1397,9 @@ pub struct RelayState<A> {
     pub link_table: ReversePathTable<LinkTransit<A>>,
     /// Путь Link'а под весь его трафик (`SIM-FIND-13 S2`).
     pub link_paths: LinkPathTable<A>,
-    /// Обратные пути для ответов без destination_hash.
-    pub reverse_table: ReversePathTable<A>,
+    /// Обратные пути для Proof: `packet_hash` одиночного Data → сосед и
+    /// адресат (`PROOF-BURNS-REVERSE-PATH-UNVERIFIED`).
+    pub reverse_table: ReversePathTable<ProofTransit<A>>,
     /// Адрес этого узла — подставляется в transport_id релеенного пакета.
     pub our_transport_id: [u8; ADDRESS_LEN],
 }
@@ -2194,6 +2271,125 @@ mod tests {
         let mut p = min_packet::ProofPacket::build([0xAB; 16], min_packet::ProofKind::Packet, &id);
         p.hops = MAX_HOPS;
         assert!(prepare_relayed_proof(&p).is_none());
+    }
+
+    // ---- PROOF-BURNS-REVERSE-PATH-UNVERIFIED: Proof проверяется до `take` ----
+
+    const DATA_DEST: [u8; ADDRESS_LEN] = [0x24; ADDRESS_LEN];
+    const DATA_HASH: [u8; TRUNCATED_HASH_LEN] = [0xAB; TRUNCATED_HASH_LEN];
+
+    /// Сцена транзита: одиночный Data к `DATA_DEST` прошёл через нас от
+    /// соседа 7. Возвращает таблицу и получателя, который подпишет Proof.
+    fn proof_transit_scene(now: Instant) -> (ReversePathTable<ProofTransit<u8>>, PrivateIdentity) {
+        let mut table = ReversePathTable::new(REVERSE_PATH_TTL);
+        table.record(
+            DATA_HASH,
+            ProofTransit {
+                via: 7,
+                dest_hash: DATA_DEST,
+            },
+            now,
+        );
+        (table, PrivateIdentity::generate())
+    }
+
+    fn key_of(
+        recipient: &PrivateIdentity,
+    ) -> impl FnOnce(&[u8; ADDRESS_LEN]) -> Option<min_identity::PublicIdentity> + '_ {
+        |dest| (*dest == DATA_DEST).then(|| recipient.public())
+    }
+
+    #[test]
+    fn forged_data_proof_does_not_burn_the_reverse_path() {
+        let now = Instant::now();
+        let (mut table, recipient) = proof_transit_scene(now);
+        // `packet_hash` вычисляет любой, кто слышал Data; подписать его
+        // ключом получателя — нет.
+        let forger = PrivateIdentity::generate();
+        let forged = ProofPacket::build(DATA_HASH, min_packet::ProofKind::Packet, &forger);
+        let genuine = ProofPacket::build(DATA_HASH, min_packet::ProofKind::Packet, &recipient);
+
+        let forged_out = relay_proof(&mut table, &forged, key_of(&recipient), now);
+        let genuine_out = relay_proof(&mut table, &genuine, key_of(&recipient), now);
+
+        assert!(
+            matches!(forged_out, ProofRelay::Unverified),
+            "подделка: {forged_out:?}"
+        );
+        assert!(
+            matches!(genuine_out, ProofRelay::Send { via: 7, .. }),
+            "настоящий Proof после подделки: {genuine_out:?}"
+        );
+    }
+
+    #[test]
+    fn genuine_proof_is_relayed_once() {
+        let now = Instant::now();
+        let (mut table, recipient) = proof_transit_scene(now);
+        let genuine = ProofPacket::build(DATA_HASH, min_packet::ProofKind::Lxmf, &recipient);
+
+        let first = relay_proof(&mut table, &genuine, key_of(&recipient), now);
+        let second = relay_proof(&mut table, &genuine, key_of(&recipient), now);
+
+        match first {
+            ProofRelay::Send { proof, via: 7 } => assert_eq!(proof.hops, genuine.hops + 1),
+            other => panic!("настоящий Proof: {other:?}"),
+        }
+        assert!(
+            matches!(second, ProofRelay::NoReversePath),
+            "дубль ответа: {second:?}"
+        );
+    }
+
+    #[test]
+    fn proof_with_unknown_recipient_key_keeps_the_entry() {
+        let now = Instant::now();
+        let (mut table, recipient) = proof_transit_scene(now);
+        let genuine = ProofPacket::build(DATA_HASH, min_packet::ProofKind::Packet, &recipient);
+
+        let blind = relay_proof(&mut table, &genuine, |_| None, now);
+        let seen = relay_proof(&mut table, &genuine, key_of(&recipient), now);
+
+        assert!(
+            matches!(blind, ProofRelay::UnknownProver),
+            "без ключа: {blind:?}"
+        );
+        assert!(
+            matches!(seen, ProofRelay::Send { via: 7, .. }),
+            "ключ появился: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn exhausted_hops_do_not_burn_the_reverse_path() {
+        let now = Instant::now();
+        let (mut table, recipient) = proof_transit_scene(now);
+        let genuine = ProofPacket::build(DATA_HASH, min_packet::ProofKind::Packet, &recipient);
+        let mut exhausted = genuine.clone();
+        exhausted.hops = MAX_HOPS;
+
+        let dropped = relay_proof(&mut table, &exhausted, key_of(&recipient), now);
+        let relayed = relay_proof(&mut table, &genuine, key_of(&recipient), now);
+
+        assert!(
+            matches!(dropped, ProofRelay::HopLimit),
+            "исчерпанный счётчик: {dropped:?}"
+        );
+        assert!(
+            matches!(relayed, ProofRelay::Send { via: 7, .. }),
+            "настоящий Proof после исчерпанного: {relayed:?}"
+        );
+    }
+
+    #[test]
+    fn proof_without_transit_has_no_reverse_path() {
+        let now = Instant::now();
+        let (mut table, recipient) = proof_transit_scene(now);
+        let other = ProofPacket::build([0xCD; 16], min_packet::ProofKind::Packet, &recipient);
+        assert!(matches!(
+            relay_proof(&mut table, &other, key_of(&recipient), now),
+            ProofRelay::NoReversePath
+        ));
     }
 
     // ---- PKT-F14: транзит проверяет LinkProof до того, как правит таблицы ----
