@@ -33,6 +33,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -186,10 +189,12 @@ private fun NfcRoles(
 /** Активная роль: что делать руками + выход из режима. */
 @Composable
 private fun NfcActiveRole(status: String, onStop: () -> Unit) {
+    // TASK-190: "showing", "reading", progress — announced as they change.
     Text(
         status,
         color = MaterialTheme.colorScheme.onBackground,
         style = MaterialTheme.typography.bodyLarge,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
     Spacer(Modifier.height(8.dp))
     OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) {
@@ -306,9 +311,11 @@ private fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Unit
 
 @Composable
 private fun NoticeText(text: String) {
+    // TASK-190: a failed tap is announced, not only painted.
     Text(
         text,
         color = MaterialTheme.colorScheme.error,
         style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
 }

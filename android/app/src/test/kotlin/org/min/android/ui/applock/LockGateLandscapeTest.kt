@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.applock
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -89,5 +94,19 @@ class LockGateLandscapeTest {
         val above = title.top - 64.dp - screen.top
         val below = screen.bottom - forgot.bottom
         assertTrue("not centred: above=$above below=$below", above > 16.dp && (above - below).value in -4f..4f)
+    }
+
+    /**
+     * TASK-190 P3: the keypad keys are buttons for TalkBack, and the status
+     * line ("wrong PIN", "locked for …") is announced when it changes.
+     */
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-port")
+    fun keys_are_buttons_and_the_status_is_announced() {
+        compose.setContent {
+            MinTheme { LockGateScreen(vault = AppLockVault(MemoryStore(), PlainSealer()), onUnlocked = {}) }
+        }
+        compose.onNodeWithText("5").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).assertCountEquals(1)
     }
 }

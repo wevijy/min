@@ -37,8 +37,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -218,6 +222,8 @@ fun LockGateScreen(
             color = if (locked || error) MaterialTheme.minColors.warn
             else MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.bodyMedium,
+            // TASK-190: "wrong PIN" and "locked for …" are announced.
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
 
         Spacer(Modifier.height(24.dp))
@@ -310,7 +316,7 @@ private fun KeypadKey(label: String, enabled: Boolean, onClick: () -> Unit) {
             .background(
                 if (isAction) Color.Transparent else MaterialTheme.minColors.surface2,
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         when (label) {
