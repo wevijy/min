@@ -32,6 +32,7 @@ import org.min.android.ChannelUri
 import org.min.android.FoundChannel
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.service.messageFor
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
@@ -85,7 +86,7 @@ fun ChannelDiscoveryScreen(
                     dense = true,
                     onClick = { creating = true },
                 )
-                ui.channelError?.let { ErrorText(it) }
+                ui.channelError.messageFor(null)?.let { ErrorText(stringResource(it)) }
             }
             items(ui.hostedChannels, key = { "mine-" + it.channelHex }) { channel ->
                 MinRow(
@@ -147,7 +148,7 @@ fun ChannelDiscoveryScreen(
                 if (linkInvalid) {
                     ErrorText(stringResource(R.string.channels_link_invalid))
                 }
-                ui.channelDiscoveryError?.let { ErrorText(it) }
+                ui.channelDiscoveryError?.let { ErrorText(stringResource(it)) }
             }
             if (ui.propagationNodes.isNotEmpty()) {
                 item {

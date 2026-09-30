@@ -662,6 +662,13 @@
     <string name="channels_mine">My channels</string>
     <string name="channel_pull">Refresh</string>
     <string name="channel_no_posts">No posts yet</string>
+    <string name="channel_err_create">Couldn\'t create the channel.</string>
+    <string name="channel_err_publish">The post wasn\'t published. Try again.</string>
+    <string name="channel_err_pull">Couldn\'t refresh the channel. Try again later.</string>
+    <string name="channel_err_link">Couldn\'t add the channel from the link.</string>
+    <string name="channel_err_card">Couldn\'t get the channel\'s details. Try again later.</string>
+    <string name="channel_err_catalog">Couldn\'t get the channel catalog. Try again later.</string>
+    <string name="channel_err_discovery">Couldn\'t get channel information. Try again later.</string>
     <string name="channel_composer">Post</string>
     <string name="channel_publish">Publish</string>
     <string name="channel_create_title">New channel</string>

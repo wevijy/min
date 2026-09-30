@@ -669,6 +669,13 @@
     <string name="channels_mine">Мои каналы</string>
     <string name="channel_pull">Обновить</string>
     <string name="channel_no_posts">Постов пока нет</string>
+    <string name="channel_err_create">Не удалось создать канал.</string>
+    <string name="channel_err_publish">Пост не опубликован. Попробуйте ещё раз.</string>
+    <string name="channel_err_pull">Не удалось обновить канал. Попробуйте позже.</string>
+    <string name="channel_err_link">Не удалось добавить канал по ссылке.</string>
+    <string name="channel_err_card">Не удалось получить описание канала. Попробуйте позже.</string>
+    <string name="channel_err_catalog">Не удалось получить каталог каналов. Попробуйте позже.</string>
+    <string name="channel_err_discovery">Не удалось получить сведения о каналах. Попробуйте позже.</string>
     <string name="channel_composer">Пост</string>
     <string name="channel_publish">Опубликовать</string>
     <string name="channel_create_title">Новый канал</string>

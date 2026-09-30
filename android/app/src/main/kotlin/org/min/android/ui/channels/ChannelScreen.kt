@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.channels
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import org.min.android.ChannelPostView
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.service.messageFor
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -68,7 +70,7 @@ fun ChannelScreen(nodeVm: NodeViewModel, channelHex: String, onBack: () -> Unit)
         title = title,
         posts = ui.channelFeeds[channelHex].orEmpty(),
         canPublish = hosted != null,
-        error = ui.channelError,
+        error = ui.channelError.messageFor(channelHex),
         onPublish = { nodeVm.publishToChannel(channelHex, it) },
         onPull = { nodeVm.pullChannel(channelHex) },
         onBack = onBack,
@@ -81,7 +83,7 @@ fun ChannelContent(
     title: String,
     posts: List<ChannelPostView>,
     canPublish: Boolean,
-    error: String?,
+    @StringRes error: Int?,
     onPublish: (String) -> Unit,
     onPull: () -> Unit,
     onBack: () -> Unit,
@@ -101,7 +103,7 @@ fun ChannelContent(
         )
         error?.let {
             Text(
-                text = it,
+                text = stringResource(it),
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp),
