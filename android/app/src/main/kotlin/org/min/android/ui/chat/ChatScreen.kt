@@ -38,7 +38,6 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,8 +90,8 @@ fun ChatScreen(
     onVerify: () -> Unit,
     nodeVm: NodeViewModel,
 ) {
-    val ui by nodeVm.state.collectAsState()
-    val verifyRev by nodeVm.verifyRev.collectAsState()
+    val ui by nodeVm.state.collectAsStateWithLifecycle()
+    val verifyRev by nodeVm.verifyRev.collectAsStateWithLifecycle()
     val verified = remember(peerHashHex, verifyRev) { nodeVm.isContactVerified(peerHashHex) }
     // MSGR-PROFILE: статус пира из announce; re-read при новом announce
     // (ui.nearby пересобирается на приёме).

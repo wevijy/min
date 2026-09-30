@@ -33,7 +33,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +46,7 @@ import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.min.android.InviteUri
 import org.min.android.R
 import org.min.android.service.MsgSearchResult
@@ -90,8 +90,8 @@ fun ChatListScreen(
     onOpenRosters: () -> Unit,
     onOpenGroups: () -> Unit,
 ) {
-    val ui by nodeVm.state.collectAsState()
-    val feed by nodeVm.unifiedFeed.collectAsState()
+    val ui by nodeVm.state.collectAsStateWithLifecycle()
+    val feed by nodeVm.unifiedFeed.collectAsStateWithLifecycle()
     // rememberSaveable: scan-QR уводит в внешнюю CaptureActivity → под
     // «Don't keep activities»/memory-pressure MainActivity пересоздаётся;
     // диалог обязан переоткрыться, чтобы re-registered launcher принял
