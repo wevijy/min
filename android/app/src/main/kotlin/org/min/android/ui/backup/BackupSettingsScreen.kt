@@ -3,17 +3,20 @@ package org.min.android.ui.backup
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -33,7 +36,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.BackupPasswordPolicy
@@ -218,12 +224,16 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     }
 
     fun runRestore(content: BackupContent) {
+        // TASK-190: one restore at a time. The confirm dialog closes at once;
+        // a second Proceed would apply `content` after the first run zeroed it.
+        if (busy) return
         busy = true
-        // A: teardown узла на main (владелец bind-lifecycle = Activity;
-        // unbind/stopService — как onRecoveryLogout, НЕ из IO-потока).
-        (ctx as? MainActivity)?.onRestoreTeardown()
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
+        parsed = null
+        scope.launchRestore(
+            // A: teardown узла на main (владелец bind-lifecycle = Activity;
+            // unbind/stopService — как onRecoveryLogout, НЕ из IO-потока).
+            teardown = { (ctx as? MainActivity)?.onRestoreTeardown() },
+            apply = { withContext(Dispatchers.IO) {
                 // B′+B: снять указатели (atomic) и УНЕСТИ identity-файлы в
                 // staging, а не удалить — `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
                 val point = BackupRestore.stageForRestore(app.filesDir, store)
@@ -258,9 +268,9 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     content.entropy.fill(0)
                     content.db.fill(0)
                 }
-            }
+            } },
+        ) { ok ->
             busy = false
-            parsed = null
             if (ok) {
                 // F: свежий Service+NodeApi (getOrCreate загрузит backup-DEK).
                 app.resetNode()
@@ -277,12 +287,16 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         }
     }
 
+    // TASK-190: leaving mid-operation is blocked, not just ignored by the rows.
+    BackHandler(enabled = busy) {}
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        ScreenHeader(title = stringResource(R.string.backup_title), onBack = onBack)
+        ScreenHeader(title = stringResource(R.string.backup_title), onBack = { if (!busy) onBack() })
+        if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
@@ -294,8 +308,8 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             MinRow(
                 title = stringResource(R.string.backup_export),
                 subtitle = stringResource(R.string.backup_export_sub),
-                onClick = {
-                    if (!busy) {
+                onClick = if (busy) null else {
+                    {
                         exportMode = ExportMode.SAVE
                         exportStage = ExportStage.ACK
                     }
@@ -304,8 +318,8 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             MinRow(
                 title = stringResource(R.string.backup_share),
                 subtitle = stringResource(R.string.backup_share_sub),
-                onClick = {
-                    if (!busy) {
+                onClick = if (busy) null else {
+                    {
                         exportMode = ExportMode.SHARE
                         exportStage = ExportStage.ACK
                     }
@@ -314,7 +328,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             MinRow(
                 title = stringResource(R.string.backup_import),
                 subtitle = stringResource(R.string.backup_import_sub),
-                onClick = { if (!busy) openLauncher.launch(arrayOf("*/*")) },
+                onClick = if (busy) null else { { openLauncher.launch(arrayOf("*/*")) } },
             )
         }
         note?.let {
@@ -405,6 +419,24 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
 }
 
 private enum class ExportStage { IDLE, ACK, RECOVERY, PASS }
+
+/**
+ * Runs a restore that must finish once it has started (TASK-190). [teardown]
+ * takes the node down, so a screen scope cancelled mid-way (Back, leaving the
+ * screen) must not strand it: the sequence runs non-cancellable and [finish]
+ * always brings the node back. If the scope is cancelled before the job
+ * starts, none of it runs.
+ */
+internal fun CoroutineScope.launchRestore(
+    teardown: () -> Unit,
+    apply: suspend () -> Boolean,
+    finish: (Boolean) -> Unit,
+): Job = launch {
+    withContext(NonCancellable) {
+        teardown()
+        finish(apply())
+    }
+}
 
 /** SAVE = SAF CreateDocument (на диск); SHARE = FileProvider + ACTION_SEND. */
 private enum class ExportMode { SAVE, SHARE }
