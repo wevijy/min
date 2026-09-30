@@ -9,12 +9,13 @@
 //! would otherwise surface twice. The UNIQUE is the second layer, for a
 //! restart.
 //!
-//! An entry is a keyed digest of `(group_id, sender, msg_ts_ms, body)` under
-//! a key drawn per process, so the set names no plaintext.
+//! An entry is a keyed digest of `(group_id, sender_key, msg_ts_ms, body)`
+//! under a key drawn per process, so the set names no plaintext. The sender is
+//! named by its signature key, not by the author dest shown: that dest can be
+//! the carrier's, and two copies of one message can come by two carriers.
 
 use std::collections::{HashSet, VecDeque};
 
-use min_identity::ADDRESS_LEN;
 use zeroize::Zeroizing;
 
 use crate::group_app::GROUP_CATCHUP_MAX_AGE_MS;
@@ -73,12 +74,12 @@ impl GroupDedup {
     pub fn sight(
         &mut self,
         group_id: &[u8],
-        sender: [u8; ADDRESS_LEN],
+        sender_key: &[u8],
         msg_ts_ms: i64,
         body: &[u8],
         now_ms: i64,
     ) -> Sighting {
-        let entry = self.entry(group_id, sender, msg_ts_ms, body);
+        let entry = self.entry(group_id, sender_key, msg_ts_ms, body);
         if self.seen.contains(&entry) {
             return Sighting::Repeat;
         }
@@ -95,18 +96,14 @@ impl GroupDedup {
         Sighting::New { evicted_young }
     }
 
-    fn entry(
-        &self,
-        group_id: &[u8],
-        sender: [u8; ADDRESS_LEN],
-        msg_ts_ms: i64,
-        body: &[u8],
-    ) -> Entry {
-        // Length-prefixed group_id: the fields cannot slide into each other.
-        let mut data = Vec::with_capacity(4 + group_id.len() + ADDRESS_LEN + 8 + body.len());
+    fn entry(&self, group_id: &[u8], sender_key: &[u8], msg_ts_ms: i64, body: &[u8]) -> Entry {
+        // Length-prefixed group_id and sender_key: the fields cannot slide
+        // into each other.
+        let mut data = Vec::with_capacity(8 + group_id.len() + sender_key.len() + 8 + body.len());
         data.extend_from_slice(&(group_id.len() as u32).to_be_bytes());
         data.extend_from_slice(group_id);
-        data.extend_from_slice(&sender);
+        data.extend_from_slice(&(sender_key.len() as u32).to_be_bytes());
+        data.extend_from_slice(sender_key);
         data.extend_from_slice(&msg_ts_ms.to_be_bytes());
         data.extend_from_slice(body);
         let digest = min_crypto::at_rest::keyed_digest(&self.key, DEDUP_MEM_INFO, &data);
@@ -121,7 +118,7 @@ mod tests {
     use super::*;
 
     const G: &[u8] = &[0xE1; 32];
-    const A: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
+    const A: &[u8] = &[0xA1; 32];
     const HOUR_MS: i64 = 60 * 60 * 1000;
 
     #[test]
@@ -134,12 +131,10 @@ mod tests {
         assert_eq!(dedup.sight(G, A, 5, b"hi", 1), Sighting::Repeat);
         assert_eq!(dedup.sight(G, A, 5, b"hi!", 1), new, "body");
         assert_eq!(dedup.sight(G, A, 6, b"hi", 1), new, "stamp");
-        assert_eq!(
-            dedup.sight(G, [0xB0; ADDRESS_LEN], 5, b"hi", 1),
-            new,
-            "sender"
-        );
+        assert_eq!(dedup.sight(G, &[0xB0; 32], 5, b"hi", 1), new, "sender");
         assert_eq!(dedup.sight(&[0xE2; 32], A, 5, b"hi", 1), new, "group");
+        // One byte moved from the key into the group id.
+        assert_eq!(dedup.sight(&[0xE1; 33], &[0xA1; 31], 5, b"hi", 1), new);
     }
 
     #[test]

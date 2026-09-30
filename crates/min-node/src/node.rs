@@ -1470,7 +1470,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                             // TASK-208: the author is the MLS sender, not the carrier.
                             let author =
                                 group_registry.author_of(&out.group_id, &sender_cred, carrier);
-                            senders.push(sender_cred);
+                            senders.push(sender_cred.clone());
                             let Some(author) = author else {
                                 warn_unattributed(&out.group_id, carrier);
                                 continue;
@@ -1488,6 +1488,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                                 tx,
                                 &out.group_id,
                                 author,
+                                &sender_cred,
                                 msg_ts_ms,
                                 body.to_vec(),
                                 clock.unix_ms_i64(),
@@ -1993,6 +1994,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     tx,
                     &app.group_id,
                     author,
+                    &sender_cred,
                     msg_ts_ms,
                     body.to_vec(),
                     clock.unix_ms_i64(),
@@ -2092,6 +2094,9 @@ fn warn_unattributed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
 /// or already a row from before a restart — gets neither a row nor an
 /// event. A locked store refuses the row and the event still goes; the
 /// in-memory set is then the only dedup. Returns whether it was delivered.
+///
+/// A repeat is keyed by `sender_key` (the MLS credential), not by `author`:
+/// `author` can name the carrier, and two copies can come by two.
 #[allow(clippy::too_many_arguments)]
 fn deliver_group_message(
     group_registry: &mut crate::group_session::GroupRegistry,
@@ -2099,12 +2104,13 @@ fn deliver_group_message(
     tx: &Option<EventSink>,
     group_id: &[u8],
     author: [u8; ADDRESS_LEN],
+    sender_key: &[u8],
     msg_ts_ms: i64,
     body: Vec<u8>,
     now_ms: i64,
 ) -> bool {
     use crate::group_dedup::Sighting;
-    match group_registry.sight_message(group_id, author, msg_ts_ms, &body, now_ms) {
+    match group_registry.sight_message(group_id, sender_key, msg_ts_ms, &body, now_ms) {
         Sighting::Repeat => return false,
         Sighting::New { evicted_young } => {
             if evicted_young {
@@ -2115,7 +2121,9 @@ fn deliver_group_message(
         }
     }
     let recv_ts_ms = group_recv_ts_ms(msg_ts_ms, now_ms);
-    match store.group_inbox_insert(group_id, author, false, &body, msg_ts_ms, recv_ts_ms) {
+    match store.group_inbox_insert(
+        group_id, author, sender_key, false, &body, msg_ts_ms, recv_ts_ms,
+    ) {
         Ok(Some(_)) => {}
         Ok(None) => return false,
         Err(e) => {

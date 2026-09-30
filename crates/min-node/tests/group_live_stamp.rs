@@ -153,10 +153,47 @@ impl Scene {
             .expect("fits the cap")
     }
 
+    /// Alice adds Carol, an ordinary member Bob has no dest for (only the
+    /// owner and role holders are bound at join). Returns Carol, her
+    /// registry at the new epoch, and Alice's Commit addressed to Bob.
+    fn add_carol(&mut self) -> (PrivateIdentity, GroupRegistry, Vec<u8>) {
+        let carol = PrivateIdentity::generate();
+        let carol_dest = lxmf_dest(&carol.public());
+        let alice_dest = lxmf_dest(&self.alice.public());
+        let mut carol_reg = GroupRegistry::new();
+        let mut carol_store = min_store::Store::open_in_memory().unwrap();
+        self.alice_reg
+            .register_pending_invite(&self.alice, &self.gid, carol_dest, 2_000)
+            .expect("register_pending");
+        let kp = carol_reg
+            .handle_kp_request(&carol, alice_dest, 1_000)
+            .expect("kp_req");
+        let out = self
+            .alice_reg
+            .handle_kp_response(carol_dest, &kp, &mut self.alice_store)
+            .expect("kp_resp")
+            .expect("Some");
+        carol_reg
+            .handle_welcome(&carol, &out.welcome_bytes, None, &mut carol_store)
+            .expect("carol joins");
+        let commit = min_lxmf::build_mls_commit(
+            &self.alice,
+            self.bob_dest(),
+            ENVELOPE_TS,
+            &out.commit_bytes,
+        )
+        .expect("fits the cap");
+        (carol, carol_reg, commit)
+    }
+
     async fn feed(&mut self, wire: Vec<u8>) {
         let parsed = min_lxmf::parse(&wire).expect("parse");
         min_lxmf::verify(&parsed, &self.alice.public(), &wire).expect("verify");
         let outcome = LxmfOutcome::from_parsed(parsed, true);
+        self.feed_outcome(outcome).await;
+    }
+
+    async fn feed_outcome(&mut self, outcome: LxmfOutcome) {
         let handled = handle_incoming_group_meta(
             min_node::Clock::virtual_paused(WALL_EPOCH_MS),
             &self.sink,
@@ -319,6 +356,7 @@ async fn a_row_from_before_a_restart_stops_the_copy() {
         .group_inbox_insert(
             &gid,
             alice_dest,
+            &s.alice.public().sign_pub_bytes(),
             false,
             b"before",
             NOW_MS - 7_000,
@@ -343,4 +381,48 @@ async fn on_a_locked_store_a_repeat_is_delivered_once() {
     s.feed(first).await;
     s.feed(again).await;
     assert_eq!(s.received(), vec![b"locked".to_vec()]);
+}
+
+/// §5 step 4: the dedup key is the sender's key, not the author dest.
+/// Carol's credential is unknown to Bob's map, so `author_of` names each
+/// copy's carrier: her resend carried by Carol herself and by Dave, whom
+/// Bob does not know either, get two authors. They are one message.
+#[tokio::test(start_paused = true)]
+async fn copies_from_two_carriers_are_one_message() {
+    let mut s = scene();
+    feed_two_carriers(&mut s, false).await;
+    assert_eq!(s.received(), vec![b"carried".to_vec()]);
+    assert_eq!(s.history(), vec![(NOW_MS - 5_000, b"carried".to_vec())]);
+}
+
+/// The same on a locked store, where the process's set is the only layer.
+#[tokio::test(start_paused = true)]
+async fn on_a_locked_store_copies_from_two_carriers_are_one_message() {
+    let mut s = scene();
+    feed_two_carriers(&mut s, true).await;
+    assert_eq!(s.received(), vec![b"carried".to_vec()]);
+}
+
+/// Carol joins, then her one message comes twice, carried by Carol and by
+/// Dave; `lock` locks Bob's store before the copies.
+async fn feed_two_carriers(s: &mut Scene, lock: bool) {
+    let (carol, mut carol_reg, commit) = s.add_carol();
+    s.feed(commit).await;
+    let carol_dest = lxmf_dest(&carol.public());
+    let dave_dest = lxmf_dest(&PrivateIdentity::generate().public());
+    let gid = s.gid.clone();
+    if lock {
+        s.bob_store.lock();
+    }
+    for carrier in [carol_dest, dave_dest] {
+        let ct = carol_reg
+            .session_mut(&gid)
+            .unwrap()
+            .encrypt(&frame_live(NOW_MS - 5_000, b"carried"))
+            .expect("encrypt");
+        let wire = min_lxmf::build_mls_app_msg(&carol, s.bob_dest(), ENVELOPE_TS, &gid, &ct);
+        let mut outcome = LxmfOutcome::from_parsed(min_lxmf::parse(&wire).unwrap(), true);
+        outcome.source_hash = carrier;
+        s.feed_outcome(outcome).await;
+    }
 }

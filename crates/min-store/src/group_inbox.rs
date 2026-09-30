@@ -64,13 +64,17 @@ impl Store {
     /// successful encrypt/transmit); `false` ⇒ incoming (caller — handler,
     /// который эмитит `NodeEvent::GroupMessageReceived`).
     ///
-    /// `msg_ts_ms` is the sender's stamp, `ts_ms` the row's time. A message
-    /// already stored — same group, sender, stamp and body — is not stored
-    /// again: `Ok(None)`, and the caller emits no event for it (TASK-170 §5).
+    /// `msg_ts_ms` is the sender's stamp, `ts_ms` the row's time. `sender` is
+    /// the author dest shown; `sender_key` the sender's MLS credential, the
+    /// same in every copy whoever carried it. A message already stored —
+    /// same group, sender key, stamp and body — is not stored again:
+    /// `Ok(None)`, and the caller emits no event for it (TASK-170 §5).
+    #[allow(clippy::too_many_arguments)]
     pub fn group_inbox_insert(
         &self,
         group_id: &[u8],
         sender: [u8; ADDRESS_LEN],
+        sender_key: &[u8],
         mine: bool,
         plaintext: &[u8],
         msg_ts_ms: i64,
@@ -83,11 +87,12 @@ impl Store {
         let mac = body_mac(self.dek.as_deref(), plaintext);
         let inserted = self.conn.execute(
             "INSERT OR IGNORE INTO group_inbox \
-             (group_id, sender, mine, plaintext, ts_ms, msg_ts_ms, body_mac) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (group_id, sender, sender_key, mine, plaintext, ts_ms, msg_ts_ms, body_mac) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 group_id,
                 &sender[..],
+                sender_key,
                 mine as i64,
                 sealed,
                 ts_ms,
@@ -304,10 +309,26 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let gid = vec![0xAB; 32];
         store
-            .group_inbox_insert(&gid, [1u8; ADDRESS_LEN], false, b"hello", 1_000, 1_000)
+            .group_inbox_insert(
+                &gid,
+                [1u8; ADDRESS_LEN],
+                &[1u8; ADDRESS_LEN],
+                false,
+                b"hello",
+                1_000,
+                1_000,
+            )
             .unwrap();
         store
-            .group_inbox_insert(&gid, [2u8; ADDRESS_LEN], true, b"hi back", 2_000, 2_000)
+            .group_inbox_insert(
+                &gid,
+                [2u8; ADDRESS_LEN],
+                &[2u8; ADDRESS_LEN],
+                true,
+                b"hi back",
+                2_000,
+                2_000,
+            )
             .unwrap();
         let items = store.group_history(&gid, 100).unwrap();
         assert_eq!(items.len(), 2);
@@ -325,10 +346,26 @@ mod tests {
         let g1 = vec![1u8; 32];
         let g2 = vec![2u8; 32];
         store
-            .group_inbox_insert(&g1, [9u8; ADDRESS_LEN], false, b"in-g1", 1, 1)
+            .group_inbox_insert(
+                &g1,
+                [9u8; ADDRESS_LEN],
+                &[9u8; ADDRESS_LEN],
+                false,
+                b"in-g1",
+                1,
+                1,
+            )
             .unwrap();
         store
-            .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, b"in-g2", 1, 1)
+            .group_inbox_insert(
+                &g2,
+                [9u8; ADDRESS_LEN],
+                &[9u8; ADDRESS_LEN],
+                false,
+                b"in-g2",
+                1,
+                1,
+            )
             .unwrap();
         let h1 = store.group_history(&g1, 100).unwrap();
         let h2 = store.group_history(&g2, 100).unwrap();
@@ -354,12 +391,28 @@ mod tests {
         let g2 = vec![2u8; 32];
         for (text, ts) in [(&b"b"[..], 100), (b"d", 200)] {
             store
-                .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, text, ts, ts)
+                .group_inbox_insert(
+                    &g2,
+                    [9u8; ADDRESS_LEN],
+                    &[9u8; ADDRESS_LEN],
+                    false,
+                    text,
+                    ts,
+                    ts,
+                )
                 .unwrap();
         }
         for ts in 1_000..1_005 {
             store
-                .group_inbox_insert(&g1, [8u8; ADDRESS_LEN], false, b"flood", ts, ts)
+                .group_inbox_insert(
+                    &g1,
+                    [8u8; ADDRESS_LEN],
+                    &[8u8; ADDRESS_LEN],
+                    false,
+                    b"flood",
+                    ts,
+                    ts,
+                )
                 .unwrap();
         }
         assert_eq!(store.group_inbox_gc(2).unwrap(), 3, "g1 loses its 3 oldest");
@@ -409,6 +462,7 @@ mod tests {
             .group_inbox_insert(
                 &g1,
                 [9u8; ADDRESS_LEN],
+                &[9u8; ADDRESS_LEN],
                 true,
                 "уже ушло".as_bytes(),
                 100,
@@ -419,6 +473,7 @@ mod tests {
             .group_inbox_insert(
                 &g1,
                 [8u8; ADDRESS_LEN],
+                &[8u8; ADDRESS_LEN],
                 false,
                 "пришло".as_bytes(),
                 200,
@@ -465,6 +520,7 @@ mod tests {
                 .group_inbox_insert(
                     &gid,
                     [3u8; ADDRESS_LEN],
+                    &[3u8; ADDRESS_LEN],
                     false,
                     format!("msg{i}").as_bytes(),
                     i,
@@ -510,11 +566,11 @@ mod tests {
     fn a_repeat_of_a_message_is_not_stored_again() {
         let store = Store::open_in_memory().unwrap();
         let first = store
-            .group_inbox_insert(&G, ALICE, false, b"hi", 5_000, 5_000)
+            .group_inbox_insert(&G, ALICE, &ALICE, false, b"hi", 5_000, 5_000)
             .unwrap();
         assert!(first.is_some());
         let repeat = store
-            .group_inbox_insert(&G, ALICE, false, b"hi", 5_000, 4_000)
+            .group_inbox_insert(&G, ALICE, &ALICE, false, b"hi", 5_000, 4_000)
             .unwrap();
         assert_eq!(repeat, None, "the row time is not part of the message");
         assert_eq!(rows(&store), 1);
@@ -525,7 +581,7 @@ mod tests {
             ([0xB0; ADDRESS_LEN], b"hi", 5_000),
         ] {
             let other = store
-                .group_inbox_insert(&G, sender, false, body, stamp, stamp)
+                .group_inbox_insert(&G, sender, &sender, false, body, stamp, stamp)
                 .unwrap();
             assert!(
                 other.is_some(),
@@ -533,6 +589,24 @@ mod tests {
             );
         }
         assert_eq!(rows(&store), 4);
+    }
+
+    /// §5 step 4: the key names the sender, not the author dest shown. Two
+    /// copies whose authors differ (each named after its carrier) are one
+    /// message.
+    #[test]
+    fn copies_under_two_author_dests_are_one_message() {
+        let store = Store::open_in_memory().unwrap();
+        let key = [0x5C; 32];
+        let first = store
+            .group_inbox_insert(&G, ALICE, &key, false, b"hi", 5_000, 5_000)
+            .unwrap();
+        assert!(first.is_some());
+        let other_carrier = store
+            .group_inbox_insert(&G, [0xB0; ADDRESS_LEN], &key, false, b"hi", 5_000, 5_000)
+            .unwrap();
+        assert_eq!(other_carrier, None);
+        assert_eq!(rows(&store), 1);
     }
 
     /// The mac is keyed by the DEK: not the plain hash of the body, and not
@@ -543,11 +617,11 @@ mod tests {
         let store_a = Store::open(&path_a, Some([0x11; 32])).unwrap();
         let store_b = Store::open(&path_b, Some([0x22; 32])).unwrap();
         let id_a = store_a
-            .group_inbox_insert(&G, ALICE, false, b"guess me", 1, 1)
+            .group_inbox_insert(&G, ALICE, &ALICE, false, b"guess me", 1, 1)
             .unwrap()
             .unwrap();
         let id_b = store_b
-            .group_inbox_insert(&G, ALICE, false, b"guess me", 1, 1)
+            .group_inbox_insert(&G, ALICE, &ALICE, false, b"guess me", 1, 1)
             .unwrap()
             .unwrap();
         let (mac_a, mac_b) = (raw_mac(&store_a, id_a), raw_mac(&store_b, id_b));
@@ -568,14 +642,14 @@ mod tests {
         {
             let store = Store::open(&path, None).unwrap();
             store
-                .group_inbox_insert(&G, ALICE, false, b"early", 7, 7)
+                .group_inbox_insert(&G, ALICE, &ALICE, false, b"early", 7, 7)
                 .unwrap()
                 .unwrap();
         }
         {
             let store = Store::open(&path, Some([0x33; 32])).unwrap();
             let repeat = store
-                .group_inbox_insert(&G, ALICE, false, b"early", 7, 7)
+                .group_inbox_insert(&G, ALICE, &ALICE, false, b"early", 7, 7)
                 .unwrap();
             assert_eq!(repeat, None);
             assert_eq!(rows(&store), 1);
@@ -591,7 +665,7 @@ mod tests {
         let mut store = Store::open(&path, Some([0x44; 32])).unwrap();
         store.lock();
         assert!(matches!(
-            store.group_inbox_insert(&G, ALICE, false, b"x", 1, 1),
+            store.group_inbox_insert(&G, ALICE, &ALICE, false, b"x", 1, 1),
             Err(crate::StoreError::Locked)
         ));
         drop(store);

@@ -6138,6 +6138,7 @@ mod group_dedup_eviction_tests {
                 &sink,
                 &[0xE1; 32],
                 author,
+                &author,
                 7,
                 body.to_vec(),
                 1_000,

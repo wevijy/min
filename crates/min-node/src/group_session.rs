@@ -2711,12 +2711,13 @@ impl GroupRegistry {
     pub fn sight_message(
         &mut self,
         group_id: &[u8],
-        sender: [u8; ADDRESS_LEN],
+        sender_key: &[u8],
         msg_ts_ms: i64,
         body: &[u8],
         now_ms: i64,
     ) -> crate::group_dedup::Sighting {
-        self.dedup.sight(group_id, sender, msg_ts_ms, body, now_ms)
+        self.dedup
+            .sight(group_id, sender_key, msg_ts_ms, body, now_ms)
     }
 
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: принять один фрагмент

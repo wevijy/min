@@ -2054,6 +2054,7 @@ pub(super) async fn handle_command<T: Transport>(
                 if let Err(e) = state.store.group_inbox_insert(
                     &group_id,
                     my_lxmf_dest_hash(me),
+                    &me.public().sign_pub_bytes(),
                     true,
                     &plaintext,
                     msg_ts_ms,
