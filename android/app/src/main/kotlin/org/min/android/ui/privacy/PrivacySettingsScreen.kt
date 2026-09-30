@@ -73,7 +73,8 @@ fun PrivacySettingsScreen(
                 .background(MaterialTheme.colorScheme.surface),
         ) {
             NavRow(MinIcons.Lock, MaterialTheme.colorScheme.primary, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
-            NavRow(MinIcons.Shield, MaterialTheme.colorScheme.error, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
+            // TASK-190: error red only for failures; the prototype gives this row the muted tone.
+            NavRow(MinIcons.Shield, MaterialTheme.minColors.text2, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
             ToggleRow(
                 MinIcons.Shield,
                 MaterialTheme.minColors.accent,
@@ -149,7 +150,7 @@ fun PrivacySettingsScreen(
             }
             ToggleRow(
                 MinIcons.Bookmark,
-                MaterialTheme.colorScheme.error,
+                MaterialTheme.minColors.accent,
                 R.string.s_ask_nofwd,
                 R.string.s_ask_nofwd_sub,
                 askNoFwd,

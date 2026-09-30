@@ -264,7 +264,8 @@ fun LockGateScreen(
         TextButton(onClick = { showForgot = true }) {
             Text(
                 stringResource(R.string.applock_forgot),
-                color = MaterialTheme.colorScheme.error,
+                // TASK-190: a way out, not a failure; error red is kept for wrong PINs.
+                color = MaterialTheme.minColors.text2,
             )
         }
     }
