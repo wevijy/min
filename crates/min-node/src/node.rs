@@ -1480,28 +1480,20 @@ async fn dispatch_group_meta_fields<T: Transport>(
                                 warn_unframed(&out.group_id, carrier);
                                 continue;
                             };
-                            let plaintext = body.to_vec();
                             // TASK-170 §5: a redelivered message keeps its
                             // sender's stamp, not the moment of the flush.
-                            if let Err(e) = store.group_inbox_insert(
+                            if deliver_group_message(
+                                group_registry,
+                                store,
+                                tx,
                                 &out.group_id,
                                 author,
-                                false,
-                                &plaintext,
-                                group_recv_ts_ms(msg_ts_ms, clock.unix_ms_i64()),
+                                msg_ts_ms,
+                                body.to_vec(),
+                                clock.unix_ms_i64(),
                             ) {
-                                tracing::warn!(error = %e,
-                                    "F5 group_inbox_insert (redeliver) failed");
+                                redelivered += 1;
                             }
-                            emit(
-                                tx,
-                                NodeEvent::GroupMessageReceived {
-                                    group_id: out.group_id.clone(),
-                                    sender: author,
-                                    plaintext,
-                                },
-                            );
-                            redelivered += 1;
                         }
                         tracing::debug!(
                             group = %hex::encode(&out.group_id),
@@ -1993,27 +1985,23 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     warn_unframed(&app.group_id, lxmf.source_hash);
                     return true;
                 };
-                let plaintext = body.to_vec();
                 // F5-group-history-ffi: persist incoming до emit; TASK-170 §5:
                 // the row's time is the sender's stamp.
-                let recv_ts_ms = group_recv_ts_ms(msg_ts_ms, clock.unix_ms_i64());
-                if let Err(e) =
-                    store.group_inbox_insert(&app.group_id, author, false, &plaintext, recv_ts_ms)
-                {
-                    tracing::warn!(error = %e, "F5 group_inbox_insert (incoming) failed");
-                }
-                emit(
+                let delivered = deliver_group_message(
+                    group_registry,
+                    store,
                     tx,
-                    NodeEvent::GroupMessageReceived {
-                        group_id: app.group_id.clone(),
-                        sender: author,
-                        plaintext,
-                    },
+                    &app.group_id,
+                    author,
+                    msg_ts_ms,
+                    body.to_vec(),
+                    clock.unix_ms_i64(),
                 );
                 tracing::debug!(
                     source = %hex::encode(lxmf.source_hash),
                     group = %hex::encode(&app.group_id),
-                    "GROUP-FS F5: app_msg decrypted + event emitted",
+                    delivered,
+                    "GROUP-FS F5: app_msg decrypted",
                 );
             }
             Err(e) => {
@@ -2099,6 +2087,52 @@ fn warn_unattributed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
 
 /// TASK-170 §5, hard cutover (§8): a group plaintext without the live frame
 /// (`group_app`) is not read.
+/// TASK-170 §5, step 5: the one delivery of a group message, on every path
+/// that emits `GroupMessageReceived`. A repeat — remembered by this process,
+/// or already a row from before a restart — gets neither a row nor an
+/// event. A locked store refuses the row and the event still goes; the
+/// in-memory set is then the only dedup. Returns whether it was delivered.
+#[allow(clippy::too_many_arguments)]
+fn deliver_group_message(
+    group_registry: &mut crate::group_session::GroupRegistry,
+    store: &min_store::Store,
+    tx: &Option<EventSink>,
+    group_id: &[u8],
+    author: [u8; ADDRESS_LEN],
+    msg_ts_ms: i64,
+    body: Vec<u8>,
+    now_ms: i64,
+) -> bool {
+    use crate::group_dedup::Sighting;
+    match group_registry.sight_message(group_id, author, msg_ts_ms, &body, now_ms) {
+        Sighting::Repeat => return false,
+        Sighting::New { evicted_young } => {
+            if evicted_young {
+                if let Some(sink) = tx.as_ref() {
+                    sink.note_group_dedup_mem_evicted_young();
+                }
+            }
+        }
+    }
+    let recv_ts_ms = group_recv_ts_ms(msg_ts_ms, now_ms);
+    match store.group_inbox_insert(group_id, author, false, &body, msg_ts_ms, recv_ts_ms) {
+        Ok(Some(_)) => {}
+        Ok(None) => return false,
+        Err(e) => {
+            warn!(error = %e, "F5 group_inbox_insert (incoming) failed; the event still goes")
+        }
+    }
+    emit(
+        tx,
+        NodeEvent::GroupMessageReceived {
+            group_id: group_id.to_vec(),
+            sender: author,
+            plaintext: body,
+        },
+    );
+    true
+}
+
 fn warn_unframed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
     warn!(
         group = %hex::encode(group_id),

@@ -202,7 +202,7 @@ pub struct Store {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 40;
+pub const LATEST_SCHEMA_VERSION: i64 = 41;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -452,6 +452,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (38, include_str!("migrations/0038_roster_channels_drop.sql")),
     (39, include_str!("migrations/0039_at_rest_v2_reseal.sql")),
     (40, include_str!("migrations/0040_pq_bundle_cache.sql")),
+    (41, include_str!("migrations/0041_group_inbox_dedup.sql")),
 ];
 
 /// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым
@@ -537,6 +538,7 @@ impl Store {
         if store.dek.is_some() {
             store.reseal_v1_cells()?;
             store.reseal_plain_text_cols()?;
+            store.reseal_group_inbox_plain()?;
         }
         Ok(store)
     }

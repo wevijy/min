@@ -2,7 +2,8 @@
 //! TASK-170 §5 on the receive path: a live group message carries
 //! `GROUP_APP_VER ‖ msg_ts_ms ‖ body` in its MLS plaintext, the history row
 //! takes its time from `msg_ts_ms` (not from the LXMF envelope, not from the
-//! moment of a flush), and every refused decrypt is counted by kind.
+//! moment of a flush), and every refused decrypt is counted by kind. A
+//! message is delivered once however many copies arrive (dedup).
 //!
 //! Bob's receive handler (`handle_incoming_group_meta`) is driven directly;
 //! Alice is a bare registry that encrypts and commits.
@@ -271,4 +272,75 @@ async fn an_unframed_plaintext_is_not_read() {
     s.feed(wire).await;
     assert!(s.received().is_empty());
     assert!(s.history().is_empty());
+}
+
+/// Two copies of one message (same sender, stamp and body; two MLS
+/// ciphertexts, as a resend makes): one event, one row.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_message_is_delivered_once() {
+    let mut s = scene();
+    let gid = s.gid.clone();
+    let first = s.live(&gid, NOW_MS - 5_000, b"once");
+    let again = s.live(&gid, NOW_MS - 5_000, b"once");
+    s.feed(first).await;
+    s.feed(again).await;
+    assert_eq!(s.received(), vec![b"once".to_vec()]);
+    assert_eq!(s.history(), vec![(NOW_MS - 5_000, b"once".to_vec())]);
+}
+
+/// A copy after the flush that delivered the first is a repeat too.
+#[tokio::test(start_paused = true)]
+async fn a_repeat_after_the_flush_is_not_delivered_again() {
+    let mut s = scene();
+    let gid = s.gid.clone();
+    let to_epoch_2 = s.add_member();
+    let buffered = s.live(&gid, NOW_MS - 9_000, b"epoch 2");
+    let again = s.live(&gid, NOW_MS - 9_000, b"epoch 2");
+    s.feed(buffered).await;
+    s.feed(to_epoch_2).await;
+    assert_eq!(
+        s.received(),
+        vec![b"epoch 2".to_vec()],
+        "the flush delivers"
+    );
+    s.feed(again).await;
+    assert!(s.received().is_empty(), "the copy does not");
+    assert_eq!(s.history(), vec![(NOW_MS - 9_000, b"epoch 2".to_vec())]);
+}
+
+/// After a restart the process remembers nothing; the row taken before it
+/// stops the copy.
+#[tokio::test(start_paused = true)]
+async fn a_row_from_before_a_restart_stops_the_copy() {
+    let mut s = scene();
+    let gid = s.gid.clone();
+    let alice_dest = lxmf_dest(&s.alice.public());
+    s.bob_store
+        .group_inbox_insert(
+            &gid,
+            alice_dest,
+            false,
+            b"before",
+            NOW_MS - 7_000,
+            NOW_MS - 7_000,
+        )
+        .unwrap()
+        .expect("a new row");
+    let wire = s.live(&gid, NOW_MS - 7_000, b"before");
+    s.feed(wire).await;
+    assert!(s.received().is_empty());
+    assert_eq!(s.history(), vec![(NOW_MS - 7_000, b"before".to_vec())]);
+}
+
+/// A locked store takes no row; the process still delivers once.
+#[tokio::test(start_paused = true)]
+async fn on_a_locked_store_a_repeat_is_delivered_once() {
+    let mut s = scene();
+    let gid = s.gid.clone();
+    let first = s.live(&gid, NOW_MS - 5_000, b"locked");
+    let again = s.live(&gid, NOW_MS - 5_000, b"locked");
+    s.bob_store.lock();
+    s.feed(first).await;
+    s.feed(again).await;
+    assert_eq!(s.received(), vec![b"locked".to_vec()]);
 }

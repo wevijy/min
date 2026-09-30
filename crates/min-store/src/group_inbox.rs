@@ -18,6 +18,15 @@ use rusqlite::params;
 
 use crate::{cells, Result, Store};
 
+/// HKDF info of the key `group_inbox.body_mac` is taken under.
+const GROUP_DEDUP_INFO: &[u8] = b"min-store-group-dedup-v1";
+
+/// `body_mac` of `plaintext`: keyed by the DEK, by zeros without one.
+fn body_mac(dek: Option<&[u8; 32]>, plaintext: &[u8]) -> [u8; 32] {
+    let key = dek.copied().unwrap_or([0; min_crypto::at_rest::DEK_LEN]);
+    min_crypto::at_rest::keyed_digest(&key, GROUP_DEDUP_INFO, plaintext)
+}
+
 /// Распарсенная строка `group_inbox` (с расшифрованным plaintext).
 #[derive(Debug, Clone)]
 pub struct GroupInboxEntry {
@@ -54,24 +63,78 @@ impl Store {
     /// `mine=true` ⇒ outgoing (caller — `SendGroupMessage`-handler после
     /// successful encrypt/transmit); `false` ⇒ incoming (caller — handler,
     /// который эмитит `NodeEvent::GroupMessageReceived`).
+    ///
+    /// `msg_ts_ms` is the sender's stamp, `ts_ms` the row's time. A message
+    /// already stored — same group, sender, stamp and body — is not stored
+    /// again: `Ok(None)`, and the caller emits no event for it (TASK-170 §5).
     pub fn group_inbox_insert(
         &self,
         group_id: &[u8],
         sender: [u8; ADDRESS_LEN],
         mine: bool,
         plaintext: &[u8],
+        msg_ts_ms: i64,
         ts_ms: i64,
-    ) -> Result<i64> {
+    ) -> Result<Option<i64>> {
         // SEC-1 Tier-2: plaintext sealed под device-DEK (mirror inbox.content).
         // SEC-9: locked-Store ⇒ Err(Locked) (caller warn+drop, эпохой ниже
         // mls-state есть persistence-замок).
         let sealed = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, plaintext)?;
-        self.conn.execute(
-            "INSERT INTO group_inbox (group_id, sender, mine, plaintext, ts_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![group_id, &sender[..], mine as i64, sealed, ts_ms],
+        let mac = body_mac(self.dek.as_deref(), plaintext);
+        let inserted = self.conn.execute(
+            "INSERT OR IGNORE INTO group_inbox \
+             (group_id, sender, mine, plaintext, ts_ms, msg_ts_ms, body_mac) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                group_id,
+                &sender[..],
+                mine as i64,
+                sealed,
+                ts_ms,
+                msg_ts_ms,
+                &mac[..]
+            ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        Ok((inserted > 0).then(|| self.conn.last_insert_rowid()))
+    }
+
+    /// Seal the rows written without a DEK and take their `body_mac` again
+    /// under it: a mac under the zero key would not match a repeat of the
+    /// message taken under the DEK. Runs on each keyed open; reads only a
+    /// prefix of each body to find them, and writes nothing when none is left.
+    pub(crate) fn reseal_group_inbox_plain(&self) -> Result<()> {
+        let plain_ids: Vec<i64> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, substr(CAST(plaintext AS BLOB), 1, 8) FROM group_inbox")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.into_iter()
+                .filter(|(_, prefix)| !min_crypto::at_rest::is_sealed(prefix))
+                .map(|(id, _)| id)
+                .collect()
+        };
+        for id in plain_ids {
+            let plaintext: Vec<u8> = self.conn.query_row(
+                "SELECT CAST(plaintext AS BLOB) FROM group_inbox WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?;
+            self.reseal_group_inbox_row(id, &plaintext)?;
+        }
+        Ok(())
+    }
+
+    /// Rewrite row `id` sealed under the DEK, with its `body_mac` under it.
+    fn reseal_group_inbox_row(&self, id: i64, plaintext: &[u8]) -> Result<()> {
+        let sealed = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, plaintext)?;
+        let mac = body_mac(self.dek.as_deref(), plaintext);
+        self.conn.execute(
+            "UPDATE group_inbox SET plaintext = ?1, body_mac = ?2 WHERE id = ?3",
+            params![sealed, &mac[..], id],
+        )?;
+        Ok(())
     }
 
     /// Per-group история по возрастанию `ts_ms` (как inbox для 1:1 — caller
@@ -141,11 +204,7 @@ impl Store {
             let (plaintext, was_legacy) =
                 self.open_col(cells::GROUP_INBOX_PLAINTEXT, &raw.plaintext)?;
             if was_legacy {
-                let sq = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, &plaintext)?;
-                self.conn.execute(
-                    "UPDATE group_inbox SET plaintext = ?1 WHERE id = ?2",
-                    params![sq, raw.id],
-                )?;
+                self.reseal_group_inbox_row(raw.id, &plaintext)?;
             }
             out.push(GroupInboxEntry {
                 id: raw.id,
@@ -245,10 +304,10 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let gid = vec![0xAB; 32];
         store
-            .group_inbox_insert(&gid, [1u8; ADDRESS_LEN], false, b"hello", 1_000)
+            .group_inbox_insert(&gid, [1u8; ADDRESS_LEN], false, b"hello", 1_000, 1_000)
             .unwrap();
         store
-            .group_inbox_insert(&gid, [2u8; ADDRESS_LEN], true, b"hi back", 2_000)
+            .group_inbox_insert(&gid, [2u8; ADDRESS_LEN], true, b"hi back", 2_000, 2_000)
             .unwrap();
         let items = store.group_history(&gid, 100).unwrap();
         assert_eq!(items.len(), 2);
@@ -266,10 +325,10 @@ mod tests {
         let g1 = vec![1u8; 32];
         let g2 = vec![2u8; 32];
         store
-            .group_inbox_insert(&g1, [9u8; ADDRESS_LEN], false, b"in-g1", 1)
+            .group_inbox_insert(&g1, [9u8; ADDRESS_LEN], false, b"in-g1", 1, 1)
             .unwrap();
         store
-            .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, b"in-g2", 1)
+            .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, b"in-g2", 1, 1)
             .unwrap();
         let h1 = store.group_history(&g1, 100).unwrap();
         let h2 = store.group_history(&g2, 100).unwrap();
@@ -295,12 +354,12 @@ mod tests {
         let g2 = vec![2u8; 32];
         for (text, ts) in [(&b"b"[..], 100), (b"d", 200)] {
             store
-                .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, text, ts)
+                .group_inbox_insert(&g2, [9u8; ADDRESS_LEN], false, text, ts, ts)
                 .unwrap();
         }
         for ts in 1_000..1_005 {
             store
-                .group_inbox_insert(&g1, [8u8; ADDRESS_LEN], false, b"flood", ts)
+                .group_inbox_insert(&g1, [8u8; ADDRESS_LEN], false, b"flood", ts, ts)
                 .unwrap();
         }
         assert_eq!(store.group_inbox_gc(2).unwrap(), 3, "g1 loses its 3 oldest");
@@ -347,10 +406,24 @@ mod tests {
         // Обычные строки (уже отправленная и принятая) в выборку попасть
         // не должны — иначе дренаж отправил бы их повторно.
         store
-            .group_inbox_insert(&g1, [9u8; ADDRESS_LEN], true, "уже ушло".as_bytes(), 100)
+            .group_inbox_insert(
+                &g1,
+                [9u8; ADDRESS_LEN],
+                true,
+                "уже ушло".as_bytes(),
+                100,
+                100,
+            )
             .unwrap();
         store
-            .group_inbox_insert(&g1, [8u8; ADDRESS_LEN], false, "пришло".as_bytes(), 200)
+            .group_inbox_insert(
+                &g1,
+                [8u8; ADDRESS_LEN],
+                false,
+                "пришло".as_bytes(),
+                200,
+                200,
+            )
             .unwrap();
         store
             .group_inbox_insert_pending(&g1, [7u8; ADDRESS_LEN], "ждёт-1".as_bytes(), 300, "sid-a")
@@ -395,6 +468,7 @@ mod tests {
                     false,
                     format!("msg{i}").as_bytes(),
                     i,
+                    i,
                 )
                 .unwrap();
         }
@@ -403,5 +477,124 @@ mod tests {
         assert_eq!(items[0].plaintext, b"msg0");
         assert_eq!(items[1].plaintext, b"msg1");
         assert_eq!(items[2].plaintext, b"msg2");
+    }
+
+    const G: [u8; 32] = [0xE1; 32];
+    const ALICE: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
+
+    fn rows(store: &Store) -> usize {
+        store.group_history(&G, 100).unwrap().len()
+    }
+
+    fn tmpdb() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "min-store-group-dedup-{}-{}.db",
+            std::process::id(),
+            rand::random::<u64>()
+        ))
+    }
+
+    fn raw_mac(store: &Store, id: i64) -> Vec<u8> {
+        store
+            .conn
+            .query_row(
+                "SELECT body_mac FROM group_inbox WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// TASK-170 §5: one row per message — group, sender, stamp and body.
+    #[test]
+    fn a_repeat_of_a_message_is_not_stored_again() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store
+            .group_inbox_insert(&G, ALICE, false, b"hi", 5_000, 5_000)
+            .unwrap();
+        assert!(first.is_some());
+        let repeat = store
+            .group_inbox_insert(&G, ALICE, false, b"hi", 5_000, 4_000)
+            .unwrap();
+        assert_eq!(repeat, None, "the row time is not part of the message");
+        assert_eq!(rows(&store), 1);
+
+        for (sender, body, stamp) in [
+            (ALICE, &b"hi!"[..], 5_000),
+            (ALICE, b"hi", 5_001),
+            ([0xB0; ADDRESS_LEN], b"hi", 5_000),
+        ] {
+            let other = store
+                .group_inbox_insert(&G, sender, false, body, stamp, stamp)
+                .unwrap();
+            assert!(
+                other.is_some(),
+                "another message: {sender:?} {body:?} {stamp}"
+            );
+        }
+        assert_eq!(rows(&store), 4);
+    }
+
+    /// The mac is keyed by the DEK: not the plain hash of the body, and not
+    /// the same under another DEK.
+    #[test]
+    fn the_body_mac_is_keyed_by_the_dek() {
+        let (path_a, path_b) = (tmpdb(), tmpdb());
+        let store_a = Store::open(&path_a, Some([0x11; 32])).unwrap();
+        let store_b = Store::open(&path_b, Some([0x22; 32])).unwrap();
+        let id_a = store_a
+            .group_inbox_insert(&G, ALICE, false, b"guess me", 1, 1)
+            .unwrap()
+            .unwrap();
+        let id_b = store_b
+            .group_inbox_insert(&G, ALICE, false, b"guess me", 1, 1)
+            .unwrap()
+            .unwrap();
+        let (mac_a, mac_b) = (raw_mac(&store_a, id_a), raw_mac(&store_b, id_b));
+        let plain: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(b"guess me").into();
+        assert_eq!(mac_a.len(), 32);
+        assert_ne!(mac_a, plain.to_vec());
+        assert_ne!(mac_a, mac_b);
+        drop((store_a, store_b));
+        let _ = std::fs::remove_file(&path_a);
+        let _ = std::fs::remove_file(&path_b);
+    }
+
+    /// A row written without a DEK carries a mac under the zero key; the
+    /// first keyed open takes it again, so a repeat is still recognised.
+    #[test]
+    fn a_row_written_before_the_dek_is_recognised_after_it() {
+        let path = tmpdb();
+        {
+            let store = Store::open(&path, None).unwrap();
+            store
+                .group_inbox_insert(&G, ALICE, false, b"early", 7, 7)
+                .unwrap()
+                .unwrap();
+        }
+        {
+            let store = Store::open(&path, Some([0x33; 32])).unwrap();
+            let repeat = store
+                .group_inbox_insert(&G, ALICE, false, b"early", 7, 7)
+                .unwrap();
+            assert_eq!(repeat, None);
+            assert_eq!(rows(&store), 1);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A locked store refuses the insert as before; the node's in-memory
+    /// filter is the only layer then.
+    #[test]
+    fn a_locked_store_refuses_the_insert() {
+        let path = tmpdb();
+        let mut store = Store::open(&path, Some([0x44; 32])).unwrap();
+        store.lock();
+        assert!(matches!(
+            store.group_inbox_insert(&G, ALICE, false, b"x", 1, 1),
+            Err(crate::StoreError::Locked)
+        ));
+        drop(store);
+        let _ = std::fs::remove_file(&path);
     }
 }

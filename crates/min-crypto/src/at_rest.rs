@@ -162,6 +162,20 @@ fn header_version(blob: &[u8]) -> Result<u8, AtRestError> {
     Ok(blob[MAGIC.len()])
 }
 
+/// HMAC-SHA256 of `data` under `HKDF(dek, info)`.
+///
+/// Names equal values to the holder of `dek` without confirming a guess
+/// about them to anyone who reads the file: a plain hash next to a sealed
+/// value would. `info` separates the uses of one DEK.
+pub fn keyed_digest(dek: &[u8; DEK_LEN], info: &[u8], data: &[u8]) -> [u8; 32] {
+    use hmac::{Hmac, KeyInit, Mac};
+    let key = hkdf_kdf::derive_array::<32>(dek, None, info);
+    // expect: HMAC takes a key of any length.
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key[..]).expect("HMAC key of any length");
+    mac.update(data);
+    mac.finalize().into_bytes().into()
+}
+
 /// Version 1 sealing, kept for tests that need a stored v1 blob.
 #[cfg(test)]
 pub(crate) fn seal_legacy_v1(plaintext: &[u8], dek: &[u8; DEK_LEN], domain: &[u8]) -> Vec<u8> {
@@ -188,6 +202,17 @@ mod tests {
     }
     fn dek_b() -> [u8; DEK_LEN] {
         [0x5A; DEK_LEN]
+    }
+
+    #[test]
+    fn a_keyed_digest_names_equal_data_under_one_key_and_info_only() {
+        let d = keyed_digest(&dek_a(), b"info-1", b"body");
+        assert_eq!(d, keyed_digest(&dek_a(), b"info-1", b"body"));
+        assert_ne!(d, keyed_digest(&dek_b(), b"info-1", b"body"), "other DEK");
+        assert_ne!(d, keyed_digest(&dek_a(), b"info-2", b"body"), "other info");
+        assert_ne!(d, keyed_digest(&dek_a(), b"info-1", b"bodY"), "other data");
+        let plain: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(b"body").into();
+        assert_ne!(d, plain, "not the plain hash");
     }
 
     #[test]

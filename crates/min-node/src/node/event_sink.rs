@@ -470,6 +470,14 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-170 §5: the dedup set pushed out an entry younger than
+    /// `GROUP_CATCHUP_MAX_AGE_MS`.
+    pub fn note_group_dedup_mem_evicted_young(&self) {
+        self.metrics
+            .group_dedup_mem_evicted_young
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// `QUEUE-3`: `count` сообщений вытеснено из быстрой очереди 1-1 на
     /// durable-путь.
     pub fn note_pending_secure_send_evicted(&self, count: usize) {

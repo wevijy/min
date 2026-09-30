@@ -27,6 +27,7 @@ pub mod clock;
 pub mod config;
 pub mod events;
 pub mod group_app;
+pub mod group_dedup;
 pub mod group_session;
 pub mod handlers;
 pub mod held_inbound;

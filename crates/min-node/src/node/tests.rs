@@ -6113,3 +6113,39 @@ fn a_group_message_from_the_future_is_stored_at_our_clock() {
         "a past timestamp is kept"
     );
 }
+
+/// TASK-170 §5: pushing out a young dedup entry is counted.
+mod group_dedup_eviction_tests {
+    use super::{deliver_group_message, EventSink};
+    use crate::group_session::GroupRegistry;
+    use crate::Metrics;
+    use min_identity::ADDRESS_LEN;
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    #[test]
+    fn a_young_entry_pushed_out_is_counted() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut reg = GroupRegistry::with_dedup_capacity(1);
+        let metrics = Arc::new(Metrics::default());
+        let (tx, _rx) = mpsc::channel(8);
+        let sink = Some(EventSink::test(tx).with_metrics(Arc::clone(&metrics)));
+        let author = [0xA1; ADDRESS_LEN];
+        let mut deliver = |body: &[u8]| {
+            deliver_group_message(
+                &mut reg,
+                &store,
+                &sink,
+                &[0xE1; 32],
+                author,
+                7,
+                body.to_vec(),
+                1_000,
+            )
+        };
+        assert!(deliver(b"one"));
+        assert_eq!(metrics.snapshot().group_dedup_mem_evicted_young, 0);
+        assert!(deliver(b"two"));
+        assert_eq!(metrics.snapshot().group_dedup_mem_evicted_young, 1);
+    }
+}

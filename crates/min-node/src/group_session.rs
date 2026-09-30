@@ -2492,6 +2492,8 @@ pub struct GroupRegistry {
     /// больше не сжигают друг друга (`F4-MULTI-GROUP-IDENTITY`,
     /// `WELCOME-IDENTITY-BURN`). Снимок в `group_prejoin` переживает рестарт.
     identity: Option<Identity>,
+    /// TASK-170 §5: group messages this process has delivered.
+    dedup: crate::group_dedup::GroupDedup,
     /// `group_id` (raw bytes из `Session::group_id_bytes()`) → entry.
     groups: HashMap<Vec<u8>, GroupEntry>,
     /// `source_hash` будущего члена → `(group_id, expires_at_ms)`. На
@@ -2677,6 +2679,7 @@ impl GroupRegistry {
     pub fn new() -> Self {
         Self {
             identity: None,
+            dedup: crate::group_dedup::GroupDedup::default(),
             groups: HashMap::new(),
             pending_invites: HashMap::new(),
             issued_keypackages: HashMap::new(),
@@ -2694,6 +2697,26 @@ impl GroupRegistry {
             invite_prompt_limits: InvitePromptLimits::default(),
             frag_bufs: HashMap::new(),
         }
+    }
+
+    /// A registry whose dedup set holds `cap` entries.
+    #[cfg(test)]
+    pub(crate) fn with_dedup_capacity(cap: usize) -> Self {
+        let mut reg = Self::new();
+        reg.dedup = crate::group_dedup::GroupDedup::with_capacity(cap);
+        reg
+    }
+
+    /// TASK-170 §5: remember a delivered group message, or name a repeat.
+    pub fn sight_message(
+        &mut self,
+        group_id: &[u8],
+        sender: [u8; ADDRESS_LEN],
+        msg_ts_ms: i64,
+        body: &[u8],
+        now_ms: i64,
+    ) -> crate::group_dedup::Sighting {
+        self.dedup.sight(group_id, sender, msg_ts_ms, body, now_ms)
     }
 
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: принять один фрагмент

@@ -14,6 +14,12 @@ pub const GROUP_APP_VER: u8 = 1;
 /// Bytes the frame adds in front of the body.
 pub const GROUP_APP_HEADER_LEN: usize = 1 + 8;
 
+/// Oldest stamp a copy of a group message may carry and still be taken
+/// (§5, step 2 of the catch-up receive): `NEEDS_BUNDLE_HARD_TTL` (24 h) +
+/// `PAIR_RESEND_HORIZON` (1 h) + `PAIR_CLOCK_SKEW` (24 h). No lawful copy
+/// lives longer at its sender, so the dedup set keeps an entry this long.
+pub const GROUP_CATCHUP_MAX_AGE_MS: i64 = 49 * 60 * 60 * 1000;
+
 /// Frame `body` stamped with `msg_ts_ms` for `Session::encrypt`.
 pub fn frame_live(msg_ts_ms: i64, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(GROUP_APP_HEADER_LEN + body.len());

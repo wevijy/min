@@ -2057,6 +2057,7 @@ pub(super) async fn handle_command<T: Transport>(
                     true,
                     &plaintext,
                     msg_ts_ms,
+                    msg_ts_ms,
                 ) {
                     tracing::warn!(error = %e, "F5 group_inbox_insert (outgoing) failed");
                 }
