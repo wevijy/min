@@ -20,6 +20,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
+import timber.log.Timber
 
 /**
  * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: global accept/decline prompt for
@@ -37,8 +38,39 @@ fun RosterInviteDialog(nodeVm: NodeViewModel) {
     val invite = ui.pendingRosterInvites.firstOrNull() ?: return
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
+    RosterInvitePrompt(
+        inviteKey = invite.rosterIdHex,
+        name = invite.name,
+        onAccept = accept@{
+            val identity = app.activeIdentity
+            if (identity.isNullOrBlank()) return@accept R.string.id_err_no_profile
+            nodeVm.rosterAccept(identity, invite.inviteBytes)
+            nodeVm.refreshRosters()
+            nodeVm.dismissRosterInvite(invite.rosterIdHex)
+            null
+        },
+        onDecline = { nodeVm.dismissRosterInvite(invite.rosterIdHex) },
+    )
+}
+
+/**
+ * The invite prompt itself. [onAccept] returns a string resource to show as
+ * the error, or null on success.
+ *
+ * TASK-190: while an accept runs both buttons are off, so a second tap
+ * cannot accept the same invite again; errors are string resources and the
+ * technical cause goes to the log.
+ */
+@Composable
+internal fun RosterInvitePrompt(
+    inviteKey: String,
+    name: String,
+    onAccept: suspend () -> Int?,
+    onDecline: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
-    var error by remember(invite.rosterIdHex) { mutableStateOf<String?>(null) }
+    var error by remember(inviteKey) { mutableStateOf<Int?>(null) }
+    var busy by remember(inviteKey) { mutableStateOf(false) }
 
     MinDialog(
         onDismissRequest = { },
@@ -47,24 +79,24 @@ fun RosterInviteDialog(nodeVm: NodeViewModel) {
         title = { Text(stringResource(R.string.rosters_invite_prompt_title)) },
         text = {
             Column {
-                Text(stringResource(R.string.rosters_invite_prompt_body, invite.name))
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Text(stringResource(R.string.rosters_invite_prompt_body, name))
+                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
-            DialogPrimaryButton(onClick = {
-                val identity = app.activeIdentity
-                if (identity.isNullOrBlank()) {
-                    error = "no active identity"
-                    return@DialogPrimaryButton
-                }
+            DialogPrimaryButton(enabled = !busy, onClick = {
+                // Set before the launch: two taps in one frame both see it.
+                if (busy) return@DialogPrimaryButton
+                busy = true
+                error = null
                 scope.launch {
                     try {
-                        nodeVm.rosterAccept(identity, invite.inviteBytes)
-                        nodeVm.refreshRosters()
-                        nodeVm.dismissRosterInvite(invite.rosterIdHex)
+                        error = onAccept()
                     } catch (t: Throwable) {
-                        error = t.message ?: "accept failed"
+                        Timber.w(t, "roster invite accept failed")
+                        error = R.string.rosters_err_accept
+                    } finally {
+                        busy = false
                     }
                 }
             }) {
@@ -72,7 +104,7 @@ fun RosterInviteDialog(nodeVm: NodeViewModel) {
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = { nodeVm.dismissRosterInvite(invite.rosterIdHex) }) {
+            DialogGhostButton(enabled = !busy, onClick = onDecline) {
                 Text(stringResource(R.string.rosters_invite_decline))
             }
         },

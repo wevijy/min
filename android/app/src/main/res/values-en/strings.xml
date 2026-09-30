@@ -460,6 +460,11 @@
     <string name="rosters_scan">Accept invite</string>
     <string name="rosters_scan_prompt">Point the camera at an invite QR</string>
     <string name="rosters_scan_invalid">Not a channel/group invite</string>
+    <string name="rosters_err_load">Couldn\'t load the list.</string>
+    <string name="rosters_err_accept">Couldn\'t accept the invitation. Try again.</string>
+    <string name="rosters_err_view_load">Couldn\'t load the channel.</string>
+    <string name="rosters_err_delete">Couldn\'t delete it.</string>
+    <string name="rosters_err_leave">Couldn\'t leave the channel.</string>
     <string name="rosters_members_title">Members</string>
     <string name="rosters_members_loading">Loading members…</string>
     <string name="rosters_members_empty">No members yet</string>

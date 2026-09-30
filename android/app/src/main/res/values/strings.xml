@@ -462,6 +462,11 @@
     <string name="rosters_scan">Принять приглашение</string>
     <string name="rosters_scan_prompt">Наведите камеру на QR приглашения</string>
     <string name="rosters_scan_invalid">Это не приглашение в канал/группу</string>
+    <string name="rosters_err_load">Не удалось загрузить список.</string>
+    <string name="rosters_err_accept">Не удалось принять приглашение. Попробуйте ещё раз.</string>
+    <string name="rosters_err_view_load">Не удалось загрузить канал.</string>
+    <string name="rosters_err_delete">Не удалось удалить.</string>
+    <string name="rosters_err_leave">Не удалось покинуть канал.</string>
     <string name="rosters_members_title">Участники</string>
     <string name="rosters_members_loading">Загрузка участников…</string>
     <string name="rosters_members_empty">Участников пока нет</string>

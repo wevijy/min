@@ -56,6 +56,7 @@ import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.FollowNewest
 import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.ErrorNote
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinDialog
@@ -63,6 +64,7 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
+import timber.log.Timber
 import uniffi.min_ffi.FfiRosterRole
 import uniffi.min_ffi.RosterMemberInfo
 
@@ -92,7 +94,8 @@ fun RosterViewScreen(
     // FFI готовым (`RosterInfo.ownerDestHashHex`) — Kotlin его не выводит,
     // см. [ownerWireTarget].
     var ownerDestHashHex by remember { mutableStateOf<String?>(null) }
-    var loadError by remember { mutableStateOf<String?>(null) }
+    // TASK-190: a string resource; the technical cause goes to the log.
+    var loadError by remember { mutableStateOf<Int?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
     var showInvite by remember { mutableStateOf(false) }
@@ -114,7 +117,8 @@ fun RosterViewScreen(
             myRole = row?.myRole
             ownerDestHashHex = row?.let { ownerWireTarget(it) }
         } catch (t: Throwable) {
-            loadError = t.message
+            Timber.w(t, "roster view: roster list load failed")
+            loadError = R.string.rosters_err_view_load
         }
         // UI-4 / R-S4: hydrate posts из БД (sender-verified C-S2 history).
         // Live ChannelPostReceived продолжит аппендиться поверх.
@@ -207,13 +211,9 @@ fun RosterViewScreen(
             },
         )
         Column(modifier = Modifier.weight(1f)) {
-            if (loadError != null) {
-                Text(
-                    text = loadError ?: "",
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(16.dp),
-                )
-            } else if (posts.isEmpty()) {
+            // TASK-190: the error sits above the posts instead of hiding them.
+            loadError?.let { ErrorNote(it, onDismiss = { loadError = null }) }
+            if (posts.isEmpty()) {
                 Text(
                     text = stringResource(R.string.rosters_posts_empty),
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
@@ -343,7 +343,8 @@ fun RosterViewScreen(
                             showDeleteConfirm = false
                             onBack()
                         } catch (t: Throwable) {
-                            loadError = t.message
+                            Timber.w(t, "roster delete failed")
+                            loadError = R.string.rosters_err_delete
                             showDeleteConfirm = false
                         }
                     }
@@ -377,7 +378,8 @@ fun RosterViewScreen(
                         nodeVm.rosterDelete(activeIdentity, rosterIdHex)
                         onBack()
                     } catch (t: Throwable) {
-                        loadError = t.message
+                        Timber.w(t, "roster leave failed")
+                        loadError = R.string.rosters_err_leave
                     }
                 }
             },

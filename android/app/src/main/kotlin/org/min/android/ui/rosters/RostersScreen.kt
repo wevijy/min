@@ -2,6 +2,7 @@
 package org.min.android.ui.rosters
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,11 +41,13 @@ import org.min.android.MinApp
 import org.min.android.PortraitCaptureActivity
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.ErrorNote
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import uniffi.min_ffi.FfiRosterPolicy
 import uniffi.min_ffi.FfiRosterRole
+import timber.log.Timber
 import uniffi.min_ffi.RosterInfo
 
 /**
@@ -73,7 +76,8 @@ fun RostersScreen(
     val state by nodeVm.state.collectAsState()
 
     var rosters by remember { mutableStateOf<List<RosterInfo>>(emptyList()) }
-    var loadError by remember { mutableStateOf<String?>(null) }
+    // TASK-190: a string resource; the technical cause goes to the log.
+    var loadError by remember { mutableStateOf<Int?>(null) }
 
     fun reload() {
         if (activeIdentity.isEmpty()) return
@@ -87,7 +91,8 @@ fun RostersScreen(
                 // только после следующего roster-membership event'а.
                 nodeVm.refreshRosters()
             } catch (t: Throwable) {
-                loadError = t.message ?: t::class.simpleName ?: "error"
+                Timber.w(t, "roster list load failed")
+                loadError = R.string.rosters_err_load
             }
         }
     }
@@ -95,12 +100,11 @@ fun RostersScreen(
     LaunchedEffect(activeIdentity, state.rostersChangedTick) { reload() }
 
     val scanPrompt = stringResource(R.string.rosters_scan_prompt)
-    val scanError = stringResource(R.string.rosters_scan_invalid)
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val scanned = result.contents ?: return@rememberLauncherForActivityResult
         val bytes = parseRosterUri(scanned)
         if (bytes == null) {
-            loadError = scanError
+            loadError = R.string.rosters_scan_invalid
             return@rememberLauncherForActivityResult
         }
         scope.launch {
@@ -108,7 +112,8 @@ fun RostersScreen(
                 nodeVm.rosterAccept(activeIdentity, bytes)
                 reload()
             } catch (t: Throwable) {
-                loadError = t.message ?: "accept failed"
+                Timber.w(t, "roster accept from QR failed")
+                loadError = R.string.rosters_err_accept
             }
         }
     }
@@ -149,28 +154,40 @@ fun RostersScreen(
             subtitle = stringResource(R.string.channels_find_hint),
             onClick = onOpenDiscovery,
         )
-        Box(modifier = Modifier.fillMaxSize()) {
-            when {
-                loadError != null -> {
-                    Text(
-                        text = loadError ?: "",
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-                rosters.isEmpty() -> {
-                    Text(
-                        text = stringResource(R.string.rosters_empty),
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-                else -> {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        items(rosters, key = { it.rosterIdHex }) { r ->
-                            RosterRow(r, onClick = { onOpenRoster(r.rosterIdHex, r.name) })
-                        }
-                    }
+        RostersList(
+            rosters = rosters,
+            error = loadError,
+            onDismissError = { loadError = null },
+            onOpenRoster = onOpenRoster,
+        )
+    }
+}
+
+/**
+ * The roster list with its error, if any, above it. TASK-190: the error used
+ * to replace the list and stay until the next successful load.
+ */
+@Composable
+internal fun RostersList(
+    rosters: List<RosterInfo>,
+    @StringRes error: Int?,
+    onDismissError: () -> Unit,
+    onOpenRoster: (rosterIdHex: String, rosterName: String) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        error?.let { ErrorNote(it, onDismiss = onDismissError) }
+        if (rosters.isEmpty()) {
+            if (error == null) {
+                Text(
+                    text = stringResource(R.string.rosters_empty),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(rosters, key = { it.rosterIdHex }) { r ->
+                    RosterRow(r, onClick = { onOpenRoster(r.rosterIdHex, r.name) })
                 }
             }
         }
