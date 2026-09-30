@@ -35,6 +35,8 @@ const MLS_GROUPS_DOMAIN: &[u8] = b"min-ratchet-group-state-v1";
 const GROUP_PREJOIN_DOMAIN: &[u8] = b"min-group-prejoin-v1";
 /// HKDF domain of the own-prekeys file.
 const OWN_PREKEYS_DOMAIN: &[u8] = b"min-store-own-prekeys-v1";
+/// HKDF domain of the pair-secrets file.
+const PAIR_SECRETS_DOMAIN: &[u8] = b"min-store-pair-secrets-v1";
 
 macro_rules! cells {
     ($($name:ident = $table:literal, $column:literal, $domain:expr;)*) => {
@@ -91,6 +93,15 @@ pub(crate) const OWN_PREKEYS_FILE: Cell = Cell {
     column: "file",
     domain: OWN_PREKEYS_DOMAIN,
     place: "own_prekeys.file",
+};
+
+/// The pair-secrets file, beside the database like the own-prekeys file and
+/// for the same reason; not in [`ALL`].
+pub(crate) const PAIR_SECRETS_FILE: Cell = Cell {
+    table: "pair_secrets",
+    column: "file",
+    domain: PAIR_SECRETS_DOMAIN,
+    place: "pair_secrets.file",
 };
 
 /// The four attachment cells of one message table.

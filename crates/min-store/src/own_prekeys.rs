@@ -79,16 +79,7 @@ impl Store {
             return Ok(());
         };
         let blob = seal_with(self.dek.as_deref(), cells::OWN_PREKEYS_FILE, slots);
-        let mut tmp_name = path.as_os_str().to_os_string();
-        tmp_name.push(".tmp");
-        let tmp = PathBuf::from(tmp_name);
-        {
-            let mut file = open_owner_only(&tmp)?;
-            file.write_all(&blob)?;
-            file.sync_all()?;
-        }
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        write_owner_only_atomic(&path, &blob)
     }
 
     /// `PREKEY-ROTATION` S3: persist the FIRST epoch only if the sidecar does
@@ -139,6 +130,21 @@ impl Store {
             Err(e) => Err(e.into()),
         }
     }
+}
+
+/// Replace the file at `path` with `blob` atomically: write a `0600` temp
+/// file beside it, fsync, rename.
+pub(crate) fn write_owner_only_atomic(path: &Path, blob: &[u8]) -> Result<()> {
+    let mut tmp_name = path.as_os_str().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = PathBuf::from(tmp_name);
+    {
+        let mut file = open_owner_only(&tmp)?;
+        file.write_all(blob)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 #[cfg(unix)]

@@ -43,6 +43,7 @@ pub mod mls_state;
 pub(crate) mod nonce_journal;
 pub mod outbox;
 pub mod own_prekeys;
+pub mod pair_secrets;
 pub(crate) mod proof;
 pub mod propagation;
 pub mod retry;
