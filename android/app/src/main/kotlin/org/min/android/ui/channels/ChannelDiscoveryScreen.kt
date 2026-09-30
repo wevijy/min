@@ -161,10 +161,16 @@ fun ChannelDiscoveryScreen(
                         subtitle = node.destinationHashHex.take(16),
                         dense = true,
                         right = {
-                            TextButton(onClick = {
-                                nodeVm.fetchChannelCatalog(node.destinationHashHex)
-                            }) {
-                                Text(stringResource(R.string.channels_catalog_fetch))
+                            val asked = node.destinationHashHex in ui.channelDiscoveryFetching
+                            TextButton(
+                                enabled = !asked,
+                                onClick = { nodeVm.fetchChannelCatalog(node.destinationHashHex) },
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (asked) R.string.channels_fetching else R.string.channels_catalog_fetch,
+                                    ),
+                                )
                             }
                         },
                     )
@@ -193,8 +199,13 @@ fun ChannelDiscoveryScreen(
                         }
                     } else {
                         {
-                            TextButton(onClick = { nodeVm.fetchChannelCard(channel) }) {
-                                Text(stringResource(R.string.channels_fetch_card))
+                            val asked = channel.channelHex in ui.channelDiscoveryFetching
+                            TextButton(enabled = !asked, onClick = { nodeVm.fetchChannelCard(channel) }) {
+                                Text(
+                                    stringResource(
+                                        if (asked) R.string.channels_fetching else R.string.channels_fetch_card,
+                                    ),
+                                )
                             }
                         }
                     },

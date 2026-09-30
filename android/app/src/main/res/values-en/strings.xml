@@ -652,6 +652,7 @@
     <string name="channels_empty">No channels yet</string>
     <string name="channels_no_card">No card yet</string>
     <string name="channels_fetch_card">Card</string>
+    <string name="channels_fetching">Requesting…</string>
     <string name="channels_private">Private</string>
     <string name="channels_introduced">From a link</string>
     <string name="channels_share_title">Channel link</string>
@@ -662,6 +663,7 @@
     <string name="channels_mine">My channels</string>
     <string name="channel_pull">Refresh</string>
     <string name="channel_no_posts">No posts yet</string>
+    <string name="channel_loading_posts">Loading posts…</string>
     <string name="channel_err_create">Couldn\'t create the channel.</string>
     <string name="channel_err_publish">The post wasn\'t published. Try again.</string>
     <string name="channel_err_pull">Couldn\'t refresh the channel. Try again later.</string>

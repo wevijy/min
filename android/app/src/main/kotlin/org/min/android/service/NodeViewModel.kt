@@ -403,12 +403,21 @@ data class NodeUiState(
      * none. TASK-190: a string resource; the core's reason goes to the log.
      */
     @StringRes val channelDiscoveryError: Int? = null,
+    /**
+     * Card and catalog fetches waiting for their answer: channel hex for a
+     * card, node hex for a catalog. TASK-190: the buttons gave no sign that
+     * anything was asked. Discovery answers carry no request, so any answer
+     * clears the set.
+     */
+    val channelDiscoveryFetching: Set<String> = emptySet(),
     /** Channels this node hosts, as the Rust store holds them. */
     val hostedChannels: List<HostedChannel> = emptyList(),
     /** Pulled posts per channel address, merged across pulls. */
     val channelFeeds: Map<String, List<ChannelPostView>> = emptyMap(),
     /** Why the last channel action failed, and on which channel; `null` = none. */
     val channelError: ChannelError? = null,
+    /** Channels whose pull has not been answered yet (TASK-190: loading, not "no posts"). */
+    val channelsPulling: Set<String> = emptySet(),
 )
 
 /**
@@ -937,12 +946,22 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     /** `CHANNEL-S4`: fetch the card a found channel points at. */
     fun fetchChannelCard(channel: FoundChannel) {
         val nodeApi = getApplication<MinApp>().nodeRepository
-        _state.update { it.copy(channelDiscoveryError = null) }
+        _state.update {
+            it.copy(
+                channelDiscoveryError = null,
+                channelDiscoveryFetching = it.channelDiscoveryFetching + channel.channelHex,
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { nodeApi.channelFetchCard(channel.channelHex, channel.cardHashHex) }
                 .onFailure { e ->
                     Timber.w(e, "channelFetchCard failed")
-                    _state.update { it.copy(channelDiscoveryError = R.string.channel_err_card) }
+                    _state.update {
+                        it.copy(
+                            channelDiscoveryError = R.string.channel_err_card,
+                            channelDiscoveryFetching = it.channelDiscoveryFetching - channel.channelHex,
+                        )
+                    }
                 }
         }
     }
@@ -1019,7 +1038,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val identity = getApplication<MinApp>().activeIdentity
         if (identity.isNullOrBlank()) return
         val nodeApi = getApplication<MinApp>().nodeRepository
-        _state.update { it.copy(channelError = null) }
+        _state.update { it.copy(channelError = null, channelsPulling = it.channelsPulling + channelHex) }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val hostedHere = nodeApi.channelsHosted(identity).any { it.channelHex == channelHex }
@@ -1034,7 +1053,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }.onFailure { e ->
                 Timber.w(e, "channel pull failed")
-                _state.update { it.copy(channelError = ChannelError(channelHex, R.string.channel_err_pull)) }
+                _state.update {
+                    it.copy(
+                        channelError = ChannelError(channelHex, R.string.channel_err_pull),
+                        channelsPulling = it.channelsPulling - channelHex,
+                    )
+                }
             }
         }
     }
@@ -1051,7 +1075,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update { st ->
             val held = st.channelFeeds[channelHex].orEmpty()
-            st.copy(channelFeeds = st.channelFeeds + (channelHex to ChannelFeed.merge(held, pulled)))
+            st.copy(
+                channelFeeds = st.channelFeeds + (channelHex to ChannelFeed.merge(held, pulled)),
+                // The pull is answered once the source holds nothing more.
+                channelsPulling = if (more) st.channelsPulling else st.channelsPulling - channelHex,
+            )
         }
         if (more) pullChannel(channelHex)
     }
@@ -1059,12 +1087,19 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     /** `CHANNEL-S4`: ask a propagation node for the channels it archives. */
     fun fetchChannelCatalog(nodeHex: String) {
         val nodeApi = getApplication<MinApp>().nodeRepository
-        _state.update { it.copy(channelDiscoveryError = null) }
+        _state.update {
+            it.copy(channelDiscoveryError = null, channelDiscoveryFetching = it.channelDiscoveryFetching + nodeHex)
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { nodeApi.channelFetchCatalog(nodeHex) }
                 .onFailure { e ->
                     Timber.w(e, "channelFetchCatalog failed")
-                    _state.update { it.copy(channelDiscoveryError = R.string.channel_err_catalog) }
+                    _state.update {
+                        it.copy(
+                            channelDiscoveryError = R.string.channel_err_catalog,
+                            channelDiscoveryFetching = it.channelDiscoveryFetching - nodeHex,
+                        )
+                    }
                 }
         }
     }
@@ -2398,10 +2433,18 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 propagationNodes[info.destinationHashHex] = info
                 _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
             }
-            is NodeEvent.ChannelDiscoveryChanged -> refreshFoundChannels()
+            is NodeEvent.ChannelDiscoveryChanged -> {
+                _state.update { it.copy(channelDiscoveryFetching = emptySet()) }
+                refreshFoundChannels()
+            }
             is NodeEvent.ChannelDiscoveryFailed -> {
                 Timber.w("channel discovery failed: %s", ev.reason)
-                _state.update { it.copy(channelDiscoveryError = R.string.channel_err_discovery) }
+                _state.update {
+                    it.copy(
+                        channelDiscoveryError = R.string.channel_err_discovery,
+                        channelDiscoveryFetching = emptySet(),
+                    )
+                }
             }
             is NodeEvent.ChannelHosted -> refreshHostedChannels()
             is NodeEvent.ChannelPostPublished -> {
@@ -2422,7 +2465,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.ChannelPullFailed -> {
                 Timber.w("channel pull failed: %s", ev.reason)
                 _state.update {
-                    it.copy(channelError = ChannelError(ev.channelHex, R.string.channel_err_pull))
+                    it.copy(
+                        channelError = ChannelError(ev.channelHex, R.string.channel_err_pull),
+                        channelsPulling = it.channelsPulling - ev.channelHex,
+                    )
                 }
             }
             else -> {}

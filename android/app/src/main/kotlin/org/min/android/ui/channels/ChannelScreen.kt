@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +73,7 @@ fun ChannelScreen(nodeVm: NodeViewModel, channelHex: String, onBack: () -> Unit)
         posts = ui.channelFeeds[channelHex].orEmpty(),
         canPublish = hosted != null,
         error = ui.channelError.messageFor(channelHex),
+        loading = channelHex in ui.channelsPulling,
         onPublish = { nodeVm.publishToChannel(channelHex, it) },
         onPull = { nodeVm.pullChannel(channelHex) },
         onBack = onBack,
@@ -84,6 +87,7 @@ fun ChannelContent(
     posts: List<ChannelPostView>,
     canPublish: Boolean,
     @StringRes error: Int?,
+    loading: Boolean = false,
     onPublish: (String) -> Unit,
     onPull: () -> Unit,
     onBack: () -> Unit,
@@ -98,7 +102,9 @@ fun ChannelContent(
             title = title,
             onBack = onBack,
             right = {
-                TextButton(onClick = onPull) { Text(stringResource(R.string.channel_pull)) }
+                TextButton(onClick = onPull, enabled = !loading) {
+                    Text(stringResource(R.string.channel_pull))
+                }
             },
         )
         error?.let {
@@ -110,7 +116,21 @@ fun ChannelContent(
             )
         }
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (posts.isEmpty()) {
+            if (posts.isEmpty() && loading) {
+                item {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = stringResource(R.string.channel_loading_posts),
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                }
+            } else if (posts.isEmpty()) {
                 item {
                     Text(
                         text = stringResource(R.string.channel_no_posts),
