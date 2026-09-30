@@ -386,6 +386,8 @@ pub(super) async fn on_command<T: Transport>(
             events_tx,
         )
         .await;
+        // TASK-170 §6: a node booted locked reads its pair sidecar now.
+        state.pairs.load(&state.store, clock.unix_ms() / 1000);
         return;
     }
     // PQ-BODY-1 P1b: флип дефолта — тело 1-1 (channel_id_hex==None)
@@ -3353,6 +3355,7 @@ mod role_change_fanout_retry_tests {
             peer_origins: Default::default(),
             client_legs: Default::default(),
             channels: Default::default(),
+            pairs: Default::default(),
         };
 
         handle_command(

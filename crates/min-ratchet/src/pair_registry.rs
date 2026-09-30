@@ -223,6 +223,7 @@ impl PairRegistry {
         }
         self.last_used_written.insert(id, pair.last_used);
         self.inbound.insert(id, pair);
+        self.dirty = true;
         match evicted {
             Some(evicted) => InboundOutcome::StoredEvicting { evicted },
             None => InboundOutcome::Stored,
@@ -265,8 +266,9 @@ impl PairRegistry {
     /// joined or left a shared group. Shares are enforced on arrival only.
     pub fn reclassify(&mut self, sender: &Address, trust: SenderTrust) {
         for held in self.inbound.values_mut() {
-            if held.sender == *sender {
+            if held.sender == *sender && held.trust != trust {
                 held.trust = trust;
+                self.dirty = true;
             }
         }
     }
@@ -285,10 +287,47 @@ impl PairRegistry {
         Some(held.seed.clone())
     }
 
-    /// Whether a use since the last call needs the registry written; the
+    /// Whether a change since the last call needs the registry written; the
     /// caller that gets `true` writes [`Self::to_bytes`].
     pub fn take_dirty(&mut self) -> bool {
         std::mem::take(&mut self.dirty)
+    }
+
+    /// Whether a change waits to be written, without taking the mark.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Merge `newer`, the pairs a node booted with a locked store kept in
+    /// memory, into the pairs read from disk at unlock. Inbound transfers go
+    /// through the caps of [`Self::accept_inbound`]; outbound pairs keep the
+    /// rules of [`Self::start_outbound`] and [`Self::confirm_outbound`].
+    pub fn absorb(&mut self, newer: PairRegistry, now: u64) {
+        let PairRegistry {
+            inbound, outbound, ..
+        } = newer;
+        for pair in inbound.into_values() {
+            self.accept_inbound(pair, now);
+        }
+        for (peer, mut pairs) in outbound {
+            pairs.sort_by_key(|held| held.established_at);
+            for pair in pairs {
+                let held = self.outbound.entry(peer).or_default();
+                if pair.confirmed {
+                    held.retain(|older| older.established_at > pair.established_at);
+                } else {
+                    held.retain(|older| older.confirmed);
+                }
+                held.push(pair);
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Hand the mark back after a failed write: the shadow of written
+    /// `last_used` values already moved, so the next write must carry them.
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
     }
 
     /// Inbound pair by id, without marking it used.
@@ -310,6 +349,7 @@ impl PairRegistry {
             confirmed: false,
             ..pair
         });
+        self.dirty = true;
     }
 
     /// Confirm the outbound pair `ack` names; older pairs of the peer are
@@ -332,6 +372,7 @@ impl PairRegistry {
             index += 1;
             keep
         });
+        self.dirty = true;
         true
     }
 
@@ -358,11 +399,14 @@ impl PairRegistry {
 
     /// Erase every outbound pair to `peer` (a dead pair, §7.3).
     pub fn drop_outbound(&mut self, peer: &Address) {
-        self.outbound.remove(peer);
+        if self.outbound.remove(peer).is_some() {
+            self.dirty = true;
+        }
     }
 
     /// Erase pairs expired at `now`, both directions.
     pub fn prune(&mut self, now: u64) {
+        let before = (self.inbound.len(), self.outbound_len());
         self.inbound.retain(|_, held| now < held.expires_at);
         let inbound = &self.inbound;
         self.last_used_written
@@ -371,10 +415,17 @@ impl PairRegistry {
             pairs.retain(|held| now < held.expires_at);
             !pairs.is_empty()
         });
+        if (self.inbound.len(), self.outbound_len()) != before {
+            self.dirty = true;
+        }
+    }
+
+    fn outbound_len(&self) -> usize {
+        self.outbound.values().map(Vec::len).sum()
     }
 
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let n_out: usize = self.outbound.values().map(Vec::len).sum();
+        let n_out = self.outbound_len();
         // Sized up front: a reallocation would leave seed copies behind.
         let mut out = Zeroizing::new(Vec::with_capacity(
             1 + 4 + self.inbound.len() * INBOUND_ENTRY_LEN + 4 + n_out * OUTBOUND_ENTRY_LEN,
@@ -916,6 +967,7 @@ mod tests {
     fn use_marks_the_registry_dirty_only_past_the_write_threshold() {
         let mut reg = PairRegistry::default();
         reg.accept_inbound(inbound(1, 1, NOW, CO), NOW);
+        assert!(reg.take_dirty(), "the transfer itself is written");
         let id = pair_id(&seed(1));
         let step = PAIR_LAST_USED_WRITE_SECS;
         reg.inbound_seed(&id, NOW + step);
@@ -935,6 +987,81 @@ mod tests {
         let mut back = PairRegistry::from_bytes(&reg.to_bytes()).unwrap();
         back.inbound_seed(&id, NOW + 2 * step + 1);
         assert!(!back.take_dirty(), "measured from the value read back");
+    }
+
+    /// §6: every change the sidecar must carry marks the registry dirty; a
+    /// call that changes nothing does not.
+    #[test]
+    fn every_change_marks_the_registry_dirty() {
+        let mut reg = PairRegistry::default();
+        let peer = addr(9);
+
+        assert!(matches!(
+            reg.accept_inbound(inbound(1, 1, NOW, CO), NOW),
+            InboundOutcome::Stored
+        ));
+        assert!(reg.take_dirty(), "stored");
+        reg.accept_inbound(inbound(1, 1, NOW, CO), NOW);
+        assert!(!reg.take_dirty(), "a replay changes nothing");
+
+        reg.reclassify(&addr(1), CONTACT);
+        assert!(reg.take_dirty(), "reclassified");
+        reg.reclassify(&addr(1), CONTACT);
+        assert!(!reg.take_dirty(), "same trust");
+
+        reg.start_outbound(peer, outbound(2, NOW));
+        assert!(reg.take_dirty(), "outbound started");
+        assert!(reg.confirm_outbound(&peer, &pair_ack(&seed(2))));
+        assert!(reg.take_dirty(), "outbound confirmed");
+        assert!(!reg.confirm_outbound(&peer, &pair_ack(&seed(3))));
+        assert!(!reg.take_dirty(), "no pair matched");
+
+        reg.prune(NOW);
+        assert!(!reg.take_dirty(), "nothing expired");
+        reg.prune(NOW + 21 * DAY);
+        assert!(reg.take_dirty(), "both directions expired");
+
+        reg.start_outbound(peer, outbound(4, NOW));
+        reg.take_dirty();
+        reg.drop_outbound(&peer);
+        assert!(reg.take_dirty(), "outbound dropped");
+        reg.drop_outbound(&peer);
+        assert!(!reg.take_dirty(), "nothing to drop");
+
+        reg.mark_dirty();
+        assert!(reg.take_dirty(), "a failed write hands the mark back");
+    }
+
+    /// A node booted locked keeps pairs in memory; at unlock they join the
+    /// pairs read from disk under the same rules, and nothing is lost.
+    #[test]
+    fn absorbing_memory_pairs_keeps_the_pairs_on_disk() {
+        let peer = addr(9);
+        let mut disk = PairRegistry::default();
+        disk.accept_inbound(inbound(1, 1, NOW, CO), NOW);
+        disk.start_outbound(peer, outbound(2, NOW));
+        assert!(disk.confirm_outbound(&peer, &pair_ack(&seed(2))));
+        disk.take_dirty();
+
+        let mut memory = PairRegistry::default();
+        memory.accept_inbound(inbound(3, 3, NOW + 10, CONTACT), NOW + 10);
+        memory.accept_inbound(inbound(1, 1, NOW, CO), NOW + 10);
+        memory.start_outbound(peer, outbound(4, NOW + 10));
+
+        disk.absorb(memory, NOW + 10);
+        assert_eq!(disk.inbound_len(), 2);
+        assert!(disk.inbound(&pair_id(&seed(3))).is_some());
+        assert_eq!(
+            disk.outbound_confirmed(&peer, NOW + 10)
+                .map(|p| p.seed.clone()),
+            Some(seed(2))
+        );
+        assert_eq!(
+            disk.outbound_pending(&peer, NOW + 10)
+                .map(|p| p.seed.clone()),
+            Some(seed(4))
+        );
+        assert!(disk.is_dirty());
     }
 
     #[test]

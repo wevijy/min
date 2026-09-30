@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use zeroize::Zeroizing;
+
 use crate::own_prekeys::write_owner_only_atomic;
 use crate::{cells, open_with, seal_with, Result, Store, StoreError};
 
@@ -56,14 +58,42 @@ impl Store {
     /// Persist the pair registry bytes, replacing the previous file
     /// atomically. No-op for an in-memory store; `Err(Locked)` while locked.
     pub fn pair_secrets_save(&self, registry: &[u8]) -> Result<()> {
+        match self.pair_secrets_seal(registry)? {
+            Some(sealed) => sealed.write(),
+            None => Ok(()),
+        }
+    }
+
+    /// Seal the registry bytes for [`SealedPairSecrets::write`], which may run
+    /// off the thread that owns the store. `Ok(None)` for an in-memory store;
+    /// `Err(Locked)` while locked.
+    pub fn pair_secrets_seal(&self, registry: &[u8]) -> Result<Option<SealedPairSecrets>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         let Some(path) = self.pair_secrets_path() else {
-            return Ok(());
+            return Ok(None);
         };
-        let blob = seal_with(self.dek.as_deref(), cells::PAIR_SECRETS_FILE, registry);
-        write_owner_only_atomic(&path, &blob)
+        // Zeroized on drop: without a DEK the blob is the plaintext seeds.
+        let blob = Zeroizing::new(seal_with(
+            self.dek.as_deref(),
+            cells::PAIR_SECRETS_FILE,
+            registry,
+        ));
+        Ok(Some(SealedPairSecrets { path, blob }))
+    }
+}
+
+/// Sealed pair registry bound to its sidecar path: `Send`, unlike the store.
+pub struct SealedPairSecrets {
+    path: PathBuf,
+    blob: Zeroizing<Vec<u8>>,
+}
+
+impl SealedPairSecrets {
+    /// Replace the sidecar atomically (tmp, fsync, rename).
+    pub fn write(self) -> Result<()> {
+        write_owner_only_atomic(&self.path, &self.blob)
     }
 }
 

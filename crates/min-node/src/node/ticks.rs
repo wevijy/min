@@ -59,6 +59,13 @@ pub(super) fn on_prekey_rotation(
     }
 }
 
+/// `prekey_rotation_tick`: TASK-170 §6 — erases expired pairs both ways. Not
+/// part of `rotate_own_prekeys`, which returns early when nothing is due; the
+/// sidecar write follows from the dirty mark.
+pub(super) fn on_pair_prune(clock: Clock, state: &mut NodeLoopState) {
+    state.pairs.registry.prune(clock.unix_ms() / 1000);
+}
+
 /// `nonce_persist_tick`: journals pending nonces and expires old ones.
 pub(super) fn on_nonce_persist(clock: Clock, state: &mut NodeLoopState) {
     // C-S3c: async-batched persist + periodic gc для NonceTracker.

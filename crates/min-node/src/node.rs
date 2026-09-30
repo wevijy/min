@@ -81,7 +81,7 @@ use recv_link_proof::on_link_proof;
 use recv_resource::on_resource_data;
 use ticks::{
     on_announce_tick, on_ephemeral, on_group_pending, on_kp_req_retry, on_nonce_persist,
-    on_outbox_tick, on_path_gc, on_path_retry, on_prekey_rotation, on_proof_gc,
+    on_outbox_tick, on_pair_prune, on_path_gc, on_path_retry, on_prekey_rotation, on_proof_gc,
     on_resource_watchdog, on_secure_flush, on_watchdog,
 };
 
@@ -3458,6 +3458,8 @@ struct NodeLoopState {
     client_legs: crate::client_channel::ClientLegs,
     /// `CHANNEL-S1`: hosted channels and card fetches.
     channels: channel::Channels,
+    /// TASK-170: pair secrets both ways and their deferred sidecar write.
+    pairs: crate::pair_store::NodePairs,
 }
 
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
@@ -3500,12 +3502,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // возвращается; ephemeral on-open purge — отдельным spawn_blocking ПОСЛЕ
     // replay (порядок purge-после-replay сохранён, см. ниже).
     let me_boot = Arc::clone(&me);
-    let (store, path_table, nonce_load, group_registry, group_restore, own_prekeys) =
+    let (store, path_table, nonce_load, group_registry, group_restore, own_prekeys, pairs) =
         crate::blocking::join(tokio::task::spawn_blocking(move || {
             // PREKEY-ROTATION S2: own offline prekey slots (sidecar file):
             // load, rotate if due, persist — before anything can serve part B.
             let own_prekeys =
                 crate::pq_bundle_session::boot_own_prekeys(&store, clock.unix_ms() / 1000);
+            let pairs = crate::pair_store::NodePairs::boot(&store, clock.unix_ms() / 1000);
             let mut path_table = PathTable::new();
             warm_up_path_table(clock, &store, &mut path_table);
             let nonce_load = store
@@ -3519,6 +3522,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                 group_registry,
                 group_restore,
                 own_prekeys,
+                pairs,
             )
         }))
         .await;
@@ -4117,6 +4121,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         peer_origins: Default::default(),
         client_legs: Default::default(),
         channels: Default::default(),
+        pairs,
     };
     channel::restore(&events_tx, &mut state);
 
@@ -4151,6 +4156,17 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
             match commands.as_mut() {
                 Some(rx) => rx.recv().await,
                 None => std::future::pending::<Option<NodeCommand>>().await,
+            }
+        };
+
+        state
+            .pairs
+            .schedule(tokio::time::Instant::now(), state.store.is_locked());
+        let pair_flush_at = state.pairs.flush_deadline();
+        let pair_flush_fut = async move {
+            match pair_flush_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
             }
         };
 
@@ -4284,6 +4300,15 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
         _ = prekey_rotation_tick.tick() => {
             on_prekey_rotation(clock, &mut own_prekeys, &state);
+            on_pair_prune(clock, &mut state);
+        }
+
+        _ = pair_flush_fut => {
+            // Seal on the loop, write off it: no `&Store` across the await.
+            let now = tokio::time::Instant::now();
+            if let Some(sealed) = state.pairs.seal(&state.store, clock.unix_ms() / 1000, now) {
+                state.pairs.write(sealed, now).await;
+            }
         }
 
         _ = nonce_persist_tick.tick() => {
