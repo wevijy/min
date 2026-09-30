@@ -1286,6 +1286,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * хендлер сохраняет URL в [NodeUiState.groupInviteUrls] для UI-рендера.
      */
     fun generateInviteToken(groupIdHex: String) {
+        // TASK-190: the token is one-shot. Until the new one arrives the
+        // dialog shows "generating", not the previous, possibly spent, QR.
+        val gid = groupIdHex.lowercase()
+        _state.update { it.copy(groupInviteUrls = it.groupInviteUrls - gid) }
         val nodeApi = getApplication<MinApp>().nodeRepository
         viewModelScope.launchFfi("generateInviteToken") {
             nodeApi.generateInviteToken(groupIdHex)
