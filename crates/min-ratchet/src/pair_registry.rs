@@ -273,6 +273,16 @@ impl PairRegistry {
         }
     }
 
+    /// Trust of `sender` as its newest inbound pair records it; `None`
+    /// without an inbound pair.
+    pub fn sender_trust(&self, sender: &Address) -> Option<SenderTrust> {
+        self.inbound
+            .values()
+            .filter(|held| held.sender == *sender)
+            .max_by_key(|held| held.established_at)
+            .map(|held| held.trust)
+    }
+
     /// Seed of an inbound pair, marking it used at `now`; the registry turns
     /// dirty once `last_used` moves past [`PAIR_LAST_USED_WRITE_SECS`] from
     /// its written value.
@@ -856,6 +866,18 @@ mod tests {
         assert_eq!(reg.inbound(&pair_id(&seed(1))).unwrap().trust, CONTACT);
         assert_eq!(reg.inbound(&pair_id(&seed(2))).unwrap().trust, CONTACT);
         assert_eq!(reg.inbound(&pair_id(&seed(3))).unwrap().trust, STRANGER);
+    }
+
+    #[test]
+    fn a_sender_is_as_trusted_as_its_newest_pair() {
+        let mut reg = PairRegistry::default();
+        assert_eq!(reg.sender_trust(&addr(1)), None);
+        reg.accept_inbound(inbound(1, 1, NOW, STRANGER), NOW);
+        assert_eq!(reg.sender_trust(&addr(1)), Some(STRANGER));
+        reg.accept_inbound(inbound(1, 2, NOW + 1, CONTACT), NOW);
+        reg.accept_inbound(inbound(2, 3, NOW + 2, CO), NOW);
+        assert_eq!(reg.sender_trust(&addr(1)), Some(CONTACT));
+        assert_eq!(reg.sender_trust(&addr(2)), Some(CO));
     }
 
     #[test]

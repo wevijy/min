@@ -499,6 +499,34 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-170 §5: held catch-ups pushed out, by what decided the victim.
+    pub(crate) fn note_group_catchup_held_evicted(
+        &self,
+        evictions: crate::catchup_hold::HoldEvictions,
+    ) {
+        let m = &self.metrics;
+        m.group_catchup_held_evicted_stranger
+            .fetch_add(evictions.stranger, Ordering::Relaxed);
+        m.group_catchup_held_evicted_share
+            .fetch_add(evictions.share, Ordering::Relaxed);
+        m.group_catchup_held_evicted_age
+            .fetch_add(evictions.age, Ordering::Relaxed);
+    }
+
+    /// TASK-170 §5: held catch-ups expired unreleased.
+    pub fn note_group_catchup_held_expired_ttl(&self, count: usize) {
+        self.metrics
+            .group_catchup_held_expired_ttl
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    /// TASK-170 §5: held catch-ups dropped with a group this node left.
+    pub fn note_group_catchup_held_expired_left(&self, count: usize) {
+        self.metrics
+            .group_catchup_held_expired_left
+            .fetch_add(count as u64, Ordering::Relaxed);
+    }
+
     /// `QUEUE-3`: `count` сообщений вытеснено из быстрой очереди 1-1 на
     /// durable-путь.
     pub fn note_pending_secure_send_evicted(&self, count: usize) {

@@ -14,13 +14,17 @@ use std::sync::Arc;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_lxmf::{CatchupMessage, GroupCatchup};
+use min_node::catchup_hold::{GROUP_CATCHUP_HOLD_PER_GROUP, GROUP_CATCHUP_HOLD_TTL_MS};
 use min_node::events::LxmfOutcome;
 use min_node::group_app::{frame_live, GROUP_CATCHUP_MAX_AGE_MS};
 use min_node::group_session::GroupRegistry;
-use min_node::{handle_incoming_group_meta, EventSink, Metrics, NodeEvent};
+use min_node::node::handle_incoming_group_meta_paired;
+use min_node::{EventSink, Metrics, NodeEvent};
 use min_path::{PathEntry, PathTable};
+use min_ratchet::pair_registry::{InboundPair, PairRegistry, SenderTrust};
 use min_transport::{Transport, TransportAddr};
 use tokio::sync::mpsc;
+use zeroize::Zeroizing;
 
 /// Bob's clock (Unix ms); the handler's `now`.
 const WALL_EPOCH_MS: u64 = 1_700_000_000_000;
@@ -59,6 +63,8 @@ struct Scene {
     bob_reg: GroupRegistry,
     bob_store: min_store::Store,
     path: PathTable,
+    /// Bob's inbound pairs: the trust a held catch-up is graded by.
+    pairs: PairRegistry,
     gid: Vec<u8>,
     metrics: Arc<Metrics>,
     sink: Option<EventSink>,
@@ -113,6 +119,7 @@ fn scene() -> Scene {
         bob_reg,
         bob_store,
         path,
+        pairs: PairRegistry::default(),
         gid,
         sink: Some(EventSink::test(tx).with_metrics(metrics.clone())),
         metrics,
@@ -233,7 +240,7 @@ impl Scene {
     }
 
     async fn feed_outcome(&mut self, outcome: LxmfOutcome) {
-        let handled = handle_incoming_group_meta(
+        let handled = handle_incoming_group_meta_paired(
             min_node::Clock::virtual_paused(WALL_EPOCH_MS),
             &self.sink,
             &mut self.bob_store,
@@ -241,6 +248,7 @@ impl Scene {
             &NullTransport,
             &self.path,
             &mut self.bob_reg,
+            &self.pairs,
             &outcome,
             &mut Default::default(),
         )
@@ -549,6 +557,157 @@ async fn a_catchup_from_a_removed_member_is_not_delivered() {
     let after = Scene::catchup(&carol, bob_dest, &gid, &[(NOW_MS - 4_000, b"removed")]);
     s.feed_outcome(after).await;
     assert!(s.received().is_empty());
+    assert!(s.bob_reg.held_catchup_bytes(&gid) > 0, "held, not dropped");
+
+    // §5: held a TTL from its arrival, then dropped undelivered.
+    let expires_ms = NOW_MS + GROUP_CATCHUP_HOLD_TTL_MS;
+    assert_eq!(s.bob_reg.expire_held_catchups(expires_ms - 1), 0);
+    assert_eq!(s.bob_reg.expire_held_catchups(expires_ms), 1);
+    assert_eq!(s.bob_reg.held_catchup_bytes(&gid), 0);
+    assert!(s.received().is_empty());
+}
+
+/// §5: Carol's catch-up outruns the Commit that makes her a member; Bob
+/// holds it and delivers it once he merges that Commit.
+#[tokio::test(start_paused = true)]
+async fn a_catchup_before_its_senders_commit_is_delivered_at_the_commit() {
+    let mut s = scene();
+    let (carol, _carol_reg, commit) = s.add_carol();
+    s.know(&carol);
+    let gid = s.gid.clone();
+    let early = Scene::catchup(&carol, s.bob_dest(), &gid, &[(NOW_MS - 5_000, b"early")]);
+    s.feed_outcome(early).await;
+    assert!(s.received().is_empty(), "not a member yet");
+    assert!(s.bob_reg.held_catchup_bytes(&gid) > 0);
+
+    s.feed(commit).await;
+    assert_eq!(s.received(), vec![b"early".to_vec()]);
+    assert_eq!(s.bob_reg.held_catchup_bytes(&gid), 0);
+    assert_eq!(s.history(), vec![(NOW_MS - 5_000, b"early".to_vec())]);
+}
+
+/// §5: leaving a group drops what is held for it.
+#[tokio::test(start_paused = true)]
+async fn leaving_the_group_drops_its_held_catchups() {
+    let mut s = scene();
+    let (carol, _carol_reg, _commit) = s.add_carol();
+    s.know(&carol);
+    let gid = s.gid.clone();
+    let early = Scene::catchup(&carol, s.bob_dest(), &gid, &[(NOW_MS - 5_000, b"early")]);
+    s.feed_outcome(early).await;
+    assert!(s.bob_reg.held_catchup_bytes(&gid) > 0, "the control");
+
+    let left = s
+        .bob_reg
+        .leave_group(&gid, &mut s.bob_store)
+        .expect("leave");
+    assert_eq!(left.held_catchups, 1);
+    assert_eq!(s.bob_reg.held_catchup_bytes(&gid), 0);
+}
+
+/// §5, the hold's scope: strangers flooding the group are evicted before
+/// Carol, a contact who sent first with as large a share, and catch-ups of
+/// groups Bob does not hold are not held at all.
+#[tokio::test(start_paused = true)]
+async fn a_flood_of_strangers_does_not_evict_a_contact() {
+    const FLOOD: usize = 64;
+    let body = vec![0xB0; 16 * 1024];
+    let mut s = scene();
+    let (carol, _carol_reg, commit) = s.add_carol();
+    s.know(&carol);
+    let now_secs = WALL_EPOCH_MS / 1000;
+    s.pairs.accept_inbound(
+        InboundPair {
+            sender: lxmf_dest(&carol.public()),
+            seed: Zeroizing::new([0xC0; 32]),
+            established_at: now_secs,
+            expires_at: now_secs + 86_400,
+            trust: SenderTrust::Contact,
+            last_used: now_secs,
+        },
+        now_secs,
+    );
+    let gid = s.gid.clone();
+    let bob_dest = s.bob_dest();
+    let first = Scene::catchup(&carol, bob_dest, &gid, &[(NOW_MS - 5_000, &body)]);
+    s.feed_outcome(first).await;
+
+    for n in 0..FLOOD {
+        let stranger = PrivateIdentity::generate();
+        s.know(&stranger);
+        let into_group = Scene::catchup(&stranger, bob_dest, &gid, &[(NOW_MS - 4_000, &body)]);
+        s.feed_outcome(into_group).await;
+        let mut elsewhere = [0xEE; 32];
+        elsewhere[0] = n as u8;
+        let unheld = Scene::catchup(&stranger, bob_dest, &elsewhere, &[(NOW_MS - 4_000, &body)]);
+        s.feed_outcome(unheld).await;
+    }
+    let m = s.metrics.snapshot();
+    assert_eq!(m.group_catchup_unheld, FLOOD as u64);
+    assert!(m.group_catchup_held_evicted_stranger >= 1);
+    assert!(s.bob_reg.held_catchup_bytes(&gid) <= GROUP_CATCHUP_HOLD_PER_GROUP);
+    assert!(s.received().is_empty());
+
+    s.feed(commit).await;
+    assert_eq!(
+        s.received(),
+        vec![body],
+        "Carol's catch-up outlived the flood"
+    );
+}
+
+/// §5 and §9: before Bob answers Dave's invitation to group H, neither a
+/// catch-up nor a live message of H is kept, and saying yes delivers none.
+#[tokio::test(start_paused = true)]
+async fn nothing_of_a_group_is_kept_before_the_join() {
+    let mut s = scene();
+    let dave = PrivateIdentity::generate();
+    let dave_dest = lxmf_dest(&dave.public());
+    let bob_dest = s.bob_dest();
+    let mut dave_reg = GroupRegistry::new();
+    let mut dave_store = min_store::Store::open_in_memory().unwrap();
+    let group_h = dave_reg
+        .create_group(&dave, &[bob_dest], &mut dave_store, 1_000)
+        .expect("create_group");
+    let kp = s
+        .bob_reg
+        .handle_kp_request(&s.bob, dave_dest, 1_000)
+        .expect("kp_req");
+    let out = dave_reg
+        .handle_kp_response(bob_dest, &kp, &mut dave_store)
+        .expect("kp_resp")
+        .expect("Some");
+    s.bob_reg
+        .receive_welcome(
+            &s.bob,
+            &out.welcome_bytes,
+            dave_dest,
+            &mut s.bob_store,
+            NOW_MS,
+        )
+        .expect("offered");
+    s.know(&dave);
+
+    let catchup = Scene::catchup(&dave, bob_dest, &group_h, &[(NOW_MS - 5_000, b"early")]);
+    s.feed_outcome(catchup).await;
+    let ct = dave_reg
+        .session_mut(&group_h)
+        .unwrap()
+        .encrypt(&frame_live(NOW_MS - 4_000, b"live"))
+        .expect("encrypt");
+    let live = min_lxmf::build_mls_app_msg(&dave, bob_dest, ENVELOPE_TS, &group_h, &ct);
+    let parsed = min_lxmf::parse(&live).expect("parse");
+    s.feed_outcome(LxmfOutcome::from_parsed(parsed, true)).await;
+    let m = s.metrics.snapshot();
+    assert_eq!(m.group_catchup_unheld, 1);
+    assert_eq!(m.group_msg_unknown_group, 1);
+
+    s.bob_reg
+        .answer_group_invite(&s.bob, &dave_dest, true, &mut s.bob_store, NOW_MS)
+        .expect("joined");
+    assert!(s.bob_reg.session_mut(&group_h).is_some(), "the control");
+    assert!(s.received().is_empty());
+    assert!(s.bob_store.group_history(&group_h, 100).unwrap().is_empty());
 }
 
 /// An unverified outcome carries no catch-up: Alice's name on it proves

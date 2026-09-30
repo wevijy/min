@@ -1492,6 +1492,10 @@ pub(super) async fn on_group_pending<T: Transport>(
         );
     }
     let dropped = state.group_registry.gc_expired_buffered(now_ms);
+    let held_expired = state.group_registry.expire_held_catchups(now_ms);
+    if let Some(sink) = events_tx.as_ref() {
+        sink.note_group_catchup_held_expired_ttl(held_expired);
+    }
     if dropped > 0 {
         tracing::debug!(
             dropped,

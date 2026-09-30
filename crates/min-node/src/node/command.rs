@@ -2323,6 +2323,9 @@ pub(super) async fn handle_command<T: Transport>(
                     return;
                 }
             };
+            if let Some(sink) = events_tx.as_ref() {
+                sink.note_group_catchup_held_expired_left(outcome.held_catchups);
+            }
             let now_f64 = clock.unix_secs_f64();
             for cred in &outcome.fanout_targets {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =

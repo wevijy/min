@@ -531,6 +531,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                 path_table: &state.path_table,
                 group_registry: &mut state.group_registry,
                 blocked_sends: &mut state.blocked_sends,
+                pairs: &state.pairs.registry,
             },
             Some(&mut MetaResourcePush::new(
                 &state.ratchet_registry,

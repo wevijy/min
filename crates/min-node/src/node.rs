@@ -882,6 +882,8 @@ pub(crate) struct GroupMetaCtx<'a> {
     path_table: &'a PathTable,
     group_registry: &'a mut crate::group_session::GroupRegistry,
     blocked_sends: &'a mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    /// Inbound pairs: the trust of a held catch-up's sender.
+    pairs: &'a min_ratchet::pair_registry::PairRegistry,
 }
 
 /// GROUP-FS F4: dispatcher для incoming MLS-related meta-LXMF
@@ -921,11 +923,45 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
     blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
 ) -> bool {
+    let no_pairs = min_ratchet::pair_registry::PairRegistry::default();
+    handle_incoming_group_meta_paired(
+        clock,
+        tx,
+        store,
+        me,
+        transport,
+        path_table,
+        group_registry,
+        &no_pairs,
+        lxmf,
+        blocked_sends,
+    )
+    .await
+}
+
+/// [`handle_incoming_group_meta`] with this node's inbound pairs, which
+/// grade the sender of a held catch-up; without them every sender is a
+/// stranger.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_incoming_group_meta_paired<T: Transport>(
+    clock: Clock,
+    tx: &Option<EventSink>,
+    store: &mut min_store::Store,
+    me: &PrivateIdentity,
+    transport: &T,
+    path_table: &PathTable,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    pairs: &min_ratchet::pair_registry::PairRegistry,
+    lxmf: &crate::events::LxmfOutcome,
+    blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+) -> bool {
     let mut ctx = GroupMetaCtx {
         store,
         path_table,
         group_registry,
         blocked_sends,
+        pairs,
     };
     handle_incoming_group_meta_pushing(clock, tx, me, transport, lxmf, &mut ctx, None).await
 }
@@ -1019,6 +1055,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
     let path_table = ctx.path_table;
     let group_registry = &mut *ctx.group_registry;
     let blocked_sends = &mut *ctx.blocked_sends;
+    let pairs = ctx.pairs;
     // Только meta-msg (content/title пустые) обрабатываем как group-meta.
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if !is_meta {
@@ -1444,6 +1481,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     )
                     .await;
                 }
+                release_held_catchups(clock, tx, store, group_registry, &out.group_id);
                 // GROUP-FS F6 S3: flush буферизованных app-msg'ей —
                 // повтор decrypt'а после продвинутого epoch'а. Это
                 // закрывает app-msg-before-commit ordering на mesh-релее.
@@ -1752,7 +1790,10 @@ async fn dispatch_group_meta_fields<T: Transport>(
             }
         }
         match group_registry.leave_group(group_id, store) {
-            Ok(_) => {
+            Ok(outcome) => {
+                if let Some(sink) = tx.as_ref() {
+                    sink.note_group_catchup_held_expired_left(outcome.held_catchups);
+                }
                 emit(
                     tx,
                     NodeEvent::GroupKicked {
@@ -2036,7 +2077,17 @@ async fn dispatch_group_meta_fields<T: Transport>(
     // pair rather than re-encrypted in MLS.
     if let Some(catchup) = &lxmf.group_catchup {
         let source = source_resolved.as_ref().map(|(_, public)| public);
-        receive_group_catchup(clock, tx, me, store, group_registry, lxmf, catchup, source);
+        receive_group_catchup(
+            clock,
+            tx,
+            me,
+            store,
+            group_registry,
+            pairs,
+            lxmf,
+            catchup,
+            source,
+        );
         return true;
     }
 
@@ -2082,11 +2133,6 @@ async fn dispatch_group_meta_fields<T: Transport>(
     false
 }
 
-/// A group message from `sender_cred` decrypted. The first one
-/// from a member other than the inviter confirms a group we joined; the
-/// UI hears it once through `GroupLivenessConfirmed`.
-/// TASK-208: a group message whose MLS sender the map places at a dest other
-/// than its carrier, while its own dest is unknown, has no author we can name.
 /// TASK-170 §5, steps 1–5: take a catch-up from `lxmf.source_hash`, which
 /// signed it for this node. `source` is the identity it verified against.
 ///
@@ -2097,6 +2143,10 @@ async fn dispatch_group_meta_fields<T: Transport>(
 /// is the dedup key too; the author shown still comes from `author_of`.
 /// The sender is noted alive, but no outstanding retry is acked: a
 /// catch-up does not prove it reached this node's epoch.
+///
+/// A source that is not yet a leaf of a group held here is held until the
+/// Commit that makes it one (`catchup_hold`), graded by the trust its
+/// inbound pair records in `pairs`.
 #[allow(clippy::too_many_arguments)]
 fn receive_group_catchup(
     clock: Clock,
@@ -2104,6 +2154,7 @@ fn receive_group_catchup(
     me: &PrivateIdentity,
     store: &mut min_store::Store,
     group_registry: &mut crate::group_session::GroupRegistry,
+    pairs: &min_ratchet::pair_registry::PairRegistry,
     lxmf: &crate::events::LxmfOutcome,
     catchup: &min_lxmf::GroupCatchup,
     source: Option<&PublicIdentity>,
@@ -2152,33 +2203,114 @@ fn receive_group_catchup(
     };
     let sender_key = source.sign_pub_bytes();
     if !session.has_member_signature_key(&sender_key, Some(&sender_key)) {
+        let trust = pairs
+            .sender_trust(&lxmf.source_hash)
+            .unwrap_or(min_ratchet::pair_registry::SenderTrust::Stranger);
+        for message in fresh {
+            let entry = crate::catchup_hold::HeldCatchup::new(
+                group_id,
+                &sender_key,
+                lxmf.source_hash,
+                trust,
+                message.msg_ts_ms,
+                message.body.clone(),
+            );
+            let evictions = group_registry.hold_catchup(entry, now_ms);
+            if let Some(sink) = tx.as_ref() {
+                sink.note_group_catchup_held_evicted(evictions);
+            }
+        }
         debug!(
             source = %hex::encode(lxmf.source_hash),
             group = %hex::encode(group_id),
-            "group catch-up from a non-member at our epoch — drop",
+            ?trust,
+            "group catch-up from a non-member at our epoch — held",
         );
         return;
     }
-    note_group_sender(group_registry, group_id, &sender_key, store, tx);
-    let Some(author) = group_registry.author_of(group_id, &sender_key, lxmf.source_hash) else {
-        warn_unattributed(group_id, lxmf.source_hash);
+    let messages = fresh.into_iter().map(|m| (m.msg_ts_ms, m.body.clone()));
+    deliver_catchup(
+        group_registry,
+        store,
+        tx,
+        group_id,
+        &sender_key,
+        lxmf.source_hash,
+        messages,
+        now_ms,
+    );
+}
+
+/// TASK-170 §5, steps 4–5: deliver catch-up messages of `sender_key`,
+/// carried by `source`, once each.
+#[allow(clippy::too_many_arguments)]
+fn deliver_catchup(
+    group_registry: &mut crate::group_session::GroupRegistry,
+    store: &mut min_store::Store,
+    tx: &Option<EventSink>,
+    group_id: &[u8],
+    sender_key: &[u8],
+    source: [u8; ADDRESS_LEN],
+    messages: impl IntoIterator<Item = (i64, Vec<u8>)>,
+    now_ms: i64,
+) {
+    note_group_sender(group_registry, group_id, sender_key, store, tx);
+    let Some(author) = group_registry.author_of(group_id, sender_key, source) else {
+        warn_unattributed(group_id, source);
         return;
     };
-    for message in fresh {
+    for (msg_ts_ms, body) in messages {
         deliver_group_message(
             group_registry,
             store,
             tx,
             group_id,
             author,
-            &sender_key,
-            message.msg_ts_ms,
-            message.body.clone(),
+            sender_key,
+            msg_ts_ms,
+            body,
             now_ms,
         );
     }
 }
 
+/// TASK-170 §5: after a Commit of `group_id` merged, deliver the held
+/// catch-ups whose sender it made a leaf; a message aged past
+/// `GROUP_CATCHUP_MAX_AGE_MS` while held is dropped as stale.
+fn release_held_catchups(
+    clock: Clock,
+    tx: &Option<EventSink>,
+    store: &mut min_store::Store,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    group_id: &[u8],
+) {
+    let now_ms = clock.unix_ms_i64();
+    let oldest_ms = now_ms.saturating_sub(crate::group_app::GROUP_CATCHUP_MAX_AGE_MS);
+    for held in group_registry.release_held_catchups(group_id) {
+        if held.msg_ts_ms < oldest_ms {
+            if let Some(sink) = tx.as_ref() {
+                sink.note_group_catchup_stale();
+            }
+            continue;
+        }
+        deliver_catchup(
+            group_registry,
+            store,
+            tx,
+            group_id,
+            &held.sender_key,
+            held.source,
+            [(held.msg_ts_ms, held.body)],
+            now_ms,
+        );
+    }
+}
+
+/// A group message from `sender_cred` decrypted. The first one
+/// from a member other than the inviter confirms a group we joined; the
+/// UI hears it once through `GroupLivenessConfirmed`.
+/// TASK-208: a group message whose MLS sender the map places at a dest other
+/// than its carrier, while its own dest is unknown, has no author we can name.
 fn warn_unattributed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
     warn!(
         group = %hex::encode(group_id),
@@ -9209,6 +9341,7 @@ async fn ingest_secure_app_body<T: Transport>(
             path_table,
             group_registry: &mut *group_registry,
             blocked_sends: &mut *blocked_sends,
+            pairs: &state.pairs.registry,
         },
         Some(&mut push),
     )
@@ -10002,6 +10135,7 @@ async fn replay_held_inbound<T: Transport>(
                 path_table,
                 group_registry: &mut *group_registry,
                 blocked_sends: &mut *blocked_sends,
+                pairs: &state.pairs.registry,
             },
             Some(&mut push),
         )

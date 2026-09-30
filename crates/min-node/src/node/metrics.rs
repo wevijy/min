@@ -326,6 +326,16 @@ pub struct Metrics {
     /// TASK-170 §5 step 3, §9: a catch-up for a group this node does not
     /// hold (it came before the Welcome was read), dropped.
     pub group_catchup_unheld: AtomicU64,
+    /// TASK-170 §5: a held catch-up of a stranger pushed out by a bound (§5).
+    pub group_catchup_held_evicted_stranger: AtomicU64,
+    /// TASK-170 §5: a held catch-up of a known sender pushed out by another sender's hold, its sender holding the largest share.
+    pub group_catchup_held_evicted_share: AtomicU64,
+    /// TASK-170 §5: a held catch-up pushed out by a newer one of its own sender.
+    pub group_catchup_held_evicted_age: AtomicU64,
+    /// TASK-170 §5: a held catch-up whose sender did not become a leaf within `GROUP_CATCHUP_HOLD_TTL_MS`.
+    pub group_catchup_held_expired_ttl: AtomicU64,
+    /// TASK-170 §5: a held catch-up dropped because this node left its group.
+    pub group_catchup_held_expired_left: AtomicU64,
     /// `QUEUE-1`: очередь придержанных к пиру уничтожена целиком, потому что
     /// путь к нему пропал (`PqReadiness::Unknown`).
     ///
@@ -788,6 +798,21 @@ impl Metrics {
             group_catchup_wrong_dest: self.group_catchup_wrong_dest.load(Ordering::Relaxed),
             group_catchup_stale: self.group_catchup_stale.load(Ordering::Relaxed),
             group_catchup_unheld: self.group_catchup_unheld.load(Ordering::Relaxed),
+            group_catchup_held_evicted_stranger: self
+                .group_catchup_held_evicted_stranger
+                .load(Ordering::Relaxed),
+            group_catchup_held_evicted_share: self
+                .group_catchup_held_evicted_share
+                .load(Ordering::Relaxed),
+            group_catchup_held_evicted_age: self
+                .group_catchup_held_evicted_age
+                .load(Ordering::Relaxed),
+            group_catchup_held_expired_ttl: self
+                .group_catchup_held_expired_ttl
+                .load(Ordering::Relaxed),
+            group_catchup_held_expired_left: self
+                .group_catchup_held_expired_left
+                .load(Ordering::Relaxed),
             opportunistic_dropped_no_path: self
                 .opportunistic_dropped_no_path
                 .load(Ordering::Relaxed),
@@ -1006,6 +1031,11 @@ pub struct MetricsSnapshot {
     pub group_catchup_wrong_dest: u64,
     pub group_catchup_stale: u64,
     pub group_catchup_unheld: u64,
+    pub group_catchup_held_evicted_stranger: u64,
+    pub group_catchup_held_evicted_share: u64,
+    pub group_catchup_held_evicted_age: u64,
+    pub group_catchup_held_expired_ttl: u64,
+    pub group_catchup_held_expired_left: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).

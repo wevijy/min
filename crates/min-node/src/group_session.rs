@@ -1002,6 +1002,8 @@ pub struct LeaveOutcome {
     /// Credentials оставшихся членов (excluding self) на момент leave —
     /// fan-out targets. Path resolution через path_table в node.rs.
     pub fanout_targets: Vec<Vec<u8>>,
+    /// Held catch-ups of the group, dropped with it.
+    pub held_catchups: usize,
 }
 
 /// Результат [`GroupRegistry::change_role`]. Caller fan-out'ит
@@ -2521,6 +2523,9 @@ pub struct GroupRegistry {
     /// расшифровались (наш epoch отстаёт от sender'а). На `apply_commit`
     /// flush повторяет decrypt; gc сбрасывает по TTL.
     buffered_app_msgs: HashMap<Vec<u8>, VecDeque<BufferedAppMsg>>,
+    /// TASK-170 §5: catch-ups from senders that are not yet a leaf here,
+    /// waiting for the Commit that makes them one. In memory only.
+    catchup_hold: crate::catchup_hold::CatchupHold,
     /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: per-group очередь commit'ов, которые
     /// не легли, но ещё могут лечь (см. [`DeferredCommit`]). Прогоняется на
     /// каждый входящий commit до неподвижной точки. В RAM (mirror
@@ -2686,6 +2691,7 @@ impl GroupRegistry {
             mint_window: VecDeque::new(),
             outstanding_fanouts: HashMap::new(),
             buffered_app_msgs: HashMap::new(),
+            catchup_hold: crate::catchup_hold::CatchupHold::default(),
             deferred_commits: HashMap::new(),
             deferred_by_future_epoch: 0,
             recent_welcomes: HashMap::new(),
@@ -5143,8 +5149,12 @@ impl GroupRegistry {
         self.outstanding_fanouts.remove(group_id);
         self.buffered_app_msgs.remove(group_id);
         self.deferred_commits.remove(group_id);
+        let held_catchups = self.catchup_hold.drop_group(group_id);
 
-        Ok(LeaveOutcome { fanout_targets })
+        Ok(LeaveOutcome {
+            fanout_targets,
+            held_catchups,
+        })
     }
 
     /// GROUP-ROLES S6c: применить admin-block/unblock участника.
@@ -5508,6 +5518,42 @@ impl GroupRegistry {
                 sender_hint: b.sender_hint,
             })
             .collect()
+    }
+
+    /// TASK-170 §5: hold a catch-up message until its sender becomes a leaf.
+    pub(crate) fn hold_catchup(
+        &mut self,
+        entry: crate::catchup_hold::HeldCatchup,
+        now_ms: i64,
+    ) -> crate::catchup_hold::HoldEvictions {
+        self.catchup_hold.hold(entry, now_ms)
+    }
+
+    /// TASK-170 §5: the held catch-ups of `group_id` whose sender is now a
+    /// leaf whose signature key and credential are that key; the rest keep
+    /// waiting. Nothing when the group is not held.
+    pub(crate) fn release_held_catchups(
+        &mut self,
+        group_id: &[u8],
+    ) -> Vec<crate::catchup_hold::HeldCatchup> {
+        let Some(entry) = self.groups.get(group_id) else {
+            return Vec::new();
+        };
+        let session = &entry.session;
+        self.catchup_hold.release(group_id, |sender_key| {
+            session.has_member_signature_key(sender_key, Some(sender_key))
+        })
+    }
+
+    /// TASK-170 §5: drop the catch-ups held longer than
+    /// [`crate::catchup_hold::GROUP_CATCHUP_HOLD_TTL_MS`]; returns how many.
+    pub fn expire_held_catchups(&mut self, now_ms: i64) -> usize {
+        self.catchup_hold.expire(now_ms)
+    }
+
+    /// Bytes of catch-ups held for `group_id`.
+    pub fn held_catchup_bytes(&self, group_id: &[u8]) -> usize {
+        self.catchup_hold.group_bytes(group_id)
     }
 
     /// GROUP-FS F6 S3 (receiver-side): дропнуть буферизованные app-msg'и
