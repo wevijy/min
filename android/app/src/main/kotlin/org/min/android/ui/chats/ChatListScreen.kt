@@ -59,6 +59,8 @@ import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.NoSearchResults
+import org.min.android.ui.components.rememberSearch
 import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.StatusChip
 import org.min.android.ui.theme.minColors
@@ -108,7 +110,6 @@ fun ChatListScreen(
     // содержимое, и `showNewChat` обязан пережить уход в стороннюю
     // CaptureActivity.
     var searchQuery by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<MsgSearchResult>>(emptyList()) }
     // UI-REDESIGN M1: search свёрнут под иконку (design-track); folder-tabs фильтр.
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     // TASK-190: Back closes the search before it leaves the app.
@@ -118,15 +119,8 @@ fun ChatListScreen(
     }
     var folderIdx by rememberSaveable { mutableStateOf(0) }
     // Debounce: не дёргаем FFI на каждый символ (decode-on-query расшифровывает).
-    LaunchedEffect(searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isBlank()) {
-            searchResults = emptyList()
-        } else {
-            kotlinx.coroutines.delay(250)
-            searchResults = nodeVm.searchMessages(q)
-        }
-    }
+    val search = rememberSearch(searchQuery) { nodeVm.searchMessages(it) }
+    val searchResults = search.hits
     if (showNewChat) {
         NewChatDialog(
             onDismiss = { showNewChat = false },
@@ -304,14 +298,7 @@ fun ChatListScreen(
             if (searchQuery.isNotBlank()) {
                 // MSGR-SEARCH: режим результатов. Каждое совпадение → открыть чат.
                 if (searchResults.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            stringResource(R.string.search_no_results),
-                            color = MaterialTheme.minColors.text2,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(32.dp),
-                        )
-                    }
+                    NoSearchResults(search.pending, Modifier.fillMaxSize().padding(32.dp))
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(searchResults, key = { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }) { hit ->

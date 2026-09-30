@@ -77,6 +77,8 @@ import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.NoSearchResults
+import org.min.android.ui.components.rememberSearch
 import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
 
@@ -227,9 +229,6 @@ fun ChatScreen(
     // Поисковый запрос — такой же пользовательский текст, как черновик
     // (обычно имя или фраза из переписки); см. комментарий у `draft`.
     var searchQuery by remember(peerHashHex) { mutableStateOf("") }
-    var searchHits by remember(peerHashHex) {
-        mutableStateOf<List<MsgSearchResult>>(emptyList())
-    }
     // TASK-190: Back closes the search before it leaves the chat.
     BackHandler(enabled = searchOpen) {
         searchOpen = false
@@ -237,15 +236,7 @@ fun ChatScreen(
     }
     // Debounce как в списке чатов: decode-on-query расшифровывает тела, дёргать
     // FFI на каждый символ дорого.
-    LaunchedEffect(searchQuery, peerHashHex) {
-        val q = searchQuery.trim()
-        if (q.isBlank()) {
-            searchHits = emptyList()
-        } else {
-            kotlinx.coroutines.delay(250)
-            searchHits = nodeVm.searchInChat(peerHashHex, q)
-        }
-    }
+    val search = rememberSearch(searchQuery, key = peerHashHex) { nodeVm.searchInChat(peerHashHex, it) }
 
     LaunchedEffect(peerHashHex) {
         nodeVm.markRead(peerHashHex)
@@ -369,7 +360,8 @@ fun ChatScreen(
             // читается прямо в строке результата (честный остаток назван в
             // отчёте единицы 13).
             ChatSearchResults(
-                hits = searchHits,
+                hits = search.hits,
+                pending = search.pending,
                 todayStr = todayStr,
                 yesterdayStr = yesterdayStr,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -1237,18 +1229,13 @@ private fun ChatSearchBar(
 @Composable
 private fun ChatSearchResults(
     hits: List<MsgSearchResult>,
+    pending: Boolean,
     todayStr: String,
     yesterdayStr: String,
     modifier: Modifier = Modifier,
 ) {
     if (hits.isEmpty()) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text(
-                stringResource(R.string.search_no_results),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
+        NoSearchResults(pending, modifier)
         return
     }
     val youPrefix = stringResource(R.string.search_you_prefix)
