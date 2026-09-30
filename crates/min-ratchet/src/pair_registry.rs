@@ -10,9 +10,11 @@
 //!
 //! Inbound caps: two pairs per sender (the newest by `established_at`),
 //! [`INBOUND_PAIR_MAX`] in total, of which strangers hold at most
-//! [`INBOUND_PAIR_STRANGER_MAX`]. A stranger over its share is refused; a
-//! known sender over the total evicts the least recently used known pair,
-//! whose sender recovers by a resend (§7.3).
+//! [`INBOUND_PAIR_STRANGER_MAX`]. Over the total a sender evicts by its
+//! [`SenderTrust`]: a stranger never, a co-member only the least recently
+//! used co-member pair and at most [`PAIR_EVICT_PER_WINDOW`] times per
+//! window, a contact a co-member pair first and a contact pair only when no
+//! co-member pair is left. An evicted sender recovers by a resend (§7.3).
 
 use std::collections::HashMap;
 
@@ -31,12 +33,46 @@ pub const INBOUND_PAIR_STRANGER_MAX: usize = INBOUND_PAIR_MAX / 4;
 pub const INBOUND_PAIRS_PER_SENDER: usize = 2;
 /// An outbound pair is used only while this far from its expiry.
 pub const PAIR_EXPIRY_MARGIN_SECS: u64 = 24 * 60 * 60;
+/// Evictions co-members may cause per [`PAIR_EVICT_WINDOW_SECS`]: joining a
+/// large group must not let its members sweep the registry in a minute.
+pub const PAIR_EVICT_PER_WINDOW: usize = 64;
+pub const PAIR_EVICT_WINDOW_SECS: u64 = 10 * 60;
 /// Serialised registry format.
-pub const PAIR_REGISTRY_FORMAT_VER: u8 = 1;
+pub const PAIR_REGISTRY_FORMAT_VER: u8 = 2;
 
 type PairId = [u8; PAIR_ID_LEN];
 type Address = [u8; ADDRESS_LEN];
 type Seed = Zeroizing<[u8; PAIR_SEED_LEN]>;
+
+/// How much this node trusts the sender of an inbound pair (§6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SenderTrust {
+    /// Neither a contact nor a member of a shared group.
+    Stranger,
+    /// A member of a group this node is in.
+    CoMember,
+    /// A contact of this node.
+    Contact,
+}
+
+impl SenderTrust {
+    fn to_byte(self) -> u8 {
+        match self {
+            Self::Stranger => 0,
+            Self::CoMember => 1,
+            Self::Contact => 2,
+        }
+    }
+
+    fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Stranger),
+            1 => Some(Self::CoMember),
+            2 => Some(Self::Contact),
+            _ => None,
+        }
+    }
+}
 
 /// A seed a peer transferred to us.
 pub struct InboundPair {
@@ -44,8 +80,7 @@ pub struct InboundPair {
     pub seed: Seed,
     pub established_at: u64,
     pub expires_at: u64,
-    /// The sender was neither a contact nor a co-member when it arrived.
-    pub stranger: bool,
+    pub trust: SenderTrust,
     pub last_used: u64,
 }
 
@@ -63,7 +98,8 @@ pub struct OutboundPair {
 pub enum InboundOutcome {
     /// Stored as a new pair.
     Stored,
-    /// Stored after evicting the least recently used known pair.
+    /// Stored after evicting the least recently used pair the sender's
+    /// trust may evict.
     StoredEvicting { evicted: PairId },
     /// The same seed is already stored: nothing changed, ack again.
     AlreadyKnown,
@@ -71,7 +107,8 @@ pub enum InboundOutcome {
     Collision,
     /// The sender already has newer pairs: refused, no ack.
     Older,
-    /// A stranger over its share, or the total full of strangers: refused.
+    /// A stranger over its share, or the total full with nothing this
+    /// sender may evict, or the co-member eviction budget spent: refused.
     Full,
 }
 
@@ -88,6 +125,31 @@ pub enum PairRegistryError {
 pub struct PairRegistry {
     inbound: HashMap<PairId, InboundPair>,
     outbound: HashMap<Address, Vec<OutboundPair>>,
+    /// Kept in memory only: a restart grants a fresh budget.
+    co_member_evictions: EvictionWindow,
+}
+
+/// Evictions counted in the current window.
+#[derive(Default)]
+struct EvictionWindow {
+    start: u64,
+    count: usize,
+}
+
+impl EvictionWindow {
+    /// Count one eviction at `now`; `false` when the window's budget is
+    /// spent. A clock stepping back opens a new window.
+    fn charge(&mut self, now: u64) -> bool {
+        if now < self.start || now >= self.start.saturating_add(PAIR_EVICT_WINDOW_SECS) {
+            self.start = now;
+            self.count = 0;
+        }
+        if self.count >= PAIR_EVICT_PER_WINDOW {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
 }
 
 const INBOUND_ENTRY_LEN: usize = ADDRESS_LEN + PAIR_SEED_LEN + 8 + 8 + 8 + 1;
@@ -95,8 +157,9 @@ const OUTBOUND_ENTRY_LEN: usize = ADDRESS_LEN + PAIR_SEED_LEN + 8 + 8 + 1;
 const FLAG_SET: u8 = 1;
 
 impl PairRegistry {
-    /// Store a verified transfer (§3.2 step 7) under the caps above.
-    pub fn accept_inbound(&mut self, pair: InboundPair) -> InboundOutcome {
+    /// Store a verified transfer (§3.2 step 7) at `now` under the caps
+    /// above.
+    pub fn accept_inbound(&mut self, pair: InboundPair, now: u64) -> InboundOutcome {
         let id = pair_id(&pair.seed);
         if let Some(held) = self.inbound.get(&id) {
             return if pair_seeds_equal(&held.seed, &pair.seed) {
@@ -123,25 +186,21 @@ impl PairRegistry {
             None
         };
 
-        let replaced_stranger = replaced.is_some_and(|r| self.inbound[&r].stranger);
-        let strangers = self.inbound.values().filter(|held| held.stranger).count()
+        let is_stranger = |held: &InboundPair| held.trust == SenderTrust::Stranger;
+        let replaced_stranger = replaced.is_some_and(|r| is_stranger(&self.inbound[&r]));
+        let strangers = self
+            .inbound
+            .values()
+            .filter(|held| is_stranger(held))
+            .count()
             - usize::from(replaced_stranger);
-        if pair.stranger && strangers >= INBOUND_PAIR_STRANGER_MAX {
+        if is_stranger(&pair) && strangers >= INBOUND_PAIR_STRANGER_MAX {
             return InboundOutcome::Full;
         }
         let total = self.inbound.len() - usize::from(replaced.is_some());
         let evicted = if total >= INBOUND_PAIR_MAX {
-            if pair.stranger {
-                return InboundOutcome::Full;
-            }
-            let lru = self
-                .inbound
-                .iter()
-                .filter(|(held_id, held)| !held.stranger && Some(**held_id) != replaced)
-                .min_by_key(|(held_id, held)| (held.last_used, **held_id))
-                .map(|(held_id, _)| *held_id);
-            match lru {
-                Some(lru) => Some(lru),
+            match self.eviction_victim(pair.trust, replaced, now) {
+                Some(victim) => Some(victim),
                 None => return InboundOutcome::Full,
             }
         } else {
@@ -155,6 +214,42 @@ impl PairRegistry {
         match evicted {
             Some(evicted) => InboundOutcome::StoredEvicting { evicted },
             None => InboundOutcome::Stored,
+        }
+    }
+
+    /// The pair a sender of `trust` may evict, `spared` aside; a co-member
+    /// eviction is charged to the window.
+    fn eviction_victim(
+        &mut self,
+        trust: SenderTrust,
+        spared: Option<PairId>,
+        now: u64,
+    ) -> Option<PairId> {
+        let tiers: &[SenderTrust] = match trust {
+            SenderTrust::Stranger => return None,
+            SenderTrust::CoMember => &[SenderTrust::CoMember],
+            SenderTrust::Contact => &[SenderTrust::CoMember, SenderTrust::Contact],
+        };
+        let victim = tiers.iter().find_map(|tier| {
+            self.inbound
+                .iter()
+                .filter(|(held_id, held)| held.trust == *tier && Some(**held_id) != spared)
+                .min_by_key(|(held_id, held)| (held.last_used, **held_id))
+                .map(|(held_id, _)| *held_id)
+        })?;
+        if trust == SenderTrust::CoMember && !self.co_member_evictions.charge(now) {
+            return None;
+        }
+        Some(victim)
+    }
+
+    /// Set the trust of every inbound pair of `sender`: it became a contact,
+    /// joined or left a shared group. Shares are enforced on arrival only.
+    pub fn reclassify(&mut self, sender: &Address, trust: SenderTrust) {
+        for held in self.inbound.values_mut() {
+            if held.sender == *sender {
+                held.trust = trust;
+            }
         }
     }
 
@@ -258,7 +353,7 @@ impl PairRegistry {
             out.extend_from_slice(&held.established_at.to_be_bytes());
             out.extend_from_slice(&held.expires_at.to_be_bytes());
             out.extend_from_slice(&held.last_used.to_be_bytes());
-            out.push(if held.stranger { FLAG_SET } else { 0 });
+            out.push(held.trust.to_byte());
         }
         out.extend_from_slice(&count_bytes(n_out));
         for (peer, pairs) in &self.outbound {
@@ -290,7 +385,7 @@ impl PairRegistry {
                 established_at: reader.u64()?,
                 expires_at: reader.u64()?,
                 last_used: reader.u64()?,
-                stranger: reader.flag()?,
+                trust: reader.trust()?,
             };
             if registry.inbound.insert(pair_id(&pair.seed), pair).is_some() {
                 return Err(PairRegistryError::Malformed { at });
@@ -359,6 +454,11 @@ impl Reader<'_> {
         }
     }
 
+    fn trust(&mut self) -> Result<SenderTrust, PairRegistryError> {
+        let at = self.at;
+        SenderTrust::from_byte(self.byte()?).ok_or(PairRegistryError::Malformed { at })
+    }
+
     /// A count of `entry_len`-byte entries, refused before any allocation
     /// when the remaining bytes cannot hold them.
     fn count(&mut self, entry_len: usize) -> Result<usize, PairRegistryError> {
@@ -393,13 +493,17 @@ mod tests {
         a
     }
 
-    fn inbound(sender: u32, n: u32, established_at: u64, stranger: bool) -> InboundPair {
+    const STRANGER: SenderTrust = SenderTrust::Stranger;
+    const CO: SenderTrust = SenderTrust::CoMember;
+    const CONTACT: SenderTrust = SenderTrust::Contact;
+
+    fn inbound(sender: u32, n: u32, established_at: u64, trust: SenderTrust) -> InboundPair {
         InboundPair {
             sender: addr(sender),
             seed: seed(n),
             established_at,
             expires_at: established_at + 21 * DAY,
-            stranger,
+            trust,
             last_used: established_at,
         }
     }
@@ -417,7 +521,7 @@ mod tests {
     fn inbound_is_stored_found_by_id_and_touched() {
         let mut reg = PairRegistry::default();
         assert_eq!(
-            reg.accept_inbound(inbound(1, 1, NOW, false)),
+            reg.accept_inbound(inbound(1, 1, NOW, CO), NOW),
             InboundOutcome::Stored
         );
         let id = pair_id(&seed(1));
@@ -429,10 +533,10 @@ mod tests {
     #[test]
     fn a_repeated_transfer_changes_nothing_and_a_collision_is_refused() {
         let mut reg = PairRegistry::default();
-        reg.accept_inbound(inbound(1, 1, NOW, false));
-        let mut again = inbound(1, 1, NOW + 100, false);
+        reg.accept_inbound(inbound(1, 1, NOW, CO), NOW);
+        let mut again = inbound(1, 1, NOW + 100, CO);
         again.expires_at = NOW + 99 * DAY;
-        assert_eq!(reg.accept_inbound(again), InboundOutcome::AlreadyKnown);
+        assert_eq!(reg.accept_inbound(again, NOW), InboundOutcome::AlreadyKnown);
         let id = pair_id(&seed(1));
         assert_eq!(
             reg.inbound(&id).unwrap().expires_at,
@@ -443,9 +547,9 @@ mod tests {
 
         // Same id, other seed: a 64-bit id collision cannot be found by
         // search here, so plant another seed under the id directly.
-        reg.inbound.insert(id, inbound(3, 3, NOW, false));
+        reg.inbound.insert(id, inbound(3, 3, NOW, CO));
         assert_eq!(
-            reg.accept_inbound(inbound(1, 1, NOW, false)),
+            reg.accept_inbound(inbound(1, 1, NOW, CO), NOW),
             InboundOutcome::Collision
         );
         assert_eq!(
@@ -458,14 +562,14 @@ mod tests {
     #[test]
     fn a_sender_keeps_its_two_newest_pairs() {
         let mut reg = PairRegistry::default();
-        reg.accept_inbound(inbound(1, 1, NOW, false));
-        reg.accept_inbound(inbound(1, 2, NOW + 10, false));
+        reg.accept_inbound(inbound(1, 1, NOW, CO), NOW);
+        reg.accept_inbound(inbound(1, 2, NOW + 10, CO), NOW);
         assert_eq!(
-            reg.accept_inbound(inbound(1, 3, NOW - 5, false)),
+            reg.accept_inbound(inbound(1, 3, NOW - 5, CO), NOW),
             InboundOutcome::Older
         );
         assert_eq!(
-            reg.accept_inbound(inbound(1, 4, NOW + 20, false)),
+            reg.accept_inbound(inbound(1, 4, NOW + 20, CO), NOW),
             InboundOutcome::Stored
         );
         assert_eq!(reg.inbound_len(), 2);
@@ -479,33 +583,33 @@ mod tests {
         let mut reg = PairRegistry::default();
         // Sender 0 holds two pairs, senders 1.. one each: the share is full.
         assert_eq!(
-            reg.accept_inbound(inbound(0, 90_000, NOW, true)),
+            reg.accept_inbound(inbound(0, 90_000, NOW, STRANGER), NOW),
             InboundOutcome::Stored
         );
         for n in 0..INBOUND_PAIR_STRANGER_MAX as u32 - 1 {
             assert_eq!(
-                reg.accept_inbound(inbound(n, n, NOW + 1, true)),
+                reg.accept_inbound(inbound(n, n, NOW + 1, STRANGER), NOW),
                 InboundOutcome::Stored
             );
         }
         let next = INBOUND_PAIR_STRANGER_MAX as u32;
         assert_eq!(
-            reg.accept_inbound(inbound(next, next, NOW, true)),
+            reg.accept_inbound(inbound(next, next, NOW, STRANGER), NOW),
             InboundOutcome::Full
         );
         // A stranger's second pair grows the share as well.
         assert_eq!(
-            reg.accept_inbound(inbound(1, 90_001, NOW + 2, true)),
+            reg.accept_inbound(inbound(1, 90_001, NOW + 2, STRANGER), NOW),
             InboundOutcome::Full
         );
         // A known sender still gets in.
         assert_eq!(
-            reg.accept_inbound(inbound(next + 1, next + 1, NOW, false)),
+            reg.accept_inbound(inbound(next + 1, next + 1, NOW, CO), NOW),
             InboundOutcome::Stored
         );
         // A stranger replacing its own oldest pair does not grow the share.
         assert_eq!(
-            reg.accept_inbound(inbound(0, 90_002, NOW + 2, true)),
+            reg.accept_inbound(inbound(0, 90_002, NOW + 2, STRANGER), NOW),
             InboundOutcome::Stored
         );
         assert!(
@@ -515,15 +619,142 @@ mod tests {
         assert_eq!(reg.inbound_len(), INBOUND_PAIR_STRANGER_MAX + 1);
     }
 
+    /// Fill the registry to the total: the stranger share, then `contacts`
+    /// contacts, then co-members; sender `n` holds seed `n`.
+    fn fill(reg: &mut PairRegistry, contacts: u32) {
+        let strangers = INBOUND_PAIR_STRANGER_MAX as u32;
+        for n in 0..INBOUND_PAIR_MAX as u32 {
+            let trust = if n < strangers {
+                STRANGER
+            } else if n < strangers + contacts {
+                CONTACT
+            } else {
+                CO
+            };
+            assert_eq!(
+                reg.accept_inbound(inbound(n, n, NOW, trust), NOW),
+                InboundOutcome::Stored
+            );
+        }
+    }
+
+    fn count(reg: &PairRegistry, trust: SenderTrust) -> usize {
+        reg.inbound
+            .values()
+            .filter(|held| held.trust == trust)
+            .count()
+    }
+
+    /// Mark every co-member pair used after the contacts' pairs, so a
+    /// trust-blind LRU would pick a contact.
+    fn touch_co_members(reg: &mut PairRegistry) {
+        for held in reg.inbound.values_mut() {
+            if held.trust == CO {
+                held.last_used = NOW + 100;
+            }
+        }
+    }
+
     #[test]
-    fn a_known_sender_over_the_total_evicts_the_least_recently_used_known_pair() {
+    fn a_co_member_never_evicts_a_contact_even_the_least_recently_used() {
+        let mut reg = PairRegistry::default();
+        fill(&mut reg, 100);
+        touch_co_members(&mut reg);
+        let full = INBOUND_PAIR_MAX as u32;
+        assert!(matches!(
+            reg.accept_inbound(inbound(full, full, NOW, CO), NOW),
+            InboundOutcome::StoredEvicting { .. }
+        ));
+        assert_eq!(count(&reg, CONTACT), 100);
+        assert_eq!(reg.inbound_len(), INBOUND_PAIR_MAX);
+    }
+
+    #[test]
+    fn a_co_member_is_refused_when_only_contacts_could_be_evicted() {
+        let mut reg = PairRegistry::default();
+        fill(
+            &mut reg,
+            (INBOUND_PAIR_MAX - INBOUND_PAIR_STRANGER_MAX) as u32,
+        );
+        let full = INBOUND_PAIR_MAX as u32;
+        assert_eq!(
+            reg.accept_inbound(inbound(full, full, NOW, CO), NOW),
+            InboundOutcome::Full
+        );
+        // A contact evicts a contact when no co-member pair is left.
+        assert!(matches!(
+            reg.accept_inbound(inbound(full + 1, full + 1, NOW, CONTACT), NOW),
+            InboundOutcome::StoredEvicting { .. }
+        ));
+        assert_eq!(reg.inbound_len(), INBOUND_PAIR_MAX);
+    }
+
+    #[test]
+    fn a_contact_evicts_a_co_member_before_a_contact() {
+        let mut reg = PairRegistry::default();
+        fill(&mut reg, 100);
+        touch_co_members(&mut reg);
+        let co_members = count(&reg, CO);
+        let full = INBOUND_PAIR_MAX as u32;
+        assert!(matches!(
+            reg.accept_inbound(inbound(full, full, NOW, CONTACT), NOW),
+            InboundOutcome::StoredEvicting { .. }
+        ));
+        assert_eq!(count(&reg, CONTACT), 101);
+        assert_eq!(count(&reg, CO), co_members - 1);
+    }
+
+    #[test]
+    fn co_member_evictions_are_capped_per_window_and_contact_ones_are_not() {
+        let mut reg = PairRegistry::default();
+        fill(&mut reg, 0);
+        let first = INBOUND_PAIR_MAX as u32;
+        for n in first..first + PAIR_EVICT_PER_WINDOW as u32 {
+            assert!(matches!(
+                reg.accept_inbound(inbound(n, n, NOW, CO), NOW + 1),
+                InboundOutcome::StoredEvicting { .. }
+            ));
+        }
+        let next = first + PAIR_EVICT_PER_WINDOW as u32;
+        assert_eq!(
+            reg.accept_inbound(inbound(next, next, NOW, CO), NOW + 2),
+            InboundOutcome::Full,
+            "budget spent"
+        );
+        assert!(matches!(
+            reg.accept_inbound(inbound(next + 1, next + 1, NOW, CONTACT), NOW + 2),
+            InboundOutcome::StoredEvicting { .. }
+        ));
+        assert!(matches!(
+            reg.accept_inbound(
+                inbound(next + 2, next + 2, NOW, CO),
+                NOW + 1 + PAIR_EVICT_WINDOW_SECS
+            ),
+            InboundOutcome::StoredEvicting { .. }
+        ));
+    }
+
+    #[test]
+    fn reclassify_sets_the_trust_of_every_pair_of_the_sender() {
+        let mut reg = PairRegistry::default();
+        reg.accept_inbound(inbound(1, 1, NOW, STRANGER), NOW);
+        reg.accept_inbound(inbound(1, 2, NOW + 1, STRANGER), NOW);
+        reg.accept_inbound(inbound(2, 3, NOW, STRANGER), NOW);
+        reg.reclassify(&addr(1), CONTACT);
+        assert_eq!(reg.inbound(&pair_id(&seed(1))).unwrap().trust, CONTACT);
+        assert_eq!(reg.inbound(&pair_id(&seed(2))).unwrap().trust, CONTACT);
+        assert_eq!(reg.inbound(&pair_id(&seed(3))).unwrap().trust, STRANGER);
+    }
+
+    #[test]
+    fn a_co_member_over_the_total_evicts_the_least_recently_used_co_member_pair() {
         let mut reg = PairRegistry::default();
         let strangers = INBOUND_PAIR_STRANGER_MAX as u32;
         for n in 0..strangers {
-            reg.accept_inbound(inbound(n, n, NOW, true));
+            reg.accept_inbound(inbound(n, n, NOW, STRANGER), NOW);
         }
         for n in strangers..INBOUND_PAIR_MAX as u32 {
-            reg.accept_inbound(inbound(n, n, NOW, false));
+            reg.accept_inbound(inbound(n, n, NOW, CO), NOW);
         }
         assert_eq!(reg.inbound_len(), INBOUND_PAIR_MAX);
         // Every known pair used later than the one of sender `strangers + 7`.
@@ -534,7 +765,7 @@ mod tests {
         }
         let full = INBOUND_PAIR_MAX as u32;
         assert_eq!(
-            reg.accept_inbound(inbound(full, full, NOW, false)),
+            reg.accept_inbound(inbound(full, full, NOW, CO), NOW),
             InboundOutcome::StoredEvicting {
                 evicted: pair_id(&seed(strangers + 7))
             }
@@ -542,7 +773,7 @@ mod tests {
         assert_eq!(reg.inbound_len(), INBOUND_PAIR_MAX);
         // A stranger does not evict even with the total full.
         assert_eq!(
-            reg.accept_inbound(inbound(full + 1, full + 1, NOW, true)),
+            reg.accept_inbound(inbound(full + 1, full + 1, NOW, STRANGER), NOW),
             InboundOutcome::Full
         );
     }
@@ -600,10 +831,10 @@ mod tests {
     #[test]
     fn prune_erases_expired_pairs_in_both_directions() {
         let mut reg = PairRegistry::default();
-        reg.accept_inbound(inbound(1, 1, NOW, false));
-        let mut short = inbound(2, 2, NOW, false);
+        reg.accept_inbound(inbound(1, 1, NOW, CO), NOW);
+        let mut short = inbound(2, 2, NOW, CO);
         short.expires_at = NOW + 5;
-        reg.accept_inbound(short);
+        reg.accept_inbound(short, NOW);
         let peer = addr(9);
         let mut gone = outbound(3, NOW);
         gone.expires_at = NOW + 5;
@@ -623,15 +854,16 @@ mod tests {
     #[test]
     fn roundtrip_keeps_every_field() {
         let mut reg = PairRegistry::default();
-        reg.accept_inbound(inbound(1, 1, NOW, true));
-        reg.accept_inbound(inbound(2, 2, NOW + 3, false));
+        reg.accept_inbound(inbound(1, 1, NOW, STRANGER), NOW);
+        reg.accept_inbound(inbound(2, 2, NOW + 3, CO), NOW);
+        reg.accept_inbound(inbound(5, 5, NOW + 4, CONTACT), NOW);
         reg.inbound_seed(&pair_id(&seed(2)), NOW + 77);
         reg.start_outbound(addr(9), outbound(3, NOW));
         reg.confirm_outbound(&addr(9), &pair_ack(&seed(3)));
         reg.start_outbound(addr(9), outbound(4, NOW + 1));
 
         let back = PairRegistry::from_bytes(&reg.to_bytes()).unwrap();
-        assert_eq!(back.inbound_len(), 2);
+        assert_eq!(back.inbound_len(), 3);
         for (id, pair) in &reg.inbound {
             let got = back.inbound(id).unwrap();
             assert!(pair_seeds_equal(&got.seed, &pair.seed));
@@ -640,14 +872,14 @@ mod tests {
                     got.sender,
                     got.established_at,
                     got.expires_at,
-                    got.stranger,
+                    got.trust,
                     got.last_used
                 ),
                 (
                     pair.sender,
                     pair.established_at,
                     pair.expires_at,
-                    pair.stranger,
+                    pair.trust,
                     pair.last_used
                 )
             );
@@ -670,18 +902,26 @@ mod tests {
     #[test]
     fn malformed_bytes_are_refused() {
         let mut reg = PairRegistry::default();
-        reg.accept_inbound(inbound(1, 1, NOW, false));
+        reg.accept_inbound(inbound(1, 1, NOW, CO), NOW);
         reg.start_outbound(addr(9), outbound(3, NOW));
         let good = reg.to_bytes();
         assert_eq!(
             PairRegistry::from_bytes(&[]).err(),
             Some(PairRegistryError::Malformed { at: 0 })
         );
-        let mut v2 = good.to_vec();
-        v2[0] = 2;
+        let mut v1 = good.to_vec();
+        v1[0] = 1;
         assert_eq!(
-            PairRegistry::from_bytes(&v2).err(),
-            Some(PairRegistryError::UnsupportedVersion { got: 2 })
+            PairRegistry::from_bytes(&v1).err(),
+            Some(PairRegistryError::UnsupportedVersion { got: 1 })
+        );
+        // The trust byte closes the single inbound entry.
+        let trust_at = 1 + 4 + INBOUND_ENTRY_LEN - 1;
+        let mut bad_trust = good.to_vec();
+        bad_trust[trust_at] = 3;
+        assert_eq!(
+            PairRegistry::from_bytes(&bad_trust).err(),
+            Some(PairRegistryError::Malformed { at: trust_at })
         );
         for cut in 1..good.len() {
             assert!(
