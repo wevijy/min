@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.ui.theme.minColors
@@ -171,10 +172,13 @@ fun VoicePlayerChip(
                 style = MaterialTheme.typography.bodyMedium,
             )
         } else {
+            // TASK-190: a long name is cut in the middle, so the size stays.
             Text(
                 text = "$filename  ·  $size",
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
             )
         }
     }
