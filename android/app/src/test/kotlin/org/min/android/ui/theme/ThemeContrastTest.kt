@@ -59,4 +59,19 @@ class ThemeContrastTest {
         }
         assertTrue("below AA: $failures", failures.isEmpty())
     }
+
+    /** Every use of `warn` is text (lock countdowns, backup and recovery notes); it read 3.0:1 in light. */
+    @Test
+    fun warning_text_is_readable_on_the_page() {
+        val failures = mutableListOf<String>()
+        for (dark in listOf(false, true)) {
+            val scheme = minColorScheme(dark, 0)
+            val ink = minPalette(dark).warn
+            for ((name, ground) in listOf("surface" to scheme.surface, "background" to scheme.background)) {
+                val ratio = contrast(ink, ground)
+                if (ratio < aa) failures += "dark=$dark warn on $name %.2f".format(ratio)
+            }
+        }
+        assertTrue("below AA: $failures", failures.isEmpty())
+    }
 }
