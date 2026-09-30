@@ -213,6 +213,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                 bind_verified_part_b(
                     &raw,
                     peer,
+                    &challenge,
                     &state.path_table,
                     &state.store,
                     clock.unix_ms_i64(),

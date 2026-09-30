@@ -57,6 +57,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_path::{PathEntry, PathTable};
+use min_ratchet::pair_secret::PAIR_CLOCK_SKEW_SECS;
 use min_ratchet::pq_bundle::{
     encode_split_bundle_request, PqBundleCached, PqBundleError, PqBundlePartA, PqBundlePartB,
     PqBundleWant, SignedPrekey, FRESHNESS_LEN, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN,
@@ -64,6 +65,7 @@ use min_ratchet::pq_bundle::{
 };
 use min_ratchet::prekey_rotation::{
     OfflinePrekeyStore, PrekeyPublic, PrekeyStoreError, RotationOutcome, PREKEY_GRACE_SECS,
+    PREKEY_ROTATION_PERIOD_SECS,
 };
 use min_store::known_dest::PeerPrekey;
 use thiserror::Error;
@@ -698,9 +700,17 @@ pub fn bind_proved_identity(
 /// и брать его неоткуда, кроме как из `known_destinations`. Если пир ещё
 /// core-only — это [`PqBundleError::PeerNotBound`], отдельный отказ, а не
 /// «плохая подпись».
+///
+/// TASK-170 §3.0 order: the signature, then the future ceiling (for any
+/// source, the owner included), then forward-only against the held prekey.
+/// Part B whose `freshness` is this pull's `challenge` was issued by the
+/// owner after the request and replaces the held one whatever its
+/// `valid_until`; any other part B with an older `valid_until` is refused and
+/// with an equal one changes nothing.
 pub fn bind_verified_part_b(
     raw: &[u8],
     peer: [u8; ADDRESS_LEN],
+    challenge: &[u8; FRESHNESS_LEN],
     path_table: &PathTable,
     store: &min_store::Store,
     now_ms: i64,
@@ -716,6 +726,30 @@ pub fn bind_verified_part_b(
     let prekey = part_b
         .verify(&peer, &bound)
         .map_err(BundleBindError::Verify)?;
+
+    let now_secs = u64::try_from(now_ms / 1000).unwrap_or(0);
+    let ceiling = now_secs + PREKEY_ROTATION_PERIOD_SECS + PAIR_CLOCK_SKEW_SECS;
+    if prekey.valid_until > ceiling {
+        return Err(BundleBindError::Future {
+            valid_until: prekey.valid_until,
+            ceiling,
+        });
+    }
+    let held = row
+        .as_ref()
+        .and_then(|r| r.prekey.as_ref())
+        .map(|p| p.valid_until);
+    if let Some(held) = held.filter(|_| part_b.freshness != *challenge) {
+        if prekey.valid_until < held {
+            return Err(BundleBindError::Rollback {
+                held,
+                got: prekey.valid_until,
+            });
+        }
+        if prekey.valid_until == held {
+            return Ok(());
+        }
+    }
 
     let (next_hop, hops) = match &row {
         Some(r) => (r.next_hop, r.hops),
@@ -744,6 +778,13 @@ pub enum BundleBindError {
     UnknownPeer { peer: String },
     #[error("бандл отвергнут: {0}")]
     Verify(PqBundleError),
+    /// TASK-170 §3.0 future ceiling: no honest slot is valid this far ahead.
+    #[error("part B valid until {valid_until}, past the future ceiling {ceiling}")]
+    Future { valid_until: u64, ceiling: u64 },
+    /// TASK-170 §3.0 forward-only: part B not proven to come from the owner
+    /// is older than the held one.
+    #[error("part B valid until {got} rolls back the held {held}")]
+    Rollback { held: u64, got: u64 },
     #[error("persist не удался: {0}")]
     Store(String),
 }
@@ -968,7 +1009,7 @@ pub fn bind_verified_intro_card(
 mod tests {
     use super::*;
     use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
-    use min_ratchet::prekey_rotation::{LegacyEpochZero, PREKEY_ROTATION_PERIOD_SECS};
+    use min_ratchet::prekey_rotation::LegacyEpochZero;
     use min_store::known_dest::KnownDest;
 
     /// Unix seconds at which test peers issue their first prekey epoch.
@@ -1093,7 +1134,15 @@ mod tests {
         assert!(!table.get(&p.dest.hash).unwrap().is_pq_bound());
 
         bind_verified_part_a(&p.part_a_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
-        bind_verified_part_b(&p.part_b_wire(), p.dest.hash, &table, &store, 9_000).unwrap();
+        bind_verified_part_b(
+            &p.part_b_wire(),
+            p.dest.hash,
+            &NO_CHALLENGE,
+            &table,
+            &store,
+            NOW_MS,
+        )
+        .unwrap();
 
         // Диск: строка стала bound, пре-ключ появился, путь НЕ затёрт.
         let row = store.known_dest_get(p.dest.hash).unwrap().unwrap();
@@ -1101,7 +1150,7 @@ mod tests {
         assert_eq!(row.prekey, Some(stored(&p.spk)));
         assert_eq!(row.next_hop, Some([0x42; ADDRESS_LEN]));
         assert_eq!(row.hops, 3);
-        assert_eq!(row.last_seen_ms, 9_000);
+        assert_eq!(row.last_seen_ms, NOW_MS);
 
         // RAM: тот же процесс больше не считает пира core-only (иначе A4
         // дёргал бы подтяжку по кругу до рестарта).
@@ -1109,6 +1158,128 @@ mod tests {
         assert!(entry.is_pq_bound());
         assert_eq!(entry.identity_hash(), Some(p.dest.identity_hash));
         assert_eq!(entry.hops, 3);
+    }
+
+    /// A challenge no test part B carries (they use `0x5A`).
+    const NO_CHALLENGE: [u8; FRESHNESS_LEN] = [0xEE; FRESHNESS_LEN];
+
+    /// The scene's clock: the prekeys under test are issued at [`T0`].
+    const NOW_MS: i64 = (T0 * 1000) as i64;
+
+    /// A peer whose part A is bound, ready for part B binds.
+    fn bound_peer(store: &min_store::Store, table: &mut PathTable) -> Peer {
+        let p = peer();
+        seed_core_only(store, table, &p, 1);
+        bind_verified_part_a(&p.part_a_wire(), p.dest.hash, table, store, 9_000).unwrap();
+        p
+    }
+
+    fn part_b_of(p: &Peer, spk: &PrekeyPublic, freshness: [u8; FRESHNESS_LEN]) -> Vec<u8> {
+        build_own_part_b(&p.priv_id, &p.dest, spk, freshness)
+    }
+
+    fn held_prekey(store: &min_store::Store, p: &Peer) -> Option<PeerPrekey> {
+        store.known_dest_get(p.dest.hash).unwrap().unwrap().prekey
+    }
+
+    /// TASK-170 §3.0 future ceiling: an honest slot is never valid more than
+    /// `T` ahead, so part B past `now + T + PAIR_CLOCK_SKEW` is refused —
+    /// from any source, the owner included.
+    #[test]
+    fn part_b_from_beyond_the_future_ceiling_is_refused() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let p = bound_peer(&store, &mut table);
+        let ahead = OfflinePrekeyStore::new(T0 + PAIR_CLOCK_SKEW_SECS + 60).current();
+        let challenge = [0x33; FRESHNESS_LEN];
+
+        let err = bind_verified_part_b(
+            &part_b_of(&p, &ahead, challenge),
+            p.dest.hash,
+            &challenge,
+            &table,
+            &store,
+            NOW_MS,
+        )
+        .unwrap_err();
+        assert!(matches!(err, BundleBindError::Future { .. }), "{err:?}");
+        assert_eq!(held_prekey(&store, &p), None);
+
+        // At the edge of the skew the owner's slot is accepted.
+        let inside = OfflinePrekeyStore::new(T0 + PAIR_CLOCK_SKEW_SECS).current();
+        bind_verified_part_b(
+            &part_b_of(&p, &inside, challenge),
+            p.dest.hash,
+            &challenge,
+            &table,
+            &store,
+            NOW_MS,
+        )
+        .unwrap();
+        assert_eq!(held_prekey(&store, &p), Some(stored(&inside)));
+    }
+
+    /// TASK-170 §3.0 forward-only: a part B not proven to come from the owner
+    /// never rolls `valid_until` back, and an equal one changes nothing.
+    #[test]
+    fn relayed_part_b_only_moves_forward() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let p = bound_peer(&store, &mut table);
+        let newer = OfflinePrekeyStore::new(T0 + 3600).current();
+        let older = OfflinePrekeyStore::new(T0).current();
+        let same_epoch = OfflinePrekeyStore::new(T0 + 3600).current();
+        assert_eq!(newer.valid_until, same_epoch.valid_until);
+        assert_ne!(newer.x25519_pub, same_epoch.x25519_pub);
+
+        let bind = |spk: &PrekeyPublic| {
+            bind_verified_part_b(
+                &part_b_of(&p, spk, [0x5A; FRESHNESS_LEN]),
+                p.dest.hash,
+                &NO_CHALLENGE,
+                &table,
+                &store,
+                NOW_MS,
+            )
+        };
+        bind(&newer).unwrap();
+        let err = bind(&older).unwrap_err();
+        assert!(matches!(err, BundleBindError::Rollback { .. }), "{err:?}");
+        assert_eq!(held_prekey(&store, &p), Some(stored(&newer)));
+
+        bind(&same_epoch).unwrap();
+        assert_eq!(
+            held_prekey(&store, &p),
+            Some(stored(&newer)),
+            "an equal valid_until changes nothing"
+        );
+    }
+
+    /// TASK-170 §3.0 exception: part B carrying the challenge of this pull
+    /// was issued by the owner after the request, and replaces the held one
+    /// whatever its `valid_until` — otherwise part B from the owner's own
+    /// run-ahead clock (or a restore from backup) locks the real one out.
+    #[test]
+    fn part_b_with_the_pull_challenge_replaces_a_later_one() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let p = bound_peer(&store, &mut table);
+        let newer = OfflinePrekeyStore::new(T0 + 3600).current();
+        let older = OfflinePrekeyStore::new(T0).current();
+        let challenge = [0x77; FRESHNESS_LEN];
+
+        for (spk, freshness) in [(&newer, [0x5A; FRESHNESS_LEN]), (&older, challenge)] {
+            bind_verified_part_b(
+                &part_b_of(&p, spk, freshness),
+                p.dest.hash,
+                &challenge,
+                &table,
+                &store,
+                NOW_MS,
+            )
+            .unwrap();
+        }
+        assert_eq!(held_prekey(&store, &p), Some(stored(&older)));
     }
 
     /// Несущая гарантия A3b на уровне узла: бандл, снятый с чужого обмена,
@@ -1367,7 +1538,15 @@ mod tests {
         let p = peer();
         seed_core_only(&store, &mut table, &p, 2);
         bind_verified_part_a(&p.part_a_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
-        bind_verified_part_b(&p.part_b_wire(), p.dest.hash, &table, &store, 9_000).unwrap();
+        bind_verified_part_b(
+            &p.part_b_wire(),
+            p.dest.hash,
+            &NO_CHALLENGE,
+            &table,
+            &store,
+            NOW_MS,
+        )
+        .unwrap();
 
         match pq_readiness(&p.dest.hash, &table, &store) {
             PqReadiness::Bound(id) => assert_eq!(id.hash(), p.dest.identity_hash),
@@ -1384,7 +1563,15 @@ mod tests {
         let p = peer();
         seed_core_only(&store, &mut table, &p, 2);
         bind_verified_part_a(&p.part_a_wire(), p.dest.hash, &mut table, &store, 9_000).unwrap();
-        bind_verified_part_b(&p.part_b_wire(), p.dest.hash, &table, &store, 9_000).unwrap();
+        bind_verified_part_b(
+            &p.part_b_wire(),
+            p.dest.hash,
+            &NO_CHALLENGE,
+            &table,
+            &store,
+            NOW_MS,
+        )
+        .unwrap();
 
         let empty = PathTable::new();
         assert!(matches!(
@@ -1490,7 +1677,15 @@ mod tests {
             9_000,
         )
         .unwrap();
-        bind_verified_part_b(&wire_b, receiver.dest.hash, &table, &sender_store, 9_000).unwrap();
+        bind_verified_part_b(
+            &wire_b,
+            receiver.dest.hash,
+            &NO_CHALLENGE,
+            &table,
+            &sender_store,
+            (served_at * 1000) as i64,
+        )
+        .unwrap();
 
         let bound = sender_store
             .known_dest_prekey(receiver.dest.hash)
