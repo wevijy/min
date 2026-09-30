@@ -2,6 +2,8 @@
 package org.min.android.ui.privacy
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -64,7 +66,12 @@ fun PrivacySettingsScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         ScreenHeader(title = stringResource(R.string.privacy_title), onBack = onBack)
-        Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+        // TASK-190: nine rows with subtitles outgrow a landscape phone.
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .background(MaterialTheme.colorScheme.surface),
+        ) {
             NavRow(MinIcons.Lock, MaterialTheme.colorScheme.primary, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
             NavRow(MinIcons.Shield, MaterialTheme.colorScheme.error, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
             ToggleRow(

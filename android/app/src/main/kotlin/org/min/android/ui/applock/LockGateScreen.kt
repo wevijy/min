@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -158,10 +160,14 @@ fun LockGateScreen(
     // юзер отменил — остаётся PIN + кнопка ниже как fallback.
     LaunchedEffect(Unit) { if (bioOk) promptBiometric() }
 
+    // TASK-190: MainActivity is not locked to portrait; in landscape the gate is
+    // taller than the screen. The scroll keeps fillMaxSize's minimum height, so
+    // a gate that fits stays centred.
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

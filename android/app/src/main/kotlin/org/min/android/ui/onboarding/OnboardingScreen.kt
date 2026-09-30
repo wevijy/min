@@ -2,6 +2,8 @@
 package org.min.android.ui.onboarding
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,10 +80,14 @@ fun OnboardingScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
+        // TASK-190: the 24-word phrase at font scale 1.3, a landscape phone or
+        // step 0 under the keyboard outgrow this box. The scroll keeps the
+        // weight's minimum height, so content that fits stays centred.
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 32.dp),
             contentAlignment = Alignment.Center,
         ) {
