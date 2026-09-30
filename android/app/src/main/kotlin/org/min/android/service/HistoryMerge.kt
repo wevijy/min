@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import org.min.android.ui.chat.ChatMsg
+import org.min.android.ui.chat.ChatPreview
+import uniffi.min_ffi.HistoryItem
+
+/**
+ * Merge `messages.db` history rows into the in-memory chat maps.
+ *
+ * Rows append without clearing, so a second full pass doubles every chat.
+ * With [only] set, that peer is rebuilt from scratch and every other chat
+ * is left untouched (UNBLOCK-DUPLICATES-HISTORY).
+ */
+internal fun mergeHistory(
+    items: List<HistoryItem>,
+    msgMap: MutableMap<String, MutableList<ChatMsg>>,
+    chatMap: MutableMap<String, ChatPreview>,
+    blockedPeers: Set<String>,
+    nameFor: (String) -> String,
+    only: String? = null,
+) {
+    if (only != null) {
+        msgMap.remove(only)
+        chatMap.remove(only)
+    }
+    items.forEach { h ->
+        if (h.peerHashHex in blockedPeers) return@forEach
+        if (only != null && h.peerHashHex != only) return@forEach
+        val list = msgMap.getOrPut(h.peerHashHex) { mutableListOf() }
+        val id =
+            if (h.mine) h.sendId ?: "snd-hist-${h.timestampMs}-${list.size}"
+            else "rx-${h.timestampMs}-${h.peerHashHex.take(8)}-${list.size}"
+        list.add(
+            ChatMsg(
+                id = id,
+                mine = h.mine,
+                text = h.text,
+                timeMs = h.timestampMs,
+                sendId = if (h.mine) h.sendId else null,
+                status = mapStatus(h.status),
+                verified = h.verified,
+                // MSGR-REPLY-persist (v7): цитата выживает рестарт UI.
+                replyQuote = h.replyQuote,
+                // MSGR-READ (v8): «прочитано» переживает рестарт.
+                readAtMs = h.readAtMs,
+                // MSGR-REACT (v9): identifier для wire-react +
+                // persisted slots переживают рестарт.
+                lxmfTimestampF64 = h.lxmfTimestampF64,
+                reactionMineEmoji = h.reactionMineEmoji,
+                reactionTheirsEmoji = h.reactionTheirsEmoji,
+                // MSGR-EDITDEL (v12): edit/delete переживают рестарт.
+                editContent = h.editContent,
+                editAtMs = h.editAtMs,
+                deletedAtMs = h.deletedAtMs,
+                // PROD-ANDROID-ATTACH-RAM: history() даёт ТОЛЬКО
+                // метаданные+размер; байты картинки/файла грузятся
+                // лениво в Bubble через loadAttachment (OOM-fix —
+                // байты ≤500 строк больше не висят в messages).
+                imageType = h.imageType,
+                fileName = h.fileName,
+                imageSize = h.imageSize?.toInt(),
+                fileSize = h.fileSize?.toInt(),
+            ),
+        )
+        val prev = chatMap[h.peerHashHex]
+        chatMap[h.peerHashHex] = ChatPreview(
+            peerHashHex = h.peerHashHex,
+            name = nameFor(h.peerHashHex),
+            lastText = h.text,
+            lastMs = h.timestampMs,
+            unread = (prev?.unread ?: 0) + if (!h.mine && !h.read) 1 else 0,
+        )
+    }
+}

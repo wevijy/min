@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.min.android.ui.chat.ChatMsg
+import org.min.android.ui.chat.ChatPreview
+import uniffi.min_ffi.HistoryItem
+import uniffi.min_ffi.MsgStatus as FfiMsgStatus
+
+/**
+ * UNBLOCK-DUPLICATES-HISTORY: unblocking a contact reloads history; that
+ * reload must leave other chats as they were and not double its own.
+ */
+class HistoryMergeTest {
+
+    private val alice = "a".repeat(48)
+    private val bob = "b".repeat(48)
+
+    private fun row(peer: String, ts: Long, mine: Boolean = false, read: Boolean = false) =
+        HistoryItem(
+            peerHashHex = peer,
+            mine = mine,
+            text = "m$ts",
+            title = null,
+            timestampMs = ts,
+            status = FfiMsgStatus.DELIVERED,
+            sendId = if (mine) "snd-$ts" else null,
+            verified = true,
+            read = read,
+            replyQuote = null,
+            readAtMs = null,
+            lxmfTimestampF64 = null,
+            reactionMineEmoji = null,
+            reactionTheirsEmoji = null,
+            editContent = null,
+            editAtMs = null,
+            deletedAtMs = null,
+            imageType = null,
+            fileName = null,
+            imageSize = null,
+            fileSize = null,
+        )
+
+    // Alice: one unread incoming + one of mine; Bob: two unread incoming.
+    private val history = listOf(
+        row(alice, 1),
+        row(bob, 2),
+        row(alice, 3, mine = true),
+        row(bob, 4),
+    )
+
+    private val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
+    private val chatMap = linkedMapOf<String, ChatPreview>()
+
+    private fun merge(blocked: Set<String>, only: String? = null) =
+        mergeHistory(history, msgMap, chatMap, blocked, { it.take(4) }, only)
+
+    /** Block Bob, unblock him: the reload is what `setContactBlocked` does. */
+    private fun blockThenUnblockBob() {
+        merge(blocked = emptySet())
+        msgMap.remove(bob); chatMap.remove(bob)
+        merge(blocked = emptySet(), only = bob)
+    }
+
+    @Test
+    fun unblock_leaves_other_chats_untouched() {
+        blockThenUnblockBob()
+        assertEquals(2, msgMap.getValue(alice).size)
+        assertEquals(1, chatMap.getValue(alice).unread)
+    }
+
+    @Test
+    fun unblock_restores_the_unblocked_chat_once() {
+        blockThenUnblockBob()
+        assertEquals(2, msgMap.getValue(bob).size)
+        assertEquals(2, chatMap.getValue(bob).unread)
+    }
+
+    /** A peer already in the maps is replaced by its rows, not appended to. */
+    @Test
+    fun reload_of_one_peer_replaces_what_it_already_holds() {
+        merge(blocked = emptySet())
+        merge(blocked = emptySet(), only = bob)
+        assertEquals(2, msgMap.getValue(bob).size)
+        assertEquals(2, chatMap.getValue(bob).unread)
+        assertEquals(2, msgMap.getValue(alice).size)
+    }
+
+    @Test
+    fun blocked_peer_stays_out_of_a_full_load() {
+        merge(blocked = setOf(bob))
+        assertEquals(setOf(alice), msgMap.keys)
+        assertEquals(setOf(alice), chatMap.keys)
+    }
+}

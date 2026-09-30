@@ -1446,8 +1446,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * source-of-truth). Грузится один раз при создании VM; live `recvEvent`
      * не реплеит старый inbox → дублей нет. Outbox-item.id = sendId, чтобы
      * поздний SendReceipt коррелировал с восстановленным пузырём.
+     * [only] — reload just that peer (unblock); a full reload would double every chat.
      */
-    private fun loadHistory() {
+    private fun loadHistory(only: String? = null) {
         val identity = getApplication<MinApp>().activeIdentity ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val items = runCatching {
@@ -1502,53 +1503,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             // живёт на Main (viewModelScope default). FFI history() остаётся на
             // IO выше; сюда приходим уже с готовым `items`.
             withContext(Dispatchers.Main) {
-            items.forEach { h ->
-                if (h.peerHashHex in blockedPeers) return@forEach
-                val list = msgMap.getOrPut(h.peerHashHex) { mutableListOf() }
-                val id =
-                    if (h.mine) h.sendId ?: "snd-hist-${h.timestampMs}-${list.size}"
-                    else "rx-${h.timestampMs}-${h.peerHashHex.take(8)}-${list.size}"
-                list.add(
-                    ChatMsg(
-                        id = id,
-                        mine = h.mine,
-                        text = h.text,
-                        timeMs = h.timestampMs,
-                        sendId = if (h.mine) h.sendId else null,
-                        status = mapStatus(h.status),
-                        verified = h.verified,
-                        // MSGR-REPLY-persist (v7): цитата выживает рестарт UI.
-                        replyQuote = h.replyQuote,
-                        // MSGR-READ (v8): «прочитано» переживает рестарт.
-                        readAtMs = h.readAtMs,
-                        // MSGR-REACT (v9): identifier для wire-react +
-                        // persisted slots переживают рестарт.
-                        lxmfTimestampF64 = h.lxmfTimestampF64,
-                        reactionMineEmoji = h.reactionMineEmoji,
-                        reactionTheirsEmoji = h.reactionTheirsEmoji,
-                        // MSGR-EDITDEL (v12): edit/delete переживают рестарт.
-                        editContent = h.editContent,
-                        editAtMs = h.editAtMs,
-                        deletedAtMs = h.deletedAtMs,
-                        // PROD-ANDROID-ATTACH-RAM: history() даёт ТОЛЬКО
-                        // метаданные+размер; байты картинки/файла грузятся
-                        // лениво в Bubble через loadAttachment (OOM-fix —
-                        // байты ≤500 строк больше не висят в messages).
-                        imageType = h.imageType,
-                        fileName = h.fileName,
-                        imageSize = h.imageSize?.toInt(),
-                        fileSize = h.fileSize?.toInt(),
-                    ),
-                )
-                val prev = chatMap[h.peerHashHex]
-                chatMap[h.peerHashHex] = ChatPreview(
-                    peerHashHex = h.peerHashHex,
-                    name = nameFor(h.peerHashHex),
-                    lastText = h.text,
-                    lastMs = h.timestampMs,
-                    unread = (prev?.unread ?: 0) + if (!h.mine && !h.read) 1 else 0,
-                )
-            }
+            mergeHistory(items, msgMap, chatMap, blockedPeers, ::nameFor, only)
             publish()
             }
         }
@@ -1775,7 +1730,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             publish()
         } else {
             _state.update { it.copy(blocked = it.blocked - hash) }
-            loadHistory() // обратно из store (асинхронно, на IO)
+            loadHistory(only = hash) // обратно из store (асинхронно, на IO)
         }
     }
 
