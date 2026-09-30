@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-170 §5 (instruments): a failed group decrypt names its kind, so the
+//! node can count `group_decrypt_failed{past,future,epoch,other}` instead of
+//! reading a string. Each arm drives openmls into one refusal with the
+//! default sender ratchet (5 back, 1000 forward).
+
+use min_ratchet::{DecryptFailure, Identity, RatchetError, Session};
+
+fn pair() -> (Session, Session, Identity) {
+    let alice = Identity::new(b"alice").expect("alice");
+    let bob = Identity::new(b"bob").expect("bob");
+    let carol = Identity::new(b"carol").expect("carol");
+    let bob_kp = bob.keypackage().expect("bob kp");
+    let mut alice = Session::create_group(alice).expect("group");
+    let add = alice.add_member(&bob_kp).expect("add bob");
+    let bob = Session::join_from_welcome(bob, &add.welcome).expect("bob joins");
+    (alice, bob, carol)
+}
+
+fn kind(err: RatchetError) -> Option<DecryptFailure> {
+    match err {
+        RatchetError::Decrypt(kind) => Some(kind),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_generation_behind_the_window_is_past() {
+    let (mut alice, mut bob, _) = pair();
+    let cts: Vec<_> = (0..11)
+        .map(|i| alice.encrypt(&[i]).expect("encrypt"))
+        .collect();
+    bob.decrypt(&cts[10]).expect("the newest opens");
+    let err = bob
+        .decrypt(&cts[3])
+        .expect_err("7 back is past the window of 5");
+    assert_eq!(kind(err), Some(DecryptFailure::TooFarPast));
+}
+
+#[test]
+fn a_generation_past_the_forward_window_is_future() {
+    let (mut alice, mut bob, _) = pair();
+    let mut last = Vec::new();
+    for _ in 0..1002 {
+        last = alice.encrypt(b"x").expect("encrypt");
+    }
+    let err = bob
+        .decrypt(&last)
+        .expect_err("1001 ahead is past the window of 1000");
+    assert_eq!(kind(err), Some(DecryptFailure::TooFarFuture));
+}
+
+#[test]
+fn a_message_of_another_epoch_is_epoch_both_ways() {
+    let (mut alice, mut bob, carol) = pair();
+    let old = alice.encrypt(b"epoch 1").expect("encrypt");
+    let add = alice
+        .add_member(&carol.keypackage().expect("carol kp"))
+        .expect("add carol");
+    let ahead = alice.encrypt(b"epoch 2").expect("encrypt");
+    let err = bob.decrypt(&ahead).expect_err("bob is still at epoch 1");
+    assert_eq!(kind(err), Some(DecryptFailure::WrongEpoch), "ahead");
+
+    bob.apply_commit(&add.commit).expect("bob applies");
+    let err = bob
+        .decrypt(&old)
+        .expect_err("no past epoch secrets are kept");
+    assert_eq!(kind(err), Some(DecryptFailure::WrongEpoch), "behind");
+}
+
+#[test]
+fn garbage_is_not_a_named_kind() {
+    let (_, mut bob, _) = pair();
+    let err = bob.decrypt(b"not mls").expect_err("garbage");
+    assert_eq!(kind(err), None);
+}

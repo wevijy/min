@@ -1454,10 +1454,15 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     if let Some(session) = group_registry.session_mut(&out.group_id) {
                         let mut decrypted = Vec::new();
                         for b in buffered {
-                            if let Ok((plaintext, sender_cred)) =
-                                session.decrypt_with_sender(&b.ciphertext)
-                            {
-                                decrypted.push((b.sender_hint, plaintext, sender_cred));
+                            match session.decrypt_with_sender(&b.ciphertext) {
+                                Ok((plaintext, sender_cred)) => {
+                                    decrypted.push((b.sender_hint, plaintext, sender_cred));
+                                }
+                                Err(e) => {
+                                    if let Some(sink) = tx.as_ref() {
+                                        sink.note_group_decrypt_failed(&e);
+                                    }
+                                }
                             }
                         }
                         let mut redelivered = 0;
@@ -1470,16 +1475,20 @@ async fn dispatch_group_meta_fields<T: Transport>(
                                 warn_unattributed(&out.group_id, carrier);
                                 continue;
                             };
-                            // F5-group-history-ffi: persist на тот же ts что emit
-                            // (lxmf.received_at_ms у нас нет в buffered — используем
-                            // текущий тик; buffered-redeliver ≠ оригинальный приём
-                            // по семантике, UI отсортирует по ts_ms).
+                            let Some((msg_ts_ms, body)) = crate::group_app::parse_live(&plaintext)
+                            else {
+                                warn_unframed(&out.group_id, carrier);
+                                continue;
+                            };
+                            let plaintext = body.to_vec();
+                            // TASK-170 §5: a redelivered message keeps its
+                            // sender's stamp, not the moment of the flush.
                             if let Err(e) = store.group_inbox_insert(
                                 &out.group_id,
                                 author,
                                 false,
                                 &plaintext,
-                                clock.unix_ms_i64(),
+                                group_recv_ts_ms(msg_ts_ms, clock.unix_ms_i64()),
                             ) {
                                 tracing::warn!(error = %e,
                                     "F5 group_inbox_insert (redeliver) failed");
@@ -1938,10 +1947,13 @@ async fn dispatch_group_meta_fields<T: Transport>(
     // сессии по group_id; Session::decrypt самоверифицирует MLS-уровень.
     if let Some(ref app) = lxmf.group_msg {
         let Some(session) = group_registry.session_mut(&app.group_id) else {
+            if let Some(sink) = tx.as_ref() {
+                sink.note_group_msg_unknown_group();
+            }
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(&app.group_id),
-                "GROUP-FS F5: app_msg для неизвестной группы — silent drop",
+                "GROUP-FS F5: app_msg для неизвестной группы — drop",
             );
             return true;
         };
@@ -1977,9 +1989,14 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     warn_unattributed(&app.group_id, lxmf.source_hash);
                     return true;
                 };
-                // F5-group-history-ffi: persist incoming до emit (lxmf
-                // timestamp как ts — единый для отправителя/нас).
-                let recv_ts_ms = group_recv_ts_ms(lxmf.timestamp, clock.unix_ms_i64());
+                let Some((msg_ts_ms, body)) = crate::group_app::parse_live(&plaintext) else {
+                    warn_unframed(&app.group_id, lxmf.source_hash);
+                    return true;
+                };
+                let plaintext = body.to_vec();
+                // F5-group-history-ffi: persist incoming до emit; TASK-170 §5:
+                // the row's time is the sender's stamp.
+                let recv_ts_ms = group_recv_ts_ms(msg_ts_ms, clock.unix_ms_i64());
                 if let Err(e) =
                     store.group_inbox_insert(&app.group_id, author, false, &plaintext, recv_ts_ms)
                 {
@@ -2004,6 +2021,9 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 // от sender'а (Commit ещё не пришёл). Буферизуем ct;
                 // после следующего apply_commit'а flush повторит decrypt.
                 // (retry-очередь decrypt'а).
+                if let Some(sink) = tx.as_ref() {
+                    sink.note_group_decrypt_failed(&e);
+                }
                 let now_ms = clock.unix_ms_i64();
                 group_registry.buffer_app_msg(
                     app.group_id.clone(),
@@ -2074,6 +2094,16 @@ fn warn_unattributed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
         group = %hex::encode(group_id),
         carrier = %hex::encode(carrier),
         "group message dropped: its MLS sender is not the carrier and its dest is unknown",
+    );
+}
+
+/// TASK-170 §5, hard cutover (§8): a group plaintext without the live frame
+/// (`group_app`) is not read.
+fn warn_unframed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
+    warn!(
+        group = %hex::encode(group_id),
+        carrier = %hex::encode(carrier),
+        "group message dropped: its plaintext has no live frame",
     );
 }
 
@@ -7335,11 +7365,11 @@ fn apply_incoming_roster_invite(
     );
 }
 
-/// TASK-200: the sender's timestamp, never later than our clock. A message
-/// "from the future" otherwise sat above every real one in the history and
-/// outlived it in `group_inbox_gc`.
-fn group_recv_ts_ms(sender_ts_s: f64, now_ms: i64) -> i64 {
-    ((sender_ts_s * 1000.0) as i64).min(now_ms)
+/// TASK-200: the sender's stamp (`msg_ts_ms`, TASK-170 §5), never later
+/// than our clock. A message "from the future" otherwise sat above every
+/// real one in the history and outlived it in `group_inbox_gc`.
+fn group_recv_ts_ms(msg_ts_ms: i64, now_ms: i64) -> i64 {
+    msg_ts_ms.min(now_ms)
 }
 
 /// GROUP-FS F4: LXMF dest_hash нашей identity (helper для GroupCreated event).
@@ -10754,8 +10784,8 @@ async fn send_opportunistic<T: Transport>(
     // GROUP-WIRE-NO-SIZE-GATE: до этой правки opportunistic-путь звал
     // `to_bytes()` и НЕ проверял размерный бюджет ни разу — весь групповой
     // трафик (app-msg, Welcome, Commit, kp_resp) уезжал за MTU молча.
-    // Замерено: короткий групповой текст («hello mesh») = 422 Б, потолок текста
-    // в одном пакете — ровно 63 байта (`ORIGINATOR_WIRE_MAX` = 475), Welcome
+    // Замерено: короткий групповой текст («hello mesh») = 431 Б, потолок текста
+    // в одном пакете — ровно 54 байта (`ORIGINATOR_WIRE_MAX` = 475), Welcome
     // 2-члена — 847 Б. Числа не заморожены комментарием: их пинит
     // `tests/group_wire_size_gate.rs` (`GROUP-WIRE-SIZE-GATE-STALE-432`).
     //

@@ -1870,7 +1870,14 @@ pub(super) async fn handle_command<T: Transport>(
                 );
                 return;
             };
-            let ciphertext = match session.encrypt(&plaintext) {
+            // TASK-170 §5: stamped once, here; every copy carries it and the
+            // outgoing history row takes the same time.
+            let msg_ts_ms = clock.unix_ms_i64();
+            let encrypted = session.encrypt(&crate::group_app::frame_live(msg_ts_ms, &plaintext));
+            if let Some(sink) = events_tx.as_ref() {
+                sink.note_group_mls_encrypted();
+            }
+            let ciphertext = match encrypted {
                 Ok(ct) => ct,
                 Err(e) => {
                     emit(
@@ -2040,17 +2047,16 @@ pub(super) async fn handle_command<T: Transport>(
             // F5-group-history-ffi: persist outgoing — даже если ни одного
             // получателя не дошло (wire_sent == 0), мы это сообщение
             // **отправляли** ⇒ UI должен показать в истории как mine.
-            // ts = lxmf-timestamp (sec) × 1000 → ms.
+            // ts = the message's stamp (`msg_ts_ms`).
             // Sender = my_lxmf_dest_hash(me) (наш LXMF dest для консистентности;
             // mine=true ⇒ UI рисует справа независимо от sender).
-            let send_ts_ms = (now_f64 * 1000.0) as i64;
             if !already_in_history {
                 if let Err(e) = state.store.group_inbox_insert(
                     &group_id,
                     my_lxmf_dest_hash(me),
                     true,
                     &plaintext,
-                    send_ts_ms,
+                    msg_ts_ms,
                 ) {
                     tracing::warn!(error = %e, "F5 group_inbox_insert (outgoing) failed");
                 }

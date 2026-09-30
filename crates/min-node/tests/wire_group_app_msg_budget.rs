@@ -25,6 +25,7 @@
 
 use min_crypto::encrypt as identity_encrypt;
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
+use min_node::group_app::GROUP_APP_HEADER_LEN;
 use min_packet::{mtu, DataPacket, CONTEXT_NONE};
 
 /// Заголовок LXMF: `destination_hash ‖ source_hash ‖ ed25519_signature`.
@@ -127,35 +128,32 @@ fn group_app_msg_wire_overhead_is_measured() {
     assert_eq!(msgpack_frame, 55, "msgpack-каркас fields[0xFD]+group_id");
 }
 
-/// Правило `plaintext + 412`: подтверждается ли оно, и на какой длине.
-/// `wire = plaintext + MLS(145..=146) + ovh(267..=268)`.
+/// Правило «текст + накладные»: подтверждается ли оно, и на какой длине.
+/// `wire = text + GROUP_APP_HEADER_LEN(9) + MLS(145..=146) + ovh(267..=268)`;
+/// до заголовка живого сообщения (TASK-170 §5) правило было `text + 412`.
 #[test]
 fn plaintext_to_wire_rule_is_measured() {
     let ovh_bin8 = wire_len_for_ciphertext(255) - 255;
     let ovh_bin16 = wire_len_for_ciphertext(256) - 256;
 
     // Короткий текст: MLS-минимум + bin8.
-    let rule_low = MLS_APP_OVERHEAD_MIN + ovh_bin8;
+    let rule_low = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN + ovh_bin8;
     // Длинный: MLS-максимум + bin16.
-    let rule_high = MLS_APP_OVERHEAD_MAX + ovh_bin16;
+    let rule_high = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MAX + ovh_bin16;
 
     assert_eq!(
-        rule_low, 412,
-        "«plaintext + 412» верно для КОРОТКОГО текста (ct ≤ 255 ⇒ bin8)",
+        rule_low, 421,
+        "«text + 421» верно для КОРОТКОГО текста (ct ≤ 255 ⇒ bin8)",
     );
     assert_eq!(
-        rule_high, 414,
-        "для длинного текста правило даёт 414, а не 412 — расхождение реально",
+        rule_high, 423,
+        "для длинного текста правило даёт 423, а не 421 — расхождение реально",
     );
 
-    // Опровержение соседнего числа: «hello mesh» (10 Б) = 432 Б на проводе.
-    // По замеру выходит 422. 432 — враньё, и оно жило в шапке
-    // `group_wire_size_gate.rs` рядом с верным правилом.
+    // «hello mesh» (10 Б): 422 Б до заголовка, шапка
+    // `group_wire_size_gate.rs` когда-то утверждала 432.
     let hello_mesh = 10 + rule_low;
-    assert_eq!(
-        hello_mesh, 422,
-        "«hello mesh» = 422 Б, НЕ 432 (число из шапки group_wire_size_gate)",
-    );
+    assert_eq!(hello_mesh, 431, "«hello mesh» = 431 Б на проводе");
 }
 
 /// Потолок открытого текста, который ещё уезжает ОДНИМ пакетом, и то,
@@ -163,7 +161,7 @@ fn plaintext_to_wire_rule_is_measured() {
 #[test]
 fn single_packet_text_budget_is_measured() {
     let ovh_bin8 = wire_len_for_ciphertext(255) - 255;
-    let per_msg = MLS_APP_OVERHEAD_MIN + ovh_bin8;
+    let per_msg = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN + ovh_bin8;
 
     // Бюджет отправителя: пакет обязан пережить релей (HEADER_1 → HEADER_2
     // добавляет transport_id), поэтому потолок 475, а не 500.
@@ -172,13 +170,14 @@ fn single_packet_text_budget_is_measured() {
 
     let max_text = budget - per_msg;
     assert_eq!(
-        max_text, 63,
-        "потолок текста в одном пакете — 63 байта открытого текста",
+        max_text, 54,
+        "потолок текста в одном пакете — 54 байта (63 до заголовка TASK-170)",
     );
 
-    // Проверка не арифметикой, а сборкой: 63 Б текста влезают, 64 — нет.
-    let fits = wire_len_for_ciphertext(max_text + MLS_APP_OVERHEAD_MIN);
-    let overflows = wire_len_for_ciphertext(max_text + 1 + MLS_APP_OVERHEAD_MIN);
+    // Проверка не арифметикой, а сборкой: 54 Б текста влезают, 55 — нет.
+    let fits = wire_len_for_ciphertext(max_text + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN);
+    let overflows =
+        wire_len_for_ciphertext(max_text + 1 + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN);
     assert!(
         mtu::ensure_relayable(&vec![0u8; fits]).is_ok(),
         "{max_text} Б текста ({fits} Б wire) обязаны влезать в бюджет",
@@ -189,7 +188,7 @@ fn single_packet_text_budget_is_measured() {
         max_text + 1,
     );
 
-    // 63 байта — это меньше, чем одна строка чата. Именно поэтому
+    // 54 байта — это меньше, чем одна строка чата. Именно поэтому
     // «превышение видно, но не устранено» = блокер interop'а с RNS-узлами
     // (LoRa/RNode, жёсткий MTU 500), а не косметика.
     assert!(

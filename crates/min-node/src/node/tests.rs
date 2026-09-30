@@ -6106,9 +6106,9 @@ mod attachment_raw_link_path_removed {
 #[test]
 fn a_group_message_from_the_future_is_stored_at_our_clock() {
     let now_ms = 1_700_000_000_000;
-    assert_eq!(group_recv_ts_ms(4_000_000_000.0, now_ms), now_ms);
+    assert_eq!(group_recv_ts_ms(4_000_000_000_000, now_ms), now_ms);
     assert_eq!(
-        group_recv_ts_ms(1_600_000_000.0, now_ms),
+        group_recv_ts_ms(1_600_000_000_000, now_ms),
         1_600_000_000_000,
         "a past timestamp is kept"
     );

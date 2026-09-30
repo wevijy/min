@@ -297,6 +297,24 @@ pub struct Metrics {
     /// появлялся. Счётчик отвечает на вопрос «упёрлись ли мы в потолок» до
     /// того, как его задаст пользователь.
     pub group_meta_refused_over_cap: AtomicU64,
+    /// TASK-170 §5: a live group message did not open, by the reason MLS
+    /// gave (`min_ratchet::DecryptFailure`): the sender's generation behind
+    /// the window. Counted on live receipt and on the flush after a Commit.
+    pub group_decrypt_failed_past: AtomicU64,
+    /// See [`Self::group_decrypt_failed_past`]: generation past the forward
+    /// window.
+    pub group_decrypt_failed_future: AtomicU64,
+    /// See [`Self::group_decrypt_failed_past`]: another epoch than ours.
+    pub group_decrypt_failed_epoch: AtomicU64,
+    /// See [`Self::group_decrypt_failed_past`]: any other refusal.
+    pub group_decrypt_failed_other: AtomicU64,
+    /// TASK-170 §5: MLS generations this node spent on group messages, one
+    /// per `session.encrypt` of a group session. Catch-up delivery does not
+    /// move it; re-encrypting deferred messages in MLS would.
+    pub group_mls_encrypted: AtomicU64,
+    /// TASK-170 §9: a live group message for a group this node does not
+    /// hold (it came before the Welcome was read), dropped.
+    pub group_msg_unknown_group: AtomicU64,
     /// `QUEUE-1`: очередь придержанных к пиру уничтожена целиком, потому что
     /// путь к нему пропал (`PqReadiness::Unknown`).
     ///
@@ -747,6 +765,12 @@ impl Metrics {
                 .opportunistic_dropped_queue_full
                 .load(Ordering::Relaxed),
             group_meta_refused_over_cap: self.group_meta_refused_over_cap.load(Ordering::Relaxed),
+            group_decrypt_failed_past: self.group_decrypt_failed_past.load(Ordering::Relaxed),
+            group_decrypt_failed_future: self.group_decrypt_failed_future.load(Ordering::Relaxed),
+            group_decrypt_failed_epoch: self.group_decrypt_failed_epoch.load(Ordering::Relaxed),
+            group_decrypt_failed_other: self.group_decrypt_failed_other.load(Ordering::Relaxed),
+            group_mls_encrypted: self.group_mls_encrypted.load(Ordering::Relaxed),
+            group_msg_unknown_group: self.group_msg_unknown_group.load(Ordering::Relaxed),
             opportunistic_dropped_no_path: self
                 .opportunistic_dropped_no_path
                 .load(Ordering::Relaxed),
@@ -954,6 +978,13 @@ pub struct MetricsSnapshot {
     pub opportunistic_dropped_queue_full: u64,
     /// `GROUP-SIZE-CEILING-IS-SILENT` (см. одноимённое поле [`Metrics`]).
     pub group_meta_refused_over_cap: u64,
+    /// TASK-170 §5 (see the fields of the same name in [`Metrics`]).
+    pub group_decrypt_failed_past: u64,
+    pub group_decrypt_failed_future: u64,
+    pub group_decrypt_failed_epoch: u64,
+    pub group_decrypt_failed_other: u64,
+    pub group_mls_encrypted: u64,
+    pub group_msg_unknown_group: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).

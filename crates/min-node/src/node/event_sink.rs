@@ -438,6 +438,38 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-170 §5: a live group message did not open; counted by kind.
+    pub fn note_group_decrypt_failed(&self, err: &min_ratchet::RatchetError) {
+        use min_ratchet::{DecryptFailure, RatchetError};
+        let counter = match err {
+            RatchetError::Decrypt(DecryptFailure::TooFarPast) => {
+                &self.metrics.group_decrypt_failed_past
+            }
+            RatchetError::Decrypt(DecryptFailure::TooFarFuture) => {
+                &self.metrics.group_decrypt_failed_future
+            }
+            RatchetError::Decrypt(DecryptFailure::WrongEpoch) => {
+                &self.metrics.group_decrypt_failed_epoch
+            }
+            _ => &self.metrics.group_decrypt_failed_other,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-170 §5: one MLS generation spent on a group message.
+    pub fn note_group_mls_encrypted(&self) {
+        self.metrics
+            .group_mls_encrypted
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-170 §9: a live group message for a group not held, dropped.
+    pub fn note_group_msg_unknown_group(&self) {
+        self.metrics
+            .group_msg_unknown_group
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// `QUEUE-3`: `count` сообщений вытеснено из быстрой очереди 1-1 на
     /// durable-путь.
     pub fn note_pending_secure_send_evicted(&self, count: usize) {

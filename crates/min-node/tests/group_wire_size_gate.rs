@@ -335,7 +335,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
 /// `DataPacket::to_bytes()`. Мерить LXMF-байты было бы другой величиной —
 /// на 100 Б меньше, и сравнение с бюджетом стало бы ложно-успокаивающим.
 #[test]
-fn short_group_text_is_422_bytes_on_the_wire() {
+fn short_group_text_size_on_the_wire() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let mut store = min_store::Store::open_in_memory().unwrap();
@@ -353,7 +353,7 @@ fn short_group_text_is_422_bytes_on_the_wire() {
         let ct = reg
             .session_mut(&gid)
             .expect("сессия")
-            .encrypt(text)
+            .encrypt(&min_node::group_app::frame_live(1_700_000_000_000, text))
             .expect("encrypt");
         let signed = min_lxmf::build_mls_app_msg(&alice, dest.hash, 1_700_000_000.0, &gid, &ct);
         let envelope = min_crypto::encrypt(&bob.public(), &signed);
@@ -364,9 +364,9 @@ fn short_group_text_is_422_bytes_on_the_wire() {
 
     assert_eq!(
         wire_len(b"hello mesh", &mut reg),
-        422,
-        "«hello mesh» на проводе — 422 Б; шапка утверждала 432, и проверить \
-         это было нечем"
+        431,
+        "«hello mesh» на проводе — 431 Б: 422 Б до TASK-170 плюс 9 Б \
+         заголовка живого сообщения (`GROUP_APP_VER` ‖ `msg_ts_ms`)"
     );
 
     // Потолок ищем перебором, а не делением: outer-шифр добивает до
@@ -382,8 +382,9 @@ fn short_group_text_is_422_bytes_on_the_wire() {
         }
     }
     assert_eq!(
-        largest_fitting, 63,
-        "потолок текста в одном пакете съехал (бюджет {budget} Б)"
+        largest_fitting, 54,
+        "потолок текста в одном пакете съехал (бюджет {budget} Б; 63 Б до \
+         заголовка живого сообщения TASK-170)"
     );
 }
 

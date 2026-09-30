@@ -51,8 +51,8 @@ use openmls::prelude::GroupContext;
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, Extension, Extensions, KeyPackage,
     KeyPackageIn, LeafNode, LeafNodeIndex, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut,
-    ProcessedMessageContent, Proposal, ProposalOrRefType, ProtocolMessage, ProtocolVersion,
-    QueuedProposal, Sender, UnknownExtension, Welcome,
+    ProcessMessageError, ProcessedMessageContent, Proposal, ProposalOrRefType, ProtocolMessage,
+    ProtocolVersion, QueuedProposal, Sender, UnknownExtension, ValidationError, Welcome,
 };
 use openmls::schedule::{ExternalPsk, PreSharedKeyId, Psk};
 use openmls_basic_credential::SignatureKeyPair;
@@ -174,6 +174,22 @@ pub enum RatchetError {
         welcome_len: usize,
         commit_len: usize,
     },
+    /// An application message the group refused to open for a named reason
+    /// (TASK-170 §5): the node counts each kind apart, and every other
+    /// refusal stays [`RatchetError::Library`].
+    #[error("group decrypt: {0:?}")]
+    Decrypt(DecryptFailure),
+}
+
+/// Why a group application message did not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecryptFailure {
+    /// The sender's generation is behind the out-of-order window.
+    TooFarPast,
+    /// The sender's generation is past the forward window.
+    TooFarFuture,
+    /// The message belongs to another epoch than the group's.
+    WrongEpoch,
 }
 
 /// HUNT-C2: сводка того, ЧТО входящий commit сделает с составом группы, для
@@ -248,6 +264,26 @@ impl CommitAuthInfo {
 
 fn lib_err<E: std::fmt::Display>(e: E) -> RatchetError {
     RatchetError::Library(e.to_string())
+}
+
+/// Names the refusal of an application message (TASK-170 §5). A message of
+/// another epoch is [`DecryptFailure::WrongEpoch`] whatever openmls says: no
+/// past epoch secrets are kept, so a past epoch surfaces as a secret-tree
+/// "too distant in the past" and would otherwise read as a generation miss.
+fn decrypt_err<S: std::fmt::Display>(e: ProcessMessageError<S>, other_epoch: bool) -> RatchetError {
+    use openmls::framing::errors::{MessageDecryptionError, SecretTreeError};
+    if other_epoch {
+        return RatchetError::Decrypt(DecryptFailure::WrongEpoch);
+    }
+    match e {
+        ProcessMessageError::ValidationError(ValidationError::UnableToDecrypt(
+            MessageDecryptionError::SecretTreeError(SecretTreeError::TooDistantInThePast),
+        )) => RatchetError::Decrypt(DecryptFailure::TooFarPast),
+        ProcessMessageError::ValidationError(ValidationError::UnableToDecrypt(
+            MessageDecryptionError::SecretTreeError(SecretTreeError::TooDistantInTheFuture),
+        )) => RatchetError::Decrypt(DecryptFailure::TooFarFuture),
+        other => lib_err(other),
+    }
 }
 
 /// A-S1-persist-startup-wiring S1: shared-state fingerprint для restore-LR
@@ -1749,6 +1785,7 @@ impl Session {
                 })
             }
         };
+        let other_epoch = protocol_message.epoch() != self.group.epoch();
         // SEC-1 P0: см. комментарий в `apply_commit` — тот же panic-point
         // в `process_message` на crafted PrivateMessage с битым AEAD-тегом.
         // catch_unwind конвертирует panic в Err; node-handler (group_session
@@ -1759,7 +1796,7 @@ impl Session {
                 .process_message(&self.identity.provider, protocol_message)
         }))
         .map_err(|_| RatchetError::Library("openmls panic in process_message (decrypt)".into()))?
-        .map_err(lib_err)?;
+        .map_err(|e| decrypt_err(e, other_epoch))?;
         // Отправитель — до `into_content` (оно поглощает `processed`), mirror
         // `apply_commit_gated`'s `committer`.
         let sender_credential = processed.credential().serialized_content().to_vec();

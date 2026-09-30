@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-170 §5 on the receive path: a live group message carries
+//! `GROUP_APP_VER ‖ msg_ts_ms ‖ body` in its MLS plaintext, the history row
+//! takes its time from `msg_ts_ms` (not from the LXMF envelope, not from the
+//! moment of a flush), and every refused decrypt is counted by kind.
+//!
+//! Bob's receive handler (`handle_incoming_group_meta`) is driven directly;
+//! Alice is a bare registry that encrypts and commits.
+
+use std::sync::Arc;
+
+use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
+use min_node::events::LxmfOutcome;
+use min_node::group_app::frame_live;
+use min_node::group_session::GroupRegistry;
+use min_node::{handle_incoming_group_meta, EventSink, Metrics, NodeEvent};
+use min_path::{PathEntry, PathTable};
+use min_transport::{Transport, TransportAddr};
+use tokio::sync::mpsc;
+
+/// Bob's clock (Unix ms); the handler's `now`.
+const WALL_EPOCH_MS: u64 = 1_700_000_000_000;
+const NOW_MS: i64 = WALL_EPOCH_MS as i64;
+/// The LXMF envelope's timestamp: deliberately not any message's stamp.
+const ENVELOPE_TS: f64 = (WALL_EPOCH_MS / 1000) as f64 - 3_600.0;
+
+struct NullTransport;
+
+impl Transport for NullTransport {
+    async fn broadcast(&self, _bytes: Vec<u8>) -> usize {
+        0
+    }
+    async fn broadcast_except(&self, _except: TransportAddr, _bytes: Vec<u8>) -> usize {
+        0
+    }
+    async fn send_to(&self, _addr: TransportAddr, _bytes: Vec<u8>) -> std::io::Result<()> {
+        Ok(())
+    }
+    async fn recv(&mut self) -> Option<min_transport::TransportEvent> {
+        None
+    }
+}
+
+fn lxmf_dest(id: &PublicIdentity) -> [u8; ADDRESS_LEN] {
+    Destination::single_input(id, "lxmf", &["delivery"])
+        .unwrap()
+        .hash
+}
+
+struct Scene {
+    alice: PrivateIdentity,
+    alice_reg: GroupRegistry,
+    alice_store: min_store::Store,
+    bob: PrivateIdentity,
+    bob_reg: GroupRegistry,
+    bob_store: min_store::Store,
+    path: PathTable,
+    gid: Vec<u8>,
+    metrics: Arc<Metrics>,
+    sink: Option<EventSink>,
+    events: mpsc::Receiver<NodeEvent>,
+}
+
+/// Alice owns a group with Bob; both at epoch 1. Bob knows Alice's path,
+/// so her messages verify and her commits bind.
+fn scene() -> Scene {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let alice_dest = lxmf_dest(&alice.public());
+    let bob_dest = lxmf_dest(&bob.public());
+    let mut alice_store = min_store::Store::open_in_memory().unwrap();
+    let mut bob_store = min_store::Store::open_in_memory().unwrap();
+    let mut alice_reg = GroupRegistry::new();
+    let mut bob_reg = GroupRegistry::new();
+
+    let gid = alice_reg
+        .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+        .expect("create_group");
+    let kp = bob_reg
+        .handle_kp_request(&bob, alice_dest, 1_000)
+        .expect("kp_req");
+    let out = alice_reg
+        .handle_kp_response(bob_dest, &kp, &mut alice_store)
+        .expect("kp_resp")
+        .expect("Some");
+    bob_reg
+        .handle_welcome(&bob, &out.welcome_bytes, None, &mut bob_store)
+        .expect("bob joins");
+
+    let mut path = PathTable::new();
+    path.seed(
+        alice_dest,
+        PathEntry {
+            public_identity: alice.public(),
+            hops: 1,
+            transport_id: None,
+            app_data: Vec::new(),
+            last_seen: std::time::Instant::now(),
+            announce_wire: None,
+        },
+    );
+    let metrics = Arc::new(Metrics::default());
+    let (tx, events) = mpsc::channel(64);
+    Scene {
+        alice,
+        alice_reg,
+        alice_store,
+        bob,
+        bob_reg,
+        bob_store,
+        path,
+        gid,
+        sink: Some(EventSink::test(tx).with_metrics(metrics.clone())),
+        metrics,
+        events,
+    }
+}
+
+impl Scene {
+    fn bob_dest(&self) -> [u8; ADDRESS_LEN] {
+        lxmf_dest(&self.bob.public())
+    }
+
+    /// Alice's live message stamped `msg_ts_ms`, at her current epoch.
+    fn live(&mut self, gid: &[u8], msg_ts_ms: i64, body: &[u8]) -> Vec<u8> {
+        let ct = self
+            .alice_reg
+            .session_mut(&self.gid)
+            .unwrap()
+            .encrypt(&frame_live(msg_ts_ms, body))
+            .expect("encrypt");
+        min_lxmf::build_mls_app_msg(&self.alice, self.bob_dest(), ENVELOPE_TS, gid, &ct)
+    }
+
+    /// Alice adds a fresh member; returns her Commit, addressed to Bob.
+    fn add_member(&mut self) -> Vec<u8> {
+        let newcomer = PrivateIdentity::generate();
+        let newcomer_dest = lxmf_dest(&newcomer.public());
+        let alice_dest = lxmf_dest(&self.alice.public());
+        self.alice_reg
+            .register_pending_invite(&self.alice, &self.gid, newcomer_dest, 2_000)
+            .expect("register_pending");
+        let kp = GroupRegistry::new()
+            .handle_kp_request(&newcomer, alice_dest, 1_000)
+            .expect("kp_req");
+        let out = self
+            .alice_reg
+            .handle_kp_response(newcomer_dest, &kp, &mut self.alice_store)
+            .expect("kp_resp")
+            .expect("Some");
+        min_lxmf::build_mls_commit(&self.alice, self.bob_dest(), ENVELOPE_TS, &out.commit_bytes)
+            .expect("fits the cap")
+    }
+
+    async fn feed(&mut self, wire: Vec<u8>) {
+        let parsed = min_lxmf::parse(&wire).expect("parse");
+        min_lxmf::verify(&parsed, &self.alice.public(), &wire).expect("verify");
+        let outcome = LxmfOutcome::from_parsed(parsed, true);
+        let handled = handle_incoming_group_meta(
+            min_node::Clock::virtual_paused(WALL_EPOCH_MS),
+            &self.sink,
+            &mut self.bob_store,
+            &self.bob,
+            &NullTransport,
+            &self.path,
+            &mut self.bob_reg,
+            &outcome,
+            &mut Default::default(),
+        )
+        .await;
+        assert!(handled, "the group handler takes the message");
+    }
+
+    /// `(ts_ms, body)` of Bob's history, oldest first.
+    fn history(&self) -> Vec<(i64, Vec<u8>)> {
+        let mut rows: Vec<_> = self
+            .bob_store
+            .group_history(&self.gid, 100)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.ts_ms, r.plaintext))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn received(&mut self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.events.try_recv() {
+            if let NodeEvent::GroupMessageReceived { plaintext, .. } = ev {
+                out.push(plaintext);
+            }
+        }
+        out
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_message_is_stored_at_its_stamp() {
+    let mut s = scene();
+    let stamp = NOW_MS - 5_000;
+    let gid = s.gid.clone();
+    let wire = s.live(&gid, stamp, b"hi");
+    s.feed(wire).await;
+
+    assert_eq!(s.received(), vec![b"hi".to_vec()], "the body, unframed");
+    assert_eq!(s.history(), vec![(stamp, b"hi".to_vec())]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stamp_from_the_future_is_stored_at_our_clock() {
+    let mut s = scene();
+    let gid = s.gid.clone();
+    let wire = s.live(&gid, NOW_MS + 60_000, b"late clock");
+    s.feed(wire).await;
+    assert_eq!(s.history(), vec![(NOW_MS, b"late clock".to_vec())]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_for_an_unknown_group_is_counted() {
+    let mut s = scene();
+    let wire = s.live(&[0x5A; 16], NOW_MS, b"lost");
+    s.feed(wire).await;
+    assert_eq!(s.metrics.snapshot().group_msg_unknown_group, 1);
+    assert!(s.received().is_empty());
+}
+
+/// Bob is at epoch 1. Alice's message at epoch 2 and another at epoch 3
+/// arrive before any Commit: two refusals of kind `epoch`, both buffered.
+/// The Commit to epoch 2 flushes the buffer: the epoch-2 message opens and
+/// is stored at its own stamp, the epoch-3 one is refused again, counted.
+#[tokio::test(start_paused = true)]
+async fn another_epoch_is_counted_live_and_at_the_flush() {
+    let mut s = scene();
+    let gid = s.gid.clone();
+    let to_epoch_2 = s.add_member();
+    let at_epoch_2 = s.live(&gid, NOW_MS - 9_000, b"epoch 2");
+    let _to_epoch_3 = s.add_member();
+    let at_epoch_3 = s.live(&gid, NOW_MS - 8_000, b"epoch 3");
+
+    s.feed(at_epoch_2).await;
+    s.feed(at_epoch_3).await;
+    let snap = s.metrics.snapshot();
+    assert_eq!(snap.group_decrypt_failed_epoch, 2, "live, one per message");
+    assert!(s.received().is_empty());
+
+    s.feed(to_epoch_2).await;
+    let snap = s.metrics.snapshot();
+    assert_eq!(snap.group_decrypt_failed_epoch, 3, "the flush counts too");
+    assert_eq!(
+        snap.group_decrypt_failed_past
+            + snap.group_decrypt_failed_future
+            + snap.group_decrypt_failed_other,
+        0
+    );
+    assert_eq!(s.received(), vec![b"epoch 2".to_vec()]);
+    assert_eq!(s.history(), vec![(NOW_MS - 9_000, b"epoch 2".to_vec())]);
+}
+
+/// Hard cutover (§8): a plaintext without the frame is not read.
+#[tokio::test(start_paused = true)]
+async fn an_unframed_plaintext_is_not_read() {
+    let mut s = scene();
+    let ct = s
+        .alice_reg
+        .session_mut(&s.gid)
+        .unwrap()
+        .encrypt(b"pre-cutover")
+        .unwrap();
+    let wire = min_lxmf::build_mls_app_msg(&s.alice, s.bob_dest(), ENVELOPE_TS, &s.gid, &ct);
+    s.feed(wire).await;
+    assert!(s.received().is_empty());
+    assert!(s.history().is_empty());
+}

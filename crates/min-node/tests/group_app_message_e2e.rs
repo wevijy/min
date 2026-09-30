@@ -83,6 +83,7 @@ async fn group_app_message_2node_loopback() {
     // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
     // вопросом, и сцене нужен тот, кто на него отвечает.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx.clone());
+    let alice_metrics = std::sync::Arc::new(min_node::Metrics::default());
     let ctx_a = NodeContext {
         clock: Default::default(),
         identity_name: "alice".to_string(),
@@ -92,7 +93,7 @@ async fn group_app_message_2node_loopback() {
         store: Store::open(tmp_db("a"), None).unwrap(),
         seconds: 0,
         config: fast_announce_config(),
-        events_tx: Some(min_node::EventSink::test(eva_tx)),
+        events_tx: Some(min_node::EventSink::test(eva_tx).with_metrics(alice_metrics.clone())),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };
@@ -219,6 +220,8 @@ async fn group_app_message_2node_loopback() {
         min_node::SendStatus::Delivered { .. } => {}
         other => panic!("expected Delivered, got {other:?}"),
     }
+    // TASK-170 §5: one group send spends one MLS generation.
+    assert_eq!(alice_metrics.snapshot().group_mls_encrypted, 1);
 
     // Cleanup.
     cancel_a.cancel();
