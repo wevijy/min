@@ -12,8 +12,8 @@
 //! [`INBOUND_PAIR_MAX`] in total, of which strangers hold at most
 //! [`INBOUND_PAIR_STRANGER_MAX`]. Over the total a sender evicts by its
 //! [`SenderTrust`]: a stranger never, a co-member only the least recently
-//! used co-member pair and at most [`PAIR_EVICT_PER_WINDOW`] times per
-//! window, a contact a co-member pair first and a contact pair only when no
+//! used co-member pair idle for [`PAIR_EVICT_IDLE_SECS`] and at most
+//! [`PAIR_EVICT_PER_WINDOW`] times per window, a contact a co-member pair first and a contact pair only when no
 //! co-member pair is left. An evicted sender recovers by a resend (§7.3).
 
 use std::collections::HashMap;
@@ -37,6 +37,9 @@ pub const PAIR_EXPIRY_MARGIN_SECS: u64 = 24 * 60 * 60;
 /// large group must not let its members sweep the registry in a minute.
 pub const PAIR_EVICT_PER_WINDOW: usize = 64;
 pub const PAIR_EVICT_WINDOW_SECS: u64 = 10 * 60;
+/// A co-member evicts only a pair unused this long: a sybil inside the
+/// window's budget still cannot sweep active pairs.
+pub const PAIR_EVICT_IDLE_SECS: u64 = 24 * 60 * 60;
 /// Serialised registry format.
 pub const PAIR_REGISTRY_FORMAT_VER: u8 = 2;
 
@@ -230,10 +233,16 @@ impl PairRegistry {
             SenderTrust::CoMember => &[SenderTrust::CoMember],
             SenderTrust::Contact => &[SenderTrust::CoMember, SenderTrust::Contact],
         };
+        let evictable = |held: &InboundPair| {
+            trust != SenderTrust::CoMember
+                || now.saturating_sub(held.last_used) >= PAIR_EVICT_IDLE_SECS
+        };
         let victim = tiers.iter().find_map(|tier| {
             self.inbound
                 .iter()
-                .filter(|(held_id, held)| held.trust == *tier && Some(**held_id) != spared)
+                .filter(|(held_id, held)| {
+                    held.trust == *tier && Some(**held_id) != spared && evictable(held)
+                })
                 .min_by_key(|(held_id, held)| (held.last_used, **held_id))
                 .map(|(held_id, _)| *held_id)
         })?;
@@ -479,6 +488,8 @@ mod tests {
 
     const NOW: u64 = 1_800_000_000;
     const DAY: u64 = 24 * 60 * 60;
+    /// Past [`PAIR_EVICT_IDLE_SECS`] for every pair filled at `NOW`.
+    const LATER: u64 = NOW + 2 * DAY;
 
     fn seed(n: u32) -> Seed {
         let mut s = [0u8; PAIR_SEED_LEN];
@@ -662,7 +673,7 @@ mod tests {
         touch_co_members(&mut reg);
         let full = INBOUND_PAIR_MAX as u32;
         assert!(matches!(
-            reg.accept_inbound(inbound(full, full, NOW, CO), NOW),
+            reg.accept_inbound(inbound(full, full, NOW, CO), LATER),
             InboundOutcome::StoredEvicting { .. }
         ));
         assert_eq!(count(&reg, CONTACT), 100);
@@ -711,27 +722,50 @@ mod tests {
         let first = INBOUND_PAIR_MAX as u32;
         for n in first..first + PAIR_EVICT_PER_WINDOW as u32 {
             assert!(matches!(
-                reg.accept_inbound(inbound(n, n, NOW, CO), NOW + 1),
+                reg.accept_inbound(inbound(n, n, NOW, CO), LATER + 1),
                 InboundOutcome::StoredEvicting { .. }
             ));
         }
         let next = first + PAIR_EVICT_PER_WINDOW as u32;
         assert_eq!(
-            reg.accept_inbound(inbound(next, next, NOW, CO), NOW + 2),
+            reg.accept_inbound(inbound(next, next, NOW, CO), LATER + 2),
             InboundOutcome::Full,
             "budget spent"
         );
         assert!(matches!(
-            reg.accept_inbound(inbound(next + 1, next + 1, NOW, CONTACT), NOW + 2),
+            reg.accept_inbound(inbound(next + 1, next + 1, NOW, CONTACT), LATER + 2),
             InboundOutcome::StoredEvicting { .. }
         ));
         assert!(matches!(
             reg.accept_inbound(
                 inbound(next + 2, next + 2, NOW, CO),
-                NOW + 1 + PAIR_EVICT_WINDOW_SECS
+                LATER + 1 + PAIR_EVICT_WINDOW_SECS
             ),
             InboundOutcome::StoredEvicting { .. }
         ));
+    }
+
+    #[test]
+    fn a_co_member_evicts_only_a_pair_idle_past_the_threshold_and_a_contact_any() {
+        let mut reg = PairRegistry::default();
+        fill(&mut reg, 0);
+        let full = INBOUND_PAIR_MAX as u32;
+        let active = NOW + PAIR_EVICT_IDLE_SECS - 1;
+        assert_eq!(
+            reg.accept_inbound(inbound(full, full, active, CO), active),
+            InboundOutcome::Full,
+            "every co-member pair is active"
+        );
+        assert!(matches!(
+            reg.accept_inbound(inbound(full + 1, full + 1, active, CONTACT), active),
+            InboundOutcome::StoredEvicting { .. }
+        ));
+        let idle = NOW + PAIR_EVICT_IDLE_SECS;
+        assert!(matches!(
+            reg.accept_inbound(inbound(full + 2, full + 2, idle, CO), idle),
+            InboundOutcome::StoredEvicting { .. }
+        ));
+        assert_eq!(reg.inbound_len(), INBOUND_PAIR_MAX);
     }
 
     #[test]
@@ -765,7 +799,7 @@ mod tests {
         }
         let full = INBOUND_PAIR_MAX as u32;
         assert_eq!(
-            reg.accept_inbound(inbound(full, full, NOW, CO), NOW),
+            reg.accept_inbound(inbound(full, full, NOW, CO), LATER),
             InboundOutcome::StoredEvicting {
                 evicted: pair_id(&seed(strangers + 7))
             }
