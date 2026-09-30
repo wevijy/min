@@ -25,7 +25,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.ui.theme.minColors
@@ -54,6 +56,24 @@ internal fun netStateColor(state: NetState): Color = when (state) {
     NetState.Offline -> MaterialTheme.minColors.text2
 }
 
+/** Colours of the chip: state [tone] for the dot, a wash of it behind, and the label ink. */
+internal data class StatusChipColors(val tone: Color, val background: Color, val label: Color)
+
+/**
+ * The label is plain text ink, not the state tone: accent on its own faint
+ * wash read 3.0:1 in the light theme (TASK-190). The dot and the wash still
+ * carry the state.
+ */
+@Composable
+internal fun statusChipColors(state: NetState): StatusChipColors {
+    val tone = netStateColor(state)
+    return StatusChipColors(
+        tone = tone,
+        background = tone.copy(alpha = 0.14f).compositeOver(MaterialTheme.colorScheme.background),
+        label = MaterialTheme.colorScheme.onSurface,
+    )
+}
+
 @Composable
 fun StatusChip(
     peerCount: Int,
@@ -66,7 +86,8 @@ fun StatusChip(
         peerCount > 0 -> NetState.Local
         else -> NetState.Offline
     }
-    val color = netStateColor(state)
+    val colors = statusChipColors(state)
+    val color = colors.tone
     val label = when (state) {
         NetState.Online -> stringResource(R.string.status_online, peerCount)
         NetState.Local -> stringResource(R.string.status_local, peerCount)
@@ -81,8 +102,10 @@ fun StatusChip(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick)
-            .background(color.copy(alpha = 0.14f))
+            // TASK-190: a button to TalkBack. The visible chip stays about 22 dp;
+            // Compose widens the touch area of a small clickable to 48 dp.
+            .clickable(role = Role.Button, onClick = onClick)
+            .background(colors.background)
             .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -96,7 +119,7 @@ fun StatusChip(
         )
         Text(
             text = label,
-            color = color,
+            color = colors.label,
             style = MaterialTheme.typography.labelMedium,
         )
         Icon(
