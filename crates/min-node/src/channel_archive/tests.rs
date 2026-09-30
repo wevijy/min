@@ -36,6 +36,17 @@ fn stamped(card: &[u8], post: &[u8]) -> Vec<u8> {
     raw
 }
 
+/// A stamp that does not pay for `body` at `COST`. A fixed one (all zeros)
+/// pays by chance once in 2^COST uploads, since the channel key is random
+/// (TASK-227: 6 failures in 1024 runs).
+fn unpaid_stamp(body: &[u8]) -> [u8; STAMP_SIZE] {
+    let workblock = stamp::stamp_workblock(&stamp::envelope_stamp_material(body));
+    (0..=u8::MAX)
+        .map(|fill| [fill; STAMP_SIZE])
+        .find(|candidate| !stamp::stamp_valid(candidate, COST, &workblock))
+        .expect("256 fills cannot all pay at cost 8")
+}
+
 fn policy(enforce_stamps: bool) -> IngestPolicy {
     IngestPolicy::anonymous(&PropagationConfig {
         enforce_stamps,
@@ -80,7 +91,7 @@ fn an_unpaid_upload_is_refused_and_taken_with_the_check_off() {
     let key = PrivateIdentity::generate();
     let card = signed_card(&key);
     let mut raw = upload_body(&card, &post(&key, &card, 1));
-    raw.extend_from_slice(&[0; STAMP_SIZE]);
+    raw.extend_from_slice(&unpaid_stamp(&raw));
     let channel = verify_card(&card).unwrap().destination().hash;
 
     assert_eq!(
