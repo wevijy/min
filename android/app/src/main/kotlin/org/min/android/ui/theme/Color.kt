@@ -28,7 +28,8 @@ val PalALightWarn = Color(0xFFB88748)
 val PalALightErr = Color(0xFFB23E3A)
 val PalALightText = Color(0xFF1A2129)
 val PalALightText2 = Color(0xFF5C6670)
-val PalALightText3 = Color(0xFF8B95A0)
+// TASK-190: was 0xFF8B95A0 (3.04:1 on white); now AA on surface and background.
+val PalALightText3 = Color(0xFF68727D)
 val PalALightBubbleMe = Color(0xFFC8E0DE)
 val PalALightBubbleThem = Color(0xFFEDF0F4)
 // Реюз существующих light-констант для полей, которых Palette A ещё не знала
@@ -69,6 +70,14 @@ val PalADarkStopAccent = Color(0xFFC4564E)
 // Dark: порядок и значения — ACCENTS[] прототипа (сигнал/покой/ок/стоп).
 val AccentChoicesLight = listOf(PalALightPrimary, PalALightAccent, PalALightOk, PalALightErr)
 val AccentChoicesDark = listOf(PalADarkPrimary, PalADarkIdle, PalADarkOk, PalADarkStopAccent)
+
+// TASK-190: ink on each accent swatch, same order. The brand ink stays on the
+// swatches it fits; amber and green in light take dark text (white read
+// 3.18:1 and 3.44:1), and the dark "stop" swatch takes black (--accent-ink
+// reads 4.27:1 on it, black 4.79:1).
+val PalADarkStopAccentInk = Color(0xFF000000)
+val AccentInksLight = listOf(PalALightPrimaryFg, PalALightText, PalALightText, PalALightPrimaryFg)
+val AccentInksDark = listOf(PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkStopAccentInk)
 
 // IFACE-BACKING: обои чата (индекс 1..2; 0 = нет, фон темы). Тонкая заливка
 // ленты сообщений, не фото — privacy-first, без ресурсов в APK.

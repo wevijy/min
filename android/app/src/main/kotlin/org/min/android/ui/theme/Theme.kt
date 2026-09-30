@@ -2,6 +2,7 @@
 package org.min.android.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -131,6 +132,24 @@ private val DarkColors = darkColorScheme(
     surfaceContainerHigh = PalADarkSurface,
 )
 
+/** The scheme for a mode and an accent swatch; index 0 (or unknown) is the brand primary. */
+internal fun minColorScheme(dark: Boolean, accentIndex: Int): ColorScheme {
+    val base = if (dark) DarkColors else LightColors
+    val accents = if (dark) AccentChoicesDark else AccentChoicesLight
+    val inks = if (dark) AccentInksDark else AccentInksLight
+    val accent = accents.getOrNull(accentIndex)?.takeIf { accentIndex != 0 } ?: return base
+    val ink = inks[accentIndex]
+    return base.copy(
+        primary = accent,
+        onPrimary = ink,
+        primaryContainer = accent,
+        onPrimaryContainer = ink,
+    )
+}
+
+/** Min's extra roles for a mode. */
+internal fun minPalette(dark: Boolean): MinColors = if (dark) DarkMinColors else LightMinColors
+
 /**
  * Тема Min. Dynamic color ВЫКЛ намеренно — бренд-цвет фиксирован.
  *
@@ -147,18 +166,13 @@ fun MinTheme(
     textScale: Float = 1f,
     content: @Composable () -> Unit,
 ) {
-    val base = if (useDarkTheme) DarkColors else LightColors
-    val accents = if (useDarkTheme) AccentChoicesDark else AccentChoicesLight
-    val colorScheme = accents.getOrNull(accentIndex)
-        ?.takeIf { accentIndex != 0 }
-        ?.let { base.copy(primary = it, primaryContainer = it) }
-        ?: base
+    val colorScheme = minColorScheme(useDarkTheme, accentIndex)
     // Мемоизируем scaled-Typography по scale: иначе non-default размер (S/L)
     // аллоцировал бы новый Typography на каждый root-recompose (смена темы/
     // акцента) → лишняя глубокая перекомпозиция MaterialTheme.
     val typography = remember(textScale) { scaledTypography(textScale) }
     CompositionLocalProvider(
-        LocalMinColors provides if (useDarkTheme) DarkMinColors else LightMinColors,
+        LocalMinColors provides minPalette(useDarkTheme),
         LocalIsDarkTheme provides useDarkTheme,
     ) {
         MaterialTheme(
