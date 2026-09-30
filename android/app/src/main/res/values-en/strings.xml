@@ -265,6 +265,7 @@
     <string name="chat_ephemeral_badge">Disappearing message</string>
     <!-- UX-D-3 (2026-05-28): per-message via-relay icon. -->
     <string name="chat_via_relay">Via relay</string>
+    <string name="group_msg_not_sent">Not sent — tap to try again</string>
     <string name="chat_retry">Send again</string>
     <string name="chat_reply">Reply</string>
     <string name="chat_reply_cancel">Cancel reply</string>

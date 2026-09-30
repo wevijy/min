@@ -98,6 +98,8 @@ data class GroupMsg(
     val senderHex: String,
     val text: String,
     val timeMs: Long,
+    /** TASK-190: our send of this message failed; the bubble offers a retry. */
+    val failed: Boolean = false,
 )
 
 /**
@@ -1298,9 +1300,29 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             updated[gid] = current + msg
             st.copy(groupMessages = updated)
         }
+        launchGroupSend(gid, msg)
+    }
+
+    /** TASK-190: send [msg] again after a failure, in place. */
+    fun retryGroupMessage(groupIdHex: String, msg: GroupMsg) {
+        val gid = groupIdHex.lowercase()
+        _state.update { NodeStateReducer.applyGroupSendFailed(it, gid, msg.id, failed = false) }
+        launchGroupSend(gid, msg)
+    }
+
+    /**
+     * TASK-190: the message is already on screen, so a failure must mark it
+     * rather than only reach the log (`launchFfi` is log-only by contract).
+     */
+    private fun launchGroupSend(gid: String, msg: GroupMsg) {
         val nodeApi = getApplication<MinApp>().nodeRepository
-        viewModelScope.launchFfi("sendGroupMessage") {
-            nodeApi.sendGroupMessage(null, gid, text)
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { nodeApi.sendGroupMessage(null, gid, msg.text) }
+            }.onFailure { e ->
+                Timber.w(e, "sendGroupMessage failed")
+                _state.update { NodeStateReducer.applyGroupSendFailed(it, gid, msg.id, failed = true) }
+            }
         }
     }
 

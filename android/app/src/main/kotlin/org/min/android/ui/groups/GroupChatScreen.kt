@@ -295,7 +295,11 @@ fun GroupChatScreen(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
                 ) {
                     items(messages, key = { it.id }) { msg ->
-                        GroupBubble(msg = msg, nameFor = nodeVm::contactName)
+                        GroupBubble(
+                            msg = msg,
+                            nameFor = nodeVm::contactName,
+                            onRetry = { nodeVm.retryGroupMessage(gid, msg) },
+                        )
                     }
                 }
             }
@@ -769,8 +773,13 @@ private fun AddGroupMemberDialog(
     )
 }
 
+/**
+ * One group message. A failed send of ours says so in words and resends on tap
+ * (TASK-190): the message is already on screen, so its loss must not be silent.
+ */
 @Composable
-private fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?) {
+internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: () -> Unit) {
+    val retryLabel = stringResource(R.string.chat_retry)
     val time = remember(msg.timeMs) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timeMs))
     }
@@ -788,6 +797,12 @@ private fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?) {
                     if (msg.mine) MaterialTheme.minColors.bubbleMe
                     else MaterialTheme.minColors.bubbleThem,
                 )
+                // Only a failed bubble is actionable; a disabled clickable on
+                // every other one would read as "disabled" to TalkBack.
+                .then(
+                    if (msg.failed) Modifier.clickable(onClickLabel = retryLabel, onClick = onRetry)
+                    else Modifier,
+                )
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
             if (displayName != null) {
@@ -803,6 +818,14 @@ private fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?) {
                         else MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            if (msg.failed) {
+                Text(
+                    stringResource(R.string.group_msg_not_sent),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.End),
+                )
+            }
             Text(
                 time,
                 color = MaterialTheme.minColors.text2,
