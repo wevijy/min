@@ -103,6 +103,9 @@ fun RosterViewScreen(
     // known contact instead of a QR code or share link (`showInvite` above).
     var showInviteMember by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    // TASK-190: one delete per confirmation; a second tap while the first
+    // is running would start a second delete.
+    var deleting by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
     // TASK-182 п. 13: «Без уведомлений» for this channel.
     var muted by remember(rosterIdHex) {
@@ -334,7 +337,8 @@ fun RosterViewScreen(
             title = { Text(stringResource(R.string.rosters_delete_title)) },
             text = { Text(stringResource(R.string.rosters_delete_confirm, rosterName)) },
             confirmButton = {
-                DialogPrimaryButton(stop = true, onClick = {
+                DialogPrimaryButton(stop = true, enabled = !deleting, onClick = {
+                    deleting = true
                     scope.launch {
                         try {
                             // Owner-side delete не требует wire (своё
@@ -346,6 +350,7 @@ fun RosterViewScreen(
                             Timber.w(t, "roster delete failed")
                             loadError = R.string.rosters_err_delete
                             showDeleteConfirm = false
+                            deleting = false
                         }
                     }
                 }) {
