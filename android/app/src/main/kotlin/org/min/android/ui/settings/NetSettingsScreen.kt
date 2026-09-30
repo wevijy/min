@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -68,8 +69,11 @@ import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
-/** Высота строки узла/релея — нужна drag-reorder для перевода Y→индекс. */
-private val ROW_HEIGHT = 64.dp
+/**
+ * Minimum height of a server or propagation-node row. A floor, not a fixed
+ * size (TASK-190): at a large font the second line was cut off.
+ */
+private val ROW_MIN_HEIGHT = 64.dp
 
 /**
  * Сеть: транспорты (Wi-Fi/BLE) + список узлов подключения (TCP-клиент к
@@ -307,7 +311,7 @@ private fun StatusDot(active: Boolean) {
 }
 
 @Composable
-private fun NodeRow(
+internal fun NodeRow(
     addr: String,
     verified: Boolean,
     active: Boolean,
@@ -329,9 +333,9 @@ private fun NodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(ROW_HEIGHT)
+            .heightIn(min = ROW_MIN_HEIGHT)
             .clickable(onClick = onConnect)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -367,9 +371,9 @@ private fun PropagationNodeRow(node: PropagationNodeInfo, active: Boolean, onSel
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(ROW_HEIGHT)
+            .heightIn(min = ROW_MIN_HEIGHT)
             .clickable(onClick = onSelect)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
