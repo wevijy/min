@@ -25,6 +25,7 @@ use min_identity::{PrivateIdentity, PublicIdentity};
 use rand::rand_core::UnwrapErr;
 use rand::rngs::SysRng;
 use rand::Rng;
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 use x25519_dalek::{PublicKey as X25519Pub, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
@@ -46,6 +47,7 @@ const PAIR_ID_INFO: &[u8] = b"min-pair-id-v1";
 const HINT_MASK_INFO: &[u8] = b"min-pair-hint-v1";
 const PAIR_KEY_INFO: &[u8] = b"min-pair-key-v1";
 const ENVELOPE_KEY_INFO: &[u8] = b"min-pair-envelope-v1";
+const PAIR_ACK_INFO: &[u8] = b"min-pair-ack-v1";
 
 #[derive(Debug, Error)]
 pub enum PairEnvelopeError {
@@ -142,6 +144,33 @@ where
         pair_id: id,
         plaintext,
     })
+}
+
+/// Length of a pair acknowledgement: `pair_id(8) || tag(16)`.
+pub const PAIR_ACK_LEN: usize = PAIR_ID_LEN + PAIR_ACK_TAG_LEN;
+const PAIR_ACK_TAG_LEN: usize = 16;
+
+/// The acknowledgement the recipient sends once it holds the pair: the pair
+/// id and a MAC under the seed. It carries no secret, and cannot be forged
+/// without the seed.
+pub fn pair_ack(pair_seed: &[u8; PAIR_SEED_LEN]) -> [u8; PAIR_ACK_LEN] {
+    let tag = derive_array::<PAIR_ACK_TAG_LEN>(pair_seed, None, PAIR_ACK_INFO);
+    let mut ack = [0u8; PAIR_ACK_LEN];
+    ack[..PAIR_ID_LEN].copy_from_slice(&pair_id(pair_seed));
+    ack[PAIR_ID_LEN..].copy_from_slice(&tag[..]);
+    ack
+}
+
+/// Whether `ack` acknowledges the pair keyed by `pair_seed`, in constant time.
+pub fn pair_ack_matches(ack: &[u8], pair_seed: &[u8; PAIR_SEED_LEN]) -> bool {
+    // Length is public; only the content comparison needs constant time.
+    ack.len() == PAIR_ACK_LEN && bool::from(ack.ct_eq(&pair_ack(pair_seed)))
+}
+
+/// Seed equality in constant time: a repeated transfer under a known pair id
+/// is a re-ack only if the seed matches.
+pub fn pair_seeds_equal(a: &[u8; PAIR_SEED_LEN], b: &[u8; PAIR_SEED_LEN]) -> bool {
+    bool::from(a.ct_eq(b))
 }
 
 /// The 24-byte AEAD nonce of an envelope, without opening it: the replay
@@ -386,5 +415,36 @@ mod tests {
         assert!(pair_nonce_of(&[]).is_none());
         assert!(pair_nonce_of(&[0u8; HEADER_LEN + AEAD_NONCE_LEN]).is_none());
         assert!(pair_nonce_of(&[0u8; HEADER_LEN + 1 + AEAD_NONCE_LEN]).is_some());
+    }
+
+    #[test]
+    fn ack_names_the_pair_and_matches_only_its_seed() {
+        let ack = pair_ack(&SEED);
+        assert_eq!(ack.len(), 24);
+        assert_eq!(&ack[..PAIR_ID_LEN], &pair_id(&SEED)[..]);
+        assert!(pair_ack_matches(&ack, &SEED));
+        assert!(!pair_ack_matches(&ack, &OTHER_SEED));
+        let tag = derive_array::<16>(&SEED, None, b"min-pair-ack-v1");
+        assert_eq!(&ack[PAIR_ID_LEN..], &tag[..], "tag = HKDF(seed, ack info)");
+    }
+
+    #[test]
+    fn a_tampered_or_truncated_ack_does_not_match() {
+        let ack = pair_ack(&SEED);
+        for i in 0..ack.len() {
+            let mut bad = ack;
+            bad[i] ^= 0x01;
+            assert!(!pair_ack_matches(&bad, &SEED), "byte {i}");
+        }
+        assert!(!pair_ack_matches(&ack[..PAIR_ACK_LEN - 1], &SEED));
+        let mut long = ack.to_vec();
+        long.push(0);
+        assert!(!pair_ack_matches(&long, &SEED));
+    }
+
+    #[test]
+    fn seeds_compare_by_value() {
+        assert!(pair_seeds_equal(&SEED, &SEED.clone()));
+        assert!(!pair_seeds_equal(&SEED, &OTHER_SEED));
     }
 }

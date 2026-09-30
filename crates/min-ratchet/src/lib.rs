@@ -29,6 +29,7 @@ pub mod handshake;
 pub mod link_upgrade;
 pub mod offline_envelope;
 pub mod owner_binding;
+pub mod pair_secret;
 pub mod pq_bundle;
 pub mod pqxdh;
 pub mod prekey_rotation;

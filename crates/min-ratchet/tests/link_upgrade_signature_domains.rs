@@ -290,6 +290,13 @@ const SITES: &[Site] = &[
         Some(20),
         "channel join",
     ),
+    site(
+        "min-ratchet/src/pair_secret.rs",
+        Sign,
+        "encode_pair_body",
+        Some(21),
+        "pair binding, `min-pair-bind-v1`",
+    ),
     // Not formats of the identity key.
     site(
         "min-node/src/channel_card.rs",
@@ -401,8 +408,9 @@ const SITES: &[Site] = &[
 
 /// Ed25519 formats of the identity key (§3.3): 16 after the upgrade, 17 with
 /// the channel owner binding, 18 with the channel post,
-/// 19 and 20 with the channel invite and join.
-const IDENTITY_ED25519_FORMATS: u8 = 20;
+/// 19 and 20 with the channel invite and join, 21 with the pair binding
+/// (`plans/pq-pair-envelope.md` §3.1).
+const IDENTITY_ED25519_FORMATS: u8 = 21;
 /// Formats of the table no production call signs any more. 12, role
 /// certificates, left with C4; its label is not to be reused.
 const RETIRED_ED25519_FORMATS: [u8; 1] = [12];
