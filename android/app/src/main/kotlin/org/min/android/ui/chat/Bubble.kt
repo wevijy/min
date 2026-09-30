@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -126,7 +127,12 @@ fun Bubble(
     ) {
         Column(
             modifier = Modifier
+                // TASK-190: as wide as the content, up to 78 % — not always 78 %.
+                // IntrinsicSize.Max lets the full-width status line follow the
+                // widest content instead of stretching the bubble to the cap.
                 .fillMaxWidth(0.78f)
+                .wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
+                .width(IntrinsicSize.Max)
                 .background(bg, shape)
                 // Retry lives in the menu, not on a bare tap: a tap on a
                 // failed message opens the menu so the action is still one
