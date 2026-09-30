@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.channels
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,9 +9,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import org.min.android.ChannelPostView
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.service.messageFor
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -68,7 +72,8 @@ fun ChannelScreen(nodeVm: NodeViewModel, channelHex: String, onBack: () -> Unit)
         title = title,
         posts = ui.channelFeeds[channelHex].orEmpty(),
         canPublish = hosted != null,
-        error = ui.channelError,
+        error = ui.channelError.messageFor(channelHex),
+        loading = channelHex in ui.channelsPulling,
         onPublish = { nodeVm.publishToChannel(channelHex, it) },
         onPull = { nodeVm.pullChannel(channelHex) },
         onBack = onBack,
@@ -81,7 +86,8 @@ fun ChannelContent(
     title: String,
     posts: List<ChannelPostView>,
     canPublish: Boolean,
-    error: String?,
+    @StringRes error: Int?,
+    loading: Boolean = false,
     onPublish: (String) -> Unit,
     onPull: () -> Unit,
     onBack: () -> Unit,
@@ -96,19 +102,35 @@ fun ChannelContent(
             title = title,
             onBack = onBack,
             right = {
-                TextButton(onClick = onPull) { Text(stringResource(R.string.channel_pull)) }
+                TextButton(onClick = onPull, enabled = !loading) {
+                    Text(stringResource(R.string.channel_pull))
+                }
             },
         )
         error?.let {
             Text(
-                text = it,
+                text = stringResource(it),
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
         }
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (posts.isEmpty()) {
+            if (posts.isEmpty() && loading) {
+                item {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = stringResource(R.string.channel_loading_posts),
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                }
+            } else if (posts.isEmpty()) {
                 item {
                     Text(
                         text = stringResource(R.string.channel_no_posts),

@@ -3,17 +3,20 @@ package org.min.android.ui.backup
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -29,11 +32,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.BackupPasswordPolicy
@@ -105,7 +114,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
 
     var busy by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf<BackupNote?>(null) }
 
     // ── Export pipeline state ──
     // exportMode фиксируется при тапе по строке («сохранить» ИЛИ «поделиться»);
@@ -119,11 +128,18 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     ) { uri: Uri? ->
         val bytes = exportBytes
         exportBytes = null
-        if (uri == null || bytes == null) return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (bytes == null) {
+            // TASK-190: the screen was recreated while the picker was open and
+            // the backup it held is gone; say so instead of leaving an empty
+            // file behind in silence.
+            note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
+            return@rememberLauncherForActivityResult
+        }
         runCatching {
             ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-        }.onSuccess { note = resources.getString(R.string.backup_exported) }
-            .onFailure { note = resources.getString(R.string.backup_export_fail) }
+        }.onSuccess { note = BackupNote(resources.getString(R.string.backup_exported), failed = false) }
+            .onFailure { note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true) }
     }
 
     // MSGR-IDEXPORT share-file: best-effort cleanup на выходе с экрана.
@@ -156,7 +172,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 Intent.createChooser(send, resources.getString(R.string.backup_share_chooser))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-        }.onFailure { note = resources.getString(R.string.backup_share_fail) }
+        }.onFailure { note = BackupNote(resources.getString(R.string.backup_share_fail), failed = true) }
     }
 
     fun produceAndDeliver(passphrase: String) {
@@ -189,7 +205,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     }
                     ExportMode.SHARE -> shareViaProvider(bytes)
                 }
-            }.onFailure { note = resources.getString(R.string.backup_export_fail) }
+            }.onFailure { note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true) }
         }
     }
 
@@ -209,7 +225,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 }.getOrNull()
             }
             if (bytes == null) {
-                note = resources.getString(R.string.backup_too_big)
+                note = BackupNote(resources.getString(R.string.backup_too_big), failed = true)
             } else {
                 importBlob = bytes
                 importSecret = true
@@ -218,12 +234,16 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     }
 
     fun runRestore(content: BackupContent) {
+        // TASK-190: one restore at a time. The confirm dialog closes at once;
+        // a second Proceed would apply `content` after the first run zeroed it.
+        if (busy) return
         busy = true
-        // A: teardown узла на main (владелец bind-lifecycle = Activity;
-        // unbind/stopService — как onRecoveryLogout, НЕ из IO-потока).
-        (ctx as? MainActivity)?.onRestoreTeardown()
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
+        parsed = null
+        scope.launchRestore(
+            // A: teardown узла на main (владелец bind-lifecycle = Activity;
+            // unbind/stopService — как onRecoveryLogout, НЕ из IO-потока).
+            teardown = { (ctx as? MainActivity)?.onRestoreTeardown() },
+            apply = { withContext(Dispatchers.IO) {
                 // B′+B: снять указатели (atomic) и УНЕСТИ identity-файлы в
                 // staging, а не удалить — `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
                 val point = BackupRestore.stageForRestore(app.filesDir, store)
@@ -258,31 +278,35 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     content.entropy.fill(0)
                     content.db.fill(0)
                 }
-            }
+            } },
+        ) { ok ->
             busy = false
-            parsed = null
             if (ok) {
                 // F: свежий Service+NodeApi (getOrCreate загрузит backup-DEK).
                 app.resetNode()
                 (ctx as? MainActivity)?.onOnboardingComplete()
-                note = resources.getString(R.string.backup_restored)
+                note = BackupNote(resources.getString(R.string.backup_restored), failed = false)
             } else {
                 // Откат вернул прежний аккаунт и указатели, но узел уже снят
                 // шагом A — поднять заново, иначе «неудача» выглядит как
                 // потеря аккаунта, которой больше нет.
                 app.resetNode()
                 (ctx as? MainActivity)?.onOnboardingComplete()
-                note = resources.getString(R.string.backup_restore_fail)
+                note = BackupNote(resources.getString(R.string.backup_restore_fail), failed = true)
             }
         }
     }
+
+    // TASK-190: leaving mid-operation is blocked, not just ignored by the rows.
+    BackHandler(enabled = busy) {}
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        ScreenHeader(title = stringResource(R.string.backup_title), onBack = onBack)
+        ScreenHeader(title = stringResource(R.string.backup_title), onBack = { if (!busy) onBack() })
+        if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
@@ -294,8 +318,8 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             MinRow(
                 title = stringResource(R.string.backup_export),
                 subtitle = stringResource(R.string.backup_export_sub),
-                onClick = {
-                    if (!busy) {
+                onClick = if (busy) null else {
+                    {
                         exportMode = ExportMode.SAVE
                         exportStage = ExportStage.ACK
                     }
@@ -304,8 +328,8 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             MinRow(
                 title = stringResource(R.string.backup_share),
                 subtitle = stringResource(R.string.backup_share_sub),
-                onClick = {
-                    if (!busy) {
+                onClick = if (busy) null else {
+                    {
                         exportMode = ExportMode.SHARE
                         exportStage = ExportStage.ACK
                     }
@@ -314,17 +338,10 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             MinRow(
                 title = stringResource(R.string.backup_import),
                 subtitle = stringResource(R.string.backup_import_sub),
-                onClick = { if (!busy) openLauncher.launch(arrayOf("*/*")) },
+                onClick = if (busy) null else { { openLauncher.launch(arrayOf("*/*")) } },
             )
         }
-        note?.let {
-            Text(
-                it,
-                color = MaterialTheme.minColors.warn,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(16.dp),
-            )
-        }
+        note?.let { BackupNoteText(it) }
         Text(
             stringResource(R.string.backup_footer),
             color = MaterialTheme.minColors.text3,
@@ -374,7 +391,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     }
                     busy = false
                     res.onSuccess { parsed = it }
-                        .onFailure { note = resources.getString(R.string.backup_bad) }
+                        .onFailure { note = BackupNote(resources.getString(R.string.backup_bad), failed = true) }
                 }
             },
             onDismiss = { importSecret = false; importBlob = null },
@@ -405,6 +422,24 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
 }
 
 private enum class ExportStage { IDLE, ACK, RECOVERY, PASS }
+
+/**
+ * Runs a restore that must finish once it has started (TASK-190). [teardown]
+ * takes the node down, so a screen scope cancelled mid-way (Back, leaving the
+ * screen) must not strand it: the sequence runs non-cancellable and [finish]
+ * always brings the node back. If the scope is cancelled before the job
+ * starts, none of it runs.
+ */
+internal fun CoroutineScope.launchRestore(
+    teardown: () -> Unit,
+    apply: suspend () -> Boolean,
+    finish: (Boolean) -> Unit,
+): Job = launch {
+    withContext(NonCancellable) {
+        teardown()
+        finish(apply())
+    }
+}
 
 /** SAVE = SAF CreateDocument (на диск); SHARE = FileProvider + ACTION_SEND. */
 private enum class ExportMode { SAVE, SHARE }
@@ -690,5 +725,25 @@ private fun PassField(value: String, onChange: (String) -> Unit, label: String) 
         // который выставляет keyboardType. Через это поле проходят и
         // backup-пароль, и recovery-пароль.
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+    )
+}
+
+/** Outcome of the last backup action, shown under the rows. */
+internal data class BackupNote(val text: String, val failed: Boolean)
+
+/**
+ * TASK-190: a saved or restored backup was painted in the warning tone, and
+ * TalkBack said nothing when a result appeared. Failures use the error colour,
+ * success the readable green, and the text is announced when it appears.
+ */
+@Composable
+internal fun BackupNoteText(note: BackupNote) {
+    Text(
+        note.text,
+        color = if (note.failed) MaterialTheme.colorScheme.error else MaterialTheme.minColors.okInk,
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier
+            .padding(16.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
     )
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,12 +13,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,10 +38,10 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,13 +49,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.min.android.ConnStatus
 import org.min.android.ImageAttachment
 import org.min.android.MainActivity
@@ -69,11 +71,14 @@ import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.FollowNewest
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.NoSearchResults
+import org.min.android.ui.components.rememberSearch
 import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
 
@@ -85,8 +90,8 @@ fun ChatScreen(
     onVerify: () -> Unit,
     nodeVm: NodeViewModel,
 ) {
-    val ui by nodeVm.state.collectAsState()
-    val verifyRev by nodeVm.verifyRev.collectAsState()
+    val ui by nodeVm.state.collectAsStateWithLifecycle()
+    val verifyRev by nodeVm.verifyRev.collectAsStateWithLifecycle()
     val verified = remember(peerHashHex, verifyRev) { nodeVm.isContactVerified(peerHashHex) }
     // MSGR-PROFILE: статус пира из announce; re-read при новом announce
     // (ui.nearby пересобирается на приёме).
@@ -157,13 +162,19 @@ fun ChatScreen(
     // но выбор оставляем человеку — решение автора 2026-08-22: молчаливое
     // ухудшение качества нечестно. Диалог показывает цену обоих вариантов.
     var pendingImage by remember { mutableStateOf<Pair<ByteArray, ImageAttachment.Encoded>?>(null) }
+    // TASK-190: reading the picked file and re-encoding the image run off the
+    // main thread — a camera photo is megabytes and a decode+encode pass.
+    val pickScope = rememberCoroutineScope()
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null) {
-            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            if (bytes != null) {
-                val encoded = ImageAttachment.recompress(bytes)
+        if (uri != null) pickScope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?.let { it to ImageAttachment.recompress(it) }
+            }
+            if (picked != null) {
+                val (bytes, encoded) = picked
                 when {
                     // Не изображение — честнее не отправить ничего, чем мусор.
                     encoded == null -> Unit
@@ -187,15 +198,20 @@ fun ChatScreen(
     val pickFile = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
-        if (uri != null) {
-            val cr = ctx.contentResolver
-            val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
-            if (bytes != null) {
-                val name = cr.query(
-                    uri,
-                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                    null, null, null,
-                )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
+        if (uri != null) pickScope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                val cr = ctx.contentResolver
+                cr.openInputStream(uri)?.use { it.readBytes() }?.let { bytes ->
+                    val name = cr.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null, null, null,
+                    )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
+                    name to bytes
+                }
+            }
+            if (picked != null) {
+                val (name, bytes) = picked
                 guardedSend {
                     nodeVm.send(peerHashHex, draft.trim(), pendingReply, file = name to bytes)
                     draft = ""
@@ -213,20 +229,14 @@ fun ChatScreen(
     // Поисковый запрос — такой же пользовательский текст, как черновик
     // (обычно имя или фраза из переписки); см. комментарий у `draft`.
     var searchQuery by remember(peerHashHex) { mutableStateOf("") }
-    var searchHits by remember(peerHashHex) {
-        mutableStateOf<List<MsgSearchResult>>(emptyList())
+    // TASK-190: Back closes the search before it leaves the chat.
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        searchQuery = ""
     }
     // Debounce как в списке чатов: decode-on-query расшифровывает тела, дёргать
     // FFI на каждый символ дорого.
-    LaunchedEffect(searchQuery, peerHashHex) {
-        val q = searchQuery.trim()
-        if (q.isBlank()) {
-            searchHits = emptyList()
-        } else {
-            kotlinx.coroutines.delay(250)
-            searchHits = nodeVm.searchInChat(peerHashHex, q)
-        }
-    }
+    val search = rememberSearch(searchQuery, key = peerHashHex) { nodeVm.searchInChat(peerHashHex, it) }
 
     LaunchedEffect(peerHashHex) {
         nodeVm.markRead(peerHashHex)
@@ -257,22 +267,17 @@ fun ChatScreen(
         (ctx as? MainActivity)?.setScreenSecure(peerNoScreenshot)
         onDispose { (ctx as? MainActivity)?.setScreenSecure(false) }
     }
-    // Ключ — id последнего сообщения (стабильно): новый/изменившийся last →
-    // скролл вниз. `messages.size` нестабилен (новый List-instance с тем же
-    // размером ре-триггерил эффект и дёргал скролл).
-    LaunchedEffect(messages.lastOrNull()?.id) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
-    }
-    // FT-net4-6: при открытии клавиатуры окно ресайзится (adjustResize), но
-    // список сам не доскролливается — свежие сообщения уезжают под composer.
-    // Ловим появление IME (bottom>0) и доводим список до низа. Padding НЕ
+    // Ключ — id последнего сообщения (стабильно): `messages.size` нестабилен
+    // (новый List-instance с тем же размером ре-триггерил эффект).
+    // FT-net4-6: при открытии клавиатуры список доводится до низа. Padding НЕ
     // трогаем (root уже инсетит safeDrawing.exclude(ime) — иначе пустая полоса).
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    LaunchedEffect(imeVisible) {
-        if (imeVisible && messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
-        }
-    }
+    // TASK-190: new messages are followed only from the bottom or when mine.
+    FollowNewest(
+        listState = listState,
+        count = messages.size,
+        lastKey = messages.lastOrNull()?.id,
+        lastIsMine = messages.lastOrNull()?.mine == true,
+    )
 
     Column(
         modifier = Modifier
@@ -355,7 +360,8 @@ fun ChatScreen(
             // читается прямо в строке результата (честный остаток назван в
             // отчёте единицы 13).
             ChatSearchResults(
-                hits = searchHits,
+                hits = search.hits,
+                pending = search.pending,
                 todayStr = todayStr,
                 yesterdayStr = yesterdayStr,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -760,7 +766,7 @@ private fun ChatHeader(
             } else if (isPeerTyping) {
                 Text(
                     text = stringResource(R.string.chat_typing),
-                    color = MaterialTheme.minColors.ok,
+                    color = MaterialTheme.minColors.okInk,
                     style = MaterialTheme.typography.labelMedium,
                 )
             } else if (pqBinding != null && pqBinding != uniffi.min_ffi.PqBinding.BOUND) {
@@ -791,7 +797,7 @@ private fun ChatHeader(
                 )
             } else {
                 val statusColor = when (conn) {
-                    ConnStatus.CONNECTED -> MaterialTheme.minColors.ok
+                    ConnStatus.CONNECTED -> MaterialTheme.minColors.okInk
                     ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
                     ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
                 }
@@ -968,7 +974,11 @@ private fun ChatInputBar(
     ) {
         if (attachAllowed) Box {
             IconButton(onClick = { onAttachMenu(true) }) {
-                Icon(MinIcons.Paperclip, null, tint = MaterialTheme.minColors.text2)
+                Icon(
+                    MinIcons.Paperclip,
+                    stringResource(R.string.chat_attach_cd),
+                    tint = MaterialTheme.minColors.text2,
+                )
             }
             DropdownMenu(
                 expanded = attachMenu,
@@ -1219,18 +1229,13 @@ private fun ChatSearchBar(
 @Composable
 private fun ChatSearchResults(
     hits: List<MsgSearchResult>,
+    pending: Boolean,
     todayStr: String,
     yesterdayStr: String,
     modifier: Modifier = Modifier,
 ) {
     if (hits.isEmpty()) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text(
-                stringResource(R.string.search_no_results),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
+        NoSearchResults(pending, modifier)
         return
     }
     val youPrefix = stringResource(R.string.search_you_prefix)

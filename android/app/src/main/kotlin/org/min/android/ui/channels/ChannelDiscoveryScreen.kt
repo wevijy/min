@@ -32,12 +32,14 @@ import org.min.android.ChannelUri
 import org.min.android.FoundChannel
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.service.messageFor
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.visibleChannels
 
 /**
@@ -84,7 +86,7 @@ fun ChannelDiscoveryScreen(
                     dense = true,
                     onClick = { creating = true },
                 )
-                ui.channelError?.let { ErrorText(it) }
+                ui.channelError.messageFor(null)?.let { ErrorText(stringResource(it)) }
             }
             items(ui.hostedChannels, key = { "mine-" + it.channelHex }) { channel ->
                 MinRow(
@@ -104,8 +106,9 @@ fun ChannelDiscoveryScreen(
             item {
                 MinRow(
                     title = stringResource(R.string.channels_show_strangers),
+                    modifier = Modifier.switchRow(on = showStrangers) { showStrangers = it },
                     subtitle = stringResource(R.string.channels_show_strangers_hint),
-                    right = { Toggle(on = showStrangers, onChange = { showStrangers = it }) },
+                    right = { Toggle(on = showStrangers) },
                 )
                 if (ui.hiddenChannels.isNotEmpty()) {
                     MinRow(
@@ -145,7 +148,7 @@ fun ChannelDiscoveryScreen(
                 if (linkInvalid) {
                     ErrorText(stringResource(R.string.channels_link_invalid))
                 }
-                ui.channelDiscoveryError?.let { ErrorText(it) }
+                ui.channelDiscoveryError?.let { ErrorText(stringResource(it)) }
             }
             if (ui.propagationNodes.isNotEmpty()) {
                 item {
@@ -158,10 +161,16 @@ fun ChannelDiscoveryScreen(
                         subtitle = node.destinationHashHex.take(16),
                         dense = true,
                         right = {
-                            TextButton(onClick = {
-                                nodeVm.fetchChannelCatalog(node.destinationHashHex)
-                            }) {
-                                Text(stringResource(R.string.channels_catalog_fetch))
+                            val asked = node.destinationHashHex in ui.channelDiscoveryFetching
+                            TextButton(
+                                enabled = !asked,
+                                onClick = { nodeVm.fetchChannelCatalog(node.destinationHashHex) },
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (asked) R.string.channels_fetching else R.string.channels_catalog_fetch,
+                                    ),
+                                )
                             }
                         },
                     )
@@ -190,8 +199,13 @@ fun ChannelDiscoveryScreen(
                         }
                     } else {
                         {
-                            TextButton(onClick = { nodeVm.fetchChannelCard(channel) }) {
-                                Text(stringResource(R.string.channels_fetch_card))
+                            val asked = channel.channelHex in ui.channelDiscoveryFetching
+                            TextButton(enabled = !asked, onClick = { nodeVm.fetchChannelCard(channel) }) {
+                                Text(
+                                    stringResource(
+                                        if (asked) R.string.channels_fetching else R.string.channels_fetch_card,
+                                    ),
+                                )
                             }
                         }
                     },

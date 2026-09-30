@@ -19,7 +19,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -34,6 +36,7 @@ import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 
@@ -56,7 +59,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     var showChangeNew by remember { mutableStateOf(false) }
     var showDisable by remember { mutableStateOf(false) }
     var showBioVerify by remember { mutableStateOf(false) }
-    var bioError by remember { mutableStateOf<String?>(null) }
+    val pinScope = rememberCoroutineScope()
 
     val biometricAvailable = remember {
         BiometricManager.from(ctx).canAuthenticate(
@@ -75,20 +78,15 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .background(MaterialTheme.colorScheme.surface),
         ) {
+            // TASK-190: the row is the switch (one focus stop, role and state);
+            // the Switch inside only draws.
             MinRow(
                 title = stringResource(R.string.applock_enable),
-                subtitle = stringResource(R.string.applock_enable_sub),
-                onClick = {
+                modifier = Modifier.switchRow(on = enabled) {
                     if (enabled) showDisable = true else showSet = true
                 },
-                right = {
-                    Switch(
-                        checked = enabled,
-                        onCheckedChange = {
-                            if (enabled) showDisable = true else showSet = true
-                        },
-                    )
-                },
+                subtitle = stringResource(R.string.applock_enable_sub),
+                right = { Switch(checked = enabled, onCheckedChange = null) },
             )
             if (enabled) {
                 MinRow(
@@ -102,6 +100,15 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
             val bioToggleEnabled = enabled && biometricAvailable
             MinRow(
                 title = stringResource(R.string.applock_biometric),
+                modifier = Modifier.switchRow(on = bio, enabled = bioToggleEnabled) { on ->
+                    // TASK-210: turning it on costs the PIN.
+                    if (on) {
+                        showBioVerify = true
+                    } else {
+                        vault.disableBiometric()
+                        bio = vault.isBiometricEnabled()
+                    }
+                },
                 subtitle = stringResource(
                     when {
                         !enabled -> R.string.applock_biometric_needs_pin
@@ -109,21 +116,8 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                         else -> R.string.applock_biometric_sub
                     },
                 ),
-                onClick = {},
                 right = {
-                    Switch(
-                        checked = bio,
-                        enabled = bioToggleEnabled,
-                        onCheckedChange = { on ->
-                            // TASK-210: turning it on costs the PIN.
-                            if (on) {
-                                showBioVerify = true
-                            } else {
-                                vault.disableBiometric()
-                                bio = vault.isBiometricEnabled()
-                            }
-                        },
-                    )
+                    Switch(checked = bio, enabled = bioToggleEnabled, onCheckedChange = null)
                 },
             )
         }
@@ -140,9 +134,12 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
         PinSetDialog(
             title = stringResource(R.string.applock_set_title),
             onConfirm = { pin ->
-                vault.setPin(pin) // atomic: cred + enabled
-                enabled = true
-                showSet = false
+                // TASK-190: PBKDF2 (100k iterations) off the main thread.
+                pinScope.launch {
+                    withContext(Dispatchers.Default) { vault.setPin(pin) } // atomic: cred + enabled
+                    enabled = true
+                    showSet = false
+                }
             },
             onDismiss = { showSet = false },
         )
@@ -164,8 +161,10 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
         PinSetDialog(
             title = stringResource(R.string.applock_change_new),
             onConfirm = { pin ->
-                vault.setPin(pin)
-                showChangeNew = false
+                pinScope.launch {
+                    withContext(Dispatchers.Default) { vault.setPin(pin) }
+                    showChangeNew = false
+                }
             },
             onDismiss = { showChangeNew = false },
         )
@@ -195,18 +194,6 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                 showBioVerify = false
             },
             onDismiss = { showBioVerify = false },
-        )
-    }
-
-    bioError?.let { msg ->
-        MinDialog(
-            onDismissRequest = { bioError = null },
-            confirmButton = {
-                DialogPrimaryButton(onClick = { bioError = null }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
-            text = { Text(msg) },
         )
     }
 }

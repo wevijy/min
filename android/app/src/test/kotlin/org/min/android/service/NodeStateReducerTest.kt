@@ -2,6 +2,7 @@
 package org.min.android.service
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -249,5 +250,31 @@ class NodeStateReducerTest {
         val once = NodeStateReducer.applyRosterInviteReceived(NodeUiState(), ev)
         val twice = NodeStateReducer.applyRosterInviteReceived(once, ev)
         assertEquals(1, twice.pendingRosterInvites.size)
+    }
+    // --- TASK-190: a failed group send stays visible ------------------------
+
+    private fun groupMsg(id: String) = GroupMsg(id = id, mine = true, senderHex = "me", text = id, timeMs = 1L)
+
+    @Test
+    fun failed_group_send_marks_only_that_message() {
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(groupMsg("a"), groupMsg("b"))))
+        val next = NodeStateReducer.applyGroupSendFailed(start, GID, "b", failed = true)
+        val msgs = next.groupMessages.getValue(GID)
+        assertFalse(msgs[0].failed)
+        assertTrue(msgs[1].failed)
+    }
+
+    @Test
+    fun retrying_a_group_send_clears_the_mark() {
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(groupMsg("a").copy(failed = true))))
+        val next = NodeStateReducer.applyGroupSendFailed(start, GID, "a", failed = false)
+        assertFalse(next.groupMessages.getValue(GID)[0].failed)
+    }
+
+    @Test
+    fun failure_of_an_unknown_group_message_leaves_state_untouched() {
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(groupMsg("a"))))
+        assertSame(start, NodeStateReducer.applyGroupSendFailed(start, GID, "zz", failed = true))
+        assertSame(start, NodeStateReducer.applyGroupSendFailed(start, "other", "a", failed = true))
     }
 }

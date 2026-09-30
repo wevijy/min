@@ -6,10 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -39,14 +37,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.service.GroupMsg
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.FollowNewest
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
@@ -117,22 +116,17 @@ fun GroupChatScreen(
         if (hasBeenPresent && !groupStillExists) onBack()
     }
 
-    // Авто-скролл вниз при новом сообщении.
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
-        }
-    }
-    // FT-net4-6: открытие клавиатуры ресайзит окно (adjustResize), но список
-    // сам не доскролливается — свежие сообщения уезжают под composer. Ловим
-    // появление IME (bottom>0) и доводим до низа. Padding НЕ трогаем (root уже
-    // инсетит safeDrawing.exclude(ime) — иначе пустая полоса, FT-net bug-3).
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    LaunchedEffect(imeVisible) {
-        if (imeVisible && messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
-        }
-    }
+    // FT-net4-6: открытие клавиатуры доводит список до низа. Padding НЕ
+    // трогаем (root уже инсетит safeDrawing.exclude(ime) — иначе пустая
+    // полоса, FT-net bug-3).
+    // TASK-190: new messages are followed only from the bottom or when mine;
+    // the first open jumps instead of animating through the history.
+    FollowNewest(
+        listState = listState,
+        count = messages.size,
+        lastKey = messages.lastOrNull()?.id,
+        lastIsMine = messages.lastOrNull()?.mine == true,
+    )
 
     Column(
         modifier = Modifier
@@ -295,7 +289,11 @@ fun GroupChatScreen(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
                 ) {
                     items(messages, key = { it.id }) { msg ->
-                        GroupBubble(msg = msg, nameFor = nodeVm::contactName)
+                        GroupBubble(
+                            msg = msg,
+                            nameFor = nodeVm::contactName,
+                            onRetry = { nodeVm.retryGroupMessage(gid, msg) },
+                        )
                     }
                 }
             }
@@ -531,7 +529,7 @@ private fun RemoveGroupMemberDialog(
  * (fail-closed), поэтому UI-сторона — только подсказка.
  */
 @Composable
-private fun MembersRolesDialog(
+internal fun MembersRolesDialog(
     members: List<Triple<String, String, org.min.android.GroupRole>>,
     selfDestHex: String,
     selfRole: org.min.android.GroupRole,
@@ -539,6 +537,20 @@ private fun MembersRolesDialog(
     onKick: (destHex: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    // TASK-190: a kick is confirmed; the question replaces the list while open.
+    var kickTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    kickTarget?.let { (hash, name) ->
+        ConfirmStopDialog(
+            title = stringResource(R.string.group_kick_dialog_title, name),
+            confirmLabel = stringResource(R.string.group_members_kick),
+            onConfirm = {
+                kickTarget = null
+                onKick(hash)
+            },
+            onDismiss = { kickTarget = null },
+        )
+        return
+    }
     MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.group_members_title)) },
@@ -616,7 +628,7 @@ private fun MembersRolesDialog(
                                                 },
                                                 onClick = {
                                                     menuOpen = false
-                                                    onKick(hash)
+                                                    kickTarget = hash to displayName
                                                 },
                                             )
                                         }
@@ -769,8 +781,13 @@ private fun AddGroupMemberDialog(
     )
 }
 
+/**
+ * One group message. A failed send of ours says so in words and resends on tap
+ * (TASK-190): the message is already on screen, so its loss must not be silent.
+ */
 @Composable
-private fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?) {
+internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: () -> Unit) {
+    val retryLabel = stringResource(R.string.chat_retry)
     val time = remember(msg.timeMs) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timeMs))
     }
@@ -788,6 +805,12 @@ private fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?) {
                     if (msg.mine) MaterialTheme.minColors.bubbleMe
                     else MaterialTheme.minColors.bubbleThem,
                 )
+                // Only a failed bubble is actionable; a disabled clickable on
+                // every other one would read as "disabled" to TalkBack.
+                .then(
+                    if (msg.failed) Modifier.clickable(onClickLabel = retryLabel, onClick = onRetry)
+                    else Modifier,
+                )
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
             if (displayName != null) {
@@ -803,9 +826,18 @@ private fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?) {
                         else MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            if (msg.failed) {
+                Text(
+                    stringResource(R.string.group_msg_not_sent),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.End),
+                )
+            }
             Text(
                 time,
-                color = MaterialTheme.minColors.text2,
+                color = if (msg.mine) MaterialTheme.minColors.bubbleMeMeta
+                        else MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.align(Alignment.End),
             )

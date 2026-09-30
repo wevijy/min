@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,8 +37,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -158,10 +164,14 @@ fun LockGateScreen(
     // юзер отменил — остаётся PIN + кнопка ниже как fallback.
     LaunchedEffect(Unit) { if (bioOk) promptBiometric() }
 
+    // TASK-190: MainActivity is not locked to portrait; in landscape the gate is
+    // taller than the screen. The scroll keeps fillMaxSize's minimum height, so
+    // a gate that fits stays centred.
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -212,6 +222,8 @@ fun LockGateScreen(
             color = if (locked || error) MaterialTheme.minColors.warn
             else MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.bodyMedium,
+            // TASK-190: "wrong PIN" and "locked for …" are announced.
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
 
         Spacer(Modifier.height(24.dp))
@@ -258,7 +270,8 @@ fun LockGateScreen(
         TextButton(onClick = { showForgot = true }) {
             Text(
                 stringResource(R.string.applock_forgot),
-                color = MaterialTheme.colorScheme.error,
+                // TASK-190: a way out, not a failure; error red is kept for wrong PINs.
+                color = MaterialTheme.minColors.text2,
             )
         }
     }
@@ -303,7 +316,7 @@ private fun KeypadKey(label: String, enabled: Boolean, onClick: () -> Unit) {
             .background(
                 if (isAction) Color.Transparent else MaterialTheme.minColors.surface2,
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         when (label) {

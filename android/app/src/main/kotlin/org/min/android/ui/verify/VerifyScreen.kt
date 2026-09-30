@@ -38,6 +38,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
 /**
@@ -78,7 +79,7 @@ fun VerifyScreen(
         )
         when (val s = state) {
             is VerifyUi.Loading -> Centered(stringResource(R.string.verify_loading))
-            is VerifyUi.Error -> Centered(stringResource(R.string.verify_error, s.message))
+            is VerifyUi.Error -> Centered(stringResource(s.message))
             is VerifyUi.Ready -> {
                 val number = rememberSafetyNumber(s.ownDestHashHex, peerHashHex)
                 Column(
@@ -125,7 +126,12 @@ fun VerifyScreen(
                     }
                     Spacer(Modifier.height(20.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .switchRow(on = verified) {
+                                verified = it
+                                nodeVm.setContactVerified(peerHashHex, it)
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -140,13 +146,7 @@ fun VerifyScreen(
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         }
-                        Toggle(
-                            on = verified,
-                            onChange = {
-                                verified = it
-                                nodeVm.setContactVerified(peerHashHex, it)
-                            },
-                        )
+                        Toggle(on = verified)
                     }
                 }
             }

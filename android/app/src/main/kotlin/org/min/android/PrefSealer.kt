@@ -2,6 +2,7 @@
 package org.min.android
 
 import android.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import org.min.android.security.getOrCreateKeystoreMasterKey
@@ -65,12 +66,24 @@ class SealingContactPrefs(
     private val sealer: ValueSealer,
 ) : ContactPrefs {
 
+    /**
+     * TASK-190: last opened value per key, keyed by the stored blob. Names are
+     * read in composition, and each unseal is a Keystore decrypt on the main
+     * thread. Every seal writes a fresh blob (fresh GCM IV), so a blob that
+     * matches the cached one is the same value; a write through any other
+     * decorator over the same prefs changes the blob and is re-opened.
+     */
+    private val opened = ConcurrentHashMap<String, Pair<String, String?>>()
+
     override fun getString(key: String): String? {
         val raw = inner.getString(key) ?: return null
         if (raw.startsWith(PREF_SEAL_SENTINEL)) {
+            opened[key]?.let { (blob, value) -> if (blob == raw) return value }
             // Запечатано (актуальное или битое). unseal→null = corrupt →
             // log+treat-missing (контакт станет hex-заглушкой, книга жива).
-            return sealer.unseal(raw.removePrefix(PREF_SEAL_SENTINEL))
+            val value = sealer.unseal(raw.removePrefix(PREF_SEAL_SENTINEL))
+            opened[key] = raw to value
+            return value
         }
         // Legacy plaintext (до SEC-1c): отдать как есть И тут же
         // переписать запечатанным — one-time прозрачная миграция на

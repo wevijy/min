@@ -19,12 +19,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.ui.theme.minColors
@@ -37,9 +39,61 @@ import org.min.android.ui.theme.minColors
  * Три состояния. Зелёный «В сети» требует сигнала достижимости интернета,
  * которого в [org.min.android.service.NodeUiState] пока нет → выводится только
  * при явном `online = true` (forward-looking). Иначе: peers>0 → amber
- * «Локально» (пульс), peers==0 → red «Нет сети».
+ * «Локально» (пульс), peers==0 → спокойный «Нет сети».
  */
 enum class NetState { Online, Local, Offline }
+
+/**
+ * Tone of a network state. No peers is a normal state of a mesh messenger
+ * (messages wait and leave later), so it takes the quiet text tone, not the
+ * error colour (TASK-190).
+ */
+@Composable
+internal fun netStateColor(state: NetState): Color = when (state) {
+    NetState.Online -> MaterialTheme.minColors.ok
+    NetState.Local -> MaterialTheme.minColors.accent
+    NetState.Offline -> MaterialTheme.minColors.text2
+}
+
+@Composable
+private fun Dot(color: Color, modifier: Modifier) {
+    Box(
+        modifier = modifier
+            .size(7.dp)
+            .clip(CircleShape)
+            .background(color),
+    )
+}
+
+/** Alpha is read in the draw layer, so a frame does not recompose the chip. */
+@Composable
+private fun PulsingDot(color: Color) {
+    val pulse = rememberInfiniteTransition(label = "chip").animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "pulse",
+    )
+    Dot(color, Modifier.graphicsLayer { alpha = pulse.value })
+}
+
+/** Colours of the chip: state [tone] for the dot, a wash of it behind, and the label ink. */
+internal data class StatusChipColors(val tone: Color, val background: Color, val label: Color)
+
+/**
+ * The label is plain text ink, not the state tone: accent on its own faint
+ * wash read 3.0:1 in the light theme (TASK-190). The dot and the wash still
+ * carry the state.
+ */
+@Composable
+internal fun statusChipColors(state: NetState): StatusChipColors {
+    val tone = netStateColor(state)
+    return StatusChipColors(
+        tone = tone,
+        background = tone.copy(alpha = 0.14f).compositeOver(MaterialTheme.colorScheme.background),
+        label = MaterialTheme.colorScheme.onSurface,
+    )
+}
 
 @Composable
 fun StatusChip(
@@ -53,41 +107,34 @@ fun StatusChip(
         peerCount > 0 -> NetState.Local
         else -> NetState.Offline
     }
-    val color = when (state) {
-        NetState.Online -> MaterialTheme.minColors.ok
-        NetState.Local -> MaterialTheme.minColors.accent
-        NetState.Offline -> MaterialTheme.colorScheme.error
-    }
+    val colors = statusChipColors(state)
+    val color = colors.tone
     val label = when (state) {
         NetState.Online -> stringResource(R.string.status_online, peerCount)
         NetState.Local -> stringResource(R.string.status_local, peerCount)
         NetState.Offline -> stringResource(R.string.status_offline)
     }
-    val pulse by rememberInfiniteTransition(label = "chip").animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "pulse",
-    )
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick)
-            .background(color.copy(alpha = 0.14f))
+            // TASK-190: a button to TalkBack. The visible chip stays about 22 dp;
+            // Compose widens the touch area of a small clickable to 48 dp.
+            .clickable(role = Role.Button, onClick = onClick)
+            .background(colors.background)
             .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(color)
-                .alpha(if (state == NetState.Local) pulse else 1f),
-        )
+        // TASK-190: the dot pulses only in the Local state and when the
+        // system allows animations.
+        if (state == NetState.Local && !rememberReduceMotion()) {
+            PulsingDot(color)
+        } else {
+            Dot(color, Modifier)
+        }
         Text(
             text = label,
-            color = color,
+            color = colors.label,
             style = MaterialTheme.typography.labelMedium,
         )
         Icon(

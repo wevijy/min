@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +37,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,10 +66,14 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
-/** Высота строки узла/релея — нужна drag-reorder для перевода Y→индекс. */
-private val ROW_HEIGHT = 64.dp
+/**
+ * Minimum height of a server or propagation-node row. A floor, not a fixed
+ * size (TASK-190): at a large font the second line was cut off.
+ */
+private val ROW_MIN_HEIGHT = 64.dp
 
 /**
  * Сеть: транспорты (Wi-Fi/BLE) + список узлов подключения (TCP-клиент к
@@ -302,7 +311,7 @@ private fun StatusDot(active: Boolean) {
 }
 
 @Composable
-private fun NodeRow(
+internal fun NodeRow(
     addr: String,
     verified: Boolean,
     active: Boolean,
@@ -324,9 +333,9 @@ private fun NodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(ROW_HEIGHT)
+            .heightIn(min = ROW_MIN_HEIGHT)
             .clickable(onClick = onConnect)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -341,7 +350,7 @@ private fun NodeRow(
             )
             Text(
                 sub,
-                color = if (connected) MaterialTheme.minColors.ok else MaterialTheme.minColors.text3,
+                color = if (connected) MaterialTheme.minColors.okInk else MaterialTheme.minColors.text3,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -362,9 +371,9 @@ private fun PropagationNodeRow(node: PropagationNodeInfo, active: Boolean, onSel
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(ROW_HEIGHT)
+            .heightIn(min = ROW_MIN_HEIGHT)
             .clickable(onClick = onSelect)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -389,18 +398,21 @@ private fun PropagationNodeRow(node: PropagationNodeInfo, active: Boolean, onSel
 }
 
 @Composable
-private fun DeleteButton(onClick: () -> Unit) {
+internal fun DeleteButton(onClick: () -> Unit) {
+    val label = stringResource(R.string.net_node_delete_cd)
     Box(
         modifier = Modifier
             .size(40.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         Text(
             "✕",
             color = MaterialTheme.minColors.text3,
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }
@@ -522,6 +534,7 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .switchRow(on = on, onChange = onToggle)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -563,7 +576,7 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
-        Toggle(on = on, enabled = true, onChange = onToggle)
+        Toggle(on = on)
     }
 }
 
@@ -577,6 +590,7 @@ private fun TransportRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .switchRow(on = on, onChange = onToggle)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -607,7 +621,7 @@ private fun TransportRow(
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.weight(1f),
         )
-        Toggle(on = on, enabled = true, onChange = onToggle)
+        Toggle(on = on)
     }
 }
 

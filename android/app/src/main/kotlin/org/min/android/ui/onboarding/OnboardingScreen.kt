@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.onboarding
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +44,7 @@ import org.min.android.ui.components.MinLogo
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.components.SecretOnScreen
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
 /**
@@ -71,16 +75,23 @@ fun OnboardingScreen(
         }
     }
     val ctx = LocalContext.current
+    // TASK-190: the phrase step is mandatory. The account is already marked
+    // onboarded, so Back here would leave without ever showing the phrase.
+    BackHandler(enabled = step == 1) {}
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
+        // TASK-190: the 24-word phrase at font scale 1.3, a landscape phone or
+        // step 0 under the keyboard outgrow this box. The scroll keeps the
+        // weight's minimum height, so content that fits stays centred.
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 32.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -129,7 +140,7 @@ fun OnboardingScreen(
                     }
                     ui.error?.let {
                         Text(
-                            it,
+                            stringResource(it),
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -203,6 +214,7 @@ private fun Step0(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .background(MaterialTheme.colorScheme.surface)
+                .switchRow(on = highSecurity, onChange = onHighSecurity)
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -219,7 +231,7 @@ private fun Step0(
                 )
             }
             Spacer(Modifier.size(12.dp))
-            Toggle(on = highSecurity, onChange = onHighSecurity)
+            Toggle(on = highSecurity)
         }
     }
 }

@@ -106,4 +106,46 @@ class SealingContactPrefsTest {
         // Новый декоратор+стор над тем же нижним слоем — имитация рестарта.
         assertEquals("Eve", ContactStore(SealingContactPrefs(inner, FakeSealer())).nameFor("h"))
     }
+
+    /**
+     * TASK-190: names are read in composition (every group bubble, member
+     * list, dialog) and each read was a Keystore decrypt on the main thread.
+     * An unchanged value is opened once; a new write, from this decorator or
+     * from another one over the same prefs, is still seen at once.
+     */
+    @Test
+    fun an_unchanged_value_is_unsealed_once() {
+        val inner = FakeInnerPrefs()
+        val sealer = CountingSealer()
+        val reader = SealingContactPrefs(inner, sealer)
+        reader.putString("contact.h", "Alice")
+        repeat(5) { assertEquals("Alice", reader.getString("contact.h")) }
+        assertEquals(1, sealer.unseals)
+    }
+
+    @Test
+    fun a_write_through_another_decorator_is_seen() {
+        val inner = FakeInnerPrefs()
+        val sealer = CountingSealer()
+        val reader = SealingContactPrefs(inner, sealer)
+        val writer = SealingContactPrefs(inner, sealer)
+        writer.putString("contact.h", "Alice")
+        assertEquals("Alice", reader.getString("contact.h"))
+        writer.putString("contact.h", "Alice") // same text, fresh blob (as GCM's IV)
+        writer.putString("contact.h", "Bob")
+        assertEquals("Bob", reader.getString("contact.h"))
+        writer.remove("contact.h")
+        assertNull(reader.getString("contact.h"))
+    }
+}
+
+/** Like the Keystore sealer, every seal yields a fresh blob; counts unseals. */
+private class CountingSealer : ValueSealer {
+    private var nonce = 0
+    var unseals = 0
+    override fun seal(plaintext: String): String = "C:${nonce++}:$plaintext"
+    override fun unseal(blob: String): String? {
+        unseals++
+        return blob.split(":", limit = 3).takeIf { it.size == 3 && it[0] == "C" }?.get(2)
+    }
 }

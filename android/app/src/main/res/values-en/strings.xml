@@ -10,6 +10,7 @@
     <string name="onb_name_label">Your name</string>
     <string name="onb_name_hint">How others nearby will see you</string>
     <string name="onb_gen_keys">Creating your keys…</string>
+    <string name="onb_err_create">Couldn\'t create the profile. Try again.</string>
     <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
     <string name="onb_backup_title">Your backup phrase</string>
     <string name="onb_backup_hint">This is the only way to recover your account. Write the words down offline, in order, and keep them safe.</string>
@@ -28,8 +29,10 @@
     <string name="id_backup_warn">Never share the backup phrase. Whoever has it is you, on the network.</string>
     <string name="id_change_name">Change name</string>
     <string name="id_name_hint">Profile name</string>
+    <string name="id_err_no_profile">No profile found.</string>
+    <string name="id_err_load">Couldn\'t load the profile.</string>
+    <string name="id_rename_failed">Couldn\'t change the name. It may already be taken — try another one.</string>
     <string name="id_save">Save</string>
-    <string name="id_rename_unavailable">Renaming is not available yet: it needs core (FFI) support. The name is your account identifier on the network.</string>
     <string name="id_backup_unavailable">Backup phrase is unavailable for this account (created on an older version or imported).</string>
     <!-- U6 FT-3: gate before revealing the backup phrase when app-lock is on -->
     <string name="id_gate_title">Confirm access</string>
@@ -114,6 +117,7 @@
     <string name="iface_title">Interface</string>
     <string name="iface_appearance">Appearance</string>
     <string name="iface_accent">Accent color</string>
+    <string name="iface_accent_option">Color %1$d of %2$d</string>
     <string name="iface_dark_theme">Dark theme</string>
     <string name="iface_wallpaper">Chat wallpaper</string>
     <string name="iface_wallpaper_sub">Message feed background</string>
@@ -198,6 +202,7 @@
     <string name="net_node_delete_title">Remove server?</string>
     <string name="net_node_delete_body">You will stop communicating through it. Other people\'s link to this server keeps working — it cannot be revoked.</string>
     <string name="net_node_delete_confirm">Remove</string>
+    <string name="net_node_delete_cd">Remove server</string>
     <string name="net_prop_body">Holds messages while the recipient is offline and delivers them later. Paste the node hex address (32 chars) or leave empty.</string>
     <string name="net_prop_save">Save</string>
     <string name="net_prop_invalid">Need 32 hex chars (0–9, a–f)</string>
@@ -252,6 +257,7 @@
     <!-- MSGR-BLOCK (mute-only): toggle in chat header menu -->
     <string name="chat_mute_notifs">Mute notifications</string>
     <string name="qr_title">Your QR code</string>
+    <string name="qr_image_cd">QR code</string>
     <string name="qr_hint">Show it to a friend nearby so they can add you.</string>
     <string name="close">Close</string>
 
@@ -265,6 +271,7 @@
     <string name="chat_ephemeral_badge">Disappearing message</string>
     <!-- UX-D-3 (2026-05-28): per-message via-relay icon. -->
     <string name="chat_via_relay">Via relay</string>
+    <string name="group_msg_not_sent">Not sent — tap to try again</string>
     <string name="chat_retry">Send again</string>
     <string name="chat_reply">Reply</string>
     <string name="chat_reply_cancel">Cancel reply</string>
@@ -292,6 +299,8 @@
     <string name="chat_unpin">Unpin</string>
     <string name="chat_pinned_cd">Pinned</string>
     <string name="chat_block_contact">Block</string>
+    <string name="chat_block_dialog_title">Block %1$s?</string>
+    <string name="chat_block_dialog_body">You can unblock them later in Settings → Privacy.</string>
     <string name="chat_rename_contact">Rename</string>
     <string name="chat_rename_dialog_title">Rename contact</string>
     <string name="chat_rename_hint">Name</string>
@@ -316,6 +325,7 @@
     <!-- MSGR-VOICE: voice-notes -->
     <string name="attach_voice">Voice</string>
     <string name="chat_send_cd">Send</string>
+    <string name="chat_attach_cd">Attach</string>
     <string name="chat_voice_cd">Record a voice message</string>
     <string name="voice_record_title">Recording voice note</string>
     <string name="voice_record_starting">Preparing…</string>
@@ -324,6 +334,7 @@
     <string name="voice_record_perm_denied">Microphone unavailable — grant access in settings.</string>
     <string name="voice_play">Play</string>
     <string name="voice_pause">Pause</string>
+    <string name="voice_failed">Can\'t play this</string>
     <!-- MSGR-APPLOCK: lock screen (honest: PIN = deterrent over SEC-1,
          no recovery; reset removes the lock, messages stay intact) -->
     <string name="applock_enter_pin">Enter PIN</string>
@@ -450,6 +461,11 @@
     <string name="rosters_scan">Accept invite</string>
     <string name="rosters_scan_prompt">Point the camera at an invite QR</string>
     <string name="rosters_scan_invalid">Not a channel/group invite</string>
+    <string name="rosters_err_load">Couldn\'t load the list.</string>
+    <string name="rosters_err_accept">Couldn\'t accept the invitation. Try again.</string>
+    <string name="rosters_err_view_load">Couldn\'t load the channel.</string>
+    <string name="rosters_err_delete">Couldn\'t delete it.</string>
+    <string name="rosters_err_leave">Couldn\'t leave the channel.</string>
     <string name="rosters_members_title">Members</string>
     <string name="rosters_members_loading">Loading members…</string>
     <string name="rosters_members_empty">No members yet</string>
@@ -459,6 +475,7 @@
     <string name="rosters_leave_title">Leave channel?</string>
     <string name="rosters_leave_body">You will leave \"%1$s\". Posts of this channel will be removed from this device.</string>
     <string name="rosters_member_remove">Remove</string>
+    <string name="rosters_member_remove_title">Remove this member?</string>
     <string name="rosters_member_block">Block</string>
     <string name="rosters_member_unblock">Unblock</string>
     <string name="rosters_role_owner_short">[O]</string>
@@ -530,6 +547,7 @@
     <string name="group_members_title">Members</string>
     <string name="group_members_you">%1$s (you)</string>
     <string name="group_members_kick">Remove</string>
+    <string name="group_kick_dialog_title">Remove %1$s from the group?</string>
     <string name="group_members_actions">Member actions</string>
     <string name="group_members_set_role">Set role: %1$s</string>
     <string name="group_chat_rejoin_banner">You\'re back in this group. New messages since %1$s</string>
@@ -589,7 +607,8 @@
     <string name="nfc_err_not_armed">Your friend has not tapped “Show” yet.</string>
     <string name="nfc_err_not_ours">That is not a Min card.</string>
     <string name="nfc_err_interrupted">The tap was interrupted. Tap again and hold.</string>
-    <string name="nfc_err_rejected">The card failed verification — its keys do not match its address.</string>
+    <string name="nfc_err_rejected">The card failed verification. Tap the phones together again.</string>
+    <string name="nfc_err_import">Couldn\'t save the contact on this phone.</string>
     <string name="nfc_err_expired">This card is out of date — its key has already been replaced. Ask your friend for a fresh one.</string>
     <string name="nfc_err_export">Could not build your card.</string>
     <!-- ONBOARD-1: the card link — a second carrier for the same material. -->
@@ -613,7 +632,6 @@
     <string name="about_license_manual">This list is maintained by hand and may lag behind the build.</string>
     <string name="verify_title">Security verification</string>
     <string name="verify_loading">Loading identity…</string>
-    <string name="verify_error">Error: %1$s</string>
     <string name="verify_instruction">Compare this number with the other person over a trusted channel (in person or by call). If it matches, end-to-end encryption is confirmed and no key has been substituted.</string>
     <string name="verify_bad_hash">— malformed hash —</string>
     <string name="verify_qr_hint">Your QR — have the other person scan it when you meet in person (this confirms the contact automatically):</string>
@@ -635,6 +653,7 @@
     <string name="channels_empty">No channels yet</string>
     <string name="channels_no_card">No card yet</string>
     <string name="channels_fetch_card">Card</string>
+    <string name="channels_fetching">Requesting…</string>
     <string name="channels_private">Private</string>
     <string name="channels_introduced">From a link</string>
     <string name="channels_share_title">Channel link</string>
@@ -645,6 +664,14 @@
     <string name="channels_mine">My channels</string>
     <string name="channel_pull">Refresh</string>
     <string name="channel_no_posts">No posts yet</string>
+    <string name="channel_loading_posts">Loading posts…</string>
+    <string name="channel_err_create">Couldn\'t create the channel.</string>
+    <string name="channel_err_publish">The post wasn\'t published. Try again.</string>
+    <string name="channel_err_pull">Couldn\'t refresh the channel. Try again later.</string>
+    <string name="channel_err_link">Couldn\'t add the channel from the link.</string>
+    <string name="channel_err_card">Couldn\'t get the channel\'s details. Try again later.</string>
+    <string name="channel_err_catalog">Couldn\'t get the channel catalog. Try again later.</string>
+    <string name="channel_err_discovery">Couldn\'t get channel information. Try again later.</string>
     <string name="channel_composer">Post</string>
     <string name="channel_publish">Publish</string>
     <string name="channel_create_title">New channel</string>

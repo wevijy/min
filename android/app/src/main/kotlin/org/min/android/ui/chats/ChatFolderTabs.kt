@@ -2,7 +2,6 @@
 package org.min.android.ui.chats
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,8 +10,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.min.android.R
@@ -52,7 +55,8 @@ fun ChatFolderTabs(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 8.dp)
+                .selectableGroup(),
             verticalAlignment = Alignment.Bottom,
         ) {
             ChatFolder.entries.forEach { folder ->
@@ -63,8 +67,11 @@ fun ChatFolderTabs(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSelect(folder) }
+                        // TASK-190: a tab with its selected state and a 48 dp target.
+                        .selectable(selected = active, role = Role.Tab, onClick = { onSelect(folder) })
+                        .heightIn(min = 48.dp)
                         .padding(horizontal = 13.dp, vertical = 11.dp),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

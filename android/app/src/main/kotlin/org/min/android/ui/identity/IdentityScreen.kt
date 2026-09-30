@@ -29,11 +29,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import org.min.android.ui.components.QrImage
@@ -85,7 +89,7 @@ fun IdentityScreen(
                 )
             is IdentityUi.Error ->
                 Text(
-                    s.message,
+                    stringResource(s.message),
                     modifier = Modifier.padding(16.dp),
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -136,16 +140,19 @@ private fun IdentityBody(
     var avatarPhoto by remember(name) { mutableStateOf(profileStore.avatarPhoto(name)) }
     var avatarTooBig by remember(name) { mutableStateOf(false) }
     val avatarCap = remember { MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt() }
+    val photoScope = rememberCoroutineScope()
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
-        if (uri != null) {
+        if (uri != null) photoScope.launch {
             // Читаем байты СРАЗУ, пока грант жив, и сжимаем под потолок
             // провода: тот же аватар уезжает пиру (`min:avatar`).
-            val raw = runCatching {
-                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            }.getOrNull()
-            val encoded = raw?.let { encodeAvatar(it, avatarCap) }
+            // TASK-190: read and re-encode off the main thread.
+            val encoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }.getOrNull()?.let { encodeAvatar(it, avatarCap) }
+            }
             if (encoded != null) {
                 avatarPhoto = encoded
                 avatarTooBig = false
@@ -387,10 +394,9 @@ private fun NfcEntryButton(onClick: () -> Unit) {
 }
 
 /**
- * FT-4: смена имени профиля. Имя редактируется, но сохранение упирается в
- * отсутствие FFI-метода переименования (см. [IdentityViewModel.renameProfile]).
- * При [RenameUi.Blocked] показываем честное сообщение, что сохранение пока
- * недоступно — не имитируем успешный сейв.
+ * FT-4: смена имени профиля (см. [IdentityViewModel.renameProfile]).
+ * При [RenameUi.Blocked] говорим, что имя сменить не удалось — не имитируем
+ * успешный сейв.
  */
 @Composable
 private fun EditNameDialog(
@@ -424,7 +430,7 @@ private fun EditNameDialog(
                 if (renameState is RenameUi.Blocked) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        stringResource(R.string.id_rename_unavailable),
+                        stringResource(R.string.id_rename_failed),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )

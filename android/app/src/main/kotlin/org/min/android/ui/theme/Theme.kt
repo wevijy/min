@@ -2,6 +2,7 @@
 package org.min.android.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -32,6 +33,10 @@ data class MinColors(
     // «Чернила» текста на mine-пузыре (прототип --bubble-me-ink):
     // на тёмном bubbleMe отдельный тёплый оттенок, а не onSurface.
     val bubbleMeInk: Color,
+    // TASK-190: time, badges and neutral status glyphs on the mine bubble.
+    val bubbleMeMeta: Color,
+    // TASK-190: the ok tone where it is text or a small glyph.
+    val okInk: Color,
 )
 
 private val LightMinColors = MinColors(
@@ -46,6 +51,8 @@ private val LightMinColors = MinColors(
     bubbleThem = PalALightBubbleThem,
     idle = PalALightIdle,
     bubbleMeInk = PalALightBubbleMeInk,
+    bubbleMeMeta = PalALightBubbleMeMeta,
+    okInk = PalALightOkInk,
 )
 
 private val DarkMinColors = MinColors(
@@ -60,6 +67,8 @@ private val DarkMinColors = MinColors(
     bubbleThem = PalADarkBubbleThem,
     idle = PalADarkIdle,
     bubbleMeInk = PalADarkBubbleMeInk,
+    bubbleMeMeta = PalADarkText2,
+    okInk = PalADarkOk,
 )
 
 val LocalMinColors = staticCompositionLocalOf { LightMinColors }
@@ -105,6 +114,23 @@ private val LightColors = lightColorScheme(
     surfaceContainerLow = PalALightSurface,
     surfaceContainer = PalALightSurface,
     surfaceContainerHigh = PalALightSurface,
+    // TASK-190: the rest of the roles, so no M3 component falls back to the
+    // baseline purple (Switch track, divider, selected chip, tooltip).
+    // Secondary follows the primary; tertiary is the warm accent.
+    secondary = PalALightPrimary,
+    onSecondary = PalALightPrimaryFg,
+    secondaryContainer = PalALightSurface2,
+    onSecondaryContainer = PalALightText,
+    tertiary = PalALightAccent,
+    onTertiary = PalALightText,
+    tertiaryContainer = PalALightSurface2,
+    onTertiaryContainer = PalALightText,
+    outlineVariant = PalALightBorder,
+    surfaceContainerLowest = PalALightSurface,
+    surfaceContainerHighest = PalALightSurface2,
+    inverseSurface = PalALightText,
+    inverseOnSurface = PalALightSurface,
+    inversePrimary = PalADarkIdle,
 )
 
 private val DarkColors = darkColorScheme(
@@ -129,7 +155,44 @@ private val DarkColors = darkColorScheme(
     surfaceContainerLow = PalADarkSurface,
     surfaceContainer = PalADarkSurface,
     surfaceContainerHigh = PalADarkSurface,
+    // TASK-190: the rest of the roles, so no M3 component falls back to the
+    // baseline purple (Switch track, divider, selected chip, tooltip).
+    // Secondary follows the primary; tertiary is the warm accent.
+    secondary = PalADarkPrimary,
+    onSecondary = PalADarkPrimaryFg,
+    secondaryContainer = PalADarkSurface2,
+    onSecondaryContainer = PalADarkText,
+    tertiary = PalADarkAccent,
+    onTertiary = PalADarkPrimaryFg,
+    tertiaryContainer = PalADarkSurface2,
+    onTertiaryContainer = PalADarkText,
+    outlineVariant = PalADarkBorder,
+    surfaceContainerLowest = PalADarkSurface,
+    surfaceContainerHighest = PalADarkSurface2,
+    inverseSurface = PalADarkText,
+    inverseOnSurface = PalADarkSurface,
+    inversePrimary = PalALightPrimary,
 )
+
+/** The scheme for a mode and an accent swatch; index 0 (or unknown) is the brand primary. */
+internal fun minColorScheme(dark: Boolean, accentIndex: Int): ColorScheme {
+    val base = if (dark) DarkColors else LightColors
+    val accents = if (dark) AccentChoicesDark else AccentChoicesLight
+    val inks = if (dark) AccentInksDark else AccentInksLight
+    val accent = accents.getOrNull(accentIndex)?.takeIf { accentIndex != 0 } ?: return base
+    val ink = inks[accentIndex]
+    return base.copy(
+        primary = accent,
+        onPrimary = ink,
+        primaryContainer = accent,
+        onPrimaryContainer = ink,
+        secondary = accent,
+        onSecondary = ink,
+    )
+}
+
+/** Min's extra roles for a mode. */
+internal fun minPalette(dark: Boolean): MinColors = if (dark) DarkMinColors else LightMinColors
 
 /**
  * Тема Min. Dynamic color ВЫКЛ намеренно — бренд-цвет фиксирован.
@@ -147,18 +210,13 @@ fun MinTheme(
     textScale: Float = 1f,
     content: @Composable () -> Unit,
 ) {
-    val base = if (useDarkTheme) DarkColors else LightColors
-    val accents = if (useDarkTheme) AccentChoicesDark else AccentChoicesLight
-    val colorScheme = accents.getOrNull(accentIndex)
-        ?.takeIf { accentIndex != 0 }
-        ?.let { base.copy(primary = it, primaryContainer = it) }
-        ?: base
+    val colorScheme = minColorScheme(useDarkTheme, accentIndex)
     // Мемоизируем scaled-Typography по scale: иначе non-default размер (S/L)
     // аллоцировал бы новый Typography на каждый root-recompose (смена темы/
     // акцента) → лишняя глубокая перекомпозиция MaterialTheme.
     val typography = remember(textScale) { scaledTypography(textScale) }
     CompositionLocalProvider(
-        LocalMinColors provides if (useDarkTheme) DarkMinColors else LightMinColors,
+        LocalMinColors provides minPalette(useDarkTheme),
         LocalIsDarkTheme provides useDarkTheme,
     ) {
         MaterialTheme(

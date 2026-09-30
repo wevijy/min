@@ -3,13 +3,13 @@ package org.min.android.ui.components
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import org.min.android.ui.theme.minColors
 
@@ -26,6 +27,10 @@ import org.min.android.ui.theme.minColors
  *
  * UI-TELEGRAM-POLISH-V1: knob перекрашен под прототип (`.toggle::after`) —
  * accent-ink на включённом треке, muted на выключенном; было «всегда белый».
+ *
+ * TASK-190: with [onChange] it is a switch for TalkBack (role and on/off
+ * state). Inside a row that toggles as a whole, pass no [onChange] and put
+ * [switchRow] on the row instead — one focus stop per control.
  */
 @Composable
 fun Toggle(
@@ -45,10 +50,13 @@ fun Toggle(
             .minimumInteractiveComponentSize()
             .then(
                 if (onChange != null && enabled) {
-                    Modifier.clickable(
+                    Modifier.toggleable(
+                        value = on,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                    ) { onChange(!on) }
+                        role = Role.Switch,
+                        onValueChange = onChange,
+                    )
                 } else {
                     Modifier
                 },
@@ -71,3 +79,10 @@ fun Toggle(
         }
     }
 }
+
+/**
+ * TASK-190: makes a whole row the switch — role, on/off state and one focus
+ * stop. The [Toggle] inside the row is then display-only (no `onChange`).
+ */
+fun Modifier.switchRow(on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit): Modifier =
+    toggleable(value = on, enabled = enabled, role = Role.Switch, onValueChange = onChange)

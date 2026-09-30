@@ -183,6 +183,24 @@ object NodeStateReducer {
         }
 
     /**
+     * TASK-190: mark (or, on retry, unmark) the optimistic group message [msgId]
+     * as not sent. Returns [state] itself when the message is not there.
+     */
+    fun applyGroupSendFailed(
+        state: NodeUiState,
+        groupIdHex: String,
+        msgId: String,
+        failed: Boolean,
+    ): NodeUiState {
+        val list = state.groupMessages[groupIdHex] ?: return state
+        val i = list.indexOfFirst { it.id == msgId }
+        if (i < 0) return state
+        val out = list.toMutableList()
+        out[i] = out[i].copy(failed = failed)
+        return state.copy(groupMessages = state.groupMessages + (groupIdHex to out))
+    }
+
+    /**
      * MSGR-READ: пометить наши (mine) сообщения прочитанными. Идём по тому же
      * chronologically-ascending порядку, что и store, и помечаем первые
      * `count` ещё-непрочитанных mine-строк `readAtMs = nowMs`. Возвращает

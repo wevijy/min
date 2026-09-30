@@ -53,6 +53,12 @@ sealed interface NfcNotice {
     class Rejected(val message: String) : NfcNotice
 
     /**
+     * TASK-190: the card was not the problem — storing the contact here
+     * failed (store locked or unreadable), so "the card is bad" would mislead.
+     */
+    data object ImportFailed : NfcNotice
+
+    /**
      * ONBOARD-1: the card is genuine but its pre-key is past the grace window,
      * so the peer has to hand over a fresh one — not the same as a broken card.
      */
@@ -292,10 +298,12 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             },
             onFailure = { e ->
                 Timber.w(e, "nfc: визитка отвергнута")
-                val notice = if (e is FfiException.IntroCardExpired) {
-                    NfcNotice.Expired
-                } else {
-                    NfcNotice.Rejected(e.message ?: "rejected")
+                // Card-level rejections arrive as InvalidArgument (lib.rs
+                // `intro_card_error_to_ffi`); anything else is local.
+                val notice = when (e) {
+                    is FfiException.IntroCardExpired -> NfcNotice.Expired
+                    is FfiException.InvalidArgument -> NfcNotice.Rejected(e.message ?: "rejected")
+                    else -> NfcNotice.ImportFailed
                 }
                 _state.value = _state.value.copy(notice = notice, progress = null)
             },

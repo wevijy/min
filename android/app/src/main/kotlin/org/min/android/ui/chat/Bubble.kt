@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,7 +34,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -115,6 +118,8 @@ fun Bubble(
         )
     }
     val bg = if (mine) MaterialTheme.minColors.bubbleMe else MaterialTheme.minColors.bubbleThem
+    // TASK-190: secondary text on the mine bubble takes its own ink (AA there).
+    val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
     val time = remember(msg.timeMs) { hhmm(msg.timeMs) }
     val quotedDesc = stringResource(R.string.chat_reply_quoted)
     Row(
@@ -123,9 +128,14 @@ fun Bubble(
             .padding(horizontal = 16.dp, vertical = 1.dp),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
-        Box(
+        Column(
             modifier = Modifier
+                // TASK-190: as wide as the content, up to 78 % — not always 78 %.
+                // IntrinsicSize.Max lets the full-width status line follow the
+                // widest content instead of stretching the bubble to the cap.
                 .fillMaxWidth(0.78f)
+                .wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
+                .width(IntrinsicSize.Max)
                 .background(bg, shape)
                 // Retry lives in the menu, not on a bare tap: a tap on a
                 // failed message opens the menu so the action is still one
@@ -137,9 +147,7 @@ fun Bubble(
                 )
                 .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(end = if (mine) 44.dp else 30.dp, bottom = 10.dp),
-            ) {
+            Column {
                 msg.replyQuote?.let { quote ->
                     Row(
                         modifier = Modifier
@@ -158,7 +166,7 @@ fun Bubble(
                         )
                         Text(
                             text = quote,
-                            color = MaterialTheme.minColors.text2,
+                            color = meta,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -229,7 +237,7 @@ fun Bubble(
                     // (history — без чтения blob). Voice грузит байты лениво
                     // (produceState, только on-screen); обычный file-chip байты
                     // НЕ грузит вовсе (показывает имя+размер).
-                    val kb = (((msg.fileBytes?.size ?: msg.fileSize) ?: 0) + 1023) / 1024
+                    val size = humanSize(LocalContext.current, ((msg.fileBytes?.size ?: msg.fileSize) ?: 0).toLong())
                     @Suppress("ProduceStateDoesNotAssignValue")
                     val voiceBytes: ByteArray? = when {
                         !isVoice -> null
@@ -245,7 +253,7 @@ fun Bubble(
                         VoicePlayerChip(
                             filename = fname,
                             bytes = voiceBytes,
-                            sizeKb = kb,
+                            size = size,
                             modifier = Modifier.padding(
                                 bottom = if (msg.text.isBlank()) 0.dp else 6.dp,
                             ),
@@ -266,7 +274,7 @@ fun Bubble(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "$fname  ·  $kb KB",
+                                text = "$fname  ·  $size",
                                 color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
@@ -282,7 +290,7 @@ fun Bubble(
                 if (msg.deletedAtMs != null) {
                     Text(
                         text = stringResource(R.string.chat_msg_deleted),
-                        color = MaterialTheme.minColors.text2,
+                        color = meta,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
                         ),
@@ -303,7 +311,7 @@ fun Bubble(
                     if (msg.editContent != null) {
                         Text(
                             text = stringResource(R.string.chat_msg_edited),
-                            color = MaterialTheme.minColors.text2,
+                            color = meta,
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(top = 2.dp),
                         )
@@ -328,120 +336,17 @@ fun Bubble(
                     )
                 }
             }
+            // TASK-190: status and reactions get their own line under the
+            // content instead of a reserved corner the text still ran into.
             Row(
-                modifier = Modifier.align(Alignment.BottomEnd),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (!mine && !msg.verified) {
-                    Text(
-                        "⚠",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-                if (ephemeral) {
-                    Icon(
-                        MinIcons.Clock,
-                        contentDescription = stringResource(R.string.chat_ephemeral_badge),
-                        tint = MaterialTheme.minColors.text2,
-                        modifier = Modifier.size(11.dp),
-                    )
-                }
-                if (msg.viaRelay) {
-                    Icon(
-                        MinIcons.ViaRelay,
-                        contentDescription = stringResource(R.string.chat_via_relay),
-                        tint = MaterialTheme.minColors.text2,
-                        modifier = Modifier.size(11.dp),
-                    )
-                }
-                Text(
-                    time,
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.labelSmall,
-                )
-                // Единица 12: у заметки «Избранного» состояния доставки не
-                // существует — весь ряд значков для неё выключен целиком.
-                if (mine && msg.status != MsgStatus.LOCAL) {
-                    // MSGR-DELIVERY: четыре различимых состояния вместо одной
-                    // галочки, менявшей только оттенок (серый/зелёный/синий
-                    // «чек» пользователь читал как один и тот же значок):
-                    //   ⏳ в пути · ✓ доставлено · ✓✓ прочитано · ⚠ не доставлено.
-                    // «Доставлено» приходит подтверждением от устройства
-                    // адресата (min:ack), «в пути» держится, пока сообщение
-                    // лежит в очереди — в том числе когда собеседник офлайн.
-                    // MSGR-READ + IFACE-BACKING: ✓✓ показываем только при
-                    // showRead; минимальный режим (!deliveryDetailed) гасит
-                    // зелёное «доставлено» в нейтральное.
-                    val read = showRead && msg.readAtMs != null
-                    val icon = when {
-                        msg.status == MsgStatus.FAILED -> MinIcons.Warning
-                        msg.status == MsgStatus.WAITING -> MinIcons.PeerAway
-                        // SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: «ждёт сети».
-                        // Глиф — тот же Wi-Fi, что и в переключателях
-                        // транспорта: пузырь показывает ровно ту вещь, которую
-                        // пользователю нужно включить, чтобы письмо уехало.
-                        msg.status == MsgStatus.AWAITING_TRANSPORT -> MinIcons.Wifi
-                        // UI-STORED-ON-NODE-GLYPH: конверт на узле, адресат
-                        // не забрал. Глиф ретрансляции — он и означает «идёт
-                        // через посредника», а не «лежит у меня».
-                        msg.status == MsgStatus.STORED_ON_NODE -> MinIcons.ViaRelay
-                        msg.status == MsgStatus.SENDING -> MinIcons.Clock
-                        read -> MinIcons.Check2
-                        else -> MinIcons.Check1
-                    }
-                    val c = when {
-                        msg.status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
-                        // `WAITING` — не ошибка: письмо живо и уедет само.
-                        // Тот же нейтральный оттенок, что у «в пути»; вся
-                        // разница несётся глифом.
-                        msg.status == MsgStatus.WAITING -> MaterialTheme.minColors.text2
-                        // Тоже не ошибка: письмо цело и уедет, когда включат
-                        // транспорт. Нейтральный оттенок, разница — в глифе.
-                        msg.status == MsgStatus.AWAITING_TRANSPORT ->
-                            MaterialTheme.minColors.text2
-                        // Не ошибка и не доставка: письмо на полпути.
-                        msg.status == MsgStatus.STORED_ON_NODE ->
-                            MaterialTheme.minColors.text2
-                        msg.status == MsgStatus.SENDING -> MaterialTheme.minColors.text2
-                        read -> MaterialTheme.colorScheme.primary
-                        deliveryDetailed -> MaterialTheme.minColors.ok
-                        else -> MaterialTheme.minColors.text2
-                    }
-                    val desc = when {
-                        msg.status == MsgStatus.FAILED ->
-                            stringResource(R.string.msg_status_failed)
-                        msg.status == MsgStatus.WAITING ->
-                            stringResource(R.string.msg_status_waiting)
-                        msg.status == MsgStatus.AWAITING_TRANSPORT ->
-                            stringResource(R.string.msg_status_awaiting_transport)
-                        msg.status == MsgStatus.STORED_ON_NODE ->
-                            stringResource(R.string.msg_status_stored_on_node)
-                        msg.status == MsgStatus.SENDING ->
-                            stringResource(R.string.msg_status_pending)
-                        read -> stringResource(R.string.msg_status_read)
-                        else -> stringResource(R.string.msg_status_delivered)
-                    }
-                    // «Не доставлено» подписываем словами: одного значка мало,
-                    // чтобы понять, что сообщение не дошло и его можно
-                    // отправить снова из меню. Остальные состояния остаются значком (подпись у
-                    // каждого сообщения была бы шумом) — их читает screen
-                    // reader через contentDescription.
-                    if (msg.status == MsgStatus.FAILED) {
-                        Text(
-                            desc,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                    Icon(
-                        icon,
-                        contentDescription = desc,
-                        tint = c,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
+                BubbleReactions(msg, Modifier.weight(1f))
+                BubbleStatus(msg, ephemeral, time, showRead, deliveryDetailed)
             }
             // TASK-182 п. 7: actions live in a bottom sheet (MessageActionSheet).
             if (menuOpen) {
@@ -457,23 +362,157 @@ fun Bubble(
                     onSave = onSave,
                 )
             }
-            // MSGR-REACT (v9): chip-блок с реакциями (mine + theirs),
-            // под бабблом, ниже status-row. Видим если хотя бы один
-            // slot не null. Mine — primary tint, theirs — surface tint.
-            val mine = msg.reactionMineEmoji
-            val theirs = msg.reactionTheirsEmoji
-            if (mine != null || theirs != null) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    mine?.let { ReactionChip(it, isMine = true) }
-                    theirs?.let { ReactionChip(it, isMine = false) }
-                }
+        }
+    }
+}
+
+/** Time, badges and delivery state of a bubble. */
+@Composable
+private fun BubbleStatus(
+    msg: ChatMsg,
+    ephemeral: Boolean,
+    time: String,
+    showRead: Boolean,
+    deliveryDetailed: Boolean,
+) {
+    val mine = msg.mine
+    val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (!mine && !msg.verified) {
+            // TASK-190: named, so TalkBack says what the sign warns of.
+            val unverified = stringResource(R.string.chat_unverified)
+            Text(
+                "⚠",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.clearAndSetSemantics { contentDescription = unverified },
+            )
+        }
+        if (ephemeral) {
+            Icon(
+                MinIcons.Clock,
+                contentDescription = stringResource(R.string.chat_ephemeral_badge),
+                tint = meta,
+                modifier = Modifier.size(11.dp),
+            )
+        }
+        if (msg.viaRelay) {
+            Icon(
+                MinIcons.ViaRelay,
+                contentDescription = stringResource(R.string.chat_via_relay),
+                tint = meta,
+                modifier = Modifier.size(11.dp),
+            )
+        }
+        Text(
+            time,
+            color = meta,
+            style = MaterialTheme.typography.labelSmall,
+        )
+        // Единица 12: у заметки «Избранного» состояния доставки не
+        // существует — весь ряд значков для неё выключен целиком.
+        if (mine && msg.status != MsgStatus.LOCAL) {
+            // MSGR-DELIVERY: четыре различимых состояния вместо одной
+            // галочки, менявшей только оттенок (серый/зелёный/синий
+            // «чек» пользователь читал как один и тот же значок):
+            //   ⏳ в пути · ✓ доставлено · ✓✓ прочитано · ⚠ не доставлено.
+            // «Доставлено» приходит подтверждением от устройства
+            // адресата (min:ack), «в пути» держится, пока сообщение
+            // лежит в очереди — в том числе когда собеседник офлайн.
+            // MSGR-READ + IFACE-BACKING: ✓✓ показываем только при
+            // showRead; минимальный режим (!deliveryDetailed) гасит
+            // зелёное «доставлено» в нейтральное.
+            val read = showRead && msg.readAtMs != null
+            val icon = when {
+                msg.status == MsgStatus.FAILED -> MinIcons.Warning
+                msg.status == MsgStatus.WAITING -> MinIcons.PeerAway
+                // SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: «ждёт сети».
+                // Глиф — тот же Wi-Fi, что и в переключателях
+                // транспорта: пузырь показывает ровно ту вещь, которую
+                // пользователю нужно включить, чтобы письмо уехало.
+                msg.status == MsgStatus.AWAITING_TRANSPORT -> MinIcons.Wifi
+                // UI-STORED-ON-NODE-GLYPH: конверт на узле, адресат
+                // не забрал. Глиф ретрансляции — он и означает «идёт
+                // через посредника», а не «лежит у меня».
+                msg.status == MsgStatus.STORED_ON_NODE -> MinIcons.ViaRelay
+                msg.status == MsgStatus.SENDING -> MinIcons.Clock
+                read -> MinIcons.Check2
+                else -> MinIcons.Check1
             }
+            val c = when {
+                msg.status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
+                // `WAITING` — не ошибка: письмо живо и уедет само.
+                // Тот же нейтральный оттенок, что у «в пути»; вся
+                // разница несётся глифом.
+                msg.status == MsgStatus.WAITING -> meta
+                // Тоже не ошибка: письмо цело и уедет, когда включат
+                // транспорт. Нейтральный оттенок, разница — в глифе.
+                msg.status == MsgStatus.AWAITING_TRANSPORT ->
+                    meta
+                // Не ошибка и не доставка: письмо на полпути.
+                msg.status == MsgStatus.STORED_ON_NODE ->
+                    meta
+                msg.status == MsgStatus.SENDING -> meta
+                read -> MaterialTheme.colorScheme.primary
+                deliveryDetailed -> MaterialTheme.minColors.okInk
+                else -> meta
+            }
+            val desc = when {
+                msg.status == MsgStatus.FAILED ->
+                    stringResource(R.string.msg_status_failed)
+                msg.status == MsgStatus.WAITING ->
+                    stringResource(R.string.msg_status_waiting)
+                msg.status == MsgStatus.AWAITING_TRANSPORT ->
+                    stringResource(R.string.msg_status_awaiting_transport)
+                msg.status == MsgStatus.STORED_ON_NODE ->
+                    stringResource(R.string.msg_status_stored_on_node)
+                msg.status == MsgStatus.SENDING ->
+                    stringResource(R.string.msg_status_pending)
+                read -> stringResource(R.string.msg_status_read)
+                else -> stringResource(R.string.msg_status_delivered)
+            }
+            // «Не доставлено» подписываем словами: одного значка мало,
+            // чтобы понять, что сообщение не дошло и его можно
+            // отправить снова из меню. Остальные состояния остаются значком (подпись у
+            // каждого сообщения была бы шумом) — их читает screen
+            // reader через contentDescription.
+            if (msg.status == MsgStatus.FAILED) {
+                Text(
+                    desc,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Icon(
+                icon,
+                contentDescription = desc,
+                tint = c,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+    }
+}
+
+/**
+ * MSGR-REACT (v9): reaction chips (mine + theirs) in the bubble's bottom
+ * line, left of the status. Shown if at least one slot is set. Mine —
+ * primary tint, theirs — surface tint.
+ */
+@Composable
+private fun BubbleReactions(msg: ChatMsg, modifier: Modifier = Modifier) {
+    val mine = msg.reactionMineEmoji
+    val theirs = msg.reactionTheirsEmoji
+    if (mine != null || theirs != null) {
+        Row(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            mine?.let { ReactionChip(it, isMine = true) }
+            theirs?.let { ReactionChip(it, isMine = false) }
         }
     }
 }

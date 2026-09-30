@@ -34,7 +34,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
@@ -46,6 +45,8 @@ import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.rememberReduceMotion
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
 @Composable
@@ -181,24 +182,11 @@ private fun HeroStrip(peerCount: Int, scanning: Boolean) {
 
 @Composable
 private fun RadarPulse(color: Color, active: Boolean) {
-    val transition = rememberInfiniteTransition(label = "radar")
-    val pulse by transition.animateFloat(
-        initialValue = 0.6f,
-        targetValue = 1.6f,
-        animationSpec = infiniteRepeatable(tween(1400), RepeatMode.Restart),
-        label = "pulse",
-    )
+    // TASK-190: the ring runs only while scanning and when the system allows
+    // animations; otherwise nothing ticks.
+    val animate = active && !rememberReduceMotion()
     Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-        if (active) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .scale(pulse)
-                    .graphicsLayer { alpha = (1.6f - pulse).coerceIn(0f, 1f) * 0.5f }
-                    .clip(CircleShape)
-                    .background(color),
-            )
-        }
+        if (animate) RadarRing(color)
         Box(
             modifier = Modifier
                 .size(36.dp)
@@ -214,6 +202,28 @@ private fun RadarPulse(color: Color, active: Boolean) {
             )
         }
     }
+}
+
+/** The expanding ring; read in the draw layer, so a frame does not recompose. */
+@Composable
+private fun RadarRing(color: Color) {
+    val pulse = rememberInfiniteTransition(label = "radar").animateFloat(
+        initialValue = 0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(tween(1400), RepeatMode.Restart),
+        label = "pulse",
+    )
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .graphicsLayer {
+                scaleX = pulse.value
+                scaleY = pulse.value
+                alpha = (1.6f - pulse.value).coerceIn(0f, 1f) * 0.5f
+            }
+            .clip(CircleShape)
+            .background(color),
+    )
 }
 
 /** Две карточки-тумблера транспорта (Wi-Fi / Bluetooth), провод к transport.mode. */
@@ -261,6 +271,7 @@ private fun TransportCard(
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surface)
             .border(BorderStroke(1.dp, MaterialTheme.minColors.border), RoundedCornerShape(16.dp))
+            .switchRow(on = on, onChange = onChange)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -275,7 +286,7 @@ private fun TransportCard(
                 tint = if (on) accent else MaterialTheme.minColors.text2,
                 modifier = Modifier.size(22.dp),
             )
-            Toggle(on = on, onChange = onChange)
+            Toggle(on = on)
         }
         Text(
             label,

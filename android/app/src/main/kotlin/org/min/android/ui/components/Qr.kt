@@ -11,10 +11,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.stringResource
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.min.android.R
 
 /**
  * QR-показ через zxing-core (encode only, без камеры/сканера — скан камерой
@@ -34,7 +36,7 @@ fun QrImage(content: String, sizePx: Int = 640, modifier: Modifier = Modifier) {
         }
     }
     bmp?.let {
-        Image(bitmap = it.asImageBitmap(), contentDescription = "QR", modifier = modifier)
+        Image(bitmap = it.asImageBitmap(), contentDescription = stringResource(R.string.qr_image_cd), modifier = modifier)
     }
 }
 

@@ -6,7 +6,9 @@ import android.content.SharedPreferences
 import android.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.min.android.security.getOrCreateKeystoreMasterKey
 import timber.log.Timber
 
@@ -205,7 +207,9 @@ class AppLockVault(
         // 2) Спим по кривой ОТ prior (на самой первой попытке — 0).
         sleeper(AppLockCrypto.throttleDelayMs(prior))
         // 3) Проверяем; на успехе сбрасываем счётчик одним commit'ом.
-        val ok = AppLockCrypto.verifyPin(pin, cred)
+        // TASK-190: PBKDF2 (100k iterations) off the caller's dispatcher —
+        // every caller is a UI coroutine on the main thread.
+        val ok = withContext(Dispatchers.Default) { AppLockCrypto.verifyPin(pin, cred) }
         if (ok) {
             store.write(ints = mapOf(KEY_FAILED to 0))
         }

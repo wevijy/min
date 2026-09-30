@@ -52,8 +52,11 @@ import org.min.android.R
 import org.min.android.service.ChannelPost
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.FollowNewest
 import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.ErrorNote
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinDialog
@@ -61,6 +64,7 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
+import timber.log.Timber
 import uniffi.min_ffi.FfiRosterRole
 import uniffi.min_ffi.RosterMemberInfo
 
@@ -90,7 +94,8 @@ fun RosterViewScreen(
     // FFI готовым (`RosterInfo.ownerDestHashHex`) — Kotlin его не выводит,
     // см. [ownerWireTarget].
     var ownerDestHashHex by remember { mutableStateOf<String?>(null) }
-    var loadError by remember { mutableStateOf<String?>(null) }
+    // TASK-190: a string resource; the technical cause goes to the log.
+    var loadError by remember { mutableStateOf<Int?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
     var showInvite by remember { mutableStateOf(false) }
@@ -98,6 +103,9 @@ fun RosterViewScreen(
     // known contact instead of a QR code or share link (`showInvite` above).
     var showInviteMember by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    // TASK-190: one delete per confirmation; a second tap while the first
+    // is running would start a second delete.
+    var deleting by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
     // TASK-182 п. 13: «Без уведомлений» for this channel.
     var muted by remember(rosterIdHex) {
@@ -112,7 +120,8 @@ fun RosterViewScreen(
             myRole = row?.myRole
             ownerDestHashHex = row?.let { ownerWireTarget(it) }
         } catch (t: Throwable) {
-            loadError = t.message
+            Timber.w(t, "roster view: roster list load failed")
+            loadError = R.string.rosters_err_view_load
         }
         // UI-4 / R-S4: hydrate posts из БД (sender-verified C-S2 history).
         // Live ChannelPostReceived продолжит аппендиться поверх.
@@ -125,10 +134,14 @@ fun RosterViewScreen(
 
     val posts = state.channelPosts[rosterIdHex].orEmpty()
     val listState = rememberLazyListState()
-    LaunchedEffect(posts.size) {
-        // Авто-скролл к свежему посту (mirror chat behaviour).
-        if (posts.isNotEmpty()) listState.animateScrollToItem(posts.size - 1)
-    }
+    // TASK-190: a fresh post is followed only from the bottom or when mine.
+    FollowNewest(
+        listState = listState,
+        count = posts.size,
+        lastKey = posts.lastOrNull()?.id,
+        lastIsMine = posts.lastOrNull()?.sourceHashHex?.isEmpty() == true,
+        followKeyboard = false,
+    )
 
     Column(
         modifier = Modifier
@@ -201,13 +214,9 @@ fun RosterViewScreen(
             },
         )
         Column(modifier = Modifier.weight(1f)) {
-            if (loadError != null) {
-                Text(
-                    text = loadError ?: "",
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(16.dp),
-                )
-            } else if (posts.isEmpty()) {
+            // TASK-190: the error sits above the posts instead of hiding them.
+            loadError?.let { ErrorNote(it, onDismiss = { loadError = null }) }
+            if (posts.isEmpty()) {
                 Text(
                     text = stringResource(R.string.rosters_posts_empty),
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
@@ -264,18 +273,12 @@ fun RosterViewScreen(
             onRemove = { member ->
                 val memberHex = member.memberIdentityHex
                 val memberDest = memberWireTarget(member)
-                scope.launch {
-                    try {
-                        nodeVm.rosterRemoveMember(activeIdentity, rosterIdHex, memberHex)
-                        // GROUP-remove-wire S3: уведомить removed-member'а
-                        // wire-сигналом (он pop'ит свой RosterViewScreen).
-                        // HIT-only — если path неизвестен, peer пропустит,
-                        // но это volatile membership-sync (carry).
-                        nodeVm.sendRosterRemove(memberDest, rosterIdHex, memberHex)
-                    } catch (t: Throwable) {
-                        loadError = t.message
-                    }
-                }
+                nodeVm.rosterRemoveMember(activeIdentity, rosterIdHex, memberHex)
+                // GROUP-remove-wire S3: уведомить removed-member'а
+                // wire-сигналом (он pop'ит свой RosterViewScreen).
+                // HIT-only — если path неизвестен, peer пропустит,
+                // но это volatile membership-sync (carry).
+                nodeVm.sendRosterRemove(memberDest, rosterIdHex, memberHex)
             },
             onDismiss = { showMembers = false },
         )
@@ -334,7 +337,8 @@ fun RosterViewScreen(
             title = { Text(stringResource(R.string.rosters_delete_title)) },
             text = { Text(stringResource(R.string.rosters_delete_confirm, rosterName)) },
             confirmButton = {
-                DialogPrimaryButton(stop = true, onClick = {
+                DialogPrimaryButton(stop = true, enabled = !deleting, onClick = {
+                    deleting = true
                     scope.launch {
                         try {
                             // Owner-side delete не требует wire (своё
@@ -343,8 +347,10 @@ fun RosterViewScreen(
                             showDeleteConfirm = false
                             onBack()
                         } catch (t: Throwable) {
-                            loadError = t.message
+                            Timber.w(t, "roster delete failed")
+                            loadError = R.string.rosters_err_delete
                             showDeleteConfirm = false
+                            deleting = false
                         }
                     }
                 }) {
@@ -377,7 +383,8 @@ fun RosterViewScreen(
                         nodeVm.rosterDelete(activeIdentity, rosterIdHex)
                         onBack()
                     } catch (t: Throwable) {
-                        loadError = t.message
+                        Timber.w(t, "roster leave failed")
+                        loadError = R.string.rosters_err_leave
                     }
                 }
             },
@@ -502,11 +509,11 @@ private fun Composer(onSend: (String) -> Unit) {
 }
 
 @Composable
-private fun MembersDialog(
+internal fun MembersDialog(
     rosterIdHex: String,
     membersProvider: suspend () -> List<RosterMemberInfo>,
     canRemove: Boolean,
-    onRemove: (RosterMemberInfo) -> Unit,
+    onRemove: suspend (RosterMemberInfo) -> Unit,
     // A-S4-group-wire S3 (D4): owner-only модерация канала. Блок-ключ =
     // 32B Ed25519 (64 hex) автора. blockedProvider возвращает текущий список
     // (64-hex lowercase из hex::encode); on[Un]Block применяют изменение.
@@ -527,6 +534,28 @@ private fun MembersDialog(
         if (canRemove) {
             try { blocked = blockedProvider().toSet() } catch (_: Throwable) {}
         }
+    }
+    // TASK-190: removal is confirmed (the question replaces the list while
+    // open), and the list is re-read once the removal has finished.
+    var removeTarget by remember(rosterIdHex) { mutableStateOf<RosterMemberInfo?>(null) }
+    removeTarget?.let { mem ->
+        ConfirmStopDialog(
+            title = stringResource(R.string.rosters_member_remove_title),
+            confirmLabel = stringResource(R.string.rosters_member_remove),
+            onConfirm = {
+                removeTarget = null
+                scope.launch {
+                    try {
+                        onRemove(mem)
+                    } catch (t: Throwable) {
+                        err = t.message
+                    }
+                    refreshTick += 1
+                }
+            },
+            onDismiss = { removeTarget = null },
+        )
+        return
     }
     MinDialog(
         onDismissRequest = onDismiss,
@@ -587,10 +616,7 @@ private fun MembersDialog(
                                         )
                                     }
                                 }
-                                TextButton(onClick = {
-                                    onRemove(mem)
-                                    refreshTick += 1
-                                }) {
+                                TextButton(onClick = { removeTarget = mem }) {
                                     Text(
                                         stringResource(R.string.rosters_member_remove),
                                         color = MaterialTheme.colorScheme.error,

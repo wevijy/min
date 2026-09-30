@@ -2,6 +2,8 @@
 package org.min.android.ui.privacy
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,6 +30,7 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
 /**
@@ -63,9 +66,15 @@ fun PrivacySettingsScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         ScreenHeader(title = stringResource(R.string.privacy_title), onBack = onBack)
-        Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+        // TASK-190: nine rows with subtitles outgrow a landscape phone.
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .background(MaterialTheme.colorScheme.surface),
+        ) {
             NavRow(MinIcons.Lock, MaterialTheme.colorScheme.primary, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
-            NavRow(MinIcons.Shield, MaterialTheme.colorScheme.error, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
+            // TASK-190: error red only for failures; the prototype gives this row the muted tone.
+            NavRow(MinIcons.Shield, MaterialTheme.minColors.text2, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
             ToggleRow(
                 MinIcons.Shield,
                 MaterialTheme.minColors.accent,
@@ -141,7 +150,7 @@ fun PrivacySettingsScreen(
             }
             ToggleRow(
                 MinIcons.Bookmark,
-                MaterialTheme.colorScheme.error,
+                MaterialTheme.minColors.accent,
                 R.string.s_ask_nofwd,
                 R.string.s_ask_nofwd_sub,
                 askNoFwd,
@@ -179,10 +188,10 @@ private fun ToggleRow(
 ) {
     MinRow(
         title = stringResource(title),
+        modifier = Modifier.switchRow(on = checked, onChange = onChange),
         subtitle = stringResource(sub),
-        onClick = { onChange(!checked) },
         left = { RowIcon(icon, tint) },
-        right = { Toggle(on = checked, onChange = onChange) },
+        right = { Toggle(on = checked) },
     )
 }
 

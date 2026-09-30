@@ -2,6 +2,7 @@
 package org.min.android.ui.chats
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -32,7 +33,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.min.android.InviteUri
 import org.min.android.R
 import org.min.android.service.MsgSearchResult
@@ -54,9 +55,13 @@ import org.min.android.service.PendingGroupInvite
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.FabClearance
 import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.NoSearchResults
+import org.min.android.ui.components.rememberSearch
 import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.StatusChip
 import org.min.android.ui.theme.minColors
@@ -85,8 +90,8 @@ fun ChatListScreen(
     onOpenRosters: () -> Unit,
     onOpenGroups: () -> Unit,
 ) {
-    val ui by nodeVm.state.collectAsState()
-    val feed by nodeVm.unifiedFeed.collectAsState()
+    val ui by nodeVm.state.collectAsStateWithLifecycle()
+    val feed by nodeVm.unifiedFeed.collectAsStateWithLifecycle()
     // rememberSaveable: scan-QR уводит в внешнюю CaptureActivity → под
     // «Don't keep activities»/memory-pressure MainActivity пересоздаётся;
     // диалог обязан переоткрыться, чтобы re-registered launcher принял
@@ -106,20 +111,17 @@ fun ChatListScreen(
     // содержимое, и `showNewChat` обязан пережить уход в стороннюю
     // CaptureActivity.
     var searchQuery by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<MsgSearchResult>>(emptyList()) }
     // UI-REDESIGN M1: search свёрнут под иконку (design-track); folder-tabs фильтр.
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    // TASK-190: Back closes the search before it leaves the app.
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        searchQuery = ""
+    }
     var folderIdx by rememberSaveable { mutableStateOf(0) }
     // Debounce: не дёргаем FFI на каждый символ (decode-on-query расшифровывает).
-    LaunchedEffect(searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isBlank()) {
-            searchResults = emptyList()
-        } else {
-            kotlinx.coroutines.delay(250)
-            searchResults = nodeVm.searchMessages(q)
-        }
-    }
+    val search = rememberSearch(searchQuery) { nodeVm.searchMessages(it) }
+    val searchResults = search.hits
     if (showNewChat) {
         NewChatDialog(
             onDismiss = { showNewChat = false },
@@ -297,16 +299,9 @@ fun ChatListScreen(
             if (searchQuery.isNotBlank()) {
                 // MSGR-SEARCH: режим результатов. Каждое совпадение → открыть чат.
                 if (searchResults.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            stringResource(R.string.search_no_results),
-                            color = MaterialTheme.minColors.text2,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(32.dp),
-                        )
-                    }
+                    NoSearchResults(search.pending, Modifier.fillMaxSize().padding(32.dp))
                 } else {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
                         items(searchResults, key = { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }) { hit ->
                             SearchResultRow(
                                 hit = hit,
@@ -315,7 +310,7 @@ fun ChatListScreen(
                         }
                     }
                 }
-            } else if (filteredFeed.isEmpty()) {
+            } else if (!chatListHasRows(filteredFeed.size, ui.pendingGroupInvites.size, ui.refusedGroupInvites)) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         stringResource(R.string.chats_empty),
@@ -325,7 +320,7 @@ fun ChatListScreen(
                     )
                 }
             } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
                     // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: invitations
                     // nobody pinned are questions, not chats — the node has
                     // joined nothing yet. They sit at the top of the list and
@@ -474,7 +469,7 @@ private fun RefusedInvitesRow(count: Long, onClear: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DirectRow(
+internal fun DirectRow(
     item: FeedItem.Direct,
     photo: ByteArray?,
     onOpen: () -> Unit,
@@ -486,6 +481,20 @@ private fun DirectRow(
     var menuOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var deleteOpen by remember { mutableStateOf(false) }
+    var blockOpen by remember { mutableStateOf(false) }
+    if (blockOpen) {
+        // TASK-190: blocking hides the chat, so it is asked like Delete.
+        ConfirmStopDialog(
+            title = stringResource(R.string.chat_block_dialog_title, item.title),
+            body = stringResource(R.string.chat_block_dialog_body),
+            confirmLabel = stringResource(R.string.chat_block_contact),
+            onConfirm = {
+                blockOpen = false
+                onBlock()
+            },
+            onDismiss = { blockOpen = false },
+        )
+    }
     if (renameOpen) {
         RenameContactDialog(
             currentName = item.title,
@@ -596,7 +605,7 @@ private fun DirectRow(
                 text = { Text(stringResource(R.string.chat_block_contact)) },
                 onClick = {
                     menuOpen = false
-                    onBlock()
+                    blockOpen = true
                 },
             )
             DropdownMenuItem(
@@ -874,3 +883,11 @@ private fun DirectRowPreview() {
         }
     }
 }
+
+/**
+ * Whether the chat list has anything to show (TASK-190). Group invitations
+ * sit above the feed, so an empty feed with pending or refused invitations
+ * still shows the list — a newcomer's first invitation arrives exactly then.
+ */
+internal fun chatListHasRows(feedSize: Int, pendingInvites: Int, refusedInvites: Long): Boolean =
+    feedSize > 0 || pendingInvites > 0 || refusedInvites > 0L

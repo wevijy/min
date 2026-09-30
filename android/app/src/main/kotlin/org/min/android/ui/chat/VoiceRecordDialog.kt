@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -71,10 +72,14 @@ fun VoiceRecordDialog(
         }
     }
 
+    // TASK-190: elapsed time is read from the clock; adding 100 ms per
+    // delay(100) fell behind by the time each wake-up took.
     LaunchedEffect(recording) {
-        while (recording) {
+        if (!recording) return@LaunchedEffect
+        val startedAt = SystemClock.elapsedRealtime() - elapsedMs
+        while (true) {
+            elapsedMs = SystemClock.elapsedRealtime() - startedAt
             delay(100)
-            elapsedMs += 100
         }
     }
 
@@ -84,6 +89,9 @@ fun VoiceRecordDialog(
 
     MinDialog(
         onDismissRequest = onDismiss,
+        // TASK-190: a stray tap beside the sheet, a swipe or Back no longer
+        // throws a recording away; only «Cancel» does.
+        dismissible = !recording,
         title = { Text(stringResource(R.string.voice_record_title)) },
         text = {
             Column {

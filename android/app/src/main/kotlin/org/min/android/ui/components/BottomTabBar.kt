@@ -3,7 +3,6 @@ package org.min.android.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -21,10 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.runtime.remember
 import org.min.android.R
 import org.min.android.ui.theme.minColors
 
@@ -55,7 +55,8 @@ fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = 
                 .clip(RoundedCornerShape(24.dp))
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
                 .border(1.dp, MaterialTheme.minColors.border, RoundedCornerShape(24.dp))
-                .padding(top = 9.dp, bottom = 9.dp),
+                .padding(top = 9.dp, bottom = 9.dp)
+                .selectableGroup(),
         ) {
             MinTab.entries.forEach { tab ->
                 val active = current == tab.route
@@ -64,10 +65,9 @@ fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = 
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { onTab(tab.route) }
+                        // TASK-190: a tab with its selected state and a press ripple;
+                        // the label below is the only name (the icon stays silent).
+                        .selectable(selected = active, role = Role.Tab, onClick = { onTab(tab.route) })
                         .padding(top = 2.dp, bottom = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -83,7 +83,7 @@ fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = 
                     ) {
                         Icon(
                             imageVector = tab.icon,
-                            contentDescription = stringResource(tab.labelRes),
+                            contentDescription = null,
                             tint = tint,
                             modifier = Modifier.size(22.dp),
                         )
