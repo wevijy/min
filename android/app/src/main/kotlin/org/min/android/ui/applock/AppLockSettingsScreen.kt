@@ -59,7 +59,6 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     var showChangeNew by remember { mutableStateOf(false) }
     var showDisable by remember { mutableStateOf(false) }
     var showBioVerify by remember { mutableStateOf(false) }
-    var bioError by remember { mutableStateOf<String?>(null) }
     val pinScope = rememberCoroutineScope()
 
     val biometricAvailable = remember {
@@ -195,18 +194,6 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                 showBioVerify = false
             },
             onDismiss = { showBioVerify = false },
-        )
-    }
-
-    bioError?.let { msg ->
-        MinDialog(
-            onDismissRequest = { bioError = null },
-            confirmButton = {
-                DialogPrimaryButton(onClick = { bioError = null }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
-            text = { Text(msg) },
         )
     }
 }
