@@ -46,6 +46,7 @@ import org.min.android.R
 import org.min.android.service.GroupMsg
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MenuCheck
@@ -535,7 +536,7 @@ private fun RemoveGroupMemberDialog(
  * (fail-closed), поэтому UI-сторона — только подсказка.
  */
 @Composable
-private fun MembersRolesDialog(
+internal fun MembersRolesDialog(
     members: List<Triple<String, String, org.min.android.GroupRole>>,
     selfDestHex: String,
     selfRole: org.min.android.GroupRole,
@@ -543,6 +544,20 @@ private fun MembersRolesDialog(
     onKick: (destHex: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    // TASK-190: a kick is confirmed; the question replaces the list while open.
+    var kickTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    kickTarget?.let { (hash, name) ->
+        ConfirmStopDialog(
+            title = stringResource(R.string.group_kick_dialog_title, name),
+            confirmLabel = stringResource(R.string.group_members_kick),
+            onConfirm = {
+                kickTarget = null
+                onKick(hash)
+            },
+            onDismiss = { kickTarget = null },
+        )
+        return
+    }
     MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.group_members_title)) },
@@ -620,7 +635,7 @@ private fun MembersRolesDialog(
                                                 },
                                                 onClick = {
                                                     menuOpen = false
-                                                    onKick(hash)
+                                                    kickTarget = hash to displayName
                                                 },
                                             )
                                         }

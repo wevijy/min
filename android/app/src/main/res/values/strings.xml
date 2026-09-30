@@ -298,6 +298,8 @@
     <string name="chat_unpin">Открепить</string>
     <string name="chat_pinned_cd">Закреплён</string>
     <string name="chat_block_contact">Заблокировать</string>
+    <string name="chat_block_dialog_title">Заблокировать %1$s?</string>
+    <string name="chat_block_dialog_body">Снять блокировку можно в настройках, в разделе «Приватность».</string>
     <string name="chat_rename_contact">Переименовать</string>
     <string name="chat_rename_dialog_title">Переименовать контакт</string>
     <string name="chat_rename_hint">Имя</string>
@@ -466,6 +468,7 @@
     <string name="rosters_leave_title">Покинуть канал?</string>
     <string name="rosters_leave_body">Вы покинете «%1$s». Посты этого канала будут удалены с этого устройства.</string>
     <string name="rosters_member_remove">Удалить</string>
+    <string name="rosters_member_remove_title">Удалить участника?</string>
     <string name="rosters_member_block">Заблокировать</string>
     <string name="rosters_member_unblock">Разблокировать</string>
     <string name="rosters_role_owner_short">[В]</string>
@@ -537,6 +540,7 @@
     <string name="group_members_title">Участники</string>
     <string name="group_members_you">%1$s (вы)</string>
     <string name="group_members_kick">Исключить</string>
+    <string name="group_kick_dialog_title">Исключить %1$s из группы?</string>
     <string name="group_members_actions">Действия с участником</string>
     <string name="group_members_set_role">Назначить: %1$s</string>
     <string name="group_chat_rejoin_banner">Вы снова в группе. Новые сообщения с %1$s</string>

@@ -56,6 +56,7 @@ import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ConfigIgnoredBanner
@@ -480,7 +481,7 @@ private fun RefusedInvitesRow(count: Long, onClear: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DirectRow(
+internal fun DirectRow(
     item: FeedItem.Direct,
     photo: ByteArray?,
     onOpen: () -> Unit,
@@ -492,6 +493,20 @@ private fun DirectRow(
     var menuOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var deleteOpen by remember { mutableStateOf(false) }
+    var blockOpen by remember { mutableStateOf(false) }
+    if (blockOpen) {
+        // TASK-190: blocking hides the chat, so it is asked like Delete.
+        ConfirmStopDialog(
+            title = stringResource(R.string.chat_block_dialog_title, item.title),
+            body = stringResource(R.string.chat_block_dialog_body),
+            confirmLabel = stringResource(R.string.chat_block_contact),
+            onConfirm = {
+                blockOpen = false
+                onBlock()
+            },
+            onDismiss = { blockOpen = false },
+        )
+    }
     if (renameOpen) {
         RenameContactDialog(
             currentName = item.title,
@@ -602,7 +617,7 @@ private fun DirectRow(
                 text = { Text(stringResource(R.string.chat_block_contact)) },
                 onClick = {
                     menuOpen = false
-                    onBlock()
+                    blockOpen = true
                 },
             )
             DropdownMenuItem(

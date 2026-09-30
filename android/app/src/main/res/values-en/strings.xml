@@ -296,6 +296,8 @@
     <string name="chat_unpin">Unpin</string>
     <string name="chat_pinned_cd">Pinned</string>
     <string name="chat_block_contact">Block</string>
+    <string name="chat_block_dialog_title">Block %1$s?</string>
+    <string name="chat_block_dialog_body">You can unblock them later in Settings → Privacy.</string>
     <string name="chat_rename_contact">Rename</string>
     <string name="chat_rename_dialog_title">Rename contact</string>
     <string name="chat_rename_hint">Name</string>
@@ -464,6 +466,7 @@
     <string name="rosters_leave_title">Leave channel?</string>
     <string name="rosters_leave_body">You will leave \"%1$s\". Posts of this channel will be removed from this device.</string>
     <string name="rosters_member_remove">Remove</string>
+    <string name="rosters_member_remove_title">Remove this member?</string>
     <string name="rosters_member_block">Block</string>
     <string name="rosters_member_unblock">Unblock</string>
     <string name="rosters_role_owner_short">[O]</string>
@@ -535,6 +538,7 @@
     <string name="group_members_title">Members</string>
     <string name="group_members_you">%1$s (you)</string>
     <string name="group_members_kick">Remove</string>
+    <string name="group_kick_dialog_title">Remove %1$s from the group?</string>
     <string name="group_members_actions">Member actions</string>
     <string name="group_members_set_role">Set role: %1$s</string>
     <string name="group_chat_rejoin_banner">You\'re back in this group. New messages since %1$s</string>

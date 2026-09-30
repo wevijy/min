@@ -52,6 +52,7 @@ import org.min.android.R
 import org.min.android.service.ChannelPost
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MenuCheck
@@ -264,18 +265,12 @@ fun RosterViewScreen(
             onRemove = { member ->
                 val memberHex = member.memberIdentityHex
                 val memberDest = memberWireTarget(member)
-                scope.launch {
-                    try {
-                        nodeVm.rosterRemoveMember(activeIdentity, rosterIdHex, memberHex)
-                        // GROUP-remove-wire S3: уведомить removed-member'а
-                        // wire-сигналом (он pop'ит свой RosterViewScreen).
-                        // HIT-only — если path неизвестен, peer пропустит,
-                        // но это volatile membership-sync (carry).
-                        nodeVm.sendRosterRemove(memberDest, rosterIdHex, memberHex)
-                    } catch (t: Throwable) {
-                        loadError = t.message
-                    }
-                }
+                nodeVm.rosterRemoveMember(activeIdentity, rosterIdHex, memberHex)
+                // GROUP-remove-wire S3: уведомить removed-member'а
+                // wire-сигналом (он pop'ит свой RosterViewScreen).
+                // HIT-only — если path неизвестен, peer пропустит,
+                // но это volatile membership-sync (carry).
+                nodeVm.sendRosterRemove(memberDest, rosterIdHex, memberHex)
             },
             onDismiss = { showMembers = false },
         )
@@ -502,11 +497,11 @@ private fun Composer(onSend: (String) -> Unit) {
 }
 
 @Composable
-private fun MembersDialog(
+internal fun MembersDialog(
     rosterIdHex: String,
     membersProvider: suspend () -> List<RosterMemberInfo>,
     canRemove: Boolean,
-    onRemove: (RosterMemberInfo) -> Unit,
+    onRemove: suspend (RosterMemberInfo) -> Unit,
     // A-S4-group-wire S3 (D4): owner-only модерация канала. Блок-ключ =
     // 32B Ed25519 (64 hex) автора. blockedProvider возвращает текущий список
     // (64-hex lowercase из hex::encode); on[Un]Block применяют изменение.
@@ -527,6 +522,28 @@ private fun MembersDialog(
         if (canRemove) {
             try { blocked = blockedProvider().toSet() } catch (_: Throwable) {}
         }
+    }
+    // TASK-190: removal is confirmed (the question replaces the list while
+    // open), and the list is re-read once the removal has finished.
+    var removeTarget by remember(rosterIdHex) { mutableStateOf<RosterMemberInfo?>(null) }
+    removeTarget?.let { mem ->
+        ConfirmStopDialog(
+            title = stringResource(R.string.rosters_member_remove_title),
+            confirmLabel = stringResource(R.string.rosters_member_remove),
+            onConfirm = {
+                removeTarget = null
+                scope.launch {
+                    try {
+                        onRemove(mem)
+                    } catch (t: Throwable) {
+                        err = t.message
+                    }
+                    refreshTick += 1
+                }
+            },
+            onDismiss = { removeTarget = null },
+        )
+        return
     }
     MinDialog(
         onDismissRequest = onDismiss,
@@ -587,10 +604,7 @@ private fun MembersDialog(
                                         )
                                     }
                                 }
-                                TextButton(onClick = {
-                                    onRemove(mem)
-                                    refreshTick += 1
-                                }) {
+                                TextButton(onClick = { removeTarget = mem }) {
                                     Text(
                                         stringResource(R.string.rosters_member_remove),
                                         color = MaterialTheme.colorScheme.error,

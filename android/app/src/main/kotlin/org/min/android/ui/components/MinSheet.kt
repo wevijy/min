@@ -33,6 +33,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -229,4 +230,32 @@ fun DialogGhostButton(
     ) {
         ProvideTextStyle(MaterialTheme.typography.labelLarge) { content() }
     }
+}
+
+/**
+ * Confirmation of a destructive action (TASK-190): [title] asks the question,
+ * [body] adds what follows if given, the stop-coloured [confirmLabel] runs
+ * [onConfirm] and Cancel runs [onDismiss].
+ */
+@Composable
+fun ConfirmStopDialog(
+    title: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    body: String? = null,
+) {
+    MinDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = body?.let { { Text(it) } },
+        confirmButton = {
+            DialogPrimaryButton(stop = true, onClick = onConfirm) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            DialogGhostButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        },
+    )
 }
