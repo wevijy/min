@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::pair_registry::PAIR_EXPIRY_MARGIN_SECS;
 use crate::prekey_rotation::{PREKEY_GRACE_SECS, PREKEY_ROTATION_PERIOD_SECS};
 use min_crypto::pair_envelope::{PAIR_ID_LEN, PAIR_SEED_LEN};
 
@@ -188,6 +189,22 @@ pub fn pair_expires_at(established_at: u64, slot_accept_until: u64) -> u64 {
     established_at
         .saturating_add(PAIR_LIFETIME_SECS)
         .min(slot_accept_until)
+}
+
+/// The least usable life a new pair must get from the prekey it rides on.
+pub const PAIR_MIN_LIFE_SECS: u64 = 24 * 60 * 60;
+
+/// The slot behind a prekey valid until `valid_until` opens until then plus
+/// the grace, as [`crate::prekey_rotation`] keeps it.
+pub fn prekey_accept_until(valid_until: u64) -> u64 {
+    valid_until.saturating_add(PREKEY_GRACE_SECS)
+}
+
+/// Whether a prekey valid until `valid_until` may carry a new pair at `now`
+/// (§3.1): `now + PAIR_MIN_LIFE < valid_until + G − PAIR_EXPIRY_MARGIN`.
+pub fn prekey_fits_pair(valid_until: u64, now: u64) -> bool {
+    now.saturating_add(PAIR_MIN_LIFE_SECS)
+        < prekey_accept_until(valid_until).saturating_sub(PAIR_EXPIRY_MARGIN_SECS)
 }
 
 #[cfg(test)]
@@ -365,5 +382,26 @@ mod tests {
         assert_eq!(pair_expires_at(AT, u64::MAX), AT + PAIR_LIFETIME_SECS);
         assert_eq!(pair_expires_at(AT, AT + 5), AT + 5);
         assert_eq!(pair_expires_at(u64::MAX - 1, u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn a_prekey_fits_a_pair_while_a_day_of_use_is_left_before_the_margin() {
+        // The last fitting prekey: its slot opens until exactly one second
+        // past `now + PAIR_MIN_LIFE + PAIR_EXPIRY_MARGIN`.
+        let last_fit = AT + PAIR_MIN_LIFE_SECS + PAIR_EXPIRY_MARGIN_SECS + 1 - PREKEY_GRACE_SECS;
+        assert!(prekey_fits_pair(last_fit, AT));
+        assert!(!prekey_fits_pair(last_fit - 1, AT));
+        // A slot issued T + G − margin − min life = 19 days ago is refused (§3.1).
+        let issued = AT - 19 * 24 * 60 * 60;
+        assert!(!prekey_fits_pair(issued + PREKEY_ROTATION_PERIOD_SECS, AT));
+        assert!(prekey_fits_pair(
+            issued + 1 + PREKEY_ROTATION_PERIOD_SECS,
+            AT
+        ));
+        assert!(!prekey_fits_pair(0, AT));
+        assert!(prekey_fits_pair(
+            u64::MAX,
+            u64::MAX - PAIR_MIN_LIFE_SECS - PAIR_EXPIRY_MARGIN_SECS - 1
+        ));
     }
 }

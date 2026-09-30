@@ -40,6 +40,7 @@ pub mod link_state;
 pub mod node;
 pub mod nonce_cache;
 pub(crate) mod pair_intake;
+pub(crate) mod pair_send;
 pub(crate) mod pair_store;
 pub mod pathfinder;
 pub(crate) mod peer_channel;

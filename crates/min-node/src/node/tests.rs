@@ -5245,6 +5245,7 @@ mod group_meta_resource_push {
                 &ratchet,
                 &links,
                 &mut resource_links,
+                &mut Default::default(),
             )),
         )
         .await;
@@ -5469,6 +5470,222 @@ mod group_meta_resource_push {
             over, 0,
             "нарезка обязана держаться под бюджетом originator'а"
         );
+    }
+
+    /// TASK-170 §7.1 through `send_opportunistic`: the seal of a send with
+    /// the node's context goes through the funnel.
+    mod pair_seal {
+        use super::*;
+        use crate::pair_intake::split_opened;
+        use min_crypto::pair_envelope::{pair_ack, pair_id, PAIR_SEED_LEN};
+        use min_ratchet::pair_registry::{OutboundPair, PairRegistry};
+        use min_ratchet::prekey_rotation::{LegacyEpochZero, OfflinePrekeyStore};
+        use min_store::known_dest::{KnownDest, PeerPrekey};
+
+        const LINK_ID: [u8; 16] = [0x3C; 16];
+        const LINK_KEY: [u8; 64] = [0x7E; 64];
+
+        struct Scene {
+            alice: PrivateIdentity,
+            bob: PrivateIdentity,
+            bob_dest: [u8; ADDRESS_LEN],
+            bob_prekeys: OfflinePrekeyStore,
+            ratchet: RatchetRegistry,
+            links: LinkRegistry,
+            resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+            pairs: PairRegistry,
+            store: min_store::Store,
+            sent: Arc<Mutex<Vec<Vec<u8>>>>,
+            now: u64,
+        }
+
+        impl Scene {
+            /// `link`: A holds an established Link to B. `prekey`: A's
+            /// store holds B's current prekey.
+            fn new(link: bool, prekey: bool) -> Self {
+                let (alice, alice_dest, alice_pub) = ident("lxmf");
+                let (bob, bob_dest, bob_pub) = ident("lxmf");
+                let now = Clock::real().unix_ms() / 1000;
+                let ratchet = if link {
+                    established_sender(
+                        &alice, alice_dest, alice_pub, &bob, bob_dest, bob_pub, LINK_ID, LINK_KEY,
+                    )
+                } else {
+                    RatchetRegistry::new(alice_dest)
+                };
+                let bob_prekeys = OfflinePrekeyStore::new(now);
+                let store = min_store::Store::open_in_memory().expect("store");
+                let slot = bob_prekeys.current();
+                store
+                    .known_dest_upsert(&KnownDest {
+                        dest_hash: bob_dest,
+                        identity_pub: bob.public().hybrid_bytes().expect("hybrid"),
+                        next_hop: None,
+                        hops: 1,
+                        last_seen_ms: 0,
+                        prekey: prekey.then(|| PeerPrekey {
+                            x25519_pub: slot.x25519_pub,
+                            mlkem_ek: slot.mlkem_ek.to_vec(),
+                            valid_until: slot.valid_until,
+                        }),
+                    })
+                    .expect("upsert");
+                Self {
+                    alice,
+                    bob,
+                    bob_dest,
+                    bob_prekeys,
+                    ratchet,
+                    links: link_session(LINK_ID, LINK_KEY),
+                    resource_links: HashMap::new(),
+                    pairs: PairRegistry::default(),
+                    store,
+                    sent: Arc::new(Mutex::new(Vec::new())),
+                    now,
+                }
+            }
+
+            fn message(&self) -> Vec<u8> {
+                min_lxmf::build(&self.alice, self.bob_dest, self.now as f64, b"hi")
+            }
+
+            async fn send(&mut self, wire: &[u8]) -> Vec<Vec<u8>> {
+                let transport = TapTransport {
+                    sent: Arc::clone(&self.sent),
+                };
+                let mut blocked = HashMap::new();
+                let outcome = send_opportunistic(
+                    &transport,
+                    &self.alice,
+                    self.bob_dest,
+                    &self.bob.public(),
+                    wire,
+                    &mut blocked,
+                    &None,
+                    &mut self.store,
+                    (self.now * 1000) as i64,
+                    Some(&mut MetaResourcePush::new(
+                        &self.ratchet,
+                        &self.links,
+                        &mut self.resource_links,
+                        &mut self.pairs,
+                    )),
+                )
+                .await;
+                assert_eq!(outcome, OpportunisticSend::Sent);
+                std::mem::take(&mut *self.sent.lock().expect("mutex"))
+            }
+
+            /// Run a Resource to its end at B; the bytes B assembled.
+            fn assemble_at_b(&mut self, mut pending: Vec<Vec<u8>>) -> Option<Vec<u8>> {
+                let mut rx =
+                    ResourceLinkContext::new(LINK_KEY, LINK_ID, crate::events::LinkRole::Responder);
+                for _round in 0..64 {
+                    let mut next = Vec::new();
+                    for frame in pending.drain(..) {
+                        let pkt = DataPacket::from_bytes(&frame).expect("Data");
+                        assert!(
+                            matches!(pkt.target, DataTarget::Link(_)),
+                            "only Link frames"
+                        );
+                        let out = rx.on_link_packet(pkt.context, &pkt.encrypted_token, 1.0);
+                        if let Some(done) = out.completed_lxmf {
+                            return Some(done);
+                        }
+                        for (ctx, payload) in out.sends {
+                            let tx = self.resource_links.get_mut(&LINK_ID).expect("sender");
+                            for (c, p) in tx.on_link_packet(ctx, &payload, 1.0).sends {
+                                next.push(DataPacket::new_for_link(LINK_ID, p, c).to_bytes());
+                            }
+                        }
+                    }
+                    pending = next;
+                }
+                None
+            }
+
+            fn confirm(&mut self, seed: [u8; PAIR_SEED_LEN]) {
+                self.pairs.start_outbound(
+                    self.bob_dest,
+                    OutboundPair {
+                        seed: Zeroizing::new(seed),
+                        established_at: self.now,
+                        expires_at: min_ratchet::pair_secret::pair_expires_at(self.now, u64::MAX),
+                        confirmed: false,
+                    },
+                );
+                assert!(self.pairs.confirm_ack(&pair_ack(&seed)).is_some());
+            }
+        }
+
+        fn single_token(frames: &[Vec<u8>]) -> Vec<u8> {
+            assert_eq!(frames.len(), 1, "one packet");
+            let pkt = DataPacket::from_bytes(&frames[0]).expect("Data");
+            assert!(matches!(pkt.target, DataTarget::Single(_)));
+            pkt.encrypted_token
+        }
+
+        #[tokio::test]
+        async fn a_first_send_carries_a_new_pair_over_the_link_to_b() {
+            let mut scene = Scene::new(true, true);
+            let wire = scene.message();
+            let frames = scene.send(&wire).await;
+            let assembled = scene
+                .assemble_at_b(frames)
+                .expect("B assembles the Resource");
+            let (legacy_dk, _) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(
+                &scene.bob.mlkem_derivation_seed(),
+            );
+            let legacy = LegacyEpochZero {
+                me: &scene.bob,
+                mlkem_dk: &legacy_dk,
+            };
+            let opened = scene
+                .bob_prekeys
+                .open_offline_envelope(legacy, &assembled)
+                .expect("B opens the carrying envelope");
+            let (lxmf, pair) = split_opened(opened).expect("a pair body");
+            assert_eq!(lxmf, wire, "the message rode along");
+            let pending = scene
+                .pairs
+                .outbound_pending(&scene.bob_dest, scene.now)
+                .expect("A holds the pair unconfirmed");
+            assert_eq!(
+                pair.expect("carried").transfer.pair_id(),
+                pair_id(&pending.seed),
+                "B receives the seed A holds"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_confirmed_pair_seals_one_packet_b_opens() {
+            let mut scene = Scene::new(true, true);
+            let seed = [0x5E; PAIR_SEED_LEN];
+            scene.confirm(seed);
+            let wire = scene.message();
+            let token = single_token(&scene.send(&wire).await);
+            let opened = min_crypto::pair_envelope::open(&scene.bob, &token, |id| {
+                (*id == pair_id(&seed)).then(|| Zeroizing::new(seed))
+            })
+            .expect("B opens under the pair");
+            assert_eq!(opened.plaintext, wire);
+        }
+
+        /// Interim until 5е3 and 5f-4: no prekey, or no Link for the
+        /// carrying envelope, keeps the classic envelope.
+        #[tokio::test]
+        async fn without_a_prekey_or_a_link_the_send_stays_classic() {
+            for (link, prekey) in [(true, false), (false, true)] {
+                let mut scene = Scene::new(link, prekey);
+                let wire = scene.message();
+                let token = single_token(&scene.send(&wire).await);
+                assert_eq!(
+                    min_crypto::decrypt(&scene.bob, &token).expect("classic"),
+                    wire,
+                    "link={link} prekey={prekey}"
+                );
+            }
+        }
     }
 }
 

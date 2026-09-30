@@ -883,8 +883,9 @@ pub(crate) struct GroupMetaCtx<'a> {
     path_table: &'a PathTable,
     group_registry: &'a mut crate::group_session::GroupRegistry,
     blocked_sends: &'a mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
-    /// Inbound pairs: the trust of a held catch-up's sender.
-    pairs: &'a min_ratchet::pair_registry::PairRegistry,
+    /// Inbound pairs: the trust of a held catch-up's sender. `None` on the
+    /// node's sites, whose [`MetaResourcePush`] carries the registry.
+    pairs: Option<&'a min_ratchet::pair_registry::PairRegistry>,
 }
 
 /// GROUP-FS F4: dispatcher для incoming MLS-related meta-LXMF
@@ -962,7 +963,7 @@ pub async fn handle_incoming_group_meta_paired<T: Transport>(
         path_table,
         group_registry,
         blocked_sends,
-        pairs,
+        pairs: Some(pairs),
     };
     handle_incoming_group_meta_pushing(clock, tx, me, transport, lxmf, &mut ctx, None).await
 }
@@ -1056,7 +1057,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
     let path_table = ctx.path_table;
     let group_registry = &mut *ctx.group_registry;
     let blocked_sends = &mut *ctx.blocked_sends;
-    let pairs = ctx.pairs;
+    let ctx_pairs = ctx.pairs;
     // Только meta-msg (content/title пустые) обрабатываем как group-meta.
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if !is_meta {
@@ -2078,6 +2079,10 @@ async fn dispatch_group_meta_fields<T: Transport>(
     // pair rather than re-encrypted in MLS.
     if let Some(catchup) = &lxmf.group_catchup {
         let source = source_resolved.as_ref().map(|(_, public)| public);
+        let no_pairs = min_ratchet::pair_registry::PairRegistry::default();
+        let pairs = ctx_pairs
+            .or(push.as_deref().map(|p| &*p.pairs))
+            .unwrap_or(&no_pairs);
         receive_group_catchup(
             clock,
             tx,
@@ -9330,6 +9335,7 @@ async fn ingest_secure_app_body<T: Transport>(
         &state.ratchet_registry,
         &state.link_registry,
         &mut state.resource_links,
+        &mut state.pairs.registry,
     );
     let consumed = handle_incoming_group_meta_pushing(
         clock,
@@ -9342,7 +9348,7 @@ async fn ingest_secure_app_body<T: Transport>(
             path_table,
             group_registry: &mut *group_registry,
             blocked_sends: &mut *blocked_sends,
-            pairs: &state.pairs.registry,
+            pairs: None,
         },
         Some(&mut push),
     )
@@ -10088,6 +10094,7 @@ async fn replay_held_inbound<T: Transport>(
         &state.ratchet_registry,
         &state.link_registry,
         &mut state.resource_links,
+        &mut state.pairs.registry,
     );
     // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь забрана из ОЗУ — снимаем и
     // зеркало. Здесь, а не у двух вызывающих: `take` и снятие зеркала обязаны
@@ -10146,7 +10153,7 @@ async fn replay_held_inbound<T: Transport>(
                 path_table,
                 group_registry: &mut *group_registry,
                 blocked_sends: &mut *blocked_sends,
-                pairs: &state.pairs.registry,
+                pairs: None,
             },
             Some(&mut push),
         )
@@ -10375,6 +10382,7 @@ async fn drive_blocked_sends<T: Transport>(
         &state.ratchet_registry,
         &state.link_registry,
         &mut state.resource_links,
+        &mut state.pairs.registry,
     );
     // Метки заводим до обхода, снимаем — после: ключ, ушедший из очереди на
     // этом же проходе, не должен оставить за собой вечную метку.
@@ -10722,6 +10730,9 @@ pub(crate) struct MetaResourcePush<'a> {
     pub ratchet: &'a RatchetRegistry,
     pub links: &'a LinkRegistry,
     pub resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    /// TASK-170 §6: the pairs a send is sealed under, and where a new
+    /// outbound pair is recorded.
+    pub pairs: &'a mut min_ratchet::pair_registry::PairRegistry,
 }
 
 impl<'a> MetaResourcePush<'a> {
@@ -10729,11 +10740,13 @@ impl<'a> MetaResourcePush<'a> {
         ratchet: &'a RatchetRegistry,
         links: &'a LinkRegistry,
         resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+        pairs: &'a mut min_ratchet::pair_registry::PairRegistry,
     ) -> Self {
         Self {
             ratchet,
             links,
             resource_links,
+            pairs,
         }
     }
 }
@@ -10766,11 +10779,16 @@ impl<'a> MetaResourcePush<'a> {
 /// [`min_packet::mtu::ORIGINATOR_WIRE_MAX`]. Пинит это утверждение
 /// `tests/group_meta_resource_push.rs` — он меряет каждый порождённый кадр, а
 /// не повторяет арифметику.
+///
+/// TASK-170 §7.1: the same push carries an offline envelope with a pair seed
+/// (`what` names the payload in the log); the receiver opens it on the same
+/// delivery-lane branch as any Resource on a Link.
 async fn push_group_meta_via_resource<T: Transport>(
     transport: &T,
     push: &mut MetaResourcePush<'_>,
     dest_hash: [u8; ADDRESS_LEN],
     signed_lxmf: &[u8],
+    what: &'static str,
 ) -> bool {
     let Some(link_id) = push.ratchet.established_link_id(&dest_hash) else {
         return false;
@@ -10826,6 +10844,7 @@ async fn push_group_meta_via_resource<T: Transport>(
         dest_hash = %hex::encode(dest_hash),
         link_id = %hex::encode(link_id),
         bytes = signed_lxmf.len(),
+        what,
         "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: групповая мета ушла Resource'ом \
          поверх поднятого Link'а"
     );
@@ -11080,7 +11099,35 @@ async fn send_opportunistic<T: Transport>(
         );
         return OpportunisticSend::Held;
     }
-    let envelope = min_crypto::encrypt(recipient_pub, signed_lxmf);
+    // TASK-170 §7.1: with the node's pairs at hand the seal goes through the
+    // funnel. Interim until 5f-4 (direct leg) and 5е3 (bundle queue): a
+    // carrying envelope with no Link up, and a peer with no prekey fit to
+    // carry a pair, fall back to the classic envelope.
+    let mut sealed = None;
+    if let Some(p) = push.as_mut() {
+        let prekey = store.known_dest_prekey(dest_hash).unwrap_or_else(|e| {
+            warn!(error = %e, "TASK-170: peer prekey unreadable, sealing without it");
+            None
+        });
+        let target = crate::pair_send::SealTarget {
+            dest: dest_hash,
+            identity: recipient_pub,
+            prekey: prekey.as_ref(),
+        };
+        let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
+        match crate::pair_send::seal_for_peer(me, &target, p.pairs, signed_lxmf, now_s) {
+            crate::pair_send::PeerSeal::Packet(envelope) => sealed = Some(envelope),
+            crate::pair_send::PeerSeal::Envelope(carrying) => {
+                if push_group_meta_via_resource(transport, p, dest_hash, &carrying, "pair-carry")
+                    .await
+                {
+                    return OpportunisticSend::Sent;
+                }
+            }
+            crate::pair_send::PeerSeal::NeedsBundle => {}
+        }
+    }
+    let envelope = sealed.unwrap_or_else(|| min_crypto::encrypt(recipient_pub, signed_lxmf));
     let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
     let wire = pkt.to_bytes();
     // GROUP-WIRE-NO-SIZE-GATE: до этой правки opportunistic-путь звал
@@ -11120,7 +11167,8 @@ async fn send_opportunistic<T: Transport>(
             if min_lxmf::parse_carried(signed_lxmf)
                 .ok()
                 .is_some_and(|m| is_segmentable_group_meta(&m))
-                && push_group_meta_via_resource(transport, p, dest_hash, signed_lxmf).await
+                && push_group_meta_via_resource(transport, p, dest_hash, signed_lxmf, "group-meta")
+                    .await
             {
                 return OpportunisticSend::Sent;
             }
