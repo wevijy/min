@@ -27,7 +27,7 @@ use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SE
 use crate::events::{NodeCommand, NodeEvent, SendStatus};
 use crate::handlers::{
     build_path_response_announce, build_self_announce, handle_incoming_announce,
-    handle_incoming_data, handle_incoming_link_data, handle_incoming_link_request,
+    handle_incoming_data_paired, handle_incoming_link_data, handle_incoming_link_request,
     handle_incoming_proof, warm_up_path_table,
 };
 use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};

@@ -1437,6 +1437,9 @@ pub struct DataOutcome {
     /// TASK-170 §3.3: the packet carried a pair ack (`CONTEXT_PAIR_ACK`).
     /// The node loop matches it against the outbound pairs; no proof went.
     pub pair_ack: Option<Vec<u8>>,
+    /// TASK-170 §5: what became of a packet under an inbound pair — opened,
+    /// its pair unknown, or its source not the pair's sender.
+    pub(crate) pair_envelope: Option<crate::pair_intake::PairCounter>,
 }
 
 #[derive(Debug, Clone)]

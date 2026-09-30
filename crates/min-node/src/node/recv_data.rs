@@ -424,7 +424,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let outcome = handle_incoming_data(
+    let outcome = handle_incoming_data_paired(
         clock,
         &data,
         me,
@@ -435,6 +435,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
         state.background_delivery,
         propagation_gate,
         &mut state.nonce_tracker,
+        Some(&mut state.pairs.registry),
     );
     // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`:
     // адресный гейт `handlers.rs` — пакет не нам.
@@ -445,6 +446,9 @@ pub(super) async fn on_nonlink_data<T: Transport>(
     }
     if let Some(ack) = &outcome.pair_ack {
         take_pair_ack(ack, events_tx, state);
+    }
+    if let (Some(counter), Some(sink)) = (outcome.pair_envelope, events_tx.as_ref()) {
+        sink.note_pair(counter);
     }
     // `PROP-PEER-SYNC-INSTRUMENT`: вход приёма «одиночный пакет».
     if let (Some(ingest), Some(sink)) = (outcome.propagation_ingest, events_tx.as_ref()) {

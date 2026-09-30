@@ -129,6 +129,14 @@ pub(crate) enum PairCounter {
     AckConfirmed,
     /// At A: an ack that names no outbound pair, or a wrong tag.
     AckUnmatched,
+    /// At B: a one-packet envelope opened under a live pair (§5).
+    EnvelopeOpened,
+    /// At B: a packet neither classic nor under a live pair. Until the
+    /// classic open goes (step 6) this also counts garbage that only looked
+    /// like an envelope.
+    EnvelopeUnknownPair,
+    /// At B: an envelope whose LXMF source is not its pair's sender.
+    EnvelopeSourceMismatch,
 }
 
 /// A pair that rode with a message held for its sender's bundle (§3.2

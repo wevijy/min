@@ -374,6 +374,13 @@ pub struct Metrics {
     pub pair_ack_confirmed: AtomicU64,
     /// TASK-170 §3.3 at A: an ack naming no outbound pair, or with a wrong tag.
     pub pair_ack_unmatched: AtomicU64,
+    /// TASK-170 §5: a one-packet envelope opened under a live inbound pair.
+    pub pair_envelope_opened: AtomicU64,
+    /// TASK-170 §5: a packet neither classic nor under a live pair (until
+    /// step 6 also garbage that only looked like an envelope).
+    pub pair_envelope_unknown_pair: AtomicU64,
+    /// TASK-170 §5: an envelope whose LXMF source is not its pair's sender.
+    pub pair_envelope_source_mismatch: AtomicU64,
     /// `QUEUE-1`: очередь придержанных к пиру уничтожена целиком, потому что
     /// путь к нему пропал (`PqReadiness::Unknown`).
     ///
@@ -874,6 +881,11 @@ impl Metrics {
             pair_reack_sent_link: self.pair_reack_sent_link.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
             pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
+            pair_envelope_opened: self.pair_envelope_opened.load(Ordering::Relaxed),
+            pair_envelope_unknown_pair: self.pair_envelope_unknown_pair.load(Ordering::Relaxed),
+            pair_envelope_source_mismatch: self
+                .pair_envelope_source_mismatch
+                .load(Ordering::Relaxed),
             opportunistic_dropped_no_path: self
                 .opportunistic_dropped_no_path
                 .load(Ordering::Relaxed),
@@ -1116,6 +1128,9 @@ pub struct MetricsSnapshot {
     pub pair_reack_sent_link: u64,
     pub pair_ack_confirmed: u64,
     pub pair_ack_unmatched: u64,
+    pub pair_envelope_opened: u64,
+    pub pair_envelope_unknown_pair: u64,
+    pub pair_envelope_source_mismatch: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).

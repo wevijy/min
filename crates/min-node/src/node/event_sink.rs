@@ -552,6 +552,9 @@ impl EventSink {
             C::ReackSentLink => &m.pair_reack_sent_link,
             C::AckConfirmed => &m.pair_ack_confirmed,
             C::AckUnmatched => &m.pair_ack_unmatched,
+            C::EnvelopeOpened => &m.pair_envelope_opened,
+            C::EnvelopeUnknownPair => &m.pair_envelope_unknown_pair,
+            C::EnvelopeSourceMismatch => &m.pair_envelope_source_mismatch,
         };
         field.fetch_add(1, Ordering::Relaxed);
     }
