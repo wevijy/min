@@ -54,6 +54,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.ui.chats.FeedItem
 import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.FollowNewest
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
@@ -126,10 +127,14 @@ fun RosterViewScreen(
 
     val posts = state.channelPosts[rosterIdHex].orEmpty()
     val listState = rememberLazyListState()
-    LaunchedEffect(posts.size) {
-        // Авто-скролл к свежему посту (mirror chat behaviour).
-        if (posts.isNotEmpty()) listState.animateScrollToItem(posts.size - 1)
-    }
+    // TASK-190: a fresh post is followed only from the bottom or when mine.
+    FollowNewest(
+        listState = listState,
+        count = posts.size,
+        lastKey = posts.lastOrNull()?.id,
+        lastIsMine = posts.lastOrNull()?.sourceHashHex?.isEmpty() == true,
+        followKeyboard = false,
+    )
 
     Column(
         modifier = Modifier

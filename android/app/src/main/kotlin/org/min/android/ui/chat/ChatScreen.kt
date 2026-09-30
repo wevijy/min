@@ -13,12 +13,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +71,7 @@ import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.FollowNewest
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
@@ -278,22 +276,17 @@ fun ChatScreen(
         (ctx as? MainActivity)?.setScreenSecure(peerNoScreenshot)
         onDispose { (ctx as? MainActivity)?.setScreenSecure(false) }
     }
-    // Ключ — id последнего сообщения (стабильно): новый/изменившийся last →
-    // скролл вниз. `messages.size` нестабилен (новый List-instance с тем же
-    // размером ре-триггерил эффект и дёргал скролл).
-    LaunchedEffect(messages.lastOrNull()?.id) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
-    }
-    // FT-net4-6: при открытии клавиатуры окно ресайзится (adjustResize), но
-    // список сам не доскролливается — свежие сообщения уезжают под composer.
-    // Ловим появление IME (bottom>0) и доводим список до низа. Padding НЕ
+    // Ключ — id последнего сообщения (стабильно): `messages.size` нестабилен
+    // (новый List-instance с тем же размером ре-триггерил эффект).
+    // FT-net4-6: при открытии клавиатуры список доводится до низа. Padding НЕ
     // трогаем (root уже инсетит safeDrawing.exclude(ime) — иначе пустая полоса).
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    LaunchedEffect(imeVisible) {
-        if (imeVisible && messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
-        }
-    }
+    // TASK-190: new messages are followed only from the bottom or when mine.
+    FollowNewest(
+        listState = listState,
+        count = messages.size,
+        lastKey = messages.lastOrNull()?.id,
+        lastIsMine = messages.lastOrNull()?.mine == true,
+    )
 
     Column(
         modifier = Modifier
