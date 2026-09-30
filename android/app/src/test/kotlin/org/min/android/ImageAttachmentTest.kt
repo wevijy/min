@@ -3,7 +3,6 @@ package org.min.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.min.android.ui.chat.humanSize
 import org.min.android.ui.chat.packetsFor
 import org.junit.Test
 
@@ -136,14 +135,5 @@ class ImageAttachmentTest {
         // снимок с камеры против ужатого.
         assertTrue(packetsFor(4_000_000) > 9_000)
         assertTrue(packetsFor(70_000) < 200)
-    }
-
-    // ── Человекочитаемый размер ──────────────────────────────────────────
-
-    @Test
-    fun human_size_switches_units() {
-        assertEquals("512 Б", humanSize(512))
-        assertEquals("2 КБ", humanSize(2048))
-        assertEquals("4,0 МБ", humanSize(4 * 1024 * 1024).replace('.', ','))
     }
 }

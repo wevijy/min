@@ -82,7 +82,7 @@ private class ByteArrayMediaSource(private val data: ByteArray) : MediaDataSourc
 fun VoicePlayerChip(
     filename: String,
     bytes: ByteArray,
-    sizeKb: Int,
+    size: String,
     modifier: Modifier = Modifier,
 ) {
     var playing by remember { mutableStateOf(false) }
@@ -131,7 +131,7 @@ fun VoicePlayerChip(
             )
         }
         Text(
-            text = "$filename  ·  $sizeKb KB",
+            text = "$filename  ·  $size",
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.bodyMedium,
         )

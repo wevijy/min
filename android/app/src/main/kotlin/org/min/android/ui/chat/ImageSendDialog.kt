@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import android.content.Context
+import android.text.format.Formatter
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import org.min.android.ImageAttachment
 import org.min.android.R
@@ -31,6 +34,7 @@ fun ImageSendDialog(
     onSend: (type: String, bytes: ByteArray) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ctx = LocalContext.current
     MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.image_send_title)) },
@@ -38,8 +42,8 @@ fun ImageSendDialog(
             Text(
                 stringResource(
                     R.string.image_send_body,
-                    humanSize(original.size),
-                    humanSize(encoded.bytes.size),
+                    humanSize(ctx, original.size.toLong()),
+                    humanSize(ctx, encoded.bytes.size.toLong()),
                     packetsFor(encoded.bytes.size),
                     packetsFor(original.size),
                 ),
@@ -73,8 +77,5 @@ private const val LINK_MDU_BYTES = 414
 
 internal fun packetsFor(bytes: Int): Int = (bytes + LINK_MDU_BYTES - 1) / LINK_MDU_BYTES
 
-internal fun humanSize(bytes: Int): String = when {
-    bytes >= 1024 * 1024 -> "%.1f МБ".format(bytes / (1024.0 * 1024.0))
-    bytes >= 1024 -> "${bytes / 1024} КБ"
-    else -> "$bytes Б"
-}
+/** A size with units in the language of the device (TASK-190: units were fixed in code). */
+internal fun humanSize(context: Context, bytes: Long): String = Formatter.formatShortFileSize(context, bytes)

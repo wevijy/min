@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -227,7 +228,7 @@ fun Bubble(
                     // (history — без чтения blob). Voice грузит байты лениво
                     // (produceState, только on-screen); обычный file-chip байты
                     // НЕ грузит вовсе (показывает имя+размер).
-                    val kb = (((msg.fileBytes?.size ?: msg.fileSize) ?: 0) + 1023) / 1024
+                    val size = humanSize(LocalContext.current, ((msg.fileBytes?.size ?: msg.fileSize) ?: 0).toLong())
                     @Suppress("ProduceStateDoesNotAssignValue")
                     val voiceBytes: ByteArray? = when {
                         !isVoice -> null
@@ -243,7 +244,7 @@ fun Bubble(
                         VoicePlayerChip(
                             filename = fname,
                             bytes = voiceBytes,
-                            sizeKb = kb,
+                            size = size,
                             modifier = Modifier.padding(
                                 bottom = if (msg.text.isBlank()) 0.dp else 6.dp,
                             ),
@@ -264,7 +265,7 @@ fun Bubble(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "$fname  ·  $kb KB",
+                                text = "$fname  ·  $size",
                                 color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
