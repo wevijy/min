@@ -37,6 +37,13 @@ class BlockingKdfPolicyTest {
         "backupExport",
         "backupImportParse",
         "backupImportApply",
+        // TASK-190: PIN PBKDF2 (100k iterations), picked-file reads and the
+        // image/avatar re-encode are the same class — seconds on the UI thread.
+        "setPin",
+        "verifyPin",
+        "openInputStream",
+        "recompress",
+        "encodeAvatar",
     )
 
     private val offMainThread = Regex("""withContext\s*\(\s*Dispatchers\.(?:IO|Default)\s*\)""")

@@ -43,6 +43,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.min.android.ConnStatus
 import org.min.android.ImageAttachment
 import org.min.android.MainActivity
@@ -157,13 +161,19 @@ fun ChatScreen(
     // но выбор оставляем человеку — решение автора 2026-08-22: молчаливое
     // ухудшение качества нечестно. Диалог показывает цену обоих вариантов.
     var pendingImage by remember { mutableStateOf<Pair<ByteArray, ImageAttachment.Encoded>?>(null) }
+    // TASK-190: reading the picked file and re-encoding the image run off the
+    // main thread — a camera photo is megabytes and a decode+encode pass.
+    val pickScope = rememberCoroutineScope()
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null) {
-            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            if (bytes != null) {
-                val encoded = ImageAttachment.recompress(bytes)
+        if (uri != null) pickScope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?.let { it to ImageAttachment.recompress(it) }
+            }
+            if (picked != null) {
+                val (bytes, encoded) = picked
                 when {
                     // Не изображение — честнее не отправить ничего, чем мусор.
                     encoded == null -> Unit
@@ -187,15 +197,20 @@ fun ChatScreen(
     val pickFile = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
-        if (uri != null) {
-            val cr = ctx.contentResolver
-            val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
-            if (bytes != null) {
-                val name = cr.query(
-                    uri,
-                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                    null, null, null,
-                )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
+        if (uri != null) pickScope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                val cr = ctx.contentResolver
+                cr.openInputStream(uri)?.use { it.readBytes() }?.let { bytes ->
+                    val name = cr.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null, null, null,
+                    )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
+                    name to bytes
+                }
+            }
+            if (picked != null) {
+                val (name, bytes) = picked
                 guardedSend {
                     nodeVm.send(peerHashHex, draft.trim(), pendingReply, file = name to bytes)
                     draft = ""

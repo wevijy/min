@@ -19,7 +19,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -58,6 +60,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     var showDisable by remember { mutableStateOf(false) }
     var showBioVerify by remember { mutableStateOf(false) }
     var bioError by remember { mutableStateOf<String?>(null) }
+    val pinScope = rememberCoroutineScope()
 
     val biometricAvailable = remember {
         BiometricManager.from(ctx).canAuthenticate(
@@ -132,9 +135,12 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
         PinSetDialog(
             title = stringResource(R.string.applock_set_title),
             onConfirm = { pin ->
-                vault.setPin(pin) // atomic: cred + enabled
-                enabled = true
-                showSet = false
+                // TASK-190: PBKDF2 (100k iterations) off the main thread.
+                pinScope.launch {
+                    withContext(Dispatchers.Default) { vault.setPin(pin) } // atomic: cred + enabled
+                    enabled = true
+                    showSet = false
+                }
             },
             onDismiss = { showSet = false },
         )
@@ -156,8 +162,10 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
         PinSetDialog(
             title = stringResource(R.string.applock_change_new),
             onConfirm = { pin ->
-                vault.setPin(pin)
-                showChangeNew = false
+                pinScope.launch {
+                    withContext(Dispatchers.Default) { vault.setPin(pin) }
+                    showChangeNew = false
+                }
             },
             onDismiss = { showChangeNew = false },
         )

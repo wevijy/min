@@ -29,11 +29,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import org.min.android.ui.components.QrImage
@@ -136,16 +140,19 @@ private fun IdentityBody(
     var avatarPhoto by remember(name) { mutableStateOf(profileStore.avatarPhoto(name)) }
     var avatarTooBig by remember(name) { mutableStateOf(false) }
     val avatarCap = remember { MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt() }
+    val photoScope = rememberCoroutineScope()
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
-        if (uri != null) {
+        if (uri != null) photoScope.launch {
             // Читаем байты СРАЗУ, пока грант жив, и сжимаем под потолок
             // провода: тот же аватар уезжает пиру (`min:avatar`).
-            val raw = runCatching {
-                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            }.getOrNull()
-            val encoded = raw?.let { encodeAvatar(it, avatarCap) }
+            // TASK-190: read and re-encode off the main thread.
+            val encoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }.getOrNull()?.let { encodeAvatar(it, avatarCap) }
+            }
             if (encoded != null) {
                 avatarPhoto = encoded
                 avatarTooBig = false
