@@ -61,6 +61,7 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
 /** Высота строки узла/релея — нужна drag-reorder для перевода Y→индекс. */
@@ -522,6 +523,7 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .switchRow(on = on, onChange = onToggle)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -563,7 +565,7 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
-        Toggle(on = on, enabled = true, onChange = onToggle)
+        Toggle(on = on)
     }
 }
 
@@ -577,6 +579,7 @@ private fun TransportRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .switchRow(on = on, onChange = onToggle)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -607,7 +610,7 @@ private fun TransportRow(
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.weight(1f),
         )
-        Toggle(on = on, enabled = true, onChange = onToggle)
+        Toggle(on = on)
     }
 }
 

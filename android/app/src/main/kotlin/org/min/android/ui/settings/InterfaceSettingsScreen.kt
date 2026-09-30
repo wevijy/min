@@ -35,6 +35,7 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.AccentChoicesDark
 import org.min.android.ui.theme.AccentChoicesLight
 import org.min.android.ui.theme.LocalIsDarkTheme
@@ -138,7 +139,7 @@ private fun ToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onChange(!on) }
+            .switchRow(on = on, onChange = onChange)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -154,7 +155,7 @@ private fun ToggleRow(
                 )
             }
         }
-        Toggle(on = on, onChange = onChange)
+        Toggle(on = on)
     }
 }
 

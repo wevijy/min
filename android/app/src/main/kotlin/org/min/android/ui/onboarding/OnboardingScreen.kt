@@ -41,6 +41,7 @@ import org.min.android.ui.components.MinLogo
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.components.SecretOnScreen
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
 /**
@@ -203,6 +204,7 @@ private fun Step0(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .background(MaterialTheme.colorScheme.surface)
+                .switchRow(on = highSecurity, onChange = onHighSecurity)
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -219,7 +221,7 @@ private fun Step0(
                 )
             }
             Spacer(Modifier.size(12.dp))
-            Toggle(on = highSecurity, onChange = onHighSecurity)
+            Toggle(on = highSecurity)
         }
     }
 }

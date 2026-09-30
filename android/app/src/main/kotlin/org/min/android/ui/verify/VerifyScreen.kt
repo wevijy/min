@@ -38,6 +38,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
 /**
@@ -125,7 +126,12 @@ fun VerifyScreen(
                     }
                     Spacer(Modifier.height(20.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .switchRow(on = verified) {
+                                verified = it
+                                nodeVm.setContactVerified(peerHashHex, it)
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -140,13 +146,7 @@ fun VerifyScreen(
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         }
-                        Toggle(
-                            on = verified,
-                            onChange = {
-                                verified = it
-                                nodeVm.setContactVerified(peerHashHex, it)
-                            },
-                        )
+                        Toggle(on = verified)
                     }
                 }
             }

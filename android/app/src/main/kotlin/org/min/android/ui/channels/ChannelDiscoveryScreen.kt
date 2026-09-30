@@ -38,6 +38,7 @@ import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.visibleChannels
 
 /**
@@ -104,8 +105,9 @@ fun ChannelDiscoveryScreen(
             item {
                 MinRow(
                     title = stringResource(R.string.channels_show_strangers),
+                    modifier = Modifier.switchRow(on = showStrangers) { showStrangers = it },
                     subtitle = stringResource(R.string.channels_show_strangers_hint),
-                    right = { Toggle(on = showStrangers, onChange = { showStrangers = it }) },
+                    right = { Toggle(on = showStrangers) },
                 )
                 if (ui.hiddenChannels.isNotEmpty()) {
                     MinRow(

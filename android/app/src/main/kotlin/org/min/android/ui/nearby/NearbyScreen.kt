@@ -46,6 +46,7 @@ import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
 @Composable
@@ -261,6 +262,7 @@ private fun TransportCard(
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surface)
             .border(BorderStroke(1.dp, MaterialTheme.minColors.border), RoundedCornerShape(16.dp))
+            .switchRow(on = on, onChange = onChange)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -275,7 +277,7 @@ private fun TransportCard(
                 tint = if (on) accent else MaterialTheme.minColors.text2,
                 modifier = Modifier.size(22.dp),
             )
-            Toggle(on = on, onChange = onChange)
+            Toggle(on = on)
         }
         Text(
             label,

@@ -28,6 +28,7 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
+import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.minColors
 
 /**
@@ -179,10 +180,10 @@ private fun ToggleRow(
 ) {
     MinRow(
         title = stringResource(title),
+        modifier = Modifier.switchRow(on = checked, onChange = onChange),
         subtitle = stringResource(sub),
-        onClick = { onChange(!checked) },
         left = { RowIcon(icon, tint) },
-        right = { Toggle(on = checked, onChange = onChange) },
+        right = { Toggle(on = checked) },
     )
 }
 
