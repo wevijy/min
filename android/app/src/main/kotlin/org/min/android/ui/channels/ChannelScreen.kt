@@ -161,6 +161,7 @@ fun ChannelContent(
                     value = draft,
                     onValueChange = { draft = it },
                     label = { Text(stringResource(R.string.channel_composer)) },
+                    maxLines = 4,
                     modifier = Modifier.weight(1f).testTag(ChannelTags.COMPOSER),
                 )
                 IconButton(
@@ -210,6 +211,7 @@ fun CreateChannelDialog(
                     value = description,
                     onValueChange = { description = it.take(256) },
                     label = { Text(stringResource(R.string.channel_description)) },
+                    maxLines = 4,
                     modifier = Modifier.testTag(ChannelTags.CREATE_DESCRIPTION),
                 )
                 // TASK-190: the whole row is the checkbox, label included.

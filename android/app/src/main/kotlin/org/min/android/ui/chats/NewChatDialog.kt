@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chats
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -102,7 +104,13 @@ fun NewChatDialog(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
         ) {
-            Column(modifier = Modifier.padding(20.dp)) {
+            // TASK-190: in landscape or at font scale 1.3 the dialog is taller
+            // than the window; it scrolls instead of cutting off its buttons.
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+            ) {
                 Text(
                     stringResource(R.string.newchat_title),
                     color = MaterialTheme.colorScheme.onSurface,

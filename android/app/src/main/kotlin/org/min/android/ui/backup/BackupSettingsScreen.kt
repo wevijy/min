@@ -640,6 +640,7 @@ private fun SecretDialog(onSubmit: (String, String) -> Unit, onDismiss: () -> Un
                     onValueChange = { words = it.take(256) },
                     label = { Text(stringResource(R.string.backup_mnem_label)) },
                     singleLine = false,
+                    maxLines = 6,
                     // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: BIP39-фраза —
                     // мастер-секрет identity, а поле не имело ни маскировки, ни
                     // keyboardOptions вовсе: слова уезжали в словарь клавиатуры.

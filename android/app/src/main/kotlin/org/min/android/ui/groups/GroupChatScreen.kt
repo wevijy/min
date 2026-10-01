@@ -311,6 +311,7 @@ fun GroupChatScreen(
                 modifier = Modifier.weight(1f),
                 placeholder = { Text(stringResource(R.string.group_chat_placeholder)) },
                 singleLine = false,
+                maxLines = 4,
             )
             IconButton(
                 onClick = {

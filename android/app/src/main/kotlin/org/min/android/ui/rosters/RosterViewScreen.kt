@@ -490,6 +490,7 @@ private fun Composer(onSend: (String) -> Unit) {
             onValueChange = { draft = it },
             modifier = Modifier.weight(1f),
             placeholder = { Text(stringResource(R.string.rosters_post_hint)) },
+            maxLines = 4,
         )
         Spacer(modifier = Modifier.size(8.dp))
         IconButton(

@@ -588,6 +588,7 @@ fun ChatScreen(
                     androidx.compose.material3.OutlinedTextField(
                         value = text,
                         onValueChange = { v: String -> text = v.take(8192) },
+                        maxLines = 8,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 },
